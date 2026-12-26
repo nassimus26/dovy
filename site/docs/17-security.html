@@ -520,6 +520,79 @@ Routes()
 <li><strong><code>/sign-in?to=/orders</code></strong> brings the browser back to <code>/orders</code>. Only a path of your own site is followed.</li>
 <li><strong>Several instances</strong> share the sign-ins under way through a shared store, as for sessions.</li>
 </ul>
+<h3 id="signing-in-with-an-ldap-directory-or-active-directory">Signing in with an LDAP directory or Active Directory</h3>
+<p>The <code>security_ldap</code> package (<code>packages/security-ldap</code>) checks a name and a password against the company's directory:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{memorySessions}
+import security_ldap.{LdapAnswer, LdapGroups, LdapReader, LdapServer, LdapSignIn}
+
+let directory = LdapSignIn(
+    LdapServer("ldap.example.org"),
+    base = "ou=people,dc=example,dc=org",
+    store = memorySessions(),
+    reader = LdapReader("cn=shop,dc=example,dc=org", settings.ldapPassword),
+    groups = LdapGroups("ou=groups,dc=example,dc=org"),
+    roles = ["admins": ["admin"], "support": ["support"]],
+)
+
+match directory.check(form.login, form.password) {
+    LdapAnswer.Accepted(who)  -&gt; sessions.signIn(request, who, Response.redirect("/"))
+    LdapAnswer.Wrong          -&gt; Response.text("wrong name or password", 401)
+    LdapAnswer.Locked         -&gt; Response.text("too many attempts, try later", 429)
+    LdapAnswer.Unavailable(_) -&gt; Response.text("try again later", 503)
+}</code></pre></div>
+<ul>
+<li><strong>The connection is encrypted</strong>, from the first byte or by StartTLS (<code>security = LdapSecurity.StartTls</code>), and the server's certificate is checked. Without encryption only this machine is spoken to.</li>
+<li><strong>A filter is a value</strong>, <code>Filter.Equal("uid", login)</code>, not text, so nothing typed as a login can change what is asked. <code>dnOf</code> and <code>escapedDn</code> do the same for names.</li>
+<li><strong>An empty password never reaches the directory</strong>, where it would mean "nobody" and be accepted.</li>
+<li><strong>Wrong passwords are counted for the entry</strong>, however its name was written. Keep <code>attempts</code> under the directory's own limit.</li>
+<li><strong>Only the groups listed in <code>roles</code> give roles.</strong> For Active Directory, use <code>login = "sAMAccountName"</code>, <code>id = "objectSid"</code> and <code>LdapGroups(base, nested = true)</code>.</li>
+<li>For tools, <code>directory.basic(overHttps = true)</code> is HTTP Basic as a way in.</li>
+</ul>
+<h3 id="signing-in-with-saml">Signing in with SAML</h3>
+<p>The <code>security_saml</code> package (<code>packages/security-saml</code>) signs people in at a SAML 2.0 identity provider. Give the provider the text of <code>company.metadata()</code>, and the program the provider's:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{CrossSite, Defences, Principal, Routes, Rule, Security, memorySessions}
+import security_saml.{SamlLogin, SamlProvider}
+
+let company = SamlLogin(
+    SamlProvider.fromMetadata(fs.readText("config/idp.xml")?)?,
+    entityId = "https://shop.example.com",
+    redirect = "https://shop.example.com/signed-in",
+    store = memorySessions(),
+)
+let routes = Routes()
+    .get("/sign-in", Rule.public()) { request -&gt; company.begin(request) }
+    .post("/signed-in", Rule.public()) { request -&gt;
+        match company.finish(request) {
+            Ok(back) -&gt; sessions.signIn(request, Principal(back.id), Response.redirect(back.returnTo))
+            Err(_)   -&gt; Response.redirect("/")
+        }
+    }
+Security([sessions.authenticator()], defences = Defences(CrossSite(trusted = [company.provider.origin]))).protect(routes)</code></pre></div>
+<ul>
+<li><strong>The provider's page posts the answer</strong>, so its origin goes in <code>CrossSite.trusted</code>.</li>
+<li><strong>What is read is what was signed.</strong> The signature must be of the assertion, or of the answer that holds it, by a key of the metadata, with SHA-256 or better. A document with two assertions, two equal IDs, a comment or a document type is refused.</li>
+<li><strong>An assertion serves once</strong>, for this program, this address and the browser that asked. One that nobody asked for is refused, so sign-ins begin at your site.</li>
+<li><strong><code>back.id</code></strong> is the provider and its name for the person; <code>back.all("groups")</code> and <code>back.one("mail")</code> read the attributes.</li>
+<li><strong>Encrypted assertions</strong> need <code>key</code>, an RSA key. They are read when they use AES-GCM; AES-CBC, which can be broken by asking many times, is refused.</li>
+</ul>
+<h3 id="signing-in-with-kerberos">Signing in with Kerberos</h3>
+<p>The <code>security_kerberos</code> package (<code>packages/security-kerberos</code>) lets in the people whose computer already holds a ticket of the company's realm or Active Directory domain, with no page to fill in:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{Security, memorySessions}
+import security_kerberos.{KerberosSignIn}
+
+let company = KerberosSignIn(
+    "HTTP/intranet.example.org@EXAMPLE.ORG",
+    keytab = "/etc/intranet.keytab",
+    store = memorySessions(),
+    rolesOf = { who -&gt; if admins.contains(who) { Set.of(["admin"]) } else { Set() } },
+)
+Security([company.negotiate(overHttps = true)]).protect(routes)</code></pre></div>
+<ul>
+<li><strong>Tickets are opened by MIT Kerberos</strong>, which the package links with: <code>brew install krb5</code>, or <code>libkrb5-dev</code> on Debian and Ubuntu.</li>
+<li><strong>Only AES is accepted.</strong> A ticket or a keytab with an RC4 or DES key is refused, and so is NTLM: ask the administrator for a keytab with AES keys only.</li>
+<li><strong>The id is the whole name</strong>, <code>ana@EXAMPLE.ORG</code>. People of a realm that yours trusts are let in only when <code>realms</code> names it.</li>
+<li>A request serves once: share <code>store</code> between the instances of the program.</li>
+</ul>
 <h3 id="passkeys">Passkeys</h3>
 <p>A passkey is a key that the person's phone or computer keeps and unlocks with a finger or a PIN. It works only for your domain, so a false site gets nothing.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let passkeys = Passkeys("shop.example.com", "Shop", store = memorySessions())

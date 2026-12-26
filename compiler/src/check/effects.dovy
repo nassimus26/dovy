@@ -1222,6 +1222,18 @@ internal class LockPass(internal ck: Checker) {
             }
             f += 1
         }
+        // A reflective member runs as one of its expansions (13.5).
+        var runs: Map<Int, List<Int>> = [:]
+        for (g, x) in ck.lateRuns() {
+            var all = runs[g] ?? []
+            all.add(x)
+            runs[g] = all
+        }
+        for (g, xs) in runs {
+            let own = Facts()
+            own.calls.add(CallFact(xs, R_SELF))
+            facts[g] = own
+        }
         for a in program.adts {
             for fd in a.fields {
                 noteInsts(fd.ty)

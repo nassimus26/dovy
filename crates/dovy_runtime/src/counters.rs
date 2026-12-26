@@ -36,6 +36,22 @@ pub enum C {
     BytesWritten,
     /// Fibers waiting for a socket or file that the reactor woke.
     ReactorWakeups,
+    /// Calls of foreign code from Dovy code, and the ticks they took
+    /// ([`crate::sys::ticks`]); a call inside another one is part of it.
+    ForeignCalls,
+    ForeignTicks,
+    /// Turns of an `Atomic`'s loop that another fiber's change undid.
+    AtomicRetries,
+    /// Bytes of large blocks whose memory went back to the system.
+    ReturnedBytes,
+    /// Waits by kind, with their ticks: on a channel, on another
+    /// `waitUntil` condition, and for a task to end.
+    ChannelWaits,
+    ChannelTicks,
+    OtherWaits,
+    OtherTicks,
+    TaskWaits,
+    TaskTicks,
     CycleRuns,
     CycleExamined,
     CycleFreed,
@@ -65,6 +81,16 @@ const NAMES: [&str; C::CycleNanos as usize + 1] = [
     "io.bytesRead",
     "io.bytesWritten",
     "io.reactorWakeups",
+    "foreign.calls",
+    "foreign.nanos",
+    "locks.atomicRetries",
+    "memory.returnedBytes",
+    "locks.channelWaits",
+    "locks.channelNanos",
+    "locks.otherWaits",
+    "locks.otherNanos",
+    "locks.taskWaits",
+    "locks.taskNanos",
     "cycles.runs",
     "cycles.examined",
     "cycles.freed",
@@ -77,6 +103,10 @@ static SHARED: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 static CYCLE_LONGEST: AtomicU64 = AtomicU64::new(0);
 /// When the program started, on the wall clock, in nanoseconds.
 static START_WALL: AtomicU64 = AtomicU64::new(0);
+/// The monotonic clock and the processor's when the program started: the
+/// two now give the length of a tick.
+static START_NOW: AtomicU64 = AtomicU64::new(0);
+static START_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// A worker's counters, all zero.
 pub const fn new() -> [AtomicU64; N] {
@@ -86,6 +116,33 @@ pub const fn new() -> [AtomicU64; N] {
 /// Note when the program started.
 pub fn init() {
     START_WALL.store(crate::sys::wall_now().max(0) as u64, Ordering::Relaxed);
+    START_NOW.store(crate::sys::now(), Ordering::Relaxed);
+    START_TICKS.store(crate::sys::ticks(), Ordering::Relaxed);
+}
+
+/// The nanoseconds of `ticks`, at the pace the processor's clock has kept
+/// since the program started.
+pub fn nanos_of(ticks: u64) -> u64 {
+    let nanos = crate::sys::now().saturating_sub(START_NOW.load(Ordering::Relaxed));
+    let passed = crate::sys::ticks().saturating_sub(START_TICKS.load(Ordering::Relaxed));
+    if passed == 0 { 0 } else { (u128::from(ticks) * u128::from(nanos) / u128::from(passed)) as u64 }
+}
+
+/// Count `c` and, in the counter after it, the ticks since `since`.
+pub fn waited(c: C, ticks: C, since: u64) {
+    count(c);
+    let passed = crate::sys::ticks().saturating_sub(since);
+    add(ticks, passed);
+    if crate::watch::wanted(passed) {
+        use crate::watch::Kind;
+        let kind = match c {
+            C::ChannelWaits => Kind::Channel,
+            C::TaskWaits => Kind::Task,
+            C::ForeignCalls => Kind::Foreign,
+            _ => Kind::Condition,
+        };
+        crate::watch::waited(kind, nanos_of(passed));
+    }
 }
 
 /// Add `n` to `c` for this thread.
@@ -114,6 +171,7 @@ pub fn cycle_run(examined: u64, freed: u64, nanos: u64) {
     add(C::CycleFreed, freed);
     add(C::CycleNanos, nanos);
     CYCLE_LONGEST.fetch_max(nanos, Ordering::Relaxed);
+    crate::flight::cycle_run(freed, nanos);
 }
 
 /// Every counter, summed over the carriers.
@@ -175,8 +233,10 @@ pub fn snapshot(out: &mut impl FnMut(&[u8], i64)) {
         out(b" ", mem.frees[c] as i64);
     }
     let t = totals();
-    for (name, v) in NAMES.iter().zip(t.iter()) {
-        out(name.as_bytes(), *v as i64);
+    const TICKS: [usize; 4] =
+        [C::ForeignTicks as usize, C::ChannelTicks as usize, C::OtherTicks as usize, C::TaskTicks as usize];
+    for (i, (name, v)) in NAMES.iter().zip(t.iter()).enumerate() {
+        out(name.as_bytes(), if TICKS.contains(&i) { nanos_of(*v) } else { *v } as i64);
     }
     out(b"cycles.longestNanos", CYCLE_LONGEST.load(Ordering::Relaxed) as i64);
     let s = crate::fiber::scheduler_now();

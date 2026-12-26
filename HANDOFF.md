@@ -3602,14 +3602,16 @@ that compares their dumps.
    lists it. macOS prelinks with `cc -r -exported_symbol`. Test crate and
    program: `crates/dovy_cli/tests/rustkit/`. To try real crates, make a
    project with them and read the `Not bound yet` list at the end of
-   `target/dev/rust/__rust_<crate>.dovy`. Next, in order: serde for
-   Dovy's types; generics at their uses (needs the checker's uses, 21.3)
-   and bridging only the items used; Tokio; the toolchain downloaded into
+   `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
+   to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
+   the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
+   order: generics at their uses (needs the checker's uses, 21.3);
+   the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
-   rust-std per target); build scripts in the 12.11 sandbox; Windows,
+   rust-std per target); Windows,
    WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
-   but untested); LTO; `dovy bind
-   rust`. The older `import rust "serde"` line of the errors test
+   but untested); LTO.
+   The older `import rust "serde"` line of the errors test
    `c_import` became an `import java` line, as Rust is now imported.
    State: the second slice is complete and tested (selfhost_rust, on macOS
    and in both build modes); start from "Next" above.
@@ -3716,6 +3718,35 @@ that compares their dumps.
    memory returned to the system, live arenas, foreign-call time, Atomic
    retries, waits by kind, build profile and backend; the interpreter
    answers op 80 with the build info only.
+   (26 Dec: item 2 done, the interpreter counts too; row 7.3 at 75%.)
+   Items 4 to 10, 26 Dec (monitoring lane, `claude/dovy-jobs-93d646`):
+   - `std/metrics/formats.dovy` (OpenMetrics, protobuf, `scrape(accept)`),
+     `std/metrics/push`, test `run/metrics_formats`. Not tried with a real
+     Prometheus, Grafana or protoc: none is on the Mac.
+   - Runtime: `diag.rs` (attach by `SIGURG` + `/tmp/dovy-UID/PID.attach`,
+     socket `PID.sock`, one request line, answer = length line + text;
+     thread started at the first idle carrier, poll or long wait),
+     `sampler.rs` (CPU samples by `SIGPROF`, every fiber's stack),
+     `watch.rs` (waits, allocations: `Worker::no_pool` makes compiled code
+     call the runtime), `flight.rs` (the ring). Requests: `stats`,
+     `stacks`, `cpu start HZ|stop|read`, `waits start|read|stop`,
+     `memory start RATE|read|stop`, `flight`.
+   - The trace tables now name the drop functions (`drop Type`), hidden
+     from traces: the runtime reads a block's type there. Same in dovyc.
+   - Tool: `tools/monitor` -> `dovy-monitor`, run by `dovy monitor` and
+     `dovy profile` (and dovyc's) from beside the program, or
+     `DOVY_MONITOR`; release archives of macOS and Linux, not the deb/rpm.
+     Test `cargo test -p dovy_cli --test monitor`.
+   - `profile wall` is the tool's own (it asks `stacks` again and again);
+     `waits` also records `carrier` (ready to running) and `holder`.
+   - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
+     takes a `shared` lock again at once starves the one that waits (no
+     hand-over after a time).
+   - The scheduler's ticker wakes the sleepers of a carrier whose fiber
+     computes (`run/sleep_beside_work`): before, `sleep(2ms)` on such a
+     carrier lasted until that fiber parked. A carrier waits on the stack
+     of the fiber that parked last; `idle_sp` lets `stacks` and the lock
+     profile see that fiber.
    Item 3 at 90%: `metrics.runtime()` (a flag on `Registry`; `render`
    and `snapshot` are `@ParksLocked` because they read `runtime.stats()`
    under the registry's lock) and `runtimePoints`/`renderPoints` in
@@ -3740,9 +3771,9 @@ that compares their dumps.
    Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
-   of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
-   cannot run in methods of generic types, so `assertThat` (a free
-   function) builds the field-by-field comparer (`__recurse`) as a
+   of dovyc). Checks are extensions of `Subject<T>` by type. When
+   this was written reflection could not run in methods of generic types,
+   so `assertThat` (a free function) builds the field-by-field comparer (`__recurse`) as a
    closure the subject carries; subjects made by checks compare by text.
    `softly` uses a `ContextKey`. Test `run/assert_that`.
    26 Dec: `__walk` compares two types by field name, `__Comparing` holds
@@ -3751,7 +3782,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 75% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 78% on 26 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3772,14 +3803,30 @@ that compares their dumps.
    `@Switchable` (13.6, test `switches`): the command reads `[annotations]`
    (`config::switches`, `driver/switches.dovy`) and hands it to
    `hir/switches`; `generate` / `generateWraps` leave out what is off but
-   keep it in `wrappers` for `explain` and the editor. `dovy explain` and
+   keep it in `wrappers` for `explain` and the editor. `dovy explain
+   annotations` is `annotation_list` / `annotationList` there. `dovy explain` and
    `dovy expand` read a file of a project with its project.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`
    and `diff` do. Reflection reaches extensions and methods of generic
    types; a call with concrete type arguments does not make its caller
-   reflective, and a method found at run time never becomes so by calling.
+   reflective.
+   "Late" members (26 Dec: reflective defaults of traits, methods that
+   implement a trait's or that a subclass may replace, a type's own
+   `show`): the call keeps the member, and once every body is checked
+   `check/late.rs` / `check/late.dovy` walk the program's instances as
+   lowering will and make an expansion per type (`Hir::late`,
+   `Checker.lateMade`), which lowering, the compile-time interpreter,
+   effects and init cycles look up. Whatever finds a function to run must
+   ask there (`expanded` in `lower.rs`, `expansionOf` in dovyc). They see
+   the members visible where they are written. A reflective default on an
+   open class has a slot per class (`inherit::late_slots`,
+   `check/lines.dovy`). `break` in `comptime for` unrolls it inside two
+   loops marked `unrolled`. A default argument that itself reflects
+   (`n: String = T.name`) is still an ordinary error.
+   A dev build of `dovy` verifies the MIR of all it lowers: checking or
+   building `compiler/` takes minutes unless `DOVY_VERIFY_MIR=0`.
    Since 21 Dec:
    the reflection of 13.5 left undone (`T.methods`, `T.constructor`,
    `T.traits`, `T.supertype`, `x.set`, `x.call`; Rust `Meta::{Trait,
@@ -4627,8 +4674,10 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   `phone.dovy`. The test `the_validators_package_passes_its_tests` runs it.
 - A composed constraint on a type is kept as the layers of a field numbered
   `WHOLE` (65535), which no type has: `T.layers` gives them to `std/validation`.
-- Left: publishing `validators`
-  in the public index (`dovy publish --index`), which is the owner's to do.
+- `validators` 0.1.0 is published (26 Dec, on the owner's word): tag
+  `packages/validators/v0.1.0`, dovy-index commit 68aa038, `tools/index.py
+  check` ok; `dovy search iban` and `dovy add validators` work from an empty
+  project. Row 7.4 is at 100%.
 
 ### Context values (spec 11.9, done 25 Dec)
 
@@ -4684,9 +4733,17 @@ each land on their own.
   the key is read.
 - A new file of `std/` goes in two lists: `crates/dovy_cli/src/stdlib.rs`
   and `compiler/src/driver/stdlib.dovy`.
+- Done, the last step: `packages/security-ldap`, `packages/security-saml`
+  and `packages/security-kerberos` (`security_ldap`... in `dovy.toml`),
+  tested by `crates/dovy_cli/tests/security_packages.rs` under both
+  compilers. `live/run.sh [DOVY]` of each asks a real server in Docker
+  (OpenLDAP; pysaml2 with xmlsec1; two MIT realms); run it by hand after a
+  change. Run on macOS only so far. They are ready to be published, and not
+  published. `security_kerberos` links with MIT Kerberos, `gssapi_krb5`:
+  Homebrew keeps it out of pkg-config's way, so the package names the library
+  and not its `.pc` file.
 - Left: Argon2id (AWS-LC has none, and no primitive is written here);
-  packages `security-ldap`, `security-saml`, `security-kerberos`, each
-  needing a real server to test against; client certificates over HTTP/3 and
+  client certificates over HTTP/3 and
   TLS 1.2, and revocation.
 - `@TenantId` and `@Owned` go through the same `Scope` in relation loads,
   `history(id)` and aggregates (`run/orm_tenants.dovy`).

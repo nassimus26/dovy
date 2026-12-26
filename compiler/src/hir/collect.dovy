@@ -198,8 +198,6 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // The functions that ask for the checks of the types, which nothing
     // calls: a generic one is not expanded.
     internal var checkCallers: Set<Int> = []
-    // The file each annotation is declared in.
-    internal var annFiles: Map<Int, Int> = [:]
     internal var checkArgs: Map<String, CheckArgs> = [:]
     internal var made: Map<Int, Made> = [:]
     internal var registries: List<RegistryDecl> = []
@@ -1462,7 +1460,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         program.annotationDefs.add(def)
         namesOf(file).items["@$name"] = Item(ANNOTATION, program.annotationDefs.count - 1)
         let ann = program.annotationDefs.count - 1
-        annFiles[ann] = file
+        def.file = file
         if parts >= 0 {
             var listed: List<Int> = []
             for a in tree.nodes(parts) {

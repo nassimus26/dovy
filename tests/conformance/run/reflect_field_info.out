@@ -1,0 +1,16 @@
+Person id:Pub name:Pub age:PubRead note:Internal!
+Person id:Pub name:Pub age:PubRead note:Internal! secret:Private
+Doc text:Pub size:Pub pages:Pub
+1 @Table id(2 @Column @Indexed) name(1 @Column) age(0) note(0)
+0 text(0) size(0) pages(0)
+true true true false true
+true true true true false
+true false true true false
+false false false false false
+text;size;
+text;size;pages;
+text;pages;
+4
+30
+01text 01size 01pages | 0101text 01
+Circle(r=1.5) Square(side=1.5) Empty 

@@ -17,41 +17,7 @@ extend BodyCk {
 
     // `tr` and every trait it extends, with their arguments for `tr`'s;
     // `me` stands for `Self` in them when given.
-    internal fun withSupers(tr: TraitRef, me: Type?): List<TraitRef> {
-        var out: List<TraitRef> = [tr]
-        var i = 0
-        while i < out.count {
-            let cur = out[i]
-            let def = program.traits[cur.id]
-            var subst: List<Bind> = []
-            var j = 0
-            while j < def.generics.count and j < cur.args.count {
-                subst.add(Bind(def.generics[j], cur.args[j]))
-                j += 1
-            }
-            if me != null {
-                subst.add(Bind(def.selfParam, me))
-            }
-            for s in def.supers {
-                var seen = false
-                for o in out {
-                    if o.id == s.id {
-                        seen = true
-                    }
-                }
-                if seen {
-                    continue
-                }
-                var args: List<Type> = []
-                for a in s.args {
-                    args.add(types.subst(a, subst))
-                }
-                out.add(TraitRef(s.id, args))
-            }
-            i += 1
-        }
-        return out
-    }
+    internal fun withSupers(tr: TraitRef, me: Type?): List<TraitRef> = ck.supersOf(tr, me)
 
     // The trait arguments with which `t` implements `wanted`: from the
     // bounds of a type parameter, or from the type's declaration.

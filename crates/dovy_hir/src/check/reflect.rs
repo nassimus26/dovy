@@ -8,8 +8,8 @@
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange, ast};
 
-use super::{BodyCk, Expect, child, ensure_body};
-use crate::collect::{Item, RetState, Vis};
+use super::{BodyCk, Expect, Loop, child, ensure_body, late};
+use crate::collect::{Cx, Item, RetState, Vis};
 use crate::comptime::{Interp, V};
 use crate::formats::last_name;
 use crate::reflect::{EXPANSION_LIMIT, Expansion, NESTING_LIMIT, Site};
@@ -42,6 +42,9 @@ pub(super) enum Meta {
     /// A constant of `@OneOf`, computed by `func`, from
     /// `field.annotation<OneOf>()?.values`.
     Constant { func: FuncId },
+    /// An annotation written on a declaration, from `field.annotations`:
+    /// its place among the annotations.
+    Annotation { at: usize },
 }
 
 /// The names of the variants of the prelude's enum `name`.
@@ -377,6 +380,22 @@ impl BodyCk<'_> {
         Some((thunk, (0..n).map(|i| args.get(i).copied().unwrap_or(Ty::Unit)).collect()))
     }
 
+    /// The declaration a meta-object stands for, whose annotations it has.
+    fn annotated(&self, meta: Meta) -> Option<crate::Annotated> {
+        Some(match meta {
+            Meta::Type(t) => crate::Annotated::Adt(self.cx.hir.adt_of(t)?.0),
+            Meta::Field { adt, index, .. } => crate::Annotated::Field(self.cx.hir.declaring(adt, index), index),
+            Meta::Place { .. } => self.place_owner(meta)?,
+            Meta::Variant { adt, index, .. } => crate::Annotated::Variant(adt, index),
+            Meta::Method { func, .. } => crate::Annotated::Func(func),
+            Meta::Param { func, index, .. } => crate::Annotated::Param(func, index),
+            Meta::Trait { tr } => crate::Annotated::Trait(tr),
+            Meta::VariantField { .. } | Meta::Constant { .. } | Meta::Rule { .. } | Meta::Annotation { .. } => {
+                return None;
+            }
+        })
+    }
+
     /// What `x.annotation<A>()` reads: the declaration it is on, and the
     /// annotation's id; `None` when `call` is not such a call.
     fn annotation_call(&mut self, call: &SyntaxNode) -> Option<(crate::Annotated, crate::AnnId, TextRange)> {
@@ -388,16 +407,7 @@ impl BodyCk<'_> {
             return None;
         }
         let meta = self.meta_of(&callee.children().next()?)?;
-        let owner = match meta {
-            Meta::Type(t) => crate::Annotated::Adt(self.cx.hir.adt_of(t)?.0),
-            Meta::Field { adt, index, .. } => crate::Annotated::Field(self.cx.hir.declaring(adt, index), index),
-            Meta::Place { .. } => self.place_owner(meta)?,
-            Meta::Variant { adt, index, .. } => crate::Annotated::Variant(adt, index),
-            Meta::Method { func, .. } => crate::Annotated::Func(func),
-            Meta::Param { func, index, .. } => crate::Annotated::Param(func, index),
-            Meta::Trait { tr } => crate::Annotated::Trait(tr),
-            Meta::VariantField { .. } | Meta::Constant { .. } | Meta::Rule { .. } => return None,
-        };
+        let owner = self.annotated(meta)?;
         let range = call.text_range();
         let name = child(call, TYPE_ARGS)
             .and_then(|ta| ta.children().find(|n| n.kind() == PATH_TYPE))
@@ -708,6 +718,23 @@ impl BodyCk<'_> {
             return self.meta_list(&base);
         }
         let meta = self.meta_of(&base)?;
+        // Every annotation written on it, in order; a type without a
+        // declaration has none.
+        if name == "annotations"
+            && matches!(
+                meta,
+                Meta::Type(_)
+                    | Meta::Field { .. }
+                    | Meta::Variant { .. }
+                    | Meta::Method { .. }
+                    | Meta::Param { .. }
+                    | Meta::Trait { .. }
+            )
+        {
+            let Some(owner) = self.annotated(meta) else { return Some(Vec::new()) };
+            let on = self.cx.hir.annotations.iter().enumerate().filter(|(_, u)| u.owner == owner);
+            return Some(on.map(|(at, _)| Meta::Annotation { at }).collect());
+        }
         if let (Meta::Method { owner, func }, "params") = (meta, name.as_str()) {
             return Some(self.reflected_params(owner, func));
         }
@@ -943,6 +970,7 @@ impl BodyCk<'_> {
                 let n = self.cx.hir.adts[adt.0 as usize].fields[index].name.clone();
                 self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
             }
+            (Meta::Field { adt, index, .. }, "visibility") => self.visibility(adt, index, range),
             // Its place among the fields of the type.
             (Meta::Field { index, .. }, "index") => self.alloc(ExprKind::Lit(Lit::Int(index as i128)), Ty::INT, range),
             // Whether it has a constraint of validation (24.1).
@@ -1010,7 +1038,11 @@ impl BodyCk<'_> {
             (Meta::Variant { owner, adt, index }, "value") => {
                 if !self.cx.hir.adts[adt.0 as usize].variants[index].fields.is_empty() {
                     let n = self.cx.hir.adts[adt.0 as usize].variants[index].name.clone();
-                    self.not_yet(range, &format!("the value of the variant `{n}`, which has fields"));
+                    self.error_help(
+                        range,
+                        format!("the variant `{n}` has fields, so it has no value until each is given one"),
+                        "build it with `variant.construct { field -> value }`, and ask first with `comptime if variant.hasFields`",
+                    );
                     return Some(self.error_expr(range));
                 }
                 self.alloc(ExprKind::Variant { adt, variant: index, fields: Vec::new() }, owner, range)
@@ -1043,8 +1075,17 @@ impl BodyCk<'_> {
                 );
                 self.error_expr(range)
             }
-            (Meta::Field { .. }, "visibility" | "annotations") => {
-                self.not_yet(name_node.text_range(), &format!("reflection's `{name}`"));
+            (Meta::Annotation { at }, "name") => {
+                let ann = self.cx.hir.annotations[at].ann;
+                let n = self.cx.hir.annotation_defs[ann.0 as usize].name.clone();
+                self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
+            }
+            (Meta::Annotation { .. }, _) => {
+                self.error_help(
+                    name_node.text_range(),
+                    format!("an annotation has no `{name}` at compile time"),
+                    "an annotation of a list gives `name`; read an argument with `field.annotation<Name>()?.argument`",
+                );
                 self.error_expr(range)
             }
             (Meta::Type(t), _) => {
@@ -1052,7 +1093,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     name_node.text_range(),
                     format!("a type has no `{name}` at compile time (here `{shown}`)"),
-                    "a type gives `name`, `qualifiedName`, `kind`, `fields`, `constructor`, `methods`, `variants`, `traits`, `supertype`, `hasSupertype`, `typeArgs` and `inner`",
+                    "a type gives `name`, `qualifiedName`, `kind`, `fields`, `constructor`, `methods`, `variants`, `traits`, `supertype`, `hasSupertype`, `typeArgs`, `annotations` and `inner`",
                 );
                 self.error_expr(range)
             }
@@ -1060,7 +1101,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     name_node.text_range(),
                     format!("a field has no `{name}` at compile time"),
-                    "a field gives `name`, `type`, `isVar`, `hasDefault` and `default`; read its value with `x.get(field)` and set it with `x.set(field, value)`",
+                    "a field gives `name`, `type`, `isVar`, `visibility`, `annotations`, `hasDefault` and `default`; read its value with `x.get(field)` and set it with `x.set(field, value)`",
                 );
                 self.error_expr(range)
             }
@@ -1114,6 +1155,23 @@ impl BodyCk<'_> {
         self.alloc(ExprKind::Variant { adt: kind_adt, variant, fields: Vec::new() }, Ty::Adt(kind_adt), range)
     }
 
+    /// The visibility of a field, a `Visibility` of the prelude: as wide as
+    /// its type's where nothing narrows it (chapter 6.2).
+    fn visibility(&mut self, adt: AdtId, index: usize, range: TextRange) -> ExprId {
+        let Some(Item::Adt(of)) = self.cx.prelude_item("Visibility") else { return self.error_expr(range) };
+        let owner = self.cx.hir.declaring(adt, index);
+        let name = &self.cx.hir.adts[adt.0 as usize].fields[index].name;
+        let shown = match self.cx.member_vis[owner.0 as usize].get(name) {
+            None | Some(Vis::Pub) => "Pub",
+            Some(Vis::PubRead) => "PubRead",
+            Some(Vis::Internal) => "Internal",
+            Some(Vis::Protected) => "Protected",
+            Some(Vis::Private) => "Private",
+        };
+        let variant = self.cx.hir.adts[of.0 as usize].variants.iter().position(|v| v.name == shown).unwrap_or(0);
+        self.alloc(ExprKind::Variant { adt: of, variant, fields: Vec::new() }, Ty::Adt(of), range)
+    }
+
     /// `T.implements<Show>()` and `x.get(field)`. `None` when the call is
     /// not one of them.
     pub(super) fn reflect_call(
@@ -1130,11 +1188,12 @@ impl BodyCk<'_> {
             self.explicit_targs = None;
             return Some(match (meta, name.as_str()) {
                 (Meta::Type(t), "implements") => {
-                    let Some(tr) = self.named_trait(call, range) else { return Some(self.error_expr(range)) };
+                    let Some(yes) = self.reflect_implements(t, call, range) else {
+                        return Some(self.error_expr(range));
+                    };
                     if !args.is_empty() {
                         self.error(range, "`implements` takes no arguments");
                     }
-                    let yes = self.implements(t, &tr);
                     self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
                 }
                 (Meta::Type(t), "derives") => self.reflect_derives(t, args, range),
@@ -1262,7 +1321,7 @@ impl BodyCk<'_> {
                     .and_then(|n| name_in(&n));
                 Some((file, found.or_else(|| name_in(&node))?))
             }
-            Meta::Rule { at } => {
+            Meta::Rule { at } | Meta::Annotation { at } => {
                 let span = self.cx.hir.annotations[at].span;
                 Some((span.file, span.range))
             }
@@ -1581,7 +1640,14 @@ impl BodyCk<'_> {
         let mut call_args = Vec::new();
         for (k, p) in params.iter().enumerate() {
             let Some(index) = def.fields.iter().position(|f| f.name == p.name) else {
-                self.not_yet(range, "`construct` on a type whose constructor takes a parameter that is not a field");
+                self.error_help(
+                    range,
+                    format!(
+                        "`construct` asks for the value of each field, but the constructor of `{}` takes `{}`, which is not a field",
+                        def.name, p.name
+                    ),
+                    format!("give the constructor's arguments instead, `T.construct(...)`, or make `{}` a field", p.name),
+                );
                 return Some(self.error_expr(range));
             };
             let ty = self.cx.hir.subst(p.ty, &subst);
@@ -1597,11 +1663,12 @@ impl BodyCk<'_> {
         Some(self.alloc(call, t, range))
     }
 
-    fn named_trait(&mut self, call: &SyntaxNode, range: TextRange) -> Option<TraitRef> {
-        let ta = child(call, TYPE_ARGS);
-        let name =
-            ta.as_ref().and_then(|ta| ta.children().find(|n| n.kind() == PATH_TYPE)).map(|n| n.text().to_string());
-        let Some(name) = name else {
+    /// Whether `t` implements the trait that the type argument of
+    /// `T.implements<Show>()` names. A generic trait without its arguments,
+    /// `T.implements<Source>()`, is one implemented with any.
+    fn reflect_implements(&mut self, t: Ty, call: &SyntaxNode, range: TextRange) -> Option<bool> {
+        let node = child(call, TYPE_ARGS).and_then(|ta| ta.children().find(|n| n.kind() == PATH_TYPE));
+        let Some(node) = node else {
             self.error_help(
                 range,
                 "`implements` needs the trait",
@@ -1609,19 +1676,38 @@ impl BodyCk<'_> {
             );
             return None;
         };
-        match self.cx.lookup(self.file, &name) {
-            Some(Item::Trait(t)) if self.cx.hir.trait_def(t).generics.is_empty() => {
-                Some(TraitRef { trait_: t, args: Vec::new() })
-            }
-            Some(Item::Trait(_)) => {
-                self.not_yet(range, "`implements` with a generic trait");
-                None
-            }
-            _ => {
-                self.error(range, format!("`{name}` is not a trait"));
-                None
+        if child(&node, TYPE_ARGS).is_none() {
+            let name = node.text().to_string();
+            match self.cx.lookup(self.file, &name) {
+                Some(Item::Trait(tr)) if self.cx.hir.trait_def(tr).generics.is_empty() => {
+                    return Some(self.implements(t, &TraitRef { trait_: tr, args: Vec::new() }));
+                }
+                Some(Item::Trait(tr)) => {
+                    return Some(!self.implemented_as(t, tr).is_empty());
+                }
+                _ if name.contains('.') => {}
+                _ => {
+                    self.error(range, format!("`{name}` is not a trait"));
+                    return None;
+                }
             }
         }
+        let tr = self.cx.resolve_trait_ref(self.file, &node, self.self_adt)?;
+        Some(self.implements(t, &tr) || self.implemented_as(t, tr.trait_).contains(&tr.args))
+    }
+
+    /// The arguments of each implementation of the trait `tr` by `t`.
+    fn implemented_as(&mut self, t: Ty, tr: crate::TraitId) -> Vec<Vec<Ty>> {
+        let mut found: Vec<Vec<Ty>> = self.trait_args(t, tr).into_iter().collect();
+        if let Some((adt, _)) = self.cx.hir.adt_of(t) {
+            let s = self.cx.hir.adt_subst(t);
+            for i in self.cx.hir.adts[adt.0 as usize].impls.clone() {
+                if i.trait_ref.trait_ == tr {
+                    found.push(i.trait_ref.args.iter().map(|a| self.cx.hir.subst(*a, &s)).collect());
+                }
+            }
+        }
+        found
     }
 
     /// `comptime for x in T.fields { ... }`: the body, once for each.
@@ -1631,19 +1717,30 @@ impl BodyCk<'_> {
         let list = parts.iter().find(|n| !matches!(n.kind(), BIND_PAT | BLOCK));
         let body = parts.iter().find(|n| n.kind() == BLOCK);
         let (Some(name), Some(list), Some(body)) = (name, list, body) else {
-            self.not_yet(range, "this form of `comptime for`");
+            self.error_help(
+                range,
+                "`comptime for` gives each thing one name",
+                "write `comptime for f in T.fields { ... }`",
+            );
             return self.error_expr(range);
         };
         let Some(items) = self.meta_list(list) else {
             self.error_help(
                 list.text_range(),
                 "`comptime for` goes over what reflection lists",
-                "use `T.fields`, `T.constructor`, `T.methods`, `T.variants`, `T.traits` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`",
+                "use `T.fields`, `T.constructor`, `T.methods`, `T.variants`, `T.traits`, `T.typeArgs` or `T.annotations` of a type parameter; a list known only at run time needs a plain `for`",
             );
             return self.error_expr(range);
         };
+        // With a `break` or `continue` in it, it is a loop of one turn
+        // around one for each item, which they leave.
+        let jumps = body.descendants().any(|n| matches!(n.kind(), BREAK_EXPR | CONTINUE_EXPR));
+        if jumps {
+            self.read_label(node);
+            let label = self.loop_label.take();
+            self.loops.push(Loop { has_break: false, label, unrolled: true });
+        }
         let mut stmts = Vec::new();
-        self.unrolled.push(self.loops.len());
         let known = self.cx.meta_types.len();
         for m in items {
             self.metas.push((name.clone(), m));
@@ -1668,18 +1765,47 @@ impl BodyCk<'_> {
                 }
                 Meta::Param { owner, func, index } => (name.clone(), self.param_ty(owner, func, index), true),
                 // A trait or a method names no type.
-                Meta::Trait { .. } | Meta::Method { .. } | Meta::Rule { .. } => (name.clone(), Ty::Error, true),
+                Meta::Trait { .. } | Meta::Method { .. } | Meta::Rule { .. } | Meta::Annotation { .. } => {
+                    (name.clone(), Ty::Error, true)
+                }
                 Meta::Constant { func } => (name.clone(), self.cx.hir.funcs[func.0 as usize].ret, true),
             };
             self.cx.meta_types.push(named);
-            let e = self.block(body, Expect::Discard);
+            if jumps {
+                self.loops.push(Loop { has_break: false, label: None, unrolled: true });
+            }
+            let mut e = self.block(body, Expect::Discard);
+            if jumps {
+                e = self.one_turn(vec![Stmt::Expr(e)], range);
+            }
             self.cx.meta_types.truncate(known);
             self.metas.pop();
             stmts.push(Stmt::Expr(e));
+            // Always left here, as by the `break` of the branch that a
+            // `comptime if` takes: the items after this one are not for it.
+            if jumps && self.ty(e) == Ty::Never && self.loops.last().is_some_and(|l| l.has_break) {
+                break;
+            }
         }
-        self.unrolled.pop();
+        if jumps {
+            return self.one_turn(stmts, range);
+        }
         let diverges = stmts.iter().any(|s| matches!(s, Stmt::Expr(e) if self.ty(*e) == Ty::Never));
         self.alloc(ExprKind::Block { stmts, tail: None }, if diverges { Ty::Never } else { Ty::Unit }, range)
+    }
+
+    /// The innermost open loop, whose one turn is `stmts`.
+    fn one_turn(&mut self, mut stmts: Vec<Stmt>, range: TextRange) -> ExprId {
+        let left = self.loops.pop().expect("an open loop").has_break;
+        let diverges = stmts.iter().any(|s| matches!(s, Stmt::Expr(e) if self.ty(*e) == Ty::Never));
+        if !diverges {
+            let end = self.alloc(ExprKind::Break(0), Ty::Never, range);
+            stmts.push(Stmt::Expr(end));
+        }
+        let ends = left || !diverges;
+        let body = self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Never, range);
+        let cond = self.alloc(ExprKind::Lit(Lit::Bool(true)), Ty::Bool, range);
+        self.alloc(ExprKind::While { cond, body }, if ends { Ty::Unit } else { Ty::Never }, range)
     }
 
     /// `comptime if cond { ... } else { ... }`: only the branch taken is
@@ -1933,12 +2059,6 @@ impl BodyCk<'_> {
             .collect()
     }
 
-    /// `break` or `continue` directly in `comptime for`, which is not a
-    /// loop when the program runs.
-    pub(super) fn jump_out_of_unrolled(&self) -> bool {
-        self.unrolled.last().is_some_and(|n| *n == self.loops.len())
-    }
-
     /// The expansion of reflective `func` for `targs`, checked; `None`
     /// when `func` is not reflective or an error was reported.
     pub(super) fn expand(&mut self, func: FuncId, targs: &[Ty], range: TextRange) -> Option<Option<FuncId>> {
@@ -1966,84 +2086,13 @@ impl BodyCk<'_> {
         if let Some(&x) = self.cx.reflect.made.get(&key) {
             return Some(self.report_failed(x, &fname, targs, range));
         }
-        // A default whose type depends on the types is expanded with them,
-        // unless it reads earlier parameters.
-        let depends = |p: &crate::Param| p.default.is_some() && self.cx.hir.has_params(p.ty);
-        let reads = |d: FuncId| !self.cx.hir.funcs[d.0 as usize].params.is_empty();
-        if def.params.iter().any(|p| depends(p) && p.default.is_some_and(reads)) {
-            self.not_yet(range, "a default argument in a function that reflects on its types");
-            return Some(None);
-        }
-        let count = self.cx.reflect.expansions.values().filter(|x| x.template == func).count();
-        if count >= EXPANSION_LIMIT || self.cx.reflect.nesting >= NESTING_LIMIT {
-            self.error_help(
-                range,
-                format!("`{fname}` is expanded for too many types"),
-                "a reflective function that calls itself with ever larger types never ends; stop the recursion with `comptime if`",
-            );
-            return Some(None);
-        }
-        let bindings: Vec<_> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
-        let mut name = format!("{fname}<{}>", targs.iter().map(|t| self.show(*t)).collect::<Vec<_>>().join(", "));
-        // The same types, asked for where other members are visible.
-        let twins = self.cx.reflect.made.keys().filter(|(f, t, _)| *f == func && t == targs).count();
-        if twins > 0 {
-            name = format!("{name}${twins}");
-        }
-        let mut spec = FuncDef {
-            name,
-            kind: def.kind,
-            params: def.params.clone(),
-            ret: def.ret,
-            body: None,
-            span: def.span,
-            generics: Vec::new(),
+        let (id, mut kept) = match specialize(self.cx, func, targs, site) {
+            Ok((id, kept)) => (id, kept),
+            Err((message, help)) => {
+                self.error_help(range, message, help);
+                return Some(None);
+            }
         };
-        if let crate::FuncKind::Extension { recv, getter } = spec.kind {
-            spec.kind = crate::FuncKind::Extension { recv: self.cx.hir.subst(recv, &bindings), getter };
-        }
-        let mut defaults = Vec::new();
-        for p in &mut spec.params {
-            let depends = self.cx.hir.has_params(p.ty);
-            p.ty = self.cx.hir.subst(p.ty, &bindings);
-            if let Some(d) = p.default.filter(|_| depends) {
-                let mut own = self.cx.hir.funcs[d.0 as usize].clone();
-                own.name = format!("{}.{}$default", spec.name, p.name);
-                own.ret = p.ty;
-                own.generics = Vec::new();
-                let made = self.cx.add_func(own, self.cx.sources[d.0 as usize].clone(), RetState::Known);
-                let x = Expansion { template: d, bindings: bindings.clone(), site, failed: false };
-                self.cx.reflect.expansions.insert(made, x);
-                p.default = Some(made);
-                defaults.push(made);
-            }
-        }
-        spec.ret = self.cx.hir.subst(spec.ret, &bindings);
-        let source = self.cx.sources[func.0 as usize].clone();
-        let id = self.cx.add_func(spec, source, RetState::Known);
-        self.cx.reflect.made.insert(key, id);
-        self.cx.reflect.expansions.insert(id, Expansion { template: func, bindings, site, failed: false });
-        let before = self.cx.diags.len();
-        self.cx.reflect.nesting += 1;
-        for d in defaults {
-            ensure_body(self.cx, d);
-        }
-        ensure_body(self.cx, id);
-        self.cx.reflect.nesting -= 1;
-        if self.cx.diags.len() > before
-            && let Some(x) = self.cx.reflect.expansions.get_mut(&id)
-        {
-            x.failed = true;
-        }
-        // The same mistake in the template, met by several expansions, is
-        // reported once.
-        let mut kept: Vec<crate::Diagnostic> = Vec::new();
-        for d in self.cx.diags.split_off(before) {
-            let same = |e: &crate::Diagnostic| e.file == d.file && e.range == d.range && e.message == d.message;
-            if !self.cx.diags.iter().any(same) && !kept.iter().any(same) {
-                kept.push(d);
-            }
-        }
         // `<name>ScriptApi(impl)` (31.3) keeps `impl` in functions scripts
         // call from any fiber: an implementation that cannot be shared is
         // said at the call, not inside the generated code.
@@ -2070,6 +2119,36 @@ impl BodyCk<'_> {
         Some(self.report_failed(id, &fname, targs, range))
     }
 
+    /// Whether a call of `func` keeps it, and finds the expansion by the
+    /// type of a value: every reflective member of a trait, and a method
+    /// that may be found when the program runs. One of a type without type
+    /// parameters is expanded at a call that names it, as a function.
+    pub(super) fn found_late(&self, func: FuncId) -> bool {
+        self.cx.reflect.late.contains(&func)
+            && match self.cx.hir.funcs[func.0 as usize].kind {
+                crate::FuncKind::Method { adt, .. } | crate::FuncKind::Static { adt } => {
+                    !self.cx.hir.adts[adt.0 as usize].generics.is_empty()
+                }
+                _ => true,
+            }
+    }
+
+    /// Make the expansion that a call of the member `func` for `targs`
+    /// runs, when the types are known here and no subclass may replace it;
+    /// `late::expand_late` makes the others. False when it has errors.
+    pub(super) fn expand_member(&mut self, func: FuncId, targs: &[Ty], range: TextRange) -> bool {
+        if targs.contains(&Ty::Error) {
+            return false;
+        }
+        if targs.iter().any(|t| self.cx.hir.has_params(*t)) {
+            return true;
+        }
+        let (f, t) = late::member_for(self.cx, func, targs.to_vec());
+        let Some((x, _)) = late::late_expansion(self.cx, f, &t) else { return true };
+        let name = self.cx.hir.funcs[f.0 as usize].name.clone();
+        self.report_failed(x, &name, &t, range).is_some()
+    }
+
     fn report_failed(&mut self, x: FuncId, fname: &str, targs: &[Ty], range: TextRange) -> Option<FuncId> {
         if !self.cx.reflect.expansions.get(&x).is_some_and(|e| e.failed) {
             return Some(x);
@@ -2087,4 +2166,93 @@ impl BodyCk<'_> {
         );
         None
     }
+}
+
+/// The expansion of the reflective function `func` for `targs`, new, and
+/// checked for what is seen from `site`, with the errors in it; or why it
+/// is not made, with what to do about it.
+pub(super) fn specialize(
+    cx: &mut Cx,
+    func: FuncId,
+    targs: &[Ty],
+    site: Site,
+) -> Result<(FuncId, Vec<crate::Diagnostic>), (String, String)> {
+    let def = &cx.hir.funcs[func.0 as usize];
+    let fname = def.name.clone();
+    let key = (func, targs.to_vec(), site);
+    let count = cx.reflect.expansions.values().filter(|x| x.template == func).count();
+    if count >= EXPANSION_LIMIT || cx.reflect.nesting >= NESTING_LIMIT {
+        return Err((
+            format!("`{fname}` is expanded for too many types"),
+            "a reflective function that calls itself with ever larger types never ends; stop the recursion with `comptime if`".into(),
+        ));
+    }
+    let bindings: Vec<_> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
+    let mut name = format!("{fname}<{}>", targs.iter().map(|t| cx.show(*t)).collect::<Vec<_>>().join(", "));
+    // The same types, asked for where other members are visible.
+    let twins = cx.reflect.made.keys().filter(|(f, t, _)| *f == func && t == targs).count();
+    if twins > 0 {
+        name = format!("{name}${twins}");
+    }
+    let mut spec = FuncDef {
+        name,
+        kind: def.kind,
+        params: def.params.clone(),
+        ret: def.ret,
+        body: None,
+        span: def.span,
+        generics: Vec::new(),
+    };
+    if let crate::FuncKind::Extension { recv, getter } = spec.kind {
+        spec.kind = crate::FuncKind::Extension { recv: cx.hir.subst(recv, &bindings), getter };
+    }
+    let mut defaults = Vec::new();
+    for p in &mut spec.params {
+        // A default whose type depends on the types, or that reads an
+        // earlier parameter whose type does, is expanded with them.
+        let reads = |d: FuncId| cx.hir.funcs[d.0 as usize].params.iter().any(|q| cx.hir.has_params(q.ty));
+        let depends = cx.hir.has_params(p.ty) || p.default.is_some_and(reads);
+        p.ty = cx.hir.subst(p.ty, &bindings);
+        if let Some(d) = p.default.filter(|_| depends) {
+            let mut own = cx.hir.funcs[d.0 as usize].clone();
+            own.name = format!("{}.{}$default", spec.name, p.name);
+            own.ret = p.ty;
+            for q in &mut own.params {
+                q.ty = cx.hir.subst(q.ty, &bindings);
+            }
+            own.generics = Vec::new();
+            let made = cx.add_func(own, cx.sources[d.0 as usize].clone(), RetState::Known);
+            let x = Expansion { template: d, bindings: bindings.clone(), site, failed: false };
+            cx.reflect.expansions.insert(made, x);
+            p.default = Some(made);
+            defaults.push(made);
+        }
+    }
+    spec.ret = cx.hir.subst(spec.ret, &bindings);
+    let source = cx.sources[func.0 as usize].clone();
+    let id = cx.add_func(spec, source, RetState::Known);
+    cx.reflect.made.insert(key, id);
+    cx.reflect.expansions.insert(id, Expansion { template: func, bindings, site, failed: false });
+    let before = cx.diags.len();
+    cx.reflect.nesting += 1;
+    for d in defaults {
+        ensure_body(cx, d);
+    }
+    ensure_body(cx, id);
+    cx.reflect.nesting -= 1;
+    if cx.diags.len() > before
+        && let Some(x) = cx.reflect.expansions.get_mut(&id)
+    {
+        x.failed = true;
+    }
+    // The same mistake in the template, met by several expansions, is
+    // reported once.
+    let mut kept: Vec<crate::Diagnostic> = Vec::new();
+    for d in cx.diags.split_off(before) {
+        let same = |e: &crate::Diagnostic| e.file == d.file && e.range == d.range && e.message == d.message;
+        if !cx.diags.iter().any(same) && !kept.iter().any(same) {
+            kept.push(d);
+        }
+    }
+    Ok((id, kept))
 }

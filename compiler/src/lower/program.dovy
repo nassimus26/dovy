@@ -6,7 +6,7 @@
 // (whether a callee is closed, which function a trait member is for a
 // type).
 
-import check.{Checker, Body, Expr, afterBodies, remoteDispatch, finishWarnings, lintOpen}
+import check.{Checker, Body, Expr, afterBodies, expandLate, remoteDispatch, finishWarnings, lintOpen}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
@@ -41,7 +41,8 @@ extend Lower {
     // does not know how to find it yet.
     internal fun resolve(f: Int, targs: List<Type>): Target? {
         let def = hir.funcs[f]
-        if def.kind != FuncKind.Member {
+        // The expansion of a trait's default is for one type already.
+        if def.kind != FuncKind.Member or targs.count == 0 {
             return Target(f, targs)
         }
         let tr = def.owner
@@ -132,8 +133,9 @@ extend Lower {
 
     fun closedIn(f0: Int, targs0: List<Type>, depth: Int): Bool {
         let r = resolve(f0, targs0) ?? return false
-        let f = r.func
-        let targs = r.targs
+        let made = ck.expansionOf(r.func, r.targs)
+        let f = if made >= 0 then made else r.func
+        let targs = if made >= 0 then [] else r.targs
         let key = fkey(f, targs)
         let known = closedFns[key]
         if known != null {
@@ -161,7 +163,7 @@ extend Lower {
             closedFns[key] = primitive
             return primitive
         }
-        if isDispatched(f) {
+        if isDispatched(r.func) {
             return false
         }
         var takesFn = false
@@ -598,7 +600,10 @@ extend FnLower {
         while i < body.locals.count {
             if body.locals[i].isSelf {
                 let selfTy = localTys[i]
-                if l.closeMethod(selfTy) != owner or l.inLine(selfTy) {
+                // One that reflects on its type's parameters runs as an
+                // expansion.
+                let close = l.closeMethod(selfTy)
+                if (close != owner and (close < 0 or not l.ck.expands(owner, close))) or l.inLine(selfTy) {
                     return
                 }
                 let me = locals[i]
@@ -872,6 +877,11 @@ fun inOrder(errors: List<Problem>): List<Problem> {
 // something is wrong. With `session`, the unit is a cell of a notebook
 // (live.dovy), which may be built again without the values it cannot keep:
 // it is then neither lowered nor reported.
+// Whether a package's functions are lowered when something reaches them:
+// the standard library's, and those `import rust` makes.
+fun loweredOnUse(package: String): Bool =
+    package.startsWith("std.") or package.startsWith("__rust_") or package.contains(".__rust_")
+
 fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true, session: LiveCell? = null): Checked {
     var t = __monotonicNanos()
     let ck = Checker(cx)
@@ -886,6 +896,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
         f += 1
     }
+    expandLate(ck)
     lap("check bodies", t)
     t = __monotonicNanos()
     remoteDispatch(ck)
@@ -962,9 +973,11 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         // `ml` for one layer does not compile the others, nor every
         // kernel behind them. The program's own packages and its
         // dependencies are lowered whole: something may find their
-        // functions by name (a script's host, a test runner).
+        // functions by name (a script's host, a test runner). The packages
+        // `import rust` makes hold a whole crate, and nothing finds their
+        // functions but the program's code (chapter 15.4).
         let src = cx.source(f)
-        let library = src.file >= 0 and src.file != l.preludeFile and cx.pkgName(cx.pkgOf(src.file)).startsWith("std.")
+        let library = src.file >= 0 and src.file != l.preludeFile and loweredOnUse(cx.pkgName(cx.pkgOf(src.file)))
         let lazy = library and f != l.hir.entry
         if def.generics.count == 0 and src.file != l.preludeFile and not cx.isForeign(f) and not rawCtor and not lazy {
             l.funcId(f, [])

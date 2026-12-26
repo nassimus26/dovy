@@ -7,8 +7,8 @@
 // at that moment. `runtime.stats()` gives one snapshot as a value.
 //
 // Counts are totals since the program started; "now" figures are gauges.
-// A figure the system does not give (resident memory outside Linux and
-// Windows, threads outside Linux) is 0.
+// A figure the system does not give (resident memory and threads on the
+// BSDs, threads on Windows) is 0.
 
 import memory.{BudgetStats}
 import memory
@@ -21,8 +21,9 @@ pub value SizeClassCounts(pub blockSize: Int, pub allocated: Int, pub freed: Int
 }
 
 // Heap blocks (class instances, boxed values, strings, lists) allocated
-// and freed, by reference counting or by the cycle collector, and the
-// memory the allocator took from the system for small blocks.
+// and freed, by reference counting or by the cycle collector, the memory
+// the allocator took from the system for small blocks, and the bytes of
+// large blocks it gave back.
 pub value MemoryCounters(
     pub allocatedBlocks: Int,
     pub allocatedBytes: Int,
@@ -30,6 +31,7 @@ pub value MemoryCounters(
     pub freedBytes: Int,
     pub chunkBytes: Int,
     pub classes: List<SizeClassCounts>,
+    pub returnedBytes: Int = 0,
 ) {
     pub get liveBlocks: Int = allocatedBlocks - freedBlocks
     pub get liveBytes: Int = allocatedBytes - freedBytes
@@ -49,7 +51,8 @@ pub value FiberCounters(pub started: Int, pub finished: Int, pub ready: Int, pub
 // The carrier threads and the fibers ready on each, fibers taken from
 // another carrier, switches between fibers, fibers preempted at the end
 // of their slice, and blocking calls run on the I/O threads: how many,
-// how long their fibers waited, and how many run now.
+// how long their fibers waited, and how many run now; and the calls of
+// foreign code (C, Rust, Python) that ran on a carrier, with their time.
 pub value SchedulerCounters(
     pub carriers: Int,
     pub runQueues: List<Int>,
@@ -61,11 +64,26 @@ pub value SchedulerCounters(
     pub blockingNow: Int,
     pub ioThreads: Int,
     pub fdWaiting: Int,
+    pub foreignCalls: Int = 0,
+    pub foreignTime: Duration = Duration(0),
 )
 
-// Waits for the lock of a `shared` object and their time, and waits on a
-// condition of one (channels, `sync` collections, `await`).
-pub value LockCounters(pub waits: Int, pub waitTime: Duration, pub conditionWaits: Int)
+// Waits of one kind, and the time they took together.
+pub value WaitCounters(pub waits: Int = 0, pub time: Duration = Duration(0))
+
+// Waits for the lock of a `shared` object and their time; waits on a
+// condition of one (`waitUntil`), those on a channel and those on other
+// objects; waits for a task to end; and the turns of an `Atomic`'s loop
+// that another fiber's change undid.
+pub value LockCounters(
+    pub waits: Int,
+    pub waitTime: Duration,
+    pub conditionWaits: Int,
+    pub channels: WaitCounters = WaitCounters(),
+    pub conditions: WaitCounters = WaitCounters(),
+    pub tasks: WaitCounters = WaitCounters(),
+    pub atomicRetries: Int = 0,
+)
 
 // Bytes read and written through files and sockets, fibers the reactor
 // woke when a socket or file was ready, and the files and sockets open.
@@ -90,8 +108,10 @@ pub value ProcessCounters(
     pub get cpuTime: Duration = userTime + systemTime
 }
 
-// The version of Dovy the program was built with, and its target.
-pub value BuildInfo(pub version: String, pub target: String)
+// The version of Dovy the program was built with, its target, its profile
+// (`dev` or `release`) and the backend that compiled it: `llvm`,
+// `cranelift`, `native`, or two joined by `+` in a mixed build.
+pub value BuildInfo(pub version: String, pub target: String, pub profile: String = "", pub backend: String = "")
 
 // One snapshot of everything the runtime measures, and the use of each
 // memory budget alive (17.10).
@@ -109,29 +129,30 @@ pub value RuntimeStats(
 
 // The runtime's counters now. Reading them takes the scheduler's lock
 // for a moment, once; counting them takes none.
-pub fun stats(): RuntimeStats {
-    let text = __fs(80, "", "")
+pub fun stats(): RuntimeStats = parseStats(__fs(80, "", ""), memory.stats().budgets)
+
+// The counters another program gave as text on its diagnostics socket
+// (chapter 20.6), as `dovy monitor` reads them.
+pub fun parseStats(text: String, budgets: List<BudgetStats> = []): RuntimeStats {
     var n: Map<String, Int> = [:]
     var classes: List<SizeClassCounts> = []
     var queues: List<Int> = []
-    var version = ""
-    var target = ""
+    var words: Map<String, String> = [:]
     for line in text.split("\n") {
         let parts = line.split(" ")
         if parts.count == 4 and parts[0] == "class" {
             classes.add(SizeClassCounts(parts[1].toInt() ?? 0, parts[2].toInt() ?? 0, parts[3].toInt() ?? 0))
         } else if parts.count == 2 and parts[0] == "queue" {
             queues.add(parts[1].toInt() ?? 0)
-        } else if parts.count == 2 and parts[0] == "build.version" {
-            version = parts[1]
-        } else if parts.count == 2 and parts[0] == "build.target" {
-            target = parts[1]
+        } else if parts.count == 2 and parts[0].startsWith("build.") {
+            words[parts[0]] = parts[1]
         } else if parts.count == 2 {
             n[parts[0]] = parts[1].toInt() ?? 0
         }
     }
     let at = { name: String -> n[name] ?? 0 }
     let time = { name: String -> Duration(n[name] ?? 0) }
+    let word = { name: String -> words[name] ?? "" }
     return RuntimeStats(
         memory = MemoryCounters(
             at("memory.allocatedBlocks"),
@@ -140,6 +161,7 @@ pub fun stats(): RuntimeStats {
             at("memory.freedBytes"),
             at("memory.chunkBytes"),
             classes,
+            at("memory.returnedBytes"),
         ),
         cycles = CycleCounters(at("cycles.runs"), at("cycles.examined"), at("cycles.freed"), time("cycles.nanos"), time("cycles.longestNanos")),
         fibers = FiberCounters(at("fibers.started"), at("fibers.finished"), at("scheduler.ready"), at("scheduler.sleeping"), at("scheduler.stackBytes")),
@@ -154,8 +176,18 @@ pub fun stats(): RuntimeStats {
             at("scheduler.blockingNow"),
             at("scheduler.ioThreads"),
             at("scheduler.fdWaiting"),
+            at("foreign.calls"),
+            time("foreign.nanos"),
         ),
-        locks = LockCounters(at("locks.waits"), time("locks.waitNanos"), at("locks.conditionWaits")),
+        locks = LockCounters(
+            at("locks.waits"),
+            time("locks.waitNanos"),
+            at("locks.conditionWaits"),
+            WaitCounters(at("locks.channelWaits"), time("locks.channelNanos")),
+            WaitCounters(at("locks.otherWaits"), time("locks.otherNanos")),
+            WaitCounters(at("locks.taskWaits"), time("locks.taskNanos")),
+            at("locks.atomicRetries"),
+        ),
         io = IoCounters(at("io.bytesRead"), at("io.bytesWritten"), at("io.reactorWakeups"), at("process.openFiles")),
         process = ProcessCounters(
             time("process.userNanos"),
@@ -170,7 +202,7 @@ pub fun stats(): RuntimeStats {
             at("process.involuntarySwitches"),
             at("process.startWallNanos"),
         ),
-        build = BuildInfo(version, target),
-        budgets = memory.stats().budgets,
+        build = BuildInfo(word("build.version"), word("build.target"), word("build.profile"), word("build.backend")),
+        budgets = budgets,
     )
 }

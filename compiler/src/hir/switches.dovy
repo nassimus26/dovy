@@ -10,32 +10,24 @@ import syntax.{Tree, Kind}
 
 // One key of `[annotations]`: the annotation with its package, whether it
 // is on, and the file that says so.
-pub value Switch(pub name: String, pub on: Bool, pub file: String)
+pub value Switch(pub name: String, pub on: Bool, pub file: String, pub profile: String = "")
 
 extend Collector {
-    // The name configuration gives an annotation: its package's, without
-    // the `std` of the standard library's, then its own.
-    internal fun switchName(ann: Int): String {
-        let file = annFiles[ann] ?? return program.annotationDefs[ann].name
-        let pkg = pkgs.names[pkgs.pkgOf(file)]
+    // The names configuration may give an annotation: as an import writes
+    // its package, without the `std` of the standard library's, and for
+    // one of the project's own with the project's name first too.
+    internal fun switchNames(ann: Int): List<String> {
+        let def = program.annotationDefs[ann]
+        let pkg = pkgs.names[pkgs.pkgOf(def.file)]
         let short = if pkg.startsWith("std.") then pkg.drop(4) else pkg
-        let name = program.annotationDefs[ann].name
-        return if short == "" then name else "$short.$name"
-    }
-
-    // Whether the key `name` is the annotation `ann`; one of the project's
-    // own may also start with the project's name, as in an import.
-    internal fun namesSwitch(ann: Int, name: String): Bool {
-        let known = self.switchName(ann)
-        if known == name {
-            return true
+        let known = if short == "" then def.name else "$short.${def.name}"
+        if def.file < layout.fileScope.count and layout.fileScope[def.file] < layout.scopes.count {
+            let project = layout.scopes[layout.fileScope[def.file]]
+            if project.prefix == "" and project.name != "" {
+                return [known, "${project.name}.$known"]
+            }
         }
-        let file = annFiles[ann] ?? return false
-        if file >= layout.fileScope.count or layout.fileScope[file] >= layout.scopes.count {
-            return false
-        }
-        let project = layout.scopes[layout.fileScope[file]]
-        return project.prefix == "" and project.name != "" and name == "${project.name}.$known"
+        return [known]
     }
 
     // Read `@Switchable` or `@Switchable(default = false)`, written at
@@ -68,6 +60,7 @@ extend Collector {
         }
         program.annotationDefs[ann].switchable = true
         program.annotationDefs[ann].switchDefault = on
+        program.annotationDefs[ann].switchNames = self.switchNames(ann)
     }
 
     // Why the uses of `ann` are off in this build; empty when they are on.
@@ -78,7 +71,7 @@ extend Collector {
         }
         var why = if def.switchDefault then "" else "off by default"
         for s in layout.switches {
-            if self.namesSwitch(ann, s.name) {
+            if def.switchNames.contains(s.name) {
                 why = if s.on then "" else "off: ${s.file}"
             }
         }
@@ -92,7 +85,7 @@ extend Collector {
             var found = -1
             var a = 0
             while a < program.annotationDefs.count and found < 0 {
-                if self.namesSwitch(a, s.name) {
+                if self.switchNames(a).contains(s.name) {
                     found = a
                 }
                 a += 1
@@ -105,5 +98,73 @@ extend Collector {
                 program.switchProblems.add(text)
             }
         }
+    }
+}
+
+// `dovy explain annotations` (13.6), as `annotation_list` of
+// crates/dovy_hir/src/switches.rs: the annotations of the program that
+// have the name of a standard one, with the files that use them; the
+// switches, with their value in each profile; and the methods left out of
+// an annotation of their type. `shown` are the files' names, `mine` which
+// are the project's own, and `all` every switch of the configuration.
+pub fun annotationList(program: Program, shown: List<String>, mine: List<Bool>, all: List<Switch>): String {
+    var out = StringBuilder()
+    var lines: List<String> = []
+    for def in program.annotationDefs {
+        let standard = program.annotationDefs.any { d -> d.name == def.name and (d.std or d.builtin) }
+        if def.std or def.builtin or not standard {
+            continue
+        }
+        var files: List<String> = []
+        for f in def.usedIn {
+            if f < mine.count and mine[f] and not files.contains(shown[f]) {
+                files.add(shown[f])
+            }
+        }
+        if files.count > 0 {
+            lines.add("@${def.name} of ${shown[def.file]}: ${files.sorted().join(", ")}")
+        }
+    }
+    section(out, "in place of a standard annotation", lines)
+    lines = []
+    for def in program.annotationDefs {
+        if not def.switchable {
+            continue
+        }
+        var line = "${def.switchNames[0]}: ${onOff(def.switchDefault)} by default"
+        // The last file of a profile wins.
+        var set: List<Switch> = []
+        for s in all {
+            if def.switchNames.contains(s.name) {
+                set = set.filter { o -> o.profile != s.profile }
+                set.add(s)
+            }
+        }
+        for s in set {
+            let place = if s.profile == "" then "" else " in ${s.profile}"
+            line = "$line, ${onOff(s.on)}$place (${s.file})"
+        }
+        lines.add(line)
+    }
+    section(out, "switches", lines)
+    lines = []
+    for x in program.exempt {
+        if x.file < mine.count and mine[x.file] {
+            lines.add("${program.funcs[x.func].name}: @${program.annotationDefs[x.ann].name} (${x.why})")
+        }
+    }
+    section(out, "left out", lines)
+    return out.build()
+}
+
+fun onOff(on: Bool): String = if on then "on" else "off"
+
+fun section(out: StringBuilder, title: String, lines: List<String>) {
+    if lines.count == 0 {
+        return
+    }
+    out.append("$title:\n")
+    for l in lines {
+        out.append("  $l\n")
     }
 }

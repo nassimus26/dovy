@@ -46,19 +46,36 @@ jobs:
           cluster="$(dig +short -x "$ip" | grep -o 'cluster[0-9]*' | head -1 || true)"
           [ -n "$cluster" ] && hosts="$hosts ftp.$cluster.hosting.ovh.net"
           hosts="$hosts ftp.dovy.cc dovy.cc"
+          # The first host and protocol that answer, asked for a listing
+          # only: a host that does not answer is skipped, but once one
+          # does, a transfer that fails there is a failure of this job.
+          target=""
           for h in $hosts; do
             for proto in sftp ftp; do
               port=22; [ "$proto" = ftp ] && port=21
               echo "Trying $proto://$h:$port"
               if lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$port" "$proto://$h" -e "
-                  set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
-                  mirror --reverse --verbose -x "^data/guestbook\.json$" hosting/serve/demo www/demo;
-                  chmod 755 www/demo/cgi-bin/dovy-serve; chmod 755 www/demo/probe/cgi/sh.cgi; rm -f www/demo/probe/fcgi/test.fcgi www/demo/probe/fcgi/.htaccess www/demo/index.dovy www/demo/guestbook.dovy; ls -la www/demo www/demo/cgi-bin; bye"; then
-                echo "Uploaded via $proto://$h"; exit 0
+                  set cmd:fail-exit yes; set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
+                  cls -d www; bye" >/dev/null; then
+                target="$proto://$h"; target_port="$port"; break 2
               fi
             done
           done
-          echo "All hosts failed" >&2; exit 1
+          [ -n "$target" ] || { echo "All hosts failed" >&2; exit 1; }
+          echo "Uploading via $target"
+          # Each file goes up under a temporary name and takes its place
+          # only when it is whole (xfer:use-temp-file), so a transfer that
+          # fails (a full disk, a dropped connection) leaves the file that
+          # was there. cmd:fail-exit ends lftp with an error at the first
+          # command that fails, the mirror included: no later `ls` hides it.
+          lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$target_port" "$target" -e "
+              set cmd:fail-exit yes; set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
+              set xfer:use-temp-file yes;
+              mirror --reverse --verbose -x '^data/guestbook\.json$' hosting/serve/demo www/demo;
+              chmod 755 www/demo/cgi-bin/dovy-serve; chmod 755 www/demo/probe/cgi/sh.cgi;
+              rm -f www/demo/probe/fcgi/test.fcgi www/demo/probe/fcgi/.htaccess www/demo/index.dovy www/demo/guestbook.dovy;
+              ls -la www/demo www/demo/cgi-bin; bye"
+          echo "Uploaded via $target"
       - name: Ask the live site
         run: |
           sleep 5
@@ -67,3 +84,14 @@ jobs:
             echo "== /demo/$u -> $code"
             head -c 400 page.txt; echo
           done
+          # What must work after an upload, or the job fails: the home page,
+          # the stylesheet, and a run of the playground.
+          bad=0
+          for u in "" css/site.css play/; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://dovy.cc/demo/$u")
+            [ "$code" = 200 ] || { echo "::error::/demo/$u answered $code"; bad=1; }
+          done
+          run=$(curl -s -X POST -H 'Content-Type: text/plain; charset=utf-8' --data-binary 'print(6 * 7)' "https://dovy.cc/demo/play/run")
+          echo "play/run -> $run"
+          echo "$run" | grep -q '"output":"42' || { echo "::error::/demo/play/run did not run a script"; bad=1; }
+          exit $bad

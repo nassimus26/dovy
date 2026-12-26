@@ -703,6 +703,8 @@ internal class Interp(internal ck: Checker) {
                 let adt = types.adtOf(st)
                 if adt >= 0 {
                     let adtArgs = types.argsOf(st)
+                    // The type arguments `target` runs with.
+                    var own = adtArgs
                     var target = -1
                     if tr == showTrait and showMethod(adt) >= 0 {
                         target = showMethod(adt)
@@ -712,6 +714,17 @@ internal class Interp(internal ck: Checker) {
                         for imp in program.adts[adt].impls {
                             if imp.traitRef.id == tr {
                                 target = imp.funcs[def0.index]
+                                if target == f {
+                                    // The trait's default, for this `Self`.
+                                    own = []
+                                    for a in imp.traitRef.args {
+                                        own.add(types.subst(a, adtSubst(st)))
+                                    }
+                                    own.add(st)
+                                    for a in targs.drop(g + 1) {
+                                        own.add(a)
+                                    }
+                                }
                                 break
                             }
                         }
@@ -729,10 +742,16 @@ internal class Interp(internal ck: Checker) {
                     }
                     if target >= 0 {
                         f = target
-                        targs = adtArgs
+                        targs = own
                     }
                 }
             }
+        }
+        // A reflective member found by the type of a value (13.5).
+        let made = ck.expansionOf(f, targs)
+        if made >= 0 {
+            f = made
+            targs = []
         }
         resolved = f
         let constant = isConst[f] ?? false

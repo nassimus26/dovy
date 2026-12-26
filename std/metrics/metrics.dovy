@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The `metrics` package (chapter 24.8): counters, gauges and histograms,
-// each safe to update from every fiber, kept in a registry that writes
-// them in the Prometheus text format.
+// The `metrics` package (chapter 24.8): counters, gauges, histograms and
+// summaries, each safe to update from every fiber, kept in a registry that
+// writes them in the Prometheus text format, in OpenMetrics with exemplars
+// and in Prometheus' protobuf format (`formats.dovy`).
 //
 //     let requests = metrics.counter("http_requests_total", labels = [("method", "GET")])
 //     requests.increment()
@@ -20,10 +21,23 @@
 import runtime as rt
 import runtime.{RuntimeStats}
 import memory.{BudgetStats}
+import trace
+
+// One observation kept with the metric it was counted in, naming the
+// trace it came from, so that a point of a chart opens that trace: its
+// value, the trace and span ids, and when (nanoseconds since 1970).
+pub value Exemplar(pub value: f64, pub traceId: String, pub spanId: String, pub at: Int)
+
+// The exemplar of an observation made now: in a span, one that names it.
+fun exemplarNow(v: f64): Exemplar? {
+    let (traceId, spanId) = trace.currentIds() ?? return null
+    return Exemplar(v, traceId, spanId, __clockWallNanos())
+}
 
 // A count that only goes up.
 pub shared class Counter(pub name: String, pub help: String = "", pub labels: List<(String, String)> = []) {
     var total = 0
+    var latest: Exemplar? = null
 
     pub fun increment() {
         total += 1
@@ -34,7 +48,17 @@ pub shared class Counter(pub name: String, pub help: String = "", pub labels: Li
         total += n
     }
 
+    // Adds `n` and keeps the span the caller is in, if any, as the
+    // counter's exemplar.
+    pub fun addTraced(n: Int = 1) {
+        add(n)
+        latest = exemplarNow(f64(n)) ?? latest
+    }
+
     pub get value: Int = total
+
+    // The latest `addTraced` made in a span.
+    pub get exemplar: Exemplar? = latest
 }
 
 // A value that goes up and down.
@@ -63,7 +87,8 @@ pub shared class Gauge(pub name: String, pub help: String = "", pub labels: List
 // The default bucket bounds of a histogram, in seconds: from 5 ms to 10 s.
 pub fun defaultBuckets(): List<f64> = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
 
-// Observations counted in buckets by upper bound, with their sum.
+// Observations counted in buckets by upper bound, with their sum. Each
+// bucket keeps the latest observation made in a span as its exemplar.
 pub shared class Histogram(
     pub name: String,
     pub help: String = "",
@@ -71,6 +96,7 @@ pub shared class Histogram(
     pub buckets: List<f64> = defaultBuckets(),
 ) {
     var counts: List<Int> = zeros(buckets.count)
+    var latest: List<Exemplar?> = []
     var total = 0
     var sum = 0.0
 
@@ -84,7 +110,18 @@ pub shared class Histogram(
         }
         total += 1
         sum += v
+        let exemplar = exemplarNow(v)
+        if exemplar != null {
+            while latest.count <= buckets.count {
+                latest.add(null)
+            }
+            latest[i] = exemplar
+        }
     }
+
+    // The exemplar of each bucket, the one past the last bound included;
+    // empty when no observation was made in a span.
+    pub get exemplars: List<Exemplar?> = latest
 
     // Observes a duration in seconds.
     pub fun record(d: Duration) {
@@ -115,12 +152,211 @@ fun zeros(n: Int): List<Int> {
     return out
 }
 
-// The kind of a metric.
-pub enum MetricKind { Counter, Gauge, Histogram }
+// The quantiles a summary gives unless told others.
+pub fun defaultQuantiles(): List<f64> = [0.5, 0.9, 0.99]
 
-// One metric at one moment: a counter's `count`, a gauge's `value`, or a
-// histogram's `count`, sum (`value`), bucket `bounds` and the
-// `cumulative` count at or below each bound.
+// How much wider each bucket of a summary is than the one before: a
+// quantile is within 1% of the observation it stands for.
+const SUMMARY_GROWTH: f64 = 1.02
+// Added to the number of a summary's bucket, so that buckets of negative
+// observations have negative keys and all keys sort as their values.
+const SUMMARY_SHIFT: Int = 1000000
+// The parts of a summary's window: every fifth of `maxAge`, the oldest
+// fifth of the observations is forgotten.
+const SUMMARY_PARTS: Int = 5
+
+// Observations summed up by quantiles over the last `maxAge`, each within
+// 1% of the exact one, in memory that depends on the spread of the values
+// and not on their number. A histogram's quantiles can be added over
+// several instances, a summary's cannot.
+pub shared class Summary(
+    pub name: String,
+    pub help: String = "",
+    pub labels: List<(String, String)> = [],
+    pub quantiles: List<f64> = defaultQuantiles(),
+    pub maxAge: Duration = 10min,
+) {
+    // The counts by bucket of each part of the window, the newest last.
+    var parts: List<Map<Int, Int>> = [Map()]
+    var turned = __monotonicNanos()
+    var total = 0
+    var sum = 0.0
+
+    pub fun observe(v: f64) {
+        turn()
+        let key = summaryKey(v)
+        var newest = parts[parts.count - 1]
+        newest[key] = (newest.get(key) ?? 0) + 1
+        parts[parts.count - 1] = newest
+        total += 1
+        sum += v
+    }
+
+    // Observes a duration in seconds.
+    pub fun record(d: Duration) {
+        observe(d.toSeconds())
+    }
+
+    // The count and the sum of every observation, the forgotten ones
+    // included, as Prometheus' summaries give them.
+    pub get count: Int = total
+
+    pub get sumOfValues: f64 = sum
+
+    // Each quantile with its value now; NaN when the window is empty.
+    pub fun values(): List<(f64, f64)> {
+        turn()
+        var merged: Map<Int, Int> = Map()
+        var n = 0
+        for part in parts {
+            for (key, c) in part {
+                merged[key] = (merged.get(key) ?? 0) + c
+                n += c
+            }
+        }
+        let keys = merged.keys.sorted()
+        var out: List<(f64, f64)> = []
+        for q in quantiles {
+            // The observation of this rank, counted from 1.
+            let rank = clamp(Int((q * f64(n)).ceil()), 1, if n > 0 { n } else { 1 })
+            var seen = 0
+            var at = 0.0 / 0.0
+            for key in keys {
+                seen += merged.get(key) ?? 0
+                if seen >= rank {
+                    at = summaryValue(key)
+                    break
+                }
+            }
+            out.add((q, at))
+        }
+        return out
+    }
+
+    // Starts the parts of the window due since the last call.
+    fun turn() {
+        let part = maxAge.nanos / SUMMARY_PARTS
+        var due = if part > 0 { (__monotonicNanos() - turned) / part } else { 0 }
+        turned += due * part
+        due = if due > SUMMARY_PARTS { SUMMARY_PARTS } else { due }
+        for _ in 0..<due {
+            parts.add(Map())
+        }
+        if parts.count > SUMMARY_PARTS {
+            parts = parts.drop(parts.count - SUMMARY_PARTS)
+        }
+    }
+}
+
+// The bucket of `v`: 0 for zero and what is not a number.
+fun summaryKey(v: f64): Int {
+    let size = v.abs()
+    if not (size > 0.0) {
+        return 0
+    }
+    let bounded = if size > 1.0e300 { 1.0e300 } else { size }
+    let key = SUMMARY_SHIFT + Int((bounded.log() / SUMMARY_GROWTH.log()).ceil())
+    return if v < 0.0 { -key } else { key }
+}
+
+// The middle of a bucket, within 1% of every value in it.
+fun summaryValue(key: Int): f64 {
+    if key == 0 {
+        return 0.0
+    }
+    let n = (if key < 0 { -key } else { key }) - SUMMARY_SHIFT
+    let v = (f64(n) * SUMMARY_GROWTH.log()).exp() * 2.0 / (1.0 + SUMMARY_GROWTH)
+    return if key < 0 { -v } else { v }
+}
+
+// The most buckets a native histogram keeps: past them its buckets are
+// joined two by two.
+const NATIVE_BUCKETS: Int = 160
+
+// What a native histogram counted: bucket `i` of `positive` holds the
+// observations up to `base^i` and above `base^(i-1)`, where `base` is 2 to
+// the power 2^-`schema`; `negative` the same of their opposites, and
+// `zeros` those of 0.
+pub value NativeBuckets(pub schema: Int, pub zeros: Int, pub positive: List<(Int, Int)>, pub negative: List<(Int, Int)>)
+
+// A histogram without bounds to choose (Prometheus' native histogram,
+// OpenTelemetry's exponential one): its buckets grow by 9%, and are joined
+// two by two when the observations spread over more than 160 of them. It
+// is sent whole in the protobuf format and by OpenTelemetry; the text
+// formats, which have no place for it, get its count and sum.
+pub shared class NativeHistogram(pub name: String, pub help: String = "", pub labels: List<(String, String)> = []) {
+    var schema = 3
+    var positive: Map<Int, Int> = Map()
+    var negative: Map<Int, Int> = Map()
+    var zeros = 0
+    var total = 0
+    var sum = 0.0
+    var latest: Exemplar? = null
+
+    pub fun observe(v: f64) {
+        total += 1
+        sum += v
+        latest = exemplarNow(v) ?? latest
+        let size = v.abs()
+        if not (size > 0.0) {
+            zeros += 1
+            return
+        }
+        let bounded = if size > 1.0e300 { 1.0e300 } else { size }
+        let at = Int((bounded.log2() * 2.0.pow(f64(schema))).ceil())
+        if v > 0.0 {
+            positive[at] = (positive.get(at) ?? 0) + 1
+        } else {
+            negative[at] = (negative.get(at) ?? 0) + 1
+        }
+        while positive.count + negative.count > NATIVE_BUCKETS and schema > -4 {
+            schema -= 1
+            positive = joinedBuckets(positive)
+            negative = joinedBuckets(negative)
+        }
+    }
+
+    // Observes a duration in seconds.
+    pub fun record(d: Duration) {
+        observe(d.toSeconds())
+    }
+
+    pub get count: Int = total
+
+    pub get sumOfValues: f64 = sum
+
+    pub get exemplar: Exemplar? = latest
+
+    pub fun buckets(): NativeBuckets = NativeBuckets(schema, zeros, inOrder(positive), inOrder(negative))
+}
+
+fun joinedBuckets(buckets: Map<Int, Int>): Map<Int, Int> {
+    var out: Map<Int, Int> = Map()
+    for (at, n) in buckets {
+        let to = (at + 1) >> 1
+        out[to] = (out.get(to) ?? 0) + n
+    }
+    return out
+}
+
+fun inOrder(buckets: Map<Int, Int>): List<(Int, Int)> {
+    var out: List<(Int, Int)> = []
+    for at in buckets.keys.sorted() {
+        out.add((at, buckets.get(at) ?? 0))
+    }
+    return out
+}
+
+// The kind of a metric. An `Info` is a gauge that is always 1 and says
+// something by its labels, such as a version.
+pub enum MetricKind { Counter, Gauge, Histogram, Summary, Native, Info }
+
+// One metric at one moment: a counter's `count` (its `value` when that
+// has a fraction), a gauge's `value`, a histogram's `count`, sum
+// (`value`), bucket `bounds` and the `cumulative` count at or below each
+// bound, a summary's `count`, sum and `quantiles`, or a native histogram's
+// `count`, sum and `native` buckets. `exemplars` holds one for each bucket
+// of a histogram, else the metric's own.
 pub value MetricSnapshot(
     pub kind: MetricKind,
     pub name: String,
@@ -130,6 +366,9 @@ pub value MetricSnapshot(
     pub value: f64 = 0.0,
     pub bounds: List<f64> = [],
     pub cumulative: List<Int> = [],
+    pub quantiles: List<(f64, f64)> = [],
+    pub native: NativeBuckets? = null,
+    pub exemplars: List<Exemplar?> = [],
 )
 
 // The metrics of a program, by name and labels.
@@ -137,6 +376,10 @@ pub shared class Registry() {
     var counters: Map<String, Counter> = Map()
     var gauges: Map<String, Gauge> = Map()
     var histograms: Map<String, Histogram> = Map()
+    var summaries: Map<String, Summary> = Map()
+    var natives: Map<String, NativeHistogram> = Map()
+    // The help and labels of each `info`.
+    var infos: Map<String, (String, List<(String, String)>)> = Map()
     // The names in the order they were first registered, with their kind.
     var order: List<(String, String)> = []
     // Whether `render` and `snapshot` add the runtime's counters.
@@ -191,6 +434,44 @@ pub shared class Registry() {
         return h
     }
 
+    pub fun summary(name: String, help: String = "", labels: List<(String, String)> = [], quantiles: List<f64> = defaultQuantiles(), maxAge: Duration = 10min): Summary {
+        let key = keyOf(name, labels)
+        let found = summaries.get(key)
+        if found != null {
+            return found
+        }
+        claim(name, "summary")
+        let s = Summary(name, help, labels, quantiles, maxAge)
+        summaries[key] = s
+        order.add((key, "summary"))
+        return s
+    }
+
+    pub fun nativeHistogram(name: String, help: String = "", labels: List<(String, String)> = []): NativeHistogram {
+        let key = keyOf(name, labels)
+        let found = natives.get(key)
+        if found != null {
+            return found
+        }
+        claim(name, "native histogram")
+        let h = NativeHistogram(name, help, labels)
+        natives[key] = h
+        order.add((key, "native histogram"))
+        return h
+    }
+
+    // Says something of the program by labels, such as its version; `name`
+    // ends in `_info`.
+    pub fun info(name: String, labels: List<(String, String)>, help: String = "") {
+        require(name.endsWith("_info"), "the name of an info metric ends in `_info`: `$name`")
+        let key = keyOf(name, labels)
+        if not infos.containsKey(key) {
+            claim(name, "info")
+            order.add((key, "info"))
+        }
+        infos[key] = (help, labels)
+    }
+
     // Fails when `name` is already a metric of another kind.
     fun claim(name: String, kind: String) {
         for (key, k) in order {
@@ -204,66 +485,16 @@ pub shared class Registry() {
     // order the names were first registered. Reading the runtime's
     // counters takes a moment under the lock, which only scrapes share.
     @ParksLocked
-    pub fun render(): String {
-        let out = StringBuilder()
-        var done: Set<String> = Set()
-        for (key, kind) in order {
-            let name = nameOf(key)
-            if done.contains(name) {
-                continue
-            }
-            done.add(name)
-            var helpText = ""
-            for (other, k) in order {
-                if k == kind and nameOf(other) == name {
-                    let h = helpOf(kind, other)
-                    if not h.isEmpty {
-                        helpText = h
-                    }
-                }
-            }
-            if not helpText.isEmpty {
-                out.append("# HELP $name ${escapeHelp(helpText)}\n")
-            }
-            out.append("# TYPE $name $kind\n")
-            for (other, k) in order {
-                if k != kind or nameOf(other) != name {
-                    continue
-                }
-                match kind {
-                    "counter" -> {
-                        let c = counters.get(other) ?? continue
-                        out.append("$name${labelText(c.labels, "")} ${c.value}\n")
-                    }
-                    "gauge" -> {
-                        let g = gauges.get(other) ?? continue
-                        out.append("$name${labelText(g.labels, "")} ${number(g.value)}\n")
-                    }
-                    _ -> {
-                        let h = histograms.get(other) ?? continue
-                        let cumulative = h.cumulative
-                        for i in 0..<h.buckets.count {
-                            out.append("${name}_bucket${labelText(h.labels, number(h.buckets[i]))} ${cumulative[i]}\n")
-                        }
-                        out.append("${name}_bucket${labelText(h.labels, "+Inf")} ${h.count}\n")
-                        out.append("${name}_sum${labelText(h.labels, "")} ${number(h.sumOfValues)}\n")
-                        out.append("${name}_count${labelText(h.labels, "")} ${h.count}\n")
-                    }
-                }
-            }
-        }
-        if withRuntime {
-            out.append(renderPoints(runtimePoints(rt.stats())))
-        }
-        return out.build()
-    }
+    pub fun render(): String = renderPoints(snapshot())
 
-    // The help text of the metric under `key`.
-    fun helpOf(kind: String, key: String): String = match kind {
-        "counter" -> counters.get(key)?.help ?? ""
-        "gauge" -> gauges.get(key)?.help ?? ""
-        _ -> histograms.get(key)?.help ?? ""
-    }
+    // The same in OpenMetrics, with the exemplars (`formats.dovy`).
+    @ParksLocked
+    pub fun renderOpenMetrics(): String = openMetrics(snapshot())
+
+    // The same in Prometheus' protobuf format, the only one that carries
+    // native histograms whole.
+    @ParksLocked
+    pub fun renderProtobuf(): Bytes = protobuf(snapshot())
 
     // Every metric as it is now, in the order they were registered, for
     // exporters such as OpenTelemetry's.
@@ -274,11 +505,25 @@ pub shared class Registry() {
             match kind {
                 "counter" -> {
                     let c = counters.get(key) ?? continue
-                    out.add(MetricSnapshot(MetricKind.Counter, c.name, c.help, c.labels, count = c.value))
+                    let e = c.exemplar
+                    out.add(MetricSnapshot(MetricKind.Counter, c.name, c.help, c.labels, count = c.value, exemplars = if e != null { [e] } else { [] }))
                 }
                 "gauge" -> {
                     let g = gauges.get(key) ?? continue
                     out.add(MetricSnapshot(MetricKind.Gauge, g.name, g.help, g.labels, value = g.value))
+                }
+                "summary" -> {
+                    let s = summaries.get(key) ?? continue
+                    out.add(MetricSnapshot(MetricKind.Summary, s.name, s.help, s.labels, count = s.count, value = s.sumOfValues, quantiles = s.values()))
+                }
+                "native histogram" -> {
+                    let h = natives.get(key) ?? continue
+                    let e = h.exemplar
+                    out.add(MetricSnapshot(MetricKind.Native, h.name, h.help, h.labels, count = h.count, value = h.sumOfValues, native = h.buckets(), exemplars = if e != null { [e] } else { [] }))
+                }
+                "info" -> {
+                    let (help, labels) = infos.get(key) ?? continue
+                    out.add(MetricSnapshot(MetricKind.Info, nameOf(key), help, labels, value = 1.0))
                 }
                 _ -> {
                     let h = histograms.get(key) ?? continue
@@ -292,6 +537,7 @@ pub shared class Registry() {
                             value = h.sumOfValues,
                             bounds = h.buckets,
                             cumulative = h.cumulative,
+                            exemplars = h.exemplars,
                         ),
                     )
                 }
@@ -308,6 +554,9 @@ pub shared class Registry() {
         counters = Map()
         gauges = Map()
         histograms = Map()
+        summaries = Map()
+        natives = Map()
+        infos = Map()
         order = []
         withRuntime = false
     }
@@ -327,7 +576,7 @@ fun nameOf(key: String): String {
 }
 
 // `{method="GET",le="0.5"}`, or nothing without labels.
-fun labelText(labels: List<(String, String)>, le: String): String {
+internal fun labelText(labels: List<(String, String)>, le: String): String {
     if labels.isEmpty and le.isEmpty {
         return ""
     }
@@ -341,12 +590,12 @@ fun labelText(labels: List<(String, String)>, le: String): String {
     return "{${parts.join(",")}}"
 }
 
-fun escapeLabel(text: String): String = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+internal fun escapeLabel(text: String): String = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
 
-fun escapeHelp(text: String): String = text.replace("\\", "\\\\").replace("\n", "\\n")
+internal fun escapeHelp(text: String): String = text.replace("\\", "\\\\").replace("\n", "\\n")
 
 // A number as Prometheus reads it: whole numbers without a fraction.
-fun number(v: f64): String {
+internal fun number(v: f64): String {
     let text = "$v"
     return if text.endsWith(".0") { text.dropLast(2) } else { text }
 }
@@ -364,6 +613,16 @@ pub fun gauge(name: String, help: String = "", labels: List<(String, String)> = 
 
 pub fun histogram(name: String, help: String = "", labels: List<(String, String)> = [], buckets: List<f64> = defaultBuckets()): Histogram =
     registry.histogram(name, help, labels, buckets)
+
+pub fun summary(name: String, help: String = "", labels: List<(String, String)> = [], quantiles: List<f64> = defaultQuantiles(), maxAge: Duration = 10min): Summary =
+    registry.summary(name, help, labels, quantiles, maxAge)
+
+pub fun nativeHistogram(name: String, help: String = "", labels: List<(String, String)> = []): NativeHistogram =
+    registry.nativeHistogram(name, help, labels)
+
+pub fun info(name: String, labels: List<(String, String)>, help: String = "") {
+    registry.info(name, labels, help)
+}
 
 // Runs `body` and records how long it took, in seconds, in the histogram
 // `name` of the program's registry: the function form of `@Timed`.
@@ -425,6 +684,7 @@ pub fun runtimePoints(stats: RuntimeStats): List<MetricSnapshot> {
     gaugeOf(&out, "dovy_memory_live_blocks", "Heap blocks alive.", f64(m.liveBlocks))
     gaugeOf(&out, "dovy_memory_live_bytes", "Bytes of the heap blocks alive.", f64(m.liveBytes))
     gaugeOf(&out, "dovy_memory_chunk_bytes", "Bytes the allocator took from the system for small blocks.", f64(m.chunkBytes))
+    countOf(&out, "dovy_memory_returned_bytes_total", "Bytes of large blocks given back to the system.", m.returnedBytes)
     var first = true
     for c in m.classes {
         let help = if first { "Heap blocks allocated, by block size; 0 for blocks larger than the size classes." } else { "" }
@@ -494,17 +754,34 @@ pub fun runtimePoints(stats: RuntimeStats): List<MetricSnapshot> {
     gaugeOf(&out, "dovy_scheduler_io_threads", "Threads running blocking calls.", f64(s.ioThreads))
     gaugeOf(&out, "dovy_scheduler_fd_waiting", "Fibers waiting for a socket or file.", f64(s.fdWaiting))
 
+    countOf(&out, "dovy_foreign_calls_total", "Calls of foreign code run on a carrier.", s.foreignCalls)
+    gaugeOf(&out, "dovy_foreign_call_seconds_total", "Time spent in foreign code, in seconds.", s.foreignTime.toSeconds(), counter = true)
+
     let l = stats.locks
     countOf(&out, "dovy_lock_waits_total", "Waits for the lock of a shared object.", l.waits)
     gaugeOf(&out, "dovy_lock_wait_seconds_total", "Time spent waiting for the locks of shared objects, in seconds.", l.waitTime.toSeconds(), counter = true)
     countOf(&out, "dovy_lock_condition_waits_total", "Waits on a condition: channels, sync collections, await.", l.conditionWaits)
+    let kinds = [("lock", l.waits, l.waitTime), ("channel", l.channels.waits, l.channels.time), ("condition", l.conditions.waits, l.conditions.time), ("task", l.tasks.waits, l.tasks.time)]
+    first = true
+    for (kind, waits, _) in kinds {
+        countOf(&out, "dovy_waits_total", if first { "Waits of fibers, by what they waited for." } else { "" }, waits, [("kind", kind)])
+        first = false
+    }
+    first = true
+    for (kind, _, time) in kinds {
+        gaugeOf(&out, "dovy_wait_seconds_total", if first { "Time fibers waited, in seconds, by what they waited for." } else { "" }, time.toSeconds(), labels = [("kind", kind)], counter = true)
+        first = false
+    }
+    countOf(&out, "dovy_atomic_retries_total", "Turns of an Atomic's loop undone by another fiber's change.", l.atomicRetries)
 
     let i = stats.io
     countOf(&out, "dovy_io_read_bytes_total", "Bytes read from files and sockets.", i.bytesRead)
     countOf(&out, "dovy_io_written_bytes_total", "Bytes written to files and sockets.", i.bytesWritten)
     countOf(&out, "dovy_io_reactor_wakeups_total", "Fibers woken when their socket or file was ready.", i.reactorWakeups)
 
-    gaugeOf(&out, "dovy_build_info", "The version of Dovy the program was built with, and its target.", 1.0, labels = [("version", stats.build.version), ("target", stats.build.target)])
+    let b = stats.build
+    let built = [("version", b.version), ("target", b.target), ("profile", b.profile), ("backend", b.backend)]
+    out.add(MetricSnapshot(MetricKind.Info, "dovy_build_info", "The version of Dovy the program was built with, its target, profile and backend.", built, value = 1.0))
     return out
 }
 
@@ -525,34 +802,6 @@ fun countOf(out: inout List<MetricSnapshot>, name: String, help: String, n: Int,
 // A gauge, or with `counter` a total that is not a whole number (seconds).
 fun gaugeOf(out: inout List<MetricSnapshot>, name: String, help: String, v: f64, labels: List<(String, String)> = [], counter: Bool = false) {
     out.add(MetricSnapshot(if counter { MetricKind.Counter } else { MetricKind.Gauge }, name, help, labels, count = Int(v.floor()), value = v))
-}
-
-// Metrics in the Prometheus text format, each name's `# HELP` and
-// `# TYPE` before its first sample; a counter's sample is its `value`
-// when that has a fraction, else its `count`.
-pub fun renderPoints(points: List<MetricSnapshot>): String {
-    let out = StringBuilder()
-    var done: Set<String> = Set()
-    for p in points {
-        if not done.contains(p.name) {
-            done.add(p.name)
-            if not p.help.isEmpty {
-                out.append("# HELP ${p.name} ${escapeHelp(p.help)}\n")
-            }
-            let kind = match p.kind {
-                MetricKind.Counter -> "counter"
-                MetricKind.Gauge -> "gauge"
-                MetricKind.Histogram -> "histogram"
-            }
-            out.append("# TYPE ${p.name} $kind\n")
-        }
-        let sample = match p.kind {
-            MetricKind.Counter -> if p.value != 0.0 { number(p.value) } else { "${p.count}" }
-            _ -> number(p.value)
-        }
-        out.append("${p.name}${labelText(p.labels, "")} $sample\n")
-    }
-    return out.build()
 }
 
 // Records the duration of each call, in seconds, in the histogram named

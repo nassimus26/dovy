@@ -47,6 +47,7 @@ internal fun dumpChecked(cx: Collected, packages: List<String>, project: Bool, i
         }
         f += 1
     }
+    expandLate(ck)
     sharedFields(ck)
     // As `after_bodies`: a single file is a library, with no `main`.
     let needsMain = project and not cx.library

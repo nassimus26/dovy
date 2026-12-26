@@ -60,6 +60,7 @@ stopped: the script's calls nested deeper than its limit (100)
 | `ScriptHost(api, apis, allow, limits, root, engine)` | The engine with what scripts may use: the host's API (one `ScriptApi`, or several in `apis`), the packages and files in `allow`, the limits of each call, the folder file grants are relative to, and which interpreter runs them (`Engine.Auto` by default) |
 | `host.load(path)`, `host.compile(name, source)` | Parses and checks a script: `Ok(Script)`, or `Err(ScriptError)` listing every problem by file and line. Checked scripts are kept by source, so loading the same source again costs nothing |
 | `host.check(source)` | The problems alone, for an editor inside the application |
+| `host.complete(source, offset)` | What may be written at that byte of a script, for the same editor: the functions of your API after `crm.`, an enum's cases, the names in reach elsewhere. It works on a script that does not parse yet |
 | `host.eval(expression, vars)` | One expression with named inputs: formulas, filters, computed fields |
 | `script.call(name, args)`, `script.run()` | Calls a function of the script, or runs its top-level statements: `Ok(ScriptValue)` or `Err(ScriptFailure)` |
 | `host.watch(dir)`, `folder.refresh()` | Every `.dovy` file of a folder, reloaded when it changes; a new version that does not check leaves the old one in use |

@@ -133,6 +133,8 @@ pub struct AnnotationDef {
     /// `@Switchable`: whether its uses are on when the configuration does
     /// not say (13.6).
     pub switch: Option<bool>,
+    /// The keys of `[annotations]` that name it, when it has a switch.
+    pub switch_names: Vec<String>,
 }
 
 /// What a constraint declared as `Constraint<T>` checks: a `T`, or any
@@ -494,6 +496,11 @@ pub struct Hir {
     /// What is wrong in `[annotations]` of the configuration, which is not
     /// a source file: the command reports it.
     pub switch_problems: Vec<String>,
+    /// The methods left out of an annotation of their type, and by what:
+    /// `@Unwrapped`, or `only` or `except` of the annotation (13.6).
+    pub exempt: Vec<(FuncId, AnnId, &'static str)>,
+    /// The files of the standard library, the prelude's among them.
+    pub std_files: Vec<usize>,
     /// Every route of the program's controllers and who may call it
     /// (24.12), for `dovy explain security`.
     pub ruled_routes: Vec<RuledRoute>,
@@ -509,6 +516,10 @@ pub struct Hir {
     pub eq_methods: std::collections::HashMap<AdtId, (FuncId, FuncId)>,
     /// The generated `compare(other)` of each type with `@Derive(Ord)`.
     pub ord_methods: std::collections::HashMap<AdtId, FuncId>,
+    /// The expansions of the reflective members a call finds through a
+    /// trait or a method table (chapter 13.5), by the member and the types
+    /// it is expanded for: what runs in place of that instance.
+    pub late: std::collections::HashMap<(FuncId, Vec<Ty>), FuncId>,
     /// The types with `@Derive(Default)`: they get `static fun default()`.
     pub derive_default: Vec<(AdtId, Span)>,
     /// Warnings, such as unused imports: they do not stop the build.

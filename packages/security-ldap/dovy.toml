@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Signing in against an LDAP directory or Active Directory (chapter 24.12,
+# roadmap 7.5).
+[package]
+name = "security_ldap"
+version = "0.1.0"
+description = "Sign-in against LDAP directories and Active Directory, with groups as roles"
+keywords = ["security", "ldap", "active-directory", "authentication"]
+license = "MIT OR Apache-2.0"

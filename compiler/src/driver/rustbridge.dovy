@@ -198,6 +198,26 @@ internal class RsToolchain(pub cargo: String, pub rustc: String) {
         }
         return (rustup, all)
     }
+
+    // Cargo building the crates under `dir` once they are fetched. Their
+    // build scripts and procedural macros run with it, so it has no
+    // network and, on macOS, writes only there (12.11).
+    pub fun confined(args: List<String>, dir: String): (String, List<String>) {
+        let (program, own) = command(cargo, args)
+        let all = sandboxed(prepended([program], own), dir, cargoState())
+        return (all[0], all.drop(1))
+    }
+}
+
+// The files with which Cargo locks its cache and notes what it used, which
+// it writes when offline too.
+fun cargoState(): List<String> {
+    let home = os.env("CARGO_HOME") ?? joinPath(os.env("HOME") ?? return [], ".cargo")
+    let real = os.run("/bin/pwd", ["-P"], dir = home).ok() ?? return []
+    if not real.success {
+        return []
+    }
+    return [".package-cache", ".package-cache-mutate", ".global-cache", ".global-cache-journal"].map({ f -> joinPath(real.stdout.trim(), f) })
 }
 
 fun baseName(path: String): String {
@@ -331,6 +351,48 @@ fun rsBridgeManifest(deps: List<(String, JsonValue)>): String {
     }
     return "# Written by `dovy` for `import rust` (chapter 15.4): the program's bridge to its Rust crates.\n[package]\nname = \"$RS_BRIDGE\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"src/lib.rs\"\ncrate-type = [\"staticlib\"]\n\n[dependencies]\n${lines.build()}\n[profile.release]\npanic = \"unwind\"\nopt-level = 3\ndebug = false\nincremental = false\n\n# A workspace of its own, whatever lies above it.\n[workspace]\n"
 }
+
+// A crate the bridge itself calls (Tokio, serde) as it depends on it: the
+// name it goes by, and its line of the manifest. The program's own entry
+// when it has one, whose source it must share.
+fun rsOwnEntry(deps: List<(String, JsonValue)>, name: String, feature: String): (String, String) {
+    var key = name
+    var parts = ["version = \"1\""]
+    var features: List<String> = []
+    for (k, v) in deps {
+        match v {
+            JsonValue.Object(members) -> {
+                if (stringOf(memberOf(members, "package")) ?? k) == name {
+                    key = k
+                    parts = []
+                    for m in sortedMembers(members) {
+                        if m.key != "features" {
+                            parts.add("${rsTomlKey(m.key)} = ${rsInline(m.value)}")
+                        }
+                    }
+                    match memberOf(members, "features") {
+                        JsonValue.Array(items) -> {
+                            for x in items {
+                                features.add(rsInline(x))
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+            }
+            else -> {
+                if k == name {
+                    parts = ["version = ${rsInline(v)}"]
+                }
+            }
+        }
+    }
+    features.add("\"$feature\"")
+    return (key, "${rsTomlKey(key)} = { ${parts.join(", ")}, features = [${features.join(", ")}] }\n")
+}
+
+// Whether version 1 of the crate `name` is in the graph Cargo resolved.
+fun rsUses(graph: String, name: String): Bool = graph.contains("{\"name\":\"$name\",\"version\":\"1.")
 
 // The packages of a `Cargo.lock` as the `rust` entries of `dovy.lock`
 // (`lock_entries`), the bridge crate left out.
@@ -644,9 +706,30 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             rsWriteIfChanged(libRs, "")?
         }
         // Resolve: Cargo completes the lock with what the manifests add.
-        match rsWith(tc, tc.cargo, rsCat(["metadata", "--format-version", "1"], offlineArgs), bridge, env, "`cargo metadata`") {
+        let resolve = rsCat(["metadata", "--format-version", "1"], offlineArgs)
+        let graph = match rsWith(tc, tc.cargo, resolve, bridge, env, "`cargo metadata`") {
+            Ok(g) -> g
             Err(e) -> return Err("$wrap$e")
-            else -> {}
+        }
+        // What the bridge calls itself, when the crates use it: Tokio, to run
+        // what they start on it, and serde, for Dovy's types.
+        let serde = if rsUses(graph, "serde") { "serde" } else { "serde_core" }
+        var ownArgs: List<String> = []
+        var ownLines = ""
+        for (option, name, feature) in [("-tokio", "tokio", "rt-multi-thread"), ("-serde", serde, "std")] {
+            if rsUses(graph, name) {
+                let (key, line) = rsOwnEntry(deps, name, feature)
+                ownArgs.add(option)
+                ownArgs.add(rsCrateName(key))
+                ownLines += line
+            }
+        }
+        if ownLines != "" {
+            rsWriteIfChanged(joinPath(bridge, "Cargo.toml"), "$manifestText\n[target.'cfg(all())'.dependencies]\n$ownLines")?
+            match rsWith(tc, tc.cargo, resolve, bridge, env, "`cargo metadata`") {
+                Err(e) -> return Err("$wrap$e")
+                else -> {}
+            }
         }
         // Each imported crate's API, as rustdoc's JSON.
         var docs: Map<String, String> = [:]
@@ -668,12 +751,13 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
                     }
                 }
             }
-            var args = rsCat(["rustdoc", "--locked", "--lib", "-p", package], offlineArgs)
+            var args = ["rustdoc", "--locked", "--lib", "-p", package, "--offline"]
             if cross {
                 args = rsCat(args, ["--target", triple])
             }
             args = rsCat(args, ["--", "-Z", "unstable-options", "--output-format", "json"])
-            match rsWith(tc, tc.cargo, args, bridge, docEnv, "reading the API of the crate `$key` with rustdoc") {
+            let (docProg, docArgs) = tc.confined(args, dir)
+            match rsRun(docProg, docArgs, bridge, docEnv, "reading the API of the crate `$key` with rustdoc") {
                 Err(e) -> return Err("$wrap$e")
                 else -> {}
             }
@@ -695,6 +779,9 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             Err(e) -> return Err("$wrap$e")
         }
         var genArgs = ["-out", dir]
+        for a in ownArgs {
+            genArgs.add(a)
+        }
         for (t, p) in wanted {
             let key = crateOf[t] ?? ""
             let cut = t.__find("::", 0)
@@ -716,12 +803,12 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         rsWriteIfChanged(libRs, code)?
         // The bridge, as a static library. Without colors, whatever
         // `CARGO_TERM_COLOR` says: a line of the output is read below.
-        var buildArgs = rsCat(["rustc", "--color", "never", "--locked", "--release", "--lib"], offlineArgs)
+        var buildArgs = ["rustc", "--color", "never", "--locked", "--release", "--lib", "--offline"]
         if cross {
             buildArgs = rsCat(buildArgs, ["--target", triple])
         }
         buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs"])
-        let (prog, all) = tc.command(tc.cargo, buildArgs)
+        let (prog, all) = tc.confined(buildArgs, dir)
         var built = match os.run(prog, all, dir = bridge, env = env) {
             Ok(o) -> o
             Err(e) -> return Err("${wrap}cannot run cargo: ${e.message}")
@@ -757,7 +844,8 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             }
         }
         if not built.success {
-            return Err("${wrap}building the Rust crates failed:\n${built.stderr.trimEnd()}")
+            let why = if built.stderr.contains("custom build command") then "\nnote: the build scripts of crates run with no network (12.11)" else ""
+            return Err("${wrap}building the Rust crates failed:\n${built.stderr.trimEnd()}$why")
         }
         var native = ""
         for l in built.stderr.lines() {
@@ -767,7 +855,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             }
         }
         let libDir = if cross then joinPath(joinPath(targetDir, triple), "release") else joinPath(targetDir, "release")
-        match rsPrelink(joinPath(libDir, "lib$RS_BRIDGE.a"), object, triple, cross) {
+        match rsPrelink(joinPath(libDir, "lib$RS_BRIDGE.a"), object, triple, cross, code) {
             Err(e) -> return Err("$wrap$e")
             else -> {}
         }
@@ -822,11 +910,129 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
 // The bridge's static library as one relocatable object exporting only
 // the bridge's functions (`prelink`): its copy of Rust's standard library
 // stays inside it, beside the Dovy runtime's own Rust code.
-fun rsPrelink(archive: String, object: String, triple: String, cross: Bool): Result<Unit, String> {
+fun rsBindPackage(module: String, name: String?, out: String?): Result<String, String> {
+    var known = module != ""
+    for c in module.chars() {
+        if not (c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_' or c == ':') {
+            known = false
+        }
+    }
+    if not known {
+        return Err("`$module` is not a Rust crate or module: write `serde_json` or `regex::bytes`")
+    }
+    let root = rsProjectOf(joinPath(absolute("."), "dovy.toml")) ?? return Err("`dovy bind rust` reads the crates of a project: run it in one, with the crate in [rust-dependencies]")
+    let parts = module.split("::")
+    let pkg = name ?? parts[parts.count - 1]
+    var valid = pkg != "" and not (pkg.__byte(0) >= 48 and pkg.__byte(0) <= 57)
+    for c in pkg.chars() {
+        if not (c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_') {
+            valid = false
+        }
+    }
+    if not valid {
+        return Err("`$pkg` cannot name a package: use letters, digits and `_`")
+    }
+    let dir = out ?? joinPath("bindings", pkg)
+    // A program that only imports it, built beside the project's own builds.
+    let work = joinPath(joinPath(root, "target"), "bind")
+    let unit = BuildUnit("bind")
+    unit.outDir = joinPath(work, ".dovy-build")
+    let file = SourceFile(joinPath(work, "bind.dovy"), "import rust \"$module\"\n", "")
+    file.script = true
+    unit.files.add(file)
+    addRustBindings(unit)?
+    for f in unit.files {
+        if f.generated {
+            match fs.createDir(dir, parents = true) {
+                Err(e) -> return Err("cannot create $dir: ${e.message}")
+                else   -> {}
+            }
+            let packageFile = joinPath(dir, "$pkg.dovy")
+            match fs.writeText(packageFile, f.text) {
+                Err(e) -> return Err("cannot write $packageFile: ${e.message}")
+                else   -> {}
+            }
+            var left = 0
+            for l in f.text.lines() {
+                if l.startsWith("// - `") {
+                    left += 1
+                }
+            }
+            return Ok("Wrote $packageFile from the Rust module $module ($left not bound, listed at the end of the package)")
+        }
+    }
+    return Err("nothing was bound for `$module`")
+}
+
+// `dovy bind rust CRATE[::module]`: write the package `import rust` makes
+// for a crate of the project's `[rust-dependencies]` to `bindings/<name>`
+// (`-o`), to read it or to start a curated wrapper from.
+internal fun rustBindCommand(args: List<String>): Int {
+    var module = ""
+    var name: String? = null
+    var out: String? = null
+    var i = 2
+    while i < args.count {
+        let a = args[i]
+        if (a == "--as" or a == "-o" or a == "--out") and i + 1 < args.count {
+            if a == "--as" {
+                name = args[i + 1]
+            } else {
+                out = args[i + 1]
+            }
+            i += 1
+        } else {
+            module = a
+        }
+        i += 1
+    }
+    match rsBindPackage(module, name, out) {
+        Ok(done) -> {
+            print(done)
+            return 0
+        }
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// The C functions the bridge's code defines, `dovyrs_*`.
+fun rsExported(code: String): List<String> {
+    var names: List<String> = []
+    let start = "pub extern \"C\" fn "
+    for line in code.lines() {
+        if line.startsWith(start) {
+            let rest = line.__slice(start.byteCount, line.byteCount)
+            let name = rest.split("(")[0].split("<")[0].trim()
+            if name.startsWith("dovyrs_") {
+                names.add(name)
+            }
+        }
+    }
+    return names
+}
+
+fun rsPrelink(archive: String, object: String, triple: String, cross: Bool, code: String): Result<Unit, String> {
     if triple.contains("apple") {
-        // Apple's linker hides what `-exported_symbol` does not name.
+        // Apple's linker hides what the list does not name. It also takes
+        // the list as what is needed: only the archive's members the bridge
+        // reaches come in, not the compiler's builtins written in assembly,
+        // which would keep the program's linker from leaving out a function
+        // that nothing calls (their code is not in sections of its own).
+        let names = rsExported(code)
+        if names.isEmpty {
+            return Err("the Rust bridge has no functions")
+        }
+        let list = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.exports" else "$object.exports"
+        let text = names.map { "_$it\n" }.join("")
+        match fs.writeText(list, text) {
+            Err(e) -> return Err("cannot write $list: ${e.message}")
+            else -> {}
+        }
         let arch = if triple.startsWith("aarch64") then "arm64" else "x86_64"
-        rsRun(os.env("DOVY_LINKER") ?? "cc", ["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbol,_dovyrs_*", "-Wl,-force_load,$archive", "-o", object], "", [:], "linking the Rust bridge")?
+        rsRun(os.env("DOVY_LINKER") ?? "cc", ["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbols_list,$list", archive, "-o", object], "", [:], "linking the Rust bridge")?
         return Ok(Unit)
     }
     let whole = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.whole.o" else "$object.whole.o"

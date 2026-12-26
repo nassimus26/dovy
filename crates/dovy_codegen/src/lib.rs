@@ -288,3 +288,15 @@ pub const PREEMPT_SYMBOL: &str = "dovy_rt_preempt";
 /// The symbol the runtime looks the trace table up by: see the Cranelift
 /// backend's `trace` module for its layout.
 pub const TRACE_TABLE_SYMBOL: &str = "dovy_trace_table";
+
+/// How an object was built, in the last word of its trace table's header,
+/// for `runtime.stats()` (chapter 20.10): the backend ([`BUILT_CRANELIFT`],
+/// [`BUILT_LLVM`]; 3 is dovyc's own code generator), and
+/// [`BUILT_RELEASE`] added in a release build. 0 when unknown.
+pub fn built(backend: usize, opt: OptLevel) -> usize {
+    backend + if opt == OptLevel::Release { BUILT_RELEASE } else { 0 }
+}
+
+pub const BUILT_CRANELIFT: usize = 1;
+pub const BUILT_LLVM: usize = 2;
+pub const BUILT_RELEASE: usize = 16;

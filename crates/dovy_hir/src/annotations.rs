@@ -273,6 +273,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
         field: None,
         apply: None,
         switch: None,
+        switch_names: Vec::new(),
     });
     cx.insert_item(file, format!("@{name}"), Item::Annotation(id));
     if let Some(list) = parts {
