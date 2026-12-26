@@ -5366,6 +5366,16 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
   the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
 
+Embedded (23.8), row at 12%: `crates/dovy_cli/src/board.rs` (chips and the
+linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
+console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
+`rustup target add thumbv7em-none-eabi`,
+`DOVY_RUNTIME_TARGETS=thumbv7em-none-eabi`, `ld.lld` and `qemu-system-arm`;
+without them they are skipped, unless `DOVY_BOARD_REQUIRED` is set. Neither
+ci.yml nor release.yml carries the target: run the tests with a probe on
+linux-x64 after a change there. Next: fibers that wait (a stack each and a
+switch in PendSV), then `Volatile<T>` and `@Interrupt`.
+
 ### homebrew-core
 
 `dovy` is free in homebrew-core, but Homebrew's audit rejects repositories

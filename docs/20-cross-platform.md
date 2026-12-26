@@ -17,7 +17,8 @@ This guide covers the targets, building for another platform, what the language 
 | `wasm32-web` | WebAssembly for the browser | 🔄 Runs, from a release after 0.5.0 or a `dovy` built with its runtime |
 | `wasm32-wasi` | WebAssembly for WASI runtimes | 🎯 Next |
 | iOS, Android | Mobile, with Dovy-UI | 🎯 Planned |
-| Embedded | Boards and small devices (`embedded` and `freestanding` profiles) | 🎯 Planned |
+| `thumbv7em-none` | Cortex-M4 microcontrollers, with no operating system | 🔄 Runs in QEMU, from a `dovy` built with its runtime |
+| Other embedded targets | Cortex-M0, Cortex-M33 and RISC-V | 🎯 Planned |
 
 ## Building for another platform
 
