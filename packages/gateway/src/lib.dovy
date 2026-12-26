@@ -15,11 +15,12 @@
 // with the caller's id in `X-User-Id` and its roles in `X-User-Roles`; what
 // a client puts there itself is dropped.
 //
-// Bodies are read whole, up to the server's `maxBody`, and each request opens
-// a connection to its service. WebSockets are not passed on.
+// Bodies pass through as they arrive, both ways, over connections that are
+// kept for the next requests, and WebSockets are carried to their service.
+// The services are spoken to over HTTP/1.1.
 
 import http
-import http.{Headers, HttpError, HttpErrorKind, Request, Response, Router}
+import http.{Call, Exchange, Headers, HttpError, HttpErrorKind, Pool, Request, Response, Router}
 import resilience.{Breaker, CircuitState, RateLimiter}
 import security.{Principal, Routes, Rule}
 import sync.{ConcurrentMap, Counter}
@@ -38,25 +39,30 @@ pub value Path(
     // The most requests of one caller per `per`; 0 for no limit.
     pub limit: Int = 0,
     pub per: Duration = 1min,
+    // The longest wait for a connection, for the answer to begin once the
+    // request is sent, and for each piece of a body.
     pub timeout: Duration = 30s,
     // An address is left alone for `reset` after so many failures in a row.
     pub failures: Int = 5,
     pub reset: Duration = 30s,
 )
 
-// The paths, behind `Security.protect` or served as they are when each is
-// public. `caller` names who a limit counts for: the signed-in caller's id
+// The paths, for `Security.protect`, without which no server takes them.
+// `caller` names who a limit counts for: the signed-in caller's id
 // unless it says otherwise. Callers who have not signed in share one count.
 pub value Gateway(
     pub paths: List<Path>,
     pub caller: shared (Request) -> String = { _ -> Principal.current()?.id ?? "" },
+    // The connections to the services: its `tls` says whom to trust and
+    // what certificate to show them.
+    pub connections: Pool = Pool(),
 ) {
     pub fun router(): Router {
         var out = Routes()
         for p in paths {
             require(not p.to.isEmpty, "the path ${p.pattern} leads nowhere: give it an address")
-            let lane = Lane(p, p.to.map { Upstream(trimmed(it), Breaker(p.failures, p.reset)) }, caller, Counter(), ConcurrentMap())
-            out = out.route("*", p.pattern, p.rule, { request -> lane.answer(request) })
+            let lane = Lane(p, p.to.map { Upstream(trimmed(it), Breaker(p.failures, p.reset)) }, caller, Counter(), ConcurrentMap(), connections)
+            out = out.stream("*", p.pattern, p.rule, { exchange -> lane.answer(exchange) })
         }
         return out.router()
     }
@@ -75,8 +81,81 @@ value Lane(
     caller: shared (Request) -> String,
     turn: Counter,
     limits: ConcurrentMap<String, RateLimiter>,
+    pool: Pool,
 ) {
-    internal fun answer(request: Request): Response {
+    internal fun answer(ex: Exchange) {
+        let request = ex.request
+        let refused = refusalOf(request)
+        if refused != null {
+            give(ex, refused)
+            return
+        }
+        let target = targetOf(request.path, path.strip) ?? {
+            give(ex, Response.badRequest("this path is not passed on"))
+            return
+        }
+        let headers = passedOn(request)
+        let socket = http.asksForSocket(request)
+        // Null when there is no body, which not every request says.
+        let first = if socket { null } else { ex.receive() }
+        let length = if first == null { 0 } else if request.header("Transfer-Encoding") != null { -1 } else { (request.header("Content-Length") ?? "").trim().toInt() ?? -1 }
+        turn.add(1)
+        let from = turn.sum()
+        var last: Response? = null
+        // Each address at most once, from the one whose turn it is.
+        for i in 0..<upstreams.count {
+            let u = upstreams[(from + i) % upstreams.count]
+            if u.breaker.state == CircuitState.Open {
+                continue
+            }
+            let url = if request.query == "" { "${u.base}$target" } else { "${u.base}$target?${request.query}" }
+            var again = true
+            if socket {
+                let joined = u.breaker.call { Ok(http.tunnel(ex, url, headers, pool.tls, path.timeout)?) }
+                match joined {
+                    Ok(t) -> {
+                        let instead = t.answer
+                        t.run()
+                        t.close()
+                        if instead != null {
+                            give(ex, returned(instead))
+                        }
+                        return
+                    }
+                    Err(e) -> {
+                        last = refusal(e)
+                    }
+                }
+                continue
+            }
+            // Not to be reached, and answers that say so, count as failures.
+            let got: Result<Call?> = u.breaker.call {
+                let call = pool.open(request.method, url, headers, length, path.timeout)?
+                // A request is not sent to a second address when the first
+                // may have acted on it, or has had a part of its body.
+                again = first == null and REPEATABLE.contains(request.method)
+                asked(call, ex, first)
+            }
+            match got {
+                Ok(call) -> {
+                    if call != null {
+                        passBack(call, ex)
+                    }
+                    return
+                }
+                Err(e) -> {
+                    last = refusal(e)
+                }
+            }
+            if not again {
+                break
+            }
+        }
+        give(ex, last ?? Response.text("the service is not available", 503).withHeader("Retry-After", "${path.reset.seconds}"))
+    }
+
+    // What the gateway itself has against a request.
+    fun refusalOf(request: Request): Response? {
         if not path.methods.isEmpty and not path.methods.contains(request.method) {
             return Response.text("method not allowed", 405).withHeader("Allow", path.methods.join(", "))
         }
@@ -91,38 +170,88 @@ value Lane(
                 return Response.text("too many requests", 429).withHeader("Retry-After", "${if wait < 1 { 1 } else { wait }}")
             }
         }
-        let target = targetOf(request.path, path.strip) ?? return Response.badRequest("this path is not passed on")
-        let headers = passedOn(request)
-        // Each address at most once, from the one whose turn it is. A request
-        // that may have changed something is not sent to a second one.
-        let repeatable = ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"].contains(request.method)
-        turn.add(1)
-        let first = turn.sum()
-        var last: Response? = null
-        for i in 0..<upstreams.count {
-            let u = upstreams[(first + i) % upstreams.count]
-            if u.breaker.state == CircuitState.Open {
-                continue
-            }
-            let url = if request.query == "" { "${u.base}$target" } else { "${u.base}$target?${request.query}" }
-            let t = path.timeout
-            // Not to be reached, and answers that say so, count as failures.
-            let got: Result<Response> = u.breaker.call {
-                let r = http.send(request.method, url, request.body, headers, timeout = t)?
-                if r.status >= 502 and r.status <= 504 { Err(Unwell(r)) } else { Ok(r) }
-            }
-            match got {
-                Ok(r) -> return returned(r)
+        return null
+    }
+
+    // Send the body as it comes, and wait for the answer to begin. Null when
+    // the client has gone before the end of its body: the service must not
+    // take what it has for the whole.
+    fun asked(call: Call, ex: Exchange, first: Bytes?): Result<Call?> {
+        var piece = first
+        while true {
+            let data = piece ?? break
+            match call.send(data, path.timeout) {
+                Ok(_) -> {}
                 Err(e) -> {
-                    last = refusal(e)
+                    call.close()
+                    return Err(e)
                 }
             }
-            if not repeatable {
-                break
+            piece = ex.receive()
+        }
+        if ex.isCancelled {
+            call.close()
+            return Ok(null)
+        }
+        match call.response(path.timeout) {
+            Ok(r) -> {
+                if r.status < 502 or r.status > 504 {
+                    return Ok(call)
+                }
+                // Read, for the client to have it when no other answers.
+                let body = ByteBuffer()
+                while body.count < 1_000_000 {
+                    let got: Bytes? = call.receive(path.timeout).ok() ?? null
+                    body.addBytes(got ?? break)
+                }
+                call.close()
+                return Err(Unwell(Response(r.status, r.headers, body.toBytes())))
+            }
+            Err(e) -> {
+                call.close()
+                return Err(e)
             }
         }
-        return last ?? Response.text("the service is not available", 503).withHeader("Retry-After", "${path.reset.seconds}")
     }
+
+    // The service's answer, to the client as it arrives.
+    fun passBack(call: Call, ex: Exchange) {
+        use c = call
+        let r = match c.response() {
+            Ok(r) -> r
+            Err(_) -> return
+        }
+        var headers = withoutHop(r.headers)
+        let length = r.header("Content-Length")
+        if length != null and r.header("Transfer-Encoding") == null {
+            headers = headers.with("Content-Length", length)
+        }
+        ex.respond(r.status, headers)
+        while not ex.isCancelled {
+            match c.receive(path.timeout) {
+                Ok(piece) -> {
+                    if piece == null {
+                        ex.finish(withoutHop(c.trailers))
+                        return
+                    }
+                    ex.send(piece)
+                }
+                Err(_) -> {
+                    ex.abort()
+                    return
+                }
+            }
+        }
+    }
+}
+
+// Methods whose request may be sent twice.
+const REPEATABLE: List<String> = ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"]
+
+fun give(ex: Exchange, r: Response) {
+    ex.respond(r.status, r.headers.set("Content-Length", "${r.body.count}"))
+    ex.send(r.body)
+    ex.finish()
 }
 
 // An answer that says the service cannot answer.

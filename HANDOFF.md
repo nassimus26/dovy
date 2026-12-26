@@ -2945,9 +2945,13 @@ that compares their dumps.
    `packages/`, and `[modules]` of `dovy.toml` (`module_refusal` in
    crates/dovy_hir/src/packages.rs, `moduleRefusal` in
    compiler/src/hir/packages.dovy). Tests: `cargo test -p dovy_cli --test
-   build -- modules_import the_service_packages`. Left: `batch` and `outbox`
-   on PostgreSQL and MySQL servers; the gateway opens a connection for each
-   request and reads bodies whole; publishing the packages in the index.
+   build -- modules_import the_service_packages`. `batch` and
+   `outbox` were tried by hand on PostgreSQL 17 and MySQL 8.4 (no test in
+   the repository does it). The gateway streams, keeps connections
+   (`http.Pool`, std/http/pool.dovy) and carries WebSockets
+   (`http.tunnel`). Left: HTTP/2 to the services; two processes fighting
+   over one batch run, tried only in one process; publishing the packages
+   in the index.
    What is where: `db-drivers/migrate/src/` (files.dovy: step files,
    sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
    trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
