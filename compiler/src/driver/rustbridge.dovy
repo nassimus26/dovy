@@ -283,7 +283,7 @@ internal fun rsToolchain(pinned: String?, triple: String, offline: Bool): Result
 }
 
 // A TOML key: bare when it can be.
-fun rsTomlKey(k: String): String {
+internal fun rsTomlKey(k: String): String {
     if k == "" {
         return tomlString(k)
     }

@@ -29,7 +29,7 @@ fun uvArchive(host: String): (String, String)? = match host {
 // cache; none when pip does it: with `installer = "pip"`, on a machine uv
 // has no `.tar.gz` for (Windows), and, while uv is not in the cache, when
 // nothing else needs the network (`--offline`, packages of a local index).
-fun pyUv(pip: Bool, wanted: List<PyDep>, offline: Bool): Result<String?, String> {
+internal fun pyUv(pip: Bool, wanted: List<PyDep>, offline: Bool): Result<String?, String> {
     if pip {
         return Ok(null)
     }
@@ -64,7 +64,7 @@ fun uvFetched(name: String, sha: String, cache: String, cachedOnly: Bool): Resul
 
 // uv with a cache of `dovy`'s own, which every project shares, and none of
 // the machine's settings.
-fun uvCommand(uv: String, more: List<String>): PyCommand {
+internal fun uvCommand(uv: String, more: List<String>): PyCommand {
     let cmd = PyCommand(uv)
     var args = ["--no-config", "--quiet", "--no-python-downloads", "--cache-dir", joinPath(joinPath(dovyHome(), "cache"), "uv")]
     addAll(&args, more)
@@ -76,7 +76,7 @@ fun uvCommand(uv: String, more: List<String>): PyCommand {
 }
 
 // A target as uv names its platform.
-fun uvPlatform(target: String): Result<String, String> = match target {
+internal fun uvPlatform(target: String): Result<String, String> = match target {
     "linux-x64" -> Ok("x86_64-manylinux_2_28")
     "linux-arm64" -> Ok("aarch64-manylinux_2_28")
     "linux-x64-musl" -> Ok("x86_64-unknown-linux-musl")
@@ -91,7 +91,7 @@ fun uvPlatform(target: String): Result<String, String> = match target {
 
 // What uv resolves `wanted` to for `target`, read from the `pylock.toml`
 // it writes.
-fun uvResolve(uv: String, python: String, root: String, wanted: List<PyDep>, target: String, host: Bool, version: String, allowSource: Bool): Result<List<Resolved>, String> {
+internal fun uvResolve(uv: String, python: String, root: String, wanted: List<PyDep>, target: String, host: Bool, version: String, allowSource: Bool): Result<List<Resolved>, String> {
     let dir = joinPath(joinPath(root, "target"), "python")
     match fs.createDir(dir, parents = true) {
         Err(e) -> return Err("cannot create $dir: ${e.message}")

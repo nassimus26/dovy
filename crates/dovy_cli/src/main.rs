@@ -676,7 +676,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Release(args) => done(publish::release(&args)),
         Command::Publish(args) => done(publish::publish(&args, cli.offline)),
         Command::Python { args } => match deps::python(&args, cli.offline) {
-            Ok(status) => ExitCode::from(status.clamp(0, 255) as u8),
+            Ok(status) => Ok(ExitCode::from(status.clamp(0, 255) as u8)),
             Err(e) => done(Err(e)),
         },
         Command::Remove { name, go, rust, python } => done(if python {

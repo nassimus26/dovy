@@ -1,0 +1,71 @@
+4
+hello
+5
+Point(x=4, y=5)
+Point(x=0, y=0)
+High
+6
+Circle(item=3)
+Named(item0=dot, item1=Point(x=1, y=2))
+the note is empty: the note is empty
+First 3 [a, bcd] First (a,bcd)
+bcd
+Ok(2)
+FIRST FIRST
+tag a
+tag bcd
+true
+false
+too many: 5
+2
+First
+the `Book` cannot be used while a view of it is still held
+Second (late)
+the `Note` was given away to Rust by an earlier call
+a
+b
+c
+[a, b, c]
+3
+3 [one, two, three]
+2
+4
+[2, 4]
+[1, 2, 3]
+[z, n0, n1]
+a-b
+2
+[1: one, 2: two]
+1
+(2, 9)
+[3, 2, 1]
+[[1, 0], [0, 1]]
+-6
+8
+[1.5, 2.5] 2.5
+x
+[10, 20]
+[p, q]
+[k2]
+ann / ANN ANN
+bob+cy
+no 1
+<t>
+true
+3
+8
+0
+1
+2
+2
+core::io::error::Error NotFound
+Err(negative)
+202
+305
+held 2 alive 1
+held 0
+5
+alive 0
+7992
+20000
+true

@@ -513,10 +513,14 @@ fun messageOf(r: Result<Unit, Failure>): String = match r {
 }
 
 fun call(id: Int, op: Int, r: Reader, w: Writer) {
-    let lent = LENT.get()?.find(id)
-    if lent != null {
-        lent(op, r, w)
-        return
+    let calls = LENT.get()
+    if calls != null {
+        let lent = calls.find(id)
+        if lent != null {
+            let f: Callback = lent
+            f(op, r, w)
+            return
+        }
     }
     let kept = callbacks.find(id) ?? fail("Rust called a Dovy function that was lent to it for an earlier call only")
     kept(op, r, w)

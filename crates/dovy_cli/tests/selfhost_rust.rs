@@ -5,14 +5,17 @@
 //! crate of `[rust-dependencies]` and of a module inside it (numbers of
 //! every width, `usize`, `bool`, `char`, `&str`, `&String`, `String`,
 //! `Option`, `Result` with the error's `Display` and type, `()`, a panic
-//! as a failure of the fiber), the crates Cargo resolved kept in
+//! as a failure of the fiber), a crate with one of everything else the
+//! bridge binds (`rustkit/`: structs, enums, methods, references, borrows,
+//! collections, traits, closures, iterators, listed instances, `async`
+//! and typed errors), the crates Cargo resolved kept in
 //! `dovy.lock`, a crate the manifest does not name refused, and `dovy add
 //! --rust` and `dovy remove --rust`. `dovy` (crates/dovy_cli/src/
 //! rustbridge.rs) and `dovyc` (compiler/src/driver/rustbridge.dovy) must
 //! print the same and write the same files. Skipped where Cargo is not
 //! installed.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod paths;
 
@@ -25,7 +28,7 @@ fn root() -> PathBuf {
 
 fn have_cargo() -> bool {
     Command::new("cargo").arg("-V").output().is_ok_and(|o| o.status.success())
-        && Command::new("objcopy").arg("--version").output().is_ok_and(|o| o.status.success())
+        && (cfg!(target_os = "macos") || Command::new("objcopy").arg("--version").output().is_ok_and(|o| o.status.success()))
 }
 
 /// `compiler/` built with this compiler, once per run.
@@ -163,6 +166,10 @@ pub struct Point {
     pub x: i32,
 }
 
+pub fn raw(p: *const u8) -> bool {
+    p.is_null()
+}
+
 pub mod geo {
     /// The area of a rectangle.
     pub fn area(w: f64, h: f64) -> f64 {
@@ -273,14 +280,66 @@ fn both_compilers_call_rust() {
     assert_eq!(seen[0], seen[1], "the bindings and lock files of dovy, then dovyc");
     let (binding, geo, lock) = &seen[0];
     assert!(binding.contains("/// Adds two numbers.\npub fun add(a: Int, b: Int): Int = unsafe {"), "{binding}");
-    assert!(binding.contains("pub fun parse(s: String): Result<i32, rustbridge.RustError> = unsafe {"), "{binding}");
-    assert!(binding.contains("// Not bound yet:\n// - `Point`: a struct\n"), "{binding}");
+    assert!(binding.contains("pub fun parse(s: String): Result<i32, rustbridge.RustError<rustbridge.RustObject>> = unsafe {"), "{binding}");
+    assert!(binding.contains("// Not bound yet:\n// - `raw`: the Rust type `a raw pointer`\n"), "{binding}");
     assert!(geo.contains("/// The area of a rectangle.\npub fun area(w: f64, h: f64): f64 = unsafe {"), "{geo}");
     assert!(
         lock.contains(
             "[[foreign]]\nkind     = \"rust\"\nname     = \"textkit\"\nsource   = \"path\"\nversion  = \"0.1.0\"\n"
         ),
         "{lock}"
+    );
+}
+
+/// One of everything the bridge binds (`rustkit/kit.rs`), used by
+/// `rustkit/app/`, in both modes of a build.
+#[test]
+fn both_compilers_bind_types_traits_and_functions() {
+    if !have_cargo() {
+        eprintln!("skipped: Cargo is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut seen = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust]\nversion = \"system\"\n\n[rust-dependencies]\nkit = { path = \"kit\" }\n\n[rust-instances]\nkit = [\"largest<i64>\", \"Floats = Stack<f64>\"]\n",
+                ),
+                ("kit/Cargo.toml", &TEXTKIT_TOML.replace("textkit", "kit")),
+                ("kit/src/lib.rs", include_str!("rustkit/kit.rs")),
+                ("src/main.dovy", include_str!("rustkit/app/main.dovy")),
+                ("src/more.dovy", include_str!("rustkit/app/more.dovy")),
+                ("src/bus.dovy", include_str!("rustkit/app/bus.dovy")),
+            ],
+        );
+        for mode in ["dev", "release"] {
+            let exe = base.join(format!("app-{side}-{mode}"));
+            let mut args = vec!["build", ".", "-o", exe.to_str().unwrap()];
+            if mode == "release" {
+                args.push("--release");
+            }
+            let o = compiler(side, &dovyc, &runtime, &app, &args);
+            assert!(o.status.success(), "{side} {mode}: {}", stderr(&o));
+            let ran = Command::new(&exe).output().unwrap();
+            assert!(ran.status.success(), "{side} {mode}: {}", stderr(&ran));
+            assert_eq!(stdout(&ran), include_str!("rustkit/expected.txt"), "{side} {mode}: {}", stderr(&ran));
+        }
+        seen.push(std::fs::read_to_string(app.join("target/dev/rust/__rust_kit.dovy")).unwrap());
+    }
+    assert_eq!(seen[0], seen[1], "the bindings of dovy, then dovyc");
+    let unbound = seen[0].split("// Not bound yet:\n").nth(1).unwrap_or("");
+    assert_eq!(
+        unbound,
+        "// - `Stack`: a generic type (its `T` is not known here)\n\
+         // - `largest`: a generic function: name the types it is used with in [rust-instances] (its `T`)\n"
     );
 }
 
@@ -315,7 +374,7 @@ fn both_compilers_refuse_what_rust_cannot_give() {
                 ),
                 (
                     "other/src/main.dovy",
-                    "import rust \"textkit\"\n\nfun main() {\n    print(textkit.wide(u64(3), i8(-2)))\n    print(textkit.Point)\n}\n",
+                    "import rust \"textkit\"\n\nfun main() {\n    print(textkit.raw(1))\n}\n",
                 ),
             ],
         );
@@ -331,12 +390,11 @@ fn both_compilers_refuse_what_rust_cannot_give() {
         missing.contains("the crate `regex` is not in [rust-dependencies]; add it with `dovy add --rust regex`"),
         "{missing}"
     );
-    assert!(unbound.contains("`wide`"), "{unbound}");
+    assert!(unbound.contains("`raw`"), "{unbound}");
     assert!(
-        unbound.contains("help: the crate declares it, but it is not bound yet: the Rust type `i128` (chapter 15.4)"),
+        unbound.contains("help: the crate declares it, but it is not bound yet: the Rust type `a raw pointer` (chapter 15.4)"),
         "{unbound}"
     );
-    assert!(unbound.contains("`Point`"), "{unbound}");
 }
 
 #[test]
