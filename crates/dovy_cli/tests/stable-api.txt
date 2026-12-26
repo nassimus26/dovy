@@ -2904,10 +2904,10 @@ parquet/Values.Booleans	Booleans ( items : List < Bool > )
 parquet/Values.Floats	Floats ( items : List < f64 > )
 parquet/Values.Ints	Ints ( items : List < Int > )
 parquet/Values.Texts	Texts ( items : List < String > )
-parquet/decode	pub fun decode < T > ( data : Bytes , rowGroups : List < Int > ? = null ) : Result < List < T > , ParquetError >
+parquet/decode	pub fun decode < T > ( data : Bytes , rowGroups : List < Int > ? = null , limit : Int ? = null ) : Result < List < T > , ParquetError >
 parquet/encode	pub fun encode < T > ( items : List < T > , compression : Compression = Compression . Snappy , rowGroupRows : Int = 65536 ) : Bytes
 parquet/info	pub fun info ( data : Bytes ) : Result < FileInfo , ParquetError >
-parquet/read	pub fun read ( data : Bytes , columns : List < String > ? = null , rowGroups : List < Int > ? = null ) : Result < Table , ParquetError >
+parquet/read	pub fun read ( data : Bytes , columns : List < String > ? = null , rowGroups : List < Int > ? = null , limit : Int ? = null ) : Result < Table , ParquetError >
 parquet/rows	pub fun rows < T > ( table : Table ) : Result < List < T > , ParquetError >
 parquet/snappyDecode	pub fun snappyDecode ( block : Bytes ) : Result < Bytes , ParquetError >
 parquet/snappyEncode	pub fun snappyEncode ( data : Bytes ) : Bytes

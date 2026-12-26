@@ -109,6 +109,9 @@ internal class Wire(stream: Connection, internal limit: Int) {
     // The server's connections, told of what arrives while a body is read.
     internal var watch: OpenConnections? = null
     internal var watched = 0
+    // The same, while a streamed route reads the body: each piece waited
+    // for has the client's time anew.
+    internal var paced: OpenConnections? = null
 
     // Whether bytes already read wait to be taken.
     internal get hasBuffered: Bool = pending.count > at
@@ -122,7 +125,11 @@ internal class Wire(stream: Connection, internal limit: Int) {
             pending = pending.drop(at)
             at = 0
         }
-        let chunk = stream.read()?
+        // The client has its time for each piece a streamed route waits for.
+        paced?.awaiting(watched)
+        let read = stream.read()
+        paced?.rest(watched)
+        let chunk = read?
         if chunk.isEmpty {
             ended = true
             return Ok(false)
@@ -794,7 +801,8 @@ pub value Server(
     // How long a client may take to send a request, from its connection or
     // the last answer to the end of the body, where each KiB that arrives
     // gives a second back: a slower one is disconnected, so clients that
-    // send nothing do not hold the workers. Null for no limit.
+    // send nothing do not hold the workers. A route that streams its body
+    // gives the client this long for each piece. Null for no limit.
     pub requestTimeout: Duration? = 60s,
 ) {
     // Listen on the address, ready for `serve`; port 0 picks a free one.
@@ -1155,7 +1163,11 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         if streamed != null {
             served?.answering(id)
             let (handler, route, params) = streamed
-            if not streamedOverHttp1(conn, wire, head, router, route, params, handler) {
+            wire.paced = served
+            wire.watched = id
+            let reusable = streamedOverHttp1(conn, wire, head, router, route, params, handler)
+            wire.paced = null
+            if not reusable {
                 break
             }
             if not (served?.answered(id) ?? true) {

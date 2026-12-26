@@ -4,6 +4,8 @@ silent: disconnected
 half a head: disconnected
 half a body: disconnected
 a long answer: HTTP/1.1 200 OK
+streamed: HTTP/1.1 200 OK
+streamed, cut short: given up true
 HTTP/1.1, not read: the next is served HTTP/1.1 200 OK, it got all false
 HTTP/2, not read: the next is served HTTP/1.1 200 OK, it got all false
 read slowly: all of it true

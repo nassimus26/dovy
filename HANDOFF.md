@@ -5355,8 +5355,9 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   for a stranger. `run/quic_hostile` forges such packets.
 - A server's writes go through `Connection.write`, which times each 64 KiB: a
   new way to answer must use it.
-- Left: the `unsafe` of the runtime's `fs.rs` and `process.rs`, what FLAC and Parquet runs grow to, streamed HTTP/1.1 bodies
-  that arrive slowly. Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`
+- Left: the runtime's `fs.rs` and `process.rs` past the Unix code for open
+  files and for starting programs, which was read; Windows' part above all.
+  Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`
   compares `std/` with `crates/dovy_cli/tests/stable-api.txt`; when it fails,
   keep the old API or bless with `DOVY_BLESS=1` and note why in
   spec/decisions.md. A new API that is not settled takes
