@@ -470,3 +470,123 @@ fn both_compilers_add_and_remove_a_rust_crate() {
     assert!(!lock_after.contains("textkit"), "{lock_after}");
     assert!(unknown.contains("`textkit` is not a Rust dependency"), "{unknown}");
 }
+
+/// The build script of a crate has no network (12.11): it finds nobody at
+/// the port this test listens on.
+#[test]
+fn both_compilers_build_crates_without_a_network() {
+    if !have_cargo() {
+        return;
+    }
+    let confines = cfg!(target_os = "macos")
+        || Command::new("unshare")
+            .args(["--user", "--map-root-user", "--net", "--", "true"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+    if !confines {
+        eprintln!("skipped: this system gives an unprivileged process no network of its own");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = dovyc(tmp.path());
+    let runtime = runtime_dir(tmp.path());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "fn main() {{\n    let open = std::net::TcpStream::connect(\"127.0.0.1:{}\").is_ok();\n    \
+         println!(\"cargo:rustc-env=NETWORK={{open}}\");\n}}\n",
+        listener.local_addr().unwrap().port()
+    );
+    for side in ["rust", "dovy"] {
+        let dir = tmp.path().join(side);
+        write_tree(
+            &dir,
+            &[
+                ("probe/Cargo.toml", "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+                ("probe/build.rs", &script),
+                ("probe/src/lib.rs", "pub fn network() -> &'static str {\n    env!(\"NETWORK\")\n}\n"),
+                (
+                    "app/dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust-dependencies]\nprobe = { path = \"../probe\" }\n",
+                ),
+                ("app/src/main.dovy", "import rust \"probe\"\n\nfun main() {\n    print(probe.network())\n}\n"),
+            ],
+        );
+        let app = dir.join("app");
+        let built = compiler(side, &exe, &runtime, &app, &["build", ".", "-o", "app.exe"]);
+        assert!(built.status.success(), "{side}: {}", stderr(&built));
+        let ran = Command::new(app.join("app.exe")).output().unwrap();
+        assert_eq!(stdout(&ran), "false\n", "{side}: {}", stderr(&ran));
+    }
+}
+
+/// A crate named `tokio` with the part of Tokio's API the bridge calls:
+/// enough to see that each call runs inside one runtime, offline.
+const TOKIO_RS: &str = r#"pub mod runtime {
+    thread_local!(static INSIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    pub struct Builder(bool);
+    pub struct Runtime(usize);
+    pub struct EnterGuard<'a>(&'a Runtime);
+    impl Builder {
+        #[cfg(feature = "rt-multi-thread")]
+        pub fn new_multi_thread() -> Builder { Builder(false) }
+        pub fn enable_all(&mut self) -> &mut Builder { self.0 = true; self }
+        pub fn build(&mut self) -> std::io::Result<Runtime> {
+            static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+            assert!(self.0);
+            Ok(Runtime(MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
+        }
+    }
+    impl Runtime {
+        pub fn enter(&self) -> EnterGuard<'_> { INSIDE.set(self.0); EnterGuard(self) }
+    }
+    impl Drop for EnterGuard<'_> {
+        fn drop(&mut self) { assert_eq!(INSIDE.get(), self.0.0); INSIDE.set(0); }
+    }
+    /// The number of the runtime the caller is in; 0 for none.
+    pub fn current() -> usize { INSIDE.get() }
+}
+"#;
+
+#[test]
+fn both_compilers_run_calls_inside_tokio() {
+    if !have_cargo() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = dovyc(tmp.path());
+    let runtime = runtime_dir(tmp.path());
+    for side in ["rust", "dovy"] {
+        let dir = tmp.path().join(side);
+        write_tree(
+            &dir,
+            &[
+                (
+                    "tokio/Cargo.toml",
+                    "[package]\nname = \"tokio\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[features]\nrt-multi-thread = []\ntime = []\n",
+                ),
+                ("tokio/src/lib.rs", TOKIO_RS),
+                (
+                    "probe/Cargo.toml",
+                    "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ntokio = { path = \"../tokio\" }\n",
+                ),
+                (
+                    "probe/src/lib.rs",
+                    "pub fn plain() -> usize {\n    tokio::runtime::current()\n}\n\npub async fn later() -> usize {\n    tokio::runtime::current()\n}\n",
+                ),
+                (
+                    "app/dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust-dependencies]\nprobe = { path = \"../probe\" }\nrt = { package = \"tokio\", path = \"../tokio\", features = [\"time\"] }\n",
+                ),
+                (
+                    "app/src/main.dovy",
+                    "import rust \"probe\"\n\nfun main() {\n    print(probe.plain())\n    print(probe.later())\n    print(probe.plain())\n}\n",
+                ),
+            ],
+        );
+        let app = dir.join("app");
+        let built = compiler(side, &exe, &runtime, &app, &["build", ".", "-o", "app.exe"]);
+        assert!(built.status.success(), "{side}: {}", stderr(&built));
+        let ran = Command::new(app.join("app.exe")).output().unwrap();
+        assert_eq!(stdout(&ran), "1\n1\n1\n", "{side}: {}", stderr(&ran));
+    }
+}

@@ -198,6 +198,26 @@ internal class RsToolchain(pub cargo: String, pub rustc: String) {
         }
         return (rustup, all)
     }
+
+    // Cargo building the crates under `dir` once they are fetched. Their
+    // build scripts and procedural macros run with it, so it has no
+    // network and, on macOS, writes only there (12.11).
+    pub fun confined(args: List<String>, dir: String): (String, List<String>) {
+        let (program, own) = command(cargo, args)
+        let all = sandboxed(prepended([program], own), dir, cargoState())
+        return (all[0], all.drop(1))
+    }
+}
+
+// The files with which Cargo locks its cache and notes what it used, which
+// it writes when offline too.
+fun cargoState(): List<String> {
+    let home = os.env("CARGO_HOME") ?? joinPath(os.env("HOME") ?? return [], ".cargo")
+    let real = os.run("/bin/pwd", ["-P"], dir = home).ok() ?? return []
+    if not real.success {
+        return []
+    }
+    return [".package-cache", ".package-cache-mutate", ".global-cache", ".global-cache-journal"].map({ f -> joinPath(real.stdout.trim(), f) })
 }
 
 fun baseName(path: String): String {
@@ -330,6 +350,45 @@ fun rsBridgeManifest(deps: List<(String, JsonValue)>): String {
         lines.append("${rsTomlKey(k)} = ${rsInline(v)}\n")
     }
     return "# Written by `dovy` for `import rust` (chapter 15.4): the program's bridge to its Rust crates.\n[package]\nname = \"$RS_BRIDGE\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"src/lib.rs\"\ncrate-type = [\"staticlib\"]\n\n[dependencies]\n${lines.build()}\n[profile.release]\npanic = \"unwind\"\nopt-level = 3\ndebug = false\nincremental = false\n\n# A workspace of its own, whatever lies above it.\n[workspace]\n"
+}
+
+// Tokio as the bridge depends on it, to run what the crates start on it:
+// the name it goes by, and its table of the manifest. The program's own
+// entry when it has one, whose source it must share.
+fun rsTokioEntry(deps: List<(String, JsonValue)>): (String, String) {
+    var key = "tokio"
+    var parts = ["version = \"1\""]
+    var features: List<String> = []
+    for (k, v) in deps {
+        match v {
+            JsonValue.Object(members) -> {
+                if (stringOf(memberOf(members, "package")) ?? k) == "tokio" {
+                    key = k
+                    parts = []
+                    for m in sortedMembers(members) {
+                        if m.key != "features" {
+                            parts.add("${rsTomlKey(m.key)} = ${rsInline(m.value)}")
+                        }
+                    }
+                    match memberOf(members, "features") {
+                        JsonValue.Array(items) -> {
+                            for x in items {
+                                features.add(rsInline(x))
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+            }
+            else -> {
+                if k == "tokio" {
+                    parts = ["version = ${rsInline(v)}"]
+                }
+            }
+        }
+    }
+    features.add("\"rt-multi-thread\"")
+    return (key, "\n[target.'cfg(all())'.dependencies]\n${rsTomlKey(key)} = { ${parts.join(", ")}, features = [${features.join(", ")}] }\n")
 }
 
 // The packages of a `Cargo.lock` as the `rust` entries of `dovy.lock`
@@ -644,9 +703,20 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             rsWriteIfChanged(libRs, "")?
         }
         // Resolve: Cargo completes the lock with what the manifests add.
-        match rsWith(tc, tc.cargo, rsCat(["metadata", "--format-version", "1"], offlineArgs), bridge, env, "`cargo metadata`") {
+        let resolve = rsCat(["metadata", "--format-version", "1"], offlineArgs)
+        let graph = match rsWith(tc, tc.cargo, resolve, bridge, env, "`cargo metadata`") {
+            Ok(g) -> g
             Err(e) -> return Err("$wrap$e")
-            else -> {}
+        }
+        var tokio = ""
+        if graph.contains("{\"name\":\"tokio\",\"version\":\"1.") {
+            let (key, table) = rsTokioEntry(deps)
+            tokio = rsCrateName(key)
+            rsWriteIfChanged(joinPath(bridge, "Cargo.toml"), "$manifestText$table")?
+            match rsWith(tc, tc.cargo, resolve, bridge, env, "`cargo metadata`") {
+                Err(e) -> return Err("$wrap$e")
+                else -> {}
+            }
         }
         // Each imported crate's API, as rustdoc's JSON.
         var docs: Map<String, String> = [:]
@@ -668,12 +738,13 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
                     }
                 }
             }
-            var args = rsCat(["rustdoc", "--locked", "--lib", "-p", package], offlineArgs)
+            var args = ["rustdoc", "--locked", "--lib", "-p", package, "--offline"]
             if cross {
                 args = rsCat(args, ["--target", triple])
             }
             args = rsCat(args, ["--", "-Z", "unstable-options", "--output-format", "json"])
-            match rsWith(tc, tc.cargo, args, bridge, docEnv, "reading the API of the crate `$key` with rustdoc") {
+            let (docProg, docArgs) = tc.confined(args, dir)
+            match rsRun(docProg, docArgs, bridge, docEnv, "reading the API of the crate `$key` with rustdoc") {
                 Err(e) -> return Err("$wrap$e")
                 else -> {}
             }
@@ -695,6 +766,10 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             Err(e) -> return Err("$wrap$e")
         }
         var genArgs = ["-out", dir]
+        if tokio != "" {
+            genArgs.add("-tokio")
+            genArgs.add(tokio)
+        }
         for (t, p) in wanted {
             let key = crateOf[t] ?? ""
             let cut = t.__find("::", 0)
@@ -716,12 +791,12 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         rsWriteIfChanged(libRs, code)?
         // The bridge, as a static library. Without colors, whatever
         // `CARGO_TERM_COLOR` says: a line of the output is read below.
-        var buildArgs = rsCat(["rustc", "--color", "never", "--locked", "--release", "--lib"], offlineArgs)
+        var buildArgs = ["rustc", "--color", "never", "--locked", "--release", "--lib", "--offline"]
         if cross {
             buildArgs = rsCat(buildArgs, ["--target", triple])
         }
         buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs"])
-        let (prog, all) = tc.command(tc.cargo, buildArgs)
+        let (prog, all) = tc.confined(buildArgs, dir)
         var built = match os.run(prog, all, dir = bridge, env = env) {
             Ok(o) -> o
             Err(e) -> return Err("${wrap}cannot run cargo: ${e.message}")
@@ -757,7 +832,8 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             }
         }
         if not built.success {
-            return Err("${wrap}building the Rust crates failed:\n${built.stderr.trimEnd()}")
+            let why = if built.stderr.contains("custom build command") then "\nnote: the build scripts of crates run with no network (12.11)" else ""
+            return Err("${wrap}building the Rust crates failed:\n${built.stderr.trimEnd()}$why")
         }
         var native = ""
         for l in built.stderr.lines() {

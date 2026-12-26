@@ -57,6 +57,7 @@ mod scriptapi;
 mod security;
 mod sharing;
 mod signatures;
+pub mod switches;
 pub mod testing;
 mod tx;
 pub mod ty;
@@ -128,6 +129,11 @@ pub struct AnnotationDef {
     pub message: Option<FuncId>,
     pub field: Option<FuncId>,
     pub apply: Option<FuncId>,
+    /// `@Switchable`: whether its uses are on when the configuration does
+    /// not say (13.6).
+    pub switch: Option<bool>,
+    /// The keys of `[annotations]` that name it, when it has a switch.
+    pub switch_names: Vec<String>,
 }
 
 /// What a constraint declared as `Constraint<T>` checks: a `T`, or any
@@ -483,6 +489,17 @@ pub struct Hir {
     /// each annotation is written, and whether it is written on the type
     /// (13.6), for `dovy explain wrappers`.
     pub wrappers: Vec<(FuncId, Vec<(Span, String)>)>,
+    /// The functions of `wrappers` that nothing wraps in this build: every
+    /// annotation on them is switched off (13.6).
+    pub switched_off: Vec<FuncId>,
+    /// What is wrong in `[annotations]` of the configuration, which is not
+    /// a source file: the command reports it.
+    pub switch_problems: Vec<String>,
+    /// The methods left out of an annotation of their type, and by what:
+    /// `@Unwrapped`, or `only` or `except` of the annotation (13.6).
+    pub exempt: Vec<(FuncId, AnnId, &'static str)>,
+    /// The files of the standard library, the prelude's among them.
+    pub std_files: Vec<usize>,
     /// Every route of the program's controllers and who may call it
     /// (24.12), for `dovy explain security`.
     pub ruled_routes: Vec<RuledRoute>,

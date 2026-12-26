@@ -1,0 +1,345 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How metrics are written for a scraper (chapter 20.10): the Prometheus
+// text format, OpenMetrics with exemplars, and Prometheus' protobuf
+// format. `scrape` picks the one a request's `Accept` header asks for.
+
+// The metrics of one name, in the order the names first came.
+internal value Family(name: String, kind: MetricKind, help: String, points: List<MetricSnapshot>)
+
+internal fun familiesOf(points: List<MetricSnapshot>): List<Family> {
+    var at: Map<String, Int> = Map()
+    var groups: List<List<MetricSnapshot>> = []
+    for p in points {
+        let i = at.get(p.name)
+        if i != null {
+            groups[i].add(p)
+        } else {
+            at[p.name] = groups.count
+            groups.add([p])
+        }
+    }
+    var out: List<Family> = []
+    for group in groups {
+        var help = ""
+        for p in group {
+            if not p.help.isEmpty {
+                help = p.help
+            }
+        }
+        out.add(Family(group[0].name, group[0].kind, help, group))
+    }
+    return out
+}
+
+// A counter's sample: its `value` when that has a fraction, else its
+// `count`.
+fun countText(p: MetricSnapshot): String =
+    if p.value != 0.0 { number(p.value) } else { "${p.count}" }
+
+// A number of a text format, which names the values that are not finite.
+fun sample(v: f64): String {
+    if v != v {
+        return "NaN"
+    }
+    if v > 1.7976931348623157e308 {
+        return "+Inf"
+    }
+    return if v < -1.7976931348623157e308 { "-Inf" } else { number(v) }
+}
+
+// Metrics in the Prometheus text format, those of a name together, with
+// its `# HELP` and `# TYPE` before them. A native histogram, which the
+// format has no place for, is written as a histogram of one bucket.
+pub fun renderPoints(points: List<MetricSnapshot>): String {
+    let out = StringBuilder()
+    for f in familiesOf(points) {
+        if not f.help.isEmpty {
+            out.append("# HELP ${f.name} ${escapeHelp(f.help)}\n")
+        }
+        let kind = match f.kind {
+            MetricKind.Counter   -> "counter"
+            MetricKind.Gauge     -> "gauge"
+            MetricKind.Histogram -> "histogram"
+            MetricKind.Summary   -> "summary"
+            MetricKind.Native    -> "histogram"
+            MetricKind.Info      -> "gauge"
+        }
+        out.append("# TYPE ${f.name} $kind\n")
+        for p in f.points {
+            match p.kind {
+                MetricKind.Counter -> out.append(
+                    "${p.name}${labelText(p.labels, "")} ${countText(p)}\n",
+                )
+                MetricKind.Gauge   -> out.append(
+                    "${p.name}${labelText(p.labels, "")} ${sample(p.value)}\n",
+                )
+                MetricKind.Info    -> out.append("${p.name}${labelText(p.labels, "")} 1\n")
+                _                  -> distribution(p, out, open = false)
+            }
+        }
+    }
+    return out.build()
+}
+
+// The samples of a histogram or a summary; with `open`, as OpenMetrics
+// writes them: bounds with a fraction, and exemplars.
+fun distribution(p: MetricSnapshot, out: StringBuilder, open: Bool) {
+    if p.kind == MetricKind.Summary {
+        for (q, v) in p.quantiles {
+            var labels = p.labels
+            labels.add(("quantile", if open { decimal(q) } else { number(q) }))
+            out.append("${p.name}${labelText(labels, "")} ${sample(v)}\n")
+        }
+    } else {
+        for i in 0..<p.bounds.count {
+            let le = if open { decimal(p.bounds[i]) } else { number(p.bounds[i]) }
+            out.append(
+                "${p.name}_bucket${labelText(p.labels, le)} ${p.cumulative[i]}${if open { exemplarText(p, i) } else { "" }}\n",
+            )
+        }
+        out.append("${p.name}_bucket${labelText(p.labels, "+Inf")} ${p.count}${if open { exemplarText(p, p.bounds.count) } else { "" }}\n")
+    }
+    out.append("${p.name}_sum${labelText(p.labels, "")} ${sample(p.value)}\n")
+    out.append("${p.name}_count${labelText(p.labels, "")} ${p.count}\n")
+}
+
+// A bound or a quantile as OpenMetrics writes it: always with a fraction
+// or an exponent.
+fun decimal(v: f64): String {
+    let text = number(v)
+    return if text.contains(".") or text.contains("e") { text } else { "$text.0" }
+}
+
+// ` # {trace_id="...",span_id="..."} value seconds`, the exemplar of
+// bucket `i`, or nothing.
+fun exemplarText(p: MetricSnapshot, i: Int): String {
+    if i >= p.exemplars.count {
+        return ""
+    }
+    let e = p.exemplars[i] ?? return ""
+    let ids = labelText([("trace_id", e.traceId), ("span_id", e.spanId)], "")
+    return " # $ids ${sample(e.value)} ${e.at / 1000000000}.${"${e.at / 1000000 % 1000}".padStart(3, '0')}"
+}
+
+// Metrics in the OpenMetrics text format, version 1.0: a counter's family
+// is named without the `_total` its sample ends in, and an info's without
+// `_info`; the counters and the buckets of histograms carry their
+// exemplars; `# EOF` ends the text.
+pub fun openMetrics(points: List<MetricSnapshot>): String {
+    let out = StringBuilder()
+    for f in familiesOf(points) {
+        let (name, kind) = match f.kind {
+            MetricKind.Counter   -> (f.name.dropSuffix("_total"), "counter")
+            MetricKind.Gauge     -> (f.name, "gauge")
+            MetricKind.Histogram -> (f.name, "histogram")
+            MetricKind.Summary   -> (f.name, "summary")
+            MetricKind.Native    -> (f.name, "histogram")
+            MetricKind.Info      -> (f.name.dropSuffix("_info"), "info")
+        }
+        out.append("# TYPE $name $kind\n")
+        if not f.help.isEmpty {
+            out.append("# HELP $name ${escapeLabel(f.help)}\n")
+        }
+        for p in f.points {
+            let labels = labelText(p.labels, "")
+            match p.kind {
+                MetricKind.Counter -> out.append("${name}_total$labels ${countText(p)}${exemplarText(p, 0)}\n")
+                MetricKind.Gauge   -> out.append("$name$labels ${sample(p.value)}\n")
+                MetricKind.Info    -> out.append("${name}_info$labels 1\n")
+                _                  -> distribution(p, out, open = true)
+            }
+        }
+    }
+    out.append("# EOF\n")
+    return out.build()
+}
+
+fun String.dropSuffix(end: String): String = if endsWith(end) { dropLast(end.byteCount) } else { self }
+
+// Metrics in Prometheus' protobuf format: each family an
+// `io.prometheus.client.MetricFamily` after its length.
+pub fun protobuf(points: List<MetricSnapshot>): Bytes {
+    let out = ByteBuffer()
+    for f in familiesOf(points) {
+        let family = ByteBuffer()
+        textField(family, 1, f.name)
+        if not f.help.isEmpty {
+            textField(family, 2, f.help)
+        }
+        intField(family, 3, match f.kind {
+            MetricKind.Counter   -> 0
+            MetricKind.Gauge     -> 1
+            MetricKind.Summary   -> 2
+            MetricKind.Histogram -> 4
+            MetricKind.Native    -> 4
+            MetricKind.Info      -> 1
+        })
+        for p in f.points {
+            bytesField(family, 4, metricMessage(p))
+        }
+        let body = family.toBytes()
+        varint(out, body.count)
+        out.addBytes(body)
+    }
+    return out.toBytes()
+}
+
+fun metricMessage(p: MetricSnapshot): Bytes {
+    let m = ByteBuffer()
+    labelFields(m, 1, p.labels)
+    let v = ByteBuffer()
+    match p.kind {
+        MetricKind.Counter   -> {
+            doubleField(v, 1, if p.value != 0.0 { p.value } else { f64(p.count) })
+            if not p.exemplars.isEmpty {
+                exemplarField(v, 2, p.exemplars[0])
+            }
+            bytesField(m, 3, v.toBytes())
+        }
+        MetricKind.Summary   -> {
+            intField(v, 1, p.count)
+            doubleField(v, 2, p.value)
+            for (q, at) in p.quantiles {
+                let quantile = ByteBuffer()
+                doubleField(quantile, 1, q)
+                doubleField(quantile, 2, at)
+                bytesField(v, 3, quantile.toBytes())
+            }
+            bytesField(m, 4, v.toBytes())
+        }
+        MetricKind.Histogram -> {
+            intField(v, 1, p.count)
+            doubleField(v, 2, p.value)
+            for i in 0..p.bounds.count {
+                let last = i == p.bounds.count
+                let exemplar = if i < p.exemplars.count { p.exemplars[i] } else { null }
+                // The last bucket is the count: written only for its
+                // exemplar.
+                if last and exemplar == null {
+                    continue
+                }
+                let bucket = ByteBuffer()
+                intField(bucket, 1, if last { p.count } else { p.cumulative[i] })
+                doubleField(bucket, 2, if last { 1.0 / 0.0 } else { p.bounds[i] })
+                exemplarField(bucket, 3, exemplar)
+                bytesField(v, 3, bucket.toBytes())
+            }
+            bytesField(m, 7, v.toBytes())
+        }
+        MetricKind.Native    -> {
+            intField(v, 1, p.count)
+            doubleField(v, 2, p.value)
+            let b = p.native ?? NativeBuckets(3, 0, [], [])
+            intField(v, 5, zigzag(b.schema))
+            // 2^-128, the threshold of Prometheus' own clients.
+            doubleField(v, 6, 2.938735877055719e-39)
+            intField(v, 7, b.zeros)
+            spanFields(v, 9, 10, b.negative)
+            spanFields(v, 12, 13, b.positive)
+            // A span without length says this is a native histogram when
+            // it has no bucket yet.
+            if b.positive.isEmpty and b.negative.isEmpty {
+                bytesField(v, 12, Bytes.empty())
+            }
+            if not p.exemplars.isEmpty {
+                exemplarField(v, 16, p.exemplars[0])
+            }
+            bytesField(m, 7, v.toBytes())
+        }
+        _                    -> {
+            doubleField(v, 1, p.value)
+            bytesField(m, 2, v.toBytes())
+        }
+    }
+    return m.toBytes()
+}
+
+// The buckets as spans of neighbours (how far each starts after the one
+// before ends, and its length), then each count less the one before it.
+fun spanFields(out: ByteBuffer, spans: Int, deltas: Int, buckets: List<(Int, Int)>) {
+    var i = 0
+    var end = 0
+    while i < buckets.count {
+        let start = buckets[i].0
+        var n = 1
+        while i + n < buckets.count and buckets[i + n].0 == start + n {
+            n += 1
+        }
+        let span = ByteBuffer()
+        intField(span, 1, zigzag(start - end))
+        intField(span, 2, n)
+        bytesField(out, spans, span.toBytes())
+        end = start + n
+        i += n
+    }
+    var before = 0
+    for (_, count) in buckets {
+        intField(out, deltas, zigzag(count - before))
+        before = count
+    }
+}
+
+fun exemplarField(out: ByteBuffer, field: Int, exemplar: Exemplar?) {
+    let e = exemplar ?? return
+    let m = ByteBuffer()
+    labelFields(m, 1, [("trace_id", e.traceId), ("span_id", e.spanId)])
+    doubleField(m, 2, e.value)
+    let at = ByteBuffer()
+    intField(at, 1, e.at / 1000000000)
+    intField(at, 2, e.at % 1000000000)
+    bytesField(m, 3, at.toBytes())
+    bytesField(out, field, m.toBytes())
+}
+
+fun labelFields(out: ByteBuffer, field: Int, labels: List<(String, String)>) {
+    for (k, v) in labels {
+        let pair = ByteBuffer()
+        textField(pair, 1, k)
+        textField(pair, 2, v)
+        bytesField(out, field, pair.toBytes())
+    }
+}
+
+fun zigzag(n: Int): Int = if n < 0 { -2 * n - 1 } else { 2 * n }
+
+fun varint(out: ByteBuffer, n: Int) {
+    var rest = n
+    while rest >= 128 {
+        out.add(u8(rest % 128 + 128))
+        rest /= 128
+    }
+    out.add(u8(rest))
+}
+
+fun intField(out: ByteBuffer, field: Int, n: Int) {
+    varint(out, field * 8)
+    varint(out, n)
+}
+
+fun doubleField(out: ByteBuffer, field: Int, v: f64) {
+    varint(out, field * 8 + 1)
+    out.addI64(__f64Bits(v))
+}
+
+fun bytesField(out: ByteBuffer, field: Int, bytes: Bytes) {
+    varint(out, field * 8 + 2)
+    varint(out, bytes.count)
+    out.addBytes(bytes)
+}
+
+fun textField(out: ByteBuffer, field: Int, text: String) = bytesField(out, field, text.bytes())
+
+// What a scraper that sent `Accept: accept` gets of `registry`: the type
+// and the body, in protobuf or OpenMetrics when it asks for one of them,
+// else in the Prometheus text format.
+pub fun scrape(accept: String, registry: Registry = global()): (String, Bytes) {
+    if accept.contains("application/vnd.google.protobuf") and accept.contains("io.prometheus.client.MetricFamily") {
+        return ("application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited", registry.renderProtobuf())
+    }
+    if accept.contains("application/openmetrics-text") {
+        return ("application/openmetrics-text; version=1.0.0; charset=utf-8", registry.renderOpenMetrics().bytes())
+    }
+    return ("text/plain; version=0.0.4; charset=utf-8", registry.render().bytes())
+}

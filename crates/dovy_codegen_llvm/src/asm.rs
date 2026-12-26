@@ -342,7 +342,8 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             (0..options.part.as_ref().map_or(1, |p| p.count)).map(dovy_codegen::table_symbol).collect();
         let list = options.primary().then_some(&tables[..]);
         let coff = triple.operating_system == target_lexicon::OperatingSystem::Windows;
-        let table = table(program, &info, darwin, coff, &options.table_symbol(), list);
+        let built = dovy_codegen::built(dovy_codegen::BUILT_LLVM, options.opt);
+        let table = table(program, &info, darwin, coff, &options.table_symbol(), list, built);
         // The table in an object of its own, joined to the code's: the
         // code is compiled once, not again with the table.
         if let Some(bytes) = joined(&clang, &target, &first, &bytes, &table, &info, &dir, triple) {
@@ -506,6 +507,7 @@ fn table(
     coff: bool,
     symbol: &str,
     list: Option<&[String]>,
+    built: usize,
 ) -> String {
     const HEADER: usize = 32;
     const FUNCTION: usize = 40;
@@ -518,9 +520,13 @@ fn table(
         names.extend_from_slice(s.as_bytes());
         (off, s.len())
     };
-    // Glue the runtime calls has no name, so traces leave it out.
-    let func_names: Vec<(usize, usize)> =
-        program.functions.iter().map(|f| if f.abi == Abi::C { (0, 0) } else { name(&f.name) }).collect();
+    // Glue the runtime calls has no name, so traces leave it out; a drop
+    // function's tells the runtime which type it is of.
+    let func_names: Vec<(usize, usize)> = program
+        .functions
+        .iter()
+        .map(|f| if f.abi == Abi::C && !f.name.starts_with("drop ") { (0, 0) } else { name(&f.name) })
+        .collect();
     let file_names: Vec<(usize, usize)> = program.files.iter().map(|f| name(&f.display)).collect();
     let by_symbol: HashMap<&str, usize> =
         program.functions.iter().enumerate().map(|(i, f)| (f.symbol.as_str(), i)).collect();
@@ -563,7 +569,7 @@ fn table(
     }
     let sym = quoted(symbol, darwin);
     let _ = writeln!(out, "\t.p2align\t3\n\t.globl\t{sym}\n{sym}:");
-    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, 0] {
+    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, built] {
         let _ = writeln!(out, "\t.long\t{v}");
     }
     let mut first_row = 0;

@@ -795,12 +795,15 @@ pub value Server(
 // program's registry: `Server(metrics = true)`.
 pub fun metricsRoute(router: Router): Router {
     metrics.runtime()
-    return router.ruledRoute("GET", "/metrics", if router.isProtected { "public: `Server(metrics = true)`" } else { "" }) { _ -> metricsResponse() }
+    return router.ruledRoute("GET", "/metrics", if router.isProtected { "public: `Server(metrics = true)`" } else { "" }) { r -> metricsResponse(r.headers.get("Accept") ?? "") }
 }
 
-// The program's metrics as Prometheus scrapes them.
-pub fun metricsResponse(): Response =
-    Response.bytes(metrics.render().bytes(), contentType = "text/plain; version=0.0.4; charset=utf-8")
+// The program's metrics as Prometheus scrapes them, in the format the
+// `Accept` header asks for: protobuf, OpenMetrics or its text format.
+pub fun metricsResponse(accept: String = ""): Response {
+    let (contentType, body) = metrics.scrape(accept)
+    return Response.bytes(body, contentType = contentType)
+}
 
 // The routes of `app`: a `Router` itself, or a controller's.
 pub fun routesOf<A>(app: A): Router {

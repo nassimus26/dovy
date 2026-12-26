@@ -303,7 +303,7 @@ pub class Checker(pub cx: Collected) {
                             own.add(src.tree.textOf(n))
                         }
                     }
-                    if own.count > 0 {
+                    if own.count > 0 and not cx.isCheckCaller(f) {
                         candidates.add(f)
                         names.add(own)
                     }
@@ -399,7 +399,7 @@ pub class Checker(pub cx: Collected) {
         var g = 0
         while g < program.funcs.count {
             let name = program.funcs[g].name
-            if name.startsWith("@") and not rules.contains(g) and not name.contains("\$") and not name.contains("<") and program.funcs[g].generics.count > 0 {
+            if name.startsWith("@") and not rules.contains(g) and not name.contains("\$") and not name.contains("<") and program.funcs[g].generics.count > 0 and not cx.isCheckCaller(g) {
                 reflective[g] = true
             }
             g += 1

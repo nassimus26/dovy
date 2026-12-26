@@ -546,7 +546,7 @@ line 1: key must be a string at line 1 column 2</code></pre></div>
 <tr><td>An iterator</td><td>A <code>RustIterator&lt;T&gt;</code>, used in <code>for</code></td></tr>
 <tr><td><code>Fn</code>, <code>FnMut</code>, <code>Box&lt;dyn Fn&gt;</code>, <code>fn</code> items</td><td>A Dovy function; a <code>shared</code> one when Rust may keep it</td></tr>
 <tr><td>A trait</td><td>A Dovy trait: a Dovy class may implement it and be passed as <code>&amp;dyn Trait</code> or <code>impl Trait</code></td></tr>
-<tr><td><code>async fn</code></td><td>A function that parks the fiber until the future is ready</td></tr>
+<tr><td><code>async fn</code></td><td>A function that parks the fiber until the future is ready; crates on Tokio find its runtime started</td></tr>
 </table></div>
 <ul>
 <li><strong>Errors.</strong> <code>RustError&lt;E&gt;</code> has the error's <code>Display</code> text in <code>message</code>, its Rust type in <code>type</code> and the error itself in <code>error</code>, with its own methods.</li>

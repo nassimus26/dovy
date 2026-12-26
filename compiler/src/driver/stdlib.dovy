@@ -168,6 +168,8 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("os", "os/shutdown.dovy"),
     StdFile("os", "os/signals.dovy"),
     StdFile("metrics", "metrics/metrics.dovy"),
+    StdFile("metrics", "metrics/formats.dovy"),
+    StdFile("metrics.push", "metrics/push/push.dovy"),
     StdFile("otel", "otel/otel.dovy"),
     StdFile("trace", "trace/trace.dovy"),
     StdFile("data", "data/data.dovy"),

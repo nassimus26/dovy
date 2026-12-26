@@ -784,7 +784,10 @@ pub(crate) fn key(source: &Source, func: FuncId) -> u64 {
         Source::TraitInit { file, node, trait_ } => hash(&(12u8, *file, node.text().to_string(), trait_.0)),
         Source::Setter { file, node, guard } => hash(&(8u8, *file, node.text().to_string(), *guard)),
         Source::LazyField { file, node, field } => hash(&(9u8, *file, node.text().to_string(), *field)),
-        Source::Generated { file, node, at } => hash(&(3u8, *file, node.text().to_string(), u32::from(at.start()))),
+        // With all of the range that asked for it, which its positions are.
+        Source::Generated { file, node, at } => {
+            hash(&(3u8, *file, node.text().to_string(), u32::from(at.start()), u32::from(at.end())))
+        }
         Source::Script { file, stmts, .. } => {
             // With where each statement is, after the first: declarations
             // between them may change size.

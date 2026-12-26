@@ -3604,9 +3604,9 @@ that compares their dumps.
    project with them and read the `Not bound yet` list at the end of
    `target/dev/rust/__rust_<crate>.dovy`. Next, in order: serde for
    Dovy's types; generics at their uses (needs the checker's uses, 21.3)
-   and bridging only the items used; Tokio; the toolchain downloaded into
+   and bridging only the items used; the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
-   rust-std per target); build scripts in the 12.11 sandbox; Windows,
+   rust-std per target); Windows,
    WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
    but untested); LTO; `dovy bind
    rust`. The older `import rust "serde"` line of the errors test
@@ -3716,6 +3716,35 @@ that compares their dumps.
    memory returned to the system, live arenas, foreign-call time, Atomic
    retries, waits by kind, build profile and backend; the interpreter
    answers op 80 with the build info only.
+   (26 Dec: item 2 done, the interpreter counts too; row 7.3 at 75%.)
+   Items 4 to 10, 26 Dec (monitoring lane, `claude/dovy-jobs-93d646`):
+   - `std/metrics/formats.dovy` (OpenMetrics, protobuf, `scrape(accept)`),
+     `std/metrics/push`, test `run/metrics_formats`. Not tried with a real
+     Prometheus, Grafana or protoc: none is on the Mac.
+   - Runtime: `diag.rs` (attach by `SIGURG` + `/tmp/dovy-UID/PID.attach`,
+     socket `PID.sock`, one request line, answer = length line + text;
+     thread started at the first idle carrier, poll or long wait),
+     `sampler.rs` (CPU samples by `SIGPROF`, every fiber's stack),
+     `watch.rs` (waits, allocations: `Worker::no_pool` makes compiled code
+     call the runtime), `flight.rs` (the ring). Requests: `stats`,
+     `stacks`, `cpu start HZ|stop|read`, `waits start|read|stop`,
+     `memory start RATE|read|stop`, `flight`.
+   - The trace tables now name the drop functions (`drop Type`), hidden
+     from traces: the runtime reads a block's type there. Same in dovyc.
+   - Tool: `tools/monitor` -> `dovy-monitor`, run by `dovy monitor` and
+     `dovy profile` (and dovyc's) from beside the program, or
+     `DOVY_MONITOR`; release archives of macOS and Linux, not the deb/rpm.
+     Test `cargo test -p dovy_cli --test monitor`.
+   - `profile wall` is the tool's own (it asks `stacks` again and again);
+     `waits` also records `carrier` (ready to running) and `holder`.
+   - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
+     takes a `shared` lock again at once starves the one that waits (no
+     hand-over after a time).
+   - The scheduler's ticker wakes the sleepers of a carrier whose fiber
+     computes (`run/sleep_beside_work`): before, `sleep(2ms)` on such a
+     carrier lasted until that fiber parked. A carrier waits on the stack
+     of the fiber that parked last; `idle_sp` lets `stacks` and the lock
+     profile see that fiber.
    Item 3 at 90%: `metrics.runtime()` (a flag on `Registry`; `render`
    and `snapshot` are `@ParksLocked` because they read `runtime.stats()`
    under the registry's lock) and `runtimePoints`/`renderPoints` in
@@ -3751,7 +3780,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 65% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 78% on 26 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3761,7 +3790,20 @@ that compares their dumps.
    (test `emitted`). Snapshots (19.10): the runner wraps each test in
    `__snapshotTest(dir, stem, name)` when a file of the unit names
    `assertSnapshot` or `assertExpands`; the rest is in `assertions.dovy`,
-   shared by both compilers (test `snapshots`).
+   shared by both compilers (test `snapshots`). A check on a generic type
+   is a generic caller that nothing calls: only a check's template is
+   expanded for unknown types (`check_templates`, dovyc `checkCallers`).
+   Bless one program with a filter (`DOVY_CONFORMANCE_ONLY`) and the
+   inventory loses its other rows: rerun `programs_name_existing_sections`
+   alone with `DOVY_BLESS=1` and no filter.
+   `cargo test -p dovy_hir --test incremental` takes about 20 minutes when
+   it passes: it stops at the first program that differs.
+   `@Switchable` (13.6, test `switches`): the command reads `[annotations]`
+   (`config::switches`, `driver/switches.dovy`) and hands it to
+   `hir/switches`; `generate` / `generateWraps` leave out what is off but
+   keep it in `wrappers` for `explain` and the editor. `dovy explain
+   annotations` is `annotation_list` / `annotationList` there. `dovy explain` and
+   `dovy expand` read a file of a project with its project.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`

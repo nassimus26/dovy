@@ -138,7 +138,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.6 Annotations that act | run/composed_annotations.dovy, run/type_wraps.dovy, run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_everywhere.dovy, run/wrapping_methods.dovy, errors/type_wraps.dovy, errors/wrapping.dovy, errors/wrapping_refused.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
-| 13.9 Writing your own annotations | run/annotation_checks.dovy, run/annotation_finish.dovy, run/quote_enum.dovy, run/quote_methods.dovy, run/quote_types.dovy, errors/annotation_checks.dovy, errors/annotation_finish.dovy |
+| 13.9 Writing your own annotations | run/annotation_checks.dovy, run/annotation_finish.dovy, run/annotation_generic.dovy, run/quote_enum.dovy, run/quote_methods.dovy, run/quote_types.dovy, errors/annotation_checks.dovy, errors/annotation_finish.dovy, errors/annotation_generic.dovy |
 | 14.1 Goals | none |
 | 14.2 Operator overloading | run/matmul_operator.dovy |
 | 14.3 Indexing and slicing | none |
@@ -222,7 +222,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 20.7 Post-mortem | none |
 | 20.8 Sanitizers | none |
 | 20.9 Profiling | none |
-| 20.10 Runtime metrics and monitoring | run/runtime_metrics.dovy, run/runtime_stats.dovy |
+| 20.10 Runtime metrics and monitoring | run/metrics_formats.dovy, run/runtime_metrics.dovy, run/runtime_stats.dovy |
 | 21.1 Pipeline | none |
 | 21.2 Crates | none |
 | 21.3 Front end | none |
@@ -349,6 +349,6 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.5 User interfaces: Dovy-UI: 93% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
-| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
+| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 80% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-170 of 344 sections named; 148 programs name no section.
+170 of 344 sections named; 150 programs name no section.

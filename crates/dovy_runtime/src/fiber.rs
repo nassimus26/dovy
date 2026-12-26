@@ -29,6 +29,7 @@
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
+use crate::counters::C;
 use crate::stats::{self, Stat};
 use crate::sys;
 
@@ -404,6 +405,9 @@ pub struct Fiber {
     pins: usize,
     /// When it was last made ready, on `sys::now`'s clock.
     ready_at: u64,
+    /// The same while waits are recorded, for the time until it runs; 0
+    /// otherwise. (`ready_at` may be that of the fiber it passed.)
+    woken_at: u64,
     /// The status of its last file operation (see `fs`).
     fs_status: i64,
     /// The bytes the allocator took while this fiber ran: pages for small
@@ -428,6 +432,10 @@ pub struct Fiber {
     id: u64,
     listed_next: *mut Fiber,
     listed_prev: *mut Fiber,
+    /// Since when it waits for a lock (`sys::now`); 0 when it does not.
+    lock_since: AtomicU64,
+    /// Up to when that wait was laid to the fibers that held the lock.
+    held_until: AtomicU64,
     /// The fiber that started this one as a task of its call (chapter
     /// 11.3), or null for a scope's task and a thread's own fiber; the
     /// catch region of the owner it was started in; and its neighbours
@@ -826,6 +834,19 @@ pub struct Worker {
     /// [`c_stack_top`]), and how many C calls run on it now (chapter 15.8).
     ffi_stack: *mut u8,
     ffi_depth: usize,
+    /// When the outermost of them started, in [`sys::ticks`].
+    ffi_since: u64,
+    /// Where the running fiber's stack was when it called C.
+    ffi_sp: usize,
+    /// Where the stack of the parked fiber is on which the idle carrier
+    /// waits: that fiber has not left it, and saved no stack pointer.
+    idle_sp: AtomicUsize,
+    /// Compiled code was told to use no pool (`apply_mode`).
+    no_pool: AtomicBool,
+    /// This carrier's thread, for `sys::interrupt`; 0 before it started.
+    thread: AtomicUsize,
+    /// The profiler's last look at this carrier.
+    sample: crate::sampler::Sample,
     /// A thread the runtime started, parked for good in `worker_main`:
     /// what is left of its own stack is free for C calls.
     own_stack: bool,
@@ -916,6 +937,7 @@ const fn thread_fiber() -> Fiber {
         c_strings: null_mut(),
         pins: 0,
         ready_at: 0,
+        woken_at: 0,
         fs_status: 0,
         taken: 0,
         context: null_mut(),
@@ -925,6 +947,8 @@ const fn thread_fiber() -> Fiber {
         id: 0,
         listed_next: null_mut(),
         listed_prev: null_mut(),
+        lock_since: AtomicU64::new(0),
+        held_until: AtomicU64::new(0),
         owner: null_mut(),
         owner_region: 0,
         sibling_next: null_mut(),
@@ -1022,15 +1046,52 @@ pub extern "C" fn dovy_rt_external(delta: i64) {
 pub fn init() {
     make_workers();
     // SAFETY: one thread so far.
-    unsafe { sys::worker_set(WORKERS.cast()) };
+    unsafe {
+        sys::worker_set(WORKERS.cast());
+        (*WORKERS).thread.store(sys::thread_id(), Ordering::Relaxed);
+    }
     INIT.store(2, Ordering::Release);
     publish_pool();
 }
 
 /// Let generated code use this worker thread's pool directly.
 fn publish_pool() {
-    let pool = if crate::counts_live() { null_mut() } else { pool() };
+    let pool = if crate::counts_live() || crate::watch::heap_on() { null_mut() } else { pool() };
     sys::pool_slot_set(pool.cast());
+}
+
+/// Let compiled code on this carrier use its pool, or not while
+/// allocations are recorded, if that changed ([`crate::watch`]).
+#[inline]
+fn apply_mode(w: *mut Worker) {
+    let on = crate::watch::heap_on();
+    // SAFETY: this thread's worker.
+    let applied = unsafe { &(*w).no_pool };
+    if applied.load(Ordering::Relaxed) != on {
+        applied.store(on, Ordering::Relaxed);
+        publish_pool();
+    }
+}
+
+/// Have the carriers that compute call [`apply_mode`] at their next poll;
+/// the others do as they switch or wake.
+pub(crate) fn tell_mode() {
+    dovy_rt_preempt.store(1, Ordering::SeqCst);
+}
+
+/// The return addresses in Dovy code of the running fiber, innermost
+/// first, into `out` from `from` on; where they end.
+pub(crate) fn own_frames(out: &mut [usize; crate::diag::DEPTH], from: usize) -> usize {
+    let here = 0u8;
+    let w = worker();
+    if w.is_null() {
+        return from;
+    }
+    // SAFETY: this thread's worker; `bounds` gives words of a stack.
+    unsafe {
+        let (sp, fp, high, _) = bounds(w, &raw const here as usize, 0);
+        crate::diag::walk(sp, fp, high, out, from)
+    }
 }
 
 /// 0 before the runtime is set up, 1 while a thread sets it up, 2 after.
@@ -1194,6 +1255,12 @@ unsafe fn new_worker(w: *mut Worker) {
             preempt: false,
             ffi_stack: null_mut(),
             ffi_depth: 0,
+            ffi_since: 0,
+            ffi_sp: 0,
+            idle_sp: AtomicUsize::new(0),
+            no_pool: AtomicBool::new(false),
+            thread: AtomicUsize::new(0),
+            sample: crate::sampler::Sample::new(),
             own_stack: false,
             pool: crate::pool::Pool::new(),
             pinned: false,
@@ -1874,10 +1941,16 @@ pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
     }
     // SAFETY: this thread's worker and its running fiber.
     unsafe {
+        if (*w).ffi_depth == 0 {
+            // Before the depth, which `on_profile` reads first.
+            let here = 0u8;
+            (&raw mut (*w).ffi_sp).write_volatile(&raw const here as usize);
+        }
         (*w).ffi_depth += 1;
         if (*w).ffi_depth > 1 {
             return None;
         }
+        (*w).ffi_since = sys::ticks();
         if (*(*w).current).stack.is_null() {
             // `main`, which runs on a stack of the runtime's where the
             // stack is checked, goes back to the first thread's own.
@@ -1953,7 +2026,12 @@ pub(crate) fn ffi_leave() {
     let w = worker();
     if !w.is_null() {
         // SAFETY: this thread's worker.
-        unsafe { (*w).ffi_depth -= 1 }
+        unsafe {
+            (*w).ffi_depth -= 1;
+            if (*w).ffi_depth == 0 {
+                crate::counters::waited(C::ForeignCalls, C::ForeignTicks, (*w).ffi_since);
+            }
+        }
     }
 }
 
@@ -2017,6 +2095,9 @@ fn ready_here(f: *mut Fiber, locked: bool) {
         {
             (*f).handed = true;
             (*f).ready_at = (*(*w).ready_head).ready_at;
+            if crate::watch::waits_on() {
+                (*f).woken_at = sys::now();
+            }
             (*f).next = (*w).ready_head;
             (*w).ready_head = f;
             (*w).ready_len += 1;
@@ -2045,6 +2126,9 @@ fn ready(f: *mut Fiber, locked: bool) {
         let w = (*f).worker;
         (*f).next = null_mut();
         (*f).ready_at = sys::now();
+        if crate::watch::waits_on() {
+            (*f).woken_at = (*f).ready_at;
+        }
         qlock(w);
         if (*w).ready_tail.is_null() {
             (*w).ready_head = f;
@@ -2547,6 +2631,8 @@ fn park_locked() {
                 unlock();
                 if next != me {
                     switch_to(w, me, next);
+                } else {
+                    runs_again(me);
                 }
                 return;
             }
@@ -2554,7 +2640,7 @@ fn park_locked() {
             if !(*w).ready_head.is_null()
                 || (!(*w).pinned && steal(w) && {
                     stats::count(Stat::Steal);
-                    crate::counters::count(crate::counters::C::Steals);
+                    crate::counters::count(C::Steals);
                     true
                 })
             {
@@ -2587,15 +2673,28 @@ fn park_locked() {
             (*w).idle = true;
             qunlock(w);
             RUNNING -= 1;
-            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 && FD_WAITING == 0 && EXTERNAL == 0 && !LIBRARY {
+            if RUNNING == 0
+                && SLEEPING == 0
+                && TIMERS == 0
+                && IO_PENDING == 0
+                && FD_WAITING == 0
+                && EXTERNAL == 0
+                && !LIBRARY
+            {
                 unlock();
                 crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
             }
+            // From here on a signal finds no poll: a thread answers it.
+            crate::diag::start();
             let since = stats::start();
             let timeout = due.map(|t| t.saturating_sub(clock(w)));
             signal_now();
             stats::releasing();
+            let here = 0u8;
+            (*w).idle_sp.store(&raw const here as usize, Ordering::Release);
             sys::cond_wait((*w).cond, LOCK, timeout);
+            (*w).idle_sp.store(0, Ordering::Release);
+            apply_mode(w);
             stats::acquired(stats::taking(line!()));
             stats::waited(Stat::Idle, since);
             if !(*w).sim.is_null() {
@@ -2638,12 +2737,29 @@ unsafe fn switch_to(w: *mut Worker, me: *mut Fiber, next: *mut Fiber) {
         }
         (*w).preempt = false;
         stats::count(Stat::Switch);
-        crate::counters::count(crate::counters::C::Switches);
+        crate::counters::count(C::Switches);
         if (*next).fresh {
             first_run(next);
         }
         switch(&raw mut (*me).sp, (*next).sp);
         after_switch(worker());
+        runs_again(me);
+    }
+}
+
+/// The running fiber `me` was ready and runs: while waits are recorded,
+/// note how long it waited for a carrier.
+///
+/// # Safety
+/// `me` is the running fiber; no lock of the scheduler is held.
+#[inline]
+unsafe fn runs_again(me: *mut Fiber) {
+    // SAFETY: only the running fiber reads and clears its own field.
+    unsafe {
+        if (*me).woken_at != 0 {
+            let since = core::mem::replace(&mut (*me).woken_at, 0);
+            crate::watch::waited_for_carrier(since);
+        }
     }
 }
 
@@ -2662,6 +2778,9 @@ fn park_free() {
     } else if next != me {
         // SAFETY: this thread's worker and its current fiber.
         unsafe { switch_to(w, me, next) }
+    } else {
+        // SAFETY: the running fiber.
+        unsafe { runs_again(me) }
     }
 }
 
@@ -2817,7 +2936,8 @@ fn spin(w: *mut Worker) {
                 }
                 // Parts of a parallel loop run here, between two looks at
                 // the queues; the spin goes on after them.
-                if !SHARED_LOOP.0.load(Ordering::Relaxed).is_null() && (*w).sim.is_null() && !(*w).pinned && help_job(w) {
+                if !SHARED_LOOP.0.load(Ordering::Relaxed).is_null() && (*w).sim.is_null() && !(*w).pinned && help_job(w)
+                {
                     helped = true;
                     parts = true;
                 }
@@ -2890,6 +3010,7 @@ fn park() {
 /// What runs on a worker right after a switch: the fiber switched away
 /// from, if it finished, is now off its stack.
 fn after_switch(w: *mut Worker) {
+    apply_mode(w);
     // SAFETY: only this worker's thread touches `zombie` and `previous`,
     // and only the fiber itself, which ran here last, sets `moving`.
     unsafe {
@@ -2973,7 +3094,10 @@ extern "C" fn idle_main(_: *mut u8) {
 fn worker_main(w: *mut u8) {
     sys::worker_set(w);
     // SAFETY: this thread's worker, which no fiber runs on yet.
-    unsafe { (*w.cast::<Worker>()).own_stack = true }
+    unsafe {
+        (*w.cast::<Worker>()).own_stack = true;
+        (*w.cast::<Worker>()).thread.store(sys::thread_id(), Ordering::Release);
+    }
     publish_pool();
     // Its own fiber is never made ready, so this never returns.
     park();
@@ -3019,13 +3143,23 @@ fn ticker(_: *mut u8) {
                 stacks_trim(most);
                 lock();
             }
-            let (mut busy, mut any) = (false, false);
+            let (mut busy, mut any, mut due) = (false, false, u64::MAX);
             // Said before the queues are read: a carrier that queues a
             // fiber without `LOCK` reads it after, and then waits for
             // `LOCK` to signal this thread.
             TICKER_IDLE.store(true, Ordering::SeqCst);
             for i in 0..STARTED {
                 let w = WORKERS.add(i);
+                // An idle carrier wakes for its own sleepers and timeouts.
+                // One whose fiber computes does not look at them: they
+                // are made ready here, for that fiber to be preempted or
+                // another carrier to take them.
+                if !(*w).idle && (*w).sim.is_null() {
+                    if (*w).due.load(Ordering::Relaxed) <= now {
+                        wake_sleepers(w);
+                    }
+                    due = due.min((*w).due.load(Ordering::Relaxed));
+                }
                 qlock(w);
                 let oldest = if (*w).ready_len == 0 { None } else { Some((*(*w).ready_head).ready_at) };
                 qunlock(w);
@@ -3064,16 +3198,16 @@ fn ticker(_: *mut u8) {
             }
             signal_now();
             stats::releasing();
-            // With nothing to run it sleeps until there is, unless stacks
-            // are kept that may go back.
+            // With nothing to run it sleeps until there is or a sleeper of
+            // a busy carrier is due, unless stacks are kept that may go
+            // back.
             // SAFETY: a racy read, as a hint.
             let kept = CHECKED && core::ptr::read_volatile(&raw const KEPT_COUNT) > KEPT_STACKS;
             let wait = if busy || lingers || unused > 0 {
                 Some(TICK)
-            } else if kept {
-                Some(TRIM_EVERY)
             } else {
-                None
+                let due = (due != u64::MAX).then(|| due.saturating_sub(now).max(1));
+                if kept { Some(due.map_or(TRIM_EVERY, |d| d.min(TRIM_EVERY))) } else { due }
             };
             sys::cond_wait(TICK_COND, LOCK, wait);
             stats::acquired(stats::taking(line!()));
@@ -3085,7 +3219,13 @@ fn ticker(_: *mut u8) {
 fn refresh_preempt() {
     // SAFETY: `LOCK` is held.
     unsafe {
-        let any = (0..STARTED).any(|i| (*WORKERS.add(i)).preempt);
+        // A diagnostics request also waits for a poll.
+        let on = crate::watch::heap_on();
+        let any = crate::diag::wanted()
+            || (0..STARTED).any(|i| {
+                let w = &*WORKERS.add(i);
+                w.preempt || (w.no_pool.load(Ordering::Relaxed) != on && !w.idle)
+            });
         dovy_rt_preempt.store(any as u8, Ordering::Relaxed);
     }
 }
@@ -3097,6 +3237,15 @@ pub extern "C" fn dovy_rt_preempt_poll() {
     let w = worker();
     if w.is_null() {
         return;
+    }
+    // SAFETY: this thread's worker.
+    let told = unsafe { (*w).no_pool.load(Ordering::Relaxed) } != crate::watch::heap_on();
+    if told || crate::diag::wanted() {
+        apply_mode(w);
+        crate::diag::start();
+        lock();
+        refresh_preempt();
+        unlock();
     }
     // The flag is set while any carrier is marked: the others go on
     // without `LOCK`, which every poll of every carrier took meanwhile
@@ -3112,12 +3261,14 @@ pub extern "C" fn dovy_rt_preempt_poll() {
     lock();
     // SAFETY: `LOCK` is held; the worker of this thread.
     unsafe {
+        // A program whose carriers never wait has its stacks looked at too.
+        crate::diag::start();
         if (*w).preempt {
             (*w).preempt = false;
             refresh_preempt();
             let me = (*w).current;
             if (*w).ready_len > 0 {
-                crate::counters::count(crate::counters::C::Preemptions);
+                crate::counters::count(C::Preemptions);
                 make_ready(me);
                 park_locked();
                 return;
@@ -3135,10 +3286,11 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
     // SAFETY: `f` is the fiber running this.
     unsafe {
         after_switch(worker());
+        runs_again(f);
         ((*f).entry)((*f).arg);
         #[cfg(windows)]
         arch::keep_limit((*f).stack.add(STACK_SIZE));
-        crate::counters::count(crate::counters::C::FibersFinished);
+        crate::counters::count(C::FibersFinished);
         drop_task_failure();
         let context = core::mem::replace(&mut (*f).context, null_mut());
         crate::dovy_rt_release(context);
@@ -3197,7 +3349,7 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 /// Start a fiber running `entry(arg)` on the next worker.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8, owned: usize) -> *mut Fiber {
-    crate::counters::count(crate::counters::C::FibersStarted);
+    crate::counters::count(C::FibersStarted);
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
     let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
@@ -3270,6 +3422,7 @@ fn wait(f: *mut Fiber, cancellable: bool) {
     if locked {
         lock();
     }
+    let since = sys::ticks();
     // SAFETY: as above; `done` and `waiter` change under the lock of the
     // fiber's end.
     unsafe {
@@ -3298,6 +3451,9 @@ fn wait(f: *mut Fiber, cancellable: bool) {
         } else if locked {
             unlock();
         }
+        if parks {
+            crate::counters::waited(C::TaskWaits, C::TaskTicks, since);
+        }
         if done(f).load(Ordering::SeqCst) {
             // The fiber wrote its last to what it leaves before it said
             // so.
@@ -3313,6 +3469,7 @@ fn wait(f: *mut Fiber, cancellable: bool) {
 /// then fails with it; a failure of one of the fiber's tasks fails it.
 pub fn task_end_wait(f: usize) -> *mut u8 {
     let me = current();
+    let since = sys::ticks();
     lock();
     // SAFETY: `LOCK` is held; the running fiber.
     let before = unsafe { (*me).cancel };
@@ -3331,6 +3488,7 @@ pub fn task_end_wait(f: usize) -> *mut u8 {
         }
         if parks {
             park_locked();
+            crate::counters::waited(C::TaskWaits, C::TaskTicks, since);
             lock();
         }
         let done = f.is_null() || (*f).done;
@@ -4379,9 +4537,15 @@ unsafe fn enter_waiting(m: *mut Monitor, me: *mut Fiber) {
         lock();
     }
     // SAFETY: guaranteed by the caller.
-    unsafe { acquire(m, me, 1, locked) };
-    crate::counters::count(crate::counters::C::LockWaits);
-    crate::counters::add(crate::counters::C::LockWaitNanos, sys::now().saturating_sub(since));
+    unsafe {
+        (*me).lock_since.store(since, Ordering::Relaxed);
+        acquire(m, me, 1, locked);
+        (*me).lock_since.store(0, Ordering::Relaxed);
+    }
+    crate::counters::count(C::LockWaits);
+    let waited = sys::now().saturating_sub(since);
+    crate::counters::add(C::LockWaitNanos, waited);
+    crate::watch::waited(crate::watch::Kind::Lock, waited);
 }
 
 /// # Safety
@@ -4409,12 +4573,39 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
             let woken = take_next(m);
             munlock(at);
             if !woken.is_null() {
+                let since = kept_waiting(woken);
                 ready_here(woken, locked);
-            }
-            if locked {
+                if locked {
+                    unlock();
+                }
+                if since != 0 {
+                    crate::watch::held(since);
+                }
+            } else if locked {
                 unlock();
             }
         }
+    }
+}
+
+/// While waits are recorded, since when the fiber `woken`, the first that
+/// waited for a lock, waited for the one that lets it go now; 0 otherwise.
+/// A fiber that loses the lock again waits for the next one from here on.
+///
+/// # Safety
+/// `woken` was taken out of the lock's queue and is not ready yet.
+unsafe fn kept_waiting(woken: *mut Fiber) -> u64 {
+    if !crate::watch::waits_on() {
+        return 0;
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let since = (*woken).lock_since.load(Ordering::Relaxed);
+        if since == 0 {
+            // It waits to go on after a condition.
+            return 0;
+        }
+        since.max((*woken).held_until.swap(sys::now(), Ordering::Relaxed))
     }
 }
 
@@ -4434,7 +4625,8 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
     if !c.is_null() {
         return c;
     }
-    crate::counters::count(crate::counters::C::ConditionWaits);
+    crate::counters::count(C::ConditionWaits);
+    let since = sys::ticks();
     let me = current();
     let locked = outside_pool(worker());
     if locked {
@@ -4495,8 +4687,38 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
             }
             acquire(m, me, depth, locked);
         }
+        // Its lock is held again, so `obj` is alive.
+        if on_channel(obj) {
+            crate::counters::waited(C::ChannelWaits, C::ChannelTicks, since);
+        } else {
+            crate::counters::waited(C::OtherWaits, C::OtherTicks, since);
+        }
     }
     cancelled()
+}
+
+/// Whether the object at `obj` is a channel, by the name of its type's
+/// drop function in the trace tables. Found once per type and then kept:
+/// a type information's address, with 1 added for a channel's.
+///
+/// # Safety
+/// `obj` must be a live instance of a class.
+unsafe fn on_channel(obj: usize) -> bool {
+    static KNOWN: [AtomicUsize; 64] = [const { AtomicUsize::new(0) }; 64];
+    // SAFETY: guaranteed by the caller.
+    let info = unsafe { (*(obj as *const crate::Header)).info };
+    if info.is_null() {
+        return false;
+    }
+    let slot = &KNOWN[(info as usize >> 3) % KNOWN.len()];
+    let known = slot.load(Ordering::Relaxed);
+    if known & !1 == info as usize {
+        return known & 1 != 0;
+    }
+    // SAFETY: type information lives as long as the program.
+    let is = unsafe { crate::type_name(info) }.starts_with(b"Channel<");
+    slot.store(info as usize | usize::from(is), Ordering::Relaxed);
+    is
 }
 
 /// Tell Valgrind, when the program runs under it, that this memory is a
@@ -4913,6 +5135,232 @@ fn each_worker(mut f: impl FnMut(*mut Worker)) {
     unlock();
 }
 
+/// Call `f` on every worker, without `LOCK`: for what a worker keeps in
+/// atomics. Workers are never freed.
+fn each_worker_free(mut f: impl FnMut(&Worker)) {
+    if INIT.load(Ordering::Acquire) != 2 {
+        return;
+    }
+    lock();
+    // SAFETY: `LOCK` is held.
+    let (workers, count, mut p) = unsafe { (WORKERS, COUNT, PINNED) };
+    unlock();
+    // SAFETY: the workers live as long as the program, and a pinned one
+    // does not change its place in the list.
+    unsafe {
+        for i in 0..count {
+            f(&*workers.add(i));
+        }
+        while !p.is_null() {
+            f(&*p);
+            p = (*p).next_pinned;
+        }
+    }
+}
+
+/// Call `f` on the profiler's look at every carrier.
+pub(crate) fn each_sample(mut f: impl FnMut(&crate::sampler::Sample)) {
+    each_worker_free(|w| f(&w.sample));
+}
+
+/// Interrupt every carrier that runs something, for a look at its stack;
+/// how many there were. With `foreign`, those that run C too.
+pub(crate) fn interrupt_carriers(foreign: bool) -> usize {
+    let mut n = 0;
+    each_worker_free(|w| {
+        let thread = w.thread.load(Ordering::Acquire);
+        // A racy read, as a hint: an idle carrier has nothing to show.
+        // SAFETY: a `bool` in place.
+        if thread == 0 || unsafe { (&raw const w.idle).read_volatile() } || !w.sample.ask() {
+            return;
+        }
+        // SAFETY: as above, a racy read of a word.
+        if !foreign && unsafe { (&raw const w.ffi_depth).read_volatile() } > 0 {
+            w.sample.unask();
+            n += 1;
+            return;
+        }
+        if sys::interrupt(thread) {
+            n += 1;
+        } else {
+            w.sample.unask();
+        }
+    });
+    n
+}
+
+/// The handler of the profiler's signal, on the carrier it interrupted.
+///
+/// # Safety
+/// `context` is the third argument of a signal handler.
+pub(crate) unsafe extern "C" fn on_profile(_: i32, _: *const u8, context: *const u8) {
+    let w = worker();
+    if w.is_null() {
+        return;
+    }
+    // SAFETY: this thread's worker, whose fields the interrupted code may
+    // be changing: each is read once and checked before it is used.
+    unsafe {
+        let (pc, sp, fp) = sys::registers(context);
+        let (sp, fp, high, id) = bounds(w, sp, fp);
+        (*w).sample.take(pc, sp, fp, high, id);
+    }
+}
+
+/// Where the stack of the fiber running on `w` is read from, for code at
+/// `sp` with frame pointer `fp`: the stack pointer, the frame pointer, the
+/// end of that stack (the stack pointer itself when it holds no Dovy code),
+/// and the fiber's number.
+///
+/// # Safety
+/// `w` is this thread's worker.
+unsafe fn bounds(w: *mut Worker, sp: usize, fp: usize) -> (usize, usize, usize, u64) {
+    // SAFETY: this thread's worker; in a signal handler, the interrupted
+    // code may be changing it, so each field is read once.
+    unsafe {
+        let me = (&raw const (*w).current).read_volatile();
+        if !CHECKED || me.is_null() {
+            return (sp, fp, sp, 0);
+        }
+        let stack = (*me).stack as usize;
+        // `main` has no stack in its record, and runs on a checked one
+        // once `main_c_stack` was called; a carrier's own fiber runs no
+        // Dovy code.
+        let main = stack == 0 && !(*w).own_stack && MAIN_C_TOP.load(Ordering::Relaxed) != 0;
+        let on = |sp: usize| (stack != 0 && sp >= stack && sp < stack + STACK_SIZE) || main;
+        let (mut sp, mut fp) = (sp, fp);
+        if (&raw const (*w).ffi_depth).read_volatile() > 0 && (main || !on(sp)) {
+            // In C, on another stack: the fiber's, from where it left.
+            (sp, fp) = ((&raw const (*w).ffi_sp).read_volatile(), 0);
+        }
+        let high = if on(sp) { (sp | (STACK_SIZE - 1)) + 1 } else { sp };
+        (sp, fp, high, (*me).id)
+    }
+}
+
+/// The most parked fibers whose stacks are shown.
+const SHOWN: usize = 10_000;
+
+/// Call `f` with the number, the state, the return addresses and, for one
+/// that waits for a lock, the start of that wait (0 for the others) of each
+/// fiber that is not running, `main` (number 0) first, up to [`SHOWN`];
+/// how many more there are.
+pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usize {
+    use crate::diag::DEPTH;
+    struct Seen {
+        id: usize,
+        state: &'static [u8],
+        count: usize,
+        lock_since: u64,
+        stack: [usize; DEPTH],
+    }
+    if !CHECKED || INIT.load(Ordering::Acquire) != 2 {
+        return 0;
+    }
+    // Room is made before the list's lock is taken, which fibers that
+    // start and end wait for.
+    let mut room = 0;
+    short_lock(&LISTED_BUSY);
+    // SAFETY: the list's lock is held.
+    unsafe {
+        let mut p = dovy_debug_fibers.head;
+        while !p.is_null() {
+            room += 1;
+            p = (*p).listed_next;
+        }
+    }
+    LISTED_BUSY.store(false, Ordering::Release);
+    let room = (room + 65).min(SHOWN);
+    let seen = sys::alloc(room * core::mem::size_of::<Seen>()).cast::<Seen>();
+    if seen.is_null() {
+        return 0;
+    }
+    let mut n = 0;
+    let mut more = 0;
+    // SAFETY: `p` is a fiber that cannot be freed meanwhile. It may start
+    // to run: its stack stays mapped, and what is read of it is checked.
+    let mut look = |p: *mut Fiber, id: u64, main: bool| unsafe {
+        if done(p).load(Ordering::Acquire) {
+            return;
+        }
+        let fresh = (&raw const (*p).fresh).read_volatile();
+        let mut idle_sp = 0;
+        if !fresh && !off_cpu(p).load(Ordering::Acquire) {
+            // On a carrier: parked too if that one waits on its stack.
+            let w = (&raw const (*p).worker).read_volatile();
+            if w.is_null() || (&raw const (*w).current).read_volatile() != p {
+                return;
+            }
+            idle_sp = (*w).idle_sp.load(Ordering::Acquire);
+            if idle_sp == 0 {
+                return;
+            }
+        }
+        if n == room {
+            more += 1;
+            return;
+        }
+        let to = seen.add(n);
+        to.write(Seen { id: id as usize, state: b"not started", count: 0, lock_since: 0, stack: [0; DEPTH] });
+        n += 1;
+        if fresh {
+            return;
+        }
+        (*to).lock_since = (*p).lock_since.load(Ordering::Relaxed);
+        (*to).state = match (&raw const (*p).parked).read_volatile() {
+            Park::None if (*to).lock_since != 0 => b"waiting for a lock",
+            Park::None => b"waiting",
+            Park::Sleep => b"sleeping",
+            Park::Wait(_) => b"waiting for a task",
+            Park::Join(_) => b"waiting for its tasks",
+            Park::Condition(_) => b"waiting for a channel or a condition",
+            Park::Io(_, false) => b"waiting to read",
+            Park::Io(_, true) => b"waiting to write",
+        };
+        let sp = if idle_sp != 0 { idle_sp } else { (&raw const (*p).sp).read_volatile() as usize };
+        let stack = (*p).stack as usize;
+        let inside = main || (sp >= stack && sp < stack + STACK_SIZE);
+        let high = (sp | (STACK_SIZE - 1)) + 1;
+        if sp != 0 && inside && sp + (arch::RETURN_SLOT + 1).max(arch::FRAME_WORDS) * 8 <= high {
+            let (from, fp) = if idle_sp != 0 {
+                (sp, 0)
+            } else {
+                (sp + SAVED_WORDS * 8, (sp as *const usize).add(FP_SLOT).read_volatile())
+            };
+            (*to).count = crate::diag::walk(from, fp, high, &mut (*to).stack, 0);
+        }
+    };
+    // SAFETY: the first worker, set up before `INIT` was 2.
+    unsafe {
+        if MAIN_C_TOP.load(Ordering::Relaxed) != 0 && !(*WORKERS).own_stack {
+            look(&raw mut (*WORKERS).base, 0, true);
+        }
+    }
+    short_lock(&LISTED_BUSY);
+    // SAFETY: the list's lock is held.
+    unsafe {
+        let mut p = dovy_debug_fibers.head;
+        while !p.is_null() {
+            look(p, (*p).id, false);
+            p = (*p).listed_next;
+        }
+    }
+    LISTED_BUSY.store(false, Ordering::Release);
+    for i in 0..n {
+        // SAFETY: the first `n` were written.
+        let s = unsafe { &*seen.add(i) };
+        f(s.id, s.state, &s.stack[..s.count], s.lock_since);
+    }
+    // SAFETY: from `sys::alloc`, and no longer used.
+    unsafe { sys::dealloc(seen.cast()) };
+    more
+}
+
+/// Where `switch` saves the frame pointer, and how many words it pushes in
+/// all, the return address included.
+const FP_SLOT: usize = if cfg!(target_arch = "aarch64") { 10 } else { 5 };
+const SAVED_WORDS: usize = if cfg!(target_arch = "aarch64") { arch::FRAME_WORDS } else { arch::FRAME_WORDS + 1 };
+
 /// Call `f` on the pool of every worker.
 pub(crate) fn each_pool(mut f: impl FnMut(*const crate::pool::Pool)) {
     // SAFETY: a live worker.
@@ -4952,8 +5400,8 @@ pub(crate) fn scheduler_now() -> SchedulerNow {
     let mut started = 0u64;
     let mut finished = 0u64;
     each_counters(|c| {
-        started += c[crate::counters::C::FibersStarted as usize].load(Ordering::Relaxed);
-        finished += c[crate::counters::C::FibersFinished as usize].load(Ordering::Relaxed);
+        started += c[C::FibersStarted as usize].load(Ordering::Relaxed);
+        finished += c[C::FibersFinished as usize].load(Ordering::Relaxed);
     });
     if INIT.load(Ordering::Acquire) == 0 {
         return s;
@@ -5029,8 +5477,8 @@ pub fn fs_status() -> i64 {
 pub fn offload(run: fn(*mut u8), arg: *mut u8) {
     let since = sys::now();
     offload_now(run, arg);
-    crate::counters::count(crate::counters::C::BlockingCalls);
-    crate::counters::add(crate::counters::C::BlockingNanos, sys::now().saturating_sub(since));
+    crate::counters::count(C::BlockingCalls);
+    crate::counters::add(C::BlockingNanos, sys::now().saturating_sub(since));
 }
 
 fn offload_now(run: fn(*mut u8), arg: *mut u8) {
@@ -5294,7 +5742,7 @@ pub fn wait_fd(handle: i64, write: bool) -> FdReady {
         }
     };
     unlock();
-    crate::counters::count(crate::counters::C::ReactorWakeups);
+    crate::counters::count(C::ReactorWakeups);
     result
 }
 

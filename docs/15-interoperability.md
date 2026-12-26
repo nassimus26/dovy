@@ -501,7 +501,7 @@ line 1: key must be a string at line 1 column 2
 | An iterator | A `RustIterator<T>`, used in `for` |
 | `Fn`, `FnMut`, `Box<dyn Fn>`, `fn` items | A Dovy function; a `shared` one when Rust may keep it |
 | A trait | A Dovy trait: a Dovy class may implement it and be passed as `&dyn Trait` or `impl Trait` |
-| `async fn` | A function that parks the fiber until the future is ready |
+| `async fn` | A function that parks the fiber until the future is ready; crates on Tokio find its runtime started |
 
 - **Errors.** `RustError<E>` has the error's `Display` text in `message`, its Rust type in `type` and the error itself in `error`, with its own methods.
 - **Panics** fail the calling fiber, with the panic's message and the place in the Rust source.

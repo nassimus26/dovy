@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a check (chapter 13.9) reports in a generic type and in a nested
+// one.
+
+annotation Described(what: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        for f in target.fields {
+            if f.name == "secret" {
+                f.error("no `secret` in a described type")
+            }
+            if f.type.isNullable {
+                f.error("`${f.name}` of $what may be missing")
+            }
+        }
+        target.addMethod(quote { pub fun what(): String = "$what: ${target.name}" })
+    }
+}
+
+@Described("a box")
+value Box<T>(pub item: T, pub other: T?)
+
+@Described("a pair")
+class Pair<A: Show, B: Ord + Show>(pub a: A, pub b: List<B>)
+
+class Shop(pub name: String) {
+    @Described("a shelf")
+    pub value Shelf(pub width: Int, pub secret: String)
+
+    pub fun shelf(): Shelf = Shelf(3, "s")
+}
+
+fun main() {
+    print(Box(1, 2).what())
+    print(Box("x", null).what())
+    print(Pair("a", [1]).what())
+    print(Shop("s").shelf().what())
+}

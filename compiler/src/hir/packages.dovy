@@ -112,6 +112,9 @@ pub class Layout {
         return if known.count == 0 then "`$name` is not a feature of this package: declare it in [features] of dovy.toml" else if known.count == 1 then "`$name` is not a feature of this package: its only one is $list" else "`$name` is not a feature of this package: it is one of $list"
     }
 
+    // `[annotations]` of the program's configuration, for the profile of
+    // the build (13.6).
+    pub var switches: List<Switch> = []
     // A library has no `fun main`.
     pub var library: Bool = false
     // As `dovy test` checks it (chapter 19): each `test` block is a

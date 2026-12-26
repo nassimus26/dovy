@@ -11752,7 +11752,8 @@ pub fun __f32FromBits(bits: Int): f32 = intrinsic()
 /// retains an object and gives its address, `__wordRef` retains the object
 /// a word names, inside `__epochEnter()` / `__epochLeave()`, and a word
 /// unlinked from the collection is given up by `__wordRetire`, which waits
-/// until no operation can still hold it.
+/// until no operation can still hold it. `__wordRelease` of a negated
+/// word also counts a retry of an `Atomic`'s loop.
 pub fun __atomicLoad(list: Int, index: Int): Int = intrinsic()
 pub fun __atomicStore(list: Int, index: Int, value: Int): Unit = intrinsic()
 pub fun __atomicSwap(list: Int, index: Int, value: Int): Int = intrinsic()
