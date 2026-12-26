@@ -172,6 +172,13 @@ impl BodyCk<'_> {
         let call = |ck: &mut Self, adt: AdtId, recv: LocalId, rty: Ty, name: &str, args: Vec<ExprId>, ty: Ty| {
             let func = member(ck, adt, name).expect("the prelude declares it");
             let targs = ck.cx.hir.adt_of(rty).map(|(_, a)| a.to_vec()).unwrap_or_default();
+            // A method that reflects on its type's parameters has a body
+            // only in its expansion for them: a channel across machines.
+            let (func, targs) = match ck.expand(func, &targs, range) {
+                Some(Some(x)) => (x, Vec::new()),
+                Some(None) => return ck.error_expr(range),
+                None => (func, targs),
+            };
             let receiver = Some(ck.alloc(ExprKind::Local(recv), rty, range));
             let args = args.into_iter().enumerate().collect();
             ck.alloc(ExprKind::Call { func, receiver, args, defaults: Vec::new(), targs }, ty, range)
