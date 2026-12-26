@@ -98,31 +98,31 @@ internal class QOut() {
     }
 }
 
-fun qText(kind: Int, text: String): QVal {
+internal fun qText(kind: Int, text: String): QVal {
     let v = QVal(kind)
     v.text = text
     return v
 }
 
-fun qBool(b: Bool): QVal {
+internal fun qBool(b: Bool): QVal {
     let v = QVal(Q_BOOL)
     v.flag = b
     return v
 }
 
-fun qInt(n: Int): QVal {
+internal fun qInt(n: Int): QVal {
     let v = QVal(Q_INT)
     v.num = n
     return v
 }
 
-fun qList(items: List<QVal>): QVal {
+internal fun qList(items: List<QVal>): QVal {
     let v = QVal(Q_LIST)
     v.items = items
     return v
 }
 
-fun qType(kind: Int, on: TypeText?): QVal {
+internal fun qType(kind: Int, on: TypeText?): QVal {
     let v = QVal(kind)
     v.on = on
     return v
@@ -899,7 +899,7 @@ extend QVal {
 
 // A literal written in code: a string without interpolation, a number, a
 // boolean.
-fun quoteLiteral(tree: Tree, e: Int): QVal? {
+internal fun quoteLiteral(tree: Tree, e: Int): QVal? {
     let k = tree.kinds[e]
     if k == Kind.STRING_LIT {
         var text = StringBuilder()

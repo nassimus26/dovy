@@ -270,7 +270,7 @@ pub class Program {
     // for `dovy expand`.
     pub var quoted: List<Quoted> = []
     // The nested types and the declarations annotations generated (13.9).
-    pub var declared: List<Declared> = []
+    pub var declared: List<MadeDecl> = []
     // The wrappers around each wrapped function, outermost first (13.6),
     // for `dovy explain wrappers`.
     pub var wrappers: List<Wrappers> = []
@@ -390,7 +390,7 @@ pub class Program {
     // The names of the type parameters of the extension `f`, its
     // receiver's and its block's included; none for an operator's method,
     // which the operator picks and no call names.
-    internal fun extensionParams(f: Int): List<String> {
+    pub fun extensionParams(f: Int): List<String> {
         for i in primitiveImpls {
             if i.func == f {
                 return []

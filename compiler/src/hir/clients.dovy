@@ -272,7 +272,7 @@ internal class GeneratedFiles {
     internal var errors: List<GenError> = []
     internal var errorFiles: List<Int> = []
     // What annotations declared beside their types (13.9).
-    internal var declared: List<Declared> = []
+    internal var declared: List<MadeDecl> = []
 }
 
 internal fun withGenerated(files: List<Tree>): GeneratedFiles = withGeneratedFor(files, Schema())

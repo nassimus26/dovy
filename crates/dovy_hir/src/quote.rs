@@ -92,7 +92,7 @@ pub(crate) struct Filler {
     pub failed: Option<(TextRange, String)>,
     /// What takes a position of the tree being read to the annotation's
     /// file: zero in the file's own tree, see `splice`.
-    shift: u32,
+    pub shift: u32,
 }
 
 /// Each `target.addMethod(quote { ... })` and `target.addStaticMethod(...)`

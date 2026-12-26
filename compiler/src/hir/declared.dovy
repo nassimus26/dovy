@@ -13,13 +13,13 @@ import syntax.{Tree, Kind, parse, parseSnippet}
 
 // A generated declaration, as `dovy expand` shows it: its file, the
 // annotation, and the code as it is written after the file.
-pub value Declared(pub file: Int, pub ann: String, pub text: String)
+pub value MadeDecl(pub file: Int, pub ann: String, pub text: String)
 
 // The files with what their annotations generate written after them.
 internal class DeclaredFiles(internal var files: List<Tree>) {
     internal var errors: List<GenError> = []
     internal var errorFiles: List<Int> = []
-    internal var declared: List<Declared> = []
+    internal var declared: List<MadeDecl> = []
 
     internal fun fail(file: Int, start: Int, end: Int, message: String) {
         errors.add(GenError(start, end, message))
@@ -42,15 +42,15 @@ class MakerUse(pub maker: DeclMaker, pub names: List<String>, pub vals: List<QVa
 
 fun generatesDecls(text: String): Bool = text.contains("addNestedType") or text.contains("addDeclaration")
 
-fun isTypeDecl(k: Kind): Bool = k == Kind.VALUE_DECL or k == Kind.CLASS_DECL or k == Kind.ENUM_DECL
+internal fun isTypeDecl(k: Kind): Bool = k == Kind.VALUE_DECL or k == Kind.CLASS_DECL or k == Kind.ENUM_DECL
 
 internal fun withDeclared(files: List<Tree>): DeclaredFiles {
     let out = DeclaredFiles(files)
-    if not files.any { t -> generatesDecls(t.text) } {
+    if not files.any({ t -> generatesDecls(t.text) }) {
         return out
     }
     let makers = declMakers(files)
-    if not makers.any { m -> m.block >= 0 } {
+    if not makers.any({ m -> m.block >= 0 }) {
         return out
     }
     var made: List<Tree> = []
@@ -151,7 +151,7 @@ fun generateDecls(out: DeclaredFiles, file: Int, on: TypeText, u: MakerUse, extr
             code = "extend$params ${on.whole()} {\n${lines.join("\n")}\n}\n"
         }
         extra.append("\n$code")
-        out.declared.add(Declared(file, m.name, code))
+        out.declared.add(MadeDecl(file, m.name, code))
     }
 }
 
@@ -244,7 +244,7 @@ fun makerUses(makers: List<DeclMaker>, file: Int, tree: Tree, written: Int, name
     if path < 0 {
         return
     }
-    let name = tree.textOf(path).trim().split(".").last() ?? ""
+    let name = tree.textOf(path).trim().split(".").last ?? ""
     // One of the file itself first: two packages may use the same name.
     var m: DeclMaker? = null
     for x in makers {

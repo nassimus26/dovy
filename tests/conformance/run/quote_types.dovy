@@ -10,7 +10,7 @@ annotation Fluent(finish: String = "build") on Type {
         let params = target.constructor.params
         target.addNestedType(quote {
             pub class Steps {
-                $(params.map { p -> quote { var ${p.name}: ${p.type}? = null } })
+                $(params.map { p -> quote { pub var ${p.name}: ${p.type}? = null } })
                 pub fun done(): ${target.asType} =
                     ${target.asType}($(params.map { p -> quote { ${p.name} ?? fail("${p.name} is required") } }))
             }
@@ -65,7 +65,8 @@ fun main() {
     print(row.columns())
     print(u.done().finishing())
     print(rowOfNote(Note("n")).columns())
-    match catchFailure<Point> { -> Point.steps().done() } {
+    let missing = catchFailure { Point.steps().done() }
+    match missing {
         Ok(_) -> print("?")
         Err(f) -> print(f.message)
     }

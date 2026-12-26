@@ -1427,7 +1427,7 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
         // The wrappers a function has that are not written on it: from its
         // type, its `extend` block or a composed annotation (13.6).
         for w in program.wrappers {
-            if funcFile[w.func] != file or funcStart[w.func] < s or funcEnd[w.func] > e or funcEnd[w.func] > end or w.from.all { x -> x == "" } {
+            if funcFile[w.func] != file or funcStart[w.func] < s or funcEnd[w.func] > e or funcEnd[w.func] > end or w.from.all({ x -> x == "" }) {
                 continue
             }
             let decl = ancestorOf(tree, nodeAt(tree, funcStart[w.func], funcEnd[w.func]), [Kind.FUN_DECL])

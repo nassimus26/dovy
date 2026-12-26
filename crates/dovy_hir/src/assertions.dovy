@@ -918,7 +918,12 @@ class __Diffs(internal options: __Comparing) {
 
 // Whether a comparison of the program's own says `a` and `b` are the
 // same; null when none is for them.
+// It reads `T`'s name so that it is expanded for each type: `is` then tests
+// for a type the program knows as it runs (13.5).
 fun __ruled<T>(path: String, a: T, b: T, rules: List<any __SameRule>): Bool? {
+    comptime if T.name == "" {
+        return null
+    }
     for r in rules {
         match r {
             by is __SameBy<T> -> {
