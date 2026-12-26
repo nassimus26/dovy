@@ -45,7 +45,7 @@ document.querySelectorAll("pre code").forEach(highlight);
 // Get started, Containers: the registry the image names and commands use.
 {
   const regs = [...document.querySelectorAll(".reg-tabs [data-reg]")];
-  const prefix = { ghcr: "ghcr.io/nassimus26/", quay: "quay.io/nassimus26/", docker: "docker.io/nassimus26/" };
+  const prefix = { ghcr: "ghcr.io/nassimus26/", quay: "quay.io/dovynassim/", docker: "docker.io/nassimus2600/" };
   const pick = (reg, remember) => {
     regs.forEach((b) => b.setAttribute("aria-pressed", b.dataset.reg === reg));
     document.querySelectorAll(".reg-prefix").forEach((p) => { p.textContent = prefix[reg]; });
