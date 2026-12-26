@@ -652,6 +652,7 @@ extend Collector {
 
     // Generate every wrap and registry, once every annotation is read.
     internal fun generateWraps() {
+        self.checkSwitches()
         if applies.count == 0 and registries.count == 0 {
             return
         }
@@ -740,14 +741,27 @@ extend Collector {
                 written.add(sp.tree.textOf(sp.node).replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ").filter { p -> p != "" }.join(" "))
                 let u = w.uses[i]
                 let part = if u.part == "" then "" else ": @${u.part}"
-                from.add("$part${if u.on == ON_ADT then " (from the type)" else if u.on == ON_EXTEND then " (from the `extend` block)" else ""}")
+                let off = self.switchedOff(u.ann)
+                from.add("$part${if u.on == ON_ADT then " (from the type)" else if u.on == ON_EXTEND then " (from the `extend` block)" else ""}${if off == "" then "" else " ($off)"}")
                 i += 1
             }
             let at = funcSpots[w.func]
             program.wrappers.add(Wrappers(w.func, if at != null then at.file else -1, written, from))
         }
         for w in wrapped {
-            wrapFunction(w)
+            // A use whose annotation is switched off is shown, and does
+            // nothing.
+            let on = Wrapped(w.func)
+            for (i, u) in w.uses.indexed() {
+                if self.switchedOff(u.ann) == "" {
+                    on.applies.add(w.applies[i])
+                    on.uses.add(u)
+                    on.spots.add(w.spots[i])
+                }
+            }
+            if on.uses.count > 0 {
+                wrapFunction(on)
+            }
         }
         // Checks: each use on a type, in the order written.
         at = -1

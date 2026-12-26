@@ -1,0 +1,28 @@
+// spec: 13.6 Annotations that act
+// `@Switchable` is for annotations that wrap functions, and says whether
+// they are on by default.
+
+@Switchable
+annotation Named on Type {
+    comptime fun apply(target: TypeDecl) {
+        for f in target.fields {
+            f.warning("a field")
+        }
+    }
+}
+
+@Switchable(default = "no")
+annotation Loud on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+@Switchable
+annotation Tag(name: String) on Function
+
+@Loud
+@Tag("a")
+fun hello(): String = "hello"
+
+fun main() {
+    print(hello())
+}

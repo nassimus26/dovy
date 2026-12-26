@@ -705,8 +705,14 @@ pub(crate) fn args_text(cx: &mut Cx, file: usize, args: &[FuncId]) -> String {
     args.iter().map(|a| format!(", {}()", bind(cx, file, format!("__dovy_warg{}", a.0), *a))).collect()
 }
 
+/// Whether `ann` wraps the functions it is written on.
+pub(crate) fn wraps(cx: &Cx, ann: AnnId) -> bool {
+    cx.applies.iter().any(|a| a.ann == ann && matches!(a.act, Act::Wrap { .. }))
+}
+
 /// Generate every wrap and registry, once every annotation is read.
 pub(crate) fn generate(cx: &mut Cx) {
+    crate::switches::check(cx);
     if cx.applies.is_empty() && cx.registries.is_empty() {
         return;
     }
@@ -747,13 +753,20 @@ pub(crate) fn generate(cx: &mut Cx) {
                 Annotated::Extend(..) => " (from the `extend` block)",
                 _ => "",
             };
-            format!("{part}{place}")
+            let off = crate::switches::off(cx, u.ann).map(|why| format!(" ({why})")).unwrap_or_default();
+            format!("{part}{place}{off}")
         };
         let shown = list.iter().map(|(_, u)| (u.span, from(u))).collect();
         cx.hir.wrappers.push((*f, shown));
     }
-    for (f, list) in wrapped {
-        wrap_function(cx, f, &list);
+    for (f, mut list) in wrapped {
+        // A use whose annotation is switched off is shown, and does nothing.
+        list.retain(|(_, u)| crate::switches::off(cx, u.ann).is_none());
+        if list.is_empty() {
+            cx.hir.switched_off.push(f);
+        } else {
+            wrap_function(cx, f, &list);
+        }
     }
     // Checks: each use on a type, in the order written.
     for u in &uses {

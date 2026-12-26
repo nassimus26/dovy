@@ -177,6 +177,10 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
     pub var message: Int = -1
     pub var field: Int = -1
     pub var apply: Int = -1
+    // `@Switchable`, and whether its uses are on when the configuration
+    // does not say (13.6).
+    pub var switchable: Bool = false
+    pub var switchDefault: Bool = true
 
     pub fun position(name: String): Int {
         var i = 0
@@ -280,6 +284,9 @@ pub class Program {
     // The wrappers around each wrapped function, outermost first (13.6),
     // for `dovy explain wrappers`.
     pub var wrappers: List<Wrappers> = []
+    // What is wrong in `[annotations]` of the configuration, which is not
+    // a source file: the command reports it.
+    pub var switchProblems: List<String> = []
     // The extensions wrapped by annotations, and their levels.
     pub var wrappedExtensions: List<WrappedExtension> = []
     // The wrapped functions with type parameters, and their levels.

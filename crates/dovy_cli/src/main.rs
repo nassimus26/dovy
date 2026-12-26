@@ -620,8 +620,10 @@ fn start() -> ExitCode {
     dovy_hir::inject::set_profile(cli.profile.clone());
     // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
     // (24.3).
-    if matches!(cli.command, Command::Run { .. } | Command::Test(..)) {
+    if matches!(cli.command, Command::Run { .. } | Command::Test(..) | Command::Explain { .. }) {
         dovy_hir::inject::set_command_profile(Some("dev".into()));
+    }
+    if matches!(cli.command, Command::Run { .. } | Command::Test(..)) {
         // The full script engine of the program it starts is this `dovy`,
         // not another version that comes first on the `PATH`.
         if std::env::var_os("DOVY_SCRIPT_WORKER").is_none()
@@ -1242,11 +1244,21 @@ fn offset_of(text: &str, line: usize, col: usize) -> usize {
 /// The file in its project, checked: the unit, its HIR and the file's
 /// index in the unit.
 fn checked_file(file: &Path) -> Result<(project::Unit, dovy_hir::Hir, usize), Failure> {
-    let unit = project::load(Some(file), targets::current(), &std::env::temp_dir(), &deps_options())?;
+    let wanted = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let load = |path: &Path| project::load(Some(path), targets::current(), &std::env::temp_dir(), &deps_options());
+    // A source of a project is read with the project, whose packages,
+    // dependencies and configuration it uses; any other file by itself.
+    let project = wanted
+        .parent()
+        .and_then(|dir| project::find_root(dir).ok())
+        .filter(|r| std::fs::canonicalize(r).is_ok_and(|r| wanted.starts_with(r.join("src"))));
+    let unit = match project {
+        Some(root) => load(&root)?,
+        None => load(file)?,
+    };
     let parses = unit.parses();
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
     let (hir, _) = dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, None, unit.library);
-    let wanted = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let at = unit
         .files
         .iter()
@@ -1354,6 +1366,9 @@ fn check_and_lower(
         && (c.refuses(&diags) || (diags.is_empty() && !c.accepts(&hir)))
     {
         return Err(Failure::Reported);
+    }
+    if diags.is_empty() && !hir.switch_problems.is_empty() {
+        return Err(Failure::from(hir.switch_problems.join("\nerror: ")));
     }
     if diags.is_empty() {
         MANIFEST.with(|m| *m.borrow_mut() = dovy_hir::manifest::cluster_manifest(&hir));

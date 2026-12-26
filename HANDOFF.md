@@ -3751,7 +3751,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 70% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 75% on 26 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3769,6 +3769,11 @@ that compares their dumps.
    alone with `DOVY_BLESS=1` and no filter.
    `cargo test -p dovy_hir --test incremental` takes about 20 minutes when
    it passes: it stops at the first program that differs.
+   `@Switchable` (13.6, test `switches`): the command reads `[annotations]`
+   (`config::switches`, `driver/switches.dovy`) and hands it to
+   `hir/switches`; `generate` / `generateWraps` leave out what is off but
+   keep it in `wrappers` for `explain` and the editor. `dovy explain` and
+   `dovy expand` read a file of a project with its project.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`

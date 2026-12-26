@@ -14,7 +14,7 @@
 
 import driver.{writeUnit, projectSignatures, withFeaturesAsked, FeaturesAsked, cppBindCommand}
 import fs
-import hir.{collect, collectProject, Layout, Migration, ProjectScope, schemaDiff}
+import hir.{collect, collectProject, Layout, Migration, ProjectScope, Switch, schemaDiff}
 import hir.expanded
 import check.bodies
 import check.{evaluated, unitBodies, Session, warnings, unitWarnings}
@@ -114,6 +114,11 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>, sq
             let parts = line.drop(6).split("\t")
             if parts.count > 2 {
                 layout.embeds["${parts[0]}\t${parts[1]}"] = parts[2]
+            }
+        } else if line.startsWith("switch ") {
+            let parts = line.drop(7).split("\t")
+            if parts.count == 3 {
+                layout.switches.add(Switch(parts[0], parts[1] == "1", parts[2]))
             }
         } else if line.startsWith("features ") {
             layout.features = line.drop(9).split(",")

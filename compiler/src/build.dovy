@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
+import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
@@ -538,6 +538,7 @@ internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<St
     }
     let how = fetching(request.offline, request.target)
     let placed = runDir != "" and not request.outputGiven
+    how.profile = if runDir != "" then "dev" else ""
     if request.outputGiven {
         let beside = parentOf(request.output)
         how.singleOut = if beside == "" then "." else beside
@@ -1416,7 +1417,10 @@ internal fun expandCommand(args: List<String>, explain: String = ""): Int {
     }
     let how = fetching(request.offline, request.target)
     how.singleOut = os.tempDir()
-    let unit = match loadUnit(request.path, request.std, false, how) {
+    how.profile = if explain != "" then "dev" else ""
+    // A source of a project is read with the project, whose packages,
+    // dependencies and configuration it uses; any other file by itself.
+    let unit = match loadUnit(projectOf(path) ?? request.path, request.std, false, how) {
         Ok(u)  -> u
         Err(e) -> {
             printError("error: $e")
@@ -1633,6 +1637,7 @@ fun checkedMember(request: BuildRequest, effectsOf: String): Bool {
 internal fun watchedUnit(request: BuildRequest, tests: Bool): Result<BuildUnit, String> {
     let how = fetching(request.offline, request.target)
     how.singleOut = os.tempDir()
+    how.profile = "dev"
     return loadUnit(request.path, request.std, tests, how)
 }
 
@@ -1770,6 +1775,13 @@ internal fun configReported(checked: Checked, unit: BuildUnit, shown: StringBuil
     let checker = checked.checker ?? return true
     if unit.root == "" {
         return true
+    }
+    // The switches of annotations (13.6).
+    for p in checker.program.switchProblems {
+        printError("error: $p")
+    }
+    if checker.program.switchProblems.count > 0 {
+        return false
     }
     let color = colored()
     var errors = 0

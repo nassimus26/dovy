@@ -115,8 +115,13 @@ pub(crate) fn detect(cx: &mut Cx) {
         .flat_map(|t| t.members.iter().filter(|m| m.getter && m.is_static).map(|m| m.name.clone()))
         .collect();
     // The generic functions around a wrap were found when it was made.
-    let mut found: HashSet<FuncId> =
-        cx.reflect.reflective.iter().copied().filter(|f| cx.hir.wrappers.iter().any(|(g, _)| g == f)).collect();
+    let mut found: HashSet<FuncId> = cx
+        .reflect
+        .reflective
+        .iter()
+        .copied()
+        .filter(|f| cx.hir.wrappers.iter().any(|(g, _)| g == f) && !cx.hir.switched_off.contains(f))
+        .collect();
     for (f, node, names, _) in &candidates {
         if reflects(node, names, &props) {
             found.insert(*f);

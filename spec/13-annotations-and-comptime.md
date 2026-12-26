@@ -359,19 +359,19 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }
 ```
 
 ```toml
-# config/app-dev.toml
+# config/app.dev.toml
 [annotations]
 "cache.Cached" = false
 ```
 
 - **Shadowing is by import, per file.** An annotation of the program's own may have the name of a standard one. A file that imports it uses it; every other file, and every dependency, keeps the standard one. Using both in one file needs a qualified name. The compiler notes the shadowing once per file, and hovering the annotation shows which declaration it is.
-- **Only the author makes an annotation switchable.** `@Switchable` on an annotation's declaration lets the configuration of the program being built turn every use of it off or on, by profile ([24.3](24-conveniences.md#243-configuration)). The switch is read at compile time, so a use that is off costs nothing and is absent from the binary. A dependency's manifest cannot set it: only the root package's configuration is read.
-- **Annotations that check or protect are never switchable.** `@Switchable` is refused on an annotation that reports errors with `target.error`, and the standard library does not put it on validation constraints (24.1), `@Auth` and the other annotations of `security` (24.12), `@Skip`, `@Derive`, `@NoAlloc`, `@Deprecated` or the transfer checks of chapter 29. Turning a protection off takes an edit of the code it protects.
+- **Only the author makes an annotation switchable.** `@Switchable` on an annotation's declaration lets the configuration of the program being built turn every use of it off or on, by profile ([24.3](24-conveniences.md#243-configuration)). The key is the annotation's package and name as an import writes them (`"cache.Cached"`, `"conventions.Timed"`, or with the project's name first). It is read from the base files of `config/`, then from those of each profile of the build, the last one winning; `dovy run`, `dovy test` and `dovy explain` are in `dev` unless a profile is chosen. A key that names no annotation, or one without `@Switchable`, is an error. The switch is read at compile time, so a use that is off costs nothing and is absent from the binary. A dependency's manifest cannot set it: only the root package's configuration is read.
+- **Annotations that check or protect are never switchable.** `@Switchable` is written on a wrapping annotation only, and refused on one that checks, generates or registers: what compiles does not depend on the configuration. The standard library does not put it on validation constraints (24.1), `@Auth` and the other annotations of `security` (24.12), `@Skip`, `@Derive`, `@NoAlloc`, `@Deprecated` or the transfer checks of chapter 29. Turning a protection off takes an edit of the code it protects.
 - **In tests, by scope.** `replacing(Cached, with = NoCache) { ... }` and `disabling(Timed) { ... }` (chapter 19) apply inside the block, in a `test` only, to wrapping annotations only. The code under test is built with both forms, so no rebuild is needed.
 - **Nothing is hidden.** `dovy explain annotations` lists every shadowed annotation with the files that import it, every switch with its value in each profile, and every exemption. `dovy explain wrappers <file>` and the editor's hover show a wrapper that is switched off as off, with the setting that did it.
 - **Not offered:** disabling an annotation for a package or for the whole program from outside its declaration, changing the arguments of someone else's use, and a dependency changing an annotation for the code that depends on it.
 
-Status: `@Unwrapped`, `only`, `except` and composed annotations are implemented (above). Not yet: the note and hover for a shadowing annotation, `@Switchable` and `[annotations]`, `replacing` and `disabling` in tests, and `dovy explain annotations`.
+Status: `@Unwrapped`, `only`, `except` and composed annotations are implemented (above). `@Switchable` and `[annotations]` are, in both compilers, with what is off shown as off by `dovy explain wrappers` and the editor (`switches`, `errors/annotation_switchable`); the standard library puts it on `@Cached`. Not yet: the note and hover for a shadowing annotation, `replacing` and `disabling` in tests, and `dovy explain annotations`.
 
 ## 13.7 `@Derive`
 
