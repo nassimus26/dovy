@@ -1,0 +1,153 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The signatures and the encryption of SAML (XML Signature and XML
+// Encryption), in the one form SAML gives them: a signature signs the
+// element that holds it, whole, and nothing else. What it names is not
+// looked for, so no other element can take the signed one's place.
+
+import crypto
+import crypto.{Aead, AeadKey, Hash, RsaOaep, SignatureAlgorithm}
+import crypto.x509.{Certificate}
+import encoding.der.{DerWriter}
+import math.{BigInt}
+
+const DS = "http://www.w3.org/2000/09/xmldsig#"
+const XENC = "http://www.w3.org/2001/04/xmlenc#"
+const XENC11 = "http://www.w3.org/2009/xmlenc11#"
+const EXCLUSIVE = "http://www.w3.org/2001/10/xml-exc-c14n#"
+const ENVELOPED = "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
+
+// Whether `e` is signed by the holder of one of `signers`; an error when it
+// has a signature that is not good.
+internal fun isSigned(e: Element, signers: List<Certificate>): Result<Bool, SamlRefused> {
+    let held = e.optional(DS, "Signature")?
+    let signature = held ?? return Ok(false)
+    let parts = signature.children()
+    let known = parts.count >= 2 and parts.count <= 3 and parts[0].isNamed(DS, "SignedInfo") and parts[1].isNamed(DS, "SignatureValue")
+    if not known or (parts.count == 3 and not parts[2].isNamed(DS, "KeyInfo")) {
+        return Err(SamlRefused("a signature of another form"))
+    }
+    let info = parts[0]
+    let method = info.one(DS, "CanonicalizationMethod")?
+    let prefixes = canonicalization(method)?
+    let reference = info.one(DS, "Reference")?
+    let id = e.attribute("ID") ?? ""
+    if id == "" or (reference.attribute("URI") ?? "") != "#$id" {
+        return Err(SamlRefused("a signature of something else than what holds it"))
+    }
+    let transforms = (reference.one(DS, "Transforms")?).children()
+    if transforms.count != 2 or not transforms.all({ it.isNamed(DS, "Transform") }) or transforms[0].attribute("Algorithm") != ENVELOPED or not transforms[0].children().isEmpty {
+        return Err(SamlRefused("a signature after other transforms than SAML's"))
+    }
+    let within = canonicalization(transforms[1])?
+    let hash = hashOf((reference.one(DS, "DigestMethod")?).attribute("Algorithm"))?
+    let digest = binary(reference.one(DS, "DigestValue")?)?
+    if not crypto.equal(crypto.digest(canonical(e, within, signature.at), hash), digest) {
+        return Err(SamlRefused("what is signed was changed"))
+    }
+    // The certificate the message brings is not looked at: anyone can
+    // bring one.
+    let named = (info.one(DS, "SignatureMethod")?).attribute("Algorithm") ?? ""
+    let (algorithm, half) = match named {
+        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" -> (SignatureAlgorithm.RsaPkcs1Sha256, 0)
+        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384" -> (SignatureAlgorithm.RsaPkcs1Sha384, 0)
+        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512" -> (SignatureAlgorithm.RsaPkcs1Sha512, 0)
+        "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256" -> (SignatureAlgorithm.EcdsaSha256, 32)
+        "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384" -> (SignatureAlgorithm.EcdsaSha384, 48)
+        _                     -> return Err(SamlRefused("a signature by `$named`, which is not accepted"))
+    }
+    var value = binary(parts[1])?
+    if half > 0 {
+        // Written as two numbers side by side; `crypto` reads them in DER.
+        if value.count != half * 2 {
+            return Err(SamlRefused("a signature of ${value.count} bytes"))
+        }
+        let zero = Bytes.of([u8(0)])
+        let w = DerWriter()
+        w.sequence { s ->
+            s.integer(BigInt.fromSignedBytes(zero + value.take(half)))
+            s.integer(BigInt.fromSignedBytes(zero + value.drop(half)))
+        }
+        value = w.bytes()
+    }
+    let signed = canonical(info, prefixes)
+    let good = signers.any { crypto.verify(algorithm, it.publicKey.raw, signed, value) }
+    return if good { Ok(true) } else { Err(SamlRefused("a signature by none of the provider's keys")) }
+}
+
+// The prefixes an exclusive canonicalization takes as they are.
+fun canonicalization(e: Element): Result<List<String>, SamlRefused> {
+    let named = e.attribute("Algorithm") ?? ""
+    if named != EXCLUSIVE {
+        return Err(SamlRefused("canonicalization by `$named`, which is not accepted"))
+    }
+    let inside = e.children()
+    if inside.isEmpty {
+        return Ok([])
+    }
+    if inside.count > 1 or not inside[0].isNamed(EXCLUSIVE, "InclusiveNamespaces") {
+        return Err(SamlRefused("canonicalization with other parameters than prefixes"))
+    }
+    let listed = (inside[0].attribute("PrefixList") ?? "").replace("\n", " ").replace("\t", " ")
+    return Ok(listed.split(" ").filter { it != "" })
+}
+
+fun hashOf(named: String?): Result<Hash, SamlRefused> = match named ?? "" {
+    "http://www.w3.org/2001/04/xmlenc#sha256" -> Ok(Hash.Sha256)
+    "http://www.w3.org/2001/04/xmldsig-more#sha384" -> Ok(Hash.Sha384)
+    "http://www.w3.org/2001/04/xmlenc#sha512" -> Ok(Hash.Sha512)
+    _               -> Err(SamlRefused("a digest by `${named ?? ""}`, which is not accepted"))
+}
+
+internal fun binary(e: Element): Result<Bytes, SamlRefused> {
+    let text = e.text()?
+    return Ok(unwrapped(text) ?? return Err(SamlRefused("`${e.local}` is not in base64")))
+}
+
+// Base64, which XML may break into lines.
+internal fun unwrapped(text: String): Bytes? = Bytes.fromBase64(text.replace("\n", "").replace("\r", "").replace(" ", "").replace("\t", ""))
+
+// The element an `EncryptedAssertion` holds, opened with the program's key.
+// Only authenticated encryption is read (AES-GCM, its key by RSA-OAEP): the
+// older AES-CBC lets who can try many messages read them.
+internal fun opened(e: Element, key: Bytes): Result<Element, SamlRefused> {
+    let data = e.one(XENC, "EncryptedData")?
+    var keys = e.all(XENC, "EncryptedKey")
+    let info = data.optional(DS, "KeyInfo")?
+    if info != null {
+        keys.addAll(info.all(XENC, "EncryptedKey"))
+    }
+    if keys.count != 1 {
+        return Err(SamlRefused("an assertion encrypted with ${keys.count} keys"))
+    }
+    let way = keys[0].one(XENC, "EncryptionMethod")?
+    let hash = way.optional(DS, "DigestMethod")?
+    let digest = hash?.attribute("Algorithm") ?? "${DS}sha1"
+    let mgf = way.optional(XENC11, "MGF")?
+    let mask = mgf?.attribute("Algorithm") ?? "${XENC11}mgf1sha1"
+    let named = way.attribute("Algorithm") ?? ""
+    let padding = match "$named $digest $mask" {
+        "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p http://www.w3.org/2000/09/xmldsig#sha1 http://www.w3.org/2009/xmlenc11#mgf1sha1" -> RsaOaep.Sha1
+        "http://www.w3.org/2009/xmlenc11#rsa-oaep http://www.w3.org/2000/09/xmldsig#sha1 http://www.w3.org/2009/xmlenc11#mgf1sha1" -> RsaOaep.Sha1
+        "http://www.w3.org/2009/xmlenc11#rsa-oaep http://www.w3.org/2001/04/xmlenc#sha256 http://www.w3.org/2009/xmlenc11#mgf1sha256" -> RsaOaep.Sha256
+        _                                                        -> return Err(SamlRefused("a key encrypted by `$named`, which is not accepted"))
+    }
+    let ways = (data.one(XENC, "EncryptionMethod")?).attribute("Algorithm") ?? ""
+    let aead = match ways {
+        "http://www.w3.org/2009/xmlenc11#aes128-gcm" -> Aead.Aes128Gcm
+        "http://www.w3.org/2009/xmlenc11#aes256-gcm" -> Aead.Aes256Gcm
+        _                     -> return Err(SamlRefused("an assertion encrypted by `$ways`, which is not accepted"))
+    }
+    let sealed = cipher(data)?
+    // One answer for every failure: which step failed helps only an attacker.
+    let no = SamlRefused("an assertion that this program's key does not open")
+    let secret = crypto.rsaDecrypt(key, cipher(keys[0])?, padding).ok() ?? return Err(no)
+    let opening = AeadKey.from(aead, secret).ok() ?? return Err(no)
+    let plain = opening.open(sealed.take(12), sealed.drop(12)).ok() ?? return Err(no)
+    let text = plain.decodeUtf8() ?? return Err(no)
+    // Numbered after everything in the document around it.
+    return parsed(text, firstAt = 1_000_000_000)
+}
+
+fun cipher(e: Element): Result<Bytes, SamlRefused> = binary((e.one(XENC, "CipherData")?).one(XENC, "CipherValue")?)

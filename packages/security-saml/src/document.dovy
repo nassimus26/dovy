@@ -1,0 +1,421 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// XML as a signature needs it: names with their namespaces, text exactly as
+// written, and the canonical form that is signed (Exclusive XML
+// Canonicalization 1.0). It reads less than `xml.parse`, on purpose: a
+// document type, a comment, a processing instruction or a CDATA section is
+// refused, since each has been used to make two readers of one document
+// disagree about what it says.
+
+const MAX_DOCUMENT = 1_048_576
+const MAX_DEPTH = 64
+const XML_SPACE = "http://www.w3.org/XML/1998/namespace"
+
+internal value Attribute(internal prefix: String, internal local: String, internal space: String, internal value: String) {
+    internal get written: String = if prefix == "" { local } else { "$prefix:$local" }
+}
+
+internal enum Content {
+    Child(node: Element)
+    Text(text: String)
+}
+
+// `at` numbers the elements of a document, so that one is told from its
+// copies; `scope` holds every namespace in force.
+internal class Element(
+    internal let at: Int,
+    internal let prefix: String,
+    internal let local: String,
+    internal let space: String,
+    internal let attributes: List<Attribute>,
+    internal let scope: Map<String, String>,
+    internal let content: List<Content>,
+) {
+    internal get written: String = if prefix == "" { local } else { "$prefix:$local" }
+
+    internal fun isNamed(space: String, local: String): Bool = self.space == space and self.local == local
+
+    internal fun children(): List<Element> {
+        var out: List<Element> = []
+        for c in content {
+            match c {
+                Content.Child(e) -> out.add(e)
+                Content.Text(_)  -> {}
+            }
+        }
+        return out
+    }
+
+    internal fun all(space: String, local: String): List<Element> = children().filter { it.isNamed(space, local) }
+
+    // The child of that name: null when there is none, an error when there
+    // are several.
+    internal fun optional(space: String, local: String): Result<Element?, SamlRefused> {
+        let found = all(space, local)
+        if found.count > 1 {
+            return Err(SamlRefused("several `$local` in `${self.local}`"))
+        }
+        return Ok(if found.isEmpty { null } else { found[0] })
+    }
+
+    internal fun one(space: String, local: String): Result<Element, SamlRefused> {
+        let found = optional(space, local)?
+        return if found == null { Err(SamlRefused("no `$local` in `${self.local}`")) } else { Ok(found) }
+    }
+
+    // An attribute without a namespace.
+    internal fun attribute(local: String): String? {
+        for a in attributes {
+            if a.space == "" and a.local == local {
+                return a.value
+            }
+        }
+        return null
+    }
+
+    // Its text, when it holds nothing else.
+    internal fun text(): Result<String, SamlRefused> {
+        let out = StringBuilder()
+        for c in content {
+            match c {
+                Content.Child(_) -> return Err(SamlRefused("an element where `$local` holds text"))
+                Content.Text(t)  -> out.append(t)
+            }
+        }
+        return Ok(out.build().trim())
+    }
+
+    // Itself and every element inside it.
+    internal fun everything(): List<Element> {
+        var out: List<Element> = [self]
+        var i = 0
+        while i < out.count {
+            out.addAll(out[i].children())
+            i += 1
+        }
+        return out
+    }
+}
+
+// Reads a document. `comments` passes over comments, for metadata, whose
+// signature this package does not read.
+internal fun parsed(text: String, comments: Bool = false, firstAt: Int = 0): Result<Element, SamlRefused> {
+    if text.byteCount > MAX_DOCUMENT {
+        return Err(SamlRefused("a document of ${text.byteCount} bytes"))
+    }
+    let r = Reader(text.replace("\r\n", "\n").replace("\r", "\n").bytes(), comments, firstAt)
+    r.declaration()?
+    r.between()?
+    let root = r.element(["xml": XML_SPACE], 1)?
+    r.between()?
+    if r.i < r.b.count {
+        return Err(r.wrong("something after the root element"))
+    }
+    return Ok(root)
+}
+
+class Reader(pub b: Bytes, comments: Bool, next: Int) {
+    pub var i: Int = 0
+    var at: Int = next
+
+    pub fun wrong(reason: String): SamlRefused = SamlRefused("not the XML expected, at byte $i: $reason")
+
+    fun has(s: String): Bool {
+        let want = s.bytes()
+        return i + want.count <= b.count and b.slice(i, i + want.count) == want
+    }
+
+    fun byte(): Int = if i < b.count { Int(b[i]) } else { -1 }
+
+    fun space(): Bool {
+        let from = i
+        while byte() == 32 or byte() == 9 or byte() == 10 {
+            i += 1
+        }
+        return i > from
+    }
+
+    pub fun declaration(): Result<Unit, SamlRefused> {
+        // The byte order mark.
+        if b.count >= 3 and b[0] == u8(0xEF) and b[1] == u8(0xBB) and b[2] == u8(0xBF) {
+            i = 3
+        }
+        if not has("<?xml ") {
+            return Ok(())
+        }
+        let from = i
+        while not has("?>") {
+            if i >= b.count or i - from > 200 {
+                return Err(wrong("an XML declaration without an end"))
+            }
+            i += 1
+        }
+        let said = (b.slice(from, i).decodeUtf8() ?? "").lower().replace("'", "\"")
+        i += 2
+        if said.contains("encoding") and not said.contains("encoding=\"utf-8\"") {
+            return Err(wrong("an encoding other than UTF-8"))
+        }
+        return Ok(())
+    }
+
+    // Between the declaration, the root and the end.
+    pub fun between(): Result<Unit, SamlRefused> {
+        let _ = space()
+        while comments and has("<!--") {
+            comment()?
+            let _ = space()
+        }
+        return Ok(())
+    }
+
+    fun comment(): Result<Unit, SamlRefused> {
+        i += 4
+        while not has("-->") {
+            if i >= b.count {
+                return Err(wrong("a comment without an end"))
+            }
+            i += 1
+        }
+        i += 3
+        return Ok(())
+    }
+
+    // A name as (prefix, local). Names are ASCII in every document SAML
+    // defines.
+    fun name(): Result<(String, String), SamlRefused> {
+        let first = part()?
+        if byte() != 0x3A {
+            return Ok(("", first))
+        }
+        i += 1
+        return Ok((first, part()?))
+    }
+
+    fun part(): Result<String, SamlRefused> {
+        let from = i
+        while true {
+            let c = byte()
+            let letter = (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+            let after = (c >= 48 and c <= 57) or c == 45 or c == 46
+            if not letter and (not after or i == from) {
+                break
+            }
+            i += 1
+        }
+        if i == from {
+            return Err(wrong("a name was expected"))
+        }
+        return Ok(b.slice(from, i).decodeUtf8() ?? "")
+    }
+
+    // The text up to `stop`, with its references replaced.
+    fun chars(stop: Int, inTag: Bool): Result<String, SamlRefused> {
+        let out = ByteBuffer()
+        while byte() != stop {
+            let c = byte()
+            if c < 0 {
+                return Err(wrong("the document ends early"))
+            } else if c == 0x3C {
+                return Err(wrong("a `<` in an attribute"))
+            } else if c == 0x26 {
+                out.addText(reference()?)
+            } else if c < 32 and c != 9 and c != 10 {
+                return Err(wrong("a control character"))
+            } else if not inTag and has("]]>") {
+                return Err(wrong("the end of a CDATA section"))
+            } else {
+                out.add(if inTag and c < 32 { u8(32) } else { b[i] })
+                i += 1
+            }
+        }
+        return Ok(out.toBytes().decodeUtf8() ?? return Err(wrong("text that is not UTF-8")))
+    }
+
+    fun reference(): Result<String, SamlRefused> {
+        let from = i + 1
+        while byte() != 0x3B {
+            if i >= b.count or i - from > 10 {
+                return Err(wrong("a reference without its `;`"))
+            }
+            i += 1
+        }
+        let said = b.slice(from, i).decodeUtf8() ?? ""
+        i += 1
+        match said {
+            "lt"   -> return Ok("<")
+            "gt"   -> return Ok(">")
+            "amp"  -> return Ok("&")
+            "quot" -> return Ok("\"")
+            "apos" -> return Ok("'")
+            _      -> {}
+        }
+        let hexadecimal = said.startsWith("#x")
+        if not said.startsWith("#") {
+            return Err(wrong("an entity this document does not define"))
+        }
+        var n = 0
+        let digits = said.drop(if hexadecimal { 2 } else { 1 })
+        for c in digits.chars() {
+            let v = Int(c)
+            let d = if v >= 48 and v <= 57 { v - 48 } else if hexadecimal and v >= 97 and v <= 102 { v - 87 } else if hexadecimal and v >= 65 and v <= 70 { v - 55 } else { return Err(wrong("not a character's number")) }
+            n = n * (if hexadecimal { 16 } else { 10 }) + d
+        }
+        let allowed = n == 9 or n == 10 or n == 13 or (n >= 32 and n < 0xD800) or (n >= 0xE000 and n < 0xFFFE) or (n >= 0x10000 and n <= 0x10FFFF)
+        if digits == "" or not allowed {
+            return Err(wrong("not a character's number"))
+        }
+        return Ok("${Char(n)}")
+    }
+
+    pub fun element(outer: Map<String, String>, depth: Int): Result<Element, SamlRefused> {
+        if depth > MAX_DEPTH {
+            return Err(wrong("elements more than $MAX_DEPTH deep"))
+        }
+        if byte() != 0x3C {
+            return Err(wrong("an element was expected"))
+        }
+        i += 1
+        let own = at
+        at += 1
+        let (prefix, local) = name()?
+        var written: List<(String, String, String)> = []
+        var scope = outer
+        var empty = false
+        while true {
+            let apart = space()
+            if has("/>") {
+                i += 2
+                empty = true
+                break
+            }
+            if byte() == 0x3E {
+                i += 1
+                break
+            }
+            if not apart {
+                return Err(wrong("no space before an attribute"))
+            }
+            let (p, l) = name()?
+            let _ = space()
+            if byte() != 0x3D {
+                return Err(wrong("an attribute without a value"))
+            }
+            i += 1
+            let _ = space()
+            let quote = byte()
+            if quote != 0x22 and quote != 0x27 {
+                return Err(wrong("a value without quotes"))
+            }
+            i += 1
+            let value = chars(quote, true)?
+            i += 1
+            for (p2, l2, _) in written {
+                if p2 == p and l2 == l {
+                    return Err(wrong("the same attribute twice"))
+                }
+            }
+            written.add((p, l, value))
+            if p == "" and l == "xmlns" {
+                scope[""] = value
+            } else if p == "xmlns" {
+                if l == "xml" or l == "xmlns" or value == "" or value == XML_SPACE {
+                    return Err(wrong("a namespace that cannot be declared"))
+                }
+                scope[l] = value
+            }
+        }
+        var attributes: List<Attribute> = []
+        for (p, l, value) in written {
+            if p == "xmlns" or (p == "" and l == "xmlns") {
+                continue
+            }
+            let uri = if p == "" { "" } else { scope[p] ?? return Err(wrong("the prefix `$p` stands for nothing")) }
+            for a in attributes {
+                if a.space == uri and a.local == l {
+                    return Err(wrong("the same attribute twice"))
+                }
+            }
+            attributes.add(Attribute(p, l, uri, value))
+        }
+        let uri = if prefix == "" { scope[""] ?? "" } else { scope[prefix] ?? return Err(wrong("the prefix `$prefix` stands for nothing")) }
+        var content: List<Content> = []
+        while not empty {
+            if has("</") {
+                i += 2
+                let (p, l) = name()?
+                let _ = space()
+                if p != prefix or l != local or byte() != 0x3E {
+                    return Err(wrong("another element's end"))
+                }
+                i += 1
+                break
+            } else if has("<!--") and comments {
+                comment()?
+            } else if has("<!") or has("<?") {
+                return Err(wrong("a comment, a section or an instruction, which are not read here"))
+            } else if byte() == 0x3C {
+                content.add(Content.Child(element(scope, depth + 1)?))
+            } else {
+                content.add(Content.Text(chars(0x3C, false)?))
+            }
+        }
+        return Ok(Element(own, prefix, local, uri, attributes, scope, content))
+    }
+}
+
+// What is signed of `e`: its canonical form, without the element numbered
+// `without`. `inclusive` are the prefixes the signature lists.
+internal fun canonical(e: Element, inclusive: List<String> = [], without: Int = -1): Bytes {
+    let out = StringBuilder()
+    write(e, inclusive, without, Map(), out)
+    return out.build().bytes()
+}
+
+fun write(e: Element, inclusive: List<String>, without: Int, above: Map<String, String>, out: StringBuilder) {
+    var rendered = above
+    var used = Set<String>()
+    used.add(e.prefix)
+    for a in e.attributes {
+        if a.prefix != "" {
+            used.add(a.prefix)
+        }
+    }
+    for p in inclusive {
+        let prefix = if p == "#default" { "" } else { p }
+        if prefix == "" or e.scope[prefix] != null {
+            used.add(prefix)
+        }
+    }
+    out.append("<${e.written}")
+    for prefix in used.toList().sorted() {
+        let uri = e.scope[prefix] ?? ""
+        if prefix == "xml" or (rendered[prefix] ?? "") == uri {
+            continue
+        }
+        rendered[prefix] = uri
+        out.append(if prefix == "" { " xmlns=\"" } else { " xmlns:$prefix=\"" })
+        out.append(inAttribute(uri))
+        out.append("\"")
+    }
+    let ordered = e.attributes.sortedWith { a, b ->
+        let bySpace = a.space.compare(b.space)
+        if bySpace != 0 { bySpace } else { a.local.compare(b.local) }
+    }
+    for a in ordered {
+        out.append(" ${a.written}=\"${inAttribute(a.value)}\"")
+    }
+    out.append(">")
+    for c in e.content {
+        match c {
+            Content.Child(child) -> if child.at != without {
+                write(child, inclusive, without, rendered, out)
+            }
+            Content.Text(t)      -> out.append(t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#xD;"))
+        }
+    }
+    out.append("</${e.written}>")
+}
+
+internal fun inAttribute(v: String): String =
+    v.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;").replace("\t", "&#x9;").replace("\n", "&#xA;").replace("\r", "&#xD;")

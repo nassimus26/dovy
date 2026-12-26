@@ -1,0 +1,318 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Answers made here, right or tampered with. `live/run.sh` asks a real
+// provider, whose signatures come from xmlsec1.
+
+import crypto
+import crypto.{Aead, AeadKey, RsaOaep, SignatureAlgorithm, SigningKey}
+import crypto.x509.{Certificate}
+import encoding.der.{DerReader}
+import http.{Headers, Request, percentEncode}
+import security.{memorySessions}
+import time.{Instant}
+
+// Keys of these tests, used nowhere else.
+const RSA_KEY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC4JYvMWYn2A8vVUKwGNh+pLmMCMCih54P4bwa/lB9+EZKi2pAHdukLZm0scK+XdTBMNgPjk7GQ6IEfZHMWW/kIjoX71Hbwt9Tt/B1vixnPwFbpwfIt/3tcA1eotEzltI0VZaCxq05AUw1aiGC0yl9ch01bYgtV8Dr4eUD2Kr6NJQSgyp6QA+81KTudAxBQl0aEwzUXsbDV1gyejcUd1HiiB7h4iU7sZioQQC6Ej3UEC5rnmjqfC/Xwtb/Dd/j8YM/mtUdNLpCa96+KtUzeW+qqb987p7aNAEGci+renxNjQMZrdXSaBw/p2fiigep71axzkcRgEpQFLHZeRBMCeMqDAgMBAAECggEALd2wNdxheATXCtE2n69wcF+s6nkbTcRQAxuIV0RqGaj/2I9Oy4UrI5tF+wkwOy3Fs13K1y7MzfaTXsHSxpFu9FondiOj4m4vW31tyYAglDXoj/2uOBXH4JG2jj8mXhp7/4XaIha0fWISU+ffCnjTisTqmCXSA/w7e/MbopTf9GCEvlX16ttGBHe6Xv5602iQYgrkmvTEy3Yk4tzqydtUxdO2GpDXFAGew+Il7rZANpfi0dwnZN5BydrbfCcHWYKFtjKMpqRfBwJujAfiy3ZUOy5FPA44szVuUU0uM6kDiO5yfJ2JTbNPO+hYeUpvGklqBAP503tlKz8wvNncxFS+qQKBgQDx0mn8XLSWTidpk/ATNxlusgNQWE0SrxGaIYNS8K/60bGz6n5dRVIopUBQbt/KmS+MFEtFS4+1CHe/XvtYzl9fzsHvCJpwaXteF1DbBCzUih5cx9+wAPpV0MzAB/dqzrYmi+kLS1RlOeXDjoF2/OPQFMnzMYmWZ9uCJjMGKB2XeQKBgQDC8Xb8UTreC+e4AZSAP+qbeUY1H/pswyiHtRIy5jr6jZ8D1kFulcrfMqLu+DUQ0klukNQ4SLFykLyyzRl2bmLPQQchlB05HYWcAgWK1mkGHyZmCZ3XpffsdXGXfgD+P76JRe8a7ah7Uk9dueGgyN+t+TPT60qJ+W6YTQJyk75m2wKBgE7d7w8NNSBoMNZwFzZNHBBMImSLx+c2DamVEH12Xg6RYUFqUvgcaaUz7/vLjVVIDIfE/p+E+0NxlYxmb9cQx245wmoxBh1vaXrQY+BqRiyzNx/PWBbQ2tQuGvjuIDVHYYTE0KaMVOQGs/bJfVPPOoVcolicaWESUjbqOm3hm3URAoGBAJ8FAZ6JVI/U/kxnXY/Qk7wHjXHAiDM4b1NkLVg/3lSMOe6TVAS1RCwVzjtJVWBHaYc7tSHEipt93a+tBtxI52lRDlQh0kTJBDhincrHZByORHBv38YNqNPGaca+DmlX7kFkPsukmg8e8YbvHlJeCbiM0+5GvSMXyVOLXjfAtUyJAoGAKjpfboGztP2lUwvTEoHVoz99crjh53XxJ9OHtvNfnh0ylrzvALKkNwQISijr+KpGkNhT38wxfa5QTtkD8MpXMjenNgstHaFJtaDRkwRkuB3wMsU3Z7qdb1ztBnjjK5YJYq9dppiDmghBfxxaFJ+WB9uwr675Ln+RDfUlP8tipjA="
+const RSA_CERT = "MIIC8jCCAdqgAwIBAgIURcQa9KemsdP7dwB08fI0te7MpEEwDQYJKoZIhvcNAQELBQAwGDEWMBQGA1UEAwwNVGVzdCBwcm92aWRlcjAgFw0yNjEyMjYxMzM3MTNaGA8yMTI2MTIwMjEzMzcxM1owGDEWMBQGA1UEAwwNVGVzdCBwcm92aWRlcjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALgli8xZifYDy9VQrAY2H6kuYwIwKKHng/hvBr+UH34RkqLakAd26QtmbSxwr5d1MEw2A+OTsZDogR9kcxZb+QiOhfvUdvC31O38HW+LGc/AVunB8i3/e1wDV6i0TOW0jRVloLGrTkBTDVqIYLTKX1yHTVtiC1XwOvh5QPYqvo0lBKDKnpAD7zUpO50DEFCXRoTDNRexsNXWDJ6NxR3UeKIHuHiJTuxmKhBALoSPdQQLmueaOp8L9fC1v8N3+Pxgz+a1R00ukJr3r4q1TN5b6qpv3zunto0AQZyL6t6fE2NAxmt1dJoHD+nZ+KKB6nvVrHORxGASlAUsdl5EEwJ4yoMCAwEAAaMyMDAwHQYDVR0OBBYEFOGdHI5xa5uukDyxkypb8nnAmuW1MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAKbzFUaS6+7EZY1w5Da7qVb1iMApXVQG1C6b+3ajiP8trihdRbICoZDguGklEVC/F7/pJL22oDwKoBcRx4ol7S9aD7SHzVAVirzMCLioSHWYOaiMNCvZl4P2TQKc0Ji91DAMP6dXH6P4NLn7vzl4/A1dBtWtHTAJAAR/8DvMfvl6oRuw6g4TpMjlxFhyHNJnc+yxkJH6PMrwynTs60wvmOXNkHVCUGG7MySVvqXJFLCZqHruU65qytMaXLqL3+OUnSMNXwTTD7kbajGy8O6WK5UAXEuwL1VWN41ifiQCSQVCYPGNpOVcML8p9D3o0ITZ3GN18xTJBrDoLuX+J23+WQc="
+const EC_KEY = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgbW1wT/0YCn+DVqz0K26jj2ziVHVeHmzgFWzQYoAw4KehRANCAATWap5wtanQE67EENcLApEbWk2ApobwG1VqpyJAQinJ2EEm88+utzD8bdWHu/l0SKZxyi8tXIcl5dfQeDdqNp//"
+const EC_CERT = "MIIBbDCCARKgAwIBAgIUZgoS4FxvzfH/E4w3SHsUdKK/D1EwCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQVGVzdCBFQyBwcm92aWRlcjAgFw0yNjEyMjYxMzM3MTNaGA8yMTI2MTIwMjEzMzcxM1owGzEZMBcGA1UEAwwQVGVzdCBFQyBwcm92aWRlcjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNZqnnC1qdATrsQQ1wsCkRtaTYCmhvAbVWqnIkBCKcnYQSbzz663MPxt1Ye7+XRIpnHKLy1chyXl19B4N2o2n/+jMjAwMB0GA1UdDgQWBBQUJCTGOuAUVBit22URtq+10Vs7sTAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIEJkDMV1jsb2v6Fo5zkaaBGw1x5rN5OY/tqxcX9Erk7BAiEA0W8FseGC5VXX8ZBLgRNGbDiBHBoVVjYK0LDq2XM+uiw="
+const WEAK_CERT = "MIIB2zCCAUSgAwIBAgIUPaRUVCpjo6bu5GKn5Wc8Cux/CsAwDQYJKoZIhvcNAQELBQAwDzENMAsGA1UEAwwEV2VhazAgFw0yNjEyMjYxMzM3MTNaGA8yMTI2MTIwMjEzMzcxM1owDzENMAsGA1UEAwwEV2VhazCBnzANBgkqhkiG9w0BAQEFAAOBjQAwgYkCgYEAs4mK1H971ETDtCOaXjyx+w+KL9vHJ9vJyHIWHtf7HRwR939wzxAtPrVMn8CjACeaaK5gnJM0wui9tq26zQcDI923YaKxcToWlhv7ci/9sIhk7RHljk01IE0wNVNxJX4sGerfOFi+APp8kH4xcFsTlwpmb6QCjlqsY8gfhd9/EZkCAwEAAaMyMDAwHQYDVR0OBBYEFLMows8tAV8C4q1jVfBazE73JbUnMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADgYEAn8e7yla3qZVJncvD7QS5AKjNXryMhakEDFCEqUDy04yxYeGm8KvU+dX3TaF4HqKdJsSc6d1hO9Sz+BkDNg+G0OYDdgaLJEas6dWGsmdPhngAE1nK4GIx4V5ZC8WbnZWwwMBy/tMqEz253vTO2R72ETSCjcbQfqQbF91b3hsrS3M="
+
+const HERE = "https://shop.example.com/signed-in"
+
+fun bytesOf(text: String): Bytes = Bytes.fromBase64(text) ?? fail("not base64")
+
+fun cert(text: String): Certificate = Certificate.parse(bytesOf(text)).orFail("a certificate")
+
+fun noon(): Instant = Instant.parse("2026-12-26T12:00:00Z") ?? fail("a time")
+
+fun login(): SamlLogin =
+    SamlLogin(SamlProvider("https://idp.example.org", "https://idp.example.org/sso", [cert(RSA_CERT)]), "https://shop.example.com", HERE, memorySessions(), key = bytesOf(RSA_KEY))
+
+const ASSERTION_TEXT = "<saml:Assertion xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\" ID=\"_a\" Version=\"2.0\" IssueInstant=\"2026-12-26T12:00:00Z\"><saml:Issuer>https://idp.example.org</saml:Issuer>@SIG_a@<saml:Subject><saml:NameID Format=\"urn:oasis:names:tc:SAML:2.0:nameid-format:persistent\">ana</saml:NameID><saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:bearer\"><saml:SubjectConfirmationData InResponseTo=\"_q\" Recipient=\"https://shop.example.com/signed-in\" NotOnOrAfter=\"2026-12-26T12:05:00Z\"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore=\"2026-12-26T11:59:00Z\" NotOnOrAfter=\"2026-12-26T12:05:00Z\"><saml:AudienceRestriction><saml:Audience>https://shop.example.com</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant=\"2026-12-26T12:00:00Z\"/><saml:AttributeStatement><saml:Attribute Name=\"groups\"><saml:AttributeValue>staff</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>"
+
+const BEFORE = "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\" ID=\"_r\" Version=\"2.0\" IssueInstant=\"2026-12-26T12:00:00Z\" Destination=\"https://shop.example.com/signed-in\" InResponseTo=\"_q\"><saml:Issuer>https://idp.example.org</saml:Issuer>@SIG_r@<samlp:Status><samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Success\"/></samlp:Status>"
+
+const AFTER = "</samlp:Response>"
+
+fun answer(): String = "$BEFORE$ASSERTION_TEXT$AFTER"
+
+// `xml` with the element `id` signed where it says @SIG_id@.
+fun signed(xml: String, id: String, algorithm: SignatureAlgorithm = SignatureAlgorithm.RsaPkcs1Sha256): String {
+    let mark = "@SIG_${id.drop(1)}@"
+    let plain = unmarked(xml)
+    var target: Element? = null
+    for e in parsed(plain).orFail("the document").everything() {
+        if e.attribute("ID") == id {
+            target = e
+        }
+    }
+    let digest = crypto.sha256(canonical(target ?? fail("no $id"))).base64()
+    let ec = algorithm == SignatureAlgorithm.EcdsaSha256
+    let info = "<ds:SignedInfo xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#${if ec { "ecdsa" } else { "rsa" }}-sha256\"></ds:SignatureMethod><ds:Reference URI=\"#$id\"><ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"></ds:Transform><ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"></ds:DigestMethod><ds:DigestValue>$digest</ds:DigestValue></ds:Reference></ds:SignedInfo>"
+    let key = SigningKey.fromDer(algorithm, bytesOf(if ec { EC_KEY } else { RSA_KEY })).orFail("the key")
+    var value = key.sign(info.bytes()).orFail("a signature")
+    if ec {
+        let r = DerReader(value).sequence().orFail("a signature")
+        value = padded(r.integer().orFail("r").toSignedBytes()) + padded(r.integer().orFail("s").toSignedBytes())
+    }
+    return xml.replace(mark, "<ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">$info<ds:SignatureValue>${value.base64()}</ds:SignatureValue></ds:Signature>")
+}
+
+fun padded(b: Bytes): Bytes {
+    let short = if b.count > 32 { b.drop(b.count - 32) } else { b }
+    return Bytes.zeros(32 - short.count) + short
+}
+
+fun unmarked(xml: String): String = xml.replace("@SIG_a@", "").replace("@SIG_r@", "")
+
+fun read(xml: String, by: SamlLogin = login(), at: Instant = noon()): String = match by.read(unmarked(xml), Pending("_q", "/basket"), at) {
+    Ok(back) -> "in as ${back.subject} ${back.all("groups")}"
+    Err(e)   -> e.reason
+}
+
+test "an assertion or an answer that the provider signed lets in" {
+    let good = "in as ana [staff]"
+    assert read(signed(answer(), "_a")) == good
+    assert read(signed(answer(), "_r")) == good
+    // The answer's signature covers the assertion's.
+    assert read(signed(signed(answer(), "_a"), "_r")) == good
+    let ec = login()
+    let byEc = ec.copy(provider = ec.provider.copy(signers = [cert(EC_CERT)]))
+    assert read(signed(answer(), "_a", SignatureAlgorithm.EcdsaSha256), byEc) == good
+    assert read(signed(answer(), "_a", SignatureAlgorithm.EcdsaSha256)) == "a signature by none of the provider's keys"
+    // Both keys, while one replaces the other.
+    assert read(signed(answer(), "_a"), ec.copy(provider = ec.provider.copy(signers = [cert(EC_CERT), cert(RSA_CERT)]), store = memorySessions())) == good
+    assert read(answer()) == "nobody signed the assertion"
+    // Good on one, bad on the other.
+    assert read(signed(signed(answer(), "_a").replace("staff", "admin"), "_r")) == "what is signed was changed"
+}
+
+// The attacks of "On Breaking SAML: Be Whoever You Want to Be" (Somorovsky
+// and others, 2012): a signed element kept somewhere, and another read.
+test "a signed element kept beside a forged one lets nobody in" {
+    let whole = unmarked(signed(answer(), "_a"))
+    let real = unmarked(signed(ASSERTION_TEXT, "_a"))
+    let from = real.indexOf("<ds:Signature ") ?? fail("no signature")
+    let end = "</ds:Signature>"
+    let to = real.indexOf(end) ?? fail("no end")
+    let signature = "${real.slice(from, to)}$end"
+    let bare = unmarked(ASSERTION_TEXT)
+    let forged = { id: String, inside: String -> ASSERTION_TEXT.replace("ID=\"_a\"", "ID=\"$id\"").replace(">ana<", ">root<").replace("@SIG_a@", inside) }
+    let before = unmarked(BEFORE)
+    let nested = { x: String -> signature.replace("</ds:Signature>", "<ds:Object>$x</ds:Object></ds:Signature>") }
+    let cases = [
+        // Beside, before and after, with another ID, the same and none.
+        "$before${forged("_b", "")}$real$AFTER",
+        "$before$real${forged("_b", "")}$AFTER",
+        "$before${forged("_a", "")}$real$AFTER",
+        "$before${forged("", "")}$real$AFTER",
+        // The forged one carries the signature, and the real one is beside,
+        // inside it or inside the signature.
+        "$before${forged("_b", signature)}$bare$AFTER",
+        "$before${forged("_a", signature)}$bare$AFTER",
+        "$before${forged("_b", "$signature$bare")}$AFTER",
+        "$before${forged("_a", "$signature$bare")}$AFTER",
+        "$before${forged("_b", nested(bare))}$AFTER",
+        "$before${forged("_a", nested(bare))}$AFTER",
+        "$before${forged("_b", signature)}$AFTER",
+        "$before${forged("_a", signature)}$AFTER",
+        // Hidden where a schema allows anything.
+        "$before<samlp:Extensions>$real</samlp:Extensions>${forged("_b", "")}$AFTER",
+        "$before<x>$real</x>${forged("_a", "")}$AFTER",
+        // The real one wrapped, and nothing else.
+        "$before<samlp:Extensions>$real</samlp:Extensions>$AFTER",
+        // Two signatures.
+        whole.replace(signature, "$signature$signature"),
+    ]
+    for n in 0..<cases.count {
+        let got = read(cases[n])
+        assert not got.startsWith("in as"), "case $n: $got"
+    }
+    // The whole answer, signed, inside a forged one, with the signature of
+    // either.
+    let inner = unmarked(signed(answer(), "_r"))
+    let outer = unmarked("${BEFORE.replace("ID=\"_r\"", "ID=\"_f\"")}${forged("_b", "")}<samlp:Extensions>$inner</samlp:Extensions>$AFTER")
+    assert read(outer) == "2 assertions"
+    let alone = unmarked("${BEFORE.replace("ID=\"_r\"", "ID=\"_f\"")}$inner$AFTER")
+    assert read(alone) == "0 assertions"
+}
+
+test "a signature of another form is refused" {
+    let good = signed(answer(), "_a")
+    let changes: List<(String, String, String)> = [
+        ("URI=\"#_a\"", "URI=\"\"", "a signature of something else than what holds it"),
+        ("URI=\"#_a\"", "URI=\"#_r\"", "a signature of something else than what holds it"),
+        ("xmldsig-more#rsa-sha256", "xmldsig-more#hmac-sha256", "a signature by `http://www.w3.org/2001/04/xmldsig-more#hmac-sha256`, which is not accepted"),
+        ("2001/04/xmldsig-more#rsa-sha256", "2000/09/xmldsig#rsa-sha1", "a signature by `http://www.w3.org/2000/09/xmldsig#rsa-sha1`, which is not accepted"),
+        ("2001/04/xmlenc#sha256", "2000/09/xmldsig#sha1", "a digest by `http://www.w3.org/2000/09/xmldsig#sha1`, which is not accepted"),
+        ("<ds:Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"></ds:Transform>", "<ds:Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\"></ds:Transform>", "a signature after other transforms than SAML's"),
+        ("<ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">", "<ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#WithComments\">", "canonicalization by `http://www.w3.org/2001/10/xml-exc-c14n#WithComments`, which is not accepted"),
+        ("</ds:SignedInfo>", "<ds:Reference URI=\"#_a\"/></ds:SignedInfo>", "several `Reference` in `SignedInfo`"),
+        ("<ds:SignatureValue>", "<ds:SignatureValue>AAAA", "a signature by none of the provider's keys"),
+        ("<ds:DigestValue>", "<ds:DigestValue>AAAA", "what is signed was changed"),
+        ("Version=\"2.0\" IssueInstant=\"2026-12-26T12:00:00Z\"><saml:Issuer>https://idp.example.org</saml:Issuer><ds", "Version=\"2.0\" IssueInstant=\"2026-12-26T12:00:01Z\"><saml:Issuer>https://idp.example.org</saml:Issuer><ds", "what is signed was changed"),
+    ]
+    for (old, new, reason) in changes {
+        assert good.contains(old), old
+        let got = read(good.replace(old, new))
+        assert got == reason, "$reason: $got"
+    }
+}
+
+test "what the provider signed for something else is refused" {
+    let changes: List<(String, String, String)> = [
+        ("<saml:Audience>https://shop.example.com<", "<saml:Audience>https://other.example.com<", "an assertion for another program"),
+        ("<saml:AudienceRestriction><saml:Audience>https://shop.example.com</saml:Audience></saml:AudienceRestriction>", "", "an assertion for no program in particular"),
+        ("</saml:Conditions>", "<saml:Condition/></saml:Conditions>", "a condition this program does not know, `Condition`"),
+        ("</saml:Conditions>", "<saml:AudienceRestriction><saml:Audience>x</saml:Audience></saml:AudienceRestriction></saml:Conditions>", "an assertion for another program"),
+        ("Recipient=\"https://shop.example.com/signed-in\"", "Recipient=\"https://other.example.com/\"", "an assertion for another address"),
+        ("Recipient=\"https://shop.example.com/signed-in\"", "", "an assertion for another address"),
+        ("InResponseTo=\"_q\" Recipient", "InResponseTo=\"_z\" Recipient", "an assertion for another request"),
+        ("InResponseTo=\"_q\" Recipient", "Recipient", "an assertion for another request"),
+        ("InResponseTo=\"_q\"><saml:Issuer>", "InResponseTo=\"_z\"><saml:Issuer>", "an answer to another request"),
+        ("InResponseTo=\"_q\"><saml:Issuer>", "><saml:Issuer>", "an answer to another request"),
+        ("Destination=\"https://shop.example.com/signed-in\"", "Destination=\"https://other.example.com/\"", "an answer for another address"),
+        ("cm:bearer", "cm:holder-of-key", "a subject without a confirmation"),
+        ("signed-in\" NotOnOrAfter=\"2026-12-26T12:05:00Z\"/>", "signed-in\"/>", "an assertion that has expired"),
+        ("signed-in\" NotOnOrAfter=\"2026-12-26T12:05:00Z\"/>", "signed-in\" NotOnOrAfter=\"tomorrow\"/>", "an assertion that has expired"),
+        ("2026-12-26T12:05:00Z\"><saml:AudienceRestriction>", "2026-12-26T11:59:00Z\"><saml:AudienceRestriction>", "an assertion that has expired"),
+        ("NotBefore=\"2026-12-26T11:59:00Z\"", "NotBefore=\"2026-12-26T12:01:01Z\"", "an assertion of the future"),
+        ("<saml:AuthnStatement AuthnInstant=\"2026-12-26T12:00:00Z\"/>", "", "an assertion that says nothing of a sign-in"),
+        ("<saml:AuthnStatement ", "<saml:AuthnStatement SessionNotOnOrAfter=\"2026-12-26T11:00:00Z\" ", "the provider's session has ended"),
+        ("status:Success", "status:Requester", "the provider answered `urn:oasis:names:tc:SAML:2.0:status:Requester`"),
+        (">ana<", "><", "a person without a name"),
+        ("nameid-format:persistent", "nameid-format:transient", "the provider gives a new name at each sign-in: ask it for a lasting one, or name an attribute in `subject`"),
+        ("Z\"><saml:Issuer>https://idp.example.org<", "Z\"><saml:Issuer>https://other.example.org<", "issued by another provider"),
+        ("ID=\"_a\" Version=\"2.0\"", "ID=\"_a\" Version=\"1.1\"", "another version of SAML"),
+    ]
+    for (old, new, reason) in changes {
+        let text = answer()
+        assert text.contains(old), old
+        let got = read(signed(text.replace(old, new), "_a"))
+        assert got == reason, "$reason: $got"
+    }
+    // Signed whole, it must say where it goes.
+    assert read(signed(answer().replace(" Destination=\"$HERE\"", ""), "_r")) == "an answer for another address"
+    let good = signed(answer(), "_a")
+    assert read(good, at = noon() + 6min) == "an assertion that has expired"
+    assert read(good, at = noon() - 10min) == "an assertion of the future"
+    let person = login().copy(subject = "groups")
+    assert read(good, person) == "in as staff [staff]"
+    assert read(good, login().copy(subject = "mail")) == "0 values of `mail`"
+}
+
+test "an assertion serves once, for the browser that asked" {
+    let shop = login()
+    let good = signed(answer(), "_a")
+    assert read(good, shop) == "in as ana [staff]"
+    assert read(good, shop) == "an assertion that has served already"
+
+    let sent = shop.begin(Request("GET", "/", query = "to=//evil.example"), noon())
+    let cookie = sent.header("Set-Cookie") ?? ""
+    assert cookie.endsWith("; HttpOnly; Secure; SameSite=None")
+    let post = { headers: Headers, body: String -> shop.finish(Request("POST", "/signed-in", headers = headers, body = body.bytes()), noon()).err()?.reason ?? "in" }
+    let body = "SAMLResponse=${percentEncode(unmarked(good).bytes().base64())}"
+    let ticket = cookie.split(";")[0]
+    assert post(Headers(), body) == "no sign-in was begun in this browser"
+    assert post(Headers().with("Cookie", "__Host-saml=x"), body) == "the sign-in took too long, or was already finished"
+    assert post(Headers().with("Cookie", "$ticket; __Host-saml=x"), body) == "no sign-in was begun in this browser"
+    assert post(Headers().with("Cookie", ticket), "$body&$body") == "2 answers in the request"
+    // Even a failure uses it up.
+    assert post(Headers().with("Cookie", ticket), body) == "the sign-in took too long, or was already finished"
+    let again = (shop.begin(Request("GET", "/"), noon()).header("Set-Cookie") ?? "").split(";")[0]
+    assert post(Headers().with("Cookie", again), body) == "an answer to another request"
+}
+
+fun encrypted(xml: String, method: String = "http://www.w3.org/2009/xmlenc11#aes256-gcm", spoil: Bool = false): String {
+    let key = AeadKey.generate(Aead.Aes256Gcm)
+    let sealed = crypto.random(32)
+    let one = AeadKey.from(Aead.Aes256Gcm, sealed).orFail("a key")
+    let box = one.seal(xml.bytes())
+    let wrapped = crypto.rsaEncrypt(cert(RSA_CERT).publicKey.raw, if spoil { key.seal(sealed).ciphertext.take(32) } else { sealed }, RsaOaep.Sha1).orFail("a key")
+    return "<saml:EncryptedAssertion><xenc:EncryptedData xmlns:xenc=\"http://www.w3.org/2001/04/xmlenc#\" xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><xenc:EncryptionMethod Algorithm=\"$method\"/><ds:KeyInfo><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p\"/><xenc:CipherData><xenc:CipherValue>${wrapped.base64()}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo><xenc:CipherData><xenc:CipherValue>${(box.nonce + box.ciphertext).base64()}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedData></saml:EncryptedAssertion>"
+}
+
+test "an encrypted assertion is signed all the same" {
+    let real = unmarked(signed(ASSERTION_TEXT, "_a"))
+    let bare = unmarked(ASSERTION_TEXT)
+    let around = { inside: String -> "$BEFORE$inside$AFTER" }
+    assert read(around(encrypted(real))) == "in as ana [staff]"
+    assert read(around(encrypted(real)), login().copy(onlyEncrypted = true)) == "in as ana [staff]"
+    assert read(signed(answer(), "_a"), login().copy(onlyEncrypted = true)) == "an assertion that is not encrypted"
+    // Anyone can encrypt for the program.
+    assert read(around(encrypted(bare))) == "nobody signed the assertion"
+    assert read(around(encrypted(real.replace(">ana<", ">root<")))) == "what is signed was changed"
+    assert read(signed(around(encrypted(bare)), "_r")) == "in as ana [staff]"
+    assert read(around("${encrypted(real)}$real")) == "2 assertions"
+    assert read(around(encrypted(real, spoil = true))) == "an assertion that this program's key does not open"
+    assert read(around(encrypted(real, "http://www.w3.org/2001/04/xmlenc#aes256-cbc"))) == "an assertion encrypted by `http://www.w3.org/2001/04/xmlenc#aes256-cbc`, which is not accepted"
+    assert read(around(encrypted("<x/>"))) == "something else than an assertion, encrypted"
+    let without = SamlLogin(login().provider, "https://shop.example.com", HERE, memorySessions())
+    assert read(around(encrypted(real)), without) == "an encrypted assertion, and no key to open it"
+}
+
+test "XML that two readers may read two ways is refused" {
+    let bad = [
+        "", "<a>", "<a/><b/>", "<a></b>", "<a/>x", "x<a/>", "<a b=1/>", "<a b='1' b='2'/>", "<a b='1'c='2'/>", "<a b='<'/>",
+        "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>", "<a>&x;</a>", "<a>&#0;</a>", "<a>&#xD800;</a>", "<a>&#x110000;</a>", "<a>&#;</a>", "<a>&amp</a>",
+        "<a><!-- c --></a>", "<!-- c --><a/>", "<a><![CDATA[x]]></a>", "<a><?p x?></a>", "<?p x?><a/>", "<a>]]></a>",
+        "<p:a/>", "<a p:b='1'/>", "<a xmlns:p=''/>", "<a xmlns:xml='x'/>", "<a xmlns:xmlns='x'/>", "<a xmlns:p='u' xmlns:q='u' p:b='1' q:b='2'/>",
+        "<?xml version='1.0' encoding='UTF-16'?><a/>", "<\u{e9}/>", "<a:b:c/>", "<a>\u{1}</a>",
+    ]
+    for text in bad {
+        assert parsed(text).ok() == null, text
+    }
+    var deep = ""
+    for _ in 0..<100 {
+        deep = "$deep<a>"
+    }
+    assert (parsed(deep).err()?.reason ?? "").contains("deep")
+}
+
+fun form(xml: String, inclusive: List<String> = []): String = canonical(parsed(xml).orFail("the document"), inclusive).decodeUtf8() ?? ""
+
+test "the canonical form" {
+    assert form("<?xml version=\"1.0\"?>\r\n<a  c='1'\r\n b = \"2\" />\n") == "<a b=\"2\" c=\"1\"></a>"
+    // The values of attributes and of text, written out.
+    assert form("<a b='\"&lt;&#9;&#10;&#13;\t&gt;'>&lt;&gt;&quot;&#13;\r\n'</a>") == "<a b=\"&quot;&lt;&#x9;&#xA;&#xD; >\">&lt;&gt;\"&#xD;\n'</a>"
+    // Namespaces where they are used, not where they are declared.
+    assert form("<a xmlns:p='u:p' xmlns:q='u:q' xmlns='u:d'><p:b q:z='1' y='2'><p:c/></p:b><b xmlns=''/></a>") == "<a xmlns=\"u:d\"><p:b xmlns:p=\"u:p\" xmlns:q=\"u:q\" y=\"2\" q:z=\"1\"><p:c></p:c></p:b><b xmlns=\"\"></b></a>"
+    assert form("<a xmlns:p='u:p' xmlns:q='u:q'><b/></a>", ["p", "none"]) == "<a xmlns:p=\"u:p\"><b></b></a>"
+    // Attributes in the order of their namespaces, not of their prefixes.
+    assert form("<a xmlns:p='u:2' xmlns:q='u:1' p:a='1' q:b='2' c='3' xml:lang='fr'/>") == "<a xmlns:p=\"u:2\" xmlns:q=\"u:1\" c=\"3\" xml:lang=\"fr\" q:b=\"2\" p:a=\"1\"></a>"
+}
+
+test "a provider's metadata" {
+    let text = { body: String -> "<!-- made by hand --><md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"https://idp.example.org\"><md:IDPSSODescriptor protocolSupportEnumeration=\"urn:oasis:names:tc:SAML:2.0:protocol\">$body</md:IDPSSODescriptor></md:EntityDescriptor>" }
+    let key = { use: String, c: String -> "<md:KeyDescriptor$use><ds:KeyInfo xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:X509Data><ds:X509Certificate>\n$c\n</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>" }
+    let door = "<md:SingleSignOnService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\" Location=\"https://idp.example.org/sso?tenant=1&amp;x=2\"/>"
+    let p = SamlProvider.fromMetadata(text("${key(" use=\"signing\"", RSA_CERT)}${key(" use=\"encryption\"", WEAK_CERT)}${key("", EC_CERT)}$door"), noon()).orFail("the provider")
+    assert p.entityId == "https://idp.example.org"
+    assert p.signIn == "https://idp.example.org/sso?tenant=1&x=2"
+    assert p.signers.count == 2
+    assert p.origin == "https://idp.example.org"
+    assert SamlProvider.fromMetadata(text(key("", RSA_CERT)), noon()).err()?.reason == "a provider without HTTP-Redirect"
+    assert SamlProvider.fromMetadata(text(door).replace("<md:IDPSSODescriptor ", "<md:IDPSSODescriptor validUntil=\"2026-12-25T00:00:00Z\" "), noon()).err()?.reason == "metadata that has expired"
+    assert SamlProvider.fromMetadata("<x/>", noon()).ok() == null
+    let sent = login().copy(provider = p).begin(Request("GET", "/"), noon()).header("Location") ?? ""
+    assert sent.startsWith("https://idp.example.org/sso?tenant=1&x=2&SAMLRequest=")
+}
+
+test "settings that would let the wrong person in stop the program" {
+    let l = login()
+    let bad = [
+        l.copy(provider = l.provider.copy(signers = [])),
+        l.copy(provider = l.provider.copy(signers = [cert(WEAK_CERT)])),
+        l.copy(provider = l.provider.copy(signIn = "http://idp.example.org/sso")),
+        l.copy(provider = l.provider.copy(entityId = "")),
+        l.copy(entityId = ""),
+        l.copy(redirect = "http://shop.example.com/signed-in"),
+        l.copy(redirect = "http://localhost:80@evil.example/"),
+        l.copy(skew = 1h),
+    ]
+    for one in bad {
+        assert catchFailure { one.begin(Request("GET", "/"), noon()) }.ok() == null
+    }
+}
