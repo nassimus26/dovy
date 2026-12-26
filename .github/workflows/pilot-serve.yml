@@ -28,11 +28,22 @@ jobs:
             apk add --no-cache build-base clang cmake perl linux-headers git >/dev/null
             cargo build --release --locked -p dovy_cli
             target/release/dovy build --release hosting/serve -o dist/dovy-serve
-            strip dist/dovy-serve'
+            strip dist/dovy-serve
+            # The full engine of the playground (31.10): `dovy script-worker`,
+            # which dovy-serve starts from the `dovy` beside it. The same
+            # static program, so it runs where dovy-serve does.
+            cp target/release/dovy dist/dovy
+            strip dist/dovy'
           sudo chown -R "$(id -u)" dist
-          ls -l dist/dovy-serve
-          file dist/dovy-serve
+          ls -l dist/dovy-serve dist/dovy
+          file dist/dovy-serve dist/dovy
           dist/dovy-serve hosting/serve/demo --check
+          # A program with a trait and a method, which only the full engine
+          # runs: the playground must answer it with the `dovy` beside it.
+          mkdir -p dist/site && cp dist/dovy-serve dist/dovy dist/site/
+          printf 'trait Named {\n    fun name(): String\n}\nvalue Dog(n: String) : Named {\n    fun name(): String = n\n}\nfun main() {\n    let d: any Named = Dog("Rex")\n    print(d.name())\n}\n' > dist/full.dovy
+          dist/site/dovy-serve --play dist/full.dovy | tee dist/full.out
+          grep -q '"output":"Rex' dist/full.out
       - name: Upload to dovy.cc/demo
         env:
           DOVY_DEPLOY_USER: ${{ secrets.OVH_FTP_USER }}
@@ -41,6 +52,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp dnsutils >/dev/null
           cp dist/dovy-serve hosting/serve/demo/cgi-bin/dovy-serve
+          cp dist/dovy hosting/serve/demo/cgi-bin/dovy
           hosts="$HOST_SECRET"
           ip="$(dig +short A dovy.cc | tail -1)"
           cluster="$(dig +short -x "$ip" | grep -o 'cluster[0-9]*' | head -1 || true)"
@@ -72,7 +84,7 @@ jobs:
               set cmd:fail-exit yes; set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
               set xfer:use-temp-file yes;
               mirror --reverse --verbose -x '^data/guestbook\.json$' hosting/serve/demo www/demo;
-              chmod 755 www/demo/cgi-bin/dovy-serve; chmod 755 www/demo/probe/cgi/sh.cgi;
+              chmod 755 www/demo/cgi-bin/dovy-serve; chmod 755 www/demo/cgi-bin/dovy; chmod 755 www/demo/probe/cgi/sh.cgi;
               rm -f www/demo/probe/fcgi/test.fcgi www/demo/probe/fcgi/.htaccess www/demo/index.dovy www/demo/guestbook.dovy;
               ls -la www/demo www/demo/cgi-bin; bye"
           echo "Uploaded via $target"
@@ -94,4 +106,10 @@ jobs:
           run=$(curl -s -X POST -H 'Content-Type: text/plain; charset=utf-8' --data-binary 'print(6 * 7)' "https://dovy.cc/demo/play/run")
           echo "play/run -> $run"
           echo "$run" | grep -q '"output":"42' || { echo "::error::/demo/play/run did not run a script"; bad=1; }
+          # The full engine, and the worker itself is not served.
+          full=$(curl -s -X POST -H 'Content-Type: text/plain; charset=utf-8' --data-binary @dist/full.dovy "https://dovy.cc/demo/play/run")
+          echo "play/run (full engine) -> $full"
+          echo "$full" | grep -q '"output":"Rex' || { echo "::error::/demo/play/run did not reach the full engine"; bad=1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' "https://dovy.cc/demo/cgi-bin/dovy")
+          [ "$code" = 403 ] || { echo "::error::/demo/cgi-bin/dovy answered $code, not 403"; bad=1; }
           exit $bad

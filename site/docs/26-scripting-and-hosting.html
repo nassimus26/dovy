@@ -392,7 +392,7 @@ memory = "8mb"
 output = "64kb"
 runs_per_minute = 30       # for one visitor address (default 20)
 site_runs_per_minute = 600 # for the whole site (default 300)</code></pre></div>
-<p>The code runs with nothing granted: no <code>page</code> API, no files, network or environment, no tasks, only the packages <code>math</code>, <code>text</code>, <code>json</code> and <code>time</code>, and nothing is kept between runs. The answer is JSON with <code>ok</code>, <code>output</code>, <code>error</code> and <code>ms</code>; past the limits of a minute it is <code>429</code>.</p>
+<p>The code runs with nothing granted: no <code>page</code> API, no files, network or environment, no tasks, only packages that compute (<code>math</code>, <code>text</code>, <code>json</code>, <code>time</code>, <code>collections</code>, <code>sync</code>, <code>validation</code>, <code>encoding</code>, <code>csv</code>, <code>toml</code>, <code>yaml</code>, <code>xml</code>, <code>uuid</code>), and nothing is kept between runs. A program with classes, traits, generics or members of values runs in the full engine, under the same limits: put the <code>dovy</code> command beside <code>dovy-serve</code> (on CGI hosting, <code>cgi-bin/dovy</code>, which the <code>.htaccess</code> of <code>--init-cgi</code> keeps from being served). <code>dovy-serve --play file.dovy</code> runs one file as the playground would. The answer is JSON with <code>ok</code>, <code>output</code>, <code>error</code> and <code>ms</code>; past the limits of a minute it is <code>429</code>.</p>
 <h3 id="hosting-it">Hosting it</h3>
 <div class="table"><table>
 <tr><th>How</th><th>Command</th></tr>
