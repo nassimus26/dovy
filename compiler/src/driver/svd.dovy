@@ -1,0 +1,527 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy bind svd chip.svd` (chapter 23.8): the registers of a chip, from
+// the CMSIS-SVD file its vendor publishes, as a Dovy package over `board`.
+// The compiler written in Rust writes the same text (`svd.rs`).
+
+import fs
+import xml.{XmlElement}
+import xml
+
+fun childOf(n: XmlElement, name: String): XmlElement? {
+    for c in n.children {
+        if c.name == name {
+            return c
+        }
+    }
+    return null
+}
+
+fun allOf(n: XmlElement, name: String): List<XmlElement> = n.children.filter { it.name == name }
+
+fun isSpace(c: Char): Bool = c == ' ' or c == '\t' or c == '\n' or c == '\r'
+
+// The text of the child `name`, its spaces made one, or "".
+fun said(n: XmlElement, name: String): String {
+    let c = childOf(n, name) ?? return ""
+    var out = StringBuilder()
+    var any = false
+    var gap = false
+    for x in c.text.chars() {
+        if isSpace(x) {
+            gap = true
+        } else {
+            if gap and any {
+                out.append(" ")
+            }
+            gap = false
+            any = true
+            out.appendChar(x)
+        }
+    }
+    return out.build()
+}
+
+fun numberIn(n: XmlElement, name: String): Int? = svdNumber(said(n, name))
+
+fun originOf(n: XmlElement): String? {
+    for (k, v) in n.attributes {
+        if k == "derivedFrom" {
+            return v
+        }
+    }
+    return null
+}
+
+// A number of an SVD file: `16`, `0x10`, `#1010` or `0b1010`, with an
+// optional `k`, `m` or `g`; null for one with bits that do not matter.
+fun svdNumber(text: String): Int? {
+    var s = text.trim().lower()
+    while s.startsWith("+") {
+        s = s.drop(1)
+    }
+    if s.startsWith("0x") {
+        return s.drop(2).toInt(16)
+    }
+    if s.startsWith("#") {
+        return s.drop(1).toInt(2)
+    }
+    if s.startsWith("0b") {
+        return s.drop(2).toInt(2)
+    }
+    var scale = 1
+    if s.endsWith("k") {
+        scale = 1024
+    } else if s.endsWith("m") {
+        scale = 1024 * 1024
+    } else if s.endsWith("g") {
+        scale = 1024 * 1024 * 1024
+    }
+    if scale > 1 {
+        s = s.dropLast(1)
+    }
+    let n = s.toInt(10) ?? return null
+    if n > 1_000_000_000_000 or n < -1_000_000_000_000 {
+        return if scale == 1 then n else null
+    }
+    return n * scale
+}
+
+fun isUpper(b: Int): Bool = b >= 65 and b <= 90
+fun isLower(b: Int): Bool = b >= 97 and b <= 122
+fun isDigit(b: Int): Bool = b >= 48 and b <= 57
+
+// The words of a name: `CCMR1_Output` is `ccmr1` and `output`.
+fun wordsOf(name: String): List<String> {
+    var out: List<String> = []
+    var i = 0
+    while i < name.byteCount {
+        if not (isUpper(name.__byte(i)) or isLower(name.__byte(i)) or isDigit(name.__byte(i))) {
+            i += 1
+            continue
+        }
+        var end = i
+        while end < name.byteCount and (isUpper(name.__byte(end)) or isLower(name.__byte(end)) or isDigit(name.__byte(end))) {
+            end += 1
+        }
+        // `OutputMode` is two words, and `GPIOx` is one.
+        var from = i
+        var k = i + 1
+        while k + 1 < end {
+            if isUpper(name.__byte(k)) and isLower(name.__byte(k - 1)) and isLower(name.__byte(k + 1)) {
+                out.add(name.__slice(from, k).lower())
+                from = k
+            }
+            k += 1
+        }
+        out.add(name.__slice(from, end).lower())
+        i = end
+    }
+    return if out.isEmpty then ["unnamed"] else out
+}
+
+fun capital(w: String): String = "${w.__slice(0, 1).upper()}${w.__slice(1, w.byteCount)}"
+
+fun typeName(name: String): String {
+    let s = wordsOf(name).map { capital(it) }.join("")
+    return if isDigit(s.__byte(0)) then "N$s" else s
+}
+
+fun memberName(name: String): String {
+    let w = wordsOf(name)
+    let s = "${w[0]}${w.drop(1).map { capital(it) }.join("")}"
+    return if isDigit(s.__byte(0)) then "n$s" else s
+}
+
+fun constName(name: String): String {
+    let s = wordsOf(name).join("_").upper()
+    return if isDigit(s.__byte(0)) then "N$s" else s
+}
+
+// Words that cannot name a member, and the members every register has.
+const TAKEN: String = "address word and as async await break class comptime const continue else enum export extend extern fail false for fun get if import in init internal is lazy let match new not null open or override package private pub return select self set shared spawn static super then trait true try type unsafe use var where while with yield annotation catch do on of Self"
+
+class SvdOut() {
+    // The declarations, one after the other.
+    pub var text: StringBuilder = StringBuilder()
+    pub var types: Set<String> = Set()
+    pub var consts: Set<String> = Set()
+    pub var left: Int = 0
+}
+
+fun members(): Set<String> {
+    var out: Set<String> = Set()
+    for w in TAKEN.split(" ") {
+        _ = out.add(w)
+    }
+    return out
+}
+
+// `name`, or the first of `name2`, `name3`… that `used` does not have.
+fun fresh(used: Set<String>, name: String): String {
+    var out = name
+    var n = 2
+    while not used.add(out) {
+        out = "$name${if isDigit(name.__byte(name.byteCount - 1)) then "_" else ""}$n"
+        n += 1
+    }
+    return out
+}
+
+fun doc(out: StringBuilder, indent: String, text: String) {
+    if text != "" {
+        out.append("$indent/// $text\n")
+    }
+}
+
+// `0x4002_0c00`.
+fun hexed(n: Int): String {
+    let s = n.toString(16)
+    let c = s.byteCount
+    return if c > 4 then "0x${s.__slice(0, c - 4)}_${s.__slice(c - 4, c)}" else "0x$s"
+}
+
+// The address `at` bytes after the one of the value.
+fun fromHere(at: Int): String = if at == 0 then "address" else "address + ${hexed(at)}"
+
+// What a register takes from what holds it when it does not say.
+value Given(size: Int, access: String) {
+    pub fun of(n: XmlElement): Given {
+        let own = said(n, "access")
+        return Given(numberIn(n, "size") ?? size, if own == "" then access else own)
+    }
+}
+
+// The names and offsets of an element, one or `dim` of them: `CCR%s` is
+// `CCR1`, `CCR2`…; for `CCR[%s]`, `count` of one name, `step` apart.
+class Many(pub each: List<(String, Int)>, pub count: Int = 0, pub step: Int = 0)
+
+fun bare(name: String): String = name.replace("[%s]", "").replace("%s", "")
+
+fun many(n: XmlElement): Many {
+    let name = said(n, "name")
+    let count = numberIn(n, "dim") ?? 0
+    if count < 1 or count > 1024 {
+        return Many([(bare(name), 0)])
+    }
+    let step = numberIn(n, "dimIncrement") ?? 0
+    if name.contains("[%s]") {
+        return Many([(name.replace("[%s]", ""), 0)], count, step)
+    }
+    let index = said(n, "dimIndex")
+    var names: List<String> = []
+    let dash = index.split("-")
+    let first = svdNumber(dash[0])
+    let last = if dash.count == 2 then svdNumber(dash[1]) else null
+    if first != null and last != null {
+        var i = first
+        while i <= last and names.count < 1024 {
+            names.add("$i")
+            i += 1
+        }
+    } else {
+        names = index.split(",").map { it.trim() }.filter { it != "" }
+    }
+    if names.count != count {
+        names = []
+        for i in 0..<count {
+            names.add("$i")
+        }
+    }
+    var each: List<(String, Int)> = []
+    for i in 0..<count {
+        each.add((name.replace("%s", names[i]), i * step))
+    }
+    return Many(each)
+}
+
+// `n` with what it does not say taken from the sibling it derives from.
+fun derived(n: XmlElement, siblings: List<XmlElement>): XmlElement {
+    let path = originOf(n) ?? return n
+    let parts = path.split(".")
+    let from = parts[parts.count - 1]
+    for s in siblings {
+        if said(s, "name") == from and originOf(s) == null {
+            var children = n.children.toList()
+            for c in s.children {
+                if childOf(n, c.name) == null {
+                    children.add(c)
+                }
+            }
+            return XmlElement(n.name, n.attributes, children, n.text)
+        }
+    }
+    return n
+}
+
+// The lowest bit of a field and how many it has.
+fun bitsOf(f: XmlElement): (Int, Int)? {
+    let offset = numberIn(f, "bitOffset")
+    if offset != null {
+        return (offset, numberIn(f, "bitWidth") ?? 1)
+    }
+    let lsb = numberIn(f, "lsb")
+    let msb = numberIn(f, "msb")
+    if lsb != null and msb != null {
+        return (lsb, msb - lsb + 1)
+    }
+    let range = said(f, "bitRange").replace("[", "").replace("]", "").split(":")
+    if range.count != 2 {
+        return null
+    }
+    let high = svdNumber(range[0]) ?? return null
+    let low = svdNumber(range[1]) ?? return null
+    return (low, high - low + 1)
+}
+
+// Declare the register `r` as a type named after `owner`, whose constants
+// start with `path`: its name, or null for a size the processor does not
+// read in one step.
+fun register(out: SvdOut, r: XmlElement, owner: String, path: String, held: Given): String? {
+    let given = held.of(r)
+    if given.size != 8 and given.size != 16 and given.size != 32 {
+        out.left += 1
+        return null
+    }
+    let short = bare(said(r, "name"))
+    let name = fresh(out.types, "$owner${typeName(short)}")
+    let kind = match given.access {
+        "read-only"               -> ("ReadOnly", "ReadField")
+        "write-only", "writeOnce" -> ("WriteOnly", "WriteField")
+        _                         -> ("Volatile", "Field")
+    }
+    var body = StringBuilder()
+    var consts = StringBuilder()
+    var named = false
+    let used = members()
+    let holder = childOf(r, "fields")
+    let all = if holder == null then [] else allOf(holder, "field")
+    for written in all {
+        let f = derived(written, all)
+        let (start, width) = bitsOf(f) ?? continue
+        let m = many(f)
+        var each = m.each
+        if m.count > 0 {
+            each = []
+            for i in 0..<m.count {
+                each.add(("${m.each[0].0}$i", i * m.step))
+            }
+        }
+        // A field of a register that is read and written may be one only.
+        let field = if said(f, "access") == "read-only" and kind.1 == "Field" then "ReadField" else kind.1
+        for (n, shift) in each {
+            let low = start + shift
+            if low < 0 or width < 1 or low + width > given.size {
+                continue
+            }
+            body.append("\n")
+            doc(body, "    ", said(f, "description"))
+            let member = fresh(used, memberName(n))
+            body.append("    pub get $member: $field = $field(address, ${given.size}, $low, $width)\n")
+        }
+        for e in allOf(f, "enumeratedValues") {
+            for v in allOf(e, "enumeratedValue") {
+                let number = numberIn(v, "value") ?? continue
+                if number < 0 or number >= 0x1_0000_0000 {
+                    continue
+                }
+                let full = fresh(out.consts, "${path}_${constName(short)}_${constName(bare(said(f, "name")))}_${constName(said(v, "name"))}")
+                doc(consts, "", said(v, "description"))
+                consts.append("pub const $full: u32 = $number\n")
+                named = true
+            }
+        }
+    }
+    out.text.append("\n")
+    doc(out.text, "", said(r, "description"))
+    out.text.append("pub value $name(pub address: Int) {\n    /// The whole register.\n")
+    out.text.append("    pub get word: ${kind.0}<u${given.size}> = ${kind.0}<u${given.size}>(address)\n")
+    out.text.append(body.build())
+    out.text.append("}\n")
+    if named {
+        out.text.append("\n")
+        out.text.append(consts.build())
+    }
+    return name
+}
+
+// Declare what `holder` (`<registers>` or a cluster) has as the type
+// `name`, whose constants start with `path`, after the types of its
+// registers.
+fun block(out: SvdOut, holder: XmlElement, name: String, path: String, about: String, given: Given) {
+    var body = StringBuilder()
+    var any = false
+    let used = members()
+    for kind in ["register", "cluster"] {
+        let all = allOf(holder, kind)
+        for written in all {
+            let r = derived(written, all)
+            let at = numberIn(r, "addressOffset") ?? continue
+            let said_ = said(r, "description")
+            var made: String? = null
+            if kind == "register" {
+                made = register(out, r, name, path, given)
+            } else {
+                let short = bare(said(r, "name"))
+                let inner = fresh(out.types, "$name${typeName(short)}")
+                block(out, r, inner, "${path}_${constName(short)}", said_, given.of(r))
+                made = inner
+            }
+            let ty = made ?? continue
+            let m = many(r)
+            for (n, shift) in m.each {
+                any = true
+                let member = fresh(used, memberName(n))
+                body.append("\n")
+                doc(body, "    ", said_)
+                if m.count > 0 {
+                    body.append("    pub fun $member(index: Int): $ty {\n")
+                    body.append("        require(index >= 0 and index < ${m.count}, \"the index is from 0 to ${m.count - 1}\")\n")
+                    body.append("        return $ty(${fromHere(at)} + index * ${hexed(m.step)})\n    }\n")
+                } else {
+                    body.append("    pub get $member: $ty = $ty(${fromHere(at + shift)})\n")
+                }
+            }
+        }
+    }
+    out.text.append("\n")
+    doc(out.text, "", about)
+    out.text.append(if any then "pub value $name(pub address: Int) {${body.build()}}\n" else "pub value $name(pub address: Int)\n")
+}
+
+const OF_BOARD: List<String> = ["Field", "Interrupt", "ReadField", "ReadOnly", "Volatile", "WriteField", "WriteOnly"]
+
+value SvdPackage(pub text: String, pub count: Int, pub left: Int)
+
+// The package for the SVD file `text`.
+fun svdPackage(text: String, file: String): Result<SvdPackage, String> {
+    let root = match xml.parse(text) {
+        Ok(r)  -> r
+        Err(e) -> return Err("$file is not XML: ${e.message}")
+    }
+    let list = childOf(root, "peripherals")
+    if list == null or root.name != "device" {
+        return Err("$file is not an SVD file: it has no `<device>` with `<peripherals>`")
+    }
+    let given = Given(32, "read-write").of(root)
+    let all = allOf(list, "peripheral")
+    let out = SvdOut()
+    for n in OF_BOARD {
+        _ = out.types.add(n)
+    }
+    var top = StringBuilder()
+    // The type of each peripheral, by its name: those derived share it.
+    var made: Map<String, String> = [:]
+    var count = 0
+    var lines: Map<Int, (String, String)> = [:]
+    for pass in [false, true] {
+        for p in all {
+            if (originOf(p) != null and childOf(p, "registers") == null) != pass {
+                continue
+            }
+            let whole = derived(p, all)
+            let name = said(p, "name")
+            let at = numberIn(p, "baseAddress") ?? continue
+            let known = if pass then made[originOf(p) ?? ""] else null
+            var ty = known ?? ""
+            if known == null {
+                ty = fresh(out.types, typeName(name))
+                block(out, childOf(whole, "registers") ?? XmlElement("registers"), ty, constName(name), said(whole, "description"), given.of(whole))
+            }
+            let shown = fresh(out.consts, constName(name))
+            top.append("\n")
+            doc(top, "", said(whole, "description"))
+            top.append("pub const $shown: $ty = $ty(${hexed(at)})\n")
+            if not made.containsKey(name) {
+                made[name] = ty
+            }
+            count += 1
+            for i in allOf(p, "interrupt") {
+                let n = numberIn(i, "value") ?? continue
+                if n >= 0 and n < 240 and not lines.containsKey(n) {
+                    lines[n] = (said(i, "name"), said(i, "description"))
+                }
+            }
+        }
+    }
+    for n in lines.keys.sorted() {
+        let (name, about) = lines[n] ?? continue
+        let shown = fresh(out.consts, constName("${name}_line"))
+        top.append("\n")
+        doc(top, "", about)
+        top.append("pub const $shown: Interrupt = Interrupt($n)\n")
+    }
+    let body = "${top.build()}${out.text.build()}"
+    let used = OF_BOARD.filter { body.contains(" $it(") or body.contains(" $it<") }
+    var head = "// The registers of ${said(root, "name")}, written by `dovy bind svd` from $file.\n"
+    if not used.isEmpty {
+        head = "${head}\nimport board.{${used.join(", ")}}\n"
+    }
+    return Ok(SvdPackage("$head$body", count, out.left))
+}
+
+fun bindSvd(path: String, given: String?, to: String?): Result<String, String> {
+    let text = match fs.readText(path) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read $path: ${e.message}")
+    }
+    let slashes = path.replace("\\", "/").split("/")
+    let file = slashes[slashes.count - 1]
+    let dot = file.split(".")
+    let stem = if dot.count > 1 then dot.dropLast(1).join(".") else file
+    let name = given ?? wordsOf(stem).join("_")
+    var plain = name != "" and not isDigit(name.__byte(0))
+    for i in 0..<name.byteCount {
+        let b = name.__byte(i)
+        plain = plain and (isUpper(b) or isLower(b) or isDigit(b) or b == 95)
+    }
+    if not plain {
+        return Err("`$name` cannot name a package: use letters, digits and `_`, and `--as` to choose it")
+    }
+    let made = svdPackage(text, file)?
+    let dir = to ?? "bindings/$name"
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else   -> {}
+    }
+    let target = "$dir/$name.dovy"
+    match fs.writeText(target, made.text) {
+        Err(e) -> return Err("cannot write $target: ${e.message}")
+        else   -> {}
+    }
+    let left = if made.left == 0 then "" else if made.left == 1 then ", without one register of a size other than 8, 16 or 32 bits" else ", without ${made.left} registers of a size other than 8, 16 or 32 bits"
+    return Ok("Wrote $target with ${made.count} peripherals$left")
+}
+
+// `dovy bind svd FILE [--as NAME] [-o DIR]`.
+internal fun svdBindCommand(args: List<String>): Int {
+    var file = ""
+    var name: String? = null
+    var out: String? = null
+    var i = 2
+    while i < args.count {
+        let a = args[i]
+        if (a == "--as" or a == "-o" or a == "--out") and i + 1 < args.count {
+            if a == "--as" {
+                name = args[i + 1]
+            } else {
+                out = args[i + 1]
+            }
+            i += 1
+        } else {
+            file = a
+        }
+        i += 1
+    }
+    match bindSvd(file, name, out) {
+        Ok(done) -> {
+            print(done)
+            return 0
+        }
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}

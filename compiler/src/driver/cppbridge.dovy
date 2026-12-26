@@ -3180,6 +3180,9 @@ pub fun cppBindCommand(args: List<String>): Int {
     if args.count >= 2 and args[1] == "rust" {
         return rustBindCommand(args)
     }
+    if args.count >= 2 and args[1] == "svd" {
+        return svdBindCommand(args)
+    }
     var header = ""
     var name: String? = null
     var out: String? = null
@@ -3207,7 +3210,7 @@ pub fun cppBindCommand(args: List<String>): Int {
     }
     if args.count < 2 or args[1] != "cpp" {
         let lang = if args.count >= 2 then args[1] else ""
-        printError("error: `dovy bind $lang` is not a command: `dovy bind cpp HEADER` and `dovy bind rust CRATE` are")
+        printError("error: `dovy bind $lang` is not a command: `dovy bind cpp HEADER`, `dovy bind rust CRATE` and `dovy bind svd FILE` are")
         return 1
     }
     let file = fileName(header)

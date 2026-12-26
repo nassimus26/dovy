@@ -60,6 +60,7 @@ mod serve;
 mod sign;
 mod size;
 mod stdlib;
+mod svd;
 mod targets;
 mod task;
 mod test;
@@ -382,11 +383,13 @@ enum Command {
     /// Write the bindings of a C++ header (chapter 15.6) or a Rust crate
     /// (chapter 15.4) to disk: the Dovy package `import cpp` or `import
     /// rust` would make, and the C++ shims it calls, to read them or to
-    /// start a curated wrapper from.
+    /// start a curated wrapper from. For `svd`, the registers of a chip,
+    /// from its vendor's file (chapter 23.8).
     Bind {
-        /// The language of the library: `cpp` or `rust`.
+        /// The language of the library, `cpp` or `rust`, or `svd`.
         lang: String,
-        /// The header, or the crate of the project (`regex`, `regex::bytes`).
+        /// The header, the crate of the project (`regex`, `regex::bytes`), or
+        /// the SVD file.
         header: PathBuf,
         /// The package's name (the header's stem or the module's name by
         /// default).
@@ -809,9 +812,14 @@ fn command(cli: Cli) -> ExitCode {
                         println!("{done}");
                         ExitCode::SUCCESS
                     })
+            } else if lang == "svd" {
+                svd::bind(&header, name.as_deref(), out.as_deref()).map_err(Failure::Message).map(|done| {
+                    println!("{done}");
+                    ExitCode::SUCCESS
+                })
             } else if lang != "cpp" {
                 Err(Failure::Message(format!(
-                    "`dovy bind {lang}` is not a command: `dovy bind cpp HEADER` and `dovy bind rust CRATE` are"
+                    "`dovy bind {lang}` is not a command: `dovy bind cpp HEADER`, `dovy bind rust CRATE` and `dovy bind svd FILE` are"
                 )))
             } else {
                 cppbridge::bind(&header, name.as_deref(), out.as_deref(), &include).map_err(Failure::Message).map(

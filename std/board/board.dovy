@@ -48,6 +48,75 @@ pub value Volatile<T>(pub address: Int) {
     }
 }
 
+/// A register the program reads and its device alone writes.
+pub value ReadOnly<T>(pub address: Int) {
+    /// What the register holds now.
+    pub unsafe fun read(): T = unsafe { readAt<T>(address) }
+}
+
+/// A register that is written, and whose reads mean nothing.
+pub value WriteOnly<T>(pub address: Int) {
+    /// Give `value` to the register.
+    pub unsafe fun write(value: T): Unit {
+        unsafe { writeAt<T>(address, value) }
+    }
+}
+
+/// `width` bits of the register of `size` bits at `address`, from the bit
+/// `low`: what `dovy bind svd` makes of each field of a register.
+pub value Field(pub address: Int, pub size: Int, pub low: Int, pub width: Int) {
+    /// The bits now, as a number.
+    pub unsafe fun read(): u32 = unsafe { bitsAt(address, size, low, width) }
+
+    /// Write `value` in these bits and the others as they are: a read of
+    /// the register, then a write. Its bits past `width` are dropped.
+    pub unsafe fun write(value: u32): Unit {
+        let mask = maskOf(width)
+        unsafe {
+            let others = wordAt(address, size) & ~(mask << u32(low))
+            giveWord(address, size, others | ((value & mask) << u32(low)))
+        }
+    }
+}
+
+/// As `Field`, for bits the device alone writes.
+pub value ReadField(pub address: Int, pub size: Int, pub low: Int, pub width: Int) {
+    /// The bits now, as a number.
+    pub unsafe fun read(): u32 = unsafe { bitsAt(address, size, low, width) }
+}
+
+/// As `Field`, in a register that is only written.
+pub value WriteField(pub address: Int, pub size: Int, pub low: Int, pub width: Int) {
+    /// Write `value` in these bits, and 0 in the others.
+    pub unsafe fun write(value: u32): Unit {
+        unsafe { giveWord(address, size, (value & maskOf(width)) << u32(low)) }
+    }
+}
+
+fun maskOf(width: Int): u32 = if width >= 32 { 0xffff_ffff } else { (u32(1) << u32(width)) - 1 }
+
+unsafe fun bitsAt(address: Int, size: Int, low: Int, width: Int): u32 = unsafe {
+    (wordAt(address, size) >> u32(low)) & maskOf(width)
+}
+
+unsafe fun wordAt(address: Int, size: Int): u32 = unsafe {
+    match size {
+        8  -> u32(read8(address))
+        16 -> u32(read16(address))
+        _  -> read32(address)
+    }
+}
+
+unsafe fun giveWord(address: Int, size: Int, value: u32) {
+    unsafe {
+        match size {
+            8  -> write8(address, u8(value & 0xff))
+            16 -> write16(address, u16(value & 0xffff))
+            _  -> write32(address, value)
+        }
+    }
+}
+
 /// The interrupt line `number` of the processor, as the chip's manual
 /// numbers them from 0.
 ///

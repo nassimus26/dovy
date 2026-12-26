@@ -274,3 +274,29 @@ fn a_project_describes_its_microcontroller() {
     let o = make("\n[dependencies]\nfiles = { path = \"files\" }\n");
     assert!(text(&o.stderr).contains("package `files` does not run on"), "{}", text(&o.stderr));
 }
+
+/// The registers `dovy bind svd` makes of an SVD file reach the devices.
+#[test]
+fn the_registers_of_an_svd_file_work() {
+    let Some(dir) = ready("board-svd") else { return };
+    let board = root().join("tests/board");
+    let dovy = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).env("NO_COLOR", "1").output().expect("dovy runs");
+        assert!(o.status.success(), "{}", text(&o.stderr));
+    };
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::copy(board.join("bound.dovy"), dir.join("src/main.dovy")).unwrap();
+    let toml = "[package]\nname = \"bound\"\nversion = \"0.1.0\"\n\n[target.thumbv7em-none]\nchip = \"mps2-an386\"\n";
+    std::fs::write(dir.join("dovy.toml"), toml).unwrap();
+    dovy(&["bind", "svd", board.join("chip.svd").to_str().unwrap(), "-o", dir.join("src/chip").to_str().unwrap()]);
+    let want = std::fs::read_to_string(board.join("bound.out")).unwrap();
+    for release in [false, true] {
+        let out = dir.join(if release { "bound-release" } else { "bound-dev" });
+        let mut args = vec!["build", "--target", "thumbv7em-none", "-o", out.to_str().unwrap()];
+        args.extend(release.then_some("--release"));
+        args.push(dir.to_str().unwrap());
+        dovy(&args);
+        let (got, err, status) = emulate(&out);
+        assert!(got == want && status == Some(0), "release {release}: {status:?}\n{got}{err}");
+    }
+}
