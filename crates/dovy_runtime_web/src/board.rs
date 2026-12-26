@@ -9,7 +9,10 @@
 //!
 //! The linker's script (`dovy_cli`: `board.rs`) gives the addresses.
 
+use crate::fiber;
+use alloc::collections::VecDeque;
 use core::arch::{asm, global_asm};
+use core::ptr::null_mut;
 
 unsafe extern "C" {
     /// The processor's clock in hertz, as the address of a symbol.
@@ -70,6 +73,10 @@ global_asm!(
     ".thumb_func",
     "dovy_board_fault_entry:",
     "mrs r0, msp",
+    // A stack that left the memory has nothing to read.
+    "ldr r1, =__ram_start",
+    "cmp r0, r1",
+    "blo 1f",
     "ldr r1, =dovy_board_ask_at",
     "bic r1, r1, #1",
     "ldr r2, [r0, #24]",
@@ -206,7 +213,10 @@ extern "C" fn dovy_board_start() -> ! {
         TICK_VALUE.write_volatile(0);
         TICK_CONTROL.write_volatile(7);
         crate::dovy_web_init();
+        let f = fiber::dovy_web_fiber() as *mut _;
+        fiber::dovy_web_enter(f);
         let status = main(0, 0);
+        fiber::dovy_web_leave(f);
         exit(status)
     }
 }
@@ -217,15 +227,135 @@ extern "C" fn dovy_board_fault() -> ! {
     exit(crate::FAILURE_STATUS)
 }
 
-/// Fibers cannot park here.
-pub fn can_park() -> bool {
-    false
+// ------------------------------------------------------------------- tasks
+
+// A task has a stack of its own and runs until it parks: `switch` then
+// leaves its registers on that stack and takes those of the next one.
+// Everything runs on the main stack pointer, handlers included.
+global_asm!(
+    ".section .text.dovy_board_switch, \"ax\"",
+    ".global dovy_board_switch",
+    ".type dovy_board_switch, %function",
+    ".thumb_func",
+    "dovy_board_switch:",
+    "push {{r3-r11, lr}}",
+    "mov r2, sp",
+    "str r2, [r0]",
+    "mov sp, r1",
+    "pop {{r3-r11, pc}}",
+);
+
+unsafe extern "C" {
+    /// Leave this stack, whose pointer goes to `from`, for the stack `to`.
+    fn dovy_board_switch(from: *mut usize, to: usize);
 }
 
-pub fn park(_: usize) {}
-pub fn wake(_: usize, _: bool) {}
-pub fn start(_: usize) {}
-pub fn alarm(_: f64) {}
+/// The words `dovy_board_switch` leaves on a stack.
+const SAVED: usize = 10;
+
+/// The fibers that may go on, and the tasks to start (`true`), in turn.
+static mut TURNS: VecDeque<(usize, bool)> = VecDeque::new();
+/// When `dovy_web_tick` is to be called; 0 for never.
+static mut ALARM: u64 = 0;
+/// Where the stack pointer of a task that is over goes.
+static mut OVER: usize = 0;
+
+fn turns() -> &'static mut VecDeque<(usize, bool)> {
+    // SAFETY: one thread, never held across a call, and no handler uses it.
+    unsafe { &mut *(&raw mut TURNS) }
+}
+
+pub fn can_park() -> bool {
+    true
+}
+
+/// Stop until `fiber`, the running one, is woken.
+pub fn park(fiber: usize) {
+    // SAFETY: the running fiber lives.
+    others(fiber, unsafe { fiber::saved(fiber) });
+}
+
+pub fn wake(fiber: usize, _soon: bool) {
+    turns().push_back((fiber, false));
+}
+
+pub fn start(fiber: usize) {
+    turns().push_back((fiber, true));
+}
+
+pub fn alarm(ms: f64) {
+    // SAFETY: one thread.
+    unsafe { ALARM = if ms < 0.0 { 0 } else { now() + (ms * 1e6) as u64 } };
+}
+
+/// Run what is next, from the stack of `from`, whose pointer is kept in
+/// `kept`; comes back when it is the turn of `from`.
+fn others(from: usize, kept: *mut usize) {
+    // SAFETY: one thread; a fiber in `TURNS` lives, and is parked at `kept`
+    // or was never started.
+    unsafe {
+        loop {
+            if ALARM != 0 && now() >= ALARM {
+                ALARM = 0;
+                fiber::dovy_web_enter(null_mut());
+                fiber::dovy_web_tick();
+            }
+            match turns().pop_front() {
+                Some((f, false)) if f == from => return,
+                Some((f, false)) => {
+                    guard(fiber::stack_of(f));
+                    return dovy_board_switch(kept, *fiber::saved(f));
+                }
+                Some((f, true)) => {
+                    let top = fiber::dovy_web_begin(f as *mut _);
+                    if top == 0 {
+                        continue;
+                    }
+                    let at = (top - SAVED * 4) as *mut usize;
+                    at.write_bytes(0, SAVED);
+                    at.add(SAVED - 1).write(task as extern "C" fn() -> ! as usize);
+                    guard(fiber::stack_of(f));
+                    return dovy_board_switch(kept, at as usize);
+                }
+                None if ALARM != 0 => rest(),
+                None => {
+                    write(2, b"failure: deadlock: every fiber waits for another\n");
+                    exit(crate::FAILURE_STATUS)
+                }
+            }
+        }
+    }
+}
+
+/// Where a task starts: on its own stack, as the running fiber.
+extern "C" fn task() -> ! {
+    fiber::dovy_web_run(fiber::dovy_web_current() as *mut _);
+    others(0, &raw mut OVER);
+    unreachable!()
+}
+
+/// Make the lowest bytes of the running task's stack read-only, so that one
+/// that overflows faults instead of writing over the heap. The stack of
+/// `main` (0) is at the start of the memory and needs none.
+fn guard(stack: usize) {
+    const CONTROL: *mut u32 = 0xe000_ed94 as *mut u32;
+    const NUMBER: *mut u32 = 0xe000_ed98 as *mut u32;
+    const BASE: *mut u32 = 0xe000_ed9c as *mut u32;
+    const SIZE: *mut u32 = 0xe000_eda0 as *mut u32;
+    // SAFETY: the memory protection unit's registers; a stack starts at a
+    // multiple of 2 KB. The rest of the memory stays as it is.
+    unsafe {
+        NUMBER.write_volatile(0);
+        SIZE.write_volatile(0);
+        if stack != 0 {
+            BASE.write_volatile(stack as u32);
+            // 256 bytes, read-only, no code, normal memory.
+            SIZE.write_volatile(1 << 28 | 0b110 << 24 | 1 << 19 | 7 << 1 | 1);
+        }
+        CONTROL.write_volatile(0b101);
+        asm!("dsb", "isb", options(nostack));
+    }
+}
 
 // ----------------------------------------------------- 64-bit atomic steps
 

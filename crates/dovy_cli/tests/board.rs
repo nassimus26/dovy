@@ -105,7 +105,24 @@ fn a_program_runs_on_a_microcontroller() {
     assert!(o.status.success(), "{}", text(&o.stderr));
 }
 
-const PROGRAMS: [&str; 20] = [
+const PROGRAMS: [&str; 35] = [
+    // Tasks that wait for each other, for a lock, for a time.
+    "lazy_let",
+    "fibers",
+    "channels",
+    "cancellation",
+    "wait_cancel",
+    "locked",
+    "timeout_cancelled_from_outside",
+    "task_failure",
+    "task_turns",
+    "unawaited_failure",
+    "deadlock",
+    "par_map_race",
+    "sync_concurrent_map_growth",
+    "context_plain_values",
+    "fiber_stacks",
+    // Everything else.
     "float_text",
     "append_parts",
     "string_append",
@@ -158,6 +175,7 @@ fn a_program_that_goes_wrong_says_so() {
     for (name, body, says) in [
         ("index", "let xs = [1, 2, 3]\n    print(xs[xs.count + 4])", "failure: "),
         ("deep", "print(deep(1))", "stack overflow"),
+        ("deep-task", "let t = async { deep(1) }\n    print(await t)", "stack overflow"),
         ("memory", "var all: List<Int> = []\n    while true {\n        all.add(1)\n    }", "out of memory"),
     ] {
         let source = dir.join(format!("{name}.dovy"));

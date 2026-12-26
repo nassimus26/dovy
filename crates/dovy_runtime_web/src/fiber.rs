@@ -28,8 +28,16 @@ pub const TASK_FAILED: u64 = u64::MAX - 2;
 /// The bytes of a task's stack in linear memory, and of the stack of
 /// `main` and of what the page calls. Only what a frame gives the address
 /// of is there; the calls themselves are on the engine's stack.
+#[cfg(target_arch = "wasm32")]
 const TASK_STACK: usize = 256 << 10;
+#[cfg(target_arch = "wasm32")]
 const CALL_STACK: usize = 1 << 20;
+/// On a microcontroller the calls are there too; `main` has the stack the
+/// linker's script gives.
+#[cfg(not(target_arch = "wasm32"))]
+const TASK_STACK: usize = 8 << 10;
+/// The stacks kept for the next tasks.
+const SPARES: usize = if cfg!(target_arch = "wasm32") { 8 } else { 2 };
 /// What the lowest word of a stack holds while nothing overflowed it.
 const CANARY: u64 = 0x5afe_57ac_c0de_d00d;
 
@@ -51,6 +59,9 @@ pub struct Fiber {
     arg: W,
     stack: usize,
     stack_size: usize,
+    /// Its stack pointer while it is parked, on a microcontroller.
+    #[cfg(not(target_arch = "wasm32"))]
+    saved: usize,
     started: bool,
     done: bool,
     parked: Park,
@@ -89,6 +100,8 @@ impl Fiber {
             arg: 0,
             stack: 0,
             stack_size: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            saved: 0,
             started: true,
             done: false,
             parked: Park::None,
@@ -130,6 +143,20 @@ fn me() -> *mut Fiber {
     unsafe { if CURRENT.is_null() { &raw mut PAGE } else { CURRENT } }
 }
 
+/// Where the stack pointer of the fiber `f` is kept while it is parked.
+#[cfg(not(target_arch = "wasm32"))]
+pub unsafe fn saved(f: usize) -> *mut usize {
+    // SAFETY: guaranteed by the caller: a live fiber.
+    unsafe { &raw mut (*(f as *mut Fiber)).saved }
+}
+
+/// The start of the stack of the fiber `f`, 0 for the linker's.
+#[cfg(not(target_arch = "wasm32"))]
+pub unsafe fn stack_of(f: usize) -> usize {
+    // SAFETY: as above.
+    unsafe { (*(f as *const Fiber)).stack }
+}
+
 /// The running fiber.
 pub fn current() -> &'static mut Fiber {
     // SAFETY: the running fiber lives until it is done.
@@ -151,7 +178,7 @@ fn timers() -> &'static mut Vec<(*mut Fiber, u64, u64)> {
 #[cfg(target_arch = "wasm32")]
 const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or later)";
 #[cfg(not(target_arch = "wasm32"))]
-const NO_PARK: &[u8] = b"a task cannot wait for another on this target: tasks run one after the other";
+const NO_PARK: &[u8] = b"a task cannot wait here";
 
 /// Stop the running fiber until [`wake`]; the caller said in `parked`
 /// what it waits for.
@@ -421,9 +448,13 @@ fn stack(size: usize) -> usize {
 /// stack.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_fiber() -> usize {
+    #[allow(unused_mut)]
     let mut f = Box::new(Fiber::new());
-    f.stack = stack(CALL_STACK);
-    f.stack_size = CALL_STACK;
+    #[cfg(target_arch = "wasm32")]
+    {
+        f.stack = stack(CALL_STACK);
+        f.stack_size = CALL_STACK;
+    }
     Box::into_raw(f) as usize
 }
 
@@ -515,7 +546,7 @@ unsafe fn free(f: *mut Fiber) {
     unsafe {
         if (*f).stack != 0 {
             let spare = &mut *(&raw mut SPARE);
-            if spare.len() < 8 { spare.push((*f).stack) } else { heap::free((*f).stack) }
+            if spare.len() < SPARES { spare.push((*f).stack) } else { heap::free((*f).stack) }
         }
         drop(Box::from_raw(f));
     }
@@ -764,21 +795,6 @@ pub extern "C" fn dovy_rt_sleep_value(nanos: i64) -> W {
         }
         return cancelled();
     }
-    // With nothing else to run, the processor itself waits.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let until = host::now().saturating_add(nanos as u64);
-        while host::now() < until {
-            host::rest();
-        }
-        return cancelled();
-    }
-    #[cfg(target_arch = "wasm32")]
-    sleep_parked(nanos)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn sleep_parked(nanos: i64) -> W {
     let u = unable();
     if u != 0 {
         return u;

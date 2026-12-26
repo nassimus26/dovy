@@ -67,6 +67,7 @@ MEMORY {{
   RAM (rwx) : ORIGIN = {:#x}, LENGTH = {:#x}
 }}
 __dovy_clock = {};
+__ram_start = ORIGIN(RAM);
 SECTIONS {{
   .vectors ORIGIN(FLASH) : {{ KEEP(*(.vectors)) }} > FLASH
   .text : {{ *(.text .text.*) }} > FLASH
