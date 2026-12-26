@@ -432,7 +432,7 @@ fun hiddenModules(unit: BuildUnit): List<Map<String, Bool>> {
 // `hides`, imports: as `importedPaths`, with a Python module that a
 // library of Dovy's own replaces as that library's facade, and `python`
 // only when something still needs it (15.10, `imported_native`).
-fun nativePaths(text: String, choices: List<String>, hides: Map<String, Bool>, std: String): Result<List<String>, String> {
+fun nativePaths(text: String, choices: List<String>, hides: Map<String, Bool>, std: String, unit: BuildUnit, scope: Scope): Result<List<String>, String> {
     let paths = importedPaths(text)
     let modules = pyModulesOf(text)
     if modules.count == 0 {
@@ -441,13 +441,13 @@ fun nativePaths(text: String, choices: List<String>, hides: Map<String, Bool>, s
     // `import python` itself stays; the modules are looked at one by one.
     var out: List<String> = if importsPython(text) then paths else paths.filter { it != "python" }
     for m in modules {
-        let n = nativeModule(m.0)
-        if n == null or nativeKept(choices, n) or hides.containsKey(n.library) {
+        let n = nativeModule(m.0, choices)
+        if n == null or nativeKept(choices, n) or (not n.provided and hides.containsKey(n.library)) {
             out.add("python")
             continue
         }
         out.add(n.facade)
-        if not nativeOnly(choices, n) and nativeGaps(text, m.1, facadeNames(n, std)?).count > 0 {
+        if not nativeOnly(choices, n) and nativeGaps(text, m.1, facadeNames(n, std, unit.files, scope.deps)?).count > 0 {
             out.add("python")
         }
     }
@@ -475,9 +475,24 @@ fun importsPython(text: String): Bool {
     return false
 }
 
-// The names of `n`'s facade.
-internal fun facadeNames(n: Native, std: String): Result<List<String>, String> {
+// The names of `n`'s facade. `files` and `deps` are the project's: a
+// dependency may have the facade.
+internal fun facadeNames(n: Native, std: String, files: List<SourceFile>, deps: List<(String, String)>): Result<List<String>, String> {
     var out: List<String> = []
+    if n.provided {
+        let key = n.facade.split(".")[0]
+        for d in deps {
+            if d.0 == key {
+                let package = d.1 + n.facade.__slice(key.byteCount, n.facade.byteCount)
+                for f in files {
+                    if f.package == package {
+                        out.addAll(nativeDeclared(f.text))
+                    }
+                }
+            }
+        }
+        return Ok(out)
+    }
     for file in STD_FILES {
         if file.package == n.facade {
             let at = joinPath(std, file.path)
@@ -497,7 +512,7 @@ internal fun withoutPython(unit: BuildUnit, std: String): Result<Bool, String> {
     var f = 0
     while f < unit.files.count {
         let s = unit.fileScope[f]
-        let paths = nativePaths(unit.files[f].text, unit.scopes[s].native, hidden[s], std)?
+        let paths = nativePaths(unit.files[f].text, unit.scopes[s].native, hidden[s], std, unit, unit.scopes[s])?
         if paths.contains("python") {
             return Ok(false)
         }
@@ -530,7 +545,7 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
         if constrains(text) {
             queue.add("validation")
         }
-        for p in nativePaths(text, unit.scopes[unit.fileScope[f]].native, hides, std)? {
+        for p in nativePaths(text, unit.scopes[unit.fileScope[f]].native, hides, std, unit, unit.scopes[unit.fileScope[f]])? {
             let first = firstPart(p)
             if all.containsKey(first) and not hides.containsKey(first) {
                 let package = stdPackageOf(p)

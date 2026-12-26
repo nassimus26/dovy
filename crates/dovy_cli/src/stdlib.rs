@@ -362,7 +362,12 @@ pub(crate) fn constrains(text: &str) -> bool {
 /// `hides`, imports: as [`imported`], with a Python module that a library
 /// of Dovy's own replaces as that library's facade, and `python` only when
 /// something still needs it (15.10).
-fn imported_native<'a>(text: &'a str, choices: &[String], hides: Option<&BTreeSet<String>>) -> Vec<&'a str> {
+fn imported_native<'a>(
+    text: &'a str,
+    choices: &'a [String],
+    hides: Option<&BTreeSet<String>>,
+    names: &dyn Fn(&native::Native) -> Vec<&'a str>,
+) -> Vec<&'a str> {
     let modules = native::imports(text);
     if modules.is_empty() {
         return imported(text);
@@ -373,13 +378,13 @@ fn imported_native<'a>(text: &'a str, choices: &[String], hides: Option<&BTreeSe
         out.retain(|p| *p != "python");
     }
     for i in &modules {
-        let n = native::of_module(i.target)
+        let n = native::of_module(i.target, choices)
             .filter(|n| !native::kept(choices, n))
-            .filter(|n| !hides.is_some_and(|h| h.contains(n.library)));
+            .filter(|n| n.provided || !hides.is_some_and(|h| h.contains(n.library)));
         match n {
             Some(n) => {
                 out.push(n.facade);
-                if !native::only(choices, n) && !native::gaps(text, i, &facade_names(n)).is_empty() {
+                if !native::only(choices, &n) && !native::gaps(text, i, &names(&n)).is_empty() {
                     out.push("python");
                 }
             }
@@ -401,7 +406,14 @@ fn imports_python(text: &str) -> bool {
 }
 
 /// The names of `n`'s facade.
-pub(crate) fn facade_names(n: &native::Native) -> Vec<&'static str> {
+/// `files` and `deps` are the project's: a dependency may have the facade.
+pub(crate) fn facade_names<'a>(n: &native::Native, files: &'a [File], deps: &[(String, String)]) -> Vec<&'a str> {
+    if n.provided {
+        let (key, rest) = n.facade.split_once('.').map_or((n.facade, ""), |(k, r)| (k, r));
+        let Some((_, prefix)) = deps.iter().find(|(k, _)| k == key) else { return Vec::new() };
+        let package = if rest.is_empty() { prefix.clone() } else { format!("{prefix}.{rest}") };
+        return files.iter().filter(|f| f.package == package).flat_map(|f| native::declared(&f.text)).collect();
+    }
     FILES.iter().filter(|(p, _, _)| *p == n.facade).flat_map(|(_, _, t)| native::declared(t)).collect()
 }
 
@@ -411,7 +423,8 @@ pub fn without_python(files: &[File], file_scope: &[usize], scopes: &[dovy_hir::
     let hidden = hidden(files, file_scope, scopes);
     files.iter().zip(file_scope).all(|(f, s)| {
         let choices = scopes.get(*s).map_or(&[][..], |s| &s.native);
-        !imported_native(&f.text, choices, hidden.get(*s)).contains(&"python")
+        let deps = scopes.get(*s).map_or(&[][..], |s| &s.deps);
+        !imported_native(&f.text, choices, hidden.get(*s), &|n| facade_names(n, files, deps)).contains(&"python")
     })
 }
 
@@ -476,8 +489,9 @@ pub fn add(unit: &mut Unit) {
             queue.push("validation");
         }
         let choices = unit.file_scope.get(f).and_then(|s| unit.scopes.get(*s)).map_or(&[][..], |s| &s.native);
+        let deps = unit.file_scope.get(f).and_then(|s| unit.scopes.get(*s)).map_or(&[][..], |s| &s.deps);
         queue.extend(
-            imported_native(&text, choices, hides)
+            imported_native(&text, choices, hides, &|n| facade_names(n, &unit.files, deps))
                 .into_iter()
                 .filter(|p| all.contains(first(p).as_str()) && !hides.is_some_and(|h| h.contains(&first(p))))
                 .filter_map(package_of),

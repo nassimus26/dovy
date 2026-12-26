@@ -630,13 +630,13 @@ fn python_import(cx: &mut Cx, file: usize, f: &dovy_syntax::ast::ForeignImport, 
     // Dovy's own library first (15.10): its facade is bound, and Python has
     // the names it lacks, when the build has Python.
     let choices = cx.pkgs.native_choices(file);
-    let facade = crate::native::of_module(&f.target)
+    let facade = crate::native::of_module(&f.target, &choices)
         .filter(|n| !crate::native::kept(&choices, n))
         .and_then(|n| cx.pkgs.find_from(file, n.facade).map(|p| (n, p)));
     let python = cx.pkgs.find_from(file, "python");
     if let Some((n, pkg)) = facade {
         // `native = "only"`: what the facade lacks is an error.
-        let python = python.filter(|_| !crate::native::only(&choices, n));
+        let python = python.filter(|_| !crate::native::only(&choices, &n));
         cx.pkgs
             .foreign
             .entry(pkg)

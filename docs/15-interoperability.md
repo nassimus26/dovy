@@ -642,6 +642,18 @@ prefer-native = true        # false: always use the Python packages
 scikit-learn = { version = ">=1.5", native = "only" }   # a missing name is an error
 ```
 
+A package of your own can replace a Python one. It says so in its `dovy.toml`, and has the module's names in one of its packages:
+
+```toml
+[package]
+name = "slugs"
+
+[provides]
+python = { package = "python-slugify", module = "slugify", facade = "compat" }
+```
+
+A project that depends on `slugs` then writes `python-slugify = { version = ">=8", native = "slugs" }`, and its `import py "slugify"` is `slugs.compat`.
+
 With `native = false` a package stays in Python. `dovy tree --native` shows what goes where:
 
 ```

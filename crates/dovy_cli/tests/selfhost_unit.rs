@@ -1551,6 +1551,40 @@ fn dovyc_runs_creates_and_describes_projects_as_dovy_does() {
     let ran = step([science.as_path(), science.as_path()], &["run"]);
     assert_eq!((ran.0, ran.1.as_str()), (Some(0), "1\n"), "{ran:?}");
     assert!(!science.join("target/python").exists() && !science.join("dovy.lock").exists());
+    // A dependency whose `[provides]` names the Python package.
+    let slugs = base.join("slugs");
+    write(
+        &slugs,
+        "src/compat/slugify.dovy",
+        "pub fun slugify(text: String): String = text.lower().replace(\" \", \"-\")\n",
+    );
+    write(
+        &science,
+        "src/main.dovy",
+        "import py \"slugify\"\n\nfun main() {\n    print(slugify.slugify(\"Hello You\"))\n}\n",
+    );
+    let provides = "\n[provides]\npython = { package = \"python-slugify\", versions = \">=8\", module = \"slugify\", facade = \"compat\" }\n";
+    write(
+        &science,
+        "dovy.toml",
+        "[package]\nname = \"science\"\nversion = \"0.1.0\"\n\n[dependencies]\nslugs = { path = \"../slugs\" }\n\n[python-dependencies]\npython-slugify = { version = \">=8\", native = \"slugs\" }\n",
+    );
+    for (says, why) in [
+        ("", "`slugs` does not say that it replaces it, in [provides] of its dovy.toml"),
+        ("\n[provides]\nruby = 1\n", "unknown key `ruby`; it takes `python`"),
+        ("\n[provides]\npython = { module = \"slugify\" }\n", "[provides] says which Python packages it replaces"),
+        (provides, ""),
+    ] {
+        write(&slugs, "dovy.toml", &format!("[package]\nname = \"slugs\"\nversion = \"0.1.0\"\n{says}"));
+        let tree = step([science.as_path(), science.as_path()], &["tree", "--native"]);
+        match why {
+            "" => assert_eq!(tree.1, "python-slugify: `slugs`, as slugs.compat\n    native   slugify\n", "{tree:?}"),
+            _ => assert!(tree.0 == Some(1) && tree.2.contains(why), "{tree:?}"),
+        }
+    }
+    let ran = step([science.as_path(), science.as_path()], &["run"]);
+    assert_eq!((ran.0, ran.1.as_str()), (Some(0), "hello-you\n"), "{ran:?}");
+    assert!(!science.join("target/python").exists());
     let why = step(both, &["why", "lib"]);
     assert_eq!(why.1, "app -> lib\napp -> near -> lib\n");
     assert_eq!(step(both, &["why", "nothing"]).0, Some(1));

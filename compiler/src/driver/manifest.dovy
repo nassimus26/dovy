@@ -95,6 +95,8 @@ internal class Manifest(pub name: String) {
     // `[package] prefer-native = false` (15.10): Python packages are used
     // even where a library of Dovy's own replaces them.
     pub var preferNative: Bool = true
+    // `[provides]` (15.10): the Python packages it replaces.
+    pub var provides: List<Provided> = []
     pub var pythonVersion: String? = null
     pub var allowSource: Bool = false
 }
@@ -692,6 +694,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
     if migrated != null {
         m.migrated = boolOf(migrated) ?? return Err("[package] migrated must be `true` or `false`")
     }
+    m.provides = parseProvides(memberOf(table, "provides"))?
     let preferNative = memberOf(package, "prefer-native")
     if preferNative != null {
         m.preferNative = boolOf(preferNative) ?? return Err("[package] prefer-native must be `true` or `false`")
@@ -993,6 +996,73 @@ fun isVersionNumber(s: String): Bool {
         var i = 0
         while i < p.byteCount {
             if not isAsciiDigit(p.__byte(i)) {
+                return false
+            }
+            i += 1
+        }
+    }
+    return true
+}
+
+// A Python package the package replaces, from `[provides]` (15.10): its
+// name on PyPI, normalized; the versions whose names it covers, "" when it
+// does not say; the module it is imported as; and the package of its own
+// that has the module's names, "" for its root package.
+internal value Provided(package: String, versions: String, module: String, facade: String)
+
+// `[provides] python`: a table, or a list of them (`parse_provides`).
+fun parseProvides(value: JsonValue?): Result<List<Provided>, String> {
+    var out: List<Provided> = []
+    if value == null {
+        return Ok(out)
+    }
+    let shape = "[provides] says which Python packages it replaces, like `python = { package = \"python-slugify\", module = \"slugify\", facade = \"compat\" }`"
+    let t = tableOf(value) ?? return Err(shape)
+    for k in sortedMembers(t) {
+        if k.key != "python" {
+            return Err("[provides]: unknown key `${k.key}`; it takes `python`")
+        }
+    }
+    let python = memberOf(t, "python") ?? return Ok(out)
+    let entries = match python {
+        JsonValue.Array(xs) -> xs
+        else -> [python]
+    }
+    let ctx = "[provides] python"
+    for x in entries {
+        let e = tableOf(x) ?? return Err(shape)
+        for k in sortedMembers(e) {
+            if not ["package", "versions", "module", "facade"].contains(k.key) {
+                return Err("$ctx: unknown key `${k.key}`; it takes `package`, `versions`, `module` and `facade`")
+            }
+        }
+        let named = strField(e, "package", ctx)? ?? return Err(shape)
+        let package = pyNormalize(named)
+        let module = strField(e, "module", ctx)? ?? package.replace("-", "_")
+        let facade = strField(e, "facade", ctx)? ?? ""
+        if not dottedName(module) or not (facade == "" or dottedName(facade)) {
+            return Err("$ctx: `module` and `facade` are names with dots, like \"compat.slugify\"")
+        }
+        for o in out {
+            if o.package == package {
+                return Err("$ctx: `$package` is there twice")
+            }
+        }
+        out.add(Provided(package, strField(e, "versions", ctx)? ?? "", module, facade))
+    }
+    return Ok(out)
+}
+
+// Whether `s` is names joined by dots.
+fun dottedName(s: String): Bool {
+    for w in s.split(".") {
+        if w == "" {
+            return false
+        }
+        var i = 0
+        while i < w.byteCount {
+            let b = w.__byte(i)
+            if not (isAsciiAlpha(b) or isAsciiDigit(b) or b == 95) {
                 return false
             }
             i += 1

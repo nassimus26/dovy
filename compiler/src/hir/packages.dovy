@@ -903,7 +903,7 @@ extend Collector {
         // Dovy's own library first (15.10): its facade is bound, and Python
         // has the names it lacks, when the build has Python.
         let choices = pkgs.nativeChoices(file)
-        let native = nativeModule(target)
+        let native = nativeModule(target, choices)
         if native != null and not nativeKept(choices, native) {
             let facade = pkgs.findFrom(file, native.facade)
             if facade >= 0 {

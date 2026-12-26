@@ -129,11 +129,22 @@ fn requirements(graph: &Graph) -> Vec<PyDep> {
 pub fn replaced(graph: &Graph) -> Result<bool, String> {
     let mut all = true;
     let mut any = false;
-    for d in graph.packages.iter().flat_map(|p| &p.manifest.python_dependencies) {
+    for (i, d) in
+        graph.packages.iter().enumerate().flat_map(|(i, p)| p.manifest.python_dependencies.iter().map(move |d| (i, d)))
+    {
         any = true;
-        let own = dovy_hir::native::of_package(&py_name(&d.name));
+        let choices = native_choices(graph, i);
+        let own = dovy_hir::native::of_package(&py_name(&d.name), &choices);
         match (d.native.as_deref(), own) {
             (Some("false"), _) => all = false,
+            (Some(n), own)
+                if !own.is_some_and(|o| o.library == n) && graph.packages[i].deps.iter().any(|(k, _)| k == n) =>
+            {
+                return Err(format!(
+                    "Python dependency `{}`: `{n}` does not say that it replaces it, in [provides] of its dovy.toml",
+                    d.name
+                ));
+            }
             (Some(_), None) => {
                 return Err(format!("Python dependency `{}`: no library of Dovy's own replaces it yet", d.name));
             }
@@ -147,6 +158,23 @@ pub fn replaced(graph: &Graph) -> Result<bool, String> {
         }
     }
     Ok(any && all)
+}
+
+/// What the project `i` of `graph` says of its Python packages (15.10):
+/// its manifest's choices, and what the dependency `native` names provides.
+pub fn native_choices(graph: &Graph, i: usize) -> Vec<String> {
+    let p = &graph.packages[i];
+    let mut out = p.manifest.native_choices();
+    for d in &p.manifest.python_dependencies {
+        let Some(library) = &d.native else { continue };
+        let Some((key, at)) = p.deps.iter().find(|(k, _)| k == library) else { continue };
+        let name = py_name(&d.name);
+        if let Some(g) = graph.packages[*at].manifest.provides.iter().find(|g| g.package == name) {
+            let facade = if g.facade.is_empty() { key.clone() } else { format!("{key}.{}", g.facade) };
+            out.push(format!("{name}={key}:{}:{facade}", g.module));
+        }
+    }
+    out
 }
 
 /// What the lock file records of a requested package: its requirement,

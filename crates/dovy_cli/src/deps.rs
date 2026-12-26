@@ -564,15 +564,16 @@ pub fn tree_native(offline: bool) -> Result<(), String> {
     use std::collections::BTreeSet;
     struct Row {
         package: String,
-        own: Option<&'static native::Native>,
+        /// The library and its facade.
+        own: Option<(String, String)>,
         kept: bool,
         native: BTreeSet<String>,
         python: BTreeSet<String>,
         missing: BTreeSet<String>,
     }
-    let row = |package: &str, own, kept| Row {
+    let row = |package: &str, own: Option<native::Native>, kept| Row {
         package: package.to_string(),
-        own,
+        own: own.map(|n| (n.library.to_string(), n.facade.to_string())),
         kept,
         native: BTreeSet::new(),
         python: BTreeSet::new(),
@@ -582,27 +583,33 @@ pub fn tree_native(offline: bool) -> Result<(), String> {
     crate::python::replaced(&g)?;
     let mut rows: Vec<Row> = Vec::new();
     for (i, p) in g.packages.iter().enumerate() {
-        let choices = p.manifest.native_choices();
+        let choices = crate::python::native_choices(&g, i);
+        let deps: Vec<(String, String)> =
+            p.deps.iter().map(|(k, d)| (k.clone(), g.packages[*d].name.clone())).collect();
         for d in &p.manifest.python_dependencies {
             let name = dovy_pkg::manifest::py_name(&d.name);
             if !rows.iter().any(|r| r.package == name) {
-                let own = native::of_package(&name);
-                rows.push(row(&name, own, own.is_some_and(|n| native::kept(&choices, n))));
+                let own = native::of_package(&name, &choices);
+                rows.push(row(&name, own, own.is_some_and(|n| native::kept(&choices, &n))));
             }
         }
         for f in project::sources_in(&p.root.join("src"), &p.name, i == 0)? {
             for m in native::imports(&f.text) {
-                let Some(n) = native::of_module(m.target) else { continue };
-                let kept = native::kept(&choices, n);
+                let Some(n) = native::of_module(m.target, &choices) else { continue };
+                let kept = native::kept(&choices, &n);
                 let at = rows.iter().position(|r| r.package == n.package).unwrap_or_else(|| {
                     rows.push(row(n.package, Some(n), kept));
                     rows.len() - 1
                 });
-                let gaps = native::gaps(&f.text, &m, &crate::stdlib::facade_names(n));
+                let theirs = match p.deps.iter().find(|(k, _)| n.provided && k == n.library) {
+                    Some((_, d)) => project::sources_in(&g.packages[*d].root.join("src"), &g.packages[*d].name, false)?,
+                    None => Vec::new(),
+                };
+                let gaps = native::gaps(&f.text, &m, &crate::stdlib::facade_names(&n, &theirs, &deps));
                 for name in native::used(&f.text, m.bind) {
                     let shown = if name.is_empty() { m.target } else { name }.to_string();
                     let r = &mut rows[at];
-                    if kept || (gaps.contains(&name) && !native::only(&choices, n)) {
+                    if kept || (gaps.contains(&name) && !native::only(&choices, &n)) {
                         r.python.insert(shown);
                     } else if gaps.contains(&name) {
                         r.missing.insert(shown);
@@ -617,10 +624,10 @@ pub fn tree_native(offline: bool) -> Result<(), String> {
         println!("no Python packages");
     }
     for r in &rows {
-        match r.own {
+        match &r.own {
             None => println!("{}: no library of Dovy's own", r.package),
-            Some(n) if r.kept => println!("{}: kept in Python; `{}` would replace it", r.package, n.library),
-            Some(n) => println!("{}: `{}`, as {}", r.package, n.library, n.facade),
+            Some((library, _)) if r.kept => println!("{}: kept in Python; `{library}` would replace it", r.package),
+            Some((library, facade)) => println!("{}: `{library}`, as {facade}", r.package),
         }
         for (what, names) in [("native ", &r.native), ("python ", &r.python), ("missing", &r.missing)] {
             if !names.is_empty() {

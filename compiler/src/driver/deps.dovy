@@ -128,24 +128,34 @@ pub fun nativeTree(start: String, std: String, offline: Bool): Result<String, St
     let _ = pyReplaced(g)?
     var rows: List<NativeRow> = []
     for (i, p) in g.packages.indexed() {
-        let choices = nativeChoices(p.manifest)
+        let choices = nativeChoices(g, i)
+        var deps: List<(String, String)> = []
+        for d in p.deps {
+            deps.add((d.0, g.packages[d.1].name))
+        }
         for d in p.manifest.pythonDependencies {
             let name = pyNormalize(d.name)
             if rowOf(rows, name) == null {
-                let own = nativePackage(name)
+                let own = nativePackage(name, choices)
                 rows.add(NativeRow(name, own, if own == null then false else nativeKept(choices, own)))
             }
         }
         for f in sourcesIn(joinPath(p.root, "src"), p.name, i == 0)? {
             for m in pyModulesOf(f.text) {
-                let n = nativeModule(m.0) ?? continue
+                let n = nativeModule(m.0, choices) ?? continue
                 let kept = nativeKept(choices, n)
                 let known = rowOf(rows, n.package)
                 let row = known ?? NativeRow(n.package, n, kept)
                 if known == null {
                     rows.add(row)
                 }
-                let gaps = nativeGaps(f.text, m.1, facadeNames(n, std)?)
+                var theirs: List<SourceFile> = []
+                for d in p.deps {
+                    if n.provided and d.0 == n.library {
+                        theirs = sourcesIn(joinPath(g.packages[d.1].root, "src"), g.packages[d.1].name, false)?
+                    }
+                }
+                let gaps = nativeGaps(f.text, m.1, facadeNames(n, std, theirs, deps)?)
                 for name in nativeUsed(f.text, m.1) {
                     let shown = if name == "" then m.0 else name
                     let gap = gaps.contains(name)
