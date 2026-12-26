@@ -1264,17 +1264,49 @@ pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat_grow(out: *mut Str, a: *const Str, b: *const Str) {
     // SAFETY: guaranteed by the caller.
-    let (text, more) = unsafe { ((*a).bytes(), (*b).bytes()) };
-    let len = text.len() + more.len();
-    if !text.is_empty() && !more.is_empty() && len > INLINE && unsafe { !(*a).inline() } {
+    unsafe { concat_grow(out, a, &[(*b).bytes()]) };
+}
+
+/// `a + b + c + d` where the result takes `a`'s place in a local, as
+/// `dovy_rt_concat_grow`: `s += "$x,$y"` with no string made of the parts.
+/// A part that is not needed is empty.
+///
+/// # Safety
+/// The pointers must point to valid strings; `out` to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_concat_grow4(
+    out: *mut Str,
+    a: *const Str,
+    b: *const Str,
+    c: *const Str,
+    d: *const Str,
+) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { concat_grow(out, a, &[(*b).bytes(), (*c).bytes(), (*d).bytes()]) };
+}
+
+/// # Safety
+/// `a` must point to a valid string and `out` to writable memory.
+#[inline(always)]
+unsafe fn concat_grow<const N: usize>(out: *mut Str, a: *const Str, more: &[&[u8]; N]) {
+    // SAFETY: guaranteed by the caller.
+    let text = unsafe { (*a).bytes() };
+    let added: usize = more.iter().map(|m| m.len()).sum();
+    let len = text.len() + added;
+    if !text.is_empty() && added > 0 && len > INLINE && unsafe { !(*a).inline() } {
         // SAFETY: a string that is not empty and not inline has its
-        // header 16 bytes before its bytes.
+        // header 16 bytes before its bytes. What is added may be a part of
+        // the same block: only bytes after `a`'s own are written.
         unsafe {
             let block = (*a).ptr.sub(16).cast_mut();
             let head = block.cast::<Header>();
             let alone = load(head) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 && (*head).info.is_null();
             if alone && 16 + len <= pool::room(block) {
-                core::ptr::copy_nonoverlapping(more.as_ptr(), block.add(16 + text.len()), more.len());
+                let mut at = 16 + text.len();
+                for m in more {
+                    core::ptr::copy_nonoverlapping(m.as_ptr(), block.add(at), m.len());
+                    at += m.len();
+                }
                 dovy_rt_retain_str((*a).ptr);
                 out.write(Str { ptr: (*a).ptr, len });
                 return;
@@ -1288,10 +1320,14 @@ pub unsafe extern "C" fn dovy_rt_concat_grow(out: *mut Str, a: *const Str, b: *c
     }
     if len <= INLINE {
         let s = Str::inline_with(len, |buf| {
-            // SAFETY: `buf` holds both texts.
+            let mut at = text.len();
+            // SAFETY: `buf` holds the texts.
             unsafe {
                 copy_short(buf.as_mut_ptr(), text.as_ptr(), text.len());
-                copy_short(buf.as_mut_ptr().add(text.len()), more.as_ptr(), more.len());
+                for m in more {
+                    copy_short(buf.as_mut_ptr().add(at), m.as_ptr(), m.len());
+                    at += m.len();
+                }
             }
         });
         // SAFETY: guaranteed by the caller.
@@ -1300,12 +1336,16 @@ pub unsafe extern "C" fn dovy_rt_concat_grow(out: *mut Str, a: *const Str, b: *c
     }
     let block = dovy_rt_alloc(16 + len + len.max(16), 8);
     // SAFETY: `block` is a fresh allocation that holds the header and
-    // both texts.
+    // the texts.
     unsafe {
         block.cast::<Header>().write(Header { count: 1 | ATOMIC, info: core::ptr::null() });
         let p = block.add(16);
         core::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
-        core::ptr::copy_nonoverlapping(more.as_ptr(), p.add(text.len()), more.len());
+        let mut at = text.len();
+        for m in more {
+            core::ptr::copy_nonoverlapping(m.as_ptr(), p.add(at), m.len());
+            at += m.len();
+        }
         out.write(Str { ptr: p, len });
     }
 }
