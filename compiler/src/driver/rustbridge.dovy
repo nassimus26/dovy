@@ -873,8 +873,8 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     let shown = shownOf(unit.files[first])
     let wrap = "$shown: `import rust`: "
     let triple = unit.target
-    if triple.contains("msvc") or triple.contains("windows") or triple.contains("wasm") or (triple.contains("apple") and not (triple.contains("darwin") and os.target().contains("darwin"))) {
-        return Err("${wrap}Rust crates are not linked into programs for `$triple` yet: this release links them for Linux, the BSDs and, on a Mac, macOS (chapter 15.4)")
+    if triple.contains("wasm") or (triple.contains("apple") and not (triple.contains("darwin") and os.target().contains("darwin"))) {
+        return Err("${wrap}Rust crates are not linked into programs for `$triple` yet: this release links them for Linux, Windows, the BSDs and, on a Mac, macOS (chapter 15.4)")
     }
 
     // The crates: the root project's entry wins over a dependency's; the
@@ -975,7 +975,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         wanted.add((t, bindingPackage("rust", t)))
     }
     wanted.sortBy { it.0 }
-    let object = joinPath(dir, "dovyrs.o")
+    let object = joinPath(dir, if triple.contains("windows") then "dovyrs.lib" else "dovyrs.o")
     var shownWanted = StringBuilder()
     shownWanted.append("[")
     var k = 0
@@ -992,13 +992,13 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     let shownListed = listed.map { "${it.0}=${it.1}" }
     let stampText = "${rsHash(RS_GENERATOR)}\n${tc.version} $triple\n$manifestText\n${rsHash(lock)}\n${local.build()}\n${shownWanted.build()}\n${shownListed.join("\n")}\n$uses"
     let stamp = joinPath(dir, "stamp")
-    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(object) and isFile(joinPath(dir, RS_CRATES))
+    let libsFile = joinPath(dir, "native-libs.txt")
+    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(object) and isFile(libsFile) and isFile(joinPath(dir, RS_CRATES))
     for (_, p) in wanted {
         if not isFile(joinPath(dir, "$p.dovy")) {
             fresh = false
         }
     }
-    let libsFile = joinPath(dir, "native-libs")
     if not fresh {
         let _ = fs.remove(stamp)
         rsWriteIfChanged(joinPath(bridge, "Cargo.toml"), manifestText)?
@@ -1122,7 +1122,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         rsWriteIfChanged(libRs, code)?
         // The bridge, as a static library. Without colors, whatever
         // `CARGO_TERM_COLOR` says: a line of the output is read below.
-        var buildArgs = ["rustc", "--color", "never", "--locked", "--release", "--lib", "--offline"]
+        var buildArgs = ["rustc", "--color", "never", "--message-format", "json-render-diagnostics", "--locked", "--release", "--lib", "--offline"]
         if cross {
             buildArgs = rsCat(buildArgs, ["--target", triple])
         }
@@ -1172,22 +1172,24 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             Err(e) -> return Err("$wrap$e")
             else -> {}
         }
-        var native = ""
+        var named = ""
         for l in built.stderr.lines() {
             let at = l.__find("native-static-libs:", 0)
-            if native == "" and at >= 0 {
-                native = l.__slice(at + 19, l.byteCount).trim()
+            if named == "" and at >= 0 {
+                named = l.__slice(at + 19, l.byteCount).trim()
             }
         }
         let libDir = if cross then joinPath(joinPath(targetDir, triple), "release") else joinPath(targetDir, "release")
-        match rsPrelink(joinPath(libDir, "lib$RS_BRIDGE.a"), object, triple, code) {
+        let native = rsNativeLibs(named, built.stdout, triple)
+        let archive = if triple.contains("msvc") then "$RS_BRIDGE.lib" else "lib$RS_BRIDGE.a"
+        match rsPrelink(joinPath(libDir, archive), object, triple, code) {
             Err(e) -> return Err("$wrap$e")
             else -> {}
         }
-        rsWriteIfChanged(libsFile, native)?
+        rsWriteIfChanged(libsFile, native.join("\n"))?
         // Rust carries the unwinder a static musl program links; a system
         // often has none of that name.
-        if native.split(" ").contains("-lunwind") {
+        if native.contains("-lunwind") {
             let libdir = tc.stdDir(triple) ?? ""
             let from = joinPath(joinPath(libdir, "self-contained"), RS_UNWINDER)
             if libdir != "" and fs.exists(from) {
@@ -1239,15 +1241,57 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     }
     unit.cLibs.link.add(object)
     let native = fs.readText(libsFile).ok() ?? ""
-    for l in native.split(" ") {
-        // The C library and its start files are the linker's own.
-        if l.trim() == "-lunwind" and fs.exists(joinPath(dir, RS_UNWINDER)) {
+    for l in native.lines() {
+        if l == "-lunwind" and fs.exists(joinPath(dir, RS_UNWINDER)) {
             unit.cLibs.link.add(joinPath(dir, RS_UNWINDER))
-        } else if l != "" and l != "-lc" {
-            unit.cLibs.link.add(l.trim())
+        } else if l != "" {
+            unit.cLibs.link.add(l)
         }
     }
     return Ok(Unit)
+}
+
+// What the program links for the crates: the libraries `rustc` names, after
+// the directories where the crates' build scripts, in Cargo's messages, say
+// they are. The C library, its start files and the compiler's own are the
+// linker's (`native_libs`).
+fun rsNativeLibs(named: String, messages: String, triple: String): List<String> {
+    var out: List<String> = []
+    for l in messages.lines() {
+        if not l.contains("\"build-script-executed\"") {
+            continue
+        }
+        let m = json.parse(l).ok()
+        for p in rsItems(m?.get("linked_paths")) {
+            let whole = jsonStr(p) ?? ""
+            let at = whole.__find("=", 0)
+            let kind = if at < 0 then "" else whole.__slice(0, at)
+            if whole == "" or ["dependency", "crate", "framework"].contains(kind) {
+                continue
+            }
+            let dir = if kind == "native" or kind == "all" then whole.__slice(at + 1, whole.byteCount) else whole
+            if not out.contains("-L$dir") {
+                out.add("-L$dir")
+            }
+        }
+    }
+    let mingw = triple.endsWith("windows-gnu")
+    if mingw {
+        // The runtime has the compiler's builtins and Rust's `personality`
+        // function too, by the same names: either serves both.
+        out.add("-Wl,--allow-multiple-definition")
+    }
+    let own = ["-lgcc", "-lgcc_eh", "-lgcc_s", "-lmingw32", "-lmingwex", "-lmsvcrt", "-lucrt", "-l:libpthread.a"]
+    for word in named.split(" ") {
+        var l = word.trim()
+        if triple.contains("windows") and l.endsWith(".lib") and not l.contains("/") and not l.contains("\\") {
+            l = "-l${l.__slice(0, l.byteCount - 4)}"
+        }
+        if l != "" and l != "-lc" and not l.startsWith("/defaultlib:") and not (mingw and own.contains(l)) {
+            out.add(l)
+        }
+    }
+    return out
 }
 
 // The generic functions of Rust crates that the program uses, a line
@@ -1483,6 +1527,20 @@ fun rsPrelink(archive: String, object: String, triple: String, code: String): Re
         }
         let arch = if triple.startsWith("aarch64") then "arm64" else "x86_64"
         rsRun(os.env("DOVY_LINKER") ?? "cc", ["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbols_list,$list", archive, "-o", object], "", [:], "linking the Rust bridge")?
+        return Ok(Unit)
+    }
+    if triple.contains("windows") {
+        // COFF has no relocatable link: the archive itself, of which the
+        // linker takes what the program reaches. The runtime holds no copy
+        // of Rust's standard library, so the bridge's is the only one.
+        let bytes = match fs.readBytes(archive) {
+            Ok(b) -> b
+            Err(e) -> return Err("cannot copy $archive: ${e.message}")
+        }
+        match fs.writeBytes(object, bytes) {
+            Err(e) -> return Err("cannot copy $archive: ${e.message}")
+            else -> {}
+        }
         return Ok(Unit)
     }
     let whole = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.whole.o" else "$object.whole.o"

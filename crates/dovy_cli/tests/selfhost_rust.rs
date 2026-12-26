@@ -28,7 +28,7 @@ fn root() -> PathBuf {
 
 fn have_cargo() -> bool {
     Command::new("cargo").arg("-V").output().is_ok_and(|o| o.status.success())
-        && (cfg!(target_os = "macos")
+        && (cfg!(any(target_os = "macos", windows))
             || Command::new("objcopy").arg("--version").output().is_ok_and(|o| o.status.success()))
 }
 

@@ -737,13 +737,11 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let shown = unit.files[first].display.clone();
     let wrap = |e: String| format!("{shown}: `import rust`: {e}");
     let triple = crate::targets::current();
-    if crate::targets::msvc(triple)
-        || triple.contains("windows")
-        || triple.contains("wasm")
+    if triple.contains("wasm")
         || (triple.contains("apple") && !(cfg!(target_os = "macos") && triple.contains("darwin")))
     {
         return Err(wrap(format!(
-            "Rust crates are not linked into programs for `{triple}` yet: this release links them for Linux, the BSDs and, on a Mac, macOS (chapter 15.4)"
+            "Rust crates are not linked into programs for `{triple}` yet: this release links them for Linux, Windows, the BSDs and, on a Mac, macOS (chapter 15.4)"
         )));
     }
 
@@ -834,7 +832,8 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     wanted.sort();
     // The generic functions used, as earlier builds found them.
     let uses = std::fs::read_to_string(dir.join(USES)).unwrap_or_default();
-    let object = dir.join("dovyrs.o");
+    let libs_file = dir.join("native-libs.txt");
+    let object = dir.join(if triple.contains("windows") { "dovyrs.lib" } else { "dovyrs.o" });
     let stamp_text = format!(
         "{}\n{} {triple}\n{manifest_text}\n{}\n{local_state}\n{:?}\n{}\n{uses}",
         hash(GENERATOR),
@@ -847,8 +846,8 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let fresh = std::fs::read_to_string(&stamp).is_ok_and(|s| s == stamp_text)
         && dir.join(CRATES).is_file()
         && object.is_file()
+        && libs_file.is_file()
         && wanted.iter().all(|(_, p)| dir.join(format!("{p}.dovy")).is_file());
-    let libs_file = dir.join("native-libs");
     if !fresh {
         let _ = std::fs::remove_file(&stamp);
         write_if_changed(&bridge.join("Cargo.toml"), &manifest_text)?;
@@ -945,7 +944,16 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         let mut code = generate(&[])?;
         // The bridge, as a static library. Without colors, whatever
         // `CARGO_TERM_COLOR` says: a line of the output is read below.
-        let mut c = confined_cmd(&["rustc", "--color", "never", "--locked", "--release", "--lib"]);
+        let mut c = confined_cmd(&[
+            "rustc",
+            "--color",
+            "never",
+            "--message-format",
+            "json-render-diagnostics",
+            "--locked",
+            "--release",
+            "--lib",
+        ]);
         if cross {
             c.args(["--target", triple]);
         }
@@ -985,12 +993,14 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             .lines()
             .find_map(|l| l.split_once("native-static-libs:").map(|(_, r)| r.trim().to_string()))
             .unwrap_or_default();
+        let native = native_libs(&native, &String::from_utf8_lossy(&out.stdout), triple);
         let lib_dir = if cross { target_dir.join(triple).join("release") } else { target_dir.join("release") };
-        prelink(&lib_dir.join(format!("lib{BRIDGE}.a")), &object, triple, &code).map_err(wrap)?;
-        write_if_changed(&libs_file, &native)?;
+        let archive = if crate::targets::msvc(triple) { format!("{BRIDGE}.lib") } else { format!("lib{BRIDGE}.a") };
+        prelink(&lib_dir.join(archive), &object, triple, &code).map_err(wrap)?;
+        write_if_changed(&libs_file, &native.join("\n"))?;
         // Rust carries the unwinder a static musl program links; a system
         // often has none of that name.
-        if native.split_whitespace().any(|l| l == "-lunwind") {
+        if native.iter().any(|l| l == "-lunwind") {
             let carried = tc
                 .rustc()
                 .args(["--print", "target-libdir", "--target", triple])
@@ -1036,15 +1046,66 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     }
     unit.c_libs.link.push(object.display().to_string());
     let native = std::fs::read_to_string(&libs_file).unwrap_or_default();
-    for l in native.split_whitespace() {
-        // The C library and its start files are the linker's own.
+    for l in native.lines() {
         if l == "-lunwind" && dir.join(UNWINDER).is_file() {
             unit.c_libs.link.push(dir.join(UNWINDER).display().to_string());
-        } else if l != "-lc" {
+        } else {
             unit.c_libs.link.push(l.to_string());
         }
     }
     Ok(())
+}
+
+/// What the program links for the crates: the libraries `rustc` names, after
+/// the directories where the crates' build scripts, in Cargo's messages, say
+/// they are. The C library, its start files and the compiler's own are the
+/// linker's.
+fn native_libs(named: &str, messages: &str, triple: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in messages.lines().filter(|l| l.contains("\"build-script-executed\"")) {
+        let Ok(m) = serde_json::from_str::<serde_json::Value>(l) else { continue };
+        for p in m["linked_paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
+            let dir = match p.split_once('=') {
+                Some(("native" | "all", d)) => d,
+                Some(("dependency" | "crate" | "framework", _)) => continue,
+                _ => p,
+            };
+            let flag = format!("-L{dir}");
+            if !out.contains(&flag) {
+                out.push(flag);
+            }
+        }
+    }
+    let mingw = triple.ends_with("windows-gnu");
+    if mingw {
+        // The runtime has the compiler's builtins and Rust's `personality`
+        // function too, by the same names: either serves both.
+        out.push("-Wl,--allow-multiple-definition".into());
+    }
+    for l in named.split_whitespace() {
+        let l = match l.strip_suffix(".lib") {
+            Some(name) if triple.contains("windows") && !l.contains(['/', '\\']) => format!("-l{name}"),
+            _ => l.to_string(),
+        };
+        let own = l == "-lc"
+            || l.starts_with("/defaultlib:")
+            || (mingw
+                && matches!(
+                    l.as_str(),
+                    "-lgcc"
+                        | "-lgcc_eh"
+                        | "-lgcc_s"
+                        | "-lmingw32"
+                        | "-lmingwex"
+                        | "-lmsvcrt"
+                        | "-lucrt"
+                        | "-l:libpthread.a"
+                ));
+        if !own {
+            out.push(l);
+        }
+    }
+    out
 }
 
 /// The generic functions of Rust crates that the program uses, a line
@@ -1204,6 +1265,14 @@ fn prelink(archive: &Path, object: &Path, triple: &str, code: &str) -> Result<()
         c.args(["-nostdlib", "-r", "-arch", arch]);
         c.arg(format!("-Wl,-exported_symbols_list,{}", list.display())).arg(archive).arg("-o").arg(object);
         return run(&mut c, "linking the Rust bridge").map(|_| ());
+    }
+    if triple.contains("windows") {
+        // COFF has no relocatable link: the archive itself, of which the
+        // linker takes what the program reaches. The runtime holds no copy
+        // of Rust's standard library, so the bridge's is the only one.
+        return std::fs::copy(archive, object)
+            .map(|_| ())
+            .map_err(|e| format!("cannot copy {}: {e}", archive.display()));
     }
     let whole = object.with_extension("whole.o");
     let tc = crate::toolchain::current()?;

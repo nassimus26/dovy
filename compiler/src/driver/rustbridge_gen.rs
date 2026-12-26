@@ -5287,7 +5287,7 @@ fn refused(out: &str, errors: Option<&str>, again: bool) -> Result<BTreeMap<Stri
             message = l.split_once(": ").map(|(_, m)| m.to_string());
         } else if l.starts_with("warning") {
             message = None;
-        } else if let Some(at) = l.trim_start().strip_prefix("--> src/lib.rs:") {
+        } else if let Some(at) = l.trim_start().strip_prefix("--> src").and_then(|r| r[1..].strip_prefix("lib.rs:")) {
             let line: usize = at.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
             // Up to the function's first line, and not out of it.
             let start = code[..line.min(code.len())].iter().rev().take_while(|l| **l != "}").find_map(|l| l.strip_prefix("pub extern \"C\" fn "));

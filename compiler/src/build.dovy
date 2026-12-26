@@ -1204,7 +1204,16 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             args.add("-Wl,-S")
         }
     }
-    args.addAll(libs)
+    for l in libs {
+        // MSVC's linker spells `-L dir` and `-l name` its own way.
+        if triple.contains("windows-msvc") and l.startsWith("-L") {
+            args.add("/LIBPATH:${l.drop(2)}")
+        } else if triple.contains("windows-msvc") and l.startsWith("-l") {
+            args.add("${l.drop(2)}.lib")
+        } else {
+            args.add(l)
+        }
+    }
     args.addAll(tail)
     let out = match os.run(program, args) {
         Ok(o)  -> o
