@@ -3660,13 +3660,14 @@ that compares their dumps.
    and in both build modes); start from "Next" above.
 
    **Python packages in one step, spec 15.3** (same branch, 26 Dec; Phase 7
-   row at 65%): `crates/dovy_cli/src/python.rs` (`add`, `remove`, `run`,
+   row at 70%): `crates/dovy_cli/src/python.rs` (`add`, `remove`, `run`,
    `uv*`) and `pystubs.rs`; `compiler/src/driver/pyadd.dovy`,
    `pyuv.dovy`, `pyenv.dovy`, `pystubs.dovy`; both run
    `compiler/src/driver/pystubs_gen.py`, which writes stubs from a
    package's source and answers `dovy add`'s questions about types.
    `dovy check --python-types` is `report` of `pystubs.rs` and
-   `pytypes.dovy`. Tests:
+   `pytypes.dovy`; packages from Git are `git_wheel` of `python.rs` and
+   `pygit.dovy` (`DOVY_UV=<uv>` runs their test through uv). Tests:
    `selfhost_python`. What is left is in the roadmap row.
 
 19. **Dovy-AI: data science bindings, then `gpu`** (cloud thread, 20 Dec,

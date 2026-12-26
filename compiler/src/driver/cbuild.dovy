@@ -185,7 +185,7 @@ fun buildCLibsHeld(
         } else if how.offline {
             return Err("C dependency `${d.key}`: $url is not in dovy.lock and --offline forbids fetching it")
         } else {
-            let r = resolveCommit(d, url, cache)?
+            let r = resolveCommit("C dependency `${d.key}`", url, d.select, d.selectValue, cache)?
             commit = r.0
             tag = r.1
         }
@@ -685,20 +685,19 @@ fun conanInstall(d: CDep, reference: String, pinned: List<String>?, cache: Strin
 
 // The commit a dependency's tag, branch or revision names, fetched, and
 // its tag (`resolve`).
-fun resolveCommit(d: CDep, url: String, cache: String): Result<(String, String?), String> {
-    let ctx = "C dependency `${d.key}`"
+internal fun resolveCommit(ctx: String, url: String, select: String, value: String, cache: String): Result<(String, String?), String> {
     var refname = ""
     var tag: String? = null
-    if d.select == "tag" {
-        refname = "refs/tags/${d.selectValue}"
-        tag = d.selectValue
-    } else if d.select == "branch" {
-        refname = "refs/heads/${d.selectValue}"
-    } else if d.select == "rev" {
-        if d.selectValue.byteCount == 40 {
-            refname = d.selectValue
+    if select == "tag" {
+        refname = "refs/tags/${value}"
+        tag = value
+    } else if select == "branch" {
+        refname = "refs/heads/${value}"
+    } else if select == "rev" {
+        if value.byteCount == 40 {
+            refname = value
         } else {
-            refname = match resolvePrefix(url, d.selectValue, cache) {
+            refname = match resolvePrefix(url, value, cache) {
                 Ok(c)  -> c
                 Err(e) -> return Err("$ctx: $e")
             }
@@ -737,7 +736,7 @@ fun resolveCommit(d: CDep, url: String, cache: String): Result<(String, String?)
 }
 
 // Write the files of `commit` into `dest` (`git::checkout`).
-fun checkoutInto(url: String, commit: String, cache: String, dest: String): Result<Unit, String> {
+internal fun checkoutInto(url: String, commit: String, cache: String, dest: String): Result<Unit, String> {
     match fs.createDir(dest, parents = true) {
         Err(e) -> return Err("cannot create $dest: ${e.message}")
         else   -> {}

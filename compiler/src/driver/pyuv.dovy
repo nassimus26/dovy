@@ -147,7 +147,8 @@ internal fun uvResolve(uv: String, python: String, root: String, wanted: List<Py
                 wheel = w
             }
         }
-        let file = wheel ?? p.get("sdist") ?? return Err("uv found no file of the Python package $name for $target")
+        // `archive`: a wheel asked for by its URL.
+        let file = wheel ?? p.get("sdist") ?? p.get("archive") ?? return Err("uv found no file of the Python package $name for $target")
         let sha = jsonStr(file.get("hashes")?.get("sha256")) ?? return Err("uv gave no sha256 hash for the Python package $name")
         let url = jsonStr(file.get("url")) ?? jsonStr(file.get("path")) ?? ""
         let slash = url.lastIndexOf("/")?.byte ?? -1

@@ -1093,11 +1093,40 @@ internal class PyDep(pub name: String, pub version: String) {
     pub var native: String = ""
     // The package's optional parts.
     pub var extras: List<String> = []
+    // The repository its wheel is built from, and what is taken of it:
+    // `tag`, `branch` or `rev` with a value, or "" for the newest tag.
+    pub var git: String? = null
+    pub var select: String = ""
+    pub var selectValue: String = ""
+    // That wheel, as a `file://` URL, once it is built.
+    pub var wheel: String? = null
+
+    pub fun copied(): PyDep {
+        let d = PyDep(name, version)
+        d.index = index
+        d.targets = targets
+        d.native = native
+        d.extras = extras
+        d.git = git
+        d.select = select
+        d.selectValue = selectValue
+        d.wheel = wheel
+        return d
+    }
 
     // `numpy>=2.0`, as pip takes it; a bare version `1.26` is `~=1.26`.
     pub fun requirement(): String {
         let v = version.trim()
         let named = if extras.isEmpty then name else "$name[${extras.join(",")}]"
+        let w = wheel
+        if w != null {
+            return "$named @ $w"
+        }
+        let g = git
+        if g != null {
+            let what = if select == "rev" then "commit" else select
+            return if select == "" then "$named @ git+$g" else "$named @ git+$g $what $selectValue"
+        }
         if v == "" or v == "*" {
             return named
         }
@@ -1129,8 +1158,33 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
     }
     let t = tableOf(value) ?? return Err("$ctx: write a version requirement, like `$key = \">=2.0\"`")
     for k in sortedMembers(t) {
-        if not ["version", "index", "targets", "extras", "generate-stubs", "native"].contains(k.key) {
-            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `extras`, `index`, `targets`, `generate-stubs` and `native`")
+        if not ["version", "index", "targets", "extras", "generate-stubs", "native", "git", "tag", "branch", "rev"].contains(k.key) {
+            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `git`, `tag`, `branch`, `rev`, `extras`, `index`, `targets`, `generate-stubs` and `native`")
+        }
+    }
+    var git: String? = null
+    var select = ""
+    var selectValue = ""
+    if hasKey(t, "git") {
+        if hasKey(t, "version") {
+            return Err("$ctx: give `version` or `git`, not both; `tag` names a version of a repository")
+        }
+        let url = match normalizeUrl(strField(t, "git", ctx)? ?? "") {
+            Ok(u) -> u.0
+            Err(e) -> return Err("$ctx: $e")
+        }
+        git = url
+    }
+    for k in ["tag", "branch", "rev"] {
+        if hasKey(t, k) {
+            if git == null {
+                return Err("$ctx: `$k` is for a package from a Git repository, `git = \"...\"`")
+            }
+            if select != "" {
+                return Err("$ctx: give one of `tag`, `branch` and `rev`")
+            }
+            select = k
+            selectValue = strField(t, k, ctx)? ?? ""
         }
     }
     var targets: List<String> = []
@@ -1186,6 +1240,9 @@ internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
         }
     }
     d.extras = extras
+    d.git = git
+    d.select = select
+    d.selectValue = selectValue
     return Ok(d)
 }
 

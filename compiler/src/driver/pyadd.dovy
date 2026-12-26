@@ -124,6 +124,10 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
     if pyAsk(root, "--typed", name, offline)? {
         return Ok("$said\n  types    its own")
     }
+    if a.git != null {
+        // Its name says nothing of a package of PyPI's.
+        return Ok("$said\n  types    read from its source, where it can be")
+    }
     if pyNormalize(name).startsWith("types-") {
         return Ok(said)
     }
@@ -160,7 +164,8 @@ fun pyAsk(root: String, what: String, name: String, offline: Bool): Result<Bool,
 
 // `pandas@2.2` or `py:pandas>=2`: the name, and the requirement.
 fun pySpecOf(a: AddRequest): Result<(String, String), String> {
-    var spec = a.repo ?? return Err("name a Python package, such as `dovy add --python pandas`")
+    // A repository given alone is most often named as its package.
+    var spec = a.repo ?? repoName(a.git) ?? return Err("name a Python package, such as `dovy add --python pandas`")
     if spec.startsWith("py:") {
         spec = spec.__slice(3, spec.byteCount)
     }
@@ -175,6 +180,18 @@ fun pySpecOf(a: AddRequest): Result<(String, String), String> {
     return Ok((spec.__slice(0, at), asked.trim()))
 }
 
+fun repoName(git: String?): String? {
+    var g = git ?? return null
+    while g.endsWith("/") {
+        g = g.__slice(0, g.byteCount - 1)
+    }
+    if g.endsWith(".git") {
+        g = g.__slice(0, g.byteCount - 4)
+    }
+    let at = max(g.lastIndexOf("/")?.byte ?? -1, g.lastIndexOf(":")?.byte ?? -1)
+    return g.__slice(at + 1, g.byteCount)
+}
+
 fun pyWrite(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
     Ok(_) -> Ok(Unit)
     Err(e) -> Err("cannot write dovy.toml: ${e.message}")
@@ -186,8 +203,38 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
     if taken != null {
         return Err("`$taken` is already a Python dependency; remove it first with `dovy remove --python $taken`")
     }
+    if a.git != null and asked != "" {
+        return Err("a package from Git takes `--tag`, `--branch` or `--rev`, not a version")
+    }
     let entry = { version: String ->
-        if a.extras.isEmpty and a.index == null {
+        let git = a.git
+        if git != null {
+            var members = [("git", tomlString(git))]
+            let tag = a.tag
+            let branch = a.branch
+            let rev = a.rev
+            if tag != null {
+                members.add(("tag", tomlString(tag)))
+            }
+            if branch != null {
+                members.add(("branch", tomlString(branch)))
+            }
+            if rev != null {
+                members.add(("rev", tomlString(rev)))
+            }
+            // None given: the newest version tag, which is then written.
+            if tag == null and branch == null and rev == null and version != "*" {
+                members.add(("tag", tomlString(version)))
+            }
+            if not a.extras.isEmpty {
+                members.add(("extras", stringArray(a.extras)))
+            }
+            let i = a.index
+            if i != null {
+                members.add(("index", tomlString(i)))
+            }
+            inlineTable(members)
+        } else if a.extras.isEmpty and a.index == null {
             tomlString(version)
         } else {
             var members = [("version", tomlString(version))]
@@ -235,7 +282,31 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
     // None asked for: from the version found on, in the manifest and in
     // what the lock file says was asked.
     var shown = asked
-    if shown == "" and version != "" {
+    if a.git != null {
+        var own = Foreign("python", "", "")
+        for f in foreign {
+            if f.kind == "python" and f.name == pyNormalize(name) {
+                own = f
+            }
+        }
+        let tag = own.tag
+        if dep.select == "" and tag != null {
+            let was = pyRequested(dep)
+            let next = dep.copied()
+            next.select = "tag"
+            next.selectValue = tag
+            let now = pyRequested(next)
+            for f in foreign {
+                if f.kind == "python" {
+                    f.requires = f.requires.map { if it == was then now else it }
+                }
+            }
+            pyWrite(tomlPath, edited(tag)?)?
+            writeLockOf(root, writeLock(parseLock(lock)?, writeForeign(foreign)))?
+        }
+        let commit = own.commit ?? ""
+        shown = "$version from Git, commit ${commit.__slice(0, min(12, commit.byteCount))}"
+    } else if shown == "" and version != "" {
         shown = ">=${upToDots(version, 2)}"
         let was = pyRequested(dep)
         let next = PyDep(name, shown)

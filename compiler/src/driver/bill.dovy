@@ -235,7 +235,7 @@ pub fun collectBill(unit: BuildUnit, used: List<Bool>, exe: String, opts: BillOp
                 e.source = f.source
                 e.commit = f.commit
                 e.sha256 = f.sha256
-                if f.kind == "python" {
+                if f.kind == "python" and f.commit == null {
                     let v = f.version
                     e.purl = if v != null then "pkg:pypi/${f.name}@$v" else "pkg:pypi/${f.name}"
                 }
