@@ -1,0 +1,53 @@
+error: `Check` cannot be written as Proto: its `rule` is `any Rule`, a trait, whose type is not known to a reader
+  --> derive_proto.dovy:16:9
+   |
+16 | @Derive(Proto)
+   |         ^^^^^
+   |
+help: leave it out with `@Skip(Format.Proto)`, or give it a type that is only data
+error: `Prices` cannot be written as Proto: its `byRate` is a `Map<f64, Int>`, and the keys of its maps are strings, integers and booleans
+  --> derive_proto.dovy:19:9
+   |
+19 | @Derive(Proto)
+   |         ^^^^^
+   |
+help: leave it out with `@Skip(Format.Proto)`, or give it a type that is only data
+error: `Moments` cannot be written as Proto: its `byTime` is a `Map<Instant, Int>`, and the keys of its maps are strings, integers and booleans
+  --> derive_proto.dovy:22:9
+   |
+22 | @Derive(Proto)
+   |         ^^^^^
+   |
+help: leave it out with `@Skip(Format.Proto)`, or give it a type that is only data
+error: `Point` cannot be written as Proto: its `at` is a tuple, whose items have no names
+  --> derive_proto.dovy:25:9
+   |
+25 | @Derive(Proto)
+   |         ^^^^^
+   |
+help: leave it out with `@Skip(Format.Proto)`, or give it a type that is only data
+error: `country` and `name` have the same number, 1
+  --> derive_proto.dovy:36:55
+   |
+36 | value Twice(@Id(1) name: String, @Id(2) city: String, @Id(1) country: String)
+   |                                                       ^^^^^^
+   |
+help: give each field its own, and never use one again
+error: the number of a field is from 1 to 536870911
+  --> derive_proto.dovy:38:12
+   |
+38 | value Zero(@Id(0) name: String)
+   |            ^^^^^^
+error: `encode` does not compile for `Mixed`
+  --> derive_proto.dovy:50:11
+   |
+50 |     print(proto.encode(Mixed("a", "b")).hex())
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `Mixed.city` has no `@Id`, and other fields of `Mixed` have one: Protocol Buffers numbers every field by `@Id`, or none
+   --> <std>/proto/proto.dovy:411:21
+    |
+411 |                     compileError("`${T.name}.${f.name}` has no `@Id`, and other fields of `${T.name}` have one: Protocol Buffers numbers every field by `@Id`, o…
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: could not compile `derive_proto`: 8 errors

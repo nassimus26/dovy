@@ -77,6 +77,57 @@ Err(BinaryError(reason=a length of 3 is more than the data left))
 
 `encoding.binary` is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an `Err`, never a failure of the program. `binary.encodeWire` and Avro also accept data written by an older or a newer version of the type.
 
+Protocol Buffers is for services in other languages. `proto.schemaOf<T>()` writes the `.proto` file they compile, and `@Id` fixes each field's number, so that the type can change without breaking them:
+
+```kotlin dovy
+import encoding.binary.{Id}
+import proto
+
+enum Status { Open, Paid }
+
+@Derive(Json, Proto)
+value Order(@Id(1) id: String, @Id(2) lines: List<Line>, @Id(3) status: Status, @Id(4) note: String? = null)
+
+@Derive(Json, Proto)
+value Line(@Id(1) sku: String, @Id(2) qty: Int)
+
+fun main() {
+    let order = Order("A-7", [Line("pen", 2)], Status.Paid)
+    let data = proto.encode(order)
+    print("${data.count} bytes")
+    print(proto.decode<Order>(data))
+    print(proto.schemaOf<Order>("shop.v1"))
+}
+```
+
+```text
+16 bytes
+Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2)], status=Paid, note=null))
+syntax = "proto3";
+
+package shop.v1;
+
+message Order {
+  string id = 1;
+  repeated Line lines = 2;
+  Status status = 3;
+  optional string note = 4;
+}
+
+message Line {
+  string sku = 1;
+  int64 qty = 2;
+}
+
+enum Status {
+  STATUS_OPEN = 0;
+  STATUS_PAID = 1;
+}
+
+```
+
+When another team owns the schema, start from its file instead: `import proto "shop.proto" as shop` ([Web services](10-web-services.md)).
+
 A controller speaks every format its types derive. It answers in the one the request's `Accept` asks for, and reads a `@Body` in the one of `Content-Type`; JSON is the default. `@Produces(Format.Csv)` on a route fixes the format. In your own code, `encoding` takes the format as a value:
 
 ```kotlin dovy

@@ -991,7 +991,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
         if found.is_none()
             && matches!(
                 tname.as_str(),
-                "Json" | "Toml" | "Yaml" | "Csv" | "Xml" | "Config" | "Args" | "Binary" | "Avro"
+                "Json" | "Toml" | "Yaml" | "Csv" | "Xml" | "Config" | "Args" | "Binary" | "Avro" | "Proto"
             )
         {
             if cx.hir.derive_formats.iter().any(|(a, n)| *a == adt && *n == tname) {

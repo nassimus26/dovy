@@ -56,6 +56,7 @@ extend Collector {
     }
 
     internal fun checkFormats() {
+        checkIds()
         for d in compacts {
             let def = program.adts[d.adt]
             let args = def.generics.map { paramType(it) }
@@ -76,7 +77,7 @@ extend Collector {
     // there in `path`; null when it can, as far as its declaration tells.
     internal fun unfit(ty: Type, format: String, path: inout List<String>, seen: inout List<Type>): String? {
         let shown = "`${program.types.show(ty, program.names())}`"
-        if ty.kind == TypeKind.Int and ty.id == U64 or ty.kind == TypeKind.Float and ty.id != F64 and ty.id != F32 {
+        if ty.kind == TypeKind.Int and ty.id == U64 and format != "Proto" or ty.kind == TypeKind.Float and ty.id != F64 and ty.id != F32 {
             return "a $shown, which it has no number for"
         }
         if ty.kind == TypeKind.Dyn {
@@ -98,10 +99,16 @@ extend Collector {
         if adt == preludeAdt("Bytes") or adt == preludeAdt("Duration") {
             return null
         }
+        if format == "Proto" and textForms.containsKey(adt) {
+            return null
+        }
         let whole = adt == preludeAdt("List") or adt == preludeAdt("Set") or adt == preludeAdt("Array")
         if whole or adt == preludeAdt("Map") {
             if format == "Avro" and not whole and args[0].kind != TypeKind.Str and args[0].kind != TypeKind.Param {
                 return "a $shown, and the keys of its maps are strings"
+            }
+            if format == "Proto" and not whole and not protoKey(args[0]) {
+                return "a $shown, and the keys of its maps are strings, integers and booleans"
             }
             for a in args {
                 let reason = unfit(a, format, &path, &seen)
@@ -112,7 +119,7 @@ extend Collector {
             return null
         }
         let def = program.adts[adt]
-        if def.fields.count > 1 and adt == preludeAdt("Tuple${def.fields.count}") and format == "Avro" {
+        if def.fields.count > 1 and adt == preludeAdt("Tuple${def.fields.count}") and format != "Binary" {
             return "a tuple, whose items have no names"
         }
         if def.kind == AdtKind.Class and format == "Binary" {
@@ -153,6 +160,59 @@ extend Collector {
             path.removeAt(path.count - 1)
         }
         return null
+    }
+
+    // Whether a map of Protocol Buffers has a `ty` as its key: a string, an
+    // integer or a boolean, or a value written as one.
+    internal fun protoKey(ty: Type): Bool {
+        if ty.kind == TypeKind.Str or ty.kind == TypeKind.Int or ty.kind == TypeKind.Bool or ty.kind == TypeKind.Char or ty.kind == TypeKind.Param {
+            return true
+        }
+        let adt = program.types.adtOf(ty)
+        if adt < 0 {
+            return false
+        }
+        let def = program.adts[adt]
+        if textForms.containsKey(adt) {
+            return def.name != "Duration" and def.name != "Instant"
+        }
+        if def.kind != AdtKind.Value or def.fields.count != 1 or self.hasBuiltin(ON_ADT, adt, 0, "AsObject") {
+            return false
+        }
+        let args = program.types.argsOf(ty)
+        var binds: List<Bind> = []
+        for i in 0..<def.generics.count {
+            if i < args.count {
+                binds.add(Bind(def.generics[i], args[i]))
+            }
+        }
+        return protoKey(program.types.subst(def.fields[0].ty, binds))
+    }
+
+    // The numbers that `@Id` of `encoding.binary` gives the fields of a
+    // type: each from 1 to 536870911, and only once.
+    internal fun checkIds() {
+        var seen: Map<String, String> = [:]
+        for i in 0..<program.annotations.count {
+            let used = program.annotations[i]
+            let def = program.annotationDefs[used.ann]
+            if used.on != ON_FIELD or def.builtin or def.name != "Id" or def.params.count != 1 or def.params[0].name != "value" or used.args.count == 0 {
+                continue
+            }
+            let spot = argExprs[used.args[0]] ?? continue
+            let n = spot.tree.textOf(spot.node).trim().replace("_", "").toInt() ?? continue
+            let at = useSpots[i]
+            let field = program.adts[used.id].fields[used.index].name
+            let key = "${used.id} $n"
+            let other = seen[key]
+            if n < 1 or n > 536870911 {
+                problem(at.file, at.tree, at.node, "the number of a field is from 1 to 536870911")
+            } else if other != null {
+                problem(at.file, at.tree, at.node, "`$field` and `$other` have the same number, $n", "give each field its own, and never use one again")
+            } else {
+                seen[key] = field
+            }
+        }
     }
 
     // Whether `adt` derives the format `name`.

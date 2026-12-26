@@ -17,6 +17,7 @@ use crate::{AdtId, AdtKind, Annotated, Span, Ty};
 pub enum Format {
     Binary,
     Avro,
+    Proto,
 }
 
 impl Format {
@@ -24,6 +25,7 @@ impl Format {
         match name {
             "Binary" => Some(Format::Binary),
             "Avro" => Some(Format::Avro),
+            "Proto" => Some(Format::Proto),
             _ => None,
         }
     }
@@ -32,6 +34,7 @@ impl Format {
         match self {
             Format::Binary => "Binary",
             Format::Avro => "Avro",
+            Format::Proto => "Proto",
         }
     }
 }
@@ -70,6 +73,7 @@ fn left_out(cx: &Cx, adt: AdtId, index: usize, format: Format) -> bool {
 }
 
 pub(crate) fn check(cx: &mut Cx) {
+    check_ids(cx);
     for d in std::mem::take(&mut cx.derived_formats) {
         let def = &cx.hir.adts[d.adt.0 as usize];
         let args: Vec<Ty> = def.generics.iter().map(|p| Ty::Param(*p)).collect();
@@ -95,7 +99,9 @@ pub(crate) fn check(cx: &mut Cx) {
 fn unfit(cx: &mut Cx, ty: Ty, format: Format, path: &mut Vec<String>, seen: &mut Vec<Ty>) -> Option<String> {
     let shown = format!("`{}`", cx.show(ty));
     match ty {
-        Ty::Int(IntTy::U64) => return Some(format!("a {shown}, which it has no number for")),
+        Ty::Int(IntTy::U64) if format != Format::Proto => {
+            return Some(format!("a {shown}, which it has no number for"));
+        }
         Ty::Float(f) if !matches!(f, FloatTy::F64 | FloatTy::F32) => {
             return Some(format!("a {shown}, which it has no number for"));
         }
@@ -117,10 +123,16 @@ fn unfit(cx: &mut Cx, ty: Ty, format: Format, path: &mut Vec<String>, seen: &mut
     if is(cx, "Bytes") || is(cx, "Duration") {
         return None;
     }
+    if format == Format::Proto && cx.hir.text_forms.contains_key(&adt) {
+        return None;
+    }
     let whole = ["List", "Set", "Array"].iter().any(|n| is(cx, n));
     if whole || is(cx, "Map") {
         if format == Format::Avro && !whole && !matches!(args[0], Ty::Str | Ty::Param(_)) {
             return Some(format!("a {shown}, and the keys of its maps are strings"));
+        }
+        if format == Format::Proto && !whole && !proto_key(cx, args[0]) {
+            return Some(format!("a {shown}, and the keys of its maps are strings, integers and booleans"));
         }
         for a in args {
             if let Some(reason) = unfit(cx, a, format, path, seen) {
@@ -131,7 +143,7 @@ fn unfit(cx: &mut Cx, ty: Ty, format: Format, path: &mut Vec<String>, seen: &mut
     }
     let def = cx.hir.adts[adt.0 as usize].clone();
     let tuple = def.fields.len() > 1 && is(cx, &format!("Tuple{}", def.fields.len()));
-    if tuple && format == Format::Avro {
+    if tuple && format != Format::Binary {
         return Some("a tuple, whose items have no names".to_string());
     }
     if def.kind == AdtKind::Class && format == Format::Binary {
@@ -162,6 +174,53 @@ fn unfit(cx: &mut Cx, ty: Ty, format: Format, path: &mut Vec<String>, seen: &mut
         path.pop();
     }
     None
+}
+
+/// Whether a map of Protocol Buffers has a `ty` as its key: a string, an
+/// integer or a boolean, or a value written as one.
+fn proto_key(cx: &mut Cx, ty: Ty) -> bool {
+    if matches!(ty, Ty::Str | Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Param(_)) {
+        return true;
+    }
+    let Some((adt, _)) = cx.hir.adt_of(ty) else { return false };
+    let timed = ["Duration", "Instant"].contains(&cx.hir.adts[adt.0 as usize].name.as_str());
+    if cx.hir.text_forms.contains_key(&adt) {
+        return !timed;
+    }
+    let def = &cx.hir.adts[adt.0 as usize];
+    if def.kind != AdtKind::Value || def.fields.len() != 1 || cx.hir.has_builtin(Annotated::Adt(adt), "AsObject") {
+        return false;
+    }
+    let held = def.fields[0].ty;
+    let subst = cx.hir.adt_subst(ty);
+    let held = cx.hir.subst(held, &subst);
+    proto_key(cx, held)
+}
+
+/// The numbers that `@Id` of `encoding.binary` gives the fields of a type:
+/// each from 1 to 536870911, and only once.
+fn check_ids(cx: &mut Cx) {
+    let mut seen: std::collections::HashMap<(AdtId, i64), String> = std::collections::HashMap::new();
+    for i in 0..cx.hir.annotations.len() {
+        let used = &cx.hir.annotations[i];
+        let def = &cx.hir.annotation_defs[used.ann.0 as usize];
+        let Annotated::Field(adt, index) = used.owner else { continue };
+        if def.builtin || def.name != "Id" || def.params.len() != 1 || def.params[0].name != "value" {
+            continue;
+        }
+        let Some(Source::Default { expr, .. }) = used.args.first().map(|f| &cx.sources[f.0 as usize]) else { continue };
+        let Ok(n) = expr.text().to_string().trim().replace('_', "").parse::<i64>() else { continue };
+        let span = used.span;
+        let field = cx.hir.adts[adt.0 as usize].fields[index].name.clone();
+        if !(1..=536_870_911).contains(&n) {
+            cx.error(span.file, span.range, "the number of a field is from 1 to 536870911", None);
+        } else if let Some(other) = seen.get(&(adt, n)) {
+            let message = format!("`{field}` and `{other}` have the same number, {n}");
+            cx.error(span.file, span.range, message, Some("give each field its own, and never use one again".into()));
+        } else {
+            seen.insert((adt, n), field);
+        }
+    }
 }
 
 /// `@EncodedAs(String)` on a type: the formats a person reads write it as
