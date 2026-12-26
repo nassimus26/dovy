@@ -4665,24 +4665,27 @@ pub shared class TestClock(startNanos: Int = 1_767_225_600_000_000_000) {
     /// runs until it waits again before the clock moves on.
     pub fun advance(by: Duration) {
         let target = state.now + by.nanos
-        settle()
+        // Longer than after a move: a task just started may not have run
+        // yet, and one that sleeps only once the clock has moved would
+        // wait for a later move.
+        settle(20)
         while true {
             let next = state.nextDeadline(target)
             if next < 0 {
                 break
             }
             state.moveTo(next)
-            settle()
+            settle(4)
         }
         state.moveTo(target)
-        settle()
+        settle(4)
     }
 
     // Lets the fibers woken by a move run until none has touched the
-    // clock for a while of real time.
-    fun settle() {
+    // clock for `looks` times 250 microseconds of real time.
+    fun settle(looks: Int) {
         var quiet = 0
-        while quiet < 4 {
+        while quiet < looks {
             let v = state.version
             __sleepFor(Duration(250_000))
             quiet = if state.version == v { quiet + 1 } else { 0 }
