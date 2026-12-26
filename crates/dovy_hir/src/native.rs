@@ -19,8 +19,10 @@ pub struct Native {
     pub facade: &'static str,
 }
 
-pub const NATIVE: &[Native] =
-    &[Native { package: "scikit-learn", module: "sklearn", library: "learn", facade: "learn.compat.sklearn" }];
+pub const NATIVE: &[Native] = &[
+    Native { package: "scikit-learn", module: "sklearn", library: "learn", facade: "learn.compat.sklearn" },
+    Native { package: "requests", module: "requests", library: "http", facade: "http.compat.requests" },
+];
 
 /// What replaces the Python module `target`: `sklearn`, or a module in it
 /// such as `sklearn.linear_model`.

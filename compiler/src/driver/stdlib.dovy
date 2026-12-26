@@ -95,6 +95,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("http", "http/message.dovy"),
     StdFile("http", "http/server.dovy"),
     StdFile("http", "http/websocket.dovy"),
+    StdFile("http.compat.requests", "http/compat/requests.dovy"),
     StdFile("json", "json/json.dovy"),
     StdFile("json", "json/patch.dovy"),
     StdFile("json", "json/schema.dovy"),

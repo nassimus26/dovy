@@ -12,7 +12,10 @@
 // imported as, the library that replaces it, and the facade.
 pub value Native(package: String, module: String, library: String, facade: String)
 
-lazy let NATIVE: List<Native> = [Native("scikit-learn", "sklearn", "learn", "learn.compat.sklearn")]
+lazy let NATIVE: List<Native> = [
+    Native("scikit-learn", "sklearn", "learn", "learn.compat.sklearn"),
+    Native("requests", "requests", "http", "http.compat.requests"),
+]
 
 // What replaces the Python module `target`: `sklearn`, or a module in it
 // such as `sklearn.linear_model`.

@@ -608,7 +608,7 @@ Dovy rewrites in Dovy the libraries its users rely on most, and a program gets t
 | `re`, Rust's `regex` | `regex` |
 | H2, SQLite through `sql` | Dovy-DB, embedded |
 
-scikit-learn is the first served this way. Import it as you would from Python:
+scikit-learn is served this way. Import it as you would from Python:
 
 ```kotlin dovy
 import py "sklearn" as sk
@@ -650,6 +650,22 @@ scikit-learn: `learn`, as learn.compat.sklearn
     native   KMeans, accuracy_score
     python   SVC
 ```
+
+`requests` works the same way, over Dovy's own `http`:
+
+```kotlin dovy
+import py "requests"
+
+fun main(): Result<Unit> {
+    let r = requests.get("https://example.com/api", params = ["page": "2"], timeout = 5)?
+    r.raiseForStatus()?
+    let data = r.json()?
+    print("${r.statusCode} ${data.show()}")
+    return Ok(Unit)
+}
+```
+
+What `requests` raises in Python is an `Err` here, so a failed request cannot be missed.
 
 The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
 
