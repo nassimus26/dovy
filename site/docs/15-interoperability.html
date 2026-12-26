@@ -215,7 +215,7 @@ ValueError: 7 is odd</code></pre></div>
 <li>Fibers take turns on the interpreter (it has one lock), so Python calls from many fibers are safe; with a free-threaded Python build, they run in parallel.</li>
 </ul>
 <h3 id="typed-numpy">Typed NumPy</h3>
-<p><code>import py "numpy" as np</code> works as it does for any module, with every value a <code>dyn</code>. The <code>python.numpy</code> package types NumPy instead, so the compiler checks each call and editors complete them (pandas, Polars, matplotlib, SciPy, XGBoost, LightGBM, ONNX, Hugging Face and OpenCV are typed the same way: see <a href="23-data-science-libraries.html">Data science libraries</a>):</p>
+<p><code>import py "numpy" as np</code> works as it does for any module, with every value a <code>dyn</code>. The <code>python.numpy</code> package types NumPy instead: import it by its name, or add NumPy with <code>dovy add --python numpy --typed</code>, which writes <code>typed = true</code> on its line, and <code>import py "numpy" as np</code> gives that package, with the names it lacks still taken from Python (<code>np.median(a.py)</code>). The compiler then checks each call and editors complete them (pandas, Polars, matplotlib, SciPy, XGBoost, LightGBM, ONNX, Hugging Face and OpenCV are typed the same way: see <a href="23-data-science-libraries.html">Data science libraries</a>):</p>
 <ul>
 <li><code>NdArray</code> wraps a <code>numpy.ndarray</code>. It has <code>shape</code>, <code>dtype</code>, <code>reshaped</code>, <code>t</code>, <code>astype</code>, <code>rows</code>, <code>at</code>, <code>item</code>, the reductions <code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>std</code> and <code>argmax</code> (whole array or along an <code>axis</code>), the element-wise <code>sqrt</code>, <code>exp</code>, <code>log</code>, <code>abs</code>, <code>tanh</code> and <code>clip</code>, and the operators <code>+ - * /</code> (with arrays or numbers), unary <code>-</code> and <code>@</code>.</li>
 <li><code>numpy.array(values, shape)</code> and <code>numpy.fromTensor(t)</code> lend Dovy's own buffer to NumPy without a copy. The array is read-only, and a later change on the Dovy side copies first, so NumPy never sees it change (<code>copy()</code> gives a writable array). <code>numpy.toTensor&lt;T&gt;(a)</code> brings an array back as a <code>Tensor</code> of <code>f64</code>, <code>f32</code> or <code>Int</code>, with one copy.</li>
@@ -273,7 +273,7 @@ version = "3.13"               # a pinned interpreter that dovy downloads; "syst
 [python-dependencies]
 numpy = "&gt;=2.0"</code></pre></div>
 <p>Packages are installed into a private environment of the project, pinned with their hashes in <code>dovy.lock</code>, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed. <code>dovy python</code> runs the project's interpreter in that environment.</p>
-<p>Imports are typed whenever a source of types exists. A stub in the project's <code>stubs/</code> directory comes first, then the package's own stubs, typeshed's <code>types-*</code> package, which <code>dovy add</code> takes by itself, and last the package's source, which <code>dovy</code> reads without running it: annotations, <code>bool</code> and <code>str</code> defaults, and docstrings. What none of them types is <code>dyn</code>, as is a function whose source gives no type at all. A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: <code>generate-stubs = false</code> on the dependency leaves that package untyped. The bindings under <code>python.</code> (<code>import python.numpy</code>) are typed by hand and go further.</p>
+<p>Imports are typed whenever a source of types exists. A stub in the project's <code>stubs/</code> directory comes first, then the package's own stubs, typeshed's <code>types-*</code> package, which <code>dovy add</code> takes by itself, and last the package's source, which <code>dovy</code> reads without running it: annotations, <code>bool</code> and <code>str</code> defaults, docstrings, and the signatures that compiled functions hold as text. What none of them types is <code>dyn</code>, as is a function whose source gives no type at all. A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: <code>generate-stubs = false</code> on the dependency leaves that package untyped. The bindings under <code>python.</code> (<code>import python.numpy</code>) are typed by hand and go further.</p>
 <h2 id="writing-python-modules-in-dovy">Writing Python modules in Dovy</h2>
 <p>A library with <code>[lib] type = "python"</code> builds a Python extension module. <code>@Export</code> makes a function, with its default and keyword arguments, or a value type, visible to Python; errors and failures are raised as exceptions, and the interpreter lock is released while the Dovy code runs.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Export
@@ -493,6 +493,12 @@ sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }    # bui
 zstd    = { conan = "zstd/1.5.6", header = "zstd.h" }
 duckdb  = { git = "github.com/duckdb/duckdb", tag = "v1.1.3", build = "cmake", header = "duckdb.h" }
 png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", dnf = "libpng-devel" } }</code></pre></div>
+<p><code>dovy add --c</code> writes such a line, finds or builds the library, and prints the import to use:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --c libpng@1.6                        # installed on this machine
+$ dovy add --c sqlite3 --vcpkg                   # built by vcpkg
+$ dovy add --c zstd/1.5.6                        # from Conan
+$ dovy add --c --git https://github.com/madler/zlib --tag v1.3.1</code></pre></div>
+<p><code>--header</code> names the header when it is not called after the library, and <code>dovy remove --c sqlite3</code> takes the library out again.</p>
 <p>C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in <code>dovy.lock</code>. Variadic functions (<code>printf</code>), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.</p>
 <h2 id="calling-rust">Calling Rust</h2>
 <p>A crate is added by name (<code>dovy add --rust serde_json</code>), and its API is used with its own types:</p>
@@ -558,7 +564,10 @@ line 1: key must be a string at line 1 column 2</code></pre></div>
 <li><strong>Generic types</strong> are generic classes: <code>indexmap.IndexMap&lt;String, Int&gt;.new()</code>, <code>kit.Stack&lt;Float&gt;.new()</code>. A Rust alias, <code>pub type Names = Stack&lt;String&gt;</code>, is that same type under another name. A type whose parameter needs a trait of its own crate, such as <code>DateTime&lt;Tz&gt;</code> of <code>chrono</code>, has a class for each instance instead: <code>DateTime_Utc</code>.</li>
 <li><strong>Names of your own</strong> go in <code>[rust-instances]</code>: <code>"Floats = Stack&lt;f64&gt;"</code> names a type <code>Floats</code>. A function listed there, <code>"largest&lt;i64&gt;"</code>, gets a name of its own, <code>largest_i64</code>.</li>
 </ul>
-<p>The generated package, in <code>target/&lt;profile&gt;/rust/</code>, ends with the list of what it leaves out, with the reason for each item; <code>dovy bind rust regex::bytes</code> writes it to <code>bindings/bytes/</code>, to read it or to start a wrapper from. <code>"system"</code> uses the installed Rust; another release is fetched with rustup when rustup is installed.</p>
+<p>The generated package, in <code>target/&lt;profile&gt;/rust/</code>, ends with the list of what it leaves out, with the reason for each item; <code>dovy bind rust regex::bytes</code> writes it to <code>bindings/bytes/</code>, to read it or to start a wrapper from.</p>
+<h3 id="the-rust-toolchain">The Rust toolchain</h3>
+<p>Rust does not have to be installed. <code>[rust] version = "1.100"</code> asks for a release: the installed Rust is used when it is that one, else <code>dovy</code> downloads it from Rust's own server, once, into <code>~/.dovy/cache/rust</code>, with the standard library of the target. Every archive is checked, and <code>dovy.lock</code> pins the exact release for every machine. Nothing else on the machine changes. <code>"system"</code> uses the installed Rust, and with no <code>[rust]</code> table the installed one is used when there is one. <code>RUSTUP_DIST_SERVER</code> names a mirror, as for rustup.</p>
+<p><code>dovy build --target linux-x64-musl</code> builds the crates for that target too, and gives the C compiler of the target to the build scripts that compile C.</p>
 <h3 id="rust-dependencies">Rust dependencies</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[rust]
 version = "1.100"            # a pinned toolchain that dovy downloads; "system" uses the installed one
@@ -567,7 +576,7 @@ version = "1.100"            # a pinned toolchain that dovy downloads; "system" 
 serde_json = "1.0"
 tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }</code></pre></div>
-<p>Every crate of the graph is pinned in <code>dovy.lock</code>, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.</p>
+<p>Every crate of the graph is pinned in <code>dovy.lock</code>, those whose code the program holds are in its bill of materials with their licences, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.</p>
 <h2 id="calling-go">Calling Go</h2>
 <p><code>import go "path"</code> binds a Go package. Go's standard library needs nothing more; any other module goes in <code>[go-dependencies]</code>, added with <code>dovy add --go</code>. <code>dovy</code> drives the installed Go toolchain (1.21 or newer): it compiles every Go package the program imports into one cgo archive linked into the executable, reads each package's API from Go's export data, and writes typed bindings into <code>target/</code>, so there is no cgo, C or header to write. <a href="../tutorials/15-calling-go.html">Calling Go</a> is the tutorial, with programs its test runs.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import go "strings"
@@ -682,6 +691,12 @@ name = "slugs"
 [provides]
 python = { package = "python-slugify", module = "slugify", facade = "compat" }</code></pre></div>
 <p>A project that depends on <code>slugs</code> then writes <code>python-slugify = { version = "&gt;=8", native = "slugs" }</code>, and its <code>import py "slugify"</code> is <code>slugs.compat</code>.</p>
+<p><code>dovy add --python</code> writes this for you, and installs nothing:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --python scikit-learn
+Added python scikit-learn, served by Dovy's own learn
+  native   learn.compat.sklearn; the Python package is installed only for a name it lacks
+  use      import py "sklearn"
+           `--no-native` takes the Python package instead</code></pre></div>
 <p>With <code>native = false</code> a package stays in Python. <code>dovy tree --native</code> shows what goes where:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy tree --native
 scikit-learn: `learn`, as learn.compat.sklearn
@@ -706,7 +721,7 @@ fun main(): Result&lt;Unit&gt; {
     return Ok(Unit)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 200 {"page":2}</div></div>
-<p>What <code>requests</code> raises in Python is an <code>Err</code> here, so a failed request cannot be missed.</p>
+<p>What <code>requests</code> raises in Python is an <code>Err</code> here, so a failed request cannot be missed. <code>httpx</code> runs on <code>http</code> too, with <code>httpx.Client(baseUrl = "...")</code> and redirects followed only when asked (<code>followRedirects = true</code>), and <code>tomllib.loads</code> runs on <code>toml</code>.</p>
 <p><code>re</code> runs on Dovy's <code>Regex</code>, and a pattern means what it means in Python:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "re"
 

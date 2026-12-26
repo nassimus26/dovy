@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program of a microcontroller (chapter 23.8): what it knows of its
+// target, the heap, 64-bit and floating-point arithmetic, and the clock.
+
+const TARGET: String = "${Target.os()} ${Target.arch()}"
+
+class Shape(pub name: String, pub sides: Int)
+
+fun main() {
+    print(TARGET)
+    let shapes = [Shape("triangle", 3), Shape("square", 4), Shape("hexagon", 6)]
+    var total = 0
+    for s in shapes {
+        total += s.sides
+    }
+    print("$total sides")
+    print(shapes.filter { it.sides > 3 }.map { it.name })
+    var counts: Map<String, Int> = [:]
+    for w in "one two one three two one".split(" ") {
+        counts[w] = (counts[w] ?? 0) + 1
+    }
+    print("one: ${counts["one"] ?? 0}")
+    print("${9_000_000_000 / 7} ${1.5 * 4.0}")
+    // Given back, the same memory serves again: 40 MB go through.
+    var length = 0
+    for i in 0..<10_000 {
+        var block: List<Int> = []
+        for k in 0..<500 {
+            block.add(k + i)
+        }
+        length += block.count
+    }
+    print(length)
+    let start = __monotonicNanos()
+    sleep(20ms)
+    let waited = (__monotonicNanos() - start) / 1_000_000
+    print(waited >= 20 and waited < 200)
+    let task = async { 12 * 12 }
+    print(await task)
+}

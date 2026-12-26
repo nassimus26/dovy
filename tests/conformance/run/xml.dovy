@@ -41,4 +41,8 @@ fun main() {
     print(xml.parse("<a><b></a>"))
     print(xml.decode<Order>("<Order><items/></Order>"))
     print("[${"  \n ".trim()}]")
+    // References to what is no character.
+    for r in ["&#x10FFFF;", "&#0;", "&#-5;", "&#xD800;", "&#x110000;", "&#xFFFFFFFFFFFFFFFFFF;", "&#99999999999;"] {
+        print(xml.parse("<a>$r</a>").ok() != null)
+    }
 }

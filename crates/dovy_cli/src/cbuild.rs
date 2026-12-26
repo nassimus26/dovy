@@ -136,7 +136,7 @@ pub fn build(
                     d.key
                 ));
             }
-            None => resolve(d, url, select, &cache)?,
+            None => resolve(&format!("C dependency `{}`", d.key), url, select, &cache)?,
         };
         let entry = Foreign {
             kind: "c".into(),
@@ -546,8 +546,8 @@ fn conan(
 
 /// The commit a dependency's tag, branch or revision names, fetched, and
 /// its tag.
-fn resolve(d: &CDep, url: &str, select: &Select, cache: &Path) -> Result<(String, Option<String>), String> {
-    let ctx = |e: String| format!("C dependency `{}`: {e}", d.key);
+pub fn resolve(what: &str, url: &str, select: &Select, cache: &Path) -> Result<(String, Option<String>), String> {
+    let ctx = |e: String| format!("{what}: {e}");
     let (refname, tag) = match select {
         Select::Tag(t) => (format!("refs/tags/{t}"), Some(t.clone())),
         Select::Branch(b) => (format!("refs/heads/{b}"), None),
@@ -564,9 +564,7 @@ fn resolve(d: &CDep, url: &str, select: &Select, cache: &Path) -> Result<(String
                 })
                 .max_by(|a, b| a.0.cmp(&b.0))
                 .map(|(_, t)| t.to_string())
-                .ok_or_else(|| {
-                    format!("C dependency `{}`: {url} has no version tag; give `tag`, `branch` or `rev`", d.key)
-                })?;
+                .ok_or_else(|| format!("{what}: {url} has no version tag; give `tag`, `branch` or `rev`"))?;
             (format!("refs/tags/{newest}"), Some(newest))
         }
     };

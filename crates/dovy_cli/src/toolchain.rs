@@ -47,7 +47,7 @@ pub fn for_target(triple: &str) -> Result<Toolchain, String> {
         return Ok(Toolchain { triple: triple.to_string(), cross, clang: None, sysroot: None });
     }
     let name = crate::targets::name_of(triple);
-    if crate::targets::web(triple) {
+    if crate::targets::small(triple) {
         let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
         return Ok(Toolchain { triple: triple.to_string(), cross, clang: Some(clang), sysroot: None });
     }
@@ -84,13 +84,23 @@ pub fn tool(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(&exe)).find(|p| p.is_file())
 }
 
-/// LLVM's linker for WebAssembly: `wasm-ld`, which Homebrew keeps out of
-/// `PATH` (`lld@22`), or the copy that comes with a Rust toolchain.
+/// LLVM's linker for WebAssembly: `wasm-ld`.
 pub fn wasm_ld() -> Result<Command, String> {
-    if let Some(l) = std::env::var_os("DOVY_WASM_LD") {
+    small_ld("DOVY_WASM_LD", "wasm-ld", "wasm", "wasm32-web")
+}
+
+/// LLVM's linker for microcontrollers: `ld.lld`.
+pub fn board_ld() -> Result<Command, String> {
+    small_ld("DOVY_BOARD_LD", "ld.lld", "gnu", "thumbv7em-none")
+}
+
+/// The linker `name`, which Homebrew keeps out of `PATH` (`lld@22`), or the
+/// copy that comes with a Rust toolchain.
+fn small_ld(variable: &str, name: &str, flavor: &str, target: &str) -> Result<Command, String> {
+    if let Some(l) = std::env::var_os(variable) {
         return Ok(Command::new(l));
     }
-    if let Some(l) = tool("wasm-ld") {
+    if let Some(l) = tool(name) {
         return Ok(Command::new(l));
     }
     let found = |dir: &str, inside: &str| -> Option<PathBuf> {
@@ -104,10 +114,9 @@ pub fn wasm_ld() -> Result<Command, String> {
         all.sort();
         all.pop()
     };
-    for (dir, inside) in
-        [("/opt/homebrew/opt", "bin/wasm-ld"), ("/usr/local/opt", "bin/wasm-ld"), ("/usr/lib", "bin/wasm-ld")]
-    {
-        if let Some(l) = found(dir, inside) {
+    let inside = format!("bin/{name}");
+    for dir in ["/opt/homebrew/opt", "/usr/local/opt", "/usr/lib"] {
+        if let Some(l) = found(dir, &inside) {
             return Ok(Command::new(l));
         }
     }
@@ -117,10 +126,10 @@ pub fn wasm_ld() -> Result<Command, String> {
         && bin.is_file()
     {
         let mut c = Command::new(bin);
-        c.args(["-flavor", "wasm"]);
+        c.args(["-flavor", flavor]);
         return Ok(c);
     }
-    Err(missing("wasm-ld", "wasm32-web"))
+    Err(missing(name, target))
 }
 
 /// iOS and iPadOS: Xcode's clang and the iPhoneOS or iPhoneSimulator SDK,
@@ -403,6 +412,18 @@ impl Toolchain {
             .ok()
             .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
             .is_some_and(|p| p.is_file())
+    }
+
+    /// An LLVM tool for the target: the one beside its `clang`, as in the
+    /// Android NDK, else [`tool`].
+    pub fn llvm(&self, name: &str) -> Result<PathBuf, String> {
+        let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+        self.clang
+            .as_ref()
+            .map(|c| c.with_file_name(exe))
+            .filter(|p| p.is_file())
+            .or_else(|| tool(name))
+            .ok_or_else(|| missing(name, crate::targets::name_of(&self.triple)))
     }
 
     /// The archiver: `ar` for the host, `llvm-ar` otherwise.

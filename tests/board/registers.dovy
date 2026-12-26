@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Registers and interrupts (chapter 23.8), on the devices of `mps2-an386`:
+// text written to the serial port, and a hardware timer whose interrupt a
+// task waits for, while another task goes on.
+
+import board.{Interrupt, Volatile}
+
+const TIMER: Int = 0x4000_0000
+const SERIAL: Int = 0x4000_4000
+
+fun say(text: String) {
+    let data = Volatile<u32>(SERIAL)
+    let state = Volatile<u32>(SERIAL + 4)
+    unsafe {
+        Volatile<u32>(SERIAL + 16).write(16)
+        Volatile<u32>(SERIAL + 8).write(1)
+        for b in text.bytes() {
+            // Bit 0: the device did not take the last one yet.
+            while state.read() % 2 == 1 {}
+            data.write(u32(b))
+        }
+    }
+}
+
+fun main() {
+    say("from the serial port\n")
+    unsafe {
+        // 25 000 ticks of the 25 MHz clock: every millisecond.
+        Volatile<u32>(TIMER + 8).write(25_000)
+        Volatile<u32>(TIMER + 4).write(25_000)
+        Volatile<u32>(TIMER).write(9)
+    }
+    let ticks = async {
+        let line = Interrupt(8)
+        var seen = 0
+        while seen < 20 {
+            line.wait()
+            unsafe { Volatile<u32>(TIMER + 12).write(1) }
+            seen += 1
+        }
+        seen
+    }
+    let other = async {
+        sleep(5ms)
+        "the other task went on"
+    }
+    print(await other)
+    print("${await ticks} interrupts")
+    unsafe {
+        Volatile<u32>(TIMER).modify { it - 9 }
+        print(Volatile<u32>(TIMER).read())
+    }
+    // The timer may have asked once more before it stopped, and a line keeps
+    // that for the next wait. Then nothing asks: the wait is given up.
+    unsafe { Volatile<u32>(TIMER + 12).write(1) }
+    _ = timeout(10ms) { Interrupt(8).wait() }
+    let late = timeout(10ms) {
+        Interrupt(8).wait()
+        "asked"
+    }
+    print(late ?? "nothing more")
+}

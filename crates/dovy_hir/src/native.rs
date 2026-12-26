@@ -40,9 +40,46 @@ pub const NATIVE: &[Native<'static>] = &[
         facade: "http.compat.requests",
         provided: false,
     },
+    Native { package: "httpx", module: "httpx", library: "http", facade: "http.compat.httpx", provided: false },
+    Native { package: "tomllib", module: "tomllib", library: "toml", facade: "toml.compat.tomllib", provided: false },
+    Native { package: "tomli", module: "tomli", library: "toml", facade: "toml.compat.tomllib", provided: false },
     Native { package: "re", module: "re", library: "Regex", facade: "text.compat.re", provided: false },
     Native { package: "regex", module: "regex", library: "Regex", facade: "text.compat.re", provided: false },
 ];
+
+/// Dovy's typed bindings of Python packages (15.3): the package, the module
+/// that `import py` names, and the binding, which calls that module. A
+/// module inside it (`numpy.linalg`) is not the binding's.
+const TYPED: &[(&str, &str, &str)] = &[
+    ("numpy", "numpy", "python.numpy"),
+    ("pandas", "pandas", "python.pandas"),
+    ("polars", "polars", "python.polars"),
+    ("matplotlib", "matplotlib.pyplot", "python.matplotlib"),
+    ("scipy", "scipy", "python.scipy"),
+    ("scikit-learn", "sklearn", "python.sklearn"),
+    ("xgboost", "xgboost", "python.xgboost"),
+    ("lightgbm", "lightgbm", "python.lightgbm"),
+    ("onnxruntime", "onnxruntime", "python.onnx"),
+    ("transformers", "transformers", "python.huggingface"),
+    ("opencv-python", "cv2", "python.opencv"),
+    ("opencv-python-headless", "cv2", "python.opencv"),
+];
+
+/// The typed binding of the package `name` of PyPI, given normalized: the
+/// module, and the binding.
+pub fn typed_package(name: &str) -> Option<(&'static str, &'static str)> {
+    TYPED.iter().find(|t| t.0 == name).map(|t| (t.1, t.2))
+}
+
+/// The binding of the Python module `target` for a project that asks for
+/// it, `typed = true`, and has no library of Dovy's own in its place.
+pub fn typed_module(target: &str, choices: &[String]) -> Option<&'static str> {
+    if of_module(target, choices).is_some_and(|n| !kept(choices, &n)) {
+        return None;
+    }
+    let asked = |package: &str| choices.iter().any(|c| c.strip_suffix("=typed") == Some(package));
+    TYPED.iter().find(|t| t.1 == target && asked(t.0)).map(|t| t.2)
+}
 
 /// What replaces the Python module `target`: `sklearn`, or a module in it
 /// such as `sklearn.linear_model`.
@@ -207,6 +244,11 @@ mod tests {
         assert_eq!(says(&["*=false"]), (true, false));
         assert_eq!(says(&["*=false", "scikit-learn=only"]), (false, true));
         assert_eq!(says(&["pandas=false"]), (false, false));
+        let typed = |target, c: &[&str]| typed_module(target, &c.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(typed("numpy", &["numpy=typed"]), Some("python.numpy"));
+        assert_eq!((typed("numpy", &[]), typed("numpy.linalg", &["numpy=typed"])), (None, None));
+        assert_eq!(typed("sklearn", &["scikit-learn=typed"]), None);
+        assert_eq!(typed("sklearn", &["scikit-learn=false", "scikit-learn=typed"]), Some("python.sklearn"));
     }
 
     #[test]

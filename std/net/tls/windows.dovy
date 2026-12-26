@@ -1,0 +1,276 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The roots Windows trusts (chapter 17.8), read from its certificate
+// store. Windows holds few of them at first: it fetches a root the first
+// time a chain needs it, when its own chain builder is asked. `fetchRoot`
+// asks it, and nothing else is taken from its answer: the chain is then
+// checked by `x509.verify`, against the store read again.
+//
+// `crypt32.dll` is loaded when it is used, so a program that makes no TLS
+// connection does not link it.
+
+internal const WINDOWS: Bool = Target.os() == "windows"
+
+@When(os == "windows")
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+@When(os == "windows")
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+@When(os == "windows")
+@Foreign("LoadLibraryExA")
+unsafe fun loadLibraryEx(path: Ptr<u8>, file: Ptr<Unit>?, flags: u32): Ptr<Unit>?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun procAddress(handle: Ptr<Unit>?, name: Ptr<u8>): Ptr<Unit>?
+
+@When(os == "windows")
+type OpenSystemStore = @Convention(C) (Int, Ptr<u8>) -> Ptr<Unit>?
+@When(os == "windows")
+type OpenStore = @Convention(C) (Int, u32, Int, u32, Ptr<Unit>?) -> Ptr<Unit>?
+@When(os == "windows")
+type CloseStore = @Convention(C) (Ptr<Unit>?, u32) -> c.Int
+@When(os == "windows")
+type NextCertificate = @Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> Ptr<Unit>?
+@When(os == "windows")
+type AddEncoded = @Convention(C) (Ptr<Unit>?, u32, Ptr<u8>, u32, u32, Ptr<Unit>?) -> c.Int
+@When(os == "windows")
+type PropertyOf = @Convention(C) (Ptr<Unit>?, u32, Ptr<u8>?, Ptr<u8>) -> c.Int
+@When(os == "windows")
+type CreateContext = @Convention(C) (u32, Ptr<u8>, u32) -> Ptr<Unit>?
+@When(os == "windows")
+type FreeContext = @Convention(C) (Ptr<Unit>?) -> c.Int
+@When(os == "windows")
+type ChainOf = @Convention(C) (Ptr<Unit>?, Ptr<Unit>?, Ptr<Unit>?, Ptr<Unit>?, Ptr<u8>, u32, Ptr<Unit>?, Ptr<u8>) -> c.Int
+@When(os == "windows")
+type FreeChain = @Convention(C) (Ptr<Unit>?) -> Unit
+
+@When(os == "windows")
+const CRYPT32: List<String> = [
+    "CertOpenSystemStoreA", "CertOpenStore", "CertCloseStore", "CertEnumCertificatesInStore",
+    "CertAddEncodedCertificateToStore", "CertGetCertificateContextProperty", "CertCreateCertificateContext",
+    "CertFreeCertificateContext", "CertGetCertificateChain", "CertFreeCertificateChain",
+]
+
+// Property ids: the uses a root is trusted for, those it is no longer
+// trusted for, and since when it is not trusted.
+@When(os == "windows")
+const TRUSTED_USES: Int = 9
+@When(os == "windows")
+const REFUSED_USES: Int = 122
+@When(os == "windows")
+const REFUSED_SINCE: Int = 104
+
+@When(os == "windows")
+unsafe fun zeroed(size: Int): Ptr<u8> {
+    unsafe {
+        let p = malloc(u64(size)) ?? fail("out of memory")
+        for i in 0..<size {
+            p.offset(i).write(u8(0))
+        }
+        return p
+    }
+}
+
+@When(os == "windows")
+unsafe fun bytesAt(p: Ptr<u8>, count: Int): Bytes {
+    var out = List<u8>()
+    unsafe {
+        for i in 0..<count {
+            out.add(p.offset(i).read())
+        }
+    }
+    return Bytes(out)
+}
+
+@When(os == "windows")
+unsafe fun copied(data: Bytes): Ptr<u8> {
+    unsafe {
+        let p = malloc(u64(data.count + 1)) ?? fail("out of memory")
+        for i in 0..<data.count {
+            p.offset(i).write(data[i])
+        }
+        p.offset(data.count).write(u8(0))
+        return p
+    }
+}
+
+// The functions of `CRYPT32`, a pointer each, loaded once and from the
+// system's own directory (0x800); null when one is missing.
+@When(os == "windows")
+lazy let crypt32: Ptr<u8>? = loadCrypt32()
+
+@When(os == "windows")
+fun loadCrypt32(): Ptr<u8>? {
+    unsafe {
+        let path = copied("crypt32.dll".bytes())
+        let lib = loadLibraryEx(path, null, u32(0x800))
+        free(path)
+        if lib == null {
+            return null
+        }
+        let table = zeroed(8 * CRYPT32.count)
+        for i in 0..<CRYPT32.count {
+            let name = copied(CRYPT32[i].bytes())
+            let f = procAddress(lib, name)
+            free(name)
+            if f == null {
+                return null
+            }
+            table.cast<Ptr<Unit>?>().offset(i).write(f)
+        }
+        return table
+    }
+}
+
+// The certificates of a system store, DER, those that may vouch for a
+// server when `trusted`.
+@When(os == "windows")
+fun storeCertificates(table: Ptr<u8>, name: String, trusted: Bool): List<Bytes> {
+    var out: List<Bytes> = []
+    unsafe {
+        let text = copied(name.bytes())
+        let open = table.cast<OpenSystemStore>().offset(0).read()
+        let store = open(0, text)
+        free(text)
+        if store == null {
+            return out
+        }
+        let next = table.cast<NextCertificate>().offset(3).read()
+        var at = next(store, null)
+        while at != null {
+            // CERT_CONTEXT: the encoding, the DER and its length.
+            let context = at ?? break
+            let der = context.cast<Ptr<u8>>().offset(1).read()
+            let count = Int(context.cast<u32>().offset(4).read())
+            if not trusted or forServers(table, context) {
+                out.add(bytesAt(der, count))
+            }
+            // Frees the one before.
+            at = next(store, context)
+        }
+        let close = table.cast<CloseStore>().offset(2).read()
+        let _ = close(store, u32(0))
+    }
+    return out
+}
+
+@When(os == "windows")
+unsafe fun property(table: Ptr<u8>, context: Ptr<Unit>, id: Int): Bytes? {
+    unsafe {
+        let read = table.cast<PropertyOf>().offset(5).read()
+        let size = zeroed(8)
+        if Int(read(context, u32(id), null, size)) == 0 {
+            free(size)
+            return null
+        }
+        let count = Int(size.cast<u32>().read())
+        let data = zeroed(count + 1)
+        let ok = Int(read(context, u32(id), data, size)) != 0
+        let out = if ok then bytesAt(data, count) else Bytes.empty()
+        free(data)
+        free(size)
+        return out
+    }
+}
+
+// Whether Windows trusts a root of its store for TLS servers.
+@When(os == "windows")
+unsafe fun forServers(table: Ptr<u8>, context: Ptr<Unit>): Bool {
+    unsafe {
+        let refused = property(table, context, REFUSED_USES)
+        if refused == null {
+            // With no uses named, it is refused for all of them.
+            if property(table, context, REFUSED_SINCE) != null {
+                return false
+            }
+        } else if namesServers(refused) {
+            return false
+        }
+        let uses = property(table, context, TRUSTED_USES) ?? return true
+        return namesServers(uses)
+    }
+}
+
+/// The roots Windows trusts for TLS servers, DER, without those it was
+/// told to refuse.
+@When(os == "windows")
+internal fun windowsRoots(): List<Bytes> {
+    let table = crypt32 ?? return []
+    let refused = storeCertificates(table, "Disallowed", false)
+    return storeCertificates(table, "ROOT", true).filter { der -> not refused.contains(der) }
+}
+
+@When(os != "windows")
+internal fun windowsRoots(): List<Bytes> = []
+
+/// Ask Windows for the root `chain` leads to, which it fetches from
+/// Microsoft's list into its store when it is not there yet. Whether it
+/// built a chain; what it thinks of it is not asked.
+@When(os == "windows")
+internal fun fetchRoot(chain: List<Bytes>): Bool {
+    let table = crypt32 ?? return false
+    if chain.isEmpty {
+        return false
+    }
+    unsafe {
+        let leafDer = copied(chain[0])
+        let create = table.cast<CreateContext>().offset(6).read()
+        let leaf = create(u32(1), leafDer, u32(chain[0].count))
+        free(leafDer)
+        if leaf == null {
+            return false
+        }
+        // The certificates the server sent, in a store in memory (2).
+        let openStore = table.cast<OpenStore>().offset(1).read()
+        let others = openStore(2, u32(0), 0, u32(0), null)
+        for der in chain.drop(1) {
+            let p = copied(der)
+            let add = table.cast<AddEncoded>().offset(4).read()
+            let _ = add(others, u32(1), p, u32(der.count), u32(4), null)
+            free(p)
+        }
+        // CERT_CHAIN_PARA: its size, then no usage asked for.
+        let asked = zeroed(32)
+        asked.cast<u32>().write(u32(32))
+        let result = zeroed(8)
+        let build = table.cast<ChainOf>().offset(8).read()
+        // 0x2000: no address the certificates name is visited.
+        let built = Int(build(null, leaf, null, others, asked, u32(0x2000), null, result)) != 0
+        if built {
+            let freeChain = table.cast<FreeChain>().offset(9).read()
+            freeChain(result.cast<Ptr<Unit>?>().read())
+        }
+        free(result)
+        free(asked)
+        let close = table.cast<CloseStore>().offset(2).read()
+        let _ = close(others, u32(0))
+        let freeContext = table.cast<FreeContext>().offset(7).read()
+        let _ = freeContext(leaf)
+        return built
+    }
+}
+
+@When(os != "windows")
+internal fun fetchRoot(_chain: List<Bytes>): Bool = false
+
+// Whether a list of extended key usages, DER, has the one of TLS servers
+// (1.3.6.1.5.5.7.3.1) or any use (2.5.29.37.0).
+internal fun namesServers(uses: Bytes): Bool {
+    let list = Der(uses, 0, uses.count).next() ?? return false
+    if list.tag != 0x30 {
+        return false
+    }
+    let items = Der(uses, list.start, list.end)
+    while not items.done {
+        let item = items.next() ?? return false
+        if item.tag == 6 {
+            let oid = oidText(bytesOf(uses, item))
+            if oid == "1.3.6.1.5.5.7.3.1" or oid == "2.5.29.37.0" {
+                return true
+            }
+        }
+    }
+    return false
+}

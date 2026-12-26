@@ -2677,12 +2677,23 @@ pub value Map<K: Hash, V>(
 
     /// Removes the entry for `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
-        let at = find(key)
-        if at < 0 {
+        if slots.count == 0 {
             return null
         }
-        var i = mapStart(mapTag(key.hash()))
-        while slots.__masked(i) >= 0 or (slots.__masked(i) & 4294967295) != at {
+        // As `find`, keeping the slot the entry was found from.
+        let liveTag = mapTag(key.hash())
+        var i = mapStart(liveTag)
+        var at = -1
+        while true {
+            let slotValue = slots.__masked(i)
+            if slotValue >> 32 == liveTag {
+                at = slotValue & 4294967295
+                if pairs[at].0 == key {
+                    break
+                }
+            } else if slotValue == 0 {
+                return null
+            }
             i = (i + 1) & 4611686018427387903
         }
         slots.__setMasked(i, 1)
@@ -2829,7 +2840,7 @@ pub value MapIterator<K, V>(pairs: List<(K, V)>, entryLive: List<Bool>, at: Int)
 }
 
 /// The cursor of a `Set`: its elements in insertion order.
-pub value SetIterator<T>(entries: MapIterator<T, Bool>) : Iterator<T> {
+pub value SetIterator<T>(entries: MapIterator<T, __Member>) : Iterator<T> {
     /// The next element, or `null` at the end.
     pub mut fun next(): T? = entries.next()?.0
 }
@@ -2849,8 +2860,11 @@ fun mapStart(liveTag: Int): Int {
     return (bits >> 11 | bits << 20) & 2147483647
 }
 
+/// What a `Set` keeps beside each element: nothing, so it takes no room.
+pub value __Member()
+
 /// A hash set that keeps insertion order (chapter 28.3).
-pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildable<T> {
+pub value Set<T: Hash>(map: Map<T, __Member> = Map()) : MutableDistinct<T>, Buildable<T> {
     /// A cursor over the elements in insertion order, as they are now.
     pub fun iterator(): SetIterator<T> = SetIterator(map.iterator())
 
@@ -2886,7 +2900,7 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildabl
 
     /// Adds `element`; false when it was already there.
     pub mut fun add(element: T): Bool {
-        return map.put(element, true, false)
+        return map.put(element, __Member(), false)
     }
 
     /// Removes `element`; false when it was not there.
@@ -3246,14 +3260,20 @@ fun __secondsText(ns: Int): String {
 /// Parks the current fiber for `duration`; other fibers run meanwhile.
 /// Under a `TestClock`, it waits until the test moves the clock past it.
 pub fun sleep(duration: Duration) {
-    match __clockInPlace() {
-        null -> match __clockDrift.get() {
-            null -> __sleepFor(duration)
-            // The node's clock counts `duration` in less true time when
-            // it runs fast.
-            d -> __sleepFor(Duration(__undrifted(duration.nanos, d.ppm)))
+    // A microcontroller has the real clock alone: the others would be most
+    // of a small program (chapter 23.8).
+    comptime if Target.os() == "none" {
+        __sleepFor(duration)
+    } else {
+        match __clockInPlace() {
+            null -> match __clockDrift.get() {
+                null -> __sleepFor(duration)
+                // The node's clock counts `duration` in less true time when
+                // it runs fast.
+                d -> __sleepFor(Duration(__undrifted(duration.nanos, d.ppm)))
+            }
+            c -> c.sleepUntil(c.now + duration.nanos)
         }
-        c -> c.sleepUntil(c.now + duration.nanos)
     }
 }
 
@@ -4175,7 +4195,13 @@ fun nowNanos(): Int = intrinsic()
 /// The time on a clock that only goes forward, in nanoseconds, for the
 /// packages that measure durations and wait (`resilience`, `schedule`,
 /// `cache`, `metrics`, `trace`); the test clock's when one is set.
-pub fun __monotonicNanos(): Int = if __contextGet() == null { nowNanos() } else { __monotonicInContext() }
+pub fun __monotonicNanos(): Int {
+    comptime if Target.os() == "none" {
+        return nowNanos()
+    } else {
+        return if __contextGet() == null { nowNanos() } else { __monotonicInContext() }
+    }
+}
 
 // With context frames on the fiber: a test clock or a drifting clock may be set.
 fun __monotonicInContext(): Int = match __clockInPlace() {
@@ -4651,24 +4677,27 @@ pub shared class TestClock(startNanos: Int = 1_767_225_600_000_000_000) {
     /// runs until it waits again before the clock moves on.
     pub fun advance(by: Duration) {
         let target = state.now + by.nanos
-        settle()
+        // Longer than after a move: a task just started may not have run
+        // yet, and one that sleeps only once the clock has moved would
+        // wait for a later move.
+        settle(20)
         while true {
             let next = state.nextDeadline(target)
             if next < 0 {
                 break
             }
             state.moveTo(next)
-            settle()
+            settle(4)
         }
         state.moveTo(target)
-        settle()
+        settle(4)
     }
 
     // Lets the fibers woken by a move run until none has touched the
-    // clock for a while of real time.
-    fun settle() {
+    // clock for `looks` times 250 microseconds of real time.
+    fun settle(looks: Int) {
         var quiet = 0
-        while quiet < 4 {
+        while quiet < looks {
             let v = state.version
             __sleepFor(Duration(250_000))
             quiet = if state.version == v { quiet + 1 } else { 0 }
@@ -4750,11 +4779,15 @@ lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>()
 /// The clock time is read from: a `TestClock` run around the code, or the
 /// one a test took with `test.clock`; null for the real clock.
 pub fun __clockInPlace(): ClockState? {
-    let run = __testClock.get()
-    if run != null {
-        return run
+    comptime if Target.os() == "none" {
+        return null
+    } else {
+        let run = __testClock.get()
+        if run != null {
+            return run
+        }
+        return __testFakes.get()?.inPlace()
     }
-    return __testFakes.get()?.inPlace()
 }
 
 /// The fakes of one test (19.7), made when the test first asks for each:
@@ -6337,6 +6370,11 @@ extend bf16 {
 /// Warn at every use of the declaration.
 pub annotation Deprecated(message: String = "")
 
+/// An API that may change or go in any minor release (chapter 26.5). Using
+/// it is an error until the package lists `feature` in `[experimental]
+/// features` of its dovy.toml, or marks what uses it the same way.
+pub annotation Experimental(feature: String)
+
 /// Make an ignored result an error.
 pub annotation MustUse on Function, Type
 
@@ -7255,6 +7293,15 @@ pub annotation Binds(key: any ContextBound) on Function
 /// may make: proved on the lowered program, the error naming the path
 /// (chapter 11.6).
 pub annotation NoAlloc on Function
+
+/// The function a microcontroller runs when its interrupt line `line` asks,
+/// from 0 as the chip's manual numbers them (chapter 23.8). It runs in the
+/// middle of whatever the program was doing, so it is `@NoAlloc` and
+/// `@NoSuspend`, takes no lock, and has no parameter and no result. It
+/// tells its device that it was heard, and calls `Interrupt(line).wake()`
+/// of the `board` package when a task has work to do. On other targets it
+/// is checked, and never runs by itself.
+pub annotation Interrupt(line: Int) on Function
 
 /// A function that never fails, through any call it may make: no `fail`,
 /// no check that can fail (overflow, division by zero, an index not

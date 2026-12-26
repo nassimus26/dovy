@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Generic types of every shape.
 
 /// A stack of anything.
@@ -144,6 +147,21 @@ impl<K: std::hash::Hash + Eq, V, S: std::hash::BuildHasher> Table<K, V, S> {
     }
     pub fn len(&self) -> usize {
         self.all.len()
+    }
+    pub fn iter(&self) -> Pairs<'_, K, V> {
+        Pairs { all: self.all.iter() }
+    }
+}
+
+/// Borrows from a table.
+pub struct Pairs<'a, K, V> {
+    all: std::collections::hash_map::Iter<'a, K, V>,
+}
+
+impl<'a, K, V> Iterator for Pairs<'a, K, V> {
+    type Item = (&'a K, &'a V);
+    fn next(&mut self) -> Option<Self::Item> {
+        self.all.next()
     }
 }
 

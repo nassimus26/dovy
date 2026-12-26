@@ -17,6 +17,7 @@
 mod annotations;
 mod bodies;
 mod check;
+pub use check::{PythonUsed, request_python_used, take_python_used};
 mod codecs;
 mod collect;
 pub mod comptime;
@@ -75,6 +76,7 @@ use dovy_syntax::Parse;
 /// then has its positions in that file, where a debugger shows it and
 /// steps through it, and no longer the one position of its type.
 pub static GENERATED_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub use annotations::EXPERIMENTAL;
 pub use constraints::is_constraint;
 pub use dovy_syntax::{TextRange, TextSize};
 pub use effects::children as expr_children;
@@ -443,6 +445,8 @@ pub struct Hir {
     pub cfn: Option<AdtId>,
     /// `@Export` functions (chapter 15.2).
     pub exports: Vec<FuncId>,
+    /// `@Interrupt(line)` functions, by line (chapter 23.8).
+    pub interrupts: std::collections::BTreeMap<u32, FuncId>,
     /// `@Layout` and `@Align` of value types (chapter 10.5).
     pub reprs: std::collections::HashMap<AdtId, Repr>,
     /// Enums with a backing value, `enum Level: Int` (chapter 2.6).
@@ -2656,6 +2660,7 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
     let named = |p: &usize| if *p == cx.pkgs.prelude { "std".to_string() } else { cx.pkgs.names[*p].clone() };
     cx.hir.adt_packages = cx.adt_pkg.iter().map(named).collect();
     annotations::must_use(&cx.hir, diags);
+    annotations::experimental(cx, diags);
     consume::check(&cx.hir, diags);
     requires::check(cx, diags);
     kernel::check_backends(&cx.hir, diags);
@@ -2705,6 +2710,7 @@ pub(crate) fn check_parses(
 ) -> (Hir, Vec<Diagnostic>, incremental::Incr) {
     let mut cx = collect::collect_with(all, layout, tys);
     cx.incr = incr;
+    incremental::keep_or_drop(&mut cx);
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);

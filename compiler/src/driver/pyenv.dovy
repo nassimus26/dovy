@@ -22,7 +22,7 @@ import fs
 import os
 import json
 import json.{JsonValue}
-import hir.{nativePackage}
+import hir.{nativePackage, nativeKept, typedPackage}
 
 // Every target name, with the triple it builds for (targets.rs).
 internal const TARGET_NAMES: List<(String, String)> = [
@@ -146,6 +146,12 @@ internal fun pyReplaced(graph: Graph): Result<Bool, String> {
         for d in p.manifest.pythonDependencies {
             any = true
             let own = nativePackage(pyNormalize(d.name), choices)
+            if d.typed {
+                if own != null and not nativeKept(choices, own) {
+                    return Err("Python dependency `${d.name}`: `${own.library}` replaces it, so `typed` says nothing; `native = false` keeps the Python package")
+                }
+                let _ = pyTypedBinding(d.name)?
+            }
             var depends = false
             for k in p.deps {
                 if k.0 == d.native {
@@ -169,6 +175,10 @@ internal fun pyReplaced(graph: Graph): Result<Bool, String> {
     return Ok(any and all)
 }
 
+// Dovy's typed binding of the package `name` (15.3).
+internal fun pyTypedBinding(name: String): Result<String, String> =
+    Ok(typedPackage(pyNormalize(name)) ?? return Err("Python dependency `$name`: Dovy has no typed binding of it, so leave `typed` out"))
+
 // What the project `i` of `graph` says of its Python packages (15.10):
 // `<package>=only`, `<package>=false`, `*=false`, and what the dependency
 // `native` names provides, `<package>=<library>:<module>:<facade>`.
@@ -182,6 +192,11 @@ internal fun nativeChoices(graph: Graph, i: Int): List<String> {
     }
     if not m.preferNative {
         out.add("*=false")
+    }
+    for d in m.pythonDependencies {
+        if d.typed {
+            out.add("${pyNormalize(d.name)}=typed")
+        }
     }
     for d in m.pythonDependencies {
         for k in graph.packages[i].deps {
@@ -278,6 +293,11 @@ internal fun pyEnvironment(
     }
     var locked = lockedTargets(pins, host)
     let full = updating or asked != recorded or pins.isEmpty
+    for d in all {
+        if d.git != null and not top.allowSource {
+            return Err("Python dependency `${d.name}` is built from a Git repository, which runs its code on this machine: write `allow-source = true` under [python] to let it")
+        }
+    }
     // A wheel recorded for `any` target fits them all.
     let missing =
         not locked.contains(target) and not locked.contains("any") and not forTarget(
@@ -303,13 +323,32 @@ internal fun pyEnvironment(
         } else {
             targets = [target]
         }
+        let commits = pyCommits(all, foreign, updating)?
         for t in targets {
-            let wanted = forTarget(all, t)
+            let wanted = forTarget(all, t).map { it.copied() }
             if wanted.isEmpty {
                 continue
             }
+            for d in wanted {
+                let c = commits[pyNormalize(d.name)]
+                if c != null {
+                    let file = gitWheel(root, d, c.0, c.1, python, version, uv, offline)?
+                    pyFits(d, file, t, host)?
+                    d.wheel = fileUrl(file)
+                }
+            }
             let found = if uv != null then uvResolve(uv, python, root, wanted, t, t == host, version, top.allowSource)? else pyResolve(tool, wanted, t, t == host, version, top.allowSource)?
-            for r in found {
+            for f in found {
+                var r = f
+                let from = commits[f.name]
+                if from != null {
+                    for d in all {
+                        if pyNormalize(d.name) == f.name {
+                            let parts = f.artifact.file.split("-")
+                            r = Resolved(f.name, if parts.count > 1 then parts[1] else f.version, "git+${d.git ?? ""}", Artifact(t, f.artifact.file, ""))
+                        }
+                    }
+                }
                 var entry: Foreign? = null
                 for p in pins {
                     if entry == null and p.name == r.name and p.version == r.version and p.source == r.source {
@@ -319,6 +358,10 @@ internal fun pyEnvironment(
                 var e = entry ?? Foreign("python", r.name, r.source)
                 if entry == null {
                     e.version = r.version
+                    if from != null {
+                        e.commit = from.0
+                        e.tag = from.1
+                    }
                     for d in all {
                         if pyNormalize(d.name) == r.name {
                             e.requires.add(pyRequested(d))
@@ -352,25 +395,28 @@ internal fun pyEnvironment(
         }
     }
     // What the target installs: each package with its wheel's hash.
-    var chosen: List<(String, String, String?)> = []
+    var chosen: List<PyChosen> = []
     for p in pins {
         let a = p.artifact(target)
         var hash: String? = null
-        if a != null {
+        if a != null and p.commit != null {
+            // Installed from the wheel built here.
+            hash = p.commit
+        } else if a != null {
             hash = a.sha256
         } else if p.artifacts.isEmpty and target == host {
             hash = p.sha256
         } else {
             continue
         }
-        chosen.add((p.name, p.version ?? "", hash))
+        chosen.add(PyChosen(p.name, p.version ?? "", hash, null))
     }
     if chosen.isEmpty {
         return Ok(null)
     }
     var lines: List<String> = []
     for c in chosen {
-        lines.add("${c.0}==${c.1} ${c.2 ?? ""}")
+        lines.add("${c.name}==${c.version} ${c.hash ?? ""}")
     }
     let summary = lines.join("\n")
     let wanted = forTarget(all, target)
@@ -382,7 +428,9 @@ internal fun pyEnvironment(
             if offline and not localOnly(wanted) {
                 return Err("the Python packages of dovy.lock are not installed, and installing them needs the network; run without --offline")
             }
-            pyInstall(pyUv(top.pyPip, wanted, offline)?, python, env, wanted, top.allowSource, chosen)?
+            let uv = pyUv(top.pyPip, wanted, offline)?
+            chosen = withWheels(chosen, pins, wanted, root, python, version, uv, target, offline)?
+            pyInstall(uv, python, env, wanted, top.allowSource, chosen)?
             match fs.writeText(marker, summary) {
                 Err(e) -> return Err("cannot write $marker: ${e.message}")
                 else   -> {}
@@ -400,6 +448,7 @@ internal fun pyEnvironment(
         }
         let uv = pyUv(top.pyPip, wanted, offline)?
         let tool = if uv != null then "" else toolPython(python, joinPath(pythonDir, "pip-$version"))?
+        chosen = withWheels(chosen, pins, wanted, root, python, version, uv, target, offline)?
         if fs.exists(site) {
             removeAll(site)
         }
@@ -481,11 +530,15 @@ internal fun localOnly(wanted: List<PyDep>): Bool {
         if i == null or not i.startsWith("file://") {
             return false
         }
+        let g = d.git
+        if g != null and not g.startsWith("file://") {
+            return false
+        }
     }
     return true
 }
 
-const PIP_QUIET: List<String> = ["--disable-pip-version-check", "--quiet", "--no-input"]
+internal const PIP_QUIET: List<String> = ["--disable-pip-version-check", "--quiet", "--no-input"]
 
 // Runs pip with the environment markers of `target` in place of the
 // machine's, so that the dependencies a package declares for that
@@ -498,7 +551,7 @@ internal class PyCommand(pub program: String) {
     pub var env: Map<String, String?> = [:]
 }
 
-fun pipCommand(tool: String, target: String?, version: String): PyCommand {
+internal fun pipCommand(tool: String, target: String?, version: String): PyCommand {
     let cmd = PyCommand(tool)
     cmd.args = ["-I", "-c", PIP_MAIN]
     let m = if target != null then pipMarkers(target) else null
@@ -608,15 +661,17 @@ internal fun indexArgs(args: inout List<String>, wanted: List<PyDep>) {
 }
 
 // Exactly the pinned packages, each with its hash.
-fun requirementsFile(args: inout List<String>, dir: String, chosen: List<(String, String, String?)>): Result<Unit, String> {
+fun requirementsFile(args: inout List<String>, dir: String, chosen: List<PyChosen>): Result<Unit, String> {
     var text = StringBuilder()
     var hashed = true
     for c in chosen {
-        let h = c.2
+        let w = c.wheel
+        let what = if w != null then "${c.name} @ $w" else "${c.name}==${c.version}"
+        let h = c.hash
         if h != null {
-            text.append("${c.0}==${c.1} --hash=sha256:$h\n")
+            text.append("$what --hash=sha256:$h\n")
         } else {
-            text.append("${c.0}==${c.1}\n")
+            text.append("$what\n")
             hashed = false
         }
     }
@@ -788,7 +843,7 @@ fun firstOf(s: String, a: String, b: String): Int {
 
 // A new environment at `env` with exactly the pinned packages, checked
 // against their hashes.
-fun pyInstall(uv: String?, python: String, env: String, wanted: List<PyDep>, allowSource: Bool, chosen: List<(String, String, String?)>): Result<Unit, String> {
+fun pyInstall(uv: String?, python: String, env: String, wanted: List<PyDep>, allowSource: Bool, chosen: List<PyChosen>): Result<Unit, String> {
     makeVenv(python, env)?
     let cmd = if uv != null then uvCommand(uv, ["pip", "install", "--python", envPython(env)]) else PyCommand(envPython(env))
     var args = cmd.args
@@ -834,7 +889,7 @@ fun standaloneTriple(target: String): String? = match target {
 }
 
 // `3.13.1` as numbers, or null when a part is not one.
-fun versionParts(full: String): List<Int>? {
+internal fun versionParts(full: String): List<Int>? {
     var out: List<Int> = []
     for p in full.split(".") {
         out.add(p.toInt() ?? return null)
@@ -842,7 +897,7 @@ fun versionParts(full: String): List<Int>? {
     return out
 }
 
-fun compareParts(a: List<Int>, b: List<Int>): Int {
+internal fun compareParts(a: List<Int>, b: List<Int>): Int {
     var i = 0
     while i < a.count and i < b.count {
         if a[i] != b[i] {
@@ -898,7 +953,7 @@ fun standaloneFile(source: String, version: String, triple: String): Result<(Str
 }
 
 // Where the cache keeps the bytes of `url` (`archive::fetch`).
-fun archivePath(url: String, cache: String): String = joinPath(joinPath(cache, "archives"), hexDigest(url.bytes()).__slice(0, 32))
+internal fun archivePath(url: String, cache: String): String = joinPath(joinPath(cache, "archives"), hexDigest(url.bytes()).__slice(0, 32))
 
 // The file holding the bytes at `url`, kept in `cache` by URL and reused,
 // with their SHA-256 as `sha256:<hex>` (`archive::fetch`).

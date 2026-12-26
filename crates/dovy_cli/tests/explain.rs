@@ -167,10 +167,21 @@ fun names(xs: List<Int>): Int {
     return n
 }
 
+// The loops run over lists the optimizer does not see: it computes one
+// over `[1, 2, 3]` whole, and nothing is left in it.
+@NoInline
+fun upTo(n: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 1..n {
+        out.add(i)
+    }
+    return out
+}
+
 fun main() {
-    print(pick([1, 2, 3], [0, 2]))
-    print(points([1, 2, 3]).count)
-    print(names([1, 2, 3, 4]))
+    print(pick(upTo(3), upTo(2)))
+    print(points(upTo(3)).count)
+    print(names(upTo(4)))
 }
 ";
 
@@ -228,7 +239,7 @@ fn report_lists_what_loops_keep_and_hot_functions_warn() {
     // Only the `@Hot` function warns.
     assert_eq!(err.matches("[perf-hot-loop]").count(), 2, "{err}");
     let run = Command::new(dir.join("release/loops")).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "4\n3\n1\n");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "5\n3\n1\n");
     // A dev build has no optimizer to report on, and does not warn.
     let out = dovy(&dir, &["build", "loops.dovy"]);
     assert!(out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("perf-hot-loop"));

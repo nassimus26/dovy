@@ -21,6 +21,10 @@ pub fun snappyDecode(block: Bytes): Result<Bytes, ParquetError> {
         }
         shift += 7
     }
+    // A copy of 64 bytes takes at least 2: no block gives 32 times itself.
+    if size > block.count * 32 {
+        return Err(ParquetError("a Snappy block of ${block.count} bytes claims $size"))
+    }
     let src = block.toList()
     var out = List<u8>()
     out.reserve(size)
@@ -47,6 +51,11 @@ pub fun snappyDecode(block: Bytes): Result<Bytes, ParquetError> {
             if at + n > block.count {
                 return Err(ParquetError("a Snappy literal is cut short"))
             }
+            // The room reserved is all there is: a block may hold more than
+            // the size it begins with.
+            if out.count + n > size {
+                return Err(ParquetError("a Snappy block gives more than the $size bytes it says"))
+            }
             out.__appendBytes(src, at, at + n)
             at += n
         } else {
@@ -70,6 +79,9 @@ pub fun snappyDecode(block: Bytes): Result<Bytes, ParquetError> {
             }
             if offset <= 0 or offset > out.count {
                 return Err(ParquetError("a Snappy copy reaches $offset bytes back, before the start"))
+            }
+            if out.count + n > size {
+                return Err(ParquetError("a Snappy block gives more than the $size bytes it says"))
             }
             let from = out.count - offset
             var k = 0

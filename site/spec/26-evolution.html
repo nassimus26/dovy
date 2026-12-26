@@ -166,7 +166,9 @@
 <ul>
 <li><strong>Design proposals.</strong> A change to the language, the standard library's stable API or the tool's interface is proposed as a written document in the language repository: motivation, design, alternatives considered, migration of existing code, and the conformance tests it adds.</li>
 <li><strong>Decision.</strong> Until 1.0, the project owner decides, and the decision log records each decision with its date. After 1.0, decisions are made by a core team named in the repository, in public, with a final comment period of two weeks.</li>
-<li><strong>Experiments.</strong> A proposal may ship first as <code>@Experimental</code>, enabled per package with <code>[experimental] features = [...]</code> in <code>dovy.toml</code>. An experimental feature is either stabilized or removed within four releases.</li>
+<li><strong>Experiments.</strong> A proposal may ship first as <code>@Experimental</code>, enabled per package with <code>[experimental] features = [...]</code> in <code>dovy.toml</code>. An API is marked <code>@Experimental("feature")</code>: calling it, building it or reading it is an error outside the project that declares it, unless the package lists the feature or what uses it is marked the same way. An experimental feature is either stabilized or removed within four releases.</li>
+</ul>
+<ul>
 <li><strong>The specification moves with the implementation.</strong> A change is complete only when the chapters, the conformance suite (25.10) and the decision log are updated in the same change.</li>
 </ul>
 <h2 id="266-security-process">26.6 Security process</h2>

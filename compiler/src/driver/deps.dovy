@@ -298,6 +298,15 @@ pub class AddRequest {
     pub var python: Bool = false
     pub var extras: List<String> = []
     pub var index: String? = null
+    // With Dovy's typed binding of it.
+    pub var typed: Bool = false
+    // The Python package, even where a library of Dovy's own replaces it.
+    pub var noNative: Bool = false
+    // A library of `[c-dependencies]` (15.2), maybe a port of vcpkg, and
+    // the header to import when it is not named as the library.
+    pub var c: Bool = false
+    pub var vcpkg: Bool = false
+    pub var header: String? = null
 }
 
 // The default key of a repository: its last path segment, as an
@@ -573,6 +582,12 @@ fun repositoryEntry(a: AddRequest, repo: String, offline: Bool): Result<(String,
 // around `start`, resolve, and lock; what to say. The manifest is left
 // as it was when the graph cannot be resolved.
 pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    if a.c or (a.repo ?? "").startsWith("c:") {
+        return addCDependency(start, a, offline)
+    }
+    if a.vcpkg or a.header != null {
+        return Err("--vcpkg and --header describe a C library; add it with --c")
+    }
     if a.go {
         return addGoDependency(start, a, offline)
     }
@@ -582,8 +597,8 @@ pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<Strin
     if a.python or (a.repo ?? "").startsWith("py:") {
         return addPythonDependency(start, a, offline)
     }
-    if not a.extras.isEmpty or a.index != null {
-        return Err("--extras and --index describe a Python package; add it with --python")
+    if not a.extras.isEmpty or a.index != null or a.typed or a.noNative {
+        return Err("--extras, --index, --typed and --no-native describe a Python package; add it with --python")
     }
     let root = findRoot(start)?
     let tomlPath = joinPath(root, "dovy.toml")

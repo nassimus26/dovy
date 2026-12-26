@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dovy_pkg::lock::Foreign;
-use dovy_pkg::manifest::{PyDep, py_name};
+use dovy_pkg::manifest::{PyDep, Select, py_name};
 use dovy_pkg::resolve::Graph;
 
 use crate::project::{DepOptions, Unit};
@@ -135,6 +135,15 @@ pub fn replaced(graph: &Graph) -> Result<bool, String> {
         any = true;
         let choices = native_choices(graph, i);
         let own = dovy_hir::native::of_package(&py_name(&d.name), &choices);
+        if d.typed {
+            if let Some(o) = own.filter(|o| !dovy_hir::native::kept(&choices, o)) {
+                return Err(format!(
+                    "Python dependency `{}`: `{}` replaces it, so `typed` says nothing; `native = false` keeps the Python package",
+                    d.name, o.library
+                ));
+            }
+            typed_binding(&d.name)?;
+        }
         match (d.native.as_deref(), own) {
             (Some("false"), _) => all = false,
             (Some(n), own)
@@ -158,6 +167,13 @@ pub fn replaced(graph: &Graph) -> Result<bool, String> {
         }
     }
     Ok(any && all)
+}
+
+/// Dovy's typed binding of the package `name` (15.3): the module it is
+/// for, and its own.
+fn typed_binding(name: &str) -> Result<(&'static str, &'static str), String> {
+    dovy_hir::native::typed_package(&py_name(name))
+        .ok_or_else(|| format!("Python dependency `{name}`: Dovy has no typed binding of it, so leave `typed` out"))
 }
 
 /// What the project `i` of `graph` says of its Python packages (15.10):
@@ -231,6 +247,12 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
     });
     let mut locked = locked_targets(&pins, &host);
     let full = update || asked != recorded || pins.is_empty();
+    if let Some(d) = all.iter().find(|d| d.git.is_some() && !config.allow_source) {
+        return Err(format!(
+            "Python dependency `{}` is built from a Git repository, which runs its code on this machine: write `allow-source = true` under [python] to let it",
+            d.name
+        ));
+    }
     // A wheel recorded for `any` target fits them all.
     let missing =
         !locked.contains(&target) && !locked.iter().any(|t| t == "any") && !for_target(&all, &target).is_empty();
@@ -255,16 +277,51 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
         } else {
             vec![target.clone()]
         };
+        // The commit of each package from Git: the locked one, unless
+        // `dovy update` moves it.
+        let mut commits: Vec<(String, String, Option<String>)> = Vec::new();
+        for d in &all {
+            let Some((url, select)) = &d.git else { continue };
+            let name = py_name(&d.name);
+            let known =
+                foreign.iter().find(|f| f.kind == "python" && f.name == name && f.requires.contains(&requested(d)));
+            let (commit, tag) = match known.and_then(|f| f.commit.clone().map(|c| (c, f.tag.clone()))) {
+                Some(k) if !update => k,
+                _ => {
+                    let what = format!("Python dependency `{}`", d.name);
+                    let newest = match select {
+                        Select::Newest => Some(Select::Tag(newest_tag(&what, url)?)),
+                        _ => None,
+                    };
+                    crate::cbuild::resolve(&what, url, newest.as_ref().unwrap_or(select), &git_cache())?
+                }
+            };
+            commits.push((name, commit, tag));
+        }
         for t in &targets {
-            let wanted = for_target(&all, t);
+            let mut wanted = for_target(&all, t);
             if wanted.is_empty() {
                 continue;
+            }
+            for d in wanted.iter_mut().filter(|d| d.git.is_some()) {
+                let name = py_name(&d.name);
+                let (_, commit, tag) = commits.iter().find(|c| c.0 == name).unwrap();
+                let file = git_wheel(root, d, commit, tag.as_deref(), &python, &version, uv.as_deref(), opts.offline)?;
+                fits(d, &file, t, &host)?;
+                d.wheel = Some(file_url(&file));
             }
             let found = match &uv {
                 Some(uv) => uv_resolve(uv, &python, root, &wanted, t, *t == host, &version, config.allow_source)?,
                 None => resolve(&tool, &wanted, t, *t == host, &version, config.allow_source)?,
             };
-            for (name, ver, source, artifact) in found {
+            for (name, mut ver, mut source, mut artifact) in found {
+                let git = commits.iter().find(|c| c.0 == name);
+                if git.is_some() {
+                    let d = all.iter().find(|d| py_name(&d.name) == name).unwrap();
+                    source = format!("git+{}", d.git.as_ref().map_or("", |g| &g.0));
+                    ver = artifact.file.split('-').nth(1).map(str::to_string);
+                    artifact.sha256.clear();
+                }
                 let entry = match pins.iter().position(|p| p.name == name && p.version == ver && p.source == source) {
                     Some(i) => &mut pins[i],
                     None => {
@@ -274,6 +331,8 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
                             source,
                             version: ver,
                             requires: all.iter().filter(|d| py_name(&d.name) == name).map(requested).collect(),
+                            tag: git.and_then(|g| g.2.clone()),
+                            commit: git.map(|g| g.1.clone()),
                             ..Default::default()
                         });
                         pins.last_mut().unwrap()
@@ -292,15 +351,17 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
         }
     }
     // What the target installs: each package with its wheel's hash.
-    let chosen: Vec<(String, String, Option<String>)> = pins
+    let mut chosen: Vec<Chosen> = pins
         .iter()
         .filter_map(|p| {
             let hash = match p.artifact(&target) {
+                // Installed from the wheel built here.
+                Some(_) if p.commit.is_some() => p.commit.clone(),
                 Some(a) => Some(a.sha256.clone()),
                 None if p.artifacts.is_empty() && target == host => p.sha256.clone(),
                 None => return None,
             };
-            Some((p.name.clone(), p.version.clone().unwrap_or_default(), hash))
+            Some(Chosen { name: p.name.clone(), version: p.version.clone().unwrap_or_default(), hash, wheel: None })
         })
         .collect();
     if chosen.is_empty() {
@@ -308,10 +369,24 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
     }
     let summary = chosen
         .iter()
-        .map(|(n, v, h)| format!("{n}=={v} {}", h.as_deref().unwrap_or("")))
+        .map(|c| format!("{}=={} {}", c.name, c.version, c.hash.as_deref().unwrap_or("")))
         .collect::<Vec<_>>()
         .join("\n");
     let wanted = for_target(&all, &target);
+    // The wheel of each package from Git, built when this machine has not.
+    let build = |chosen: &mut Vec<Chosen>, uv: Option<&Path>| -> Result<(), String> {
+        for p in pins.iter().filter(|p| p.commit.is_some()) {
+            let Some(c) = chosen.iter_mut().find(|c| c.name == p.name) else { continue };
+            let Some(d) = wanted.iter().find(|d| py_name(&d.name) == p.name) else { continue };
+            let commit = p.commit.as_deref().unwrap_or_default();
+            let file = git_wheel(root, d, commit, p.tag.as_deref(), &python, &version, uv, opts.offline)?;
+            fits(d, &file, &target, &host)?;
+            let bytes = std::fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+            c.hash = Some(dovy_pkg::hex_digest(&bytes));
+            c.wheel = Some(file_url(&file));
+        }
+        Ok(())
+    };
     if target == host {
         let env = root.join("target").join("python").join(&version);
         let marker = env.join("dovy-installed");
@@ -319,7 +394,9 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
             if opts.offline && !local_only(&wanted) {
                 return Err("the Python packages of dovy.lock are not installed, and installing them needs the network; run without --offline".into());
             }
-            install(uv(config, &wanted, opts)?.as_deref(), &python, &env, &wanted, config.allow_source, &chosen)?;
+            let uv = uv(config, &wanted, opts)?;
+            build(&mut chosen, uv.as_deref())?;
+            install(uv.as_deref(), &python, &env, &wanted, config.allow_source, &chosen)?;
             std::fs::write(&marker, &summary).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
         }
         let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
@@ -336,6 +413,7 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
             ));
         }
         let uv = uv(config, &wanted, opts)?;
+        build(&mut chosen, uv.as_deref())?;
         if site.exists() {
             std::fs::remove_dir_all(&site).map_err(|e| format!("cannot remove {}: {e}", site.display()))?;
         }
@@ -392,11 +470,21 @@ pub fn run(root: &Path, args: &[String], offline: bool) -> Result<i32, String> {
 }
 
 /// What `dovy add --python` is given.
+#[derive(Clone, Default)]
 pub struct AddPython {
     /// `pandas`, `pandas@2.2` or `pandas>=2.2,<3`.
     pub spec: String,
     pub extras: Vec<String>,
     pub index: Option<String>,
+    /// The repository it is built from, and what is taken of it.
+    pub git: Option<String>,
+    pub tag: Option<String>,
+    pub branch: Option<String>,
+    pub rev: Option<String>,
+    /// With Dovy's typed binding of it.
+    pub typed: bool,
+    /// The Python package, even where a library of Dovy's own replaces it.
+    pub no_native: bool,
 }
 
 /// The modules the installed package `name` gives, by the files it
@@ -425,6 +513,30 @@ fn usual_name(module: &str) -> Option<&'static str> {
 pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> {
     let toml_path = root.join("dovy.toml");
     let before = std::fs::read_to_string(&toml_path).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    let (name, asked) = spec_of(&a.spec);
+    let mut offered = String::new();
+    let mut a = a.clone();
+    if !a.no_native && a.git.is_none() && a.index.is_none() && a.extras.is_empty() {
+        let graph = crate::project::graph(root, &DepOptions { offline, ..Default::default() })?;
+        let choices = native_choices(&graph, 0);
+        let own =
+            dovy_hir::native::of_package(&py_name(name), &choices).filter(|n| !dovy_hir::native::kept(&choices, n));
+        match own {
+            // Its typed binding is of the Python package.
+            Some(_) if a.typed => a.no_native = true,
+            Some(own) => return add_native(&toml_path, &before, name, &asked, &own),
+            None => {}
+        }
+        // A package that says so itself is offered, not chosen.
+        let found = graph.packages[0]
+            .deps
+            .iter()
+            .find(|(_, at)| graph.packages[*at].manifest.provides.iter().any(|g| g.package == py_name(name)));
+        if let Some((key, _)) = found {
+            offered = format!("\n  native   `native = \"{key}\"` on its line takes {key}, which replaces it");
+        }
+    }
+    let a = &a;
     let lock_before = crate::lockfile::read(root);
     let undo = |toml: &str, lock: &Option<String>| {
         let _ = std::fs::write(&toml_path, toml);
@@ -441,8 +553,14 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
             return Err(e);
         }
     };
+    said.push_str(&offered);
     // The types: its own, else typeshed's when it has some.
-    let name = a.spec.split(|c: char| "@<>=!~ ".contains(c)).next().unwrap_or("").to_string();
+    let name = name.to_string();
+    let binding = typed_binding(&name).ok();
+    if let Some((_, own)) = binding.filter(|_| a.typed) {
+        said.push_str(&format!("\n  types    {own}, Dovy's typed binding"));
+        return Ok(said);
+    }
     let ask = |what: &str, name: &str| -> Result<bool, String> {
         let opts = DepOptions { offline, ..Default::default() };
         let graph = crate::project::graph(root, &opts)?;
@@ -451,11 +569,14 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
     };
     if ask("--typed", &name)? {
         said.push_str("\n  types    its own");
+    } else if a.git.is_some() {
+        // Its name says nothing of a package of PyPI's.
+        said.push_str("\n  types    read from its source, where it can be");
     } else if !py_name(&name).starts_with("types-") {
         let read = || std::fs::read_to_string(&toml_path).map_err(|e| format!("cannot read dovy.toml: {e}"));
         let (toml, lock) = (read()?, crate::lockfile::read(root));
         let stubs = format!("types-{}", py_name(&name));
-        let more = AddPython { spec: stubs.clone(), extras: Vec::new(), index: a.index.clone() };
+        let more = AddPython { spec: stubs.clone(), index: a.index.clone(), ..Default::default() };
         let found = add_entry(root, &toml, &more, offline).is_ok() && ask("--only-stubs", &stubs).unwrap_or(false);
         if found {
             said.push_str(&format!("\n  types    {stubs}, from typeshed"));
@@ -464,25 +585,100 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
             said.push_str("\n  types    read from its source, where it can be");
         }
     }
+    if let Some((_, own)) = binding {
+        said.push_str(&format!("\n           `typed = true` on its line takes {own}, Dovy's typed binding, instead"));
+    }
     Ok(said)
+}
+
+/// `pandas@2.2` or `pandas>=2`: the name, and the requirement.
+fn spec_of(spec: &str) -> (&str, String) {
+    let at = spec.find(|c: char| "@<>=!~ ".contains(c)).unwrap_or(spec.len());
+    let (name, rest) = spec.split_at(at);
+    (name, rest.strip_prefix('@').unwrap_or(rest).trim().to_string())
+}
+
+/// The package `name` where a library of Dovy's own replaces it (15.10):
+/// the entry that says so, and nothing installed.
+fn add_native(
+    toml_path: &Path,
+    before: &str,
+    name: &str,
+    asked: &str,
+    own: &dovy_hir::native::Native,
+) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
+    let table = doc
+        .entry("python-dependencies")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .ok_or("[python-dependencies] in dovy.toml is not a table")?;
+    if let Some(key) = table.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == py_name(name)) {
+        return Err(already(&key));
+    }
+    let mut t = toml_edit::InlineTable::new();
+    if !asked.is_empty() {
+        t.insert("version", asked.into());
+    }
+    t.insert("native", own.library.into());
+    let check: toml::Table = format!("x = {t}").parse().map_err(|e| format!("{e}"))?;
+    dovy_pkg::manifest::parse_py_dep(name, &check["x"])?;
+    table.insert(name, toml_edit::value(t));
+    std::fs::write(toml_path, doc.to_string()).map_err(|e| format!("cannot write dovy.toml: {e}"))?;
+    Ok(format!(
+        "Added python {name}, served by Dovy's own {}\n  native   {}; the Python package is installed only for a name it lacks\n  use      import py \"{}\"\n           `--no-native` takes the Python package instead",
+        own.library, own.facade, own.module
+    ))
+}
+
+fn already(key: &str) -> String {
+    format!("`{key}` is already a Python dependency; remove it first with `dovy remove --python {key}`")
 }
 
 fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<String, String> {
     let toml_path = root.join("dovy.toml");
     let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
-    let at = a.spec.find(|c: char| "@<>=!~ ".contains(c)).unwrap_or(a.spec.len());
-    let (name, rest) = a.spec.split_at(at);
-    let asked = rest.strip_prefix('@').unwrap_or(rest).trim().to_string();
+    let (name, asked) = spec_of(&a.spec);
     let taken = |t: &toml_edit::Item| {
         t.as_table_like().and_then(|t| t.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == py_name(name)))
     };
     if let Some(key) = doc.get("python-dependencies").and_then(taken) {
-        return Err(format!(
-            "`{key}` is already a Python dependency; remove it first with `dovy remove --python {key}`"
-        ));
+        return Err(already(&key));
+    }
+    if a.typed {
+        typed_binding(name)?;
+    }
+    if a.git.is_some() && !asked.is_empty() {
+        return Err("a package from Git takes `--tag`, `--branch` or `--rev`, not a version".into());
     }
     let entry = |version: &str| -> toml_edit::Item {
-        if a.extras.is_empty() && a.index.is_none() {
+        if let Some(git) = &a.git {
+            let mut t = toml_edit::InlineTable::new();
+            t.insert("git", git.as_str().into());
+            for (k, v) in [("tag", &a.tag), ("branch", &a.branch), ("rev", &a.rev)] {
+                if let Some(v) = v {
+                    t.insert(k, v.as_str().into());
+                }
+            }
+            // None given: the newest version tag, which is then written.
+            if a.tag.is_none() && a.branch.is_none() && a.rev.is_none() && !version.is_empty() && version != "*" {
+                t.insert("tag", version.into());
+            }
+            if !a.extras.is_empty() {
+                t.insert("extras", a.extras.iter().map(String::as_str).collect::<toml_edit::Array>().into());
+            }
+            if let Some(i) = &a.index {
+                t.insert("index", i.as_str().into());
+            }
+            if a.typed {
+                t.insert("typed", true.into());
+            }
+            if a.no_native {
+                t.insert("native", false.into());
+            }
+            return toml_edit::value(t);
+        }
+        if a.extras.is_empty() && a.index.is_none() && !a.typed && !a.no_native {
             return toml_edit::value(version);
         }
         let mut t = toml_edit::InlineTable::new();
@@ -492,6 +688,12 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
         }
         if let Some(i) = &a.index {
             t.insert("index", i.as_str().into());
+        }
+        if a.typed {
+            t.insert("typed", true.into());
+        }
+        if a.no_native {
+            t.insert("native", false.into());
         }
         toml_edit::value(t)
     };
@@ -531,7 +733,23 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
     // None asked for: from the version found on, in the manifest and in
     // what the lock file says was asked.
     let mut shown = asked;
-    if shown.is_empty() && !version.is_empty() {
+    if a.git.is_some() {
+        let own = foreign.iter().find(|f| f.kind == "python" && f.name == py_name(name)).cloned().unwrap_or_default();
+        if let (Some((url, Select::Newest)), Some(tag)) = (&dep.git, &own.tag) {
+            let now = requested(&PyDep { git: Some((url.clone(), Select::Tag(tag.clone()))), ..dep.clone() });
+            let was = requested(&dep);
+            for r in foreign.iter_mut().filter(|f| f.kind == "python").flat_map(|f| f.requires.iter_mut()) {
+                if *r == was {
+                    r.clone_from(&now);
+                }
+            }
+            table(&mut doc, "python-dependencies")?.insert(name, entry(tag));
+            write(&doc)?;
+            crate::lockfile::write(root, &dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&lock)?, &foreign))?;
+        }
+        let commit = own.commit.unwrap_or_default();
+        shown = format!("{version} from Git, commit {}", &commit[..commit.len().min(12)]);
+    } else if shown.is_empty() && !version.is_empty() {
         shown = format!(">={}", version.split('.').take(2).collect::<Vec<_>>().join("."));
         let (was, now) = (requested(&dep), requested(&PyDep { version: shown.clone(), ..dep.clone() }));
         for r in foreign.iter_mut().filter(|f| f.kind == "python").flat_map(|f| f.requires.iter_mut()) {
@@ -585,6 +803,10 @@ pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> 
     std::fs::write(&toml_path, doc.to_string()).map_err(|e| format!("cannot write dovy.toml: {e}"))?;
     let opts = DepOptions { offline, ..Default::default() };
     let done = crate::project::graph(root, &opts).and_then(|graph| {
+        if had.is_empty() {
+            // Nothing was installed: Dovy's own libraries served them all.
+            return Ok(());
+        }
         if requirements(&graph).is_empty() {
             // Nothing is asked for: the lock file and the environment hold
             // no package any more.
@@ -644,7 +866,146 @@ fn locked_targets(pins: &[Foreign], host: &str) -> Vec<String> {
 /// Whether every package comes from a `file://` index, which needs no
 /// network.
 fn local_only(wanted: &[PyDep]) -> bool {
-    wanted.iter().all(|d| d.index.as_deref().is_some_and(|i| i.starts_with("file://")))
+    wanted.iter().all(|d| {
+        d.index.as_deref().is_some_and(|i| i.starts_with("file://"))
+            && d.git.as_ref().is_none_or(|g| g.0.starts_with("file://"))
+    })
+}
+
+/// A package to install: its version and the hash of its file; for one
+/// from Git the commit, until its wheel is built here.
+struct Chosen {
+    name: String,
+    version: String,
+    hash: Option<String>,
+    wheel: Option<String>,
+}
+
+/// The newest tag of a repository that is a final version as Python writes
+/// them: `v1.4`, `2.0.1`, `2024.10.1.2`.
+fn newest_tag(what: &str, url: &str) -> Result<String, String> {
+    let refs = dovy_pkg::git::list_refs(url, &git_cache()).map_err(|e| format!("{what}: {e}"))?;
+    refs.iter()
+        .filter_map(|r| r.name.strip_prefix("refs/tags/"))
+        .filter_map(|t| {
+            let parts = t.strip_prefix('v').unwrap_or(t).split('.');
+            let mut v = parts.map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<_>>>()?;
+            // `1.0` is `1`.
+            while v.last() == Some(&0) {
+                v.pop();
+            }
+            Some((v, t))
+        })
+        .max()
+        .map(|(_, t)| t.to_string())
+        .ok_or_else(|| format!("{what}: {url} has no version tag; give `tag`, `branch` or `rev`"))
+}
+
+fn git_cache() -> PathBuf {
+    dovy_pkg::resolve::dovy_home().join("cache")
+}
+
+fn file_url(p: &Path) -> String {
+    let p = p.display().to_string().replace('\\', "/").replace('%', "%25").replace(' ', "%20").replace('#', "%23");
+    if p.starts_with('/') { format!("file://{p}") } else { format!("file:///{p}") }
+}
+
+/// Whether the wheel built here from a repository runs on `target`.
+fn fits(d: &PyDep, file: &Path, target: &str, host: &str) -> Result<(), String> {
+    if target == host || file.to_string_lossy().ends_with("-none-any.whl") {
+        return Ok(());
+    }
+    Err(format!(
+        "Python dependency `{}`: what is built here from its repository holds compiled code for {host}, not for {target}; \
+         restrict it with `targets = [\"{host}\"]`, or take it from an index",
+        d.name
+    ))
+}
+
+/// The wheel of `d` at `commit` of its repository, built once for the
+/// project with this interpreter.
+#[allow(clippy::too_many_arguments)]
+fn git_wheel(
+    root: &Path,
+    d: &PyDep,
+    commit: &str,
+    tag: Option<&str>,
+    python: &Path,
+    version: &str,
+    uv: Option<&Path>,
+    offline: bool,
+) -> Result<PathBuf, String> {
+    let ctx = |e: String| format!("Python dependency `{}`: {e}", d.name);
+    let (url, _) = d.git.as_ref().ok_or_else(|| ctx("it is not from a Git repository".into()))?;
+    let name = py_name(&d.name);
+    let base = root.join("target").join("python");
+    let dir = base.join("git").join(format!("{name}-{}-{version}", &commit[..commit.len().min(12)]));
+    let built = || {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "whl"))
+            .collect();
+        found.sort();
+        found.into_iter().next()
+    };
+    if let Some(p) = built() {
+        return Ok(p);
+    }
+    let cache = git_cache();
+    if !offline {
+        dovy_pkg::git::fetch(url, commit, &cache).map_err(ctx)?;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let (src, out) = (dir.join("src"), dir.join("out"));
+    dovy_pkg::git::checkout(url, commit, &cache, &src).map_err(ctx)?;
+    let mut cmd = match uv {
+        Some(uv) => {
+            let mut c = uv_command(uv, &["build", "--wheel", "--python"]);
+            c.arg(python).arg("--out-dir").arg(&out);
+            if offline {
+                c.arg("--offline");
+            }
+            c
+        }
+        None => {
+            let mut c = pip(&tool_python(python, &base.join(format!("pip-{version}")))?, None, version);
+            c.arg("wheel").args(QUIET).args(["--no-deps", "-w"]).arg(&out);
+            c
+        }
+    };
+    index_args(&mut cmd, std::slice::from_ref(d));
+    cmd.arg(&src);
+    // A version made from Git's tags cannot be read from these sources.
+    let own = match tag {
+        Some(t) => t.trim_start_matches('v').to_string(),
+        None => format!("0+g{}", &commit[..commit.len().min(7)]),
+    };
+    cmd.env("SETUPTOOLS_SCM_PRETEND_VERSION", own);
+    let done = cmd.output().map_err(|e| ctx(format!("cannot run the build of its wheel: {e}")))?;
+    let _ = std::fs::remove_dir_all(&src);
+    if !done.status.success() {
+        let _ = std::fs::remove_dir_all(&dir);
+        let why = String::from_utf8_lossy(&done.stderr).trim().to_string();
+        return Err(ctx(format!("its wheel could not be built from {url} at {commit}:\n{why}")));
+    }
+    // Out of `out` once whole, so that a build cut short is made again.
+    for e in std::fs::read_dir(&out).into_iter().flatten().flatten() {
+        let file = e.file_name().to_string_lossy().to_string();
+        if !file.ends_with(".whl") {
+            continue;
+        }
+        let called = py_name(file.split('-').next().unwrap_or_default());
+        if called != name {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(ctx(format!("the package of {url} is called `{called}`; name it so")));
+        }
+        std::fs::rename(e.path(), dir.join(&file)).map_err(|e| ctx(format!("cannot keep its wheel: {e}")))?;
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    built().ok_or_else(|| ctx(format!("the build of {url} gave no wheel")))
 }
 
 const QUIET: &[&str] = &["--disable-pip-version-check", "--quiet", "--no-input"];
@@ -757,17 +1118,21 @@ fn index_args(cmd: &mut Command, wanted: &[PyDep]) {
 }
 
 /// Exactly the pinned packages, each with its hash.
-fn requirements_file(cmd: &mut Command, dir: &Path, chosen: &[(String, String, Option<String>)]) -> Result<(), String> {
+fn requirements_file(cmd: &mut Command, dir: &Path, chosen: &[Chosen]) -> Result<(), String> {
     let mut text = String::new();
-    for (name, version, hash) in chosen {
-        match hash {
-            Some(h) => text.push_str(&format!("{name}=={version} --hash=sha256:{h}\n")),
-            None => text.push_str(&format!("{name}=={version}\n")),
+    for c in chosen {
+        match &c.wheel {
+            Some(w) => text.push_str(&format!("{} @ {w}", c.name)),
+            None => text.push_str(&format!("{}=={}", c.name, c.version)),
         }
+        if let Some(h) = &c.hash {
+            text.push_str(&format!(" --hash=sha256:{h}"));
+        }
+        text.push('\n');
     }
     let file = dir.join("dovy-requirements.txt");
     std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    if chosen.iter().all(|c| c.2.is_some()) {
+    if chosen.iter().all(|c| c.hash.is_some()) {
         cmd.arg("--require-hashes");
     }
     cmd.arg("--no-deps").arg("-r").arg(&file);
@@ -792,11 +1157,18 @@ const UV_ARCHIVES: &[(&str, &str, &str)] = &[
         "uv-x86_64-unknown-linux-musl",
         "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08",
     ),
+    ("windows-x64", "uv-x86_64-pc-windows-msvc", "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f"),
+    (
+        "windows-x64-gnu",
+        "uv-x86_64-pc-windows-msvc",
+        "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f",
+    ),
+    ("windows-arm64", "uv-aarch64-pc-windows-msvc", "8499027486706f43a068b484e8ff22cc2eafe84d9207da46de848832544ff404"),
 ];
 
 /// The uv that resolves and installs `wanted`, fetched once into `dovy`'s
 /// cache; none when pip does it: with `installer = "pip"`, on a machine uv
-/// has no `.tar.gz` for (Windows), and, while uv is not in the cache, when
+/// has no archive for (the BSDs), and, while uv is not in the cache, when
 /// nothing else needs the network (`--offline`, packages of a local index).
 fn uv(
     config: &dovy_pkg::manifest::PythonConfig,
@@ -815,21 +1187,51 @@ fn uv(
     let cache = dovy_pkg::resolve::dovy_home().join("cache");
     let version = UV.rsplit('/').next().unwrap_or_default();
     let dir = cache.join("tools").join(format!("{name}-{version}"));
-    let exe = dir.join("uv");
+    let exe = dir.join(if cfg!(windows) { "uv.exe" } else { "uv" });
     if exe.is_file() {
         return Ok(Some(exe));
     }
     if opts.offline || local_only(wanted) {
         return Ok(None);
     }
-    let url = format!("{UV}/{name}.tar.gz");
+    let url = format!("{UV}/{name}.{}", if cfg!(windows) { "zip" } else { "tar.gz" });
     let (bytes, sum) = dovy_pkg::archive::fetch(&url, &cache, false)?;
     if sum != format!("sha256:{sha}") {
         dovy_pkg::archive::forget(&url, &cache);
         return Err(format!("{url} has the checksum {sum}, but dovy expects sha256:{sha}"));
     }
-    dovy_pkg::archive::unpack(&url, &bytes, &dir)?;
+    if cfg!(windows) {
+        unzip(&url, &bytes, &dir)?;
+    } else {
+        dovy_pkg::archive::unpack(&url, &bytes, &dir)?;
+    }
     Ok(Some(exe))
+}
+
+/// Unpack uv's archive for Windows, a `.zip`, into `dir`, with the `tar`
+/// that Windows carries, which reads them: not one of the `PATH`, as Git's
+/// does not.
+fn unzip(url: &str, bytes: &[u8], dir: &Path) -> Result<(), String> {
+    let ctx = |e: String| format!("cannot unpack {url}: {e}");
+    let part = dir.with_extension(format!("part{}", std::process::id()));
+    std::fs::create_dir_all(&part).map_err(|e| ctx(e.to_string()))?;
+    let zip = part.join("archive.zip");
+    std::fs::write(&zip, bytes).map_err(|e| ctx(e.to_string()))?;
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let out = Command::new(Path::new(&windows).join("System32").join("tar.exe"))
+        .arg("-xf")
+        .arg(&zip)
+        .arg("-C")
+        .arg(&part)
+        .output()
+        .map_err(|e| ctx(e.to_string()))?;
+    let _ = std::fs::remove_file(&zip);
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&part);
+        return Err(ctx(String::from_utf8_lossy(&out.stderr).trim().to_string()));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::rename(&part, dir).map_err(|e| ctx(e.to_string()))
 }
 
 /// uv with a cache of `dovy`'s own, which every project shares, and none of
@@ -945,7 +1347,8 @@ fn uv_resolve(
                 best = Some((w, rank));
             }
         }
-        let file = best.map(|(w, _)| w).or_else(|| p.get("sdist"));
+        // `archive`: a wheel asked for by its URL.
+        let file = best.map(|(w, _)| w).or_else(|| p.get("sdist")).or_else(|| p.get("archive"));
         let file = file.ok_or_else(|| format!("uv found no file of the Python package {name} for {target}"))?;
         let sha256 = file
             .get("hashes")
@@ -1105,7 +1508,7 @@ fn install(
     env: &Path,
     wanted: &[PyDep],
     allow_source: bool,
-    chosen: &[(String, String, Option<String>)],
+    chosen: &[Chosen],
 ) -> Result<(), String> {
     make_venv(python, env)?;
     let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
@@ -1225,7 +1628,8 @@ pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
         dirs.splice(dirs.len() - 1..dirs.len() - 1, made);
     }
     let stubs: Vec<(String, PathBuf)> =
-        imported.into_iter().filter_map(|m| crate::pystubs::find(&m, &dirs).map(|p| (m, p))).collect();
+        imported.iter().filter_map(|m| crate::pystubs::find(m, &dirs).map(|p| (m.clone(), p))).collect();
+    let untyped = crate::pystubs::untyped(&imported, &stubs, site);
     if !stubs.is_empty() {
         let text = crate::pystubs::generate(&stubs).unwrap_or_else(|e| format!("// {e}\n"));
         if unit.file_scope.len() == unit.files.len() {
@@ -1244,7 +1648,7 @@ pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
         display: "<std>/python/environment.dovy".into(),
         path: PathBuf::from("<std>/python/environment.dovy"),
         text: format!(
-            "// Generated by `dovy`: where the program's Python packages are (chapter 12.11).\n\ninternal fun environment(): List<String> = [{paths}]\n\n// Whether the program is an extension module, which Python loads (15.3).\ninternal fun isExtension(): Bool = {}\n\n// The pinned interpreter in dovy's cache, or empty (12.11).\ninternal fun pythonHome(): String = \"{home}\"\n",
+            "// Generated by `dovy`: where the program's Python packages are (chapter 12.11).\n\ninternal fun environment(): List<String> = [{paths}]\n\n// Whether the program is an extension module, which Python loads (15.3).\ninternal fun isExtension(): Bool = {}\n\n// The pinned interpreter in dovy's cache, or empty (12.11).\ninternal fun pythonHome(): String = \"{home}\"\n{untyped}",
             unit.python_module.is_some()
         ),
         package,

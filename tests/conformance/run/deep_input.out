@@ -1,0 +1,22 @@
+100 deep
+json: read
+toml: read
+toml tables: read
+toml header: read
+toml key: read
+yaml: read
+yaml items: read
+xml: read
+100000 deep
+json: line 1, column 514: the document is nested more than 512 levels deep
+toml: line 1: nested more than 512 deep
+toml tables: line 1: nested more than 512 deep
+toml header: line 1: nested more than 512 deep
+toml key: line 1: nested more than 512 deep
+yaml: line 1: nested more than 512 deep
+yaml items: line 1: nested more than 512 deep
+xml: line 1: nested more than 512 deep
+{"data":{"one":1}}
+{"errors":[{"message":"nested more than 256 deep"}]}
+{"errors":[{"message":"nested more than 256 deep"}]}
+{"errors":[{"message":"the query selects more than 20000 fields"}]}

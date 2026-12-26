@@ -100,6 +100,13 @@ pub class QuicHandshake(
             return Ok(Unit)
         }
         while true {
+            let waiting = if level == QUIC_INITIAL { inInitial } else { inHandshake }
+            if waiting.count >= 4 {
+                let n = Int(waiting[1]) * 65536 + Int(waiting[2]) * 256 + Int(waiting[3])
+                if n > HANDSHAKE_MOST {
+                    return Err(protocol("a handshake message of $n bytes"))
+                }
+            }
             let message = next(level) ?? break
             let (kind, body) = message
             if isServer {
@@ -288,6 +295,9 @@ pub class QuicHandshake(
                 let data = In(exts.vec16())
                 if t == 16 {
                     alpn = In(data.vec16()).vec8().decodeUtf8()
+                    if not client.alpn.contains(alpn ?? "") {
+                        return Err(protocol("the server chose an application protocol the client did not offer"))
+                    }
                 } else if t == QUIC_TRANSPORT_PARAMETERS {
                     peerTransportParameters = data.take(data.left)
                 }
@@ -319,9 +329,7 @@ pub class QuicHandshake(
             }
             peerCertificates = chain
             if client.verify {
-                let given = client.roots
-                let roots = if given == null { systemRootsDescribed } else { describedRoots(given) }
-                verifiedChain = match described.verify(chain, roots, host = serverName) {
+                verifiedChain = match verifyFor(chain, client.roots, serverName) {
                     Ok(v) -> v
                     Err(e) -> return Err(TlsError(TlsErrorKind.Certificate, e.message))
                 }

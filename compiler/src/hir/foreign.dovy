@@ -6,7 +6,7 @@
 // `collect` and `check_c_structs` of crates/dovy_hir/src/foreign.rs of
 // the compiler written in Rust.
 
-import syntax.Kind
+import syntax.{Tree, Kind}
 import types.{Type, TypeKind, UNIT}
 
 // `name` with its article: "a `Ptr`", "an `Int`".
@@ -90,6 +90,9 @@ extend Collector {
             if hasAnnotation(spot.tree, spot.node, "Export") and not python {
                 self.exported(f, spot, at)
             }
+            if hasAnnotation(spot.tree, spot.node, "Interrupt") {
+                self.interrupt(f, spot, at)
+            }
             if not isForeignDecl(spot.tree, spot.node) {
                 continue
             }
@@ -110,6 +113,32 @@ extend Collector {
                 problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross from C", CROSSING_HELP)
             }
         }
+    }
+
+    // An `@Interrupt(line)` function (chapter 23.8): checked here, and run
+    // by the programs the other compiler builds for a microcontroller.
+    fun interrupt(f: Int, spot: Spot, at: Int) {
+        let def = program.funcs[f]
+        let free = def.kind == FuncKind.Free and def.generics.isEmpty and not isForeignDecl(spot.tree, spot.node)
+        if not free or not def.params.isEmpty or def.ret.kind != TypeKind.Unit or hasAnnotation(spot.tree, spot.node, "Export") {
+            problem(spot.file, spot.tree, at, "only a top-level function written in Dovy, with no parameter and no result, can be `@Interrupt`")
+            return
+        }
+        if not hasAnnotation(spot.tree, spot.node, "NoAlloc") or not hasAnnotation(spot.tree, spot.node, "NoSuspend") {
+            problem(spot.file, spot.tree, at, "`${def.name}` is `@Interrupt`, so it must be `@NoAlloc` and `@NoSuspend`", "it runs in the middle of any other code: write both, and the compiler proves them")
+            return
+        }
+        let line = interruptLine(spot.tree, spot.node)
+        if line < 0 or line >= 240 {
+            problem(spot.file, spot.tree, at, "an interrupt line is a number from 0 to 239", "write it as the chip's manual numbers it, like `@Interrupt(28)`")
+            return
+        }
+        let other = interrupts[line]
+        if other != null {
+            problem(spot.file, spot.tree, at, "`${program.funcs[other].name}` is the function of the interrupt line $line already")
+            return
+        }
+        interrupts[line] = f
     }
 
     // An `@Export` function: C calls it with values that cross.
@@ -140,4 +169,34 @@ extend Collector {
             exports.add(f)
         }
     }
+}
+
+// The line an `@Interrupt(line)` names, or -1.
+fun interruptLine(tree: Tree, decl: Int): Int {
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] == Kind.ANNOTATION {
+            let p = tree.child(a, Kind.PATH)
+            let args = tree.child(a, Kind.ARG_LIST)
+            if p >= 0 and args >= 0 and tree.textOf(p) == "Interrupt" {
+                var text = StringBuilder()
+                for c in tree.textOf(args).chars() {
+                    if not c.isWhitespace and c != '_' {
+                        text.appendChar(c)
+                    }
+                }
+                var line = text.build()
+                if line.startsWith("(") {
+                    line = line.drop(1)
+                }
+                if line.endsWith(")") {
+                    line = line.dropLast(1)
+                }
+                if line.startsWith("line=") {
+                    line = line.drop(5)
+                }
+                return line.toInt(10) ?? -1
+            }
+        }
+    }
+    return -1
 }

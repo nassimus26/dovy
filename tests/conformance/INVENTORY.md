@@ -24,7 +24,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.9 Nullable types *(Locked)* | none |
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | none |
-| 2.12 Type aliases | run/type_aliases.dovy, errors/type_aliases.dovy |
+| 2.12 Type aliases | run/alias_static.dovy, run/type_aliases.dovy, errors/type_aliases.dovy |
 | 2.13 Generics | run/method_type_arguments.dovy, run/type_param_defaults.dovy, errors/call_mistakes.dovy, errors/declaration_mistakes.dovy, errors/generic_grows_without_end.dovy |
 | 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, run/trait_extends_show.dovy, errors/primitive_operators.dovy, errors/some_types.dovy, errors/trait_value_not_shown.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_as_trait.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_nullable_elements.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
@@ -96,7 +96,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.2 Layout | none |
 | 10.3 Copies | run/field_assign_values.dovy |
 | 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy |
-| 10.5 Cycles | run/c_structs.dovy, errors/c_structs.dovy |
+| 10.5 Cycles | run/c_structs.dovy, run/http2_limits.dovy, errors/c_structs.dovy |
 | 10.6 Lifetime of resources | none |
 | 10.7 Safety guarantees | run/memory_safety.dovy, errors/memory_safety.dovy |
 | 10.8 `unsafe` | run/c_calls.dovy, run/simd_pointer.dovy, errors/c_calls.dovy, errors/memory_safety.dovy |
@@ -150,13 +150,13 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.9 GPU kernels and automatic differentiation | run/ml_conv_attention.dovy, run/ml_conv_chunks.dovy, run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/ml_norm.dovy, run/ml_tasks.dovy, run/ml_transformer.dovy, run/tensor_gru_gates.dovy |
 | 14.10 The layer library: PyTorch's breadth | run/ml_attention_fused.dovy |
 | 15.1 Overview | none |
-| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_fn_fields.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy, errors/report_ranges.dovy |
+| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_fn_fields.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_narrow.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy, errors/report_ranges.dovy |
 | 15.3 Python | none |
 | 15.4 Rust | none |
 | 15.5 Java | run/javalib_wire.dovy |
 | 15.6 C++ | run/cpp_callbacks.dovy, run/cpp_import.dovy, run/cpp_more.dovy, run/cpp_results.dovy, run/cpp_types.dovy, errors/cpp_callbacks.dovy, errors/cpp_import.dovy, errors/cpp_more.dovy, errors/cpp_results.dovy, errors/cpp_types.dovy |
 | 15.7 WebAssembly and JavaScript | none |
-| 15.8 Foreign calls and fibers | run/c_callbacks.dovy, run/c_calls.dovy |
+| 15.8 Foreign calls and fibers | run/c_callback_lock.dovy, run/c_callbacks.dovy, run/c_calls.dovy |
 | 15.9 Safety at the boundary | run/c_callback_failure.dovy |
 | 15.10 Native Dovy libraries first | none |
 | 15.11 Go | none |
@@ -174,18 +174,18 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.12 The porting kit | none |
 | 16.13 What Dovy maintains | none |
 | 17.1 Principles | run/wavefront.dovy |
-| 17.2 Modules | run/avro.dovy, run/avro_registry.dovy, run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/fs_rename_open.dovy, run/learn_models.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
+| 17.2 Modules | run/avro.dovy, run/avro_registry.dovy, run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/fs_rename_open.dovy, run/learn_models.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/os_batch_file.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/priority_order.dovy, run/sort_radix.dovy, run/sum_floats.dovy |
 | 17.4 Strings | run/append_parts.dovy, run/char_unicode.dovy, run/chars_cursor.dovy, run/collection_conversions.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_lookaround.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/string_search.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
-| 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_handler_failure.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_middleware_streams.dovy, run/http_proxy.dovy, run/http_server.dovy, run/http_shared_pool_tls.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
+| 17.5 A web service | run/http2.dovy, run/http2_limits.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_framing.dovy, run/http_handler_failure.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_middleware_streams.dovy, run/http_proxy.dovy, run/http_server.dovy, run/http_shared_pool_tls.dovy, run/http_slow_client.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/report_ranges.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
-| 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/crypto_bcrypt.dovy, run/https.dovy, run/quic.dovy, run/quic_keys.dovy, run/tls.dovy |
+| 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/crypto_bcrypt.dovy, run/https.dovy, run/quic.dovy, run/quic_hostile.dovy, run/quic_keys.dovy, run/tls.dovy, run/tls_between.dovy |
 | 17.9 Stability | none |
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/bytes_views.dovy, run/collections_cache_pressure.dovy, run/collections_weak_cache.dovy, run/fs_links_modes.dovy, run/fs_lock.dovy, run/fs_open_files.dovy, run/fs_remove_all.dovy, run/fs_stdin.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
 | 17.11 Reading what is not trusted | run/crypto_algorithms.dovy, run/der.dovy, run/keystore.dovy, run/net_dns.dovy, run/net_dns_encrypted.dovy, run/net_dnssec.dovy, run/os_run.dovy, run/tls_observe.dovy, run/x509_describe.dovy |
 | 17.12 Running programs | run/os_run_redirect.dovy, run/os_shutdown.dovy, run/os_signals.dovy, run/os_start.dovy, run/os_target.dovy |
-| 17.13 Archives | run/archive_tar.dovy |
+| 17.13 Archives | run/archive_tar.dovy, run/compress_limit.dovy |
 | 17.14 Images, sound and video | none |
 | 18.1 The `dovy` command | none |
 | 18.2 Diagnostics | none |
@@ -249,7 +249,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 23.5 WebAssembly | none |
 | 23.6 Build modes per target | none |
 | 23.7 Startup and footprint targets | none |
-| 23.8 Embedded and freestanding programs | none |
+| 23.8 Embedded and freestanding programs | run/board_elsewhere.dovy, errors/interrupt_effects.dovy, errors/interrupt_functions.dovy |
 | 23.9 Libraries, dynamic linking and plugins | none |
 | 23.10 Clusters | none |
 | 24.1 Validation | run/validation.dovy, run/validation_checks.dovy, run/validation_composed.dovy, run/validation_constraints.dovy, run/validation_decoders.dovy, run/validation_elements.dovy, run/validation_enforced.dovy, run/validation_functions.dovy, run/validation_messages.dovy, run/validation_own.dovy, run/validation_own_types.dovy, run/validation_rules.dovy, run/validation_whole.dovy, errors/validation.dovy, errors/validation_arguments.dovy, errors/validation_checks.dovy, errors/validation_constants.dovy, errors/validation_element_constants.dovy, errors/validation_elements.dovy, errors/validation_fields.dovy, errors/validation_function_constants.dovy, errors/validation_function_unknown.dovy, errors/validation_functions.dovy, errors/validation_groups.dovy, errors/validation_messages.dovy, errors/validation_own.dovy, errors/validation_own_values.dovy, errors/validation_rules.dovy |
@@ -351,4 +351,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 80% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-170 of 344 sections named; 155 programs name no section.
+171 of 344 sections named; 159 programs name no section.

@@ -1014,6 +1014,9 @@ pub class Collected(c: Collector) {
     // `bind` is a facade of Dovy's own library without it (15.10), or "".
     pub fun nativeGap(file: Int, bind: String, name: String): String = c.pkgs.nativeGap(file, bind, name)
 
+    // Whether the Python module `target` has a typed binding in `file`.
+    pub fun typedBinding(file: Int, target: String): Bool = c.pkgs.typedBinding(file, target)
+
     // The typed wrapper of the class `name` of the Python module `file`
     // imports under `module`, when its stub declares it (15.3).
     pub fun pythonClass(file: Int, module: String, name: String): ItemRef? {
@@ -1700,6 +1703,15 @@ pub class Collected(c: Collector) {
 
     // The `@Export` functions, which C may call.
     pub fun exports(): List<Int> = c.exports
+
+    // The `@Interrupt` functions, in the order of their lines.
+    pub fun interrupts(): List<Int> {
+        var out: List<Int> = []
+        for line in c.interrupts.keys.sorted() {
+            out.add(c.interrupts[line] ?? -1)
+        }
+        return out
+    }
 
     // Whether the `@Foreign` function `f` takes C's variable arguments:
     // its last parameter is `rest: c.Arg...`.

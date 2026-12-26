@@ -17,6 +17,7 @@
 import fs
 import os
 import toml
+import json
 import json.{JsonValue, JsonMember}
 
 const RS_GENERATOR: String = embed("rustbridge_gen.rs")
@@ -179,34 +180,47 @@ fun rsTool(name: String): String? {
     return if isFile(p) then p else null
 }
 
-// The toolchain a build uses: its `cargo` and `rustc`, run through rustup
-// (`rustup run RELEASE`) for a pinned release that is not the installed
-// one, and its version.
-internal class RsToolchain(pub cargo: String, pub rustc: String) {
-    pub var rustup: String = ""
-    pub var release: String = ""
-    pub var version: String = ""
-
-    // The program and the arguments before `args` that run `which`.
-    pub fun command(which: String, args: List<String>): (String, List<String>) {
-        if release == "" {
-            return (which, args)
+// The toolchain a build uses: its `cargo` and `rustc`, the installed ones
+// or a release in `dovy`'s cache, the machine it runs on as Rust names it,
+// and its version. A release in the cache has its `rustdoc` here, as its
+// `cargo` has to be told which compiler is its own.
+internal class RsToolchain(pub cargo: String, pub rustc: String, pub rustdoc: String, pub host: String, pub version: String) {
+    // `env` for its Cargo.
+    pub fun env(env: Map<String, String?>): Map<String, String?> {
+        if rustdoc == "" {
+            return env
         }
-        var all = ["run", release, baseName(which)]
-        for a in args {
-            all.add(a)
-        }
-        return (rustup, all)
+        var all = env
+        all["RUSTC"] = rustc
+        all["RUSTDOC"] = rustdoc
+        return all
     }
 
     // Cargo building the crates under `dir` once they are fetched. Their
     // build scripts and procedural macros run with it, so it has no
     // network and, on macOS, writes only there (12.11).
     pub fun confined(args: List<String>, dir: String): (String, List<String>) {
-        let (program, own) = command(cargo, args)
-        let all = sandboxed(prepended([program], own), dir, cargoState())
+        let all = sandboxed(prepended([cargo], args), dir, cargoState())
         return (all[0], all.drop(1))
     }
+
+    // Whether Cargo has to be told that it builds for `triple`.
+    pub fun cross(triple: String): Bool = not rsSameMachine(host, triple)
+
+    // Where the standard library of `triple` is, when it is there.
+    pub fun stdDir(triple: String): String? {
+        let o = os.run(rustc, ["--print", "target-libdir", "--target", triple]).ok() ?? return null
+        let dir = o.stdout.trim()
+        return if o.success and dir != "" and fs.isDirectory(dir) then dir else null
+    }
+}
+
+// Whether two triples name one machine: a Linux distribution gives its own
+// Rust a vendor of its own (`aarch64-alpine-linux-musl`).
+fun rsSameMachine(a: String, b: String): Bool {
+    let x = a.split("-")
+    let y = b.split("-")
+    return a == b or (a.contains("-linux-") and b.contains("-linux-") and x[0] == y[0] and x[x.count - 1] == y[y.count - 1])
 }
 
 // The files with which Cargo locks its cache and notes what it used, which
@@ -232,7 +246,7 @@ fun baseName(path: String): String {
     return path.__slice(start, path.byteCount)
 }
 
-fun rsMissing(): String = "`import rust` needs a Rust toolchain (cargo and rustc), which was not found; install it from https://rustup.rs, or name them with DOVY_CARGO and DOVY_RUSTC"
+fun rsMissing(): String = "`[rust] version = \"system\"` uses the installed Rust (cargo and rustc), which was not found; pin a release, such as `version = \"1.100.1\"`, for `dovy` to fetch it, or name them with DOVY_CARGO and DOVY_RUSTC"
 
 fun rsRun(program: String, args: List<String>, dir: String, env: Map<String, String?>, what: String): Result<String, String> {
     let out = match os.run(program, args, dir = dir, env = env) {
@@ -245,61 +259,274 @@ fun rsRun(program: String, args: List<String>, dir: String, env: Map<String, Str
     return Ok(out.stdout)
 }
 
-fun rsWith(tc: RsToolchain, which: String, args: List<String>, dir: String, env: Map<String, String?>, what: String): Result<String, String> {
-    let (program, all) = tc.command(which, args)
-    return rsRun(program, all, dir, env, what)
+fun rsWith(tc: RsToolchain, which: String, args: List<String>, dir: String, env: Map<String, String?>, what: String): Result<String, String> =
+    rsRun(which, args, dir, tc.env(env), what)
+
+// The release `dovy` fetches when no Rust is installed and none is pinned.
+const RS_RELEASE: String = "1.100.1"
+
+// Where Rust's releases are; `RUSTUP_DIST_SERVER` names a mirror, as for
+// rustup.
+const RS_DIST: String = "https://static.rust-lang.org"
+
+// The kind of the lock file's entry for the toolchain.
+const RS_TOOLCHAIN: String = "toolchain"
+
+// Whether the release `version` is what `[rust] version = "pin"` asks for:
+// `1.90` is any `1.90.x`.
+fun rsFits(version: String, pin: String): Bool = version == pin or version.startsWith("$pin.")
+
+fun rsField(text: String, key: String): String {
+    for l in text.lines() {
+        if l.startsWith(key) {
+            return l.__slice(key.byteCount, l.byteCount).trim()
+        }
+    }
+    return ""
 }
 
-// The toolchain for `[rust] version` (`toolchain`).
-internal fun rsToolchain(pinned: String?, triple: String, offline: Bool): Result<RsToolchain, String> {
-    let cargo = rsTool("cargo") ?? return Err(rsMissing())
-    let rustc = rsTool("rustc") ?? return Err(rsMissing())
-    let tc = RsToolchain(cargo, rustc)
-    let line = rsWith(tc, rustc, ["-V"], "", [:], "`rustc -V`")?
-    let words = line.split(" ").filter { it != "" }
-    let system = if words.count > 1 then words[1].trim() else ""
-    let p = pinned ?? "system"
-    if p == "system" or p == system {
-        tc.version = system
-    } else {
-        let rustup = rsTool("rustup") ?? return Err("[rust] version pins Rust $p, but the installed toolchain is $system and rustup, which would fetch $p, was not found; set `version = \"system\"` or `\"$system\"`")
-        let has = match os.run(rustup, ["run", p, "rustc", "-V"]) {
-            Ok(o) -> o.success
-            Err(_) -> false
-        }
-        if not has {
-            if offline {
-                return Err("Rust $p is not installed, and --offline does not fetch it")
-            }
-            rsRun(rustup, ["toolchain", "install", p, "--profile", "minimal", "--no-self-update"], "", [:], "fetching Rust $p")?
-        }
-        tc.rustup = rustup
-        tc.release = p
-        tc.version = p
+// The toolchain for `[rust] version` (`toolchain`): `"system"` is the
+// installed one; a release is the installed one when it is that release,
+// else the one in `dovy`'s cache, fetched when it is not there; none is the
+// installed one when there is one. A release that is fetched is recorded in
+// the lock file of the project at `root`.
+internal fun rsToolchain(pinned: String?, triple: String, offline: Bool, root: String): Result<RsToolchain, String> {
+    let cargo = rsTool("cargo")
+    let rustc = rsTool("rustc")
+    var installed: RsToolchain? = null
+    if cargo != null and rustc != null {
+        let text = rsRun(rustc, ["-vV"], "", [:], "`rustc -vV`")?
+        installed = RsToolchain(cargo, rustc, "", rsField(text, "host:"), rsField(text, "release:"))
     }
+    let system = installed
+    let pin = pinned ?? RS_RELEASE
+    let locked = rsLockedRelease(root, pin)
+    var chosen: RsToolchain? = null
+    if pinned == "system" and system == null {
+        return Err(rsMissing())
+    }
+    if system != null {
+        let same = if locked != null then locked.0 == system.version else true
+        if pinned == null or pinned == "system" or (rsFits(system.version, pin) and same) {
+            chosen = system
+        }
+    }
+    let first = chosen
+    let tc = if first != null then first else rsOwn(pin, locked, triple, offline, root)?
     let parts = tc.version.split(".")
     let minor = if parts.count > 1 then parts[1].toInt() ?? 0 else 0
     if not tc.version.startsWith("1.") or minor < RS_MIN_MINOR {
         return Err("`import rust` needs Rust 1.$RS_MIN_MINOR or newer; the toolchain is ${tc.version}")
     }
-    // The standard library of a target other than the host's.
-    if triple != os.target() {
-        var libdir = ""
-        let (prog, args) = tc.command(rustc, ["--print", "target-libdir", "--target", triple])
-        match os.run(prog, args) {
-            Ok(o) -> {
-                if o.success {
-                    libdir = o.stdout.trim()
-                }
-            }
-            Err(_) -> {}
-        }
-        if libdir == "" or not fs.isDirectory(libdir) {
-            let rustup = if tc.rustup != "" then tc.rustup else rsTool("rustup") ?? return Err("the Rust standard library for `$triple` is not installed, and rustup, which would fetch it, was not found")
-            rsRun(rustup, ["target", "add", "--toolchain", tc.version, triple], "", [:], "fetching Rust's standard library for $triple")?
+    // The installed one may lack the standard library of another target:
+    // the same release from the cache has it, and the machine stays as it is.
+    if tc.cross(triple) and tc.stdDir(triple) == null {
+        return match rsOwn(tc.version, locked, triple, offline, root) {
+            Ok(t) -> Ok(t)
+            Err(e) -> Err("the installed Rust ${tc.version} has no standard library for `$triple`, and dovy cannot fetch it: $e")
         }
     }
     return Ok(tc)
+}
+
+fun rsOwn(release: String, locked: (String, String)?, triple: String, offline: Bool, root: String): Result<RsToolchain, String> {
+    let (tc, sum) = cacheLocked { rsFetched(release, locked, triple, offline) }?
+    if root != "" {
+        rsKeepRelease(root, tc.version, sum)?
+    }
+    return Ok(tc)
+}
+
+// The release the lock file of the project at `root` holds for `pin`, and
+// the hash of its index.
+fun rsLockedRelease(root: String, pin: String): (String, String)? {
+    if root == "" {
+        return null
+    }
+    for f in parseForeign(readLockOf(root) ?? "").ok() ?? [] {
+        if f.kind == RS_TOOLCHAIN and f.name == "rust" {
+            let version = f.version ?? return null
+            let sum = f.sha256 ?? return null
+            return if rsFits(version, pin) then (version, sum) else null
+        }
+    }
+    return null
+}
+
+// Record the release `version` in the lock file of the project at `root`.
+fun rsKeepRelease(root: String, version: String, sum: String): Result<Unit, String> {
+    let old = readLockOf(root) ?? ""
+    let had = parseForeign(old)?
+    var foreign = had.filter { it.kind != RS_TOOLCHAIN or it.name != "rust" }
+    let f = Foreign(RS_TOOLCHAIN, "rust", "$RS_DIST/dist")
+    f.version = version
+    f.sha256 = sum
+    foreign.add(f)
+    let new = writeLock(parseLock(old)?, writeForeign(foreign))
+    if new != old {
+        writeLockOf(root, new)?
+    }
+    return Ok(Unit)
+}
+
+// The triple of this machine's own Rust: a static `dovy` made for musl
+// also runs where the C library is glibc.
+fun rsHost(): String {
+    let own = os.target()
+    let arch = own.split("-")[0]
+    if own.endsWith("-linux-musl") and not fs.exists("/lib/ld-musl-$arch.so.1") {
+        return own.replace("-musl", "-gnu")
+    }
+    return own
+}
+
+fun rsMade(dir: String, host: String, version: String): RsToolchain {
+    let bin = joinPath(dir, "bin")
+    let end = if WINDOWS then ".exe" else ""
+    return RsToolchain(joinPath(bin, "cargo$end"), joinPath(bin, "rustc$end"), joinPath(bin, "rustdoc$end"), host, version)
+}
+
+fun rsStdOf(dir: String, triple: String): String = joinPath(dir, "lib/rustlib/$triple/lib")
+
+// A Rust release in `dovy`'s cache, `~/.dovy/cache/rust/<version>-<host>`,
+// with the standard library of `triple`, and the hash of the release's
+// index. What is missing is downloaded from Rust's own server: the index of
+// the release, which has to be the one the lock file names, holds the hash
+// of every archive.
+fun rsFetched(release: String, locked: (String, String)?, triple: String, offline: Bool): Result<(RsToolchain, String), String> {
+    let host = rsHost()
+    let cache = joinPath(dovyHome(), "cache")
+    let store = joinPath(cache, "rust")
+    let asked = if locked != null then locked.0 else release
+    let there = joinPath(store, "$asked-$host")
+    let have = (fs.readText(joinPath(there, ".index")).ok() ?? "").trim()
+    let wantedSum = if locked != null then locked.1 else have
+    if have != "" and have == wantedSum and fs.isDirectory(rsStdOf(there, triple)) {
+        return Ok((rsMade(there, host, asked), have))
+    }
+    if offline {
+        return Err("Rust $asked for $triple is not in dovy's cache, and --offline does not fetch it")
+    }
+
+    var server = (os.env("RUSTUP_DIST_SERVER") ?? "").trim()
+    while server.endsWith("/") {
+        server = server.__slice(0, server.byteCount - 1)
+    }
+    if server == "" {
+        server = RS_DIST
+    }
+    let url = "$server/dist/channel-rust-$asked.toml"
+    let _ = fs.remove(archivePath(url, cache))
+    let (file, checksum) = match fetchArchive(url, cache, false) {
+        Ok(f) -> f
+        Err(e) -> return Err("Rust $asked: $e")
+    }
+    let text = fs.readText(file).ok() ?? ""
+    let _ = fs.remove(file)
+    let sum = checksum.replace("sha256:", "")
+    if locked != null and locked.1 != sum {
+        return Err("the index of Rust $asked has the SHA-256 $sum, but dovy.lock says ${locked.1}")
+    }
+    let index = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("the index of Rust $asked: ${e.message}")
+    }
+    let packages = index.get("pkg")
+    let version = (jsonStr(packages?.get("rust")?.get("version")) ?? "").split(" ")[0]
+    if not rsFits(version, asked) {
+        return Err("$url is not the index of Rust $asked")
+    }
+    let dir = joinPath(store, "$version-$host")
+    let ready = (fs.readText(joinPath(dir, ".index")).ok() ?? "").trim() == sum
+
+    // Made beside its place, which it takes once it is complete.
+    let staging = joinPath(store, ".$version-$host.partial")
+    removeTree(staging)
+    let root = if ready then dir else joinPath(staging, "rust")
+    var parts: List<(String, String)> = if ready then [] else [("rustc", host), ("cargo", host), ("rust-std", host)]
+    if triple != host and not fs.isDirectory(rsStdOf(root, triple)) {
+        parts.add(("rust-std", triple))
+    }
+    let done = rsInstall(parts, packages, version, server, cache, staging, root)
+    if done.ok() == null {
+        removeTree(staging)
+        done?
+    }
+    if not ready {
+        removeTree(dir)
+        let put = match fs.writeText(joinPath(root, ".index"), sum) {
+            Ok(_) -> fs.rename(root, dir)
+            Err(e) -> Err(e)
+        }
+        match put {
+            Err(e) -> return Err("cannot write $dir: ${e.message}")
+            else -> {}
+        }
+    }
+    removeTree(staging)
+    return Ok((rsMade(dir, host, version), sum))
+}
+
+fun rsInstall(parts: List<(String, String)>, packages: JsonValue?, version: String, server: String, cache: String, staging: String, root: String): Result<Unit, String> {
+    for (name, target) in parts {
+        let part = packages?.get(name)?.get("target")?.get(target)
+        let given = jsonStr(part?.get("url"))
+        let hash = jsonStr(part?.get("hash"))
+        if given == null or hash == null {
+            return Err(if name == "rust-std" then "Rust $version has no standard library for `$target`" else "Rust $version has no `$name` for this machine ($target)")
+        }
+        let from = if given.startsWith(RS_DIST) then server + given.__slice(RS_DIST.byteCount, given.byteCount) else given
+        let _ = fs.stderr().writeLine("Downloading $from")
+        let (file, got) = fetchArchive(from, cache, false)?
+        if got != "sha256:$hash" {
+            let _ = fs.remove(file)
+            return Err("$from has the checksum $got, but Rust's index says sha256:$hash")
+        }
+        let unpacked = joinPath(staging, "part")
+        removeTree(unpacked)
+        let out = rsUnpack(from, file, unpacked)
+        let _ = fs.remove(file)
+        out?
+        let inner = if name == "rust-std" then "rust-std-$target" else name
+        match rsMergeTree(joinPath(unpacked, inner), root) {
+            Err(e) -> return Err("cannot install $from: ${e.message}")
+            else -> {}
+        }
+    }
+    return Ok(Unit)
+}
+
+// Unpack a part of Rust, whose hash was checked, into `dest`. The
+// system's `tar` reads it as a stream; without one it is read whole, which
+// takes several times its size in memory.
+fun rsUnpack(url: String, file: String, dest: String): Result<Unit, String> {
+    let raw = "$dest.raw"
+    removeTree(raw)
+    if fs.createDir(raw, parents = true).ok() != null {
+        let o = os.run("tar", ["-xzf", file, "-C", raw]).ok()
+        let tops = fs.list(raw).ok() ?? []
+        if o != null and o.success and tops.count == 1 and fs.rename(joinPath(raw, tops[0]), dest).ok() != null {
+            removeTree(raw)
+            return Ok(Unit)
+        }
+    }
+    removeTree(raw)
+    return unpackArchive(url, file, dest)
+}
+
+// Move what is under `from` into `to`, their common directories merged.
+fun rsMergeTree(from: String, to: String): Result<Unit, fs.IoError> {
+    fs.createDir(to, parents = true)?
+    for name in fs.list(from)? {
+        let at = joinPath(from, name)
+        let dest = joinPath(to, name)
+        if fs.isDirectory(at) and fs.isDirectory(dest) {
+            rsMergeTree(at, dest)?
+        } else {
+            fs.rename(at, dest)?
+        }
+    }
+    return Ok(Unit)
 }
 
 // A TOML key: bare when it can be.
@@ -392,6 +619,75 @@ fun rsOwnEntry(deps: List<(String, JsonValue)>, name: String, feature: String): 
 }
 
 // Whether version 1 of the crate `name` is in the graph Cargo resolved.
+// The crates the program holds, for its bill of materials: `name version
+// licence` by tabs, one a line.
+const RS_CRATES: String = "crates.txt"
+
+fun rsItems(v: JsonValue?): List<JsonValue> = match v {
+    JsonValue.Array(xs) -> xs
+    else -> []
+}
+
+// The crates of a `cargo metadata` whose code the bridge links, sorted: not
+// the procedural macros and what only build scripts and tests use, which
+// run on the machine that builds (`linked_crates`).
+fun rsLinkedCrates(metadata: String): Result<String, String> {
+    let doc = match json.parse(metadata) {
+        Ok(d) -> d
+        Err(e) -> return Err("`cargo metadata`: ${e.message}")
+    }
+    var packages: Map<String, JsonValue> = [:]
+    for p in rsItems(doc.get("packages")) {
+        packages[jsonStr(p.get("id")) ?? ""] = p
+    }
+    let resolve = doc.get("resolve")
+    var nodes: Map<String, JsonValue> = [:]
+    for n in rsItems(resolve?.get("nodes")) {
+        nodes[jsonStr(n.get("id")) ?? ""] = n
+    }
+    var seen: Set<String> = []
+    var todo = [jsonStr(resolve?.get("root")) ?? ""]
+    var out: List<String> = []
+    while not todo.isEmpty {
+        let id = todo[todo.count - 1]
+        todo = todo.take(todo.count - 1)
+        let p = packages[id] ?? continue
+        if seen.contains(id) {
+            continue
+        }
+        seen.add(id)
+        if rsItems(p.get("targets")).any({ t -> rsItems(t.get("kind")).any({ k -> jsonStr(k) == "proc-macro" }) }) {
+            continue
+        }
+        let name = jsonStr(p.get("name")) ?? ""
+        if name != RS_BRIDGE {
+            out.add("$name\t${jsonStr(p.get("version")) ?? ""}\t${(jsonStr(p.get("license")) ?? "").replace("/", " OR ")}\n")
+        }
+        for d in rsItems(nodes[id]?.get("deps")) {
+            if rsItems(d.get("dep_kinds")).any({ k -> jsonStr(k.get("kind")) == null }) {
+                todo.add(jsonStr(d.get("pkg")) ?? "")
+            }
+        }
+    }
+    return Ok(out.sorted().join(""))
+}
+
+// The licences of the crates the program of `unit` holds, by `name
+// version`; none when it imports none (`crates`).
+internal fun rsCrates(unit: BuildUnit): Map<String, String> {
+    var out: Map<String, String> = [:]
+    if not unit.files.any({ f -> f.package == "std.rustbridge" or f.package.endsWith(".std.rustbridge") }) {
+        return out
+    }
+    for l in (fs.readText(joinPath(joinPath(unit.outDir, "rust"), RS_CRATES)).ok() ?? "").lines() {
+        let parts = l.split("\t")
+        if parts.count == 3 {
+            out["${parts[0]} ${parts[1]}"] = parts[2]
+        }
+    }
+    return out
+}
+
 fun rsUses(graph: String, name: String): Bool = graph.contains("{\"name\":\"$name\",\"version\":\"1.")
 
 // The packages of a `Cargo.lock` as the `rust` entries of `dovy.lock`
@@ -577,8 +873,8 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     let shown = shownOf(unit.files[first])
     let wrap = "$shown: `import rust`: "
     let triple = unit.target
-    if triple.contains("msvc") or triple.contains("windows") or triple.contains("wasm") or (triple.contains("apple") and not (triple.contains("darwin") and os.target().contains("darwin"))) {
-        return Err("${wrap}Rust crates are not linked into programs for `$triple` yet: this release links them for Linux, the BSDs and, on a Mac, macOS (chapter 15.4)")
+    if triple.contains("wasm") or (triple.contains("apple") and not (triple.contains("darwin") and os.target().contains("darwin"))) {
+        return Err("${wrap}Rust crates are not linked into programs for `$triple` yet: this release links them for Linux, Windows, the BSDs and, on a Mac, macOS (chapter 15.4)")
     }
 
     // The crates: the root project's entry wins over a dependency's; the
@@ -652,7 +948,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         crateOf[t] = k
     }
 
-    let tc = match rsToolchain(pinned, triple, unit.offline) {
+    let tc = match rsToolchain(pinned, triple, unit.offline, root) {
         Ok(t) -> t
         Err(e) -> return Err("$wrap$e")
     }
@@ -660,8 +956,25 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     let bridge = joinPath(dir, "bridge")
     let targetDir = joinPath(dir, "target")
     let genDir = joinPath(dir, "gen")
-    let cross = triple != os.target()
-    let env: Map<String, String?> = ["CARGO_TARGET_DIR": targetDir, "RUSTFLAGS": null]
+    let cross = tc.cross(triple)
+    var env = tc.env(["CARGO_TARGET_DIR": targetDir, "RUSTFLAGS": null])
+    // What makes the C code of a crate's build script build for another
+    // machine, as the `cc` and `cmake` crates read it (`target_c_env`).
+    let ctc = toolchainFor(triple)?
+    let cFlags = ctc.targetFlags().join(" ")
+    let forTarget = triple.replace("-", "_")
+    for (k, v) in ctc.buildEnv() {
+        if k == "CC" or k == "CXX" {
+            // The compiler alone, since its path may hold spaces, and its
+            // flags apart, before those the user gives for this target.
+            let alone = if v.endsWith(cFlags) then v.__slice(0, v.byteCount - cFlags.byteCount).trimEnd() else v
+            let own = if k == "CC" then "CFLAGS_$forTarget" else "CXXFLAGS_$forTarget"
+            env["${k}_$forTarget"] = alone
+            env[own] = "$cFlags ${os.env(own) ?? ""}".trim()
+        } else if k != "LDFLAGS" {
+            env["${k}_$forTarget"] = v
+        }
+    }
     let offlineArgs: List<String> = if unit.offline then ["--offline"] else []
 
     let manifestText = rsBridgeManifest(deps)
@@ -671,7 +984,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         wanted.add((t, bindingPackage("rust", t)))
     }
     wanted.sortBy { it.0 }
-    let object = joinPath(dir, "dovyrs.o")
+    let object = joinPath(dir, if triple.contains("windows") then "dovyrs.lib" else "dovyrs.o")
     var shownWanted = StringBuilder()
     shownWanted.append("[")
     var k = 0
@@ -688,13 +1001,13 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     let shownListed = listed.map { "${it.0}=${it.1}" }
     let stampText = "${rsHash(RS_GENERATOR)}\n${tc.version} $triple\n$manifestText\n${rsHash(lock)}\n${local.build()}\n${shownWanted.build()}\n${shownListed.join("\n")}\n$uses"
     let stamp = joinPath(dir, "stamp")
-    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(object)
+    let libsFile = joinPath(dir, "native-libs.txt")
+    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(object) and isFile(libsFile) and isFile(joinPath(dir, RS_CRATES))
     for (_, p) in wanted {
         if not isFile(joinPath(dir, "$p.dovy")) {
             fresh = false
         }
     }
-    let libsFile = joinPath(dir, "native-libs")
     if not fresh {
         let _ = fs.remove(stamp)
         rsWriteIfChanged(joinPath(bridge, "Cargo.toml"), manifestText)?
@@ -733,6 +1046,13 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
                 else -> {}
             }
         }
+        // What the bill of materials lists (18.12).
+        let (listProg, listArgs) = tc.confined(["metadata", "--format-version", "1", "--locked", "--filter-platform", triple, "--offline"], dir)
+        let shown = match rsRun(listProg, listArgs, bridge, env, "`cargo metadata`") {
+            Ok(g) -> g
+            Err(e) -> return Err("$wrap$e")
+        }
+        rsWriteIfChanged(joinPath(dir, RS_CRATES), rsLinkedCrates(shown)?)?
         // Each imported crate's API, as rustdoc's JSON.
         var docs: Map<String, String> = [:]
         var docEnv = env
@@ -811,11 +1131,11 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         rsWriteIfChanged(libRs, code)?
         // The bridge, as a static library. Without colors, whatever
         // `CARGO_TERM_COLOR` says: a line of the output is read below.
-        var buildArgs = ["rustc", "--color", "never", "--locked", "--release", "--lib", "--offline"]
+        var buildArgs = ["rustc", "--color", "never", "--message-format", "json-render-diagnostics", "--locked", "--release", "--lib", "--offline"]
         if cross {
             buildArgs = rsCat(buildArgs, ["--target", triple])
         }
-        buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs"])
+        buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs", "--emit=llvm-ir=${joinPath(dir, "bridge.ll")}"])
         let (prog, all) = tc.confined(buildArgs, dir)
         var built = match os.run(prog, all, dir = bridge, env = env) {
             Ok(o) -> o
@@ -855,27 +1175,31 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             let why = if built.stderr.contains("custom build command") then "\nnote: the build scripts of crates run with no network (12.11)" else ""
             return Err("${wrap}building the Rust crates failed:\n${built.stderr.trimEnd()}$why")
         }
-        var native = ""
-        for l in built.stderr.lines() {
-            let at = l.__find("native-static-libs:", 0)
-            if native == "" and at >= 0 {
-                native = l.__slice(at + 19, l.byteCount).trim()
-            }
-        }
-        let libDir = if cross then joinPath(joinPath(targetDir, triple), "release") else joinPath(targetDir, "release")
-        match rsPrelink(joinPath(libDir, "lib$RS_BRIDGE.a"), object, triple, cross, code) {
+        // Again, now that the code Rust made of each function is known: the
+        // simplest are called without the bridge's care (`leaves`).
+        match rsRun(genExe, rsCat(genArgs, ["-built", joinPath(dir, "bridge.ll")]), "", [:], "the Rust bridge generator") {
             Err(e) -> return Err("$wrap$e")
             else -> {}
         }
-        rsWriteIfChanged(libsFile, native)?
+        var named = ""
+        for l in built.stderr.lines() {
+            let at = l.__find("native-static-libs:", 0)
+            if named == "" and at >= 0 {
+                named = l.__slice(at + 19, l.byteCount).trim()
+            }
+        }
+        let libDir = if cross then joinPath(joinPath(targetDir, triple), "release") else joinPath(targetDir, "release")
+        let native = rsNativeLibs(named, built.stdout, triple)
+        let archive = if triple.contains("msvc") then "$RS_BRIDGE.lib" else "lib$RS_BRIDGE.a"
+        match rsPrelink(joinPath(libDir, archive), object, triple, code) {
+            Err(e) -> return Err("$wrap$e")
+            else -> {}
+        }
+        rsWriteIfChanged(libsFile, native.join("\n"))?
         // Rust carries the unwinder a static musl program links; a system
         // often has none of that name.
-        if native.split(" ").contains("-lunwind") {
-            let (prog, args) = tc.command(tc.rustc, ["--print", "target-libdir", "--target", triple])
-            let libdir = match os.run(prog, args) {
-                Ok(o) -> o.stdout.trim()
-                Err(_) -> ""
-            }
+        if native.contains("-lunwind") {
+            let libdir = tc.stdDir(triple) ?? ""
             let from = joinPath(joinPath(libdir, "self-contained"), RS_UNWINDER)
             if libdir != "" and fs.exists(from) {
                 let bytes = match fs.readBytes(from) {
@@ -926,15 +1250,52 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     }
     unit.cLibs.link.add(object)
     let native = fs.readText(libsFile).ok() ?? ""
-    for l in native.split(" ") {
-        // The C library and its start files are the linker's own.
-        if l.trim() == "-lunwind" and fs.exists(joinPath(dir, RS_UNWINDER)) {
+    for l in native.lines() {
+        if l == "-lunwind" and fs.exists(joinPath(dir, RS_UNWINDER)) {
             unit.cLibs.link.add(joinPath(dir, RS_UNWINDER))
-        } else if l != "" and l != "-lc" {
-            unit.cLibs.link.add(l.trim())
+        } else if l != "" {
+            unit.cLibs.link.add(l)
         }
     }
     return Ok(Unit)
+}
+
+// What the program links for the crates: the libraries `rustc` names, after
+// the directories where the crates' build scripts, in Cargo's messages, say
+// they are. The C library, its start files and the compiler's own are the
+// linker's (`native_libs`).
+fun rsNativeLibs(named: String, messages: String, triple: String): List<String> {
+    var out: List<String> = []
+    for l in messages.lines() {
+        if not l.contains("\"build-script-executed\"") {
+            continue
+        }
+        let m = json.parse(l).ok()
+        for p in rsItems(m?.get("linked_paths")) {
+            let whole = jsonStr(p) ?? ""
+            let at = whole.__find("=", 0)
+            let kind = if at < 0 then "" else whole.__slice(0, at)
+            if whole == "" or ["dependency", "crate", "framework"].contains(kind) {
+                continue
+            }
+            let dir = if kind == "native" or kind == "all" then whole.__slice(at + 1, whole.byteCount) else whole
+            if not out.contains("-L$dir") {
+                out.add("-L$dir")
+            }
+        }
+    }
+    let mingw = triple.endsWith("windows-gnu")
+    let own = ["-lgcc", "-lgcc_eh", "-lgcc_s", "-lmingw32", "-lmingwex", "-lmsvcrt", "-lucrt", "-l:libpthread.a"]
+    for word in named.split(" ") {
+        var l = word.trim()
+        if triple.contains("windows") and l.endsWith(".lib") and not l.contains("/") and not l.contains("\\") {
+            l = "-l${l.__slice(0, l.byteCount - 4)}"
+        }
+        if l != "" and l != "-lc" and not l.startsWith("/defaultlib:") and not (mingw and own.contains(l)) {
+            out.add(l)
+        }
+    }
+    return out
 }
 
 // The generic functions of Rust crates that the program uses, a line
@@ -1151,7 +1512,7 @@ fun rsExported(code: String): List<String> {
     return names
 }
 
-fun rsPrelink(archive: String, object: String, triple: String, cross: Bool, code: String): Result<Unit, String> {
+fun rsPrelink(archive: String, object: String, triple: String, code: String): Result<Unit, String> {
     if triple.contains("apple") {
         // Apple's linker hides what the list does not name. It also takes
         // the list as what is needed: only the archive's members the bridge
@@ -1172,13 +1533,34 @@ fun rsPrelink(archive: String, object: String, triple: String, cross: Bool, code
         rsRun(os.env("DOVY_LINKER") ?? "cc", ["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbols_list,$list", archive, "-o", object], "", [:], "linking the Rust bridge")?
         return Ok(Unit)
     }
-    let whole = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.whole.o" else "$object.whole.o"
-    if cross {
-        rsRun("clang", ["--target=$triple", "-fuse-ld=lld", "-nostdlib", "-Wl,-r", "-Wl,--whole-archive", archive, "-Wl,--no-whole-archive", "-o", whole], "", [:], "linking the Rust bridge")?
-    } else {
-        rsRun(os.env("DOVY_LD") ?? "ld", ["-r", "--whole-archive", archive, "--no-whole-archive", "-o", whole], "", [:], "linking the Rust bridge")?
+    if triple.contains("windows") {
+        // COFF has no relocatable link: the archive itself, of which the
+        // linker takes what the program reaches. The runtime holds no copy
+        // of Rust's standard library, so the bridge's is the only one. It
+        // has the function MinGW's unwinder asks what to do with a panic,
+        // by the same name, which does nothing: the bridge's is renamed.
+        if triple.endsWith("windows-gnu") {
+            let ctc = toolchainFor(triple)?
+            let tool = os.env("DOVY_OBJCOPY") ?? ctc.llvm("llvm-objcopy")?
+            rsRun(tool, ["--redefine-sym", "rust_eh_personality=dovyrs_eh_personality", archive, object], "", [:], "hiding the Rust bridge's standard library")?
+            return Ok(Unit)
+        }
+        let bytes = match fs.readBytes(archive) {
+            Ok(b) -> b
+            Err(e) -> return Err("cannot copy $archive: ${e.message}")
+        }
+        match fs.writeBytes(object, bytes) {
+            Err(e) -> return Err("cannot copy $archive: ${e.message}")
+            else -> {}
+        }
+        return Ok(Unit)
     }
-    let objcopy = os.env("DOVY_OBJCOPY") ?? (if cross then "llvm-objcopy" else "objcopy")
+    let whole = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.whole.o" else "$object.whole.o"
+    // For another machine, LLVM's tools, which read any target's objects.
+    let tc = toolchainFor(triple)?
+    let ld = os.env("DOVY_LD") ?? (if tc.cross then tc.llvm("ld.lld")? else "ld")
+    rsRun(ld, ["-r", "--whole-archive", archive, "--no-whole-archive", "-o", whole], "", [:], "linking the Rust bridge")?
+    let objcopy = os.env("DOVY_OBJCOPY") ?? (if tc.cross then tc.llvm("llvm-objcopy")? else "objcopy")
     rsRun(objcopy, ["-w", "--keep-global-symbol=dovyrs_*", "--redefine-sym", "DW.ref.rust_eh_personality=DW.ref.dovyrs_eh_personality", whole, object], "", [:], "hiding the Rust bridge's standard library")?
     let _ = fs.remove(whole)
     return Ok(Unit)
@@ -1230,7 +1612,7 @@ pub fun addRustDependency(start: String, a: AddRequest, offline: Bool): Result<S
         Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
     }
     let (pinned, _) = rsManifestVersion(text)?
-    let tc = rsToolchain(pinned, os.target(), offline)?
+    let tc = rsToolchain(pinned, os.target(), offline, root)?
     var name: String? = null
     var req: String? = null
     let spec = a.repo
@@ -1294,8 +1676,7 @@ pub fun addRustDependency(start: String, a: AddRequest, offline: Bool): Result<S
         if offline {
             args.add("--offline")
         }
-        let (prog, all) = tc.command(tc.cargo, args)
-        let out = match os.run(prog, all, dir = scratch, env = ["CARGO_TARGET_DIR": joinPath(scratch, "target")]) {
+        let out = match os.run(tc.cargo, args, dir = scratch, env = tc.env(["CARGO_TARGET_DIR": joinPath(scratch, "target")])) {
             Ok(o) -> o
             Err(e) -> return Err("cannot run cargo: ${e.message}")
         }
@@ -1492,7 +1873,7 @@ pub fun removeRustDependency(start: String, name: String): Result<String, String
         match rsManifest(root) {
             Ok((version, deps)) -> {
                 if deps.count > 0 {
-                    match rsToolchain(version, os.target(), true) {
+                    match rsToolchain(version, os.target(), true, root) {
                         Ok(tc) -> {
                             let _ = rsResolve(root, tc, true)
                             resolved = true
@@ -1506,7 +1887,7 @@ pub fun removeRustDependency(start: String, name: String): Result<String, String
         if not resolved {
             var kept: List<Foreign> = []
             for f in foreign {
-                if f.kind != "rust" {
+                if f.kind != "rust" and f.kind != RS_TOOLCHAIN {
                     kept.add(f)
                 }
             }

@@ -93,8 +93,8 @@ pub class ZipReader(internal bytes: Bytes, internal file: fs.File?, internal len
         let stored = range(start, entry.compressedSize)?
         let data = match entry.method {
             0 -> stored
-            8 -> inflate(stored).ok() ?? return Err(CompressError("zip: ${entry.name} is not valid DEFLATE data"))
-            93 -> unzstd(stored).ok() ?? return Err(CompressError("zip: ${entry.name} is not valid Zstandard data"))
+            8 -> inflate(stored, entry.size).ok() ?? return Err(CompressError("zip: ${entry.name} is not valid DEFLATE data"))
+            93 -> unzstd(stored, entry.size).ok() ?? return Err(CompressError("zip: ${entry.name} is not valid Zstandard data"))
             else -> return Err(CompressError("zip: ${entry.name} uses method ${entry.method} (${methodName(entry.method)}), which is not read"))
         }
         if data.count != entry.size {
@@ -149,7 +149,7 @@ pub fun unpackZip(bytes: Bytes, dest: String, strip: Int = 0): Result<Int, any E
             entries.add(TarEntry(e.name, TarKind.Directory, mode = mode, modified = e.modified))
         } else if e.isLink {
             let link = zip.read(e)?
-            let target = __string(link.toList())
+            let target = nameOf(link, true)
             entries.add(TarEntry(e.name, TarKind.Link, linkTarget = target, modified = e.modified))
         } else {
             entries.add(TarEntry(e.name, data = zip.read(e)?, mode = mode, modified = e.modified))

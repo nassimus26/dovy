@@ -357,6 +357,30 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
             });
         }
     }
+    // An `@Interrupt` function (23.8) runs in the middle of any other code,
+    // which may hold the lock it asks for.
+    for f in hir.interrupts.values() {
+        let n = Node::Func(*f);
+        if pass.any.contains_key(&n) {
+            continue;
+        }
+        if let Some(adt) = pass.takes.get(&n).and_then(|t| t.keys().next()) {
+            let def = &hir.funcs[f.0 as usize];
+            diags.push(Diagnostic {
+                file: def.span.file,
+                range: def.span.range,
+                message: format!(
+                    "`{}` is `@Interrupt`, but may take the lock of `{}`: {}",
+                    def.name,
+                    hir.adts[adt.0 as usize].name,
+                    pass.take_path(n, *adt)
+                ),
+                help: Some(
+                    "the code it interrupts may hold that lock: share a `SharedInt` of `board`, or wake a task".into(),
+                ),
+            });
+        }
+    }
     Parking { facts: pass.facts, any: pass.any.into_keys().collect() }
 }
 

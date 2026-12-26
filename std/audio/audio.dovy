@@ -101,13 +101,18 @@ pub value Audio(pub rate: Int, pub channels: Int, pub samples: List<f32>) {
 }
 
 // Sound from the bytes of a WAV or FLAC file, told apart by their first
-// bytes.
-pub fun decode(bytes: Bytes): Result<Audio, AudioError> {
+// bytes. `limit` is the most samples to give, for a file from outside: a
+// small one may ask for gigabytes.
+pub fun decode(bytes: Bytes, limit: Int? = null): Result<Audio, AudioError> {
     if bytes.count >= 4 and bytes.get(0) == 0x66 and bytes.get(1) == 0x4C and bytes.get(2) == 0x61 and bytes.get(3) == 0x43 {
-        return decodeFlac(bytes)
+        return decodeFlac(bytes, limit)
     }
     if bytes.count >= 12 and bytes.get(0) == 0x52 and bytes.get(1) == 0x49 and bytes.get(2) == 0x46 and bytes.get(3) == 0x46 {
-        return decodeWav(bytes)
+        let sound = decodeWav(bytes)?
+        if limit != null and sound.samples.count > limit {
+            return Err(AudioError("more than $limit samples"))
+        }
+        return Ok(sound)
     }
     return Err(AudioError("not a WAV or FLAC file"))
 }

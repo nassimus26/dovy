@@ -540,6 +540,8 @@ slow: true
 200 slow
 ```
 
+A client has `Server(requestTimeout = 60s)` to send its request, counted from its connection or from the last answer, with a second more for each KiB of the body that arrives. A slower client is disconnected, so connections that send nothing do not hold the server's workers; `null` removes the limit. A client that stops reading what it is sent, an answer, an event stream or a WebSocket, is disconnected after the same time; one that reads slowly is not. How long a handler takes is not limited by it. A route that streams its body gives the client this long for each piece instead.
+
 On the server side, wrap a handler's slow parts in `timeout(d) { }`, and use the `resilience` package (`retry`, `Breaker`, `Bulkhead`) around calls to other services ([Application services](11-application-services.md#resilience)).
 
 ## Streamed bodies
@@ -664,7 +666,7 @@ last id 9
 
 ## TLS, HTTP/2 and HTTP/3
 
-`Server(..., tls = TlsServerConfig(chain, key))` serves HTTPS, and `http.get(url, tls = config)` chooses which roots a client trusts. The server offers HTTP/2 through ALPN and the client uses it when offered; `serveHttp3` serves HTTP/3 over QUIC, which is written in Dovy. TLS 1.3 and 1.2 use AWS-LC for the cryptography, with certificate checks, OCSP and certificate transparency on the client side.
+`Server(..., tls = TlsServerConfig(chain, key))` serves HTTPS, and `http.get(url, tls = config)` chooses which roots a client trusts. The server offers HTTP/2 through ALPN and the client uses it when offered; `serveHttp3` serves HTTP/3 over QUIC, which is written in Dovy, with requests of `maxBody` bytes at most (16 MiB unless told otherwise). TLS 1.3 and 1.2 use AWS-LC for the cryptography, with certificate checks, OCSP and certificate transparency on the client side.
 
 ## gRPC
 

@@ -4,7 +4,8 @@
 //! The flight recorder (chapter 20.9): the last stretch of the program's
 //! life, kept in memory in every build. The diagnostics thread
 //! ([`crate::diag`]) looks at the running fibers' stacks twenty times a
-//! second and at the counters once a second, waits of a millisecond or more
+//! second, less and less often down to once a second while the program only
+//! waits, and at the counters once a second, waits of a millisecond or more
 //! are noted by the fibers that waited, and runs of the cycle collector as
 //! they end. What is oldest gives way to what is new. The record is read by
 //! `dovy profile dump`, and written to a file when a program that ran for a
@@ -172,8 +173,10 @@ pub(crate) fn tick(now: u64, stacks: bool) {
         busy = fiber::interrupt_carriers(false);
     }
     c.idle = if busy > 0 { 0 } else { c.idle.saturating_add(1) };
-    // A program that waits is looked at once a second.
-    c.next = now + if c.idle > 20 { 20 * EVERY } else { EVERY };
+    // A program that waits is soon left alone: each look that finds it
+    // idle, after the first two, doubles the time to the next, up to a
+    // second.
+    c.next = now + (EVERY << c.idle.saturating_sub(2).min(5)).min(20 * EVERY);
     if now >= c.figures && c.idle < 60 {
         c.figures = now + 1_000_000_000;
         let mem = crate::pool::totals();

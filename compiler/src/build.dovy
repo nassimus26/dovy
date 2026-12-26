@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
+import driver.{fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
@@ -1204,7 +1204,16 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             args.add("-Wl,-S")
         }
     }
-    args.addAll(libs)
+    for l in libs {
+        // MSVC's linker spells `-L dir` and `-l name` its own way.
+        if triple.contains("windows-msvc") and l.startsWith("-L") {
+            args.add("/LIBPATH:${l.drop(2)}")
+        } else if triple.contains("windows-msvc") and l.startsWith("-l") {
+            args.add("${l.drop(2)}.lib")
+        } else {
+            args.add(l)
+        }
+    }
     args.addAll(tail)
     let out = match os.run(program, args) {
         Ok(o)  -> o
@@ -1360,7 +1369,7 @@ fun functionNames(program: Program): List<(String, String)> {
 
 // Check `unit` without lowering it, printing what checking found, as
 // `dovy test` checks the program without its tests first.
-internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = false, effectsOf: String = ""): Result<Unit, String> {
+internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = false, effectsOf: String = "", types: Bool = false): Result<Unit, String> {
     var texts: List<String> = []
     for f in unit.files {
         texts.add(f.text)
@@ -1387,7 +1396,14 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     let warnings = warned.build()
     let program = checked.program
     if program != null and rsBridgeAgain(unit, functionNames(program))? {
-        return checkProgram(request, unit, lower, effectsOf)
+        return checkProgram(request, unit, lower, effectsOf, types)
+    }
+    if types {
+        var texts: List<(String, String)> = []
+        for f in unit.files {
+            texts.add((shownOf(f), f.text))
+        }
+        let _ = fs.stdout().write(pythonTypes(unit.root, texts, checked.checker?.pythonUsed ?? []))
     }
     return Ok(Unit)
 }
@@ -1535,10 +1551,16 @@ internal fun checkCommand(args: List<String>): Int {
     var named = false
     var effectsOf = ""
     var watching = false
+    var types = false
     var pathAt = 1
     var i = 1
     while i < args.count {
         let a = args[i]
+        if a == "--python-types" {
+            types = true
+            i += 1
+            continue
+        }
         if a == "--watch" {
             watching = true
             i += 1
@@ -1582,7 +1604,7 @@ internal fun checkCommand(args: List<String>): Int {
     let alone = request.member
     if alone != null {
         request.path = alone
-        return if checkedMember(request, effectsOf) then 0 else 1
+        return if checkedMember(request, effectsOf, types) then 0 else 1
     }
     // The members of a workspace (12.6), each checked as if alone and
     // named before its problems. `--watch` follows one program.
@@ -1624,7 +1646,7 @@ internal fun checkCommand(args: List<String>): Int {
                         return 2
                     }
                 }
-                if not checkedMember(each, effectsOf) {
+                if not checkedMember(each, effectsOf, types) {
                     ok = false
                 }
             }
@@ -1642,7 +1664,7 @@ internal fun checkCommand(args: List<String>): Int {
             }
         }
     }
-    match checkedAlone(request, effectsOf) {
+    match checkedAlone(request, effectsOf, types) {
         Ok(_)  -> return 0
         Err(e) -> {
             // "" for errors already reported.
@@ -1669,12 +1691,12 @@ fun cacheDir(unit: BuildUnit): String {
 
 // `request`'s program checked as one member of a workspace: its failure
 // is reported with the member's path. Whether it passed.
-fun checkedMember(request: BuildRequest, effectsOf: String): Bool {
+fun checkedMember(request: BuildRequest, effectsOf: String, types: Bool): Bool {
     let m = request.path
     request.group = null
     request.package = null
     request.member = null
-    match checkedAlone(request, effectsOf) {
+    match checkedAlone(request, effectsOf, types) {
         Ok(_)  -> return true
         Err(e) -> {
             if e != "" {
@@ -1695,7 +1717,7 @@ internal fun watchedUnit(request: BuildRequest, tests: Bool): Result<BuildUnit, 
     return loadUnit(request.path, request.std, tests, how)
 }
 
-fun checkedAlone(request: BuildRequest, effectsOf: String): Result<Unit, String> {
+fun checkedAlone(request: BuildRequest, effectsOf: String, types: Bool): Result<Unit, String> {
     if not fs.exists(fs.join(request.prelude, "prelude.dovy")) {
         return Err("no prelude.dovy in ${request.prelude}: give its directory with --prelude DIR or DOVY_PRELUDE")
     }
@@ -1707,7 +1729,7 @@ fun checkedAlone(request: BuildRequest, effectsOf: String): Result<Unit, String>
     // temporary directory, as `dovy check` puts it.
     how.singleOut = os.tempDir()
     let unit = loadUnit(request.path, request.std, false, how)?
-    return checkProgram(request, unit, true, effectsOf)
+    return checkProgram(request, unit, true, effectsOf, types)
 }
 
 // `dovyc check --watch`, as `watch` of crates/dovy_cli/src/main.rs: check,

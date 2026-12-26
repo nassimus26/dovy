@@ -11,7 +11,7 @@
 
 import fs
 import hir.{constraintOn, settledText}
-import hir.{Native, nativeModule, nativeKept, nativeOnly, nativeGaps, nativeDeclared, pyModulesOf}
+import hir.{Native, typedModule, nativeModule, nativeKept, nativeOnly, nativeGaps, nativeDeclared, pyModulesOf}
 
 // A file of the standard library: its package under `std`, and its path
 // under `std/`.
@@ -97,6 +97,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("http", "http/message.dovy"),
     StdFile("http", "http/server.dovy"),
     StdFile("http", "http/websocket.dovy"),
+    StdFile("http.compat.httpx", "http/compat/httpx.dovy"),
     StdFile("http.compat.requests", "http/compat/requests.dovy"),
     StdFile("json", "json/json.dovy"),
     StdFile("json", "json/patch.dovy"),
@@ -112,6 +113,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("net", "net/net.dovy"),
     StdFile("objectstore", "objectstore/objectstore.dovy"),
     StdFile("uuid", "uuid/uuid.dovy"),
+    StdFile("board", "board/board.dovy"),
     StdFile("cli", "cli/cli.dovy"),
     StdFile("mail", "mail/mail.dovy"),
     StdFile("term", "term/term.dovy"),
@@ -268,6 +270,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("text", "text/align.dovy"),
     StdFile("text.compat.re", "text/compat/re.dovy"),
     StdFile("net.tls", "net/tls/x509.dovy"),
+    StdFile("net.tls", "net/tls/windows.dovy"),
     StdFile("net.tls", "net/tls/tls.dovy"),
     StdFile("net.tls", "net/tls/quic_handshake.dovy"),
     StdFile("net.quic", "net/quic/quic.dovy"),
@@ -294,6 +297,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("sql", "sql/memory.dovy"),
     StdFile("sql", "sql/datasource.dovy"),
     StdFile("toml", "toml/toml.dovy"),
+    StdFile("toml.compat.tomllib", "toml/compat/tomllib.dovy"),
     StdFile("validation", "validation/rules.dovy"),
     StdFile("validation", "validation/translations.dovy"),
     StdFile("validation", "validation/validation.dovy"),
@@ -448,6 +452,10 @@ fun nativePaths(text: String, choices: List<String>, hides: Map<String, Bool>, s
         let n = nativeModule(m.0, choices)
         if n == null or nativeKept(choices, n) or (not n.provided and hides.containsKey(n.library)) {
             out.add("python")
+            let typed = typedModule(m.0, choices)
+            if typed != null and not hides.containsKey("python") {
+                out.add(typed)
+            }
             continue
         }
         out.add(n.facade)

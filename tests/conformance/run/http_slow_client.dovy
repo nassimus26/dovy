@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Server(requestTimeout = ...)` (chapter 17.5): clients that say nothing,
+// stop inside a request or leave a connection open are disconnected, so
+// they do not keep the others from being served; a handler that takes
+// longer is left alone. A client that does not read its answer is one too;
+// one that reads slowly is not.
+
+import http.{Server, Router, Response, HttpError}
+import net.{TcpStream, NetError}
+
+// What the server sends before it closes the connection.
+fun left(port: Int, text: String): String {
+    let conn = TcpStream.connect("127.0.0.1", port).ok() ?? return "no connection"
+    if text != "" {
+        _ = conn.writeText(text)
+    }
+    let got = conn.readText().ok() ?? "cut"
+    conn.close()
+    return if got == "" { "disconnected" } else { got.split("\r\n")[0] }
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2, requestTimeout = 300ms).bind()?
+    let port = server.port
+    let router = Router()
+        .get("/") { req -> Response.text("home") }
+        .get("/long") { req ->
+            sleep(900ms)
+            Response.text("done")
+        }
+        .post("/") { req -> Response.text("${req.body.count}") }
+        .stream("POST", "/streamed") { x ->
+            var n = 0
+            while true {
+                let piece = x.receive() ?? break
+                n += piece.count
+                // The handler's own time is not the client's.
+                sleep(400ms)
+            }
+            x.respond()
+            x.send("$n".bytes())
+        }
+    let serving = async { server.serve(router, connections = 8) }
+    // As many silent clients as workers.
+    let silent = [async { left(port, "") }, async { left(port, "") }]
+    sleep(50ms)
+    print("a request behind them: ${left(port, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")}")
+    for s in silent {
+        print("silent: ${await s}")
+    }
+    print("half a head: ${left(port, "GET / HTTP/1.1\r\nHost:")}")
+    print("half a body: ${left(port, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nabc")}")
+    print("a long answer: ${left(port, "GET /long HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")}")
+    // A route that reads the body as it arrives.
+    let head = "POST /streamed HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 9\r\n\r\n"
+    print("streamed: ${left(port, head + "abcdefghi")}")
+    let began = __monotonicNanos()
+    _ = left(port, head + "abc")
+    print("streamed, cut short: given up ${__monotonicNanos() - began < 3000000000}")
+    (await serving)?
+    unread()?
+    return Ok(Unit)
+}
+
+// How much of `/`'s eight million bytes arrives for a client that sends
+// `request`, waits, then reads, `pause` between two pieces.
+fun read(port: Int, request: Bytes, wait: Duration, pause: Duration): Int {
+    let conn = TcpStream.connect("127.0.0.1", port).ok() ?? return -1
+    _ = conn.write(request)
+    sleep(wait)
+    var n = 0
+    while true {
+        let piece = conn.read(262144).ok() ?? break
+        if piece.isEmpty {
+            break
+        }
+        n += piece.count
+        sleep(pause)
+    }
+    conn.close()
+    return n
+}
+
+fun unread(): Result<Unit, HttpError> {
+    let size = 8000000
+    let server = Server(host = "127.0.0.1", port = 0, workers = 1, requestTimeout = 300ms).bind()?
+    let port = server.port
+    let router = Router().get("/") { req -> Response.text("x".repeat(size)) }.get("/small") { req -> Response.text("small") }
+    let serving = async { server.serve(router, connections = 6) }
+    let plain = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes()
+    // HTTP/2 from the first byte: settings, then GET /, and never a window
+    // update.
+    let h2 = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes() + (Bytes.fromHex("000000040000000000" + "000006010500000001828684410178") ?? Bytes.empty())
+    for (name, request) in [("HTTP/1.1", plain), ("HTTP/2", h2)] {
+        let silent = async { read(port, request, 1500ms, 0ms) }
+        sleep(100ms)
+        print("$name, not read: the next is served ${left(port, "GET /small HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")}, it got all ${(await silent) >= size}")
+    }
+    print("read slowly: all of it ${read(port, plain, 0ms, 15ms) >= size}")
+    // The time is for the client's next step, not for the whole answer.
+    let start = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes()
+    print("again: all of it ${read(port, start, 100ms, 5ms) >= size}")
+    (await serving)?
+    return Ok(Unit)
+}

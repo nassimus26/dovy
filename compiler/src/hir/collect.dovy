@@ -128,6 +128,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var lazyEnd: Map<String, Int> = [:]
     // The `@Export` functions C may call, in the order they are declared.
     internal var exports: List<Int> = []
+    // The `@Interrupt(line)` functions, by line (chapter 23.8).
+    internal var interrupts: Map<Int, Int> = [:]
     // The `main` made for a script: its file and its declaration, by its
     // number.
     internal var scriptMains: Map<Int, Spot> = [:]

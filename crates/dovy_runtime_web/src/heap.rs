@@ -9,7 +9,11 @@
 
 use core::alloc::{GlobalAlloc, Layout};
 
+#[cfg(target_arch = "wasm32")]
 const PAGE: usize = 1 << 16;
+/// A microcontroller has as much memory as two of a page's pages.
+#[cfg(not(target_arch = "wasm32"))]
+const PAGE: usize = 1 << 11;
 /// Classes 1 to 16 are the compiler's (`dovy_mir::size_class`): steps of
 /// 16 bytes up to 256. Classes 17 to 44 go up to 32 KB, four per doubling.
 const SMALL: usize = 16;
@@ -20,7 +24,12 @@ const REST: u32 = 255;
 
 /// For each page, what it is in the low 8 bits (0: free) and, for the
 /// first page of a run or of a free run, the run's length above them.
+#[cfg(target_arch = "wasm32")]
 static mut PAGES: [u32; 1 << 16] = [0; 1 << 16];
+/// On a microcontroller the table stands at the start of the heap, and
+/// this is where its entry for the address 0 would be.
+#[cfg(not(target_arch = "wasm32"))]
+static mut PAGES: *mut u32 = core::ptr::null_mut();
 /// The pages in use or freed, `FIRST..END`.
 static mut FIRST: usize = 0;
 static mut END: usize = 0;
@@ -29,6 +38,8 @@ static mut FREE: [usize; CLASSES] = [0; CLASSES];
 
 unsafe extern "C" {
     static __heap_base: u8;
+    #[cfg(not(target_arch = "wasm32"))]
+    static __heap_end: u8;
 }
 
 fn class_size(class: usize) -> usize {
@@ -48,35 +59,78 @@ fn class_of(size: usize) -> usize {
     SMALL + 1 + (e - 6) * 4 + (((size - 1) >> e) - 4)
 }
 
+/// The entry of the page `i` in the table.
+#[inline(always)]
+unsafe fn entry(i: usize) -> *mut u32 {
+    // SAFETY: the caller asks for a page of the heap.
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        (&raw mut PAGES).cast::<u32>().add(i)
+    }
+    // SAFETY: as above.
+    #[cfg(not(target_arch = "wasm32"))]
+    unsafe {
+        PAGES.wrapping_add(i)
+    }
+}
+
+/// The first page blocks may take.
+#[cfg(target_arch = "wasm32")]
+unsafe fn first_page() -> usize {
+    (&raw const __heap_base as usize).div_ceil(PAGE)
+}
+
+/// As above, after the table, whose entries it sets to 0.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn first_page() -> usize {
+    // SAFETY: the memory from `__heap_base` to `__heap_end` is the heap's.
+    unsafe {
+        let table = (&raw const __heap_base as usize).next_multiple_of(4) as *mut u32;
+        let low = table as usize / PAGE;
+        let count = (&raw const __heap_end as usize / PAGE).saturating_sub(low);
+        for k in 0..count {
+            table.add(k).write(0);
+        }
+        PAGES = table.wrapping_sub(low);
+        (table.add(count) as usize).div_ceil(PAGE)
+    }
+}
+
 /// `n` pages side by side, the first one's index, or 0 when the memory is
 /// at its limit.
 unsafe fn take_pages(n: usize) -> usize {
     // SAFETY: one thread; the table covers all 4 GB.
     unsafe {
         if FIRST == 0 {
-            FIRST = (&raw const __heap_base as usize).div_ceil(PAGE);
+            FIRST = first_page();
             END = FIRST;
         }
         let mut i = FIRST;
         while i < END {
-            let p = PAGES[i];
+            let p = *entry(i);
             let mut len = (p >> 8) as usize;
             if p & 255 == 0 {
                 // Free runs next to each other are joined as they are met.
-                while i + len < END && PAGES[i + len] & 255 == 0 {
-                    len += (PAGES[i + len] >> 8) as usize;
+                while i + len < END && *entry(i + len) & 255 == 0 {
+                    len += (*entry(i + len) >> 8) as usize;
                 }
-                PAGES[i] = (len as u32) << 8;
+                *entry(i) = (len as u32) << 8;
                 if len >= n {
                     if len > n {
-                        PAGES[i + n] = ((len - n) as u32) << 8;
+                        *entry(i + n) = ((len - n) as u32) << 8;
                     }
                     return i;
                 }
             }
             i += len;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if END + n > &raw const __heap_end as usize / PAGE {
+            return 0;
+        }
+        #[cfg(target_arch = "wasm32")]
         let have = core::arch::wasm32::memory_size(0);
+        #[cfg(target_arch = "wasm32")]
         if END + n > have {
             // Grown by a sixteenth at least, so that a heap that grows page
             // by page does not move the memory each time.
@@ -100,7 +154,7 @@ unsafe fn fill(class: usize) -> bool {
         if i == 0 {
             return false;
         }
-        PAGES[i] = 1 << 8 | class as u32;
+        *entry(i) = 1 << 8 | class as u32;
         let size = class_size(class);
         let mut at = PAGE / size;
         while at > 0 {
@@ -136,9 +190,9 @@ pub fn alloc(size: usize) -> usize {
     unsafe {
         let i = take_pages(n);
         if i != 0 {
-            PAGES[i] = (n as u32) << 8 | RUN;
+            *entry(i) = (n as u32) << 8 | RUN;
             for k in 1..n {
-                PAGES[i + k] = 1 << 8 | REST;
+                *entry(i + k) = 1 << 8 | REST;
             }
         }
         i * PAGE
@@ -148,7 +202,7 @@ pub fn alloc(size: usize) -> usize {
 /// The bytes the block `b` has room for.
 pub fn room(b: usize) -> usize {
     // SAFETY: the table covers every page.
-    let p = unsafe { PAGES[b / PAGE] };
+    let p = unsafe { *entry(b / PAGE) };
     if p & 255 == RUN { (p >> 8) as usize * PAGE } else { class_size((p & 255) as usize) }
 }
 
@@ -157,13 +211,13 @@ pub fn free(b: usize) {
     // SAFETY: one thread; the block is not used any more.
     unsafe {
         let i = b / PAGE;
-        let p = PAGES[i];
+        let p = *entry(i);
         if p & 255 == RUN {
             let n = (p >> 8) as usize;
             for k in 1..n {
-                PAGES[i + k] = 0;
+                *entry(i + k) = 0;
             }
-            PAGES[i] = (n as u32) << 8;
+            *entry(i) = (n as u32) << 8;
         } else {
             let class = (p & 255) as usize;
             *(b as *mut usize) = FREE[class];

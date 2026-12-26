@@ -228,6 +228,11 @@ pub(crate) fn collect(cx: &mut Cx) {
             export(cx, crate::FuncId(i as u32), file, &node);
         }
         let Source::Fun { file, node } = &cx.sources[i] else { continue };
+        if has_annotation(node, "Interrupt") {
+            let (file, node) = (*file, node.clone());
+            interrupt(cx, crate::FuncId(i as u32), file, &node);
+        }
+        let Source::Fun { file, node } = &cx.sources[i] else { continue };
         if !is_foreign_decl(node) {
             continue;
         }
@@ -276,6 +281,50 @@ pub(crate) fn collect(cx: &mut Cx) {
         if ok {
             cx.hir.foreign.insert(f);
         }
+    }
+}
+
+/// Check an `@Interrupt(line)` function (chapter 23.8). A microcontroller's
+/// program gives it to the linker, whose table of handlers takes it.
+fn interrupt(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) {
+    let def = &cx.hir.funcs[f.0 as usize];
+    let range = node.children().find(|n| n.kind() == NAME).map_or(def.span.range, |n| n.text_range());
+    let name = def.name.clone();
+    let free = def.kind == FuncKind::Free && def.generics.is_empty() && !is_foreign_decl(node);
+    if !free || !def.params.is_empty() || def.ret != Ty::Unit || has_annotation(node, "Export") {
+        let message = "only a top-level function written in Dovy, with no parameter and no result, can be `@Interrupt`";
+        cx.error(file, range, message, None);
+        return;
+    }
+    if !has_annotation(node, "NoAlloc") || !has_annotation(node, "NoSuspend") {
+        cx.error(
+            file,
+            range,
+            format!("`{name}` is `@Interrupt`, so it must be `@NoAlloc` and `@NoSuspend`"),
+            Some("it runs in the middle of any other code: write both, and the compiler proves them".into()),
+        );
+        return;
+    }
+    let written = node
+        .children()
+        .filter(|n| n.kind() == ANNOTATION && n.children().any(|p| p.kind() == PATH && p.text() == "Interrupt"))
+        .find_map(|a| a.children().find(|n| n.kind() == ARG_LIST));
+    let text: String = written.map(|a| a.text().to_string().split_whitespace().collect()).unwrap_or_default();
+    let text = text.trim_start_matches('(').trim_end_matches(')').trim_start_matches("line=").replace('_', "");
+    let Some(line) = text.parse::<u32>().ok().filter(|n| *n < 240) else {
+        let help = "write it as the chip's manual numbers it, like `@Interrupt(28)`";
+        cx.error(file, range, "an interrupt line is a number from 0 to 239", Some(help.into()));
+        return;
+    };
+    if let Some(other) = cx.hir.interrupts.get(&line) {
+        let other = &cx.hir.funcs[other.0 as usize].name;
+        let message = format!("`{other}` is the function of the interrupt line {line} already");
+        cx.error(file, range, message, None);
+        return;
+    }
+    cx.hir.interrupts.insert(line, f);
+    if crate::facts::os() == "none" {
+        cx.hir.exports.push(f);
     }
 }
 

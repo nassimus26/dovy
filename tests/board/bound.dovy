@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The registers `dovy bind svd` makes of `chip.svd` (chapter 23.8), used on
+// the board QEMU emulates.
+
+import chip.{TIMER0, TIMER0_CTRL_ENABLE_RUNNING, TIMER0_CTRL_ENABLE_STOPPED, TIMER0_LINE, TIMER1, UART0}
+
+fun main() {
+    unsafe {
+        TIMER1.reload.word.write(0x1234_5678)
+        TIMER1.reload.low.write(0xf_abcd)
+        print(TIMER1.reload.word.read() == 0x1234_abcd)
+        print(TIMER1.reload.low.read() == 0xabcd)
+        TIMER0.reload.word.write(25_000)
+        TIMER0.value.word.write(25_000)
+        TIMER0.ctrl.irqEn.write(1)
+        TIMER0.ctrl.enable.write(TIMER0_CTRL_ENABLE_RUNNING)
+        print(TIMER0.ctrl.word.read())
+    }
+    for _ in 0..<3 {
+        TIMER0_LINE.wait()
+        unsafe { TIMER0.intclear.clear.write(1) }
+    }
+    unsafe {
+        TIMER0.ctrl.enable.write(TIMER0_CTRL_ENABLE_STOPPED)
+        print(TIMER0.ctrl.word.read())
+        print(UART0.state.txfull.read())
+        // What the block says it is: a UART of Arm's.
+        print(UART0.part(0).word.read())
+    }
+}

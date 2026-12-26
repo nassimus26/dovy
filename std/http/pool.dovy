@@ -37,6 +37,9 @@ internal class BodyReader(internal wire: Wire, internal length: Int) {
         if length == -2 {
             let piece = wire.some(PIECE)?
             ended = piece == null
+            if ended {
+                wire.checkEnd()?
+            }
             return Ok(piece)
         }
         if length == -1 and (first or left == 0) {
@@ -71,16 +74,62 @@ internal const PIECE: Int = 65536
 // How a message's headers frame its body, as `BodyReader` takes it;
 // `otherwise` when they say nothing.
 internal fun framingOf(headers: Headers, otherwise: Int): Result<Int, HttpError> {
-    let coding = headers.get("Transfer-Encoding")
-    if coding != null and coding.lower().contains("chunked") {
+    let codings = headers.all("Transfer-Encoding")
+    if not codings.isEmpty {
+        let coding = codings.join(", ")
+        if coding.trim().lower() != "chunked" {
+            return Err(HttpError(HttpErrorKind.Malformed, "the Transfer-Encoding `$coding`"))
+        }
         return Ok(-1)
     }
-    let length = headers.get("Content-Length") ?? return Ok(otherwise)
-    let n = length.trim().toInt()
-    if n == null or n < 0 {
-        return Err(HttpError(HttpErrorKind.Malformed, "the Content-Length `$length`"))
+    let lengths = headers.all("Content-Length")
+    if lengths.isEmpty {
+        return Ok(otherwise)
     }
-    return Ok(n)
+    // Decimal digits alone, and one length however often it is said: a
+    // proxy in front that read another one would take the rest of the body
+    // for the next request.
+    let text = lengths.join(",")
+    var length = -1
+    for part in text.split(",") {
+        let n = digitsOf(part.trim())
+        if n < 0 or (length >= 0 and n != length) {
+            return Err(HttpError(HttpErrorKind.Malformed, "the Content-Length `$text`"))
+        }
+        length = n
+    }
+    return Ok(length)
+}
+
+// The number that decimal digits alone write, or -1.
+fun digitsOf(text: String): Int {
+    if text == "" or text.byteCount > 18 {
+        return -1
+    }
+    var n = 0
+    for i in 0..<text.byteCount {
+        let b = text.__byte(i)
+        if b < 0x30 or b > 0x39 {
+            return -1
+        }
+        n = n * 10 + b - 0x30
+    }
+    return n
+}
+
+// What a request may not say of its body (RFC 9112, 6.1): a length beside
+// a coding, or a coding in HTTP/1.0. Two programs on its way could each
+// believe another end of it.
+internal fun checkFraming(headers: Headers, version: String): Result<Unit, HttpError> {
+    if headers.contains("Transfer-Encoding") and (headers.contains("Content-Length") or version == "HTTP/1.0") {
+        let beside = if version == "HTTP/1.0" { "in HTTP/1.0" } else { "beside a Content-Length" }
+        return Err(HttpError(HttpErrorKind.Malformed, "a Transfer-Encoding $beside"))
+    }
+    if headers.all("Host").count > 1 {
+        return Err(HttpError(HttpErrorKind.Malformed, "more than one Host"))
+    }
+    framingOf(headers, 0)?
+    return Ok(Unit)
 }
 
 // The sending side of a connection, for a fiber that does not read it.

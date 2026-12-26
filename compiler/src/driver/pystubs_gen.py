@@ -10,7 +10,9 @@ whole. In another one the types come from annotations, from defaults that are
 a `bool` or a `str`, and from docstrings, and its classes stay `dyn`: what
 the source does not show could be missing from them. A name brought from
 another module of the same package is followed to its definition, also when
-the package has stubs, whose names come from the files beside them. A module
+the package has stubs, whose names come from the files beside them. When that
+is a compiled module, its file is read, not loaded, for the signature that C,
+Rust (PyO3) and Cython leave in it as text. A module
 that is not all in sight (compiled, `import *` from elsewhere, a
 `__getattr__`) gets no stub, and stays `dyn` whole, as do those of the
 packages with `generate-stubs = false` in `[python-dependencies]`.
@@ -27,6 +29,13 @@ SCALARS = {
 }
 
 
+# What Cython writes before a parameter's name, as the values it takes.
+C_TYPES = {
+    "double": "float", "float": "float", "bint": "bool", "bool": "bool", "str": "str", "unicode": "str",
+    "bytes": "bytes", "int": "int", "long": "int", "short": "int", "size_t": "int", "Py_ssize_t": "int",
+}
+
+
 class Hidden(Exception):
     """Part of the module cannot be read."""
 
@@ -40,6 +49,28 @@ class Package:
             os.path.isfile(os.path.join(site, top, f)) for f in ("py.typed", "__init__.pyi")
         )
         self.modules = {}
+        self.texts = {}
+
+    def compiled(self, module, name):
+        """The function `name` of a compiled module, from its signature in
+        the module's file, or None when it says none, or more than one."""
+        *up, base = module.split(".")
+        if module not in self.texts:
+            self.texts[module] = {}
+            where = os.path.join(self.site, *up)
+            for f in sorted(os.listdir(where)) if os.path.isdir(where) else []:
+                if f.split(".")[0] == base and f.endswith((".so", ".pyd")):
+                    with open(os.path.join(where, f), "rb") as b:
+                        for m in re.finditer(rb"\0([a-z]\w*)\(([^\0]*)", b.read()):
+                            self.texts[module].setdefault(m[1].decode(), []).append(m[2])
+                    break
+        found = {}
+        # A class says its constructor's the same way: no name like one's.
+        for text in self.texts[module].get(name, []):
+            node = signature(name, text.decode("utf-8", "replace"))
+            if node is not None:
+                found[ast.dump(node)] = node
+        return next(iter(found.values())) if len(found) == 1 else None
 
     def path(self, name):
         first, *rest = name.split(".")
@@ -187,7 +218,8 @@ class Writer:
             source = self.package.module(d[1])
             found = self.everything(source, set()).get(d[2])
         except (Hidden, SyntaxError):
-            return None
+            node = self.package.compiled(d[1], d[2]) if self.package.path(d[1])[0] is None else None
+            return (m, node) if node else None
         return self.find(found[0], found[1], depth + 1) if found else None
 
     def write(self):
@@ -296,6 +328,7 @@ class Writer:
         return out
 
     def function(self, name, node, indent):
+        trusted = self.package.typed and not hasattr(node, "compiled")
         for d in node.decorator_list:
             n = last(d)
             if n in ("staticmethod", "classmethod", "property", "cached_property", "overload"):
@@ -305,11 +338,11 @@ class Writer:
                 self.out.append(f"{indent}{name}: Any")
                 return
         a = node.args
-        docs = {} if self.package.typed else docstring(ast.get_docstring(node) or "")
+        docs = {} if trusted else docstring(ast.get_docstring(node) or "")
         params = []
         positional = a.posonlyargs + a.args
         told = [node.returns, docs.get("return")] + [p.annotation or docs.get(p.arg) for p in positional + a.kwonlyargs]
-        if not self.package.typed and not any(told):
+        if not trusted and not any(told):
             # Nothing tells its types: it is called as it was, untyped.
             self.out.append(f"{indent}{name}: Any")
             return
@@ -322,7 +355,7 @@ class Writer:
             params.append("*")
         for p, d in zip(a.kwonlyargs, a.kw_defaults):
             params.append(self.param(p, d, docs))
-        if a.vararg or (a.kwarg and not self.package.typed):
+        if a.vararg or (a.kwarg and not trusted):
             # What the signature does not name could be given too.
             self.out.append(f"{indent}{name}: Any")
             return
@@ -341,6 +374,35 @@ class Writer:
             kind += " | None"
         text = f"{p.arg}: {kind}" if kind else p.arg
         return text + (" = ..." if default is not None else "")
+
+
+def signature(name, text):
+    """`(w, h=1.0)\\n--\\n\\n...` after the name of a compiled function, the
+    form of CPython's own, or Cython's `(double w, h=1.0)` on a line: the
+    function, without what it returns."""
+    params, clinic, doc = text.partition(")\n--\n\n")
+    if not clinic:
+        line, _, doc = text.partition("\n")
+        params, end, rest = line.rpartition(")")
+        if not end or rest.strip():
+            return None
+        out = []
+        for p in params.split(","):
+            m = re.fullmatch(r"\s*(?:unsigned )?(\w+) (\w+)\s*(=.*)?", p)
+            out.append(f"{m[2]}: {C_TYPES[m[1]]}{m[3] or ''}" if m and m[1] in C_TYPES else p)
+        params = ",".join(out)
+    else:
+        params = re.sub(r"^\$module(, /)?(, )?", "", params)
+    try:
+        # A method's `$self` is no parameter's name, so it is not taken.
+        node = ast.parse(f"def {name}({params}): ...").body[0]
+    except (SyntaxError, ValueError):
+        return None
+    if [a.arg for a in node.args.posonlyargs + node.args.args][:1] in (["self"], ["cls"]):
+        return None
+    node.body = [ast.Expr(ast.Constant(doc))]
+    node.compiled = True
+    return node
 
 
 def docstring(text):

@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 15.10
+// The names of `httpx` over `http`, against a server of its own, and
+// those of `tomllib` over `toml`: nothing here needs Python.
+
+import py "httpx"
+import py "tomllib"
+import http.{Response, Router, Server}
+import json
+
+// The text of an answer, or why there is none.
+fun said(r: Result<httpx.Response, httpx.HTTPError>): String = match r {
+    Ok(x) -> x.text
+    Err(e) -> e.message
+}
+
+fun main(): Result<Unit> {
+    let router = Router()
+        .get("/v1/hello") { req ->
+            Response.text("hello ${req.queryParam("name") ?? "?"} ${req.queryParam("lang") ?? "?"}, ${req.header("X-From") ?? "nobody"}")
+        }
+        .post("/v1/form") { req -> Response.text("${req.header("Content-Type") ?? "?"} ${req.bodyText().ok() ?? "?"}") }
+        .get("/v1/moved") { _ -> Response.redirect("/v1/hello?name=moved") }
+        .get("/v1/slow") { _ ->
+            sleep(3s)
+            Response.text("late")
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(router) }
+    let base = "http://127.0.0.1:${server.port}"
+
+    let r = httpx.get("$base/v1/hello", params = ["name": "A & B"], headers = ["X-From": "me"], timeout = 5)?
+    print("${r.statusCode} ${r.reasonPhrase} ${r.isSuccess} ${r.text}")
+    print(said(httpx.post("$base/v1/form", data = ["a": "1 2"])))
+    print(said(httpx.request("post", "$base/v1/form", json = json.toJson(["n": 1]))))
+
+    // A redirect is followed when asked.
+    let moved = httpx.get("$base/v1/moved")?
+    print("${moved.statusCode} ${moved.isRedirect} ${moved.isError}")
+    print(said(httpx.get("$base/v1/moved", followRedirects = true)))
+
+    use c = httpx.Client(baseUrl = "$base/v1/", params = ["lang": "fr"], headers = ["X-From": "client"], followRedirects = true)
+    print(said(c.get("hello", params = ["name": "Ada"])))
+    print(said(c.get("/hello", params = ["lang": "en"], headers = ["X-From": "call"])))
+
+    let missing = httpx.get("$base/nowhere")?
+    match missing.raiseForStatus() {
+        Ok(_) -> print("fine")
+        Err(e) -> print(e.message.replace(base, ""))
+    }
+    let same = r.raiseForStatus()?
+    print(same.statusCode)
+    match httpx.get("$base/v1/slow", timeout = 0.2) {
+        Ok(x) -> print(x.text)
+        Err(e) -> print(e.timedOut)
+    }
+    server.close()
+    let _ = await serving
+
+    let notes = tomllib.loads("title = \"notes\"\n[owner]\nname = \"Ada\"\nages = [1, 2]")?
+    print(notes.show())
+    print(tomllib.loads("title = ").ok() == null)
+    return Ok(Unit)
+}

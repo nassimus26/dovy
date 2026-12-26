@@ -12,6 +12,12 @@
 // codes). Writing finds repeats of 3 to 258 bytes up to 32 KiB back
 // through a hash of three bytes, and writes them with the fixed codes, or
 // stored when that is shorter.
+//
+// A few bytes may unpack to a thousand times as many. Give `limit` for data
+// from outside: more than that many bytes is an error, found before they
+// are made.
+//
+//     let body = compress.gunzip(received, limit = 10_000_000)?
 
 // Data that is not what it claims: a broken stream, a wrong checksum.
 pub value CompressError(pub detail: String) : Error {
@@ -25,10 +31,15 @@ pub fun deflate(data: Bytes): Bytes {
     return w.finish()
 }
 
-// The bytes of a DEFLATE stream.
-pub fun inflate(stream: Bytes): Result<Bytes, CompressError> {
+// The limit when none is given.
+internal const UNLIMITED: Int = 0x7FFFFFFFFFFFFFFF
+
+internal fun tooLong(limit: Int): CompressError = CompressError("the data unpacks to more than $limit bytes")
+
+// The bytes of a DEFLATE stream, `limit` at most when given.
+pub fun inflate(stream: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
     let r = BitReader(stream, 0)
-    return inflateFrom(r)
+    return inflateFrom(r, limit ?? UNLIMITED)
 }
 
 // A gzip file of one member holding `data`.
@@ -44,8 +55,8 @@ pub fun gzip(data: Bytes): Bytes {
 }
 
 // The data of a gzip file: its members one after the other, each checked
-// against its CRC-32 and length.
-pub fun gunzip(file: Bytes): Result<Bytes, CompressError> {
+// against its CRC-32 and length; `limit` bytes at most when given.
+pub fun gunzip(file: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
     let out = ByteBuffer()
     var at = 0
     var members = 0
@@ -82,7 +93,11 @@ pub fun gunzip(file: Bytes): Result<Bytes, CompressError> {
             return Err(CompressError("a gzip header is cut short"))
         }
         let r = BitReader(file, p)
-        let data = inflateFrom(r)?
+        let most = limit ?? UNLIMITED
+        let data = match inflateFrom(r, most - out.count) {
+            Ok(d)  -> d
+            Err(e) -> return Err(if e == tooLong(most - out.count) { tooLong(most) } else { e })
+        }
         let end = r.byteEnd()
         if end + 8 > file.count {
             return Err(CompressError("a gzip member has no trailer"))
@@ -113,7 +128,7 @@ pub fun zlib(data: Bytes): Bytes {
 }
 
 // The data of a zlib stream, checked against its Adler-32.
-pub fun unzlib(stream: Bytes): Result<Bytes, CompressError> {
+pub fun unzlib(stream: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
     if stream.count < 6 {
         return Err(CompressError("not zlib data"))
     }
@@ -126,7 +141,7 @@ pub fun unzlib(stream: Bytes): Result<Bytes, CompressError> {
         return Err(CompressError("zlib streams with a preset dictionary are not read"))
     }
     let r = BitReader(stream, 2)
-    let data = inflateFrom(r)?
+    let data = inflateFrom(r, limit ?? UNLIMITED)?
     let end = r.byteEnd()
     if end + 4 > stream.count or stream.readU32(end, bigEndian = true) != adler32(data) {
         return Err(CompressError("a zlib stream's Adler-32 does not match its data"))
@@ -509,7 +524,7 @@ fun badCode(r: BitReader): CompressError = CompressError(
     if r.count < 15 and r.at >= r.data.count { "the stream ends early" } else { "a Huffman code that is not in the table" },
 )
 
-fun inflateFrom(r: BitReader): Result<Bytes, CompressError> {
+fun inflateFrom(r: BitReader, limit: Int): Result<Bytes, CompressError> {
     var out = List<u8>()
     let lb = lengthBase()
     let le = lengthExtra()
@@ -618,6 +633,9 @@ fun inflateFrom(r: BitReader): Result<Bytes, CompressError> {
                     if distance > out.count {
                         return Err(CompressError("a distance of $distance reaches before the start"))
                     }
+                    if out.count + length > limit {
+                        return Err(tooLong(limit))
+                    }
                     let from = out.count - distance
                     var k = 0
                     while k < length {
@@ -628,6 +646,9 @@ fun inflateFrom(r: BitReader): Result<Bytes, CompressError> {
             }
         } else {
             return Err(CompressError("a block of reserved type 3"))
+        }
+        if out.count > limit {
+            return Err(tooLong(limit))
         }
     }
     return Ok(Bytes.of(out))

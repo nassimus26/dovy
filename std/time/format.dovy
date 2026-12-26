@@ -575,14 +575,16 @@ internal fun parseZonedDateTime(text: String, pattern: String, locale: Locale): 
     let offset = p.offset
     if id != null {
         let zone = TimeZone.of(id) ?? return null
+        let nanos = local.nanosAt(offset ?? 0) ?? return null
         if offset == null {
             return local.inZone(zone)
         }
-        let z = ZonedDateTime.of(Instant(local.atUtc().nanos - offset * 1000000000), zone)
+        let z = ZonedDateTime.of(Instant(nanos), zone)
         return if z.offsetSeconds == offset { z } else { null }
     }
     if offset == null {
         return null
     }
+    let _ = local.nanosAt(offset) ?? return null
     return local.inZone(TimeZone(offsetText(offset)))
 }

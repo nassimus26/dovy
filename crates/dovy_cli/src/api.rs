@@ -202,4 +202,70 @@ pub let LIMIT: Int = 3
         assert!(may_break(&v("1.4.0"), &v("2.0.0")) && !may_break(&v("1.4.0"), &v("1.5.0")));
         assert!(may_break(&v("0.4.2"), &v("0.5.0")) && !may_break(&v("0.4.2"), &v("0.4.3")));
     }
+
+    /// The packages of the standard library that may still change in a
+    /// minor release, as spec 17.9 lists them on one line.
+    fn changing(root: &std::path::Path) -> Vec<String> {
+        let spec = std::fs::read_to_string(root.join("spec/17-standard-library.md")).unwrap();
+        let line = spec.lines().find(|l| l.starts_with("**May still change:**")).expect("the list of 17.9");
+        line.split('`').skip(1).step_by(2).map(str::to_string).collect()
+    }
+
+    /// The stable APIs of the standard library (17.9, 26.3): what
+    /// `stable-api.txt` records is still there, with the same signatures.
+    /// `DOVY_BLESS=1` records it again, for an API added or changed on
+    /// purpose; the difference then shows in the commit.
+    #[test]
+    fn the_stable_apis_of_the_standard_library_do_not_break() {
+        fn sources(dir: &std::path::Path, prefix: &str, out: &mut Vec<(String, String)>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                let name = format!("{prefix}/{}", path.file_name().unwrap().to_str().unwrap());
+                if path.is_dir() {
+                    sources(&path, &name, out);
+                } else if name.ends_with(".dovy") && !name.ends_with("_test.dovy") {
+                    out.push((name, std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let changing = changing(&root);
+        for name in &changing {
+            assert!(root.join("std").join(name).is_dir(), "17.9 names `{name}`, which is not a package of std/");
+        }
+        let prelude = std::fs::read_to_string(root.join("crates/dovy_hir/src/prelude.dovy")).unwrap();
+        let mut files = vec![("core/prelude.dovy".to_string(), prelude)];
+        for e in std::fs::read_dir(root.join("std")).unwrap() {
+            let path = e.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            if path.is_dir() && !changing.contains(&name) {
+                sources(&path, &name, &mut files);
+            }
+        }
+        files.sort();
+        let mut now = surface(&files);
+        // Names with two underscores are the compiler's.
+        now.retain(|path, _| !path.contains("/__") && !path.contains(".__"));
+        let recorded = root.join("crates/dovy_cli/tests/stable-api.txt");
+        if std::env::var_os("DOVY_BLESS").is_some() {
+            let lines = now.iter().flat_map(|(p, sigs)| sigs.iter().map(move |s| format!("{p}\t{s}\n")));
+            std::fs::write(&recorded, lines.collect::<String>()).unwrap();
+            return;
+        }
+        let mut old = Surface::new();
+        for line in std::fs::read_to_string(&recorded).unwrap().lines() {
+            let (path, sig) = line.split_once('\t').unwrap();
+            // A package that joined the list is no longer held to it.
+            if !changing.iter().any(|c| path.starts_with(&format!("{c}/"))) {
+                old.entry(path.to_string()).or_default().push(sig.to_string());
+            }
+        }
+        let broken = breaking(&old, &now);
+        assert!(
+            broken.is_empty(),
+            "stable APIs changed (spec 17.9). Keep them, with `@Deprecated` where they should go, or record the change \
+             with DOVY_BLESS=1 and a line in spec/decisions.md:\n{}",
+            broken.join("\n")
+        );
+    }
 }

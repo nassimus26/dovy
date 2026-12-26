@@ -212,7 +212,7 @@ internal fun dial(u: Url, tls: TlsConfig, alpn: List<String>, proxy: Proxy, tunn
         }
         head.addBytes(got)
     }
-    let answer = __string(head.toBytes().toList())
+    let answer = head.toBytes().decodeUtf8() ?? ""
     let line = answer.split("\r\n")[0]
     let parts = line.split(" ")
     let status = if parts.count >= 2 then parts[1].toInt() ?? 0 else 0
@@ -261,7 +261,7 @@ fun percentDecoded(text: String): String {
     var i = 0
     while i < b.count {
         if b[i] == u8(37) and i + 2 < b.count {
-            let hex = Bytes.fromHex(__string(b.slice(i + 1, i + 3).toList()))
+            let hex = Bytes.fromHex(b.slice(i + 1, i + 3).decodeUtf8() ?? "")
             if hex != null {
                 out.add(hex[0])
                 i += 3
@@ -271,5 +271,5 @@ fun percentDecoded(text: String): String {
         out.add(b[i])
         i += 1
     }
-    return __string(out)
+    return out.decodeUtf8() ?? text
 }

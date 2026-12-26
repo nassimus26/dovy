@@ -112,6 +112,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("http", "http/message.dovy", include_str!("../../../std/http/message.dovy")),
     ("http", "http/server.dovy", include_str!("../../../std/http/server.dovy")),
     ("http", "http/websocket.dovy", include_str!("../../../std/http/websocket.dovy")),
+    ("http.compat.httpx", "http/compat/httpx.dovy", include_str!("../../../std/http/compat/httpx.dovy")),
     ("http.compat.requests", "http/compat/requests.dovy", include_str!("../../../std/http/compat/requests.dovy")),
     ("json", "json/json.dovy", include_str!("../../../std/json/json.dovy")),
     ("json", "json/patch.dovy", include_str!("../../../std/json/patch.dovy")),
@@ -127,6 +128,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
     ("uuid", "uuid/uuid.dovy", include_str!("../../../std/uuid/uuid.dovy")),
+    ("board", "board/board.dovy", include_str!("../../../std/board/board.dovy")),
     ("cli", "cli/cli.dovy", include_str!("../../../std/cli/cli.dovy")),
     ("mail", "mail/mail.dovy", include_str!("../../../std/mail/mail.dovy")),
     ("term", "term/term.dovy", include_str!("../../../std/term/term.dovy")),
@@ -283,6 +285,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("text", "text/align.dovy", include_str!("../../../std/text/align.dovy")),
     ("text.compat.re", "text/compat/re.dovy", include_str!("../../../std/text/compat/re.dovy")),
     ("net.tls", "net/tls/x509.dovy", include_str!("../../../std/net/tls/x509.dovy")),
+    ("net.tls", "net/tls/windows.dovy", include_str!("../../../std/net/tls/windows.dovy")),
     ("net.tls", "net/tls/tls.dovy", include_str!("../../../std/net/tls/tls.dovy")),
     ("net.tls", "net/tls/quic_handshake.dovy", include_str!("../../../std/net/tls/quic_handshake.dovy")),
     ("net.quic", "net/quic/quic.dovy", include_str!("../../../std/net/quic/quic.dovy")),
@@ -313,6 +316,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("sql", "sql/memory.dovy", include_str!("../../../std/sql/memory.dovy")),
     ("sql", "sql/datasource.dovy", include_str!("../../../std/sql/datasource.dovy")),
     ("toml", "toml/toml.dovy", include_str!("../../../std/toml/toml.dovy")),
+    ("toml.compat.tomllib", "toml/compat/tomllib.dovy", include_str!("../../../std/toml/compat/tomllib.dovy")),
     ("validation", "validation/rules.dovy", include_str!("../../../std/validation/rules.dovy")),
     ("validation", "validation/translations.dovy", include_str!("../../../std/validation/translations.dovy")),
     ("validation", "validation/validation.dovy", include_str!("../../../std/validation/validation.dovy")),
@@ -392,7 +396,12 @@ fn imported_native<'a>(
                     out.push("python");
                 }
             }
-            None => out.push("python"),
+            None => {
+                out.push("python");
+                if !hides.is_some_and(|h| h.contains("python")) {
+                    out.extend(native::typed_module(i.target, choices));
+                }
+            }
         }
     }
     out

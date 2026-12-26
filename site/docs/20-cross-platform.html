@@ -140,7 +140,8 @@
 <tr><td><code>wasm32-web</code></td><td>WebAssembly for the browser</td><td>🔄 Runs, from a release after 0.5.0 or a <code>dovy</code> built with its runtime</td></tr>
 <tr><td><code>wasm32-wasi</code></td><td>WebAssembly for WASI runtimes</td><td>🎯 Next</td></tr>
 <tr><td>iOS, Android</td><td>Mobile, with Dovy-UI</td><td>🎯 Planned</td></tr>
-<tr><td>Embedded</td><td>Boards and small devices (<code>embedded</code> and <code>freestanding</code> profiles)</td><td>🎯 Planned</td></tr>
+<tr><td><code>thumbv7em-none</code></td><td>Cortex-M4 microcontrollers, with no operating system</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
+<tr><td>Other embedded targets</td><td>Cortex-M0, Cortex-M33 and RISC-V</td><td>🎯 Planned</td></tr>
 </table></div>
 <h2 id="building-for-another-platform">Building for another platform</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release                          # for this machine
@@ -155,6 +156,53 @@ linux-arm64         this dovy does not carry its runtime
 windows-x64         this dovy does not carry its runtime
 ...</code></pre></div>
 <p>A <code>dovy</code> built from source carries the runtime of the machine it was built on; build it with <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu</code> (and other targets) to carry theirs too.</p>
+<h2 id="a-program-for-a-microcontroller">A program for a microcontroller</h2>
+<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
+<p>The <code>board</code> package reaches the hardware. <code>Volatile&lt;u32&gt;(address)</code> is a register: each <code>read</code> and <code>write</code> reaches the device once, in order, and is <code>unsafe</code>, since only the chip's manual says what an address does. <code>Interrupt(line).wait()</code> parks a task until the device asks, while the others go on:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, Volatile}
+
+const TIMER: Int = 0x4000_0000
+
+fun ticks(count: Int) {
+    let line = Interrupt(8)
+    for _ in 0..&lt;count {
+        line.wait()
+        // The device asks until it is told that it was heard.
+        unsafe { Volatile&lt;u32&gt;(TIMER + 12).write(1) }
+    }
+}</code></pre></div>
+<p>A chip has hundreds of registers. <code>dovy bind svd stm32f405.svd</code> writes them as a package, from the SVD file the chip's vendor publishes, so you copy no address and compute no mask:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import stm32f405.{TIM2, TIM2_LINE}
+
+unsafe {
+    TIM2.arr.word.write(999)     // The whole register.
+    TIM2.cr1.cen.write(1)        // One field; the other bits stay.
+}
+TIM2_LINE.wait()</code></pre></div>
+<p>A register the chip only reads has no <code>write</code>, and one it only writes has no <code>read</code>. The file goes to <code>bindings/</code>; <code>-o src/stm32f405</code> puts it in your project.</p>
+<p>When a task would react too late, mark a function <code>@Interrupt(line)</code>: it runs inside the interrupt. The compiler proves that it neither allocates, waits nor locks. It shares numbers with the tasks through <code>SharedInt</code>, and wakes one when there is more to do:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, SharedInt, Volatile}
+
+const TICKS: SharedInt = SharedInt(0)
+
+@Interrupt(8) @NoAlloc @NoSuspend
+fun tick() {
+    unsafe { Volatile&lt;u32&gt;(TIMER + 12).write(1) }
+    if TICKS.add(1) % 1000 == 0 {
+        Interrupt(8).wake()
+    }
+}</code></pre></div>
+<p><code>critical { }</code> runs a few steps with no interrupt in the middle of them.</p>
+<p>A project says the same in <code>dovy.toml</code>, with the stacks its program needs, and builds with <code>dovy build --target thumbv7em-none</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[profile]
+runtime = "embedded"
+
+[target.thumbv7em-none]
+chip = "stm32f405"
+stack = "8 KB"        # of `main`
+task-stack = "4 KB"   # of each task, a multiple of 2 KB</code></pre></div>
+<p>The same project builds and runs its tests on your computer. A package says what it can run on with <code>runtime = ["embedded", "hosted"]</code> under <code>[package]</code>, and a build stops at one that does not run on its target.</p>
+<p><code>print</code> writes to the debug probe or the emulator. A stack that overflows, a full memory and a deadlock each stop the program with a message.</p>
 <h2 id="the-same-program-everywhere">The same program everywhere</h2>
 <p>The program below touches the places where programs usually differ between systems: paths, files and line endings, integer sizes, floating-point results, text encoding and time zones. It prints the same output on macOS, Linux and Windows, on x64 and arm64:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
@@ -264,6 +312,7 @@ runner = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]</code></pre></div>
 <ul>
 <li><a href="#targets">Targets</a></li>
 <li><a href="#building-for-another-platform">Building for another platform</a></li>
+<li><a href="#a-program-for-a-microcontroller">A program for a microcontroller</a></li>
 <li><a href="#the-same-program-everywhere">The same program everywhere</a></li>
 <li><a href="#what-still-differs-and-how-to-handle-it">What still differs, and how to handle it</a></li>
 <li><a href="#one-file-to-ship">One file to ship</a></li>

@@ -549,41 +549,18 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
 
 /// Where the front end's diagnostics go: the worker points its standard
 /// error at a file of its folder, so that it reads them back without
-/// starting `dovy check`, which the confinement would refuse.
+/// starting `dovy check`, which the confinement would refuse and
+/// `dovy-script-worker` does not have.
+#[cfg(any(unix, windows))]
 static CAPTURE: std::sync::OnceLock<(std::fs::File, PathBuf)> = std::sync::OnceLock::new();
 
-/// Point the process's standard error at `file`.
-#[cfg(unix)]
-fn redirect_stderr(file: &std::fs::File) -> bool {
-    use std::os::fd::AsRawFd;
-    // SAFETY: standard error becomes a copy of a descriptor that stays
-    // open as long as the worker.
-    unsafe { libc::dup2(file.as_raw_fd(), 2) >= 0 }
-}
-
-#[cfg(windows)]
-fn redirect_stderr(file: &std::fs::File) -> bool {
-    use std::os::windows::io::AsRawHandle;
-    unsafe extern "system" {
-        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
-    }
-    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
-    // SAFETY: the handle stays open as long as the worker; what prints to
-    // the standard error asks for its handle at each write.
-    unsafe { SetStdHandle(STD_ERROR_HANDLE, file.as_raw_handle()) != 0 }
-}
-
-#[cfg(not(any(unix, windows)))]
-fn redirect_stderr(_file: &std::fs::File) -> bool {
-    false
-}
-
+#[cfg(any(unix, windows))]
 fn capture_into(dir: &Path) {
     let path = dir.join("diagnostics.txt");
     let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path) else {
         return;
     };
-    if !redirect_stderr(&file) {
+    if !becomes_stderr(&file) {
         return;
     }
     // SAFETY: set before any thread starts.
@@ -591,6 +568,31 @@ fn capture_into(dir: &Path) {
     let _ = CAPTURE.set((file, path));
 }
 
+#[cfg(unix)]
+fn becomes_stderr(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: standard error becomes a copy of a descriptor that stays
+    // open as long as the worker.
+    unsafe { libc::dup2(file.as_raw_fd(), 2) >= 0 }
+}
+
+#[cfg(windows)]
+fn becomes_stderr(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    // SAFETY: the handle stays open as long as the worker. `eprint!` asks
+    // for the standard error's handle at each write.
+    unsafe { SetStdHandle(STD_ERROR_HANDLE, file.as_raw_handle().cast()) != 0 }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn capture_into(_dir: &Path) {}
+
+#[cfg(any(unix, windows))]
 fn capture_reset() {
     use std::io::Seek;
     if let Some((file, _)) = CAPTURE.get() {
@@ -599,11 +601,16 @@ fn capture_reset() {
     }
 }
 
+#[cfg(not(any(unix, windows)))]
+fn capture_reset() {}
+
 /// The diagnostics of the file, as `dovy check` prints them.
 fn diagnostics(path: &Path, dir: &Path) -> String {
+    #[cfg(any(unix, windows))]
     if let Some((_, at)) = CAPTURE.get() {
         let text = std::fs::read_to_string(at).unwrap_or_default();
-        return text.replace(&format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR), "");
+        let folder = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
+        return text.replace(&folder, "").replace(&folder.replace('\\', "/"), "");
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dovy"));
     let out = std::process::Command::new(exe)

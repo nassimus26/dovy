@@ -48,6 +48,9 @@ pub struct Manifest {
     /// `[features]` (chapter 12.7): each feature with the features it
     /// enables, `default` among them.
     pub features: Vec<(String, Vec<String>)>,
+    /// `[experimental] features = [...]` (chapter 26.5): the experimental
+    /// features the package may use.
+    pub experimental: Vec<String>,
     /// `[modules]` (chapter 12.3): each module, a package of the project
     /// with its sub-packages, and the packages of the project it may
     /// import.
@@ -71,6 +74,15 @@ pub struct Manifest {
     /// `[target.NAME] runner` (chapter 19.12): the program that runs the
     /// tests built for another target, with its arguments, by target.
     pub runners: Vec<(String, Vec<String>)>,
+    /// `[target.NAME]` of a microcontroller (chapter 23.8): the chip and
+    /// its stacks, by target.
+    pub boards: Vec<(String, Board)>,
+    /// `[profile] runtime` (chapter 23.8): what the program runs on, one
+    /// of [`RUNTIMES`]; not given, the target says.
+    pub runtime: Option<String>,
+    /// `[package] runtime = ["embedded", "hosted"]` (chapter 23.8): what
+    /// the package can run on; not given, it says nothing.
+    pub runtimes: Option<Vec<String>>,
     /// `[tasks]` (chapter 18.1): `dovy` commands by name, each the words
     /// after `dovy`.
     pub tasks: Vec<(String, Vec<String>)>,
@@ -120,8 +132,16 @@ pub struct PyDep {
     /// `native` (15.10): `"only"`, `"false"`, or the Dovy library that
     /// serves it.
     pub native: Option<String>,
+    /// `typed = true` (15.3): `import py` binds Dovy's own typed package
+    /// for it, `python.numpy`.
+    pub typed: bool,
     /// `extras = ["sql"]`: the package's optional parts.
     pub extras: Vec<String>,
+    /// `git = "github.com/owner/repo"`, with one of `tag`, `branch` and
+    /// `rev`: the repository its wheel is built from.
+    pub git: Option<(String, Select)>,
+    /// The wheel built from `git`, as a `file://` URL, once it is.
+    pub wheel: Option<String>,
 }
 
 /// A Python package the package replaces, from `[provides]` (15.10).
@@ -185,9 +205,46 @@ fn parse_provides(value: Option<&toml::Value>) -> Result<Vec<Provided>, String> 
     Ok(out)
 }
 
+/// The chip a program for a microcontroller is linked for, and the bytes of
+/// the stacks of `main` and of each task (chapter 23.8).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Board {
+    pub chip: Option<String>,
+    pub stack: Option<u32>,
+    pub task_stack: Option<u32>,
+}
+
+/// What a program may run on: an operating system, or a microcontroller.
+pub const RUNTIMES: [&str; 2] = ["hosted", "embedded"];
+
+fn runtime_named(ctx: &str, v: &toml::Value) -> Result<String, String> {
+    match v.as_str() {
+        Some(s) if RUNTIMES.contains(&s) => Ok(s.to_string()),
+        _ => Err(format!(
+            "{ctx} = {v}: write \"hosted\", for programs on an operating system, or \"embedded\", for microcontrollers"
+        )),
+    }
+}
+
+/// `stack` and `task-stack` of `[target.NAME]`: a multiple of `step`
+/// between it and `most`.
+fn stack_size(name: &str, key: &str, t: &toml::Table, step: u32, most: u32) -> Result<Option<u32>, String> {
+    let Some(v) = t.get(key) else { return Ok(None) };
+    let size = v.as_str().and_then(parse_size).and_then(|n| u32::try_from(n).ok());
+    match size.filter(|n| (step..=most).contains(n) && n % step == 0) {
+        Some(n) => Ok(Some(n)),
+        None => Err(format!(
+            "[target.{name}] {key} = {v}: write a multiple of {} KB up to {} KB, like \"8 KB\"",
+            step >> 10,
+            most >> 10
+        )),
+    }
+}
+
 impl Manifest {
     /// What it says of Dovy's own libraries in place of Python packages
-    /// (15.10): `<package>=only`, `<package>=false`, and `*=false` for all.
+    /// (15.10): `<package>=only`, `<package>=false`, and `*=false` for all;
+    /// and `<package>=typed` for its typed bindings (15.3).
     pub fn native_choices(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .python_dependencies
@@ -200,6 +257,7 @@ impl Manifest {
         if !self.prefer_native {
             out.push("*=false".into());
         }
+        out.extend(self.python_dependencies.iter().filter(|d| d.typed).map(|d| format!("{}=typed", py_name(&d.name))));
         out
     }
 }
@@ -225,6 +283,15 @@ impl PyDep {
         } else {
             format!("{}[{}]", self.name, self.extras.join(","))
         };
+        if let Some(w) = &self.wheel {
+            return format!("{name} @ {w}");
+        }
+        if let Some((url, select)) = &self.git {
+            return match select {
+                Select::Newest | Select::Version(_) => format!("{name} @ git+{url}"),
+                s => format!("{name} @ git+{url} {s}"),
+            };
+        }
         if v.is_empty() || v == "*" {
             name
         } else if v.starts_with(|c: char| c.is_ascii_digit()) {
@@ -719,6 +786,15 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             features.push((k.clone(), list));
         }
     }
+    let mut experimental = Vec::new();
+    if let Some(t) = table.get("experimental") {
+        let list = t.as_table().and_then(|t| t.get("features")).and_then(|f| f.as_array());
+        let list = list.ok_or("[experimental] lists the experimental features used, like `features = [\"simd\"]`")?;
+        for x in list {
+            let name = x.as_str().filter(|n| is_feature_name(n));
+            experimental.push(name.ok_or("[experimental] features lists names of features")?.to_string());
+        }
+    }
     let mut modules = Vec::new();
     if let Some(t) = table.get("modules") {
         let t = t.as_table().ok_or("[modules] must be a table of modules, like `orders = [\"catalog\"]`")?;
@@ -946,14 +1022,33 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         }
     };
     let mut runners = Vec::new();
+    let mut boards = Vec::new();
     if let Some(t) = table.get("target") {
         let t = t.as_table().ok_or("[target] holds a table for each target, like `[target.linux-arm64]`")?;
         for (name, v) in t {
             let t = v.as_table().ok_or_else(|| {
                 format!("[target] {name} must be a table, like `[target.{name}]` then `runner = \"...\"`")
             })?;
-            if let Some(k) = t.keys().find(|k| *k != "runner") {
-                return Err(format!("[target.{name}]: unknown key `{k}`; [target.{name}] takes `runner`"));
+            if let Some(k) = t.keys().find(|k| !["runner", "chip", "stack", "task-stack"].contains(&k.as_str())) {
+                return Err(format!(
+                    "[target.{name}]: unknown key `{k}`; [target.{name}] takes `runner`, and for a microcontroller \
+                     `chip`, `stack` and `task-stack`"
+                ));
+            }
+            let chip = match t.get("chip") {
+                None => None,
+                Some(toml::Value::String(s)) => Some(s.clone()),
+                Some(v) => {
+                    return Err(format!("[target.{name}] chip = {v}: write the chip's name, like \"stm32f405\""));
+                }
+            };
+            let board = Board {
+                chip,
+                stack: stack_size(name, "stack", t, 1 << 10, 1 << 20)?,
+                task_stack: stack_size(name, "task-stack", t, 2 << 10, 64 << 10)?,
+            };
+            if board != Board::default() {
+                boards.push((name.clone(), board));
             }
             let words: Option<Vec<String>> = match t.get("runner") {
                 None => continue,
@@ -986,12 +1081,25 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             }
         }
     };
+    let runtimes = match package.get("runtime") {
+        None => None,
+        Some(toml::Value::Array(a)) if !a.is_empty() => {
+            Some(a.iter().map(|v| runtime_named("[package] runtime", v)).collect::<Result<Vec<_>, _>>()?)
+        }
+        Some(_) => {
+            return Err("[package] runtime lists what the package can run on, like [\"embedded\", \"hosted\"]".into());
+        }
+    };
+    let mut runtime = None;
     let mut size_budget = None;
     let release_deps = match table.get("profile") {
         None => false,
         Some(t) => {
             let t = t.as_table().ok_or("[profile] must be a table, like `[profile.dev]`")?;
-            if let Some(k) = t.keys().find(|k| *k != "dev" && *k != "release") {
+            if let Some(v) = t.get("runtime") {
+                runtime = Some(runtime_named("[profile] runtime", v)?);
+            }
+            if let Some(k) = t.keys().find(|k| *k != "dev" && *k != "release" && *k != "runtime") {
                 return Err(format!("[profile.{k}]: unknown profile; the profiles are `dev` and `release`"));
             }
             if let Some(r) = t.get("release") {
@@ -1047,6 +1155,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         size_budget,
         inject_profile,
         features,
+        experimental,
         modules,
         embed_sbom,
         description,
@@ -1054,6 +1163,9 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         keywords,
         registries,
         runners,
+        boards,
+        runtime,
+        runtimes,
         tasks: tasks_of(&table)?,
     })
 }
@@ -1131,16 +1243,43 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
             targets: Vec::new(),
             extras: Vec::new(),
             native: None,
+            typed: false,
+            git: None,
+            wheel: None,
         }),
         toml::Value::Table(t) => {
-            if let Some(k) = t
-                .keys()
-                .find(|k| !["version", "index", "targets", "extras", "generate-stubs", "native"].contains(&k.as_str()))
-            {
+            let known = [
+                "version",
+                "index",
+                "targets",
+                "extras",
+                "generate-stubs",
+                "native",
+                "typed",
+                "git",
+                "tag",
+                "branch",
+                "rev",
+            ];
+            if let Some(k) = t.keys().find(|k| !known.contains(&k.as_str())) {
                 return Err(format!(
-                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `extras`, `index`, `targets`, `generate-stubs` and `native`"
+                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `git`, `tag`, `branch`, `rev`, `extras`, `index`, `targets`, `generate-stubs`, `typed` and `native`"
                 ));
             }
+            let git = if t.contains_key("git") {
+                if t.contains_key("version") {
+                    return Err(format!(
+                        "{ctx}: give `version` or `git`, not both; `tag` names a version of a repository"
+                    ));
+                }
+                let (url, _, select) = git_source(t, &ctx)?;
+                Some((url, select))
+            } else {
+                if let Some(k) = ["tag", "branch", "rev"].iter().find(|k| t.contains_key(**k)) {
+                    return Err(format!("{ctx}: `{k}` is for a package from a Git repository, `git = \"...\"`"));
+                }
+                None
+            };
             let targets = match t.get("targets") {
                 None => Vec::new(),
                 Some(toml::Value::Array(a)) => a
@@ -1167,6 +1306,10 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
             if t.get("generate-stubs").is_some_and(|v| !v.is_bool()) {
                 return Err(format!("{ctx}: `generate-stubs` is `true` or `false`"));
             }
+            let typed = match t.get("typed") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| format!("{ctx}: `typed` is `true` or `false`"))?,
+            };
             let version = checked(str_field(t, "version", &ctx)?.unwrap_or(""))?;
             let index = str_field(t, "index", &ctx)?.map(str::to_string);
             if index.as_ref().is_some_and(|i| !i.starts_with("https://") && !i.starts_with("file://")) {
@@ -1182,10 +1325,25 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
                     ));
                 }
             };
-            Ok(PyDep { name: key.to_string(), version, index, targets, extras, native })
+            Ok(PyDep { name: key.to_string(), version, index, targets, extras, native, typed, git, wheel: None })
         }
         _ => Err(format!("{ctx}: write a version requirement, like `{key} = \">=2.0\"`")),
     }
+}
+
+/// `git`, with one of `tag`, `branch` and `rev`: the URL, the repository's
+/// identity and what is taken of it.
+fn git_source(t: &toml::Table, ctx: &str) -> Result<(String, String, Select), String> {
+    let (url, id) = normalize_url(str_field(t, "git", ctx)?.unwrap_or_default()).map_err(|e| format!("{ctx}: {e}"))?;
+    let picks: Vec<&str> = ["tag", "branch", "rev"].into_iter().filter(|k| t.contains_key(*k)).collect();
+    let select = match picks.as_slice() {
+        [] => Select::Newest,
+        ["tag"] => Select::Tag(str_field(t, "tag", ctx)?.unwrap_or_default().to_string()),
+        ["branch"] => Select::Branch(str_field(t, "branch", ctx)?.unwrap_or_default().to_string()),
+        ["rev"] => Select::Rev(str_field(t, "rev", ctx)?.unwrap_or_default().to_string()),
+        _ => return Err(format!("{ctx}: give one of `tag`, `branch` and `rev`")),
+    };
+    Ok((url, id, select))
 }
 
 pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
@@ -1229,16 +1387,7 @@ pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
             CSource::Conan(r.to_string())
         }
         _ => {
-            let (url, id) =
-                normalize_url(str_field(t, "git", &ctx)?.unwrap_or_default()).map_err(|e| format!("{ctx}: {e}"))?;
-            let picks: Vec<&str> = ["tag", "branch", "rev"].into_iter().filter(|k| t.contains_key(*k)).collect();
-            let select = match picks.as_slice() {
-                [] => Select::Newest,
-                ["tag"] => Select::Tag(str_field(t, "tag", &ctx)?.unwrap_or_default().to_string()),
-                ["branch"] => Select::Branch(str_field(t, "branch", &ctx)?.unwrap_or_default().to_string()),
-                ["rev"] => Select::Rev(str_field(t, "rev", &ctx)?.unwrap_or_default().to_string()),
-                _ => return Err(format!("{ctx}: give one of `tag`, `branch` and `rev`")),
-            };
+            let (url, id, select) = git_source(t, &ctx)?;
             CSource::Git { url, id, select }
         }
     };
@@ -1514,6 +1663,33 @@ mod tests {
         }
         assert!(m("[target.linux-arm64]\nlinker = \"ld\"").unwrap_err().contains("unknown key `linker`"));
         assert!(m("[target]\nlinux-arm64 = 1").unwrap_err().contains("[target] linux-arm64 must be a table"));
+    }
+
+    #[test]
+    fn a_microcontroller_program_is_described() {
+        let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p"));
+        let all = "runtime = [\"embedded\", \"hosted\"]\n[profile]\nruntime = \"embedded\"\n[target.thumbv7em-none]\n\
+                   chip = \"stm32f405\"\nstack = \"4 KB\"\ntask-stack = \"2 KB\"";
+        let got = m(all).unwrap();
+        assert_eq!(got.runtime.as_deref(), Some("embedded"));
+        assert_eq!(got.runtimes, Some(vec!["embedded".to_string(), "hosted".to_string()]));
+        let board = Board { chip: Some("stm32f405".into()), stack: Some(4096), task_stack: Some(2048) };
+        assert_eq!(got.boards, vec![("thumbv7em-none".to_string(), board)]);
+        assert!(got.runners.is_empty());
+        let plain = m("").unwrap();
+        assert!(plain.runtime.is_none() && plain.runtimes.is_none() && plain.boards.is_empty());
+        for (bad, says) in [
+            ("runtime = \"embedded\"", "lists what the package can run on"),
+            ("runtime = [\"board\"]", "[package] runtime = \"board\""),
+            ("[profile]\nruntime = \"board\"", "[profile] runtime = \"board\""),
+            ("[target.thumbv7em-none]\nchip = 4", "write the chip's name"),
+            ("[target.thumbv7em-none]\nstack = \"100 B\"", "a multiple of 1 KB up to 1024 KB"),
+            ("[target.thumbv7em-none]\ntask-stack = \"3 KB\"", "a multiple of 2 KB up to 64 KB"),
+            ("[target.thumbv7em-none]\ntask-stack = 4096", "a multiple of 2 KB up to 64 KB"),
+        ] {
+            let e = m(bad).unwrap_err();
+            assert!(e.contains(says), "{bad}: {e}");
+        }
     }
 
     #[test]

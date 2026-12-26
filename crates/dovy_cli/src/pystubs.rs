@@ -841,6 +841,135 @@ pub fn dirs(root: Option<&Path>, site: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
+/// A comment for each module of `imported` with no stub among `stubs`: why
+/// it has no types, which [`report`] reads.
+pub fn untyped(imported: &BTreeSet<String>, stubs: &[(String, PathBuf)], site: Option<&Path>) -> String {
+    let mut out = String::new();
+    for m in imported.iter().filter(|m| !stubs.iter().any(|(s, _)| s == *m)) {
+        let top = m.split('.').next().unwrap_or(m);
+        let installed = site.and_then(|s| std::fs::read_dir(s).ok()).is_some_and(|mut entries| {
+            entries.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().split('.').next() == Some(top)))
+        });
+        let why = if installed {
+            "its package gives none that `dovy` reads"
+        } else {
+            "it is Python's own, or outside the project's environment"
+        };
+        out.push_str(&format!("// `{m}` has no types: {why}\n"));
+    }
+    out
+}
+
+/// What `dovy check --python-types` prints: the names of Python modules the
+/// program uses through `dyn`, by module, and where their types would come
+/// from. `files` are the program's, by the name shown and the text.
+pub fn report(root: Option<&Path>, files: &[(&str, &str)], used: &dovy_hir::PythonUsed) -> String {
+    let generated = |name: &str| files.iter().find(|(d, _)| *d == name).map_or("", |(_, t)| *t);
+    let stubs = generated("<std>/python/stubs.dovy");
+    let reasons = generated("<std>/python/environment.dovy");
+    // By module, each name with its first place and how often it is used.
+    let mut modules: std::collections::BTreeMap<&str, Vec<(String, String, usize)>> = Default::default();
+    for (file, at, module) in used {
+        let (shown, text) = files[*file];
+        let after = |s: &str| -> Option<(String, usize)> {
+            let word = |s: &str| s.find(|c| !in_word(c)).unwrap_or(s.len());
+            let rest = &s[word(s)..];
+            let name = rest.trim_start().strip_prefix('.')?.trim_start();
+            Some((name[..word(name)].to_string(), s.len() - name.len()))
+        };
+        let from = &text[*at..];
+        let (name, declared) = match after(from) {
+            None => (String::new(), None),
+            // The typed module as `dyn`.
+            Some((n, skip)) if n == "pyModule" => (after(&from[skip..]).map_or(n, |(n, _)| n), Some("dyn".to_string())),
+            Some((n, _)) => {
+                let d = signature(stubs, module, &n);
+                (n, d)
+            }
+        };
+        let typed = stubs.contains(&format!("\n// `{module}`, from "));
+        let label = match &declared {
+            // Typed, or the typed module as a value.
+            Some(d) if !d.split(|c| !in_word(c)).any(|w| w == "dyn") => continue,
+            None if typed => continue,
+            Some(d) if d != "dyn" => d.clone(),
+            _ if name.is_empty() => "the module, as a value".to_string(),
+            _ => name,
+        };
+        let names = modules.entry(module).or_default();
+        match names.iter_mut().find(|(l, _, _)| *l == label) {
+            Some(n) => n.2 += 1,
+            None => {
+                let (line, col) = crate::diag::line_col(text, *at);
+                names.push((label, format!("{shown}:{line}:{col}"), 1));
+            }
+        }
+    }
+    if modules.is_empty() {
+        return if used.is_empty() {
+            "the program uses no Python module\n".into()
+        } else {
+            "every name the program takes from Python modules has a type\n".into()
+        };
+    }
+    let mut out = String::new();
+    for (module, names) in modules {
+        let own = format!("stubs/{}/__init__.pyi", module.replace('.', "/"));
+        let origin = stubs.split_once(&format!("\n// `{module}`, from ")).and_then(|(_, r)| r.split_once(".\n"));
+        let to = match origin {
+            Some((o, _)) => {
+                let o = root
+                    .and_then(|r| Path::new(o).strip_prefix(r).ok())
+                    .map_or(o.to_string(), |p| p.display().to_string());
+                let o = o.replace('\\', "/");
+                out.push_str(&format!("{module}, typed from {o}\n"));
+                if o.starts_with("stubs/") {
+                    format!("say more in {o}")
+                } else {
+                    format!("copy that stub to {own} and say more there")
+                }
+            }
+            None => {
+                let start = format!("// `{module}` has no types: ");
+                let why = reasons.lines().find_map(|l| l.strip_prefix(&start)).unwrap_or("none were found");
+                out.push_str(&format!("{module} has no types: {why}\n"));
+                format!("write {own}")
+            }
+        };
+        for (label, place, count) in names {
+            let more = if count > 1 { format!(" and {} more", count - 1) } else { String::new() };
+            out.push_str(&format!("    {label}  {place}{more}\n"));
+        }
+        out.push_str(&format!("    to type them: {to}\n"));
+    }
+    out
+}
+
+fn in_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()
+}
+
+/// What the binding of `module` in `stubs` declares `name` as: the type of a
+/// variable, or `name(parameters): result`.
+fn signature(stubs: &str, module: &str, name: &str) -> Option<String> {
+    let m = mangle(module);
+    let (_, rest) = stubs.split_once(&format!("\npub class __PyStub_{m}("))?;
+    let body = rest.split_once("\n}\n").map_or(rest, |(b, _)| b);
+    let get = format!("    pub get {name}: ");
+    let fun = format!("    pub fun {name}(");
+    for l in body.lines() {
+        if let Some(t) = l.strip_prefix(&get) {
+            return Some(t.split_once(" = ").map_or(t, |(t, _)| t).to_string());
+        }
+        if l.starts_with(&fun) {
+            let (params, ret) = l["    pub fun ".len()..].split_once("): Result<")?;
+            let ret = ret.split_once(", PyError>").map_or(ret, |(r, _)| r);
+            return Some(format!("{params}): {ret}").replace(&format!("__PyStub_{m}_"), ""));
+        }
+    }
+    None
+}
+
 /// The program that writes the stubs of the modules whose package has none.
 pub const GENERATOR: &str = include_str!("../../../compiler/src/driver/pystubs_gen.py");
 

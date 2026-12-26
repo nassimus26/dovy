@@ -85,7 +85,7 @@ pub class EventSource(internal conn: Connection, internal wire: Wire, internal c
             conn.close()
             return Err(HttpError(HttpErrorKind.Malformed, "a response of type `$kind`, not an event stream"))
         }
-        let chunked = (got.get("Transfer-Encoding") ?? "").lower().contains("chunked")
+        let chunked = framingOf(got, 0)? == -1
         return Ok(EventSource(conn, wire, chunked))
     }
 

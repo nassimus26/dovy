@@ -83,8 +83,13 @@ impl Reflect {
 pub(crate) fn detect(cx: &mut Cx) {
     let mut candidates: Vec<(FuncId, SyntaxNode, Vec<String>, usize)> = Vec::new();
     for (i, source) in cx.sources.iter().enumerate() {
-        let Source::Fun { node, file } = source else { continue };
         let f = FuncId(i as u32);
+        // `__dynCall`, made for a type, calls the type's own methods.
+        let (node, file) = match source {
+            Source::Fun { node, file } => (node, file),
+            Source::Generated { node, file, .. } if short(&cx.hir.funcs[i].name) == "__dynCall" => (node, file),
+            _ => continue,
+        };
         // An extension's type parameters may be its receiver's or its
         // block's, `extend<T> Box<T> { ... }`, and a method's its type's.
         if is_extension(cx, f) || of_generic_type(cx, f) {
@@ -205,6 +210,7 @@ pub(crate) fn detect(cx: &mut Cx) {
             Source::Fun { file, node } => {
                 (*file, node.children().find(|n| n.kind() == NAME).map_or(def.span.range, |n| n.text_range()))
             }
+            Source::Generated { file, .. } => (*file, def.span.range),
             _ => continue,
         };
         if cx.ret_state[f.0 as usize] == RetState::Infer {

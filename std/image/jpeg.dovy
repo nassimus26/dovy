@@ -90,7 +90,7 @@ class BitReader(let data: List<u8>, internal var pos: Int) {
             code = code * 2 + bit()
         }
         let k = t.start[l] + code - t.minCode[l]
-        return if k < t.values.count then t.values[k] else null
+        return if k >= 0 and k < t.values.count then t.values[k] else null
     }
 
     // Past a restart marker: the bits left are dropped.
@@ -130,6 +130,7 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
     var width = 0
     var height = 0
     var restart = 0
+    var scanned: List<Int> = []
     var adobe = -1
     // Each component's coefficients, block after block, by row of blocks.
     var planes: List<f64> = []
@@ -160,7 +161,7 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
         let length = bytes.readU16(at + 2, bigEndian = true)
         let start = at + 4
         let end = at + 2 + length
-        if end > d.count {
+        if length < 2 or end > d.count {
             return Err(ImageError("a segment is cut short"))
         }
         match {
@@ -170,6 +171,9 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
                     let precision = (Int(d[p]) >> 4)
                     let id = (Int(d[p]) & 3)
                     p += 1
+                    if precision > 1 or p + 64 * (precision + 1) > end {
+                        return Err(ImageError("a quantization table is cut short"))
+                    }
                     var table: List<Int> = []
                     for _ in 0..<64 {
                         if precision == 0 {
@@ -186,6 +190,9 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
             marker == 0xC4 -> {
                 var p = start
                 while p < end {
+                    if p + 17 > end {
+                        return Err(ImageError("a Huffman table is cut short"))
+                    }
                     let cls = (Int(d[p]) >> 4)
                     let id = (Int(d[p]) & 3)
                     var counts: List<Int> = []
@@ -194,6 +201,9 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
                         let n = Int(d[p + 1 + l])
                         counts.add(n)
                         total += n
+                    }
+                    if p + 17 + total > end {
+                        return Err(ImageError("a Huffman table is cut short"))
                     }
                     var values: List<Int> = []
                     for k in 0..<total {
@@ -208,6 +218,9 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
                 }
             }
             marker == 0xC0 or marker == 0xC1 -> {
+                if end - start < 6 or end - start < 6 + 3 * Int(d[start + 5]) {
+                    return Err(ImageError("the frame header is cut short"))
+                }
                 if d[start] != 8 {
                     return Err(ImageError("${d[start]}-bit samples are not read"))
                 }
@@ -230,8 +243,25 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
                     hMax = max(hMax, c.h)
                     vMax = max(vMax, c.v)
                 }
+                if components.count > n {
+                    return Err(ImageError("a second frame header"))
+                }
+                for c in components {
+                    if hMax % c.h != 0 or vMax % c.v != 0 {
+                        return Err(ImageError("sampling factors ${c.h} × ${c.v} beside $hMax × $vMax"))
+                    }
+                }
                 let mcuWide = (width + 8 * hMax - 1) / (8 * hMax)
                 let mcuHigh = (height + 8 * vMax - 1) / (8 * vMax)
+                // A block takes at least two bits of the file: one of fewer
+                // bytes may claim any size.
+                var blocks = 0
+                for c in components {
+                    blocks += mcuWide * c.h * mcuHigh * c.v
+                }
+                if blocks > d.count * 4 {
+                    return Err(ImageError("${d.count} bytes do not hold $width × $height pixels"))
+                }
                 for c in components {
                     let bw = mcuWide * c.h
                     let bh = mcuHigh * c.v
@@ -251,6 +281,9 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
                 return Err(ImageError("lossless and arithmetic-coded JPEG files are not read"))
             }
             marker == 0xDD -> {
+                if end - start < 2 {
+                    return Err(ImageError("a restart interval is cut short"))
+                }
                 restart = bytes.readU16(start, bigEndian = true)
             }
             marker == 0xEE -> {
@@ -262,7 +295,10 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
                 if components.count == 0 {
                     return Err(ImageError("a scan before the frame header"))
                 }
-                let n = Int(d[start])
+                let n = if end > start { Int(d[start]) } else { 0 }
+                if n < 1 or n > components.count or end - start < 1 + 2 * n {
+                    return Err(ImageError("a scan of $n components"))
+                }
                 var scan: List<Int> = []
                 var dcOf: List<Int> = []
                 var acOf: List<Int> = []
@@ -278,6 +314,12 @@ pub fun decodeJpeg(bytes: Bytes): Result<Image, ImageError> {
                     if index < 0 {
                         return Err(ImageError("a scan of an unknown component"))
                     }
+                    // Once each: many scans of a large picture would cost
+                    // far more than the bytes they take.
+                    if scanned.contains(index) or (tables >> 4) > 3 or (tables & 15) > 3 {
+                        return Err(ImageError("a scan that a baseline file does not have"))
+                    }
+                    scanned.add(index)
                     scan.add(index)
                     dcOf.add((tables >> 4))
                     acOf.add((tables & 15))
@@ -523,6 +565,9 @@ fun block(
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ]
     let s = reader.decode(dc) ?? return false
+    if s > 15 {
+        return false
+    }
     let diff = if s == 0 then 0 else signExtend(reader.receive(s), s)
     predictions[ci] = predictions[ci] + diff
     coefficients[0] = predictions[ci] * q[0]

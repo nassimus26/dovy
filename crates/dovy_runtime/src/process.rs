@@ -1529,6 +1529,17 @@ mod imp {
         ) -> i32;
         fn SwitchToThread() -> i32;
         fn GetEnvironmentStringsW() -> *mut u16;
+        fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, len: u32) -> u32;
+        fn GetModuleFileNameW(module: Handle, buf: *mut u16, len: u32) -> u32;
+        fn GetSystemDirectoryW(buf: *mut u16, len: u32) -> u32;
+        fn SearchPathW(
+            path: *const u16,
+            file: *const u16,
+            extension: *const u16,
+            len: u32,
+            buf: *mut u16,
+            part: *mut *mut u16,
+        ) -> u32;
         fn FreeEnvironmentStringsW(env: *mut u16) -> i32;
         fn MultiByteToWideChar(page: u32, flags: u32, s: *const u8, n: i32, out: *mut u16, size: i32) -> i32;
     }
@@ -1671,6 +1682,113 @@ mod imp {
         cmd.push_unit(u16::from(b'"'));
     }
 
+    /// Whether Windows runs `program` with `cmd.exe`: a batch file. The
+    /// system ignores dots and spaces at the end of a name.
+    fn is_batch(program: &[u8]) -> bool {
+        let end = program.iter().rposition(|b| !matches!(b, b'.' | b' ')).map_or(0, |p| p + 1);
+        let tail = &program[end.saturating_sub(4)..end];
+        tail.eq_ignore_ascii_case(b".bat") || tail.eq_ignore_ascii_case(b".cmd")
+    }
+
+    /// One argument of a batch file. `cmd.exe` reads the line before the
+    /// file does, and outside quotes takes `&`, `|` and others as commands,
+    /// so every argument is quoted; a quote is written twice, which leaves
+    /// it inside, and `%` is followed by an empty variable, so that no name
+    /// after it is replaced. A line break would end the command: false, and
+    /// the program is not started.
+    fn push_batch_arg(cmd: &mut Wide, arg: &[u8]) -> bool {
+        if arg.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+            return false;
+        }
+        cmd.push_unit(u16::from(b'"'));
+        let mut slashes = 0usize;
+        let mut start = 0usize;
+        for (k, &b) in arg.iter().enumerate() {
+            if b == b'\\' {
+                slashes += 1;
+                continue;
+            }
+            if b == b'"' {
+                cmd.push_utf8(&arg[start..k]);
+                for _ in 0..slashes {
+                    cmd.push_unit(u16::from(b'\\'));
+                }
+                cmd.push_unit(u16::from(b'"'));
+                start = k;
+            } else if b == b'%' {
+                cmd.push_utf8(&arg[start..k]);
+                cmd.push_utf8(b"%%cd:~,");
+                start = k;
+            }
+            slashes = 0;
+        }
+        cmd.push_utf8(&arg[start..]);
+        for _ in 0..slashes {
+            cmd.push_unit(u16::from(b'\\'));
+        }
+        cmd.push_unit(u16::from(b'"'));
+        true
+    }
+
+    /// Where the program `name`, given without a directory, is: beside this
+    /// one, in the system's directory, or in `PATH`. Windows itself would
+    /// look in the current directory before `PATH`, and run a file left
+    /// there by whoever made the directory. Zero-ended; `None` when there
+    /// is none.
+    fn found(name: &[u8]) -> Option<Wide> {
+        const ROOM: usize = 32768;
+        let mut buf = [0u16; ROOM];
+        let mut path = Wide::new();
+        let mut add = |units: &[u16]| {
+            // An empty entry would be the current directory.
+            for entry in units.split(|u| *u == u16::from(b';')).filter(|e| !e.is_empty()) {
+                for u in entry {
+                    path.push_unit(*u);
+                }
+                path.push_unit(u16::from(b';'));
+            }
+        };
+        let mut variable = Wide::new();
+        variable.push_utf8(b"PATH\0");
+        // SAFETY: `buf` has room for `ROOM` units; a call that needs more
+        // says so by a larger result, which is left out.
+        unsafe {
+            let n = GetModuleFileNameW(core::ptr::null_mut(), buf.as_mut_ptr(), ROOM as u32) as usize;
+            if n < ROOM
+                && let Some(dir) = buf[..n].iter().rposition(|u| *u == u16::from(b'\\'))
+            {
+                add(&buf[..dir]);
+            }
+            let n = GetSystemDirectoryW(buf.as_mut_ptr(), ROOM as u32) as usize;
+            if n < ROOM {
+                add(&buf[..n]);
+            }
+            let n = GetEnvironmentVariableW(variable.p, buf.as_mut_ptr(), ROOM as u32) as usize;
+            if n < ROOM {
+                add(&buf[..n]);
+            }
+        }
+        path.push_unit(0);
+        let mut file = Wide::new();
+        file.push_utf8(name);
+        file.push_unit(0);
+        let mut exe = Wide::new();
+        exe.push_utf8(b".exe\0");
+        // SAFETY: the strings are zero-ended and `buf` has room for `ROOM`
+        // units.
+        let n =
+            unsafe { SearchPathW(path.p, file.p, exe.p, ROOM as u32, buf.as_mut_ptr(), core::ptr::null_mut()) } as usize;
+        if n == 0 || n >= ROOM {
+            return None;
+        }
+        let mut out = Wide::new();
+        for u in &buf[..n] {
+            out.push_unit(*u);
+        }
+        out.push_unit(0);
+        Some(out)
+    }
+
     /// What a pipe thread does: drain a handle into a buffer, or write the
     /// input to one and close it.
     struct Pump {
@@ -1721,10 +1839,39 @@ mod imp {
     fn spawn(request: &Request<'_>) -> Result<(ProcessInformation, [Handle; 3], Handle), i64> {
         // The command line: the program, then the arguments.
         let mut cmd = Wide::new();
-        push_arg(&mut cmd, request.program);
+        let application = if request.program.iter().any(|b| matches!(b, b'\\' | b'/' | b':')) {
+            None
+        } else {
+            Some(found(request.program).ok_or(failed(2))?)
+        };
+        let batch = is_batch(request.program);
+        if batch {
+            // Quoted whole, by its full name when it was looked for:
+            // `cmd.exe` would look in the current directory again.
+            if request.program.contains(&b'"') {
+                return Err(INVALID_DATA * 10000);
+            }
+            cmd.push_unit(u16::from(b'"'));
+            match &application {
+                // SAFETY: `len` units, the last one zero.
+                Some(a) => {
+                    for u in unsafe { core::slice::from_raw_parts(a.p, a.len - 1) } {
+                        cmd.push_unit(*u);
+                    }
+                }
+                None => cmd.push_utf8(request.program),
+            }
+            cmd.push_unit(u16::from(b'"'));
+        } else {
+            push_arg(&mut cmd, request.program);
+        }
         for a in request.args.iter() {
             cmd.push_unit(u16::from(b' '));
-            push_arg(&mut cmd, a);
+            if !batch {
+                push_arg(&mut cmd, a);
+            } else if !push_batch_arg(&mut cmd, a) {
+                return Err(INVALID_DATA * 10000);
+            }
         }
         cmd.push_unit(0);
         let mut dir = Wide::new();
@@ -1891,7 +2038,7 @@ mod imp {
         // SAFETY: the strings are zero-ended and live through the call.
         let ok = unsafe {
             CreateProcessW(
-                core::ptr::null(),
+                application.as_ref().filter(|_| !batch).map_or(core::ptr::null(), |a| a.p.cast_const()),
                 cmd.p,
                 core::ptr::null(),
                 core::ptr::null(),

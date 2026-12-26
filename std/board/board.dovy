@@ -1,0 +1,275 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+/// The hardware of a microcontroller, in a program with no operating
+/// system under it (chapter 23.8): registers and interrupts. On other
+/// targets a use of it fails.
+unsafe fun readAt<T>(address: Int): T {
+    comptime if T.name == "u8" {
+        return unsafe { read8(address) }
+    } else if T.name == "u16" {
+        return unsafe { read16(address) }
+    } else if T.name == "u32" {
+        return unsafe { read32(address) }
+    } else {
+        compileError("a register holds a `u8`, a `u16` or a `u32`, not a `${T.name}`")
+    }
+}
+
+unsafe fun writeAt<T>(address: Int, value: T) {
+    comptime if T.name == "u8" {
+        unsafe { write8(address, value) }
+    } else if T.name == "u16" {
+        unsafe { write16(address, value) }
+    } else if T.name == "u32" {
+        unsafe { write32(address, value) }
+    } else {
+        compileError("a register holds a `u8`, a `u16` or a `u32`, not a `${T.name}`")
+    }
+}
+
+/// A register at a fixed address. Each `read` and each `write` reaches the
+/// device, in the order the program makes them: none is left out, made
+/// twice or moved by the optimizer. `T` is `u8`, `u16` or `u32`, which the
+/// processor reads and writes in one step.
+pub value Volatile<T>(pub address: Int) {
+    /// What the register holds now.
+    pub unsafe fun read(): T = unsafe { readAt<T>(address) }
+
+    /// Give `value` to the register.
+    pub unsafe fun write(value: T): Unit {
+        unsafe { writeAt<T>(address, value) }
+    }
+
+    /// Read the register, and write what `change` makes of it. An
+    /// interrupt or another task may come between the two.
+    pub unsafe fun modify(change: (T) -> T): Unit {
+        unsafe { writeAt<T>(address, change(readAt<T>(address))) }
+    }
+}
+
+/// A register the program reads and its device alone writes.
+pub value ReadOnly<T>(pub address: Int) {
+    /// What the register holds now.
+    pub unsafe fun read(): T = unsafe { readAt<T>(address) }
+}
+
+/// A register that is written, and whose reads mean nothing.
+pub value WriteOnly<T>(pub address: Int) {
+    /// Give `value` to the register.
+    pub unsafe fun write(value: T): Unit {
+        unsafe { writeAt<T>(address, value) }
+    }
+}
+
+/// `width` bits of the register of `size` bits at `address`, from the bit
+/// `low`: what `dovy bind svd` makes of each field of a register.
+pub value Field(pub address: Int, pub size: Int, pub low: Int, pub width: Int) {
+    /// The bits now, as a number.
+    pub unsafe fun read(): u32 = unsafe { bitsAt(address, size, low, width) }
+
+    /// Write `value` in these bits and the others as they are: a read of
+    /// the register, then a write. Its bits past `width` are dropped.
+    pub unsafe fun write(value: u32): Unit {
+        let mask = maskOf(width)
+        unsafe {
+            let others = wordAt(address, size) & ~(mask << u32(low))
+            giveWord(address, size, others | ((value & mask) << u32(low)))
+        }
+    }
+}
+
+/// As `Field`, for bits the device alone writes.
+pub value ReadField(pub address: Int, pub size: Int, pub low: Int, pub width: Int) {
+    /// The bits now, as a number.
+    pub unsafe fun read(): u32 = unsafe { bitsAt(address, size, low, width) }
+}
+
+/// As `Field`, in a register that is only written.
+pub value WriteField(pub address: Int, pub size: Int, pub low: Int, pub width: Int) {
+    /// Write `value` in these bits, and 0 in the others.
+    pub unsafe fun write(value: u32): Unit {
+        unsafe { giveWord(address, size, (value & maskOf(width)) << u32(low)) }
+    }
+}
+
+fun maskOf(width: Int): u32 = if width >= 32 { 0xffff_ffff } else { (u32(1) << u32(width)) - 1 }
+
+unsafe fun bitsAt(address: Int, size: Int, low: Int, width: Int): u32 = unsafe {
+    (wordAt(address, size) >> u32(low)) & maskOf(width)
+}
+
+unsafe fun wordAt(address: Int, size: Int): u32 = unsafe {
+    match size {
+        8  -> u32(read8(address))
+        16 -> u32(read16(address))
+        _  -> read32(address)
+    }
+}
+
+unsafe fun giveWord(address: Int, size: Int, value: u32) {
+    unsafe {
+        match size {
+            8  -> write8(address, u8(value & 0xff))
+            16 -> write16(address, u16(value & 0xffff))
+            _  -> write32(address, value)
+        }
+    }
+}
+
+/// The interrupt line `number` of the processor, as the chip's manual
+/// numbers them from 0.
+///
+/// ```dovy
+/// let timer = Interrupt(28)
+/// while true {
+///     timer.wait()
+///     // Tell the device it was seen, then do the work.
+/// }
+/// ```
+///
+/// The task that waits goes on right after the interrupt, outside it, and
+/// may allocate, lock and wait as any other. For what cannot wait that
+/// long, mark a function `@Interrupt(number)`: it runs inside the interrupt.
+/// The line is off except while a task waits for it, so a device that
+/// still asks at the next `wait` is served at once.
+pub value Interrupt(pub number: Int) {
+    /// Wait until the device asks. One task at a time waits for a line.
+    pub fun wait(): Unit {
+        require(number >= 0 and number < 240, "an interrupt line is from 0 to 239, not $number")
+        checkCancelled()
+        require(unsafe { waitFor(number) } == 0, "another task waits for the interrupt line $number")
+        checkCancelled()
+    }
+
+    /// Let the task that waits for the line go on, or the next one that
+    /// will. A function marked `@Interrupt(number)` calls it when a task
+    /// has work to do: the line does not wake one by itself then.
+    @NoAlloc @NoSuspend
+    pub fun wake(): Unit {
+        require(number >= 0 and number < 240, "an interrupt line is from 0 to 239")
+        unsafe { wakeFor(number) }
+    }
+}
+
+/// A number a task shares with an `@Interrupt` function, kept in one of the
+/// 64 places the runtime has for them, from 0, all 0 at the start: such a
+/// function reaches no object of the program, which would have to be made
+/// first. Each call is one step, which no interrupt comes in the middle of.
+///
+/// ```dovy
+/// const TICKS: SharedInt = SharedInt(0)
+/// ```
+///
+/// Two with the same `place` are the same number.
+pub value SharedInt(pub place: Int) {
+    @NoAlloc @NoSuspend
+    pub fun load(): Int = unsafe { sharedAdd(checked(), 0) }
+
+    @NoAlloc @NoSuspend
+    pub fun store(value: Int) {
+        _ = unsafe { sharedSwap(checked(), value) }
+    }
+
+    /// Store `value`, and return the one it replaces.
+    @NoAlloc @NoSuspend
+    pub fun swap(value: Int): Int = unsafe { sharedSwap(checked(), value) }
+
+    /// Add `n`, and return the new number, which wraps around past the
+    /// largest `Int`.
+    @NoAlloc @NoSuspend
+    pub fun add(n: Int): Int = unsafe { sharedAdd(checked(), n) }
+
+    fun checked(): Int {
+        require(place >= 0 and place < 64, "the place of a `SharedInt` is from 0 to 63")
+        return place
+    }
+}
+
+// Interrupts masked from `start` until it is closed, however the block ends.
+class Masked() : Closeable {
+    var before: Int = 1
+
+    pub fun start() {
+        before = unsafe { mask() }
+    }
+
+    fun close() {
+        unsafe { unmask(before) }
+    }
+}
+
+/// Run `body` with no interrupt in the middle of it, for what a task shares
+/// with an `@Interrupt` function. The clock and every device wait
+/// meanwhile, so keep it to a few steps. A `body` that waits stops the
+/// program.
+pub fun critical<T>(body: () -> T): T {
+    use masked = Masked()
+    masked.start()
+    return body()
+}
+
+@When(os == "none")
+@Foreign("dovy_board_read8")
+unsafe fun read8(address: Int): u8
+@When(os == "none")
+@Foreign("dovy_board_read16")
+unsafe fun read16(address: Int): u16
+@When(os == "none")
+@Foreign("dovy_board_read32")
+unsafe fun read32(address: Int): u32
+@When(os == "none")
+@Foreign("dovy_board_write8")
+unsafe fun write8(address: Int, value: u8)
+@When(os == "none")
+@Foreign("dovy_board_write16")
+unsafe fun write16(address: Int, value: u16)
+@When(os == "none")
+@Foreign("dovy_board_write32")
+unsafe fun write32(address: Int, value: u32)
+@When(os == "none")
+@Foreign("dovy_board_wait")
+unsafe fun waitFor(line: Int): Int
+@When(os == "none")
+@Foreign("dovy_board_wake")
+unsafe fun wakeFor(line: Int)
+@When(os == "none")
+@Foreign("dovy_board_shared_add")
+unsafe fun sharedAdd(place: Int, n: Int): Int
+@When(os == "none")
+@Foreign("dovy_board_shared_swap")
+unsafe fun sharedSwap(place: Int, value: Int): Int
+@When(os == "none")
+@Foreign("dovy_board_mask")
+unsafe fun mask(): Int
+@When(os == "none")
+@Foreign("dovy_board_unmask")
+unsafe fun unmask(before: Int)
+
+@When(os != "none")
+const ELSEWHERE: String = "`board` works in a program built for a microcontroller, such as with `--target thumbv7em-none`"
+
+@When(os != "none")
+unsafe fun read8(address: Int): u8 = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun read16(address: Int): u16 = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun read32(address: Int): u32 = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun write8(address: Int, value: u8): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun write16(address: Int, value: u16): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun write32(address: Int, value: u32): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun waitFor(line: Int): Int = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun wakeFor(line: Int): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun sharedAdd(place: Int, n: Int): Int = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun sharedSwap(place: Int, value: Int): Int = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun mask(): Int = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun unmask(before: Int) {}

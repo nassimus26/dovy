@@ -146,7 +146,7 @@ pub(crate) fn unknown_feature(known: &[String], name: &str) -> Option<String> {
 }
 
 /// Whether the feature `name` is enabled in `file`: in its package.
-fn feature_in(file: usize, name: &str) -> bool {
+pub(crate) fn feature_in(file: usize, name: &str) -> bool {
     match FILE_FEATURES.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
         Some(Some(own)) => own.iter().any(|f| f == name),
         _ => feature(name),
@@ -170,8 +170,8 @@ fn target() -> String {
     TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(host)
 }
 
-/// The target's operating system: `linux`, `macos`, `ios`, `android`, `windows`, `wasi` or
-/// `web`.
+/// The target's operating system: `linux`, `macos`, `ios`, `android`, `windows`, `wasi`,
+/// `web`, or `none` on a microcontroller.
 pub fn os() -> String {
     let t = target();
     let os = t.split('-').next().unwrap_or("");
@@ -179,15 +179,19 @@ pub fn os() -> String {
         // By its name (`wasm32-web`) or its triple.
         "wasm32" if t.contains("wasi") => "wasi".into(),
         "wasm32" => "web".into(),
+        "thumbv7em" => "none".into(),
         _ => os.to_string(),
     }
 }
 
-/// The target's architecture: `x64`, `arm64` or `wasm32`.
+/// The target's architecture: `x64`, `arm64`, `wasm32` or `thumbv7em`.
 pub fn arch() -> String {
     let t = target();
     if t.starts_with("wasm32") {
         return "wasm32".into();
+    }
+    if t.starts_with("thumbv7em") {
+        return "thumbv7em".into();
     }
     t.split('-').nth(1).unwrap_or("").to_string()
 }

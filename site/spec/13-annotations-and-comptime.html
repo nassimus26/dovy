@@ -166,7 +166,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)</code></pre></div>
 <tr><td><code>@Key</code></td><td>Fields</td><td>The only fields used by derived <code>Eq</code> and <code>Hash</code>; <a href="04-type-members.html#equality-and-hashing-for-identity-classes">chapter 4</a></td></tr>
 <tr><td>Validation, serialization, configuration, injection, HTTP, database, caching, scheduling, resilience, observability and event annotations</td><td>Various</td><td><a href="24-conveniences.html">Chapter 24</a></td></tr>
 <tr><td><code>@Deprecated("message")</code></td><td>Any declaration</td><td>Warn at every use</td></tr>
-<tr><td><code>@Experimental</code></td><td>Any declaration</td><td>Use requires opting in</td></tr>
+<tr><td><code>@Experimental("feature")</code></td><td>Any declaration</td><td>Use requires opting in: <code>[experimental] features = ["feature"]</code> in <code>dovy.toml</code>, or the same mark on what uses it (<a href="26-evolution.html#265-changing-the-language">26.5</a>)</td></tr>
 <tr><td><code>@Suppress("lint-name")</code></td><td>Any declaration</td><td>Silence a lint inside it</td></tr>
 <tr><td><code>@Inline</code>, <code>@NoInline</code></td><td>Functions</td><td>Guide inlining</td></tr>
 <tr><td><code>@PluginInterface(version = n)</code>, <code>@Plugin</code></td><td>Traits; classes and values</td><td>Declare a plugin interface and implement it in a plugin library; <a href="23-targets-and-execution.html#plugins">chapter 23</a></td></tr>
@@ -184,6 +184,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)</code></pre></div>
 <tr><td><code>@Hot</code></td><td>Functions</td><td>Report every remaining check, count and allocation in its loops; <a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">chapter 27</a></td></tr>
 <tr><td><code>@AsWritten</code></td><td>Functions</td><td>Compile the function as written, never as an algorithm the compiler recognises in it; <a href="27-performance.html">27.5</a></td></tr>
 <tr><td><code>@NoSuspend</code>, <code>@NoAlloc</code>, <code>@NoFail</code></td><td>Functions</td><td>Prove that the function never parks, never allocates, never fails, through every call it may make; <a href="11-concurrency.html#116-shared-class">chapter 11</a></td></tr>
+<tr><td><code>@Interrupt(line)</code></td><td>Functions</td><td>The function a microcontroller runs when the interrupt line asks; <a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">chapter 23</a></td></tr>
 </table></div>
 <h2 id="133-declaring-an-annotation">13.3 Declaring an annotation</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Table(name: String) on Type

@@ -22,3 +22,5 @@ Ok(App(name=shop, debug=true, ratio=0.75, pool=Pool(maxSize=50, idle=5min), serv
 Err(line 2: the key `a` is given twice)
 Err(line 2: the table `t` is defined twice)
 Err(line 1: the string is not closed)
+Err(line 1: an escape `\u` names no character)
+Err(line 1: an escape `\u` names no character)

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 import rust "kit"
 
 value Order(id: Int)
@@ -49,4 +52,10 @@ fun main() {
     print(t.get("one"))
     print(t.get("two"))
     print(t.len())
+    for (k, v) in t.iter() {
+        print("$k $v")
+    }
+    let kept = t.iter()
+    print(kept.next()?.0)
+    print(kept.next() == null)
 }

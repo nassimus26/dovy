@@ -6,7 +6,9 @@
 mod api;
 mod apikey;
 mod bench;
+mod board;
 mod cachelock;
+mod cadd;
 mod cbom;
 mod cbuild;
 mod changed;
@@ -58,6 +60,7 @@ mod serve;
 mod sign;
 mod size;
 mod stdlib;
+mod svd;
 mod targets;
 mod task;
 mod test;
@@ -150,6 +153,10 @@ enum Command {
         /// call: park, take other objects' locks (chapter 18.2).
         #[arg(long, value_name = "NAME")]
         effects: Option<String>,
+        /// Print the names of Python modules the program uses through `dyn`,
+        /// and where their types would come from (chapter 15.3).
+        #[arg(long)]
+        python_types: bool,
         /// Print every problem as JSON, with its fixes and their class
         /// (`proven` or `compiles`) and the problem it shares a cause with.
         #[arg(long)]
@@ -204,6 +211,9 @@ enum Command {
         /// A package of `[python-dependencies]`.
         #[arg(long, conflicts_with_all = ["go", "rust"])]
         python: bool,
+        /// A library of `[c-dependencies]`.
+        #[arg(long, conflicts_with_all = ["go", "rust", "python"])]
+        c: bool,
     },
     /// Run the project's Python in its own environment: a prompt, a script
     /// or a module, as `dovy python -m pip list` (chapter 15.3).
@@ -373,11 +383,13 @@ enum Command {
     /// Write the bindings of a C++ header (chapter 15.6) or a Rust crate
     /// (chapter 15.4) to disk: the Dovy package `import cpp` or `import
     /// rust` would make, and the C++ shims it calls, to read them or to
-    /// start a curated wrapper from.
+    /// start a curated wrapper from. For `svd`, the registers of a chip,
+    /// from its vendor's file (chapter 23.8).
     Bind {
-        /// The language of the library: `cpp` or `rust`.
+        /// The language of the library, `cpp` or `rust`, or `svd`.
         lang: String,
-        /// The header, or the crate of the project (`regex`, `regex::bytes`).
+        /// The header, the crate of the project (`regex`, `regex::bytes`), or
+        /// the SVD file.
         header: PathBuf,
         /// The package's name (the header's stem or the module's name by
         /// default).
@@ -518,6 +530,10 @@ struct BuildArgs {
     /// The target to build for, such as `linux-arm64`; the default is this machine.
     #[arg(long)]
     target: Option<String>,
+    /// The microcontroller to link for, such as `stm32f405`, with a target
+    /// that has no operating system (chapter 23.8).
+    #[arg(long)]
+    chip: Option<String>,
     /// Where to write the executable.
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -689,9 +705,9 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
-        Command::Check { path, group, package, jobs, member, watch, effects, json } => {
+        Command::Check { path, group, package, jobs, member, watch, effects, python_types, json } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
-            check(path.as_deref(), chosen, watch, effects.as_deref(), json)
+            check(path.as_deref(), chosen, watch, effects.as_deref(), python_types, json)
         }
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
@@ -710,7 +726,9 @@ fn command(cli: Cli) -> ExitCode {
             Ok(status) => Ok(ExitCode::from(status.clamp(0, 255) as u8)),
             Err(e) => done(Err(e)),
         },
-        Command::Remove { name, go, rust, python } => done(if python {
+        Command::Remove { name, go, rust, python, c } => done(if c {
+            deps::remove_c(&name)
+        } else if python {
             deps::remove_python(&name, cli.offline)
         } else if go {
             deps::remove_go(&name)
@@ -794,9 +812,14 @@ fn command(cli: Cli) -> ExitCode {
                         println!("{done}");
                         ExitCode::SUCCESS
                     })
+            } else if lang == "svd" {
+                svd::bind(&header, name.as_deref(), out.as_deref()).map_err(Failure::Message).map(|done| {
+                    println!("{done}");
+                    ExitCode::SUCCESS
+                })
             } else if lang != "cpp" {
                 Err(Failure::Message(format!(
-                    "`dovy bind {lang}` is not a command: `dovy bind cpp HEADER` and `dovy bind rust CRATE` are"
+                    "`dovy bind {lang}` is not a command: `dovy bind cpp HEADER`, `dovy bind rust CRATE` and `dovy bind svd FILE` are"
                 )))
             } else {
                 cppbridge::bind(&header, name.as_deref(), out.as_deref(), &include).map_err(Failure::Message).map(
@@ -898,6 +921,10 @@ fn command(cli: Cli) -> ExitCode {
         }
         Command::LlvmIr { path, target, parts, object, release, mixed, explain } => {
             PRINTS_MIR.store(true, std::sync::atomic::Ordering::Relaxed);
+            // A microcontroller's program is not the same code (23.8).
+            if let Some(t) = target.as_deref().filter(|t| targets::board(t)) {
+                dovy_hir::facts::set_target(Some(targets::name_of(t).to_string()));
+            }
             frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(unit, program)| {
                 let triple = match &target {
                     Some(t) => t.parse::<dovy_codegen::Triple>().map_err(|e| Failure::from(format!("{t}: {e}")))?,
@@ -1818,6 +1845,7 @@ fn check(
     (group, package, jobs, member): (Option<&str>, Option<&str>, Option<usize>, Option<&Path>),
     watching: bool,
     effects: Option<&str>,
+    python_types: bool,
     json: bool,
 ) -> Result<ExitCode, Failure> {
     let one = |path: Option<&Path>| -> Result<ExitCode, Failure> {
@@ -1829,6 +1857,9 @@ fn check(
         }
         if let Some(name) = effects {
             dovy_hir::effects::request_report(name);
+        }
+        if python_types {
+            dovy_hir::request_python_used();
         }
         // A folder of scripts (31.7).
         if let Some(dir) = path.filter(|p| p.join("script.toml").is_file()) {
@@ -1842,7 +1873,12 @@ fn check(
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");
         }
-        checked.map(|_| ExitCode::SUCCESS)
+        let (unit, _) = checked?;
+        if let Some(used) = dovy_hir::take_python_used() {
+            let files: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
+            print!("{}", pystubs::report(unit.root.as_deref(), &files, &used));
+        }
+        Ok(ExitCode::SUCCESS)
     };
     // One member, for the `dovy` checking the workspace.
     let alone = |m: &Path| match one(Some(m)) {
@@ -2003,6 +2039,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     let mut unit = timings::time("load", || {
         project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options())
     })?;
+    board::select(targets::current(), args.chip.as_deref(), &unit.board)?;
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
     if unit.package_only {
@@ -2271,6 +2308,9 @@ fn emit(
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    if targets::board(targets::current()) {
+        return Ok(timings::time("link", || board::link(&obj_path, &runtime, exe, release))?);
+    }
     if targets::web(targets::current()) {
         return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release))?);
     }
@@ -2333,7 +2373,7 @@ fn emit_object(
     }
     // A watch's dev build is hot (30.8): whole, by Cranelift, with every
     // function exported for the patches built after it.
-    let web = targets::web(target);
+    let web = targets::small(target);
     let hot = !release && !web && hot::applies(unit);
     if hot {
         options.hot = dovy_codegen::Hot::Exports;
@@ -2402,7 +2442,8 @@ fn emit_object(
             options.cpu = extra.cpu.clone();
             &dovy_codegen_llvm::Llvm
         } else if web {
-            // Only LLVM writes WebAssembly, in both build modes (21.8).
+            // Only LLVM writes code for 32-bit addresses, in both build
+            // modes (21.8).
             options.cache = None;
             &dovy_codegen_llvm::Llvm
         } else {

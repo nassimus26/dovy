@@ -17,7 +17,8 @@ This guide covers the targets, building for another platform, what the language 
 | `wasm32-web` | WebAssembly for the browser | 🔄 Runs, from a release after 0.5.0 or a `dovy` built with its runtime |
 | `wasm32-wasi` | WebAssembly for WASI runtimes | 🎯 Next |
 | iOS, Android | Mobile, with Dovy-UI | 🎯 Planned |
-| Embedded | Boards and small devices (`embedded` and `freestanding` profiles) | 🎯 Planned |
+| `thumbv7em-none` | Cortex-M4 microcontrollers, with no operating system | 🔄 Runs in QEMU, from a `dovy` built with its runtime |
+| Other embedded targets | Cortex-M0, Cortex-M33 and RISC-V | 🎯 Planned |
 
 ## Building for another platform
 
@@ -40,6 +41,75 @@ windows-x64         this dovy does not carry its runtime
 ```
 
 A `dovy` built from source carries the runtime of the machine it was built on; build it with `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu` (and other targets) to carry theirs too.
+
+## A program for a microcontroller
+
+`dovy build --target thumbv7em-none --chip stm32f405` writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.
+
+The `board` package reaches the hardware. `Volatile<u32>(address)` is a register: each `read` and `write` reaches the device once, in order, and is `unsafe`, since only the chip's manual says what an address does. `Interrupt(line).wait()` parks a task until the device asks, while the others go on:
+
+```kotlin
+import board.{Interrupt, Volatile}
+
+const TIMER: Int = 0x4000_0000
+
+fun ticks(count: Int) {
+    let line = Interrupt(8)
+    for _ in 0..<count {
+        line.wait()
+        // The device asks until it is told that it was heard.
+        unsafe { Volatile<u32>(TIMER + 12).write(1) }
+    }
+}
+```
+
+A chip has hundreds of registers. `dovy bind svd stm32f405.svd` writes them as a package, from the SVD file the chip's vendor publishes, so you copy no address and compute no mask:
+
+```kotlin
+import stm32f405.{TIM2, TIM2_LINE}
+
+unsafe {
+    TIM2.arr.word.write(999)     // The whole register.
+    TIM2.cr1.cen.write(1)        // One field; the other bits stay.
+}
+TIM2_LINE.wait()
+```
+
+A register the chip only reads has no `write`, and one it only writes has no `read`. The file goes to `bindings/`; `-o src/stm32f405` puts it in your project.
+
+When a task would react too late, mark a function `@Interrupt(line)`: it runs inside the interrupt. The compiler proves that it neither allocates, waits nor locks. It shares numbers with the tasks through `SharedInt`, and wakes one when there is more to do:
+
+```kotlin
+import board.{Interrupt, SharedInt, Volatile}
+
+const TICKS: SharedInt = SharedInt(0)
+
+@Interrupt(8) @NoAlloc @NoSuspend
+fun tick() {
+    unsafe { Volatile<u32>(TIMER + 12).write(1) }
+    if TICKS.add(1) % 1000 == 0 {
+        Interrupt(8).wake()
+    }
+}
+```
+
+`critical { }` runs a few steps with no interrupt in the middle of them.
+
+A project says the same in `dovy.toml`, with the stacks its program needs, and builds with `dovy build --target thumbv7em-none`:
+
+```toml
+[profile]
+runtime = "embedded"
+
+[target.thumbv7em-none]
+chip = "stm32f405"
+stack = "8 KB"        # of `main`
+task-stack = "4 KB"   # of each task, a multiple of 2 KB
+```
+
+The same project builds and runs its tests on your computer. A package says what it can run on with `runtime = ["embedded", "hosted"]` under `[package]`, and a build stops at one that does not run on its target.
+
+`print` writes to the debug probe or the emulator. A stack that overflows, a full memory and a deadlock each stop the program with a message.
 
 ## The same program everywhere
 

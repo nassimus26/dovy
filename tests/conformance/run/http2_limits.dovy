@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an HTTP/2 server refuses of a client that asks for more than it may
+// (chapter 17.5; RFC 9113, 10.5): header blocks without an end, headers
+// that grow as they are decoded, more streams than the 100 it allows, and
+// headers HTTP/1.1 could not carry. Frames are written by hand, in the clear.
+
+import http.{Server, Router, Response, HttpError}
+import net.{TcpStream, NetError}
+
+const PREFACE: String = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+// `:method: GET`, `:scheme: http` and `:path: /`, from the static table.
+const GET: String = "828684"
+
+fun hex(s: String): Bytes = Bytes.fromHex(s) ?? fail("bad hex")
+
+fun frame(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(payload.count >> 16)).add(u8((payload.count >> 8) & 255)).add(u8(payload.count & 255))
+    out.add(u8(kind)).add(u8(flags))
+    out.addU32(stream, true)
+    out.addBytes(payload)
+    return out.toBytes()
+}
+
+// What the server answers to `frames`, then to one that ends the
+// connection: how many streams it reset with each code, and how it closed.
+fun answers(port: Int, frames: List<Bytes>): Result<String, NetError> {
+    let conn = TcpStream.connect("127.0.0.1", port)?
+    let out = ByteBuffer()
+    out.addText(PREFACE).addBytes(frame(4, 0, 0, Bytes.empty()))
+    for f in frames {
+        out.addBytes(f)
+    }
+    out.addBytes(frame(5, 0, 0, Bytes.empty()))
+    // The server may close before it has read everything.
+    _ = conn.write(out.toBytes())
+    var got = List<u8>()
+    while true {
+        let b = conn.read().ok() ?? break
+        if b.isEmpty {
+            break
+        }
+        got.addAll(b.toList())
+    }
+    conn.close()
+    let bytes = Bytes(got)
+    var at = 0
+    var resets = Map<Int, Int>()
+    var end = "closed without a word"
+    while at + 9 <= bytes.count {
+        let n = bytes.readU32(at, true) >> 8
+        let kind = Int(bytes[at + 3])
+        if kind == 3 {
+            let code = bytes.readU32(at + 9, true)
+            resets[code] = (resets[code] ?? 0) + 1
+        } else if kind == 7 {
+            end = "GOAWAY ${bytes.readU32(at + 13, true)}, ${bytes.slice(at + 17, at + 9 + n).decodeUtf8() ?? "?"}"
+        }
+        at += 9 + n
+    }
+    return Ok("resets $resets, $end")
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let router = Router().get("/") { req -> Response.text("home") }
+
+    // A header block that goes on.
+    var endless = [frame(1, 1, 1, hex(GET))]
+    for _ in 0..<40 {
+        endless.add(frame(9, 0, 1, Bytes.zeros(16384)))
+    }
+    // A header of 3,000 bytes kept in the table, then named 1,000 times by
+    // a byte each.
+    let bomb = ByteBuffer()
+    bomb.addBytes(hex(GET)).addBytes(hex("4001617fb916")).addBytes("v".repeat(3000).bytes())
+    for _ in 0..<1000 {
+        bomb.add(u8(0xBE))
+    }
+    // 103 requests whose bodies never end.
+    var many: List<Bytes> = []
+    for i in 0..<103 {
+        many.add(frame(1, 4, 2 * i + 1, hex(GET)))
+    }
+    let cases = [
+        ("a block without an end", endless),
+        ("headers that grow", [frame(1, 5, 1, bomb.toBytes())]),
+        ("too many streams", many),
+        ("a line break in a value", [frame(1, 5, 1, hex("${GET}00016103620a63"))]),
+        ("a space in a name", [frame(1, 5, 1, hex("${GET}000361206201 63".replace(" ", "")))]),
+        ("a plain request", [frame(1, 5, 1, hex(GET))])
+    ]
+    let serving = async { server.serve(router, connections = cases.count) }
+    for (name, frames) in cases {
+        match answers(port, frames) {
+            Ok(a) -> print("$name: $a")
+            Err(e) -> print("$name: ${e.message}")
+        }
+    }
+    (await serving)?
+    return Ok(Unit)
+}

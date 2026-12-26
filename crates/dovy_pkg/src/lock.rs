@@ -69,6 +69,8 @@ pub struct Foreign {
 pub struct Artifact {
     pub target: String,
     pub file: String,
+    /// Empty for a wheel built from a Git commit, which pins it: the same
+    /// source does not give the same bytes on every machine.
     pub sha256: String,
 }
 
@@ -148,12 +150,9 @@ pub fn write_all(packages: &[Locked], foreign: &[Foreign]) -> String {
             let list: Vec<String> = list
                 .iter()
                 .map(|a| {
-                    format!(
-                        "\n    {{ target = {}, file = {}, sha256 = {} }},",
-                        quote(&a.target),
-                        quote(&a.file),
-                        quote(&a.sha256)
-                    )
+                    let sum =
+                        if a.sha256.is_empty() { String::new() } else { format!(", sha256 = {}", quote(&a.sha256)) };
+                    format!("\n    {{ target = {}, file = {}{sum} }},", quote(&a.target), quote(&a.file))
                 })
                 .collect();
             let _ = writeln!(out, "artifacts = [{}\n]", list.concat());
@@ -195,7 +194,11 @@ pub fn parse_foreign(text: &str) -> Result<Vec<Foreign>, String> {
                         .filter_map(|v| {
                             let t = v.as_table()?;
                             let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
-                            Some(Artifact { target: s("target")?, file: s("file")?, sha256: s("sha256")? })
+                            Some(Artifact {
+                                target: s("target")?,
+                                file: s("file")?,
+                                sha256: s("sha256").unwrap_or_default(),
+                            })
                         })
                         .collect()
                 })

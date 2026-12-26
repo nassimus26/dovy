@@ -1,0 +1,25 @@
+a certificate: read or refused
+binary: read or refused
+avro: read or refused
+proto: read or refused
+dns: read or refused
+hpack: read or refused
+qpack: read or refused
+gzip: read or refused
+brotli: read or refused
+tar: read or refused
+zip: read or refused
+png: read or refused
+jpeg: read or refused
+wav: read or refused
+flac: read or refused
+parquet: read or refused
+json: read or refused
+yaml: read or refused
+toml: read or refused
+xml: read or refused
+a url: read or refused
+a time: read or refused
+Err(ParquetError(detail=a Snappy block gives more than the 1 bytes it says))
+Err(ParquetError(detail=a Snappy block of 7 bytes claims 4294967295))
+image: the image data is cut short

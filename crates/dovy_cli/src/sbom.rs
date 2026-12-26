@@ -5,8 +5,8 @@
 //!
 //! The compiler knows every input of a build, so it writes them down:
 //! the compiler, the runtime and the parts of it that were linked, every
-//! package with its source, commit and checksum, every C library and
-//! Python package from the lock file, the target and the build options.
+//! package with its source, commit and checksum, every C library,
+//! Python package, Rust crate and Go module, the target and the build options.
 //! Only what is in the output is listed: a dependency none of whose
 //! functions is in the program is left out.
 //!
@@ -18,6 +18,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::project::Unit;
+
+/// Where Cargo says a crate of crates.io comes from.
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// A package of the build, as the bill of materials lists it.
 #[derive(Clone, Debug)]
@@ -203,26 +206,31 @@ fn collect(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Options)
         purl: None,
         properties: parts.into_iter().map(|c| ("dovy:runtime-component".to_string(), c.to_string())).collect(),
     });
-    // C libraries and Python packages, from the lock file.
+    // C libraries, Python packages and Rust crates, from the lock file.
     let mut lock_sum = None;
     if let Some(root_dir) = &unit.root
         && let Some(text) = crate::lockfile::read(root_dir)
     {
         lock_sum = Some(dovy_pkg::hex_digest(text.as_bytes()));
         let python = crate::python::used(unit);
+        let crates = crate::rustbridge::crates(unit);
         for f in dovy_pkg::lock::parse_foreign(&text)? {
+            let linked = crates.iter().find(|c| f.kind == "rust" && c.0 == f.name && Some(&c.1) == f.version.as_ref());
             let shipped = match f.kind.as_str() {
                 "c" => true,
                 "python" => python,
+                "rust" => linked.is_some(),
                 _ => false,
             };
             if !shipped {
                 continue;
             }
-            let purl = (f.kind == "python").then(|| match &f.version {
-                Some(v) => format!("pkg:pypi/{}@{v}", f.name),
-                None => format!("pkg:pypi/{}", f.name),
-            });
+            let purl = match (f.kind.as_str(), &f.version) {
+                ("python", Some(v)) if f.commit.is_none() => Some(format!("pkg:pypi/{}@{v}", f.name)),
+                ("python", None) if f.commit.is_none() => Some(format!("pkg:pypi/{}", f.name)),
+                ("rust", Some(v)) if f.source == CRATES_IO => Some(format!("pkg:cargo/{}@{v}", f.name)),
+                _ => None,
+            };
             entries.push(Entry {
                 kind: "library",
                 name: f.name.clone(),
@@ -230,11 +238,26 @@ fn collect(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Options)
                 source: Some(f.source.clone()),
                 commit: f.commit.clone(),
                 sha256: f.sha256.clone(),
-                license: None,
+                license: linked.map(|c| c.2.clone()).filter(|l| !l.is_empty()),
                 purl,
                 properties: vec![("dovy:kind".into(), f.kind.clone())],
             });
         }
+    }
+    // Go modules. Go's own checksums (`h1:`) hash a list of files, not a
+    // file, and stay in the lock file.
+    for (name, version, source) in crate::gobridge::modules(unit) {
+        entries.push(Entry {
+            kind: "library",
+            purl: (source == "go").then(|| format!("pkg:golang/{name}@{version}")),
+            name,
+            version: Some(version),
+            source: Some(source),
+            commit: None,
+            sha256: None,
+            license: None,
+            properties: vec![("dovy:kind".into(), "go".into())],
+        });
     }
     // C libraries found on the system, which the lock file does not pin.
     let linked = unit.c_libs.link.iter().filter_map(|f| f.strip_prefix("-l")).map(str::to_string);

@@ -292,6 +292,17 @@ pub value DateTime(pub date: Date, pub time: Time) : Add<Duration, DateTime>, Su
     // The instant at which UTC shows this date and time.
     pub fun atUtc(): Instant = Instant(date.epochDay() * 86400000000000 + time.nanoOfDay())
 
+    // The nanoseconds of the instant at which a clock `offset` seconds
+    // ahead of UTC shows it; null outside the years an `Instant` holds
+    // (1677 to 2262), a day short of them at each end.
+    internal fun nanosAt(offset: Int): Int? {
+        let day = date.epochDay()
+        if day < -106749 or day > 106749 {
+            return null
+        }
+        return day * 86400000000000 + time.nanoOfDay() - offset * 1000000000
+    }
+
     fun add(d: Duration): DateTime = (atUtc() + d).toDateTime()
 
     fun sub(d: Duration): DateTime = (atUtc() - d).toDateTime()

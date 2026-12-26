@@ -34,6 +34,8 @@ internal const PRIORITY_FLAG: Int = 0x20
 internal const NO_ERROR: Int = 0
 internal const PROTOCOL_ERROR: Int = 1
 internal const FLOW_CONTROL_ERROR: Int = 3
+internal const REFUSED_STREAM: Int = 7
+internal const ENHANCE_YOUR_CALM: Int = 11
 internal const FRAME_SIZE_ERROR: Int = 6
 internal const COMPRESSION_ERROR: Int = 9
 internal const CANCEL: Int = 8
@@ -97,8 +99,27 @@ internal fun connectionSpecific(name: String): Bool {
     return n == "connection" or n == "keep-alive" or n == "proxy-connection" or n == "transfer-encoding" or n == "upgrade" or n == "host"
 }
 
+// Whether every name and value could be written in HTTP/1.1, where one
+// with a line break would say something else (RFC 9113, 8.2.1).
+internal fun wellFormed(headers: List<Header>): Bool {
+    for h in headers {
+        let name = if h.name.startsWith(":") { h.name.drop(1) } else { h.name }
+        if not isToken(name, name.byteCount) or not isOneLine(h.value) {
+            return false
+        }
+    }
+    return true
+}
+
+// The most streams a client has open at once, and the most requests of a
+// connection that are answered at once.
+const MAX_STREAMS: Int = 100
+// The most requests that wait for their turn: past them the client opens
+// and resets streams faster than they are answered.
+const MAX_WAITING: Int = 1000
+
 // One side of an HTTP/2 connection.
-internal class H2Conn(internal conn: Connection, internal wire: Wire, internal isServer: Bool, internal limit: Int) {
+internal class H2Conn(internal conn: Connection, internal wire: Wire, internal isServer: Bool, internal limit: Int, served: OpenConnections? = null, id: Int = 0) {
     var decoder = HpackDecoder()
     internal var streams = Map<Int, H2Stream>()
     // Streams whose request (or response) is complete, in order.
@@ -131,7 +152,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         var p = ByteBuffer()
         if isServer {
             p.addU16(3, true)
-            p.addU32(100, true)
+            p.addU32(MAX_STREAMS, true)
+            p.addU16(6, true)
+            p.addU32(MAX_HEADER_BYTES, true)
         } else {
             p.addU16(2, true)
             p.addU32(0, true)
@@ -236,6 +259,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             9 -> {
                 if f.stream != blockStream or blockStream == 0 {
                     return Err(H2Failure(PROTOCOL_ERROR, "a CONTINUATION out of place"))
+                }
+                if block.count + f.payload.count > MAX_HEADER_BYTES {
+                    return Err(H2Failure(ENHANCE_YOUR_CALM, "a header block of more than $MAX_HEADER_BYTES bytes"))
                 }
                 block.addAll(f.payload.toList())
                 if f.flags & END_HEADERS != 0 {
@@ -360,7 +386,15 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 return Err(H2Failure(PROTOCOL_ERROR, "HEADERS that open stream ${f.stream}"))
             }
             lastStream = f.stream
-            streams.set(f.stream, H2Stream(peerInitialWindow))
+            if streams.count >= MAX_STREAMS {
+                // Refused, so the client may send it again; its headers are
+                // still read, for the table they fill.
+                var p = ByteBuffer()
+                p.addU32(REFUSED_STREAM, true)
+                send(RST_STREAM, 0, f.stream, p.toBytes())?
+            } else {
+                streams.set(f.stream, H2Stream(peerInitialWindow))
+            }
         }
         blockStream = f.stream
         block = payload.toList()
@@ -384,6 +418,20 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         let s = streams.get(id)
         if s == null {
             return Ok(Unit)
+        }
+        if not wellFormed(headers) {
+            if not isServer {
+                return Err(H2Failure(PROTOCOL_ERROR, "a header with a line break or no name"))
+            }
+            _ = streams.remove(id)
+            let inbox = s.inbox
+            if inbox != null {
+                inbox.close()
+            }
+            s.state?.cancel()
+            var p = ByteBuffer()
+            p.addU32(PROTOCOL_ERROR, true)
+            return send(RST_STREAM, 0, id, p.toBytes())
         }
         if not s.gotHeaders {
             // An informational response comes before the real one.
@@ -523,9 +571,11 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     // error if the peer reset the stream.
     internal fun sendData(stream: Int, body: Bytes, end: Bool): Result<Unit, H2Failure> {
         var at = 0
+        var waits = false
         while at < body.count {
             let s = streams.get(stream)
             if s == null {
+                served?.wrote(-id)
                 return if end { Ok(Unit) } else { Err(H2Failure(-1, "the client reset the stream")) }
             }
             var n = body.count - at
@@ -539,10 +589,19 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 n = s.sendWindow
             }
             if n <= 0 {
+                // The client has its time to open the window.
+                if not waits {
+                    waits = true
+                    served?.writing(-id)
+                }
                 if not step()? {
                     return Err(H2Failure(-1, "the connection ended while a body was sent"))
                 }
                 continue
+            }
+            if waits {
+                waits = false
+                served?.wrote(-id)
             }
             let last = at + n >= body.count
             send(DATA, if last and end { END_STREAM } else { 0 }, stream, body.slice(at, at + n))?
@@ -587,13 +646,21 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
 
     internal fun serveLoop(router: Router, handlers: TaskScope, done: Channel<H2Done>): Result<Unit, H2Failure> {
         var running = 0
+        // The client's time runs while nothing of its is being answered.
+        var idle = true
+        served?.awaiting(id)
+        wire.watch = served
+        wire.watched = id
         while true {
-            while opened.count > 0 {
+            if opened.count + ready.count > MAX_WAITING {
+                return Err(H2Failure(ENHANCE_YOUR_CALM, "more than $MAX_WAITING requests waiting"))
+            }
+            while opened.count > 0 and running < MAX_STREAMS {
                 if begin(opened.removeAt(0), router, handlers, done)? {
                     running += 1
                 }
             }
-            while ready.count > 0 {
+            while ready.count > 0 and running < MAX_STREAMS {
                 if begin(ready.removeAt(0), router, handlers, done)? {
                     running += 1
                 }
@@ -603,11 +670,22 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 if d.part == PART_WHOLE or d.part == PART_END or d.part == PART_BROKEN {
                     running -= 1
                 }
+                // What it is sent may take its time: that is not idling.
+                served?.rest(id)
+                idle = false
                 sendPart(d)?
             }
             flushAll()?
             if goingAway and streams.isEmpty and running == 0 {
                 break
+            }
+            if idle != (running == 0) {
+                idle = running == 0
+                if idle {
+                    served?.awaiting(id)
+                } else {
+                    served?.rest(id)
+                }
             }
             if running > 0 {
                 // Wait a moment for a frame, then look at the handlers again.

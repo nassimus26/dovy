@@ -46,9 +46,10 @@ fn main() {
     let other_cargo = std::env::var("DOVY_RUNTIME_CARGO").unwrap_or_else(|_| cargo.clone());
     for t in &targets {
         let with = if *t == target { &cargo } else { &other_cargo };
-        // A page has a runtime of its own (chapter 23.5).
+        // A page and a microcontroller have a runtime of their own
+        // (chapters 23.5 and 23.8).
         let web = manifest_dir.join("../dovy_runtime_web");
-        let source = if t.starts_with("wasm32") { &web } else { &runtime };
+        let source = if t.starts_with("wasm32") || t.contains("-none-eabi") { &web } else { &runtime };
         let lib = build_runtime(with, source, &target_dir, t);
         table.push_str(&format!("    ({t:?}, include_bytes!({:?}) as &[u8]),\n", lib.display().to_string()));
         if *t == target {

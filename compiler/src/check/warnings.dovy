@@ -121,6 +121,40 @@ pub fun lintOpen(ck: Checker) {
     }
 }
 
+// What a body uses that an annotation may be about, as messages name it.
+internal value Used(on: Int, id: Int, index: Int, what: String, start: Int, end: Int)
+
+// The functions a body calls, with the types they belong to, the variants
+// and the fields.
+internal fun usesIn(ck: Checker, body: Body): List<Used> {
+    let program = ck.cx.program
+    var out: List<Used> = []
+    for e in body.exprs {
+        if e.kind == E_CALL {
+            let callee = program.funcs[e.a]
+            if callee.name.contains("\$") or callee.name.startsWith("@") {
+                continue
+            }
+            out.add(Used(ON_FUNC, e.a, 0, "`${callee.name}`", e.start, e.end))
+            let adt = funcAdt(ck, e.a)
+            if adt >= 0 {
+                out.add(Used(ON_ADT, adt, 0, "`${program.adts[adt].name}`", e.start, e.end))
+            }
+        } else if e.kind == E_VARIANT {
+            let d = program.adts[e.a]
+            out.add(Used(ON_ADT, e.a, 0, "`${d.name}`", e.start, e.end))
+            out.add(Used(ON_VARIANT, e.a, e.b, "`${d.name}.${d.variants[e.b].name}`", e.start, e.end))
+        } else if e.kind == E_FIELD {
+            let adt = program.types.adtOf(body.exprs[e.a].ty)
+            if adt >= 0 and e.b >= 0 and e.b < program.adts[adt].fields.count {
+                let d = program.adts[adt]
+                out.add(Used(ON_FIELD, adt, e.b, "`${d.name}.${d.fields[e.b].name}`", e.start, e.end))
+            }
+        }
+    }
+    return out
+}
+
 // `@Deprecated`: a warning at every use in code, except inside the
 // deprecated declaration itself and where `@Suppress("deprecation")`
 // says otherwise.
@@ -148,28 +182,8 @@ fun deprecations(ck: Checker): List<Problem> {
         }
         let file = cx.source(here).file
         let w = DeprecationWriter(cx, here, home, file)
-        for e in body.exprs {
-            if e.kind == E_CALL {
-                let callee = program.funcs[e.a]
-                if callee.name.contains("\$") or callee.name.startsWith("@") {
-                    continue
-                }
-                w.warn(ON_FUNC, e.a, 0, "`${callee.name}`", e.start, e.end)
-                let adt = funcAdt(ck, e.a)
-                if adt >= 0 {
-                    w.warn(ON_ADT, adt, 0, "`${program.adts[adt].name}`", e.start, e.end)
-                }
-            } else if e.kind == E_VARIANT {
-                let d = program.adts[e.a]
-                w.warn(ON_ADT, e.a, 0, "`${d.name}`", e.start, e.end)
-                w.warn(ON_VARIANT, e.a, e.b, "`${d.name}.${d.variants[e.b].name}`", e.start, e.end)
-            } else if e.kind == E_FIELD {
-                let adt = program.types.adtOf(body.exprs[e.a].ty)
-                if adt >= 0 and e.b >= 0 and e.b < program.adts[adt].fields.count {
-                    let d = program.adts[adt]
-                    w.warn(ON_FIELD, adt, e.b, "`${d.name}.${d.fields[e.b].name}`", e.start, e.end)
-                }
-            }
+        for u in usesIn(ck, body) {
+            w.warn(u.on, u.id, u.index, u.what, u.start, u.end)
         }
         for p in w.found {
             out.add(p)
@@ -217,7 +231,7 @@ fun suppressed(cx: Collected, on: Int, id: Int, index: Int): Bool {
 }
 
 // The type a method, a static function or a constructor belongs to, or -1.
-fun funcAdt(ck: Checker, f: Int): Int {
+internal fun funcAdt(ck: Checker, f: Int): Int {
     let def = ck.cx.program.funcs[f]
     if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static or def.kind == FuncKind.Ctor {
         return def.owner

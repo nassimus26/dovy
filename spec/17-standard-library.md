@@ -203,9 +203,9 @@ fun main(): Result<Unit> {
 Server:
 
 - `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET`, and gives 404 and 405.
-- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish.
+- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish. A client has `requestTimeout` (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it. A request whose body could end in two places (two lengths, a length beside `Transfer-Encoding`, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Tested by `run/http_framing.dovy`, `run/http2_limits.dovy` and `run/http_slow_client.dovy`.
 - `Router.use(m)` adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling `next` refuses it. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies, over HTTP/2 and HTTP/1.1; `Exchange.abort` breaks a response off.
-- `Server(tls = ...)` serves HTTPS. HTTP/2 is offered by default over TLS. `http.serveHttp3(router, tls)` serves HTTP/3 over QUIC.
+- `Server(tls = ...)` serves HTTPS. HTTP/2 is offered by default over TLS. `http.serveHttp3(router, tls)` serves HTTP/3 over QUIC, with bodies of `maxBody` bytes at most.
 
 Client:
 
@@ -331,7 +331,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 - Client and server, with key updates, ALPN, server names and alerts.
 - Key exchange: hybrid X25519MLKEM768 (post-quantum), X25519 and P-256.
 - Suites: AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305.
-- `TlsStream.connect(host, port)` checks the server's chain with `x509.verify` against the system's roots or given ones, and checks its name.
+- `TlsStream.connect(host, port)` checks the server's chain with `x509.verify` against the system's roots or given ones, and checks its name. On Windows those are the roots of its certificate store trusted for servers, without the certificates it refuses; a root Windows has not fetched yet is asked of it when a chain needs it.
 - `TlsStream.accept(tcp, TlsServerConfig(chain, key))` serves with an ECDSA, RSA-PSS or Ed25519 key.
 - The client also speaks TLS 1.2 to older servers, and refuses downgrades.
 - Tested against OpenSSL, PostgreSQL and public servers.
@@ -342,7 +342,13 @@ Not yet in `crypto`: ML-DSA, SHAKE and BLAKE2b, Argon2id, scrypt, X.509 parsing,
 
 ## 17.9 Stability
 
-Every public API carries a stability level: stable, `@Experimental`, or `@Deprecated`. Stable APIs change only with a new edition. The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.
+Every public API carries a stability level: stable, `@Experimental`, or `@Deprecated`. Stable APIs change only with a new edition. An API with no mark is stable, except in the packages listed here, whose public API may still change in a minor release:
+
+**May still change:** `tensor`, `gpu`, `ml`, `learn`, `jupyter`, `cluster`, `fencing`, `data`, `video`, `audio`, `python`, `golang`, `javalib`, `rustbridge`, `cppbridge`, `board`.
+
+The API of every other package, the prelude included, is recorded declaration by declaration in `crates/dovy_cli/tests/stable-api.txt`, and a test compares the library with it: removing a declaration or changing its signature fails until the change is recorded on purpose. New APIs may be added at any time; one that is not settled is marked `@Experimental("feature")`, and using it is an error until the package that does lists the feature ([26.5](26-evolution.md#265-changing-the-language)).
+
+The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.
 
 ## 17.10 Files, bytes and memory for systems software
 
@@ -573,7 +579,7 @@ fun compiles(source: String): Result<Bool, IoError> {
 
 | Parameter | Meaning |
 |---|---|
-| `program`, `args` | The program, found on `PATH` when its name holds no path separator, and its arguments. No shell runs in between: each argument arrives as it is, spaces and quotes included, and nothing is expanded |
+| `program`, `args` | The program, found on `PATH` when its name holds no path separator, and its arguments. No shell runs in between: each argument arrives as it is, spaces and quotes included, and nothing is expanded. On Windows such a name is looked for beside the running program, in the system's directory and on `PATH`, never in the current directory; a batch file (`.bat`, `.cmd`), which Windows runs with `cmd.exe`, gets each argument quoted so that nothing in it is a command |
 | `dir` | The working directory; the caller's when empty |
 | `env`, `clearEnv` | Changes to the environment the program starts with, which is the caller's, or empty with `clearEnv`: a value sets a variable, `null` removes it. On Windows names compare without case |
 | `stdin` | Written to the program's standard input, which then ends; the program reads end of input at once when it is empty |
@@ -583,7 +589,7 @@ fun compiles(source: String): Result<Bool, IoError> {
 | `out`, `err` | Where the standard output and the standard error go, each by itself and over `inherit`: `Redirect.Collect` (the default), `Redirect.Inherit`, the caller's own stream, or `Redirect.File(path)`, a file made or emptied when the program starts. What is not collected is empty in the result |
 
 - The result is an `Output`: `status`, `stdout`, `stderr`, `timedOut`, `success` (status 0 and not timed out) and `signal`, the signal that ended the program on Unix, whose `status` is then minus that signal. Output is text: bytes that are not UTF-8 are each replaced by U+FFFD.
-- The error is an `IoError` naming the program: `NotFound` when the program or the directory does not exist, `PermissionDenied` when it may not run, `InvalidData` for a NUL character in an argument, the directory or a variable, or a variable without a name.
+- The error is an `IoError` naming the program: `NotFound` when the program or the directory does not exist, `PermissionDenied` when it may not run, `InvalidData` for a NUL character in an argument, the directory or a variable, or a variable without a name, and on Windows for a line break in an argument of a batch file.
 - A stream sent to a file is written by the program itself, as it runs: another fiber can read the file while the caller waits, which is how a program follows the output of one it started. The file is opened for writing only, with the permissions of a new file, and on Windows others may read and replace it meanwhile. A file that cannot be made is an `IoError` and nothing starts; an empty path is `InvalidData`.
 
 ```kotlin dovy
@@ -760,6 +766,8 @@ Not yet: `os.run` giving bytes instead of text, resource limits, pipes on the po
 
 `archive` reads and writes tar archives itself: no `tar` program is needed, so the same code works on every target. With `compress.gunzip` it covers `.tar.gz`.
 
+A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd` and `brotli.decode` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
+
 ```kotlin dovy
 import archive
 import archive.{TarEntry, TarKind}
@@ -885,7 +893,7 @@ fun prepare(): Result<Unit> {
 **`audio`.** An `Audio` is a value: `rate`, `channels` and its `samples` as `f32` from -1 to 1, channels interleaved; `frames`, `seconds`, `channel(c)`, `mono()`, `toTensor()` (`[channels, frames]`), `Audio.fromTensor` and `Audio.ofChannels`.
 
 - WAV: 8, 16, 24 and 32-bit integers and 32 and 64-bit floats read (also in the extensible header); `writeWav(path, audio, bits, float)` writes 16, 24 or 32-bit integers or 32-bit floats.
-- FLAC: every stream read (constant, verbatim, fixed and LPC subframes, every stereo decorrelation, wasted bits, escaped partitions); `writeFlac(path, audio, bits)` writes 16 or 24-bit files with fixed predictors, which every decoder reads back exactly.
+- FLAC: every stream read (constant, verbatim, fixed and LPC subframes, every stereo decorrelation, wasted bits, escaped partitions); `writeFlac(path, audio, bits)` writes 16 or 24-bit files with fixed predictors, which every decoder reads back exactly. `audio.decode(bytes, limit)` refuses a file of more samples than `limit`, for files from outside: silence takes a few bytes however long it lasts. `parquet.read` and `parquet.decode` take a `limit` in bytes for the same reason.
 - `resample(audio, rate)` and `resampled(signal, from, to)`: band-limited sinc interpolation with a Hann window (torchaudio's default kernel, `width` zero crossings, `rolloff`).
 - `stft(signal, nFft, hop, window)` gives a `Spectrum` (`real` and `imag` as `[bins, frames]` tensors, `magnitude(power)`), centered with reflected padding as torch and librosa do; `istft` inverts it. `hannWindow`, `melFilters(bins, rate, mels, low, high)` (HTK mel scale, `[bins, mels]`) and `melSpectrogram(signal, rate, nFft = 400, hop, mels = 128, power = 2)`.
 

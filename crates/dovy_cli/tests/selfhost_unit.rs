@@ -789,6 +789,27 @@ fn dovyc_version_is_the_workspace_version() {
     }
 }
 
+/// `dovy bind svd` writes the same package from both compilers (23.8): the
+/// one recorded beside `chip.svd`, which `svd.rs` holds `dovy` to.
+#[test]
+fn dovyc_binds_a_chip_as_dovy_does() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("selfhost-svd");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dovyc(&dir);
+    let board = root().join("tests/board");
+    let out = Command::new(&exe)
+        .args(["bind", "svd"])
+        .arg(board.join("chip.svd"))
+        .arg("-o")
+        .arg(dir.join("chip"))
+        .output()
+        .expect("runs dovyc");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let made = std::fs::read_to_string(dir.join("chip/chip.dovy")).unwrap();
+    assert_eq!(made, std::fs::read_to_string(board.join("chip.dovy.expected")).unwrap());
+}
+
 /// `dovyc` reads the standard library's files from `std/` in the order
 /// `dovy` lists them, which is the order a unit holds them in.
 #[test]

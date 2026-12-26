@@ -102,15 +102,15 @@ jobs:
       - name: Test
         if: ${{ !inputs.probe }}
         # Every failing test binary in one run, not only the first.
-        # The Intel Mac is the slowest runner, and these two, which take over
-        # two hours on it, run nothing the processor changes: the other five
-        # systems run them.
+        # The Intel Mac is the slowest runner, and these four, which take
+        # about three hours on it, run nothing the processor changes: the
+        # other five systems run them.
         shell: bash
         run: |
           skip=""
           if [ "${{ matrix.target }}" = macos-x64 ]; then
-            skip="--skip the_interpreter_runs_the_conformance_suite --skip incremental_check_equals_a_check_from_scratch"
-            echo "::notice::macos-x64: SKIPPED, run on the other systems: the interpreter's conformance suite, the incremental check of every program"
+            skip="--skip the_interpreter_runs_the_conformance_suite --skip incremental_check_equals_a_check_from_scratch --skip the_dovy_compiler_warns_as_the_rust_compiler_does --skip the_dovy_compiler_checks_incrementally_as_from_scratch"
+            echo "::notice::macos-x64: SKIPPED, run on the other systems: the interpreter's conformance suite, the incremental check of every program by dovy and by dovyc, the comparison of the two compilers' warnings"
           fi
           cargo test --workspace --no-fail-fast -- $skip
         # Where clang is known to be installed, a missing clang fails the

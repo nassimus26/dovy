@@ -16,7 +16,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy run` | Build and run. `dovy run script.dovy` runs a single file |
 | `dovy build` | Build. `--release` for an optimized binary, `--target` to cross-compile |
 | `dovy targets` | List the targets and what each still needs on this machine ([23.4](23-targets-and-execution.md#234-cross-compilation)) |
-| `dovy check` | Type-check without generating code; the fastest feedback. `--watch` checks again on every change, incrementally; `--effects NAME` prints what the functions called `NAME` may do and through which call: park, hold a lock, take other classes' locks ([11.6](11-concurrency.md#116-shared-class)) |
+| `dovy check` | Type-check without generating code; the fastest feedback. `--watch` checks again on every change, incrementally; `--effects NAME` prints what the functions called `NAME` may do and through which call: park, hold a lock, take other classes' locks ([11.6](11-concurrency.md#116-shared-class)); `--python-types` lists the names of Python modules used through `dyn`, and where their types would come from ([15.3](15-interop.md#153-python)) |
 | `dovy test` | Run tests; [chapter 19](19-testing.md) |
 | `dovy bench` | Run benchmarks |
 | `dovy fmt` | Format the project |
@@ -33,7 +33,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy release` | Check the public API and create the version tag |
 | `dovy publish`, `dovy search` | Propose a released version to the registry, and search it ([12.4](12-modules-and-packages.md#the-registry)) |
 | `dovy migrate` | Translate a Java, Python, PHP or Rust project; [chapter 16](16-migration.md) |
-| `dovy bind` | Generate bindings for a C, C++ or Rust library; [chapter 15](15-interop.md) |
+| `dovy bind` | Generate bindings for a C, C++ or Rust library, [chapter 15](15-interop.md), or the registers of a chip from its SVD file, [chapter 23](23-targets-and-execution.md) |
 | `dovy sbom` / `sign` / `verify` | Print the bill of materials of a binary; sign an output with its bill of materials and provenance, and check them (18.12) |
 | `dovy blame` | Show the original source line of a migrated declaration; [16.8](16-migration.md#168-source-maps) |
 | `dovy profile` | Run under the CPU, memory, lock or task profiler, or attach to a running program; [20.9](20-debugging.md#209-profiling) |
@@ -266,7 +266,7 @@ Reports are coloured when standard error is a terminal, never when `NO_COLOR` is
 
 The compiler knows every input of a build, so it writes them down.
 
-- **A bill of materials with every release build.** `dovy build --release` writes `<output>.sbom.json` next to the output, in CycloneDX; `--sbom spdx` writes SPDX instead, `--sbom none` writes nothing, and `--sbom` on a dev build writes one. It lists the compiler and its version, the runtime and the parts of it that were linked, every package with its source, commit and the checksum of `dovy.lock`, every C library with its version and the hash of what was linked, the target and the build options, and the licence of each. Only what is in the output is listed, as in `THIRD-PARTY-NOTICES.txt` ([26](26-evolution.md)).
+- **A bill of materials with every release build.** `dovy build --release` writes `<output>.sbom.json` next to the output, in CycloneDX; `--sbom spdx` writes SPDX instead, `--sbom none` writes nothing, and `--sbom` on a dev build writes one. It lists the compiler and its version, the runtime and the parts of it that were linked, every package with its source, commit and the checksum of `dovy.lock`, every C library with its version and the hash of what was linked, every Rust crate whose code the program holds (not procedural macros, nor what only build scripts use), every Go module, the target and the build options, and the licence of each. Only what is in the output is listed, as in `THIRD-PARTY-NOTICES.txt` ([26](26-evolution.md)).
 - **Cryptography is listed too.** The algorithms and protocols the program reaches through `crypto` and `tls` are listed as CycloneDX cryptographic assets, with their primitive, OID, functions and classical and quantum security levels, so a cryptographic bill of materials is the same file read differently. They are found in the compiled program, not declared: an algorithm the program cannot reach is not listed.
 - **Reproducible.** The file holds no clock and no machine name unless `SOURCE_DATE_EPOCH` gives a date, so the same build gives the same file, and its hash can be published with the binary.
 - **Provenance.** `dovy build --provenance` writes `<output>.provenance.json`, an in-toto statement in the SLSA format: the hash of the output, the hashes of the sources and the lock file, the compiler, and the command.

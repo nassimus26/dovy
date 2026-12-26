@@ -41,7 +41,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Key` | Fields | The only fields used by derived `Eq` and `Hash`; [chapter 4](04-type-members.md#equality-and-hashing-for-identity-classes) |
 | Validation, serialization, configuration, injection, HTTP, database, caching, scheduling, resilience, observability and event annotations | Various | [Chapter 24](24-conveniences.md) |
 | `@Deprecated("message")` | Any declaration | Warn at every use |
-| `@Experimental` | Any declaration | Use requires opting in |
+| `@Experimental("feature")` | Any declaration | Use requires opting in: `[experimental] features = ["feature"]` in `dovy.toml`, or the same mark on what uses it ([26.5](26-evolution.md#265-changing-the-language)) |
 | `@Suppress("lint-name")` | Any declaration | Silence a lint inside it |
 | `@Inline`, `@NoInline` | Functions | Guide inlining |
 | `@PluginInterface(version = n)`, `@Plugin` | Traits; classes and values | Declare a plugin interface and implement it in a plugin library; [chapter 23](23-targets-and-execution.md#plugins) |
@@ -59,6 +59,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Hot` | Functions | Report every remaining check, count and allocation in its loops; [chapter 27](27-performance.md#274-checks-that-cost-nothing-in-hot-loops) |
 | `@AsWritten` | Functions | Compile the function as written, never as an algorithm the compiler recognises in it; [27.5](27-performance.md) |
 | `@NoSuspend`, `@NoAlloc`, `@NoFail` | Functions | Prove that the function never parks, never allocates, never fails, through every call it may make; [chapter 11](11-concurrency.md#116-shared-class) |
+| `@Interrupt(line)` | Functions | The function a microcontroller runs when the interrupt line asks; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
 
 ## 13.3 Declaring an annotation
 

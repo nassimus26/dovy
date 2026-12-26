@@ -773,6 +773,37 @@ struct Func {
     replaces: bool,
 }
 
+/// The leaf of a function, as Dovy calls it.
+struct Leaf {
+    sym: String,
+    params: String,
+    args: String,
+    ret: String,
+    /// The result, from `rsLeaf`.
+    give: String,
+    /// What the arguments must be for it; the other call reports the rest.
+    guard: String,
+    /// Whether the result may be too large for an `Int`.
+    large: bool,
+}
+
+impl Leaf {
+    fn dovy(&self) -> String {
+        let call = format!("{}({})", self.sym, self.args);
+        let mut b = if self.ret.is_empty() { format!("{call}\n") } else { format!("let rsLeaf = {call}\n") };
+        if self.large {
+            b.push_str("if rsLeaf < 0 {\n    fail(\"a Rust `usize` does not fit an Int\")\n}\n");
+        }
+        if self.guard.is_empty() {
+            b.push_str(&self.give);
+            b.push('\n');
+            return b;
+        }
+        let inner: String = b.lines().map(|l| format!("    {l}\n")).collect();
+        format!("if {} {{\n{inner}    return {}\n}}\n", self.guard, self.give)
+    }
+}
+
 struct Gen {
     docs: Vec<Doc>,
     /// The package types of each document are written in.
@@ -783,6 +814,8 @@ struct Gen {
     count: usize,
     /// The bridge functions `rustc` refused, with its words: not bound.
     refused: BTreeMap<String, String>,
+    /// The leaves of the bridge, once it is built ([`leaves`]).
+    leaves: std::collections::BTreeSet<String>,
     /// Each package's Dovy text: aliases, functions, types, C functions.
     out: BTreeMap<String, Package>,
     helpers: String,
@@ -806,6 +839,9 @@ struct Gen {
     aliases: Vec<(String, usize)>,
     /// What a method that gives itself back gives, in a generic class.
     this: Option<String>,
+    /// While a template and its instances are made: a crate's iterator with
+    /// no generic class of its own (`Iter<'a, K, V>`) is one by its trait.
+    steps: bool,
 }
 
 #[derive(Default)]
@@ -2246,7 +2282,8 @@ impl Gen {
             Some(o) => {
                 let same = recv == Recv::Mut && o.get("borrowed_ref").and_then(|r| r.get("type")).is_some_and(|t| show(t) == "Self");
                 let t = self.project(d, &subst(o, &env));
-                match self.ty(d, &t)? {
+                let steps = if self.steps { self.stepping(d, &t) } else { None };
+                match steps.map_or_else(|| self.ty(d, &t), Ok)? {
                     Ty::Ref(h, true) if same && matches!(*h, Ty::Handle(_)) => Ty::This,
                     Ty::Fun { .. } | Ty::Dyn(..) => return Err(format!("the Rust type `{}`", show(o))),
                     t => t,
@@ -2268,6 +2305,28 @@ impl Gen {
             from_receiver: elided && matches!(recv, Recv::Ref | Recv::Mut) && !is_async,
             replaces: false,
         })
+    }
+
+    /// What a crate's type gives as an iterator, when it has type parameters
+    /// and no generic class.
+    fn stepping(&mut self, d: usize, t: &Json) -> Option<Ty> {
+        let rp = t.get("resolved_path")?;
+        let id = rp.get("id")?.id();
+        let args: Vec<Json> = type_args(rp).into_iter().cloned().collect();
+        if args.is_empty() || self.group(d, &id).is_some() {
+            return None;
+        }
+        let (_, body) = self.docs[d].item(&id)?.get("inner")?.variant()?;
+        let outer = BTreeMap::from([("Self".to_string(), t.clone())]);
+        let item = self.impls(d, body).iter().filter(|(n, _)| n == "Iterator").find_map(|(_, i)| self.impl_env(d, i, &outer, &args)?.remove("Self::Item"))?;
+        // Dovy would change a copy of what it gives.
+        if show(&item).contains("&mut ") {
+            return None;
+        }
+        match self.ty(d, &item).ok()? {
+            Ty::Option(_) | Ty::Result(..) | Ty::Unit | Ty::Iter(_) => None,
+            t => Some(Ty::Iter(Box::new(t))),
+        }
     }
 
     /// Whether a result keeps something borrowed.
@@ -2365,6 +2424,14 @@ impl Gen {
     /// Rust's order: with none, those nothing tells stay open.
     #[allow(clippy::too_many_arguments)]
     fn template_of(&mut self, d: usize, name: &str, owner: Option<usize>, package: &str, declared: &[String], how: How, make: &mut Make<'_>) -> Result<String, String> {
+        self.steps = true;
+        let made = self.template_with(d, name, owner, package, declared, how, make);
+        self.steps = false;
+        made
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn template_with(&mut self, d: usize, name: &str, owner: Option<usize>, package: &str, declared: &[String], how: How, make: &mut Make<'_>) -> Result<String, String> {
         self.open = Some(Vec::new());
         let made = make(self, owner, &BTreeMap::new(), "");
         let open = self.open.take().unwrap_or_default();
@@ -2494,6 +2561,7 @@ impl Gen {
             self.out.entry(package.to_string()).or_default().unbound.push((shown, why));
             return String::new();
         }
+        let leaf = self.leaf(f, &sym);
         let ind = if owner.is_some() { "    " } else { "" };
         let self_ty = owner.map(|k| if self.kinds[k].shape == Shape::Handle { Ty::Handle(k) } else { Ty::Value(k) });
         let mut all: Vec<(String, Ty)> = Vec::new();
@@ -2718,6 +2786,25 @@ impl Gen {
         let d0 = d.replace("override pub ", "override ");
         d = d0;
         let mut body = String::new();
+        let whole = leaf.as_ref().is_some_and(|l| l.guard.is_empty());
+        if let Some(l) = &leaf {
+            body.push_str(&l.dovy());
+            let foreign = &mut self.out.entry(package.to_string()).or_default().foreign;
+            let _ = writeln!(foreign, "@Foreign\nunsafe fun {}({}){}", l.sym, l.params, l.ret);
+        }
+        if whole {
+            for l in body.lines() {
+                let _ = writeln!(d, "    {l}");
+            }
+            d.push_str("}\n");
+            let mut out = String::from("\n");
+            for l in d.lines() {
+                out.push_str(if l.is_empty() { "" } else { ind });
+                out.push_str(l);
+                out.push('\n');
+            }
+            return out;
+        }
         let calls = puts.contains("rsCalls.");
         body.push_str("let rsSlots = rustbridge.slots(6)\n");
         if calls {
@@ -2790,6 +2877,83 @@ impl Gen {
             out.push('\n');
         }
         out
+    }
+
+    /// The leaf of the function `f` of plain values: a second bridge
+    /// function that takes and gives them as they are, without a status. It
+    /// is what Dovy calls when Rust's compiler left nothing in it that could
+    /// fail or run long ([`leaves`]).
+    fn leaf(&mut self, f: &Func, sym: &str) -> Option<Leaf> {
+        if f.is_async || f.is_unsafe || !f.types.is_empty() || f.recv != Recv::None {
+            return None;
+        }
+        let sym = sym.replacen("dovyrs_", "dovyrs_leaf_", 1);
+        let (mut rust, mut takes, mut names) = (Vec::new(), String::new(), Vec::new());
+        let (mut params, mut args, mut guard) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, (n, t)) in f.params.iter().enumerate() {
+            let v = format!("a{i}");
+            let (r, p, a) = match t {
+                Ty::Num { rust, dovy } => (format!("{v}: {rust}"), format!("{n}: {dovy}"), n.clone()),
+                Ty::Size { rust } => {
+                    let _ = writeln!(takes, "    let {v} = {v} as {rust};");
+                    if rust == "usize" {
+                        guard.push(format!("{n} >= 0"));
+                    }
+                    (format!("{v}: i64"), format!("{n}: Int"), n.clone())
+                }
+                Ty::Bool => {
+                    let _ = writeln!(takes, "    let {v} = {v} != 0;");
+                    (format!("{v}: u8"), format!("{n}: u8"), format!("if {n} {{ u8(1) }} else {{ u8(0) }}"))
+                }
+                Ty::Char => {
+                    let _ = writeln!(takes, "    let {v} = char::from_u32({v}).unwrap_or('\\u{{fffd}}');");
+                    (format!("{v}: u32"), format!("{n}: u32"), format!("u32(Int({n}))"))
+                }
+                Ty::Str => {
+                    let _ = writeln!(takes, "    let {v} = unsafe {{ dovy_str({v}_p, {v}_n) }};");
+                    (
+                        format!("{v}_p: *const u8, {v}_n: i64"),
+                        format!("{n}P: c.Str, {n}N: Int"),
+                        format!("{n}.toC(), {n}.byteCount"),
+                    )
+                }
+                _ => return None,
+            };
+            rust.push(r);
+            params.push(p);
+            args.push(a);
+            names.push(v);
+        }
+        let (rust_ret, how, ret, give) = match &f.ret {
+            Ty::Unit => ("", "", "", "()"),
+            Ty::Num { rust, dovy } => (rust.as_str(), "", dovy.as_str(), "rsLeaf"),
+            Ty::Size { .. } => ("i64", " as i64", "Int", "rsLeaf"),
+            Ty::Bool => ("u8", " as u8", "u8", "rsLeaf != 0"),
+            Ty::Char => ("u32", " as u32", "u32", "Char(Int(rsLeaf))"),
+            _ => return None,
+        };
+        // A size is a Dovy `Int` as it is where addresses have 64 bits.
+        let _ = writeln!(
+            self.rust,
+            "#[cfg(target_pointer_width = \"64\")]\n#[no_mangle]\npub extern \"C\" fn {sym}({}){} {{\n{takes}    {}({}){how}\n}}\n",
+            rust.join(", "),
+            if rust_ret.is_empty() { String::new() } else { format!(" -> {rust_ret}") },
+            f.callee,
+            names.join(", ")
+        );
+        if !self.leaves.contains(&sym) {
+            return None;
+        }
+        let large = matches!(&f.ret, Ty::Size { rust } if rust == "usize");
+        Some(Leaf {
+            sym,
+            params: params.join(", "),
+            args: args.join(", "),
+            ret: if ret.is_empty() { String::new() } else { format!(": {ret}") },
+            give: give.to_string(),
+            guard: guard.join(" and "),
+            large,
+        })
     }
 
     /// A list of numbers, which Rust reads in Dovy's own memory.
@@ -5087,12 +5251,61 @@ impl<'de, const N: usize> ::SERDE::Deserialize<'de> for DovyDoc<N> {
 }
 "#;
 
+/// The leaves of the bridge, from the LLVM code Rust's compiler made of it:
+/// the `dovyrs_leaf_` functions that call nothing, so cannot panic, have no
+/// loop, so are done in a moment, are short, and keep nothing on the stack. Such a
+/// function runs on the fiber's own stack, like a Dovy function.
+fn leaves(code: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut at: Option<(String, bool, Vec<String>)> = None;
+    let mut size = 0;
+    for l in code.lines() {
+        if l.starts_with("define ") {
+            size = 0;
+            at = l.split_once("@dovyrs_leaf_").and_then(|(_, r)| r.split_once('(')).map(|(n, _)| {
+                (format!("dovyrs_leaf_{n}"), true, vec!["start".to_string()])
+            });
+            continue;
+        }
+        let Some((name, plain, blocks)) = &mut at else { continue };
+        if l == "}" {
+            if *plain && size <= 100 {
+                out.insert(name.clone());
+            }
+            at = None;
+            continue;
+        }
+        if !l.starts_with(' ') {
+            if let Some((b, _)) = l.split_once(':') {
+                blocks.push(b.trim_matches('"').to_string());
+            }
+            continue;
+        }
+        size += 1;
+        let words = || l.split(|c: char| c.is_whitespace() || c == ',');
+        let calls = words().any(|w| w == "call") && !l.contains("@llvm.");
+        let other = words().any(|w| ["invoke", "alloca", "callbr", "indirectbr", "asm", "resume"].contains(&w));
+        // A branch to a block already seen closes a loop.
+        let back = l.split("label %").skip(1).any(|r| {
+            let to = r.trim_start_matches('"').split(|c: char| c == '"' || c == ',' || c.is_whitespace()).next().unwrap_or("");
+            blocks.iter().any(|b| b == to)
+        });
+        *plain &= !calls && !other && !back;
+    }
+    out
+}
+
 /// The bridge functions left out: those that `rustc`'s messages in the
 /// file `errors` name, by the lines of the `lib.rs` written last, and those
 /// of the times before, kept in `refused.txt`.
-fn refused(out: &str, errors: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+/// Once the bridge is built (`again`), those kept are all there are.
+fn refused(out: &str, errors: Option<&str>, again: bool) -> Result<BTreeMap<String, String>, String> {
     let kept = format!("{out}/refused.txt");
     let Some(errors) = errors else {
+        if again {
+            let all = std::fs::read_to_string(&kept).unwrap_or_default();
+            return Ok(all.lines().filter_map(|l| l.split_once(' ')).map(|(s, w)| (s.to_string(), w.to_string())).collect());
+        }
         let _ = std::fs::remove_file(&kept);
         return Ok(BTreeMap::new());
     };
@@ -5108,7 +5321,7 @@ fn refused(out: &str, errors: Option<&str>) -> Result<BTreeMap<String, String>, 
             message = l.split_once(": ").map(|(_, m)| m.to_string());
         } else if l.starts_with("warning") {
             message = None;
-        } else if let Some(at) = l.trim_start().strip_prefix("--> src/lib.rs:") {
+        } else if let Some(at) = l.trim_start().strip_prefix("--> src").and_then(|r| r[1..].strip_prefix("lib.rs:")) {
             let line: usize = at.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
             // Up to the function's first line, and not out of it.
             let start = code[..line.min(code.len())].iter().rev().take_while(|l| **l != "}").find_map(|l| l.strip_prefix("pub extern \"C\" fn "));
@@ -5131,12 +5344,19 @@ fn run() -> Result<(), String> {
     let mut instances: Vec<(String, String)> = Vec::new();
     let mut uses: Vec<(String, String)> = Vec::new();
     let mut errors = None;
+    let mut built: Option<String> = None;
     let mut tokio = None;
     let mut serde: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "-refused" {
             errors = args.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
+        if args[i] == "-built" {
+            let ll = args.get(i + 1).cloned().unwrap_or_default();
+            built = Some(std::fs::read_to_string(&ll).map_err(|e| format!("cannot read {ll}: {e}"))?);
             i += 2;
             continue;
         }
@@ -5186,7 +5406,8 @@ fn run() -> Result<(), String> {
         traits: Vec::new(),
         rust: String::new(),
         count: 0,
-        refused: refused(&out, errors.as_deref())?,
+        refused: refused(&out, errors.as_deref(), built.is_some())?,
+        leaves: built.as_deref().map(leaves).unwrap_or_default(),
         out: BTreeMap::new(),
         helpers: String::new(),
         serde: serde.is_some(),
@@ -5197,6 +5418,7 @@ fn run() -> Result<(), String> {
         groups: BTreeMap::new(),
         aliases: Vec::new(),
         this: None,
+        steps: false,
     };
     // The modules of one crate share its types, which are written in the
     // package of the first of them.

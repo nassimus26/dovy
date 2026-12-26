@@ -1,0 +1,204 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy check --python-types` (chapter 15.3): the names of Python modules
+// a program uses through `dyn`, and where their types would come from, as
+// crates/dovy_cli/src/pystubs.rs reports them.
+
+import fs
+
+// A comment for each module of `imported` with no stub among `stubs`: why
+// it has no types, which `pythonTypes` reads.
+internal fun pyUntyped(imported: List<String>, stubs: List<(String, String)>, site: String?): String {
+    var entries: List<String> = []
+    if site != null {
+        for e in fs.list(site).ok() ?? [] {
+            entries.add(e.split(".")[0])
+        }
+    }
+    var out = StringBuilder()
+    for m in imported {
+        if stubs.any({ s -> s.0 == m }) {
+            continue
+        }
+        let why = if entries.contains(m.split(".")[0]) then "its package gives none that `dovy` reads" else "it is Python's own, or outside the project's environment"
+        out.append("// `$m` has no types: $why\n")
+    }
+    return out.build()
+}
+
+// A name a program uses through `dyn`, with its first place.
+class PyUse(internal label: String, internal place: String) {
+    pub var count: Int = 1
+}
+
+fun pyWordByte(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128
+
+fun pyWordEnd(text: String, from: Int): Int {
+    var i = from
+    while i < text.byteCount and pyWordByte(text.__byte(i)) {
+        i += 1
+    }
+    return i
+}
+
+fun blanksEnd(text: String, from: Int): Int {
+    var i = from
+    while i < text.byteCount and [32, 9, 10, 13].contains(text.__byte(i)) {
+        i += 1
+    }
+    return i
+}
+
+// Where the member read on the word at `at` starts, or -1.
+fun memberAt(text: String, at: Int): Int {
+    let dot = blanksEnd(text, pyWordEnd(text, at))
+    if dot >= text.byteCount or text.__byte(dot) != 46 {
+        return -1
+    }
+    return blanksEnd(text, dot + 1)
+}
+
+fun hasDyn(signature: String): Bool {
+    var i = 0
+    while i < signature.byteCount {
+        let end = pyWordEnd(signature, i)
+        if signature.__slice(i, end) == "dyn" {
+            return true
+        }
+        i = end + 1
+    }
+    return false
+}
+
+// `text` up to `mark`, whole without it.
+fun upTo(text: String, mark: String): String {
+    let at = text.__find(mark, 0)
+    return if at < 0 then text else text.__slice(0, at)
+}
+
+// What the binding of `module` in `stubs` declares `name` as: the type of
+// a variable, or `name(parameters): result`.
+fun pySignature(stubs: String, module: String, name: String): String? {
+    let m = mangle(module)
+    let at = stubs.__find("\npub class __PyStub_$m(", 0)
+    if at < 0 {
+        return null
+    }
+    let body = upTo(stubs.__slice(at, stubs.byteCount), "\n}\n")
+    let read = "    pub get $name: "
+    let called = "    pub fun $name("
+    for l in body.lines() {
+        if l.startsWith(read) {
+            return upTo(l.__slice(read.byteCount, l.byteCount), " = ")
+        }
+        if l.startsWith(called) {
+            let mark = l.__find("): Result<", 0)
+            if mark < 0 {
+                return null
+            }
+            let ret = upTo(l.__slice(mark + 10, l.byteCount), ", PyError>")
+            return "${l.__slice(12, mark)}): $ret".replace("__PyStub_${m}_", "")
+        }
+    }
+    return null
+}
+
+// What `dovy check --python-types` prints: `files` are the program's, by
+// the name shown and the text, `used` where it names Python modules.
+pub fun pythonTypes(root: String, files: List<(String, String)>, used: List<(Int, Int, String)>): String {
+    var stubs = ""
+    var reasons = ""
+    for f in files {
+        if f.0 == "<std>/python/stubs.dovy" {
+            stubs = f.1
+        } else if f.0 == "<std>/python/environment.dovy" {
+            reasons = f.1
+        }
+    }
+    let ordered = used.sortedWith { a, b -> if a.0 != b.0 then a.0 - b.0 else a.1 - b.1 }
+    var modules: Map<String, List<PyUse>> = [:]
+    var last = (-1, -1)
+    for u in ordered {
+        // A body may be checked more than once.
+        if last == (u.0, u.1) {
+            continue
+        }
+        last = (u.0, u.1)
+        let module = u.2
+        let text = files[u.0].1
+        let typed = stubs.contains("\n// `$module`, from ")
+        var name = ""
+        var declared: String? = null
+        let at = memberAt(text, u.1)
+        if at >= 0 {
+            name = text.__slice(at, pyWordEnd(text, at))
+            if name == "pyModule" {
+                // The typed module as `dyn`.
+                declared = "dyn"
+                let next = memberAt(text, at)
+                if next >= 0 {
+                    name = text.__slice(next, pyWordEnd(text, next))
+                }
+            } else {
+                declared = pySignature(stubs, module, name)
+            }
+        }
+        var label = if name == "" then "the module, as a value" else name
+        let said = declared
+        if said != null {
+            if not hasDyn(said) {
+                continue
+            }
+            if said != "dyn" {
+                label = said
+            }
+        } else if typed {
+            continue
+        }
+        var names = modules[module] ?? []
+        let known = names.find { n -> n.label == label }
+        if known != null {
+            known.count += 1
+        } else {
+            let place = lineCol(text, u.1)
+            names.add(PyUse(label, "${files[u.0].0}:${place.0}:${place.1}"))
+            modules[module] = names
+        }
+    }
+    if modules.count == 0 {
+        return if used.count == 0 then "the program uses no Python module\n" else "every name the program takes from Python modules has a type\n"
+    }
+    var out = StringBuilder()
+    let shown = modules.keys.sortedWith { a, b -> compareBytes(a, b) }
+    for module in shown {
+        let own = "stubs/${module.replace(".", "/")}/__init__.pyi"
+        let mark = "\n// `$module`, from "
+        let from = stubs.__find(mark, 0)
+        var how = "write $own"
+        if from >= 0 {
+            var o = upTo(stubs.__slice(from + mark.byteCount, stubs.byteCount), ".\n").replace("\\", "/")
+            let inside = "${root.replace("\\", "/")}/"
+            if root != "" and o.startsWith(inside) {
+                o = o.__slice(inside.byteCount, o.byteCount)
+            }
+            out.append("$module, typed from $o\n")
+            how = if o.startsWith("stubs/") then "say more in $o" else "copy that stub to $own and say more there"
+        } else {
+            let start = "// `$module` has no types: "
+            var why = "none were found"
+            for l in reasons.lines() {
+                if l.startsWith(start) {
+                    why = l.__slice(start.byteCount, l.byteCount)
+                }
+            }
+            out.append("$module has no types: $why\n")
+        }
+        for n in modules[module] ?? [] {
+            let more = if n.count > 1 then " and ${n.count - 1} more" else ""
+            out.append("    ${n.label}  ${n.place}$more\n")
+        }
+        out.append("    to type them: $how\n")
+    }
+    return out.build()
+}

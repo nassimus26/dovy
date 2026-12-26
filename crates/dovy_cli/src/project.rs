@@ -59,6 +59,8 @@ pub struct Unit {
     pub release_deps: bool,
     /// `[target.NAME] runner` of the manifest (19.12).
     pub runners: Vec<(String, Vec<String>)>,
+    /// `[target.NAME]` of the microcontroller built for (23.8).
+    pub board: dovy_pkg::manifest::Board,
     /// `[profile.release] size-budget`, in bytes.
     pub size_budget: Option<u64>,
     /// `[build] embed-sbom`: the bill of materials inside the executable.
@@ -554,6 +556,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             library: false,
             release_deps: false,
             runners: Vec::new(),
+            board: Default::default(),
             size_budget: None,
             embed_sbom: false,
             migrations: Vec::new(),
@@ -582,6 +585,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let (asked, no_default) = dovy_hir::facts::asked();
     let Taken { whole, graph, features, off } = taken(graph, &asked, no_default)?;
     dovy_hir::facts::set_features(features[0].clone());
+    let board = crate::board::of(&graph, triple)?;
     let name = package_name(&graph.packages[0].manifest.name);
 
     let src = root.join("src");
@@ -678,6 +682,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         library,
         release_deps: graph.packages[0].manifest.release_deps,
         runners: graph.packages[0].manifest.runners.clone(),
+        board,
         size_budget: graph.packages[0].manifest.size_budget,
         embed_sbom: graph.packages[0].manifest.embed_sbom,
         migrations,
@@ -740,7 +745,16 @@ struct Taken {
 fn taken(whole: dovy_pkg::resolve::Graph, asked: &[String], no_default: bool) -> Result<Taken, String> {
     let built = dovy_pkg::features::of_graph(&whole, asked, no_default)?;
     let (graph, kept) = dovy_pkg::features::pruned(&whole, &built);
-    let features = kept.iter().map(|p| built.features[*p].clone()).collect();
+    // The experimental features a package may use travel with its own, under
+    // a name none of those has.
+    let features = kept
+        .iter()
+        .map(|p| {
+            let used = &whole.packages[*p].manifest.experimental;
+            let used = used.iter().map(|f| format!("{}{f}", dovy_hir::EXPERIMENTAL));
+            built.features[*p].iter().cloned().chain(used).collect()
+        })
+        .collect();
     let off = kept.iter().map(|p| built.off[*p].clone()).collect();
     Ok(Taken { whole, graph, features, off })
 }

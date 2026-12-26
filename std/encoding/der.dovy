@@ -308,9 +308,14 @@ pub class DerReader(pub data: Bytes, internal var at: Int = 0, internal var limi
         let e = next()?
         let text = contents(e).decodeUtf8() ?? return Err(DerError(e.start, "a time that is not text"))
         let seconds = parseTime(text, e.tag == UTC_TIME, lenient) ?? return Err(DerError(e.start, "the time `$text`"))
-        return Ok(Instant(seconds * 1000000000))
+        // An `Instant` ends in 2262. Certificates that never expire say
+        // 99991231235959Z (RFC 5280, 4.1.2.5), which is its last second.
+        return Ok(Instant(max(-LAST_SECOND, min(seconds, LAST_SECOND)) * 1000000000))
     }
 }
+
+// The last second, from 1970, whose nanoseconds an `Int` holds.
+const LAST_SECOND: Int = 9223372036
 
 // Whether `tag` is one of the string types.
 pub fun isStringTag(tag: Int): Bool =
@@ -401,7 +406,7 @@ internal fun decodeString(data: Bytes, e: Tlv): Result<String, DerError> {
 internal fun parseTime(text: String, utc: Bool, lenient: Bool): Int? {
     var s = text
     if utc {
-        if s.byteCount != 13 and not lenient {
+        if s.byteCount < 2 or (s.byteCount != 13 and not lenient) {
             return null
         }
         let yy = s.__slice(0, 2).toInt() ?? return null

@@ -8,6 +8,7 @@ mod assigned;
 mod autoshard;
 mod compiles;
 mod dynamic;
+pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 mod infer;
 mod lanes;
@@ -8306,9 +8307,15 @@ impl<'a> BodyCk<'a> {
     }
 
     /// Whether `base.name` goes to Python because Dovy's own library does
-    /// not have `name` (15.10), with a warning.
+    /// not have `name` (15.10), with a warning; or a typed binding of the
+    /// module (15.3), with none.
     fn native_gap(&mut self, base: &SyntaxNode, name: &str, range: TextRange) -> bool {
-        let Some(module) = self.cx.pkgs.native_gap(self.file, &base.text().to_string(), name) else { return false };
+        let Some((module, typed)) = self.cx.pkgs.native_gap(self.file, &base.text().to_string(), name) else {
+            return false;
+        };
+        if typed {
+            return true;
+        }
         let file = self.file;
         if !self.cx.hir.warnings.iter().any(|w| w.file == file && w.range == range) {
             self.cx.hir.warnings.push(crate::Diagnostic {

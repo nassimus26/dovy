@@ -58,17 +58,18 @@ pub struct AddArgs {
     /// goes into `[rust-dependencies]`.
     #[arg(long, conflicts_with_all = ["go", "dir", "registry", "dev", "optional", "name"])]
     pub rust: bool,
-    /// For `--rust`: a crate from a Git repository.
-    #[arg(long, requires = "rust", conflicts_with = "path")]
+    /// For `--rust`, `--python` and `--c`: from a Git repository.
+    #[arg(long, conflicts_with = "path")]
     pub git: Option<String>,
     /// For `--rust`: without the crate's default features.
     #[arg(long, requires = "rust")]
     pub no_default_features: bool,
     /// A Python package, for `import py` (chapter 15.3): `dovy add --python
     /// pandas[@2.2]` (or `dovy add py:pandas`), with `--extras` and
-    /// `--index`. It goes into `[python-dependencies]`, resolved, locked
-    /// and installed at once.
-    #[arg(long, conflicts_with_all = ["go", "rust", "path", "branch", "rev", "tag", "dir", "registry", "dev", "optional", "name", "features"])]
+    /// `--index`, or `--git URL` with `--tag`, `--branch` or `--rev`. It
+    /// goes into `[python-dependencies]`, resolved, locked and installed
+    /// at once.
+    #[arg(long, conflicts_with_all = ["go", "rust", "path", "dir", "registry", "dev", "optional", "name", "features"])]
     pub python: bool,
     /// For `--python`: the package's optional parts, `--extras sql,excel`.
     #[arg(long, value_delimiter = ',')]
@@ -76,6 +77,26 @@ pub struct AddArgs {
     /// For `--python`: an index other than PyPI.
     #[arg(long)]
     pub index: Option<String>,
+    /// For `--python`: `import py` binds Dovy's own typed package for it,
+    /// such as `python.numpy`.
+    #[arg(long)]
+    pub typed: bool,
+    /// For `--python`: the Python package even where a library of Dovy's
+    /// own replaces it (chapter 15.10): `native = false`.
+    #[arg(long)]
+    pub no_native: bool,
+    /// A C library, for `import c` (chapter 15.2): `dovy add --c sqlite3`
+    /// (or `dovy add c:sqlite3`) for an installed one, `--vcpkg`, Conan's
+    /// `zstd/1.5.6`, or `--git URL` for one that `dovy` builds. It goes
+    /// into `[c-dependencies]`.
+    #[arg(long, conflicts_with_all = ["go", "rust", "python", "path", "dir", "registry", "dev", "optional", "name", "features", "extras", "index", "typed", "no_native"])]
+    pub c: bool,
+    /// For `--c`: the vcpkg port of that name.
+    #[arg(long, conflicts_with = "git")]
+    pub vcpkg: bool,
+    /// For `--c`: the header to import, when it is not named as the library.
+    #[arg(long)]
+    pub header: Option<String>,
 }
 
 fn root() -> Result<std::path::PathBuf, String> {
@@ -100,8 +121,46 @@ fn default_key(repo: &str) -> String {
     if key.starts_with(|c: char| c.is_ascii_digit()) { format!("_{key}") } else { key }
 }
 
+/// The last part of a repository's URL, most often its package's name.
+fn repo_name(url: &str) -> Option<&str> {
+    url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next()
+}
+
 /// `dovy add`: write the dependency into the manifest, resolve, and lock.
 pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
+    let of = |flag: bool, prefix: &str| flag || args.repo.as_deref().is_some_and(|r| r.starts_with(prefix));
+    if args.git.is_some() && !of(args.rust, "rust:") && !of(args.python, "py:") && !of(args.c, "c:") {
+        return Err(
+            "--git goes with --rust, --python or --c; name a repository of Dovy's as `dovy add github.com/owner/repo`"
+                .into(),
+        );
+    }
+    if of(args.python, "py:")
+        && args.git.is_none()
+        && (args.tag.is_some() || args.branch.is_some() || args.rev.is_some())
+    {
+        return Err("--tag, --branch and --rev go with --git for a Python package; a version is `NAME@2.0`".into());
+    }
+    if of(args.c, "c:") {
+        let spec = args.repo.as_deref().or_else(|| repo_name(args.git.as_deref()?));
+        let a = crate::cadd::AddC {
+            spec: spec.map(|s| s.strip_prefix("c:").unwrap_or(s)).unwrap_or_default().to_string(),
+            vcpkg: args.vcpkg,
+            git: args.git.clone(),
+            tag: args.tag.clone(),
+            branch: args.branch.clone(),
+            rev: args.rev.clone(),
+            header: args.header.clone(),
+        };
+        if a.git.is_none() && (a.tag.is_some() || a.branch.is_some() || a.rev.is_some()) {
+            return Err("--tag, --branch and --rev go with --git for a C library".into());
+        }
+        eprintln!("{}", crate::cadd::add(&root()?, &a, offline)?);
+        return Ok(());
+    }
+    if args.vcpkg || args.header.is_some() {
+        return Err("--vcpkg and --header describe a C library; add it with --c".into());
+    }
     if args.go {
         return add_go(args, offline);
     }
@@ -120,17 +179,25 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
         return Ok(());
     }
     if args.python || args.repo.as_deref().is_some_and(|r| r.starts_with("py:")) {
-        let spec = args.repo.as_deref().ok_or("name a Python package, such as `dovy add --python pandas`")?;
+        // A repository given alone is most often named as its package.
+        let named = args.git.as_deref().and_then(repo_name);
+        let spec = args.repo.as_deref().or(named).ok_or("name a Python package, such as `dovy add --python pandas`")?;
         let a = crate::python::AddPython {
             spec: spec.strip_prefix("py:").unwrap_or(spec).to_string(),
             extras: args.extras.clone(),
             index: args.index.clone(),
+            git: args.git.clone(),
+            tag: args.tag.clone(),
+            branch: args.branch.clone(),
+            rev: args.rev.clone(),
+            typed: args.typed,
+            no_native: args.no_native,
         };
         eprintln!("{}", crate::python::add(&root()?, &a, offline)?);
         return Ok(());
     }
-    if !args.extras.is_empty() || args.index.is_some() {
-        return Err("--extras and --index describe a Python package; add it with --python".into());
+    if !args.extras.is_empty() || args.index.is_some() || args.typed || args.no_native {
+        return Err("--extras, --index, --typed and --no-native describe a Python package; add it with --python".into());
     }
     let root = root()?;
     let mut doc = read_doc(&root)?;
@@ -420,6 +487,12 @@ pub fn remove_go(name: &str) -> Result<(), String> {
 /// `dovy remove --rust <crate>`.
 pub fn remove_rust(name: &str) -> Result<(), String> {
     eprintln!("{}", crate::rustbridge::remove_rust(&root()?, name)?);
+    Ok(())
+}
+
+/// `dovy remove --c <name>`.
+pub fn remove_c(name: &str) -> Result<(), String> {
+    eprintln!("{}", crate::cadd::remove(&root()?, name)?);
     Ok(())
 }
 
