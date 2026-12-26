@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['hosting/serve/**', 'std/script/**', '.github/workflows/pilot-serve.yml']
+    paths: ['hosting/serve/**', 'std/script/**', 'site/run-snippets-full.json', '.github/workflows/pilot-serve.yml']
 permissions:
   contents: read
 concurrency:
@@ -29,21 +29,29 @@ jobs:
             cargo build --release --locked -p dovy_cli
             target/release/dovy build --release hosting/serve -o dist/dovy-serve
             strip dist/dovy-serve
-            # The full engine of the playground (31.10): `dovy script-worker`,
-            # which dovy-serve starts from the `dovy` beside it. The same
-            # static program, so it runs where dovy-serve does.
-            cp target/release/dovy dist/dovy
-            strip dist/dovy'
+            # The full engine of the playground (31.10): dovy-script-worker,
+            # the front end and the interpreter alone, which dovy-serve
+            # starts from beside it. Built for size: the host has 100 MB in
+            # all, and `dovy` itself is 68 MB.
+            CARGO_TARGET_DIR=target/worker CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_DEBUG=false \
+              cargo build --release --locked -p dovy_worker
+            cp target/worker/release/dovy-script-worker dist/dovy-script-worker
+            strip dist/dovy-script-worker'
           sudo chown -R "$(id -u)" dist
-          ls -l dist/dovy-serve dist/dovy
-          file dist/dovy-serve dist/dovy
+          ls -l dist/dovy-serve dist/dovy-script-worker
+          file dist/dovy-serve dist/dovy-script-worker
           dist/dovy-serve hosting/serve/demo --check
           # A program with a trait and a method, which only the full engine
-          # runs: the playground must answer it with the `dovy` beside it.
-          mkdir -p dist/site && cp dist/dovy-serve dist/dovy dist/site/
+          # runs: the playground must answer it with the worker beside it.
+          mkdir -p dist/site && cp dist/dovy-serve dist/dovy-script-worker dist/site/
           printf 'trait Named {\n    fun name(): String\n}\nvalue Dog(n: String) : Named {\n    fun name(): String = n\n}\nfun main() {\n    let d: any Named = Dog("Rex")\n    print(d.name())\n}\n' > dist/full.dovy
           dist/site/dovy-serve --play dist/full.dovy | tee dist/full.out
           grep -q '"output":"Rex' dist/full.out
+          # The worker goes up only when it fits the host: a new copy lies
+          # beside the old one while it is replaced.
+          size=$(stat -c %s dist/dovy-script-worker)
+          echo "worker: $size bytes"
+          if [ "$size" -le 20000000 ]; then echo "SHIP_WORKER=1" >> "$GITHUB_ENV"; else echo "::warning::the worker is $size bytes, more than the host has room for: not uploaded"; fi
       - name: Upload to dovy.cc/demo
         env:
           DOVY_DEPLOY_USER: ${{ secrets.OVH_FTP_USER }}
@@ -52,7 +60,11 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp dnsutils >/dev/null
           cp dist/dovy-serve hosting/serve/demo/cgi-bin/dovy-serve
-          cp dist/dovy hosting/serve/demo/cgi-bin/dovy
+          worker=""
+          if [ "${SHIP_WORKER:-}" = 1 ]; then
+            cp dist/dovy-script-worker hosting/serve/demo/cgi-bin/dovy-script-worker
+            worker="chmod 755 www/demo/cgi-bin/dovy-script-worker;"
+          fi
           hosts="$HOST_SECRET"
           ip="$(dig +short A dovy.cc | tail -1)"
           cluster="$(dig +short -x "$ip" | grep -o 'cluster[0-9]*' | head -1 || true)"
@@ -84,11 +96,16 @@ jobs:
               set cmd:fail-exit yes; set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
               set xfer:use-temp-file yes;
               mirror --reverse --verbose -x '^data/guestbook\.json$' hosting/serve/demo www/demo;
-              chmod 755 www/demo/cgi-bin/dovy-serve; chmod 755 www/demo/cgi-bin/dovy; chmod 755 www/demo/probe/cgi/sh.cgi;
+              chmod 755 www/demo/cgi-bin/dovy-serve; $worker chmod 755 www/demo/probe/cgi/sh.cgi;
               rm -f www/demo/probe/fcgi/test.fcgi www/demo/probe/fcgi/.htaccess www/demo/index.dovy www/demo/guestbook.dovy;
               ls -la www/demo www/demo/cgi-bin; bye"
           echo "Uploaded via $target"
+          echo "UPLOAD_TARGET=$target" >> "$GITHUB_ENV"
+          echo "UPLOAD_PORT=$target_port" >> "$GITHUB_ENV"
       - name: Ask the live site
+        env:
+          DOVY_DEPLOY_USER: ${{ secrets.OVH_FTP_USER }}
+          LFTP_PASSWORD: ${{ secrets.OVH_FTP_PASSWORD }}
         run: |
           sleep 5
           for u in probe/cgi/sh.cgi "" "?name=Pilot" guestbook guestbook.php guestbook.dhtml _header.dhtml css/site.css site.toml data/guestbook.json cgi-bin/dovy-serve nothing; do
@@ -106,10 +123,30 @@ jobs:
           run=$(curl -s -X POST -H 'Content-Type: text/plain; charset=utf-8' --data-binary 'print(6 * 7)' "https://dovy.cc/demo/play/run")
           echo "play/run -> $run"
           echo "$run" | grep -q '"output":"42' || { echo "::error::/demo/play/run did not run a script"; bad=1; }
-          # The full engine, and the worker itself is not served.
-          full=$(curl -s -X POST -H 'Content-Type: text/plain; charset=utf-8' --data-binary @dist/full.dovy "https://dovy.cc/demo/play/run")
-          echo "play/run (full engine) -> $full"
-          echo "$full" | grep -q '"output":"Rex' || { echo "::error::/demo/play/run did not reach the full engine"; bad=1; }
-          code=$(curl -s -o /dev/null -w '%{http_code}' "https://dovy.cc/demo/cgi-bin/dovy")
-          [ "$code" = 403 ] || { echo "::error::/demo/cgi-bin/dovy answered $code, not 403"; bad=1; }
+          # The full engine, where the worker went up, and the worker itself
+          # is not served. The site's pages offer a Run button on the blocks
+          # of run-snippets-live.json when it is there, and on those of
+          # run-snippets.json (what the server runs alone) when it is not:
+          # it is put only after the full engine ran on the live site, and
+          # taken away when it did not.
+          lftp_do() {
+            lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$UPLOAD_PORT" "$UPLOAD_TARGET" -e "
+              set cmd:fail-exit yes; set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
+              set xfer:use-temp-file yes; $1; bye"
+          }
+          live=0
+          if [ "${SHIP_WORKER:-}" = 1 ]; then
+            full=$(curl -s -X POST -H 'Content-Type: text/plain; charset=utf-8' --data-binary @dist/full.dovy "https://dovy.cc/demo/play/run")
+            echo "play/run (full engine) -> $full"
+            if echo "$full" | grep -q '"output":"Rex'; then live=1; else echo "::error::/demo/play/run did not reach the full engine"; bad=1; fi
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://dovy.cc/demo/cgi-bin/dovy-script-worker")
+            [ "$code" = 403 ] || { echo "::error::/demo/cgi-bin/dovy-script-worker answered $code, not 403"; bad=1; live=0; }
+          fi
+          if [ "$live" = 1 ]; then
+            lftp_do "put site/run-snippets-full.json -o www/run-snippets-live.json"
+            echo "The full list of runnable blocks is live"
+          else
+            lftp_do "rm -f www/run-snippets-live.json"
+            echo "The site keeps the list of what the server runs alone"
+          fi
           exit $bad

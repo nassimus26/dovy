@@ -1,7 +1,7 @@
 Options +ExecCGI
 SetHandler cgi-script
-# The full engine's worker (`dovy script-worker`): dovy-serve starts it,
-# no address does.
-<Files "dovy">
+# The full engine's worker (`dovy-script-worker`, or `dovy`): dovy-serve
+# starts it, no address does.
+<FilesMatch "^dovy(-script-worker)?$">
 Require all denied
-</Files>
+</FilesMatch>
