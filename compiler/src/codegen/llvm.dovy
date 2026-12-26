@@ -48,6 +48,14 @@ internal fun ext(t: String, signed: Bool): String {
     return ""
 }
 
+// The result type of a function that is called, not defined, here: no
+// promise that a narrow integer comes back widened. Apple's convention
+// makes one, but Arm's (Linux and Windows) leaves the rest of the register
+// as it is, and the other compiler's code need not clear it.
+internal fun withoutExt(ret: String): String {
+    return if ret.startsWith("signext ") or ret.startsWith("zeroext ") then ret.__slice(8, ret.byteCount) else ret
+}
+
 // A result type with the extension attribute of a narrow integer, which
 // comes before the type.
 internal fun retExt(t: String, signed: Bool): String {
@@ -442,7 +450,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         }
         let (params, ret) = planned(made, fixed, c.ret)
         let dots = if c.variadic != null then (if params.isEmpty then "..." else ", ...") else ""
-        declare(plainOfHex(c.symbol), "declare $ret ${symHex(c.symbol)}(${joined(params, ", ")}$dots)")
+        declare(plainOfHex(c.symbol), "declare ${withoutExt(ret)} ${symHex(c.symbol)}(${joined(params, ", ")}$dots)")
         return Ok(())
     }
 
