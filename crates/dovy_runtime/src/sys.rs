@@ -1327,7 +1327,7 @@ mod imp {
     ///
     /// # Safety
     /// `ctx` must be the `CONTEXT` of an exception on this architecture.
-    unsafe fn registers(ctx: *const u8) -> (usize, usize) {
+    unsafe fn interrupted(ctx: *const u8) -> (usize, usize) {
         // SAFETY: the offsets of `CONTEXT`'s fields in the system headers.
         unsafe {
             let at = |off: usize| ctx.add(off).cast::<usize>().read_unaligned();
@@ -1344,7 +1344,7 @@ mod imp {
     /// the system ends the program with the exception's code.
     unsafe extern "system" fn unhandled(e: *const Exception) -> i32 {
         // SAFETY: the system passes a valid record and context.
-        let (code, (pc, fp)) = unsafe { (*(*e).record, registers((*e).context)) };
+        let (code, (pc, fp)) = unsafe { (*(*e).record, interrupted((*e).context)) };
         if code == STACK_OVERFLOW {
             let report = REPORT.load(core::sync::atomic::Ordering::Relaxed);
             if report != 0 {
