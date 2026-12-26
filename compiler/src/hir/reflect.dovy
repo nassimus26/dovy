@@ -36,6 +36,23 @@ extend Collector {
                 }
                 continue
             }
+            // The default of a trait's member sees the trait's type
+            // parameters, the type that has the member as `Self`, and its
+            // own.
+            if program.funcs[f - 1].kind == FuncKind.Member {
+                if tree.child(spot.node, Kind.FUN_BODY) >= 0 {
+                    candidates.add(
+                        ReflectCandidate(
+                            f - 1,
+                            spot.file,
+                            tree,
+                            spot.node,
+                            program.extensionParams(f - 1),
+                        ),
+                    )
+                }
+                continue
+            }
             let list = tree.child(spot.node, Kind.TYPE_PARAMS)
             if list < 0 {
                 continue
@@ -82,7 +99,13 @@ extend Collector {
             }
         }
         for c in candidates {
-            if reflects(c.tree, c.node, c.names, props) {
+            if reflects(
+                c.tree,
+                c.node,
+                c.names,
+                props,
+                program.funcs[c.func].kind == FuncKind.Member,
+            ) {
                 found.add(c.func)
             }
         }
@@ -92,10 +115,11 @@ extend Collector {
             var named: List<PkgName> = []
             // An extension is called on a value, `x.name(...)`, or by its
             // name alone from another extension; a method, from what names
-            // its type.
+            // its type. One found as the program runs is called as it is,
+            // for any type.
             var onValues: List<PkgName> = []
             for g in found {
-                if program.isMember(g) {
+                if program.isMember(g) or program.isLate(g) {
                     continue
                 }
                 let made = wrapMade[g]
@@ -108,11 +132,13 @@ extend Collector {
                     named.add(name)
                 }
             }
-            let members = found.filter { g -> program.isMember(g) }
+            let members = found.filter { g -> program.isMember(g) and not program.isLate(g) }
             let before = found.count
             for c in candidates {
                 let def = program.funcs[c.func]
-                if not found.contains(c.func) and not program.staysOne(c.func) and (self.callsAny(c, named) or (def.kind == FuncKind.Extension and self.callsAny(c, onValues)) or program.callsMethod(c.func, c.tree, c.node, def.known, members) or (def.known and self.callsOnValue(c, onValues))) {
+                if not found.contains(c.func) and not program.staysOne(c.func, def.known) and (
+                    self.callsAny(c, named) or (def.kind == FuncKind.Extension and self.callsAny(c, onValues)) or program.callsMethod(c.func, c.tree, c.node, def.known, members) or (def.known and self.callsOnValue(c, onValues))
+                ) {
                     found.add(c.func)
                 }
             }
@@ -125,19 +151,8 @@ extend Collector {
             let def = program.funcs[g]
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node
-            // A method is expanded for the types of its own and of the type
-            // it is called on, unless a call of it may find another when
-            // the program runs.
-            var expandable = def.kind == FuncKind.Free or def.kind == FuncKind.Extension
-            if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static {
-                expandable = def.owner >= 0 and (program.adts[def.owner].generics.count == 0 or not program.dispatched(g))
-            }
-            if not expandable {
-                problem(spot.file, spot.tree, at, "compile-time reflection in a trait member, or in a method that implements one for a generic type is not compiled yet")
-                continue
-            }
             if not def.known {
-                problem(spot.file, spot.tree, at, "`${def.name}` reflects on its types, so its result type must be written", "write it after the parameters: `fun ${def.name}<...>(...): Type = ...`")
+                problem(spot.file, spot.tree, at, "`${def.name}` reflects on its types, so its result type must be written", resultHelp(def.name))
                 def.known = true
                 def.ret = ERROR
             }
@@ -216,6 +231,11 @@ extend Collector {
     }
 }
 
+// Where the result type of the reflective function `name` goes. A member
+// is written by its own name.
+pub fun resultHelp(name: String): String =
+    if name.contains(".") then "write it after the parameters: `fun ${lastPart(name)}(...): Type = ...`" else "write it after the parameters: `fun $name<...>(...): Type = ...`"
+
 // The calls reflection answers on a type, `T.annotation<A>()`.
 internal const META_CALLS: List<String> = ["annotation", "implements", "construct", "fromText", "derives", "hasCodec", "writeWith", "readWith", "codecShape"]
 
@@ -223,17 +243,27 @@ internal const META_CALLS: List<String> = ["annotation", "implements", "construc
 internal const META_PROPS: List<String> = ["name", "qualifiedName", "kind", "inner", "constructor", "fields", "places", "constraints", "methods", "variants", "traits", "supertype", "hasSupertype", "hasChecks", "asText", "typeArgs", "implementations"]
 
 // `comptime for`, `comptime if`, or a type parameter used as a value
-// (`T.fields`, `T.name`).
-fun reflects(tree: Tree, node: Int, params: List<String>, props: Map<String, Bool>): Bool {
+// (`T.fields`, `T.name`). In a trait, whose `Self.NAME` may also be one of
+// its static values, only what reflection reads counts.
+pub fun reflects(tree: Tree, node: Int, params: List<String>, props: Map<String, Bool>, inTrait: Bool): Bool {
     var at = node
     let end = tree.afters[node]
     // `T` in a call `T.name(...)` other than a reflection call: a static
     // function of a bound of `T` (chapter 5.2).
     var skip: List<Int> = []
     var callees: List<Int> = []
+    // `T` in `T.name`, a name reflection gives.
+    var reads: List<Int> = []
     while at < end {
         if not tree.isToken(at) {
             let k = tree.kinds[at]
+            if inTrait and k == Kind.FIELD_EXPR {
+                let base = tree.firstNode(at)
+                let nameN = tree.child(at, Kind.NAME_REF)
+                if base >= 0 and nameN >= 0 and readsMeta(tree.textOf(nameN)) {
+                    reads.add(base)
+                }
+            }
             if k == Kind.CALL_EXPR {
                 let field = tree.firstNode(at)
                 if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR {
@@ -264,7 +294,7 @@ fun reflects(tree: Tree, node: Int, params: List<String>, props: Map<String, Boo
                         return true
                     }
                 }
-            } else if tree.kinds[at] == Kind.PATH_EXPR and params.contains(trimmed(tree, at)) {
+            } else if tree.kinds[at] == Kind.PATH_EXPR and params.contains(trimmed(tree, at)) and (not inTrait or reads.contains(at)) {
                 return true
             }
         }
@@ -272,3 +302,7 @@ fun reflects(tree: Tree, node: Int, params: List<String>, props: Map<String, Boo
     }
     return false
 }
+
+// Whether reflection gives `name` on a type: `T.name`,
+// `T.implements<A>()`.
+fun readsMeta(name: String): Bool = META_PROPS.contains(name) or META_CALLS.contains(name) or ["annotations", "isNullable", "isResult", "layers"].contains(name)

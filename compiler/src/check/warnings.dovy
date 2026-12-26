@@ -49,6 +49,7 @@ fun checkedWarnings(cx: Collected, needsMain: Bool): List<Problem> {
         }
         f += 1
     }
+    expandLate(ck)
     lintOpen(ck)
     let known = cx.program.problems.count + ck.errors.count
     let found = afterBodies(ck, known, needsMain)

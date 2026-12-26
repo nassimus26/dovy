@@ -211,6 +211,15 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
             collected.insert(id, c);
         }
     }
+    // A reflective member runs as one of its expansions (13.5).
+    let mut late: BTreeMap<FuncId, Vec<FuncId>> = BTreeMap::new();
+    for ((f, _), x) in &hir.late {
+        late.entry(*f).or_default().push(*x);
+    }
+    for (f, mut runs) in late {
+        runs.sort_by_key(|x| x.0);
+        pass.facts.insert(Node::Func(f), Facts { calls: vec![(runs, Recv::SelfObj)], ..Facts::default() });
+    }
     for a in &hir.adts {
         for f in &a.fields {
             pass.note_insts(f.ty);
