@@ -194,7 +194,7 @@ fun main() {
     }
 
     let rows = csv.encode([Row("tea", Money(250, "EUR"), null, [7, 8], null), Row("pot", Money(990, "EUR"), Money(1, "EUR"), [], "abc")])
-    print(rows)
+    print(rows.replace("\r", ""))
     print(got(csv.decode<Row>(rows)))
 
     let b = binary.encode(x)
