@@ -203,10 +203,11 @@ impl BodyCk<'_> {
 
     /// The warning for `dyn` in a package not marked as migrated, once per
     /// package (chapter 2.15). Code working with Python is exempt: its
-    /// values are `dyn` by design (15.3).
+    /// values are `dyn` by design (15.3). So is a program that reflects
+    /// while it runs, whose values cross as `dyn` (13.5).
     fn note_dyn(&mut self, range: TextRange) {
         let pkg = self.cx.pkgs.pkg_of(self.file);
-        if self.cx.pkgs.uses_python(self.file) {
+        if self.cx.pkgs.uses_python(self.file) || !self.cx.hir.reflected.is_empty() {
             return;
         }
         if pkg == self.cx.pkgs.prelude || self.cx.pkgs.migrated(pkg) || !self.cx.dyn_warned.insert(pkg) {

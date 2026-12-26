@@ -1235,7 +1235,7 @@ fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, 
     if tests != null {
         parts.add("tests ${tests.runner} ${tests.cover}")
     }
-    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"] {
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy", "reflection.dovy"] {
         parts.add(fs.readText(fs.join(request.prelude, name)).ok() ?? "")
     }
     for m in unit.migrationTexts {

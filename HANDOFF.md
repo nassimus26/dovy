@@ -3786,7 +3786,7 @@ that compares their dumps.
    test. Left: see the roadmap row.
    Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
-   `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
+   `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. When
    this was written reflection could not run in methods of generic types,
    so `assertThat` (a free function) builds the field-by-field comparer (`__recurse`) as a
@@ -3841,6 +3841,18 @@ that compares their dumps.
    `check/lines.dovy`). `break` in `comptime for` unrolls it inside two
    loops marked `unrolled`. A default argument that itself reflects
    (`n: String = T.name`) is still an ordinary error.
+   Run-time reflection (26 Dec, `@Derive(Reflect)`): all of it is Dovy in
+   `crates/dovy_hir/src/reflection.dovy`, a fifth file of the prelude, on
+   compile-time reflection. The compilers only add `Reflectable` to marked
+   types and the classes below them (`derive::reflectable`,
+   `members.dovy`), and let the prelude's functions named `__reflect...`
+   see what the author chose (`at_run_time`, `reach_of`; `atRunTime`,
+   `reachOf`). Write `Dynamic` there, never `dyn`: a `dyn` type anywhere
+   turns on `__dynCall` for every program. An error inside the prelude's
+   expansion is reported at the call (`Expansion::refused`). Known, older
+   than this: `n.show()` on an `any Named` where `trait Named : Show`
+   stops the Rust compiler in lowering (`lower.rs`, "a type parameter in
+   an instance").
    A dev build of `dovy` verifies the MIR of all it lowers: checking or
    building `compiler/` takes minutes unless `DOVY_VERIFY_MIR=0`.
    Since 21 Dec:

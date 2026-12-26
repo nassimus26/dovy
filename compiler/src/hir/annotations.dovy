@@ -970,6 +970,13 @@ extend Collector {
         unwrapped[id] = known
     }
 
+    // Whether `expr`, in the list of a `@Derive`, is `Reflect` or
+    // `Reflect(...)`; a trait of the program's own by that name is not.
+    fun isReflect(file: Int, tree: Tree, expr: Int): Bool {
+        let name = if tree.kinds[expr] == Kind.CALL_EXPR then tree.firstNode(expr) else expr
+        return name >= 0 and tree.kinds[name] == Kind.PATH_EXPR and tree.textOf(name) == "Reflect" and lookup(file, "Reflect") == null
+    }
+
     // `@Derive(Trait, ...)` on a type.
     fun derive(file: Int, tree: Tree, node: Int, on: Int, adt: Int) {
         let list = tree.child(node, Kind.ARG_LIST)
@@ -993,6 +1000,19 @@ extend Collector {
                 }
             }
             if expr < 0 {
+                continue
+            }
+            // Run-time reflection (13.5): the name needs no import, and says
+            // which members it reaches.
+            if tree.child(a, Kind.NAME) < 0 and self.isReflect(file, tree, expr) {
+                let reach = reflectReach(tree, expr)
+                if reach < 0 {
+                    problem(file, tree, expr, "`Reflect` takes `include`, the members it reaches: `Pub`, `Internal` or `All`", "write `@Derive(Reflect)` for the `pub` members, or `@Derive(Reflect(include = All))` for every member")
+                } else if reflected.containsKey(adt) {
+                    problem(file, tree, expr, "`Reflect` is listed twice")
+                } else {
+                    reflected[adt] = reach
+                }
                 continue
             }
             if tree.child(a, Kind.NAME) >= 0 or tree.kinds[expr] != Kind.PATH_EXPR {
@@ -1032,7 +1052,7 @@ extend Collector {
                 continue
             }
             if found == null {
-                if tname == "Proto" or tname == "Row" or tname == "Reflect" {
+                if tname == "Proto" or tname == "Row" {
                     problem(file, tree, expr, "`@Derive($tname)` is not compiled yet")
                 } else {
                     problem(file, tree, expr, "there is no trait `$tname`")
@@ -1061,6 +1081,42 @@ extend Collector {
             derives.add(Derived(adt, t, Spot(file, tree, expr)))
         }
     }
+}
+
+// The members `Reflect(include = ...)` reaches: the `pub` ones without
+// options; -1 when what is written is not one of them.
+fun reflectReach(tree: Tree, expr: Int): Int {
+    if tree.kinds[expr] != Kind.CALL_EXPR {
+        return REACH_PUB
+    }
+    let list = tree.child(expr, Kind.ARG_LIST)
+    if list < 0 {
+        return -1
+    }
+    var args: List<Int> = []
+    for a in tree.nodes(list) {
+        if tree.kinds[a] == Kind.ARG {
+            args.add(a)
+        }
+    }
+    if args.count != 1 {
+        return -1
+    }
+    let name = tree.child(args[0], Kind.NAME)
+    if name < 0 or tree.textOf(name) != "include" {
+        return -1
+    }
+    for e in tree.nodes(args[0]) {
+        if tree.kinds[e] != Kind.NAME {
+            return match tree.textOf(e) {
+                "Pub" -> REACH_PUB
+                "Internal" -> REACH_INTERNAL
+                "All" -> REACH_ALL
+                else -> -1
+            }
+        }
+    }
+    return -1
 }
 
 fun paramList(tree: Tree, node: Int): Int = tree.child(node, Kind.PARAM_LIST)

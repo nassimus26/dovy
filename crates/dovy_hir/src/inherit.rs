@@ -405,7 +405,7 @@ pub(crate) fn open_shows(cx: &mut Cx, adts: &[AdtSyntax]) {
 
 /// The method table of each class in a line, and the calls that go
 /// through one.
-fn tables(cx: &mut Cx, adts: &[AdtSyntax]) {
+pub(crate) fn tables(cx: &mut Cx, adts: &[AdtSyntax]) {
     cx.hir.dispatch.clear();
     cx.hir.trait_entries.clear();
     let classes: Vec<AdtId> = adts

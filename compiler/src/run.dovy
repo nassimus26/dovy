@@ -170,7 +170,7 @@ fun keptScript(request: BuildRequest): KeptScript? {
             parts.add("$name ${fs.size(path).ok() ?? -1} ${fs.modified(path).ok() ?? -1}")
         }
     }
-    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"] {
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy", "reflection.dovy"] {
         parts.add(fs.readText(fs.join(request.prelude, name)).ok() ?? "")
     }
     var script = ""

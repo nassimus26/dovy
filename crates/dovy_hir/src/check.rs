@@ -7247,6 +7247,12 @@ impl<'a> BodyCk<'a> {
             return e;
         }
         if callee.kind() == FIELD_EXPR
+            && let Some(lambda) = trailing.as_ref()
+            && let Some(e) = self.reflect_call_block(&callee, &args, lambda, range)
+        {
+            return e;
+        }
+        if callee.kind() == FIELD_EXPR
             && trailing.is_none()
             && let Some(e) = self.reflect_call(&callee, node, &args, range)
         {
