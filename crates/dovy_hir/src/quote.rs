@@ -45,14 +45,20 @@ impl TypeText {
     /// The type `node` declares, called `name`.
     pub(crate) fn new(name: String, node: &SyntaxNode) -> Rc<TypeText> {
         let generics = child(node, TYPE_PARAMS)
-            .map(|l| l.children().filter(|p| p.kind() == TYPE_PARAM).filter_map(|p| name_of(&p)).map(|(n, _)| n).collect())
+            .map(|l| {
+                l.children().filter(|p| p.kind() == TYPE_PARAM).filter_map(|p| name_of(&p)).map(|(n, _)| n).collect()
+            })
             .unwrap_or_default();
         Rc::new(TypeText { name, generics, node: node.clone() })
     }
 
     /// The type with its own parameters: `Box<T>`.
     pub(crate) fn whole(&self) -> String {
-        if self.generics.is_empty() { self.name.clone() } else { format!("{}<{}>", self.name, self.generics.join(", ")) }
+        if self.generics.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}<{}>", self.name, self.generics.join(", "))
+        }
     }
 }
 

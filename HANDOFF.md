@@ -4656,6 +4656,34 @@ each land on their own.
 - Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
   verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.
 
+### Configuration in depth lane (26 Dec), roadmap Phase 7, spec 24.3
+
+Done on `main`, in both compilers: settings read from their text
+(`memory.ByteSize` in `std/memory/size.dovy`, `Date`, `Instant`,
+`http.Url`, and any type that is `@EncodedAs(String)`), with the build's
+check of `config/` files knowing byte sizes, dates, instants and URLs;
+`wire` loading a `@Derive(Config)` type nothing provides, watching a
+`Live<T>`, and building a `@Component(whenConfig = "...")` only when
+`config.enabled(key)` is true; `sql.DataSourceConfig` (`std/sql/datasource.dovy`),
+from which the PostgreSQL and MySQL drivers provide their `Pool` with a
+`@Provides` function.
+
+Tests: `run/config_values.dovy`, `run/inject_config.dovy` (with
+`.args`), `errors/inject_config*.dovy`, the `tests/settings` fixtures of
+`selfhost_test`, `db-drivers/postgres/checks/postgres_datasource.dovy`.
+
+Left: `Path` and `Regex` settings (no `Path` type; a `Regex` has no text
+form), `datasource.migrate` acted on by the `migrate` package, and
+`whenConfig` components in a `List<any T>` or of a scope other than
+`Shared`. Known and not from this lane: in a development build the Rust
+compiler prints "the MIR verifier stopped after N states" for
+`gatherKeys`, `coerce` and `readProperties` of `std/config`, which
+`dovyc` does not, so `selfhost_test` on the settings fixtures passes only
+with `DOVY_VERIFY_MIR=0`, as CI runs it.
+
+The same lane holds next: "Scripts in a running program" (chapter 31),
+then "Dovy as a Java library" (15.5).
+
 ### GPU lane (22 Dec): tensors and training on a device
 
 Goal: a model trains on a GPU without leaving it, and beats PyTorch there.
