@@ -171,6 +171,15 @@ fun ticks(count: Int) {
         unsafe { Volatile&lt;u32&gt;(TIMER + 12).write(1) }
     }
 }</code></pre></div>
+<p>A chip has hundreds of registers. <code>dovy bind svd stm32f405.svd</code> writes them as a package, from the SVD file the chip's vendor publishes, so you copy no address and compute no mask:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import stm32f405.{TIM2, TIM2_LINE}
+
+unsafe {
+    TIM2.arr.word.write(999)     // The whole register.
+    TIM2.cr1.cen.write(1)        // One field; the other bits stay.
+}
+TIM2_LINE.wait()</code></pre></div>
+<p>A register the chip only reads has no <code>write</code>, and one it only writes has no <code>read</code>. The file goes to <code>bindings/</code>; <code>-o src/stm32f405</code> puts it in your project.</p>
 <p>When a task would react too late, mark a function <code>@Interrupt(line)</code>: it runs inside the interrupt. The compiler proves that it neither allocates, waits nor locks. It shares numbers with the tasks through <code>SharedInt</code>, and wakes one when there is more to do:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, SharedInt, Volatile}
 
