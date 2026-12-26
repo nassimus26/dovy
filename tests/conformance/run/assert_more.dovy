@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// More of `assertThat` (chapter 19.3): a recursive comparison of two types
+// by field name and its options, `failsAs` by the error's type,
+// `isEqualToIgnoring`, sets and times.
+
+import time.{Instant}
+
+value NotFound(pub id: Int) : Error { pub get message: String = "no $id" }
+value Denied() : Error { pub get message: String = "denied" }
+fun find(id: Int): Result<Int> = if id == 1 then Err(NotFound(id)) else Err(Denied())
+fun find2(id: Int): Result<Int, NotFound> = Err(NotFound(id))
+
+value P(pub id: Int, pub inner: P2)
+value P2(pub name: String, pub n: Int)
+
+class A(pub name: String, pub n: Int, pub kids: List<A2>, @Hidden pub secret: String)
+class A2(pub x: Int, pub f: f64)
+class B(pub n: Int, pub name: String, pub kids: List<B2>, pub more: Bool, @Hidden pub secret: String)
+class B2(pub x: Int, pub f: f64)
+fun show(body: () -> Unit) {
+    match catchFailure(body) {
+        Ok(_) -> print("equal")
+        Err(f) -> print(f.message)
+    }
+}
+
+fun main() {
+    assertThat { find(1) }.failsAs<NotFound>().satisfies { print(it.id) }
+    assertThat { find2(1) }.failsAs<NotFound>().satisfies { print(it.id) }
+    let r = catchFailure { -> assertThat { find(2) }.failsAs<NotFound>() }
+    match r {
+        Ok(_) -> print("?")
+        Err(f) -> print(f.message)
+    }
+    assertThat { [1][3] }.fails().contains("index")
+    assertThat(P(1, P2("a", 3))).isEqualToIgnoring(P(2, P2("a", 4)), "id", "inner.n")
+    let a = A("a", 1, [A2(3, 1.0)], "s1")
+    show { assertThat(a).usingRecursiveComparison().isEqualTo(B(2, "a", [B2(4, 1.0)], true, "s2")) }
+    show { assertThat(a).usingRecursiveComparison().ignoringFields("more", "secret").isEqualTo(B(1, "a", [B2(3, 1.0)], true, "s2")) }
+    show { assertThat(a).usingRecursiveComparison().strictTypeChecking().isEqualTo(B(1, "a", [B2(3, 1.0)], true, "s2")) }
+    let b = A("A", 1, [A2(3, 1.4)], "s1")
+    show { assertThat(a).usingRecursiveComparison().withComparatorForFields({ x: String, y: String -> x.lower() == y.lower() }, "name").withComparator({ x: f64, y: f64 -> (x - y).abs() < 0.5 }).isEqualTo(b) }
+    show { assertThat(a).usingRecursiveComparison().ignoringFieldsMatching(Regex("kids.*")).isEqualTo(b) }
+    show { assertThat(a).usingRecursiveComparison().ignoringFieldsOfType<String>().ignoringFieldsOfType<f64>().isEqualTo(b) }
+    show { assertThat([a]).first().usingRecursiveComparison().ignoringFields("name").isEqualTo(b) }
+
+    show { assertThat(P(1, P2("a", 3))).isEqualToIgnoring(P(2, P2("b", 4)), "id", "inner.n") }
+    let t = Instant.now()
+    assertThat(t).isBefore(t + 1s).isAfter(t - 1s).isCloseTo(t + 5ms, within = 10ms)
+    show { assertThat(P3(t)).usingRecursiveComparison().withTimeTolerance(1s).isEqualTo(P3(t + 100ms)) }
+}
+
+value P3(pub at: Instant)

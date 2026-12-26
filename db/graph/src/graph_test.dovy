@@ -181,3 +181,71 @@ test "a watch of a graph gives each node and edge its commits set or remove" {
     again.close()
     db.close()
 }
+
+test "declared node and edge types are checked on every write" {
+    let base = ".dovy-build/dovydb-graph-types-${__wallNanos()}"
+    _ = fs.createDir(base, parents = true)
+    let db = Database.open(base).ok2()
+    let t = db.begin()
+    let models = graphModels()
+    var g = createGraph(models, t, "social").ok2()
+    social(g, t)
+    // What is there must fit: nobody has a name.
+    assert g.declareNode(models, t, NodeType("Person", ["name"])).why() == "23502"
+    assert graph(models, t, "social").ok2().nodeTypes.isEmpty
+    g = g.declareNode(models, t, NodeType("Person", ["age"])).ok2()
+    assert g.declareEdge(models, t, EdgeType("KNOWS", "Person", "Company")).why() == "23514"
+    g = g.declareEdge(models, t, EdgeType("KNOWS", "Person", "Person", ["since"], unique = true)).ok2()
+    let again = graph(models, t, "social").ok2()
+    assert again.nodeTypes == [NodeType("Person", ["age"])]
+    assert again.edgeTypes == [EdgeType("KNOWS", "Person", "Person", ["since"], true)]
+    // Nodes.
+    assert again.addNode(t, "fay", ["Person"]).why() == "23502"
+    assert again.addNode(t, "fay", ["Person"], props("{\"age\": null}")).why() == "23502"
+    again.addNode(t, "fay", ["Person"], props("{\"age\": 20}")).ok2()
+    again.addNode(t, "rex", ["Dog"]).ok2()
+    // Edges: the labels, the property, once a pair.
+    let since = props("{\"since\": 2021}")
+    assert again.addEdge(t, "fay", "KNOWS", "acme", since).why() == "23514"
+    assert again.addEdge(t, "fay", "KNOWS", "ann").why() == "23502"
+    let first = again.addEdge(t, "fay", "KNOWS", "ann", since).ok2()
+    assert again.addEdge(t, "fay", "KNOWS", "ann", since).why() == "23505"
+    _ = again.addEdge(t, "ann", "KNOWS", "fay", since).ok2()
+    assert again.addEdge(t, "ann", "KNOWS", "bob", since).why() == "23505"
+    assert again.removeEdge(t, first).ok2()
+    _ = again.addEdge(t, "fay", "KNOWS", "ann", since).ok2()
+    // A label an edge needs stays; undeclared types are free.
+    assert again.addNode(t, "fay", ["Dog"]).why() == "23514"
+    _ = again.addEdge(t, "rex", "BITES", "acme").ok2()
+    _ = again.addEdge(t, "rex", "BITES", "acme").ok2()
+    assert again.declareEdge(models, t, EdgeType("BITES", unique = true)).why() == "23505"
+    t.rollback()
+}
+
+test "labels and edge types are renamed with their declarations" {
+    let base = ".dovy-build/dovydb-graph-rename-${__wallNanos()}"
+    _ = fs.createDir(base, parents = true)
+    let db = Database.open(base).ok2()
+    let t = db.begin()
+    let models = graphModels()
+    var g = createGraph(models, t, "social").ok2()
+    social(g, t)
+    g = g.declareNode(models, t, NodeType("Person", ["age"])).ok2()
+    g = g.declareEdge(models, t, EdgeType("KNOWS", "Person", "Person", unique = true)).ok2()
+    assert g.renameLabel(models, t, "Person", "Company").why() == "42710"
+    g = g.renameLabel(models, t, "Person", "Human").ok2()
+    assert g.withLabel(t, "Person").ok2().isEmpty
+    assert g.withLabel(t, "Human").ok2().count == 5
+    assert g.edgeTypes == [EdgeType("KNOWS", "Human", "Human", unique = true)]
+    g = g.renameEdgeType(models, t, "KNOWS", "FOLLOWS").ok2()
+    assert g.edgesOf(t, "KNOWS").ok2().isEmpty
+    assert g.edgesOf(t, "FOLLOWS").ok2().count == 5
+    assert sortedNames(g.neighbours(t, "ann", type = "FOLLOWS").ok2()) == ["bob", "eve"]
+    assert g.addEdge(t, "ann", "FOLLOWS", "bob").why() == "23505"
+    g = g.forgetEdge(models, t, "FOLLOWS").ok2()
+    _ = g.addEdge(t, "ann", "FOLLOWS", "bob").ok2()
+    g = g.forgetNode(models, t, "Human").ok2()
+    g.addNode(t, "new", ["Human"]).ok2()
+    assert g.forgetNode(models, t, "Human").why() == "42704"
+    t.rollback()
+}

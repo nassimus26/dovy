@@ -67,12 +67,14 @@ The [guide](jobs.md) explains them. `dovycache_jobs.backend(client)` is the same
 | Package | Entry points | Page |
 |---|---|---|
 | `db/documents` | `createCollection`, `collection`; `Collection` with `insert`, `find`, `update`, `delete`, indexes on paths, `live` | [Data models](data-models.md) |
-| `db/vectors` | `createVectorIndex(catalog, kv, name, VectorConfig)`, `vectorIndex`; exact and HNSW search with filters, `watch` | [Data models](data-models.md) |
+| `db/keyspaces` | `createKeySpace`, `keySpace`; `KeySpace` with `get`, `put`, `putIfAbsent`, `compareAndSet`, `expire`, `delete`, `scan`, `find`, indexes, `setTtl` | [Data models](data-models.md#key-spaces) |
+| `db/vectors` | `createVectorIndex(catalog, kv, name, VectorConfig)`, `vectorIndex`, `rebuildVectors`, `reembedVectors`; exact and HNSW search with filters, `watch` | [Data models](data-models.md) |
 | `db/search` | `createSearchIndex(catalog, kv, name, SearchConfig)`, `searchIndex`; `SearchIndex` with `put`, `putAll`, `remove`, `get`, `search`, `searchText`, `count`, `highlight`, `facets`, `stats`, `fold`, `live`; `matchAll`, `matchAny`, `phrase`, `prefix`, `fuzzy`, `parseQuery`; `addLanguage`; `TextSearch()` for SQL | [Full-text search](full-text-search.md) |
 | `db/hybrid` | `hybridSearch`, `fused`; `Hybrid()` for SQL | [Full-text search](full-text-search.md#with-vectors) |
 | `db/geo` | Points by distance, box, polygon and nearest; shapes in an R-tree; `GeoIndex.live`; `Geometry` with `parseGeometry`, `toWkt`, `toWkb`, `toGeoJson`, `relation`, measures, `transformed`, `addSystem`; `Gis()` for SQL | [Geospatial data](geospatial.md) |
-| `db/graph` | `createGraph`, `graph`; nodes, typed edges, traversals, shortest paths, `parsePattern` | [Data models](data-models.md) |
-| `db/timeseries` | `createTimeSeries`, `timeSeries`; buckets, downsampling, retention, `TimeSeries.live` | [Data models](data-models.md) |
+| `db/graph` | `createGraph`, `graph`; nodes, typed edges, traversals, shortest paths, `parsePattern`; `declareNode`, `declareEdge`, `renameLabel`, `renameEdgeType` | [Data models](data-models.md) |
+| `db/timeseries` | `createTimeSeries`, `timeSeries`; buckets, downsampling, retention, `Rollup`, `maintain`, `TimeSeries.live` | [Data models](data-models.md) |
+| `db/migrate` | `Embedded(db)` with `schema`, `check`, `diff`, `writeDiff`, `versions`, `command`; `Models().add<T>()`; `@Indexed`, `@KeySpace`, `@Vector`, `@GeoIndexed`, `@Node`, `@Edge`, `@Series`; `models(db)` in a code migration | [Changing a schema](data-models.md#changing-a-schema) |
 
 ## Replication and clusters
 

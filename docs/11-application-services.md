@@ -77,6 +77,57 @@ Err(BinaryError(reason=a length of 3 is more than the data left))
 
 `encoding.binary` is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an `Err`, never a failure of the program. `binary.encodeWire` and Avro also accept data written by an older or a newer version of the type.
 
+Protocol Buffers is for services in other languages. `proto.schemaOf<T>()` writes the `.proto` file they compile, and `@Id` fixes each field's number, so that the type can change without breaking them:
+
+```kotlin dovy
+import encoding.binary.{Id}
+import proto
+
+enum Status { Open, Paid }
+
+@Derive(Json, Proto)
+value Order(@Id(1) id: String, @Id(2) lines: List<Line>, @Id(3) status: Status, @Id(4) note: String? = null)
+
+@Derive(Json, Proto)
+value Line(@Id(1) sku: String, @Id(2) qty: Int)
+
+fun main() {
+    let order = Order("A-7", [Line("pen", 2)], Status.Paid)
+    let data = proto.encode(order)
+    print("${data.count} bytes")
+    print(proto.decode<Order>(data))
+    print(proto.schemaOf<Order>("shop.v1"))
+}
+```
+
+```text
+16 bytes
+Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2)], status=Paid, note=null))
+syntax = "proto3";
+
+package shop.v1;
+
+message Order {
+  string id = 1;
+  repeated Line lines = 2;
+  Status status = 3;
+  optional string note = 4;
+}
+
+message Line {
+  string sku = 1;
+  int64 qty = 2;
+}
+
+enum Status {
+  STATUS_OPEN = 0;
+  STATUS_PAID = 1;
+}
+
+```
+
+When another team owns the schema, start from its file instead: `import proto "shop.proto" as shop` ([Web services](10-web-services.md)).
+
 A controller speaks every format its types derive. It answers in the one the request's `Accept` asks for, and reads a `@Body` in the one of `Content-Type`; JSON is the default. `@Produces(Format.Csv)` on a route fixes the format. In your own code, `encoding` takes the format as a value:
 
 ```kotlin dovy
@@ -148,6 +199,76 @@ fun main() {
 Ok(Delivery(sku=A-7, on=2026-12-25, within=PT1H30M))
 Err($.sku: `A7` is not a `Sku`)
 ```
+
+When the text is not enough, a type has a `Codec<T>` of its own, which writes and reads it in every format. `@Codec` names it on the type, or on one field, for every format or for one:
+
+```kotlin dovy
+import avro
+import encoding.codec.{Codec, CodecError, Reader, Writer, Shape}
+import json
+
+value MoneyCodec() : Codec<Money> {
+    fun encode(x: Money, out: Writer) = out.text("${x.cents} ${x.currency}")
+
+    fun decode(input: Reader): Result<Money, CodecError> {
+        let text = input.text()?
+        let parts = text.split(" ")
+        if parts.count != 2 {
+            return Err(input.error("`$text` is not an amount and a currency"))
+        }
+        return Ok(Money(parts[0].toInt() ?? return Err(input.error("`${parts[0]}` is not a number")), parts[1]))
+    }
+}
+
+@Codec(MoneyCodec)
+value Money(cents: Int, currency: String)
+
+// Seconds in the program, milliseconds in JSON.
+value MillisCodec() : Codec<Int> {
+    override fun shape(): Shape = Shape.Int
+
+    fun encode(x: Int, out: Writer) = out.int(x * 1000)
+
+    fun decode(input: Reader): Result<Int, CodecError> = Ok(input.int()? / 1000)
+}
+
+// An annotation of your own that is a codec, with its settings.
+annotation Hidden(keep: Int = 4) on Field : Codec<String> {
+    fun encode(x: String, out: Writer) = out.text("*".repeat(x.byteCount - keep) + x.drop(x.byteCount - keep))
+
+    fun decode(input: Reader): Result<String, CodecError> = input.text()
+}
+
+// And one that says whether a field is written.
+annotation Internal on Field : FieldRule {
+    fun include(format: Format, direction: Direction): Bool = format == Format.Avro
+}
+
+@Derive(Json, Avro)
+value Invoice(
+    total: Money,
+    @Codec(MillisCodec, format = Format.Json) within: Int,
+    @Hidden(keep = 2) card: String,
+    @Internal risk: Int = 0,
+)
+
+fun main() {
+    let text = json.encode(Invoice(Money(1250, "EUR"), 60, "4111", 3))
+    print(text)
+    print(json.decode<Invoice>(text))
+    print(json.decode<Invoice>(text.replace("1250 EUR", "free")))
+    print(avro.schemaOf<Invoice>().json())
+}
+```
+
+```text
+{"total":"1250 EUR","within":60000,"card":"**11"}
+Ok(Invoice(total=Money(cents=1250, currency=EUR), within=60, card=**11, risk=0))
+Err($.total: `free` is not an amount and a currency)
+{"name":"Invoice","type":"record","fields":[{"name":"total","type":"string"},{"name":"within","type":"long"},{"name":"card","type":"string"},{"name":"risk","type":"long"}]}
+```
+
+`shape` says what a codec writes, a text unless it is overridden: the schemas come from it, and the compact formats read by it. `Shape.Record` and `Shape.List` describe a codec that writes with `beginRecord` and `beginList`. Annotations used together get one name with a composed annotation: `annotation Secret = [Skip(on = Encode), Name("pwd")]`.
 
 The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
 
@@ -1120,6 +1241,37 @@ help: did you mean `max-size`?
 
 `dovy config metadata` prints every setting with its type, default, documentation, environment variable and option, and `dovy config schema` writes a JSON Schema for editors without the Dovy plugin.
 
+### Feature flags
+
+The `flags` package (`packages/flags`) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:
+
+```kotlin dovy preview
+import config
+import flags
+import flags.{Flag}
+
+enum Feature { NewCheckout, DarkMode }
+
+value Settings(pub flags: Map<String, Flag> = [:])
+
+let live = config.watch<Settings>()?
+let features = flags.of<Feature>({ live.current.flags })
+
+if features.isOn(Feature.NewCheckout, user.id) {
+    newCheckout()
+}
+```
+
+```toml
+# config/app.toml
+[flags]
+new-checkout = { on = true, percent = 10, users = ["ada"] }
+```
+
+`ada` has the new checkout, and so does one user in ten of the others, always the same ones. Raise `percent` to 30 and those who had it keep it. A feature the file does not name is off. With `live.follow(scope)` the file is read again when it changes, and the flags follow; a file with a mistake in it changes nothing.
+
+In a test, give the flags directly: `flags.of<Feature>({ ["new-checkout": Flag(on = true)] })`.
+
 ## Dependency injection
 
 `@Component` classes and `@Provides` functions form a graph that the compiler wires: `wire<T>()` builds `T` and everything it needs, checked at compile time, so a missing dependency is a compile error rather than a crash at startup. Components can be bound under their traits, have a shared or per-dependent scope (`@Component(scope = Each)`), be chosen by profile and conditions, and providers may fail with a `Result`.
@@ -1220,7 +1372,9 @@ annotation Audited on Function {
 
 `@Transactional`, `@Cached`, `@Retry`, `@Timed` and `@Traced` are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.
 
-Planned ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)): the same annotation written on a whole class wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does:
+The block also reads `call.args`, calls the original with others (`call.proceedWith(args)`), and knows the object it is called on (`call.receiver`) and its type (`target.declaringType`). It wraps methods, static functions, extensions and generic functions alike.
+
+Written on a whole class, or on an `extend` block, the same annotation wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)):
 
 ```kotlin
 annotation Service = [Component, Transactional, Timed, Traced]
@@ -1742,6 +1896,53 @@ slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 [ERROR schedule: job failed job=flaky error="odd run", ERROR schedule: job failed job=flaky error="odd run"]
 5 0 true
 ```
+
+### Batch jobs
+
+The `batch` package (`packages/batch`) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.
+
+```kotlin dovy preview
+import batch
+
+let job = batch.Job("import-customers", db, params = "2026-12.csv")
+    .chunks("load",
+        read = batch.lines("2026-12.csv"),
+        process = { line -> parseCustomer(line) },
+        write = { customers -> saveAll(customers) },
+        size = 500,
+        skipLimit = 20)
+    .task("totals") { refreshTotals() }
+
+let report = job.run()?
+print("${report.steps[0].written} written, ${report.steps[0].skipped} skipped")
+for s in job.skipped()? {
+    print("${s.item}: ${s.error}")
+}
+```
+
+If the program stops half-way, run it again: it goes on after the last chunk, and nothing is written twice in the job's database. A line that cannot be parsed or saved is skipped and kept with its error, until there are more than `skipLimit`. The same job with other `params` is another run, and a run that is done is not done again unless you ask, with `run(again = true)`.
+
+`read` can be `batch.lines` (a file), `batch.rows` (a query, by a key that grows), `batch.items` (a list), or your own function. What `write` does outside the database, such as calling a service, may happen again after a crash, so make it safe to repeat.
+
+### The outbox: messages sent with a change
+
+Saving an order and telling another system about it are two steps, and a crash between them loses one. The `outbox` package (`packages/outbox`) saves the message in the same transaction, and a relay sends it after:
+
+```kotlin dovy preview
+import outbox
+
+outbox.prepare(db)?                       // once, at start-up
+
+db.transaction {
+    orders.insert(order)?
+    outbox.add(db, "orders", OrderPlaced(order.id, order.total), key = "${order.id}")
+}?
+
+// On a connection of its own, in this program or another:
+outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).run()
+```
+
+A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../db/docs/jobs.md) instead.
 
 ## Events
 

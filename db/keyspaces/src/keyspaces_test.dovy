@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Key spaces: values by key, prefix and secondary index, unique indexes
+// (two transactions at once included), times to live, compare-and-set,
+// reshaping, and dropping.
+
+import fs
+import json
+import json.{JsonValue}
+import dovydb.*
+
+fun need<T, E: Error>(r: Result<T, E>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun state<T>(r: Result<T, DbError>): String = match r {
+    Ok(_) -> ""
+    Err(e) -> e.sqlState
+}
+
+fun doc(text: String): JsonValue = json.parse(text).ok() ?? fail(text)
+
+fun fresh(name: String): Database {
+    let base = ".dovy-build/dovydb-keyspaces-$name-${__wallNanos()}"
+    _ = fs.createDir(base, parents = true)
+    return need(Database.open(base))
+}
+
+fun models(): Catalog = Catalog([Tables(), KeySpaces()])
+
+fun keysOf(r: Result<List<(String, JsonValue)>, DbError>): List<String> = need(r).map { it.0 }
+
+test "values by key, by prefix and through an index" {
+    let db = fresh("basic")
+    let t = db.begin()
+    let s = need(createKeySpace(models(), t, "sessions"))
+    need(s.put(t, "a:1", doc("{\"user\": \"ada\", \"roles\": [\"admin\", \"dev\"]}")))
+    need(s.createIndex(t, "user"))
+    need(s.createIndex(t, "roles"))
+    need(s.put(t, "a:2", doc("{\"user\": \"bob\", \"roles\": [\"dev\"]}")))
+    need(s.put(t, "b:1", doc("{\"user\": \"ada\"}")))
+    assert keysOf(s.scan(t, "a:")) == ["a:1", "a:2"]
+    assert keysOf(s.scan(t, limit = 1)) == ["a:1"]
+    assert keysOf(s.find(t, "user", doc("\"ada\""))) == ["a:1", "b:1"]
+    assert keysOf(s.find(t, "roles", doc("\"dev\""))) == ["a:1", "a:2"]
+    assert state(s.find(t, "age", doc("1"))) == "42704"
+    // A value replaced or removed leaves no entry behind.
+    need(s.put(t, "b:1", doc("{\"user\": \"bob\"}")))
+    assert need(s.delete(t, "a:2"))
+    assert not need(s.delete(t, "a:2"))
+    assert keysOf(s.find(t, "user", doc("\"ada\""))) == ["a:1"]
+    assert keysOf(s.find(t, "user", doc("\"bob\""))) == ["b:1"]
+    assert need(s.count(t)) == 2
+    need(s.dropIndex(t, "user"))
+    assert need(s.indexes(t)) == [KeyIndex("roles", false)]
+    need(models().drop(t, "sessions"))
+    assert need(t.kvScan("K/".bytes(), after("K/".bytes()))).isEmpty
+    assert need(t.kvScan("O/".bytes(), after("O/".bytes()))).isEmpty
+    t.rollback()
+}
+
+test "a unique index holds one key a value, between transactions too" {
+    let db = fresh("unique")
+    let t = db.begin()
+    let s = need(createKeySpace(models(), t, "users"))
+    need(s.createIndex(t, "email", unique = true))
+    need(s.put(t, "1", doc("{\"email\": \"a@x\"}")))
+    assert state(s.put(t, "2", doc("{\"email\": \"a@x\"}"))) == "23505"
+    assert need(s.get(t, "2")) == null
+    need(s.put(t, "1", doc("{\"email\": \"a@x\", \"n\": 1}")))
+    need(s.put(t, "3", doc("{\"name\": \"none\"}")))
+    need(s.put(t, "4", doc("{\"name\": \"none\"}")))
+    assert state(s.createIndex(t, "name", unique = true)) == "23505"
+    assert need(s.indexes(t)).count == 1
+    need(t.commit())
+    let a = db.begin(Isolation.RepeatableRead)
+    let b = db.begin(Isolation.RepeatableRead)
+    need(s.put(a, "5", doc("{\"email\": \"b@x\"}")))
+    need(a.commit())
+    let late = match s.put(b, "6", doc("{\"email\": \"b@x\"}")) {
+        Ok(_) -> state(b.commit())
+        Err(e) -> e.sqlState
+    }
+    assert late == "40001" or late == "23505", late
+    b.rollback()
+}
+
+test "values expire with their index entries" {
+    let db = fresh("ttl")
+    let t = db.begin()
+    let s = need(createKeySpace(models(), t, "sessions", ttl = 40ms))
+    need(s.createIndex(t, "user", unique = true))
+    need(s.put(t, "short", doc("{\"user\": \"ada\"}")))
+    need(s.put(t, "long", doc("{\"user\": \"bob\"}"), ttl = 1h))
+    need(t.commit())
+    sleep(60ms)
+    let r = db.begin()
+    let again = need(keySpace(models(), r, "sessions"))
+    assert again.ttl == 40ms
+    assert need(again.get(r, "short")) == null
+    assert keysOf(again.scan(r)) == ["long"]
+    assert need(again.find(r, "user", doc("\"ada\""))).isEmpty
+    // The value is free again; reshaping keeps the time of expiry.
+    let at = need(r.kvExpiry("K/sessions/k/long".bytes()))
+    assert at > 0
+    assert need(again.reshape(r) { _, v -> if v.get("user") == doc("\"bob\"") { doc("{\"user\": \"ada\"}") } else { v } }) == 1
+    assert need(r.kvExpiry("K/sessions/k/long".bytes())) == at
+    assert keysOf(again.find(r, "user", doc("\"ada\""))) == ["long"]
+    let forever = need(again.setTtl(models(), r, 0s))
+    need(forever.put(r, "kept", doc("{\"user\": \"eve\"}")))
+    assert need(r.kvExpiry("K/sessions/k/kept".bytes())) == 0
+    assert need(forever.expire(r, "kept", 1h))
+    assert need(r.kvExpiry("K/sessions/k/kept".bytes())) > 0
+    assert not need(forever.expire(r, "none", 1h))
+    r.rollback()
+}
+
+test "put if absent, and compare and set" {
+    let db = fresh("cas")
+    let t = db.begin()
+    let s = need(createKeySpace(models(), t, "locks"))
+    assert need(s.putIfAbsent(t, "k", doc("1")))
+    assert not need(s.putIfAbsent(t, "k", doc("2")))
+    assert not need(s.compareAndSet(t, "k", doc("2"), doc("3")))
+    assert need(s.compareAndSet(t, "k", doc("1"), doc("3")))
+    assert need(s.get(t, "k")) == doc("3")
+    assert state(s.put(t, "", doc("1"))) == "22023"
+    assert state(keySpace(models(), t, "none")) == "42P01"
+    t.rollback()
+}

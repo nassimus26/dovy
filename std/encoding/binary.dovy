@@ -20,6 +20,7 @@
 // would lose, so a type that holds one is rejected while compiling, with
 // the field that holds it.
 
+import encoding.codec
 import validation
 import validation.{ValidationErrors}
 
@@ -75,6 +76,10 @@ fun put<T>(x: T, out: ByteBuffer) {
             let inner: T.inner = x
             put(inner, out)
         }
+    } else if T.hasCodec(Format.Binary) {
+        let to = codec.Writer(Format.Binary)
+        T.writeWith(Format.Binary, x, to)
+        putShaped(to.written(), T.codecShape(Format.Binary), out)
     } else if T.kind == Primitive {
         comptime if T.name == "String" {
             putText(x.bytes(), out)
@@ -117,7 +122,7 @@ fun put<T>(x: T, out: ByteBuffer) {
             if x.isVariant(v) {
                 putCount(index, out)
                 comptime for f in v.fields {
-                    comptime if f.type.kind == Class {
+                    comptime if f.type.kind == Class and not f.type.hasCodec(Format.Binary) {
                         compileError("`${T.name}` cannot cross machines: field `${f.name}` of `${v.name}` is a `${f.type.name}`, a class")
                     } else {
                         put(x.get(f), out)
@@ -130,7 +135,11 @@ fun put<T>(x: T, out: ByteBuffer) {
         comptime for f in T.fields {
             comptime if f.skips(Format.Binary, Direction.Encode) {
                 // `@Skip` (24.2): not written, here as in every format.
-            } else if f.type.kind == Class {
+            } else if f.hasCodec(Format.Binary) {
+                let to = codec.Writer(Format.Binary)
+                f.writeWith(Format.Binary, x.get(f), to)
+                putShaped(to.written(), f.codecShape(Format.Binary), out)
+            } else if f.type.kind == Class and not f.type.hasCodec(Format.Binary) {
                 compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
             } else {
                 put(x.get(f), out)
@@ -141,6 +150,71 @@ fun put<T>(x: T, out: ByteBuffer) {
     } else {
         compileError("a `${T.name}` cannot cross machines: it names something of this machine")
     }
+}
+
+// What a codec wrote, by the shape it says it has: a record as its fields
+// in the order of the shape, without their names.
+fun putShaped(x: codec.Datum, shape: codec.Shape, out: ByteBuffer) {
+    match (shape, x) {
+        (codec.Shape.Text, codec.Datum.Text(s)) -> putText(s.bytes(), out)
+        (codec.Shape.Int, codec.Datum.Int(n)) -> putInt(n, out)
+        (codec.Shape.Float, codec.Datum.Float(n)) -> out.addI64(__f64Bits(n))
+        (codec.Shape.Float, codec.Datum.Int(n)) -> out.addI64(__f64Bits(f64(n)))
+        (codec.Shape.Bool, codec.Datum.Bool(b)) -> out.add(if b { u8(1) } else { u8(0) })
+        (codec.Shape.Bytes, codec.Datum.Bytes(b)) -> putText(b, out)
+        (codec.Shape.List(of), codec.Datum.List(items)) -> {
+            putCount(items.count, out)
+            for i in items {
+                putShaped(i, of, out)
+            }
+        }
+        (codec.Shape.Optional(_), codec.Datum.Null) -> out.add(u8(0))
+        (codec.Shape.Optional(of), _) -> {
+            out.add(u8(1))
+            putShaped(x, of, out)
+        }
+        (codec.Shape.Record(_, fields), codec.Datum.Record(parts)) -> {
+            for f in fields {
+                putShaped(codec.__part(parts, f.name), f.shape, out)
+            }
+        }
+        _ -> codec.__misshapen(x, shape)
+    }
+}
+
+// What a codec that writes `shape` reads.
+fun takeShaped(r: BinaryReader, shape: codec.Shape): Result<codec.Datum, BinaryError> {
+    match shape {
+        codec.Shape.Text -> {
+            let b = r.bytes(r.size()?)?
+            return Ok(codec.Datum.Text(b.decodeUtf8() ?? return Err(BinaryError("a string is not UTF-8"))))
+        }
+        codec.Shape.Int -> return Ok(codec.Datum.Int(r.int()?))
+        codec.Shape.Float -> return Ok(codec.Datum.Float(__f64FromBits(r.fixed(8)?)))
+        codec.Shape.Bool -> return Ok(codec.Datum.Bool(r.flag()?))
+        codec.Shape.Bytes -> return Ok(codec.Datum.Bytes(r.bytes(r.size()?)?))
+        codec.Shape.List(of) -> {
+            var items: List<codec.Datum> = []
+            let n = r.size()?
+            for _ in 0..<n {
+                items.add(takeShaped(r, of)?)
+            }
+            return Ok(codec.Datum.List(items))
+        }
+        codec.Shape.Optional(of) -> return if r.flag()? { takeShaped(r, of) } else { Ok(codec.Datum.Null) }
+        codec.Shape.Record(_, fields) -> {
+            var parts: List<codec.DatumField> = []
+            for f in fields {
+                parts.add(codec.DatumField(f.name, f.id, takeShaped(r, f.shape)?))
+            }
+            return Ok(codec.Datum.Record(parts))
+        }
+    }
+}
+
+fun coded<T>(r: Result<T, codec.CodecError>): Result<T, BinaryError> = match r {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err(BinaryError(e.reason))
 }
 
 // Reads the values of an encoding in turn.
@@ -234,6 +308,8 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
         }
         let inner: T.inner = take(r)?
         return Ok(inner)
+    } else if T.hasCodec(Format.Binary) {
+        return coded(T.readWith(Format.Binary, codec.Reader(Format.Binary, takeShaped(r, T.codecShape(Format.Binary))?)))
     } else if T.kind == Primitive {
         comptime if T.name == "String" {
             let b = r.bytes(r.size()?)?
@@ -328,8 +404,14 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
                 f.default
             } else if f.skips(Format.Binary, Direction.Decode) {
                 // It is in the bytes, and passed over.
-                _ = take<f.type>(r)?
+                comptime if f.hasCodec(Format.Binary) {
+                    _ = takeShaped(r, f.codecShape(Format.Binary))?
+                } else {
+                    _ = take<f.type>(r)?
+                }
                 f.default
+            } else if f.hasCodec(Format.Binary) {
+                coded(f.readWith(Format.Binary, codec.Reader(Format.Binary, takeShaped(r, f.codecShape(Format.Binary))?)))?
             } else {
                 take(r)?
             }
@@ -413,6 +495,8 @@ fun putWire<T>(x: T, out: ByteBuffer) {
             let inner: T.inner = x
             putWire(inner, out)
         }
+    } else if T.hasCodec(Format.Binary) {
+        put(x, out)
     } else if T.kind == Primitive {
         put(x, out)
     } else if T.name == "Bytes" or T.name == "Duration" {
@@ -441,7 +525,7 @@ fun putWire<T>(x: T, out: ByteBuffer) {
                 putCount(wireId(v.name), out)
                 putCount(v.fields.count, out)
                 comptime for f in v.fields {
-                    comptime if f.type.kind == Class {
+                    comptime if f.type.kind == Class and not f.type.hasCodec(Format.Binary) {
                         compileError("`${T.name}` cannot cross machines: field `${f.name}` of `${v.name}` is a `${f.type.name}`, a class")
                     } else {
                         putField(wireId(f.name), x.get(f), out)
@@ -472,7 +556,14 @@ fun putWire<T>(x: T, out: ByteBuffer) {
                 // Sent after the known fields, below.
             } else if f.skips(Format.Binary, Direction.Encode) {
                 // Not sent.
-            } else if f.type.kind == Class {
+            } else if f.hasCodec(Format.Binary) {
+                let own = ByteBuffer()
+                let to = codec.Writer(Format.Binary)
+                f.writeWith(Format.Binary, x.get(f), to)
+                putShaped(to.written(), f.codecShape(Format.Binary), own)
+                putCount(fieldId(f.name, f.annotation<Id>()?.value), out)
+                putText(own.toBytes(), out)
+            } else if f.type.kind == Class and not f.type.hasCodec(Format.Binary) {
                 compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
             } else if f.annotation<Id>() != null {
                 putField(f.annotation<Id>()?.value ?? 0, x.get(f), out)
@@ -522,6 +613,8 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
         }
         let inner: T.inner = takeWire(r)?
         return Ok(inner)
+    } else if T.hasCodec(Format.Binary) {
+        return take(r)
     } else if T.kind == Primitive {
         return take(r)
     } else if T.name == "Bytes" or T.name == "Duration" {
@@ -601,6 +694,11 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
                 unknownIn(fields, knownIds)
             } else if f.skips(Format.Binary, Direction.Decode) {
                 f.default
+            } else if f.hasCodec(Format.Binary) {
+                match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
+                    null -> comptime if f.hasDefault { f.default } else { return Err(BinaryError("a `${T.name}` comes without its field `${f.name}`")) }
+                    raw -> coded(f.readWith(Format.Binary, codec.Reader(Format.Binary, takeShaped(BinaryReader(raw), f.codecShape(Format.Binary))?)))?
+                }
             } else if f.hasDefault {
                 match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
                     null -> f.default

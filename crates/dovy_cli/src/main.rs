@@ -1104,7 +1104,8 @@ fn native_avx512() -> bool {
 /// The files of a project's unit laid out for the compiler written in
 /// Dovy (`dovy unit`): `files/N.dovy`, `layout.txt` with a `library` line,
 /// a `scope` line per project (prefix, name, migrated, Python module and
-/// its dependencies as `key=prefix`, separated by tabs) and a `file` line
+/// its dependencies as `key=prefix`, its features and modules, separated by
+/// tabs) and a `file` line
 /// per file (its project, its package, how messages name it and whether
 /// it may be a script), and `signatures.txt`.
 fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
@@ -1119,7 +1120,7 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     for s in &unit.scopes {
         let deps: Vec<String> = s.deps.iter().map(|(k, v)| format!("{k}={v}")).collect();
         layout.push_str(&format!(
-            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             s.prefix,
             s.name,
             u8::from(s.migrated),
@@ -1129,7 +1130,9 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
             s.features.join(","),
             s.off.join(","),
             // `=a,b`: what the manifest declares; empty without one.
-            s.known_features.as_ref().map(|k| format!("={}", k.join(","))).unwrap_or_default()
+            s.known_features.as_ref().map(|k| format!("={}", k.join(","))).unwrap_or_default(),
+            // `a=b,c;d=`: its modules and what each may import.
+            s.modules.iter().map(|(k, v)| format!("{k}={}", v.join(","))).collect::<Vec<_>>().join(";")
         ));
     }
     for (i, f) in unit.files.iter().enumerate() {
@@ -1292,7 +1295,7 @@ fn expand(file: &Path) -> Result<ExitCode, Failure> {
         .filter(|(adt, ..)| hir.funcs[hir.adts[adt.0 as usize].ctor.0 as usize].span.file == at)
         .cloned()
         .collect();
-    print!("{}", dovy_hir::expansion(&f.text, &mine, &hir.adts));
+    print!("{}", dovy_hir::expansion(&f.text, &hir, at, &mine));
     Ok(ExitCode::SUCCESS)
 }
 

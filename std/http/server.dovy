@@ -46,6 +46,15 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         }
     }
 
+    // Its sending side, for a fiber that does not read it.
+    internal fun outlet(): Result<Outlet, HttpError> {
+        let t = secure ?? return Ok(Outlet(tcp, null))
+        return match t.writeHalf() {
+            Ok(w) -> Ok(Outlet(tcp, w))
+            Err(e) -> Err(tlsFailure(e))
+        }
+    }
+
     internal fun close() {
         let t = secure
         if t != null {
@@ -156,9 +165,8 @@ internal class Wire(stream: Connection, internal limit: Int) {
         }
         let k = if pending.count - at < n { pending.count - at } else { n }
         var out = List<u8>()
-        for j in at..<at + k {
-            out.add(pending[j])
-        }
+        out.reserve(k)
+        out.__appendBytes(pending, at, at + k)
         at += k
         return Ok(Bytes(out))
     }
@@ -286,6 +294,12 @@ internal fun parseHex(text: String): Int {
 // Read one request; null when the peer closed the connection between
 // requests.
 internal fun readRequest(wire: Wire): Result<Request?, HttpError> {
+    let head = readHead(wire)? ?? return Ok(null)
+    return Ok(head.copy(body = wire.body(head.headers, false)?))
+}
+
+// The first line and headers of a request, with its body still to come.
+internal fun readHead(wire: Wire): Result<Request?, HttpError> {
     var line = wire.line()?
     // A blank line before a request is allowed and skipped.
     while (line ?? "x") == "" {
@@ -312,12 +326,11 @@ internal fun readRequest(wire: Wire): Result<Request?, HttpError> {
         return Err(HttpError(HttpErrorKind.Unsupported, "the version `$version`"))
     }
     let headers = wire.headers()?
-    let body = wire.body(headers, false)?
     let target = parts[1]
     let q = target.__find("?", 0)
     let path = if q < 0 { target } else { target.__slice(0, q) }
     let query = if q < 0 { "" } else { target.__slice(q + 1, target.byteCount) }
-    return Ok(Request(parts[0], percentDecode(path), query, headers, body, Map(), version))
+    return Ok(Request(parts[0], percentDecode(path), query, headers, Bytes.empty(), Map(), version))
 }
 
 // The bytes of a response, with its length.
@@ -530,12 +543,12 @@ pub value Router(
     // A route whose request body and response are streamed: `handler`
     // runs on a fiber of its own, reads the body with `Exchange.receive`
     // and sends its response in pieces with `Exchange.send`, each at once.
-    // Over HTTP/2 it starts as soon as the request's headers are in and
-    // reads the body as it arrives; over HTTP/1.1 it gets the body whole and
-    // its response goes out in chunks. Through `handle` its response is
-    // gathered whole. Middleware runs before the handler, with the body
-    // still to come over HTTP/2: it may answer itself, and the headers it
-    // adds go with the response.
+    // It starts as soon as the request's headers are in. The body has no
+    // limit but the handler's own. Over HTTP/1.1 its response goes out in
+    // chunks, unless it gives a `Content-Length`. Through `handle` its
+    // response is gathered whole. Middleware runs before the handler, with
+    // the body still to come: it may answer itself, and the headers it adds
+    // go with the response.
     pub fun stream(method: String, pattern: String, handler: shared (Exchange) -> Unit): Router {
         return adding(Route(method, pattern, segmentsOf(pattern), { req -> answeredWhole(req, handler) }, null, null, handler))
     }
@@ -946,6 +959,19 @@ internal shared class OpenConnections() {
     }
 }
 
+// Answer a request that cannot be read, when it is worth an answer.
+fun refuseRequest(conn: Connection, e: HttpError) {
+    let status = match e.kind {
+        HttpErrorKind.TooLarge -> 413
+        HttpErrorKind.Unsupported -> 505
+        HttpErrorKind.Malformed -> 400
+        _ -> 0
+    }
+    if status > 0 {
+        _ = conn.write(encodeResponse(Response.text(e.message, status), false, false))
+    }
+}
+
 // Serve one connection's requests until either side closes it.
 internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure: TlsServerConfig?, served: OpenConnections? = null, id: Int = 0) {
     var tlsStream: TlsStream? = null
@@ -975,23 +1001,34 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         return
     }
     while true {
-        let request = match readRequest(wire) {
+        let head = match readHead(wire) {
             Ok(r) -> r?.copy(clientCertificate = conn.client())
             Err(e) -> {
-                let status = match e.kind {
-                    HttpErrorKind.TooLarge -> 413
-                    HttpErrorKind.Unsupported -> 505
-                    HttpErrorKind.Malformed -> 400
-                    _ -> 0
-                }
-                if status > 0 {
-                    _ = conn.write(encodeResponse(Response.text(e.message, status), false, false))
-                }
+                refuseRequest(conn, e)
                 break
             }
+        } ?? break
+        // A streamed route reads the body itself, as it arrives.
+        let streamed = if head.version == "HTTP/2.0" or router.socketFor(head) != null or router.eventsFor(head) != null { null } else { router.streamFor(head) }
+        if streamed != null {
+            served?.answering(id)
+            let (handler, route, params) = streamed
+            if not streamedOverHttp1(conn, wire, head, router, route, params, handler) {
+                break
+            }
+            if not (served?.answered(id) ?? true) {
+                break
+            }
+            continue
         }
-        if request == null {
-            break
+        let request = if head.version == "HTTP/2.0" { head } else {
+            match wire.body(head.headers, false) {
+                Ok(body) -> head.copy(body = body)
+                Err(e) -> {
+                    refuseRequest(conn, e)
+                    break
+                }
+            }
         }
         // An HTTP/2 connection carries many requests at once: it is not
         // waited for when the server closes.
@@ -1078,17 +1115,6 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
                 Err(_) -> {}
             }
             break
-        }
-        let streamed = router.streamFor(request)
-        if streamed != null {
-            let (handler, route, params) = streamed
-            if not streamedOverHttp1(conn, request, router, route, params, handler, keepAlive) or not keepAlive {
-                break
-            }
-            if not (served?.answered(id) ?? true) {
-                break
-            }
-            continue
         }
         let response = router.handle(request)
         match conn.write(encodeResponse(response, keepAlive, request.method == "HEAD")) {
@@ -1268,66 +1294,20 @@ internal fun eventsOpening(): Response =
 internal fun isFraming(name: String): Bool =
     sameName(name, "Content-Length") or sameName(name, "Connection") or sameName(name, "Transfer-Encoding")
 
-// Run a streamed route over HTTP/1.1: its body whole, its response in
-// chunks as the handler sends them, with its trailers after the last.
-// False if the connection failed.
-internal fun streamedOverHttp1(conn: Connection, request: Request, router: Router, route: Route, params: Map<String, String>, handler: shared (Exchange) -> Unit, keepAlive: Bool): Bool {
-    let inbox = Channel<Bytes>(1)
-    if not request.body.isEmpty {
-        inbox.send(request.body)
-    }
-    inbox.close()
-    let out = Channel<H2Done>(64)
-    let state = ExchangeState()
-    let scope = TaskScope()
-    let req = request
-    scope.spawn {
-        runAdmitted(router, route, params, handler, Exchange(req, inbox, out, 0, state))
-    }
-    var ok = true
-    let bodiless = request.method == "HEAD"
-    while true {
-        let d = out.receive() ?? break
-        if ok {
-            let bytes = ByteBuffer()
-            if d.part == PART_HEAD {
-                bytes.addText("HTTP/1.1 ${d.response.status} ${reason(d.response.status)}\r\n")
-                for h in d.response.headers.entries {
-                    if not sameName(h.name, "Content-Length") and not sameName(h.name, "Connection") and not sameName(h.name, "Transfer-Encoding") {
-                        bytes.addText("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
-                    }
-                }
-                bytes.addText(if bodiless { "Content-Length: 0\r\n" } else { "Transfer-Encoding: chunked\r\n" })
-                bytes.addText(if keepAlive { "\r\n" } else { "Connection: close\r\n\r\n" })
-            } else if d.part == PART_DATA and not bodiless {
-                bytes.addText("${hexCount(d.response.body.count)}\r\n")
-                bytes.addBytes(d.response.body)
-                bytes.addText("\r\n")
-            } else if d.part == PART_END and not bodiless {
-                bytes.addText("0\r\n")
-                for h in d.response.trailers.entries {
-                    bytes.addText("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
-                }
-                bytes.addText("\r\n")
-            }
-            if bytes.count > 0 {
-                match conn.write(bytes.toBytes()) {
-                    Ok(_) -> {}
-                    Err(_) -> {
-                        // The client has gone: the handler is told, and
-                        // what it still sends is dropped.
-                        ok = false
-                        state.cancel()
-                    }
-                }
-            }
-        }
-        if d.part == PART_END {
-            break
+// Run a streamed route over HTTP/1.1, on the connection's own fiber: its
+// handler reads the body as it arrives, and each piece it sends goes out at
+// once. False when the connection cannot serve another request.
+internal fun streamedOverHttp1(conn: Connection, wire: Wire, request: Request, router: Router, route: Route, params: Map<String, String>, handler: shared (Exchange) -> Unit): Bool {
+    let length = match framingOf(request.headers, 0) {
+        Ok(n) -> n
+        Err(e) -> {
+            refuseRequest(conn, e)
+            return false
         }
     }
-    scope.close()
-    return ok
+    let direct = Direct(conn, wire, request, BodyReader(wire, length))
+    runAdmitted(router, route, params, handler, Exchange(request, Channel<Bytes>(1), Channel<H2Done>(1), 0, ExchangeState(), Headers(), direct, wire.limit))
+    return direct.isReusable()
 }
 
 internal fun hexCount(n: Int): String {

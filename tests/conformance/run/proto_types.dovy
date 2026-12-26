@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Protocol Buffers from a Dovy type (chapter 24.2): `proto.encode`,
+// `proto.decode<T>` and `proto.schemaOf<T>()`. The schema is that of
+// `proto_types.proto`, which `import proto` reads: the values made on both
+// sides have the same bytes, and each side reads the other's.
+
+import encoding
+import encoding.binary.{Id}
+import math.{Decimal}
+import proto
+import proto "proto_types.proto" as wire
+import time.{Date, Instant}
+
+value CustomerId(n: Int)
+
+enum Status { Open, Paid, Closed }
+
+enum Payment {
+    Later
+    Cash(cents: Int)
+    Card(number: String, month: u8)
+}
+
+@Derive(Proto)
+value Line(@Id(1) sku: String, @Id(2) @Positive quantity: i32)
+
+@Derive(Json, Proto)
+value Order(
+    @Id(1) id: Int,
+    @Id(2) customer: CustomerId,
+    @Id(3) lines: List<Line>,
+    @Id(4) status: Status = Status.Paid,
+    @Id(5) note: String? = null,
+    @Id(6) tags: Map<String, Int> = [:],
+    @Id(7) payment: Payment = Payment.Later,
+    @Id(8) price: Decimal,
+    @Id(9) weights: List<f64> = [],
+    // Not written, as in every format, so its number is free.
+    @Skip secret: String = "kept",
+    @Id(12) gift: Bool = false,
+)
+
+// The examples of the encoding guide of Protocol Buffers.
+value Test1(a: i32)
+
+@AsObject
+value Test2(b: String)
+
+value Test3(c: Test2)
+
+value Test5(@Id(4) f: List<i32>, @Id(5) g: Int)
+
+@Derive(Proto)
+class Node(@Id(1) pub name: String, @Id(2) pub kids: List<Node> = [], @Id(3) next: Node? = null)
+
+@Derive(Json, Proto)
+value Everything(
+    @Id(1) big: u64,
+    @Id(2) small: i8,
+    @Id(3) letter: Char,
+    @Id(4) data: Bytes,
+    @Id(5) half: f32,
+    @Id(6) day: Date,
+    @Id(7) at: Instant,
+    @Id(8) wait: Duration,
+    @Id(9) grid: List<List<Int>>,
+    @Id(10) maybe: List<Int?>,
+    @Id(11) groups: Map<Int, List<String>>,
+    @Id(12) none: List<Int>?,
+    @Id(13) empty: List<Int>?,
+    @Id(14) row: Array<i16, 3>,
+    @Id(15) seen: Set<Status>,
+    @Id(16) zero: Int = 5,
+    @Id(17) minus: f64,
+)
+
+fun same(name: String, ok: Bool) {
+    print("$name: $ok")
+}
+
+fun main() {
+    print(proto.encode(Test1(150)).hex())
+    print(proto.encode(Test2("testing")).hex())
+    print(proto.encode(Test3(Test2("testing"))).hex())
+    print(proto.encode(Test5([3, 270, 86942], 0)).hex())
+    print(proto.encode(Test1(-1)).hex())
+
+    let text = proto.schemaOf<Order>("shop.v1")
+    print(text)
+    print(proto.schemaOf<Everything>())
+    print(proto.schemaOf<List<Node>>())
+
+    // The same message, made on both sides.
+    let price = Decimal.parse("12.50") ?? return
+    let order = Order(7, CustomerId(9), [Line("tea", 2), Line("milk", 1)], Status.Open, "", ["gift": 1], Payment.Card("4242", 12), price, [0.5, -2.0], "hidden")
+    let theirs = wire.Order(
+        id = 7,
+        customer = 9,
+        lines = [wire.Line("tea", 2), wire.Line("milk", 1)],
+        status = wire.Status.Open,
+        note = "",
+        tags = ["gift": 1],
+        payment = wire.Payment(wire.PaymentValue.Card(wire.PaymentCard("4242", 12))),
+        price = price.show(),
+        weights = [0.5, -2.0],
+        gift = false
+    )
+    let data = proto.encode(order)
+    print("${data.count} bytes")
+    same("same bytes", data.hex() == theirs.encode().hex())
+    same("read there", "${wire.Order.decode(data).ok()}" == "$theirs")
+    print(proto.decode<Order>(theirs.encode()))
+    print(encoding.decode<Order>(encoding.encode(order, Format.Proto).ok() ?? Bytes.empty(), Format.Proto).ok()?.id)
+
+    let all = Everything(
+        u64(18446744073709551615), -3, 'é', Bytes.of([0, 255]), 0.25, Date(2026, 12, 26), Instant(-1), Duration(-1500000000),
+        [[1, 2], []], [1, null, 0], [1: ["a", ""], 0: []], null, [], [1, -2, 300], [Status.Closed, Status.Open], 0, -0.0
+    )
+    let read = proto.decode<Everything>(proto.encode(all))
+    print(read)
+    same("everything", "${read.ok()}" == "$all")
+
+    let deep = Node("a", [Node("b"), Node("c", [Node("d")])], Node("e"))
+    print(proto.decode<Node>(proto.encode(deep)).ok()?.kids?.get(1)?.kids?.get(0)?.name)
+
+    // Not messages: the field 1 of one.
+    print(proto.decode<Int>(proto.encode(150)))
+    print(proto.decode<List<Line>>(proto.encode([Line("q", 3)])))
+    print(proto.decode<Map<String, Bool>>(proto.encode(["a": true, "b": false])))
+    print(proto.decode<Int?>(proto.encode<Int?>(null)))
+
+    // What other programs write: fields in any order, unknown ones, a
+    // number twice, a list one at a time, a message in two parts, a group.
+    print(proto.decode<Test5>(Bytes.fromHex("2801200328022004") ?? return))
+    print(proto.decode<Line>(Bytes.fromHex("9a060361626310032a017a0a0178") ?? return))
+    print(proto.decode<Line>(Bytes.fromHex("0a01780a01791003") ?? return))
+    print(proto.decode<Line>(Bytes.fromHex("0a01787b08017c1003") ?? return))
+    // Nothing: each field's zero, and the default of those that have one.
+    print(proto.decode<Test5>(Bytes.empty()))
+
+    // Damaged data is an error value.
+    print(proto.decode<Order>(Bytes.empty()))
+    print(proto.decode<Line>(Bytes.of([10, 5, 65])))
+    print(proto.decode<Line>(Bytes.of([10, 1, 255])))
+    print(proto.decode<Line>(Bytes.of([8, 1])))
+    print(proto.decode<Line>(Bytes.of([10, 1, 65, 16, 0])))
+    print(proto.decode<Status>(Bytes.of([8, 9])))
+    print(proto.decode<Payment>(Bytes.empty()))
+    print(proto.decode<Line>(Bytes.of([7])))
+    var cut = 0
+    for n in 0..<data.count {
+        if proto.decode<Order>(data.slice(0, n)).ok() == null {
+            cut += 1
+        }
+    }
+    let bytes = data.toList()
+    var tried = 0
+    for i in 0..<bytes.count {
+        for other in [0, 1, 2, 127, 128, 255] {
+            var changed = bytes
+            changed[i] = u8(other)
+            _ = proto.decode<Order>(Bytes.of(changed))
+            tried += 1
+        }
+    }
+    print("${cut > 0}, $tried changes")
+    // Nested without end.
+    var nest = Bytes.of([10, 1, 65])
+    for _ in 0..<600 {
+        let out = ByteBuffer()
+        out.add(u8(26))
+        var n = nest.count
+        while n > 127 {
+            out.add(u8((n & 127) | 128))
+            n = n >> 7
+        }
+        out.add(u8(n))
+        out.addBytes(nest)
+        nest = out.toBytes()
+    }
+    print(proto.decode<Node>(nest).err()?.reason)
+}

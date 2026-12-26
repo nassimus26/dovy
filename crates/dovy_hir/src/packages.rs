@@ -214,6 +214,64 @@ impl Packages {
         scope.off.iter().find(|k| *k == first).map(String::as_str)
     }
 
+    /// What `[modules]` (12.3) says against `file` importing `pkg`: the
+    /// message and its help. A module imports the packages of the project it
+    /// lists, and another module's own package only, never one inside it.
+    /// The root package, which puts the modules together, and test code
+    /// import what they like.
+    fn module_refusal(&self, file: usize, pkg: usize) -> Option<(String, String)> {
+        let scope = self.file_scope.get(file).and_then(|s| self.scopes.get(*s))?;
+        if scope.modules.is_empty() || self.relaxed.get(file).copied().unwrap_or(false) || !self.same_project(file, pkg)
+        {
+            return None;
+        }
+        let name = |p: usize| -> &str {
+            let n = self.names[p].as_str();
+            if n == scope.prefix {
+                ""
+            } else if scope.prefix.is_empty() {
+                n
+            } else {
+                n.strip_prefix(scope.prefix.as_str()).and_then(|r| r.strip_prefix('.')).unwrap_or(n)
+            }
+        };
+        let within = |n: &str, m: &str| n == m || n.strip_prefix(m).is_some_and(|r| r.starts_with('.'));
+        // The module a package belongs to: the innermost.
+        let module = |n: &str| scope.modules.iter().filter(|(m, _)| within(n, m)).max_by_key(|(m, _)| m.len());
+        let (from, to) = (name(self.pkg_of(file)), name(pkg));
+        if from.is_empty() {
+            return None;
+        }
+        let (mine, its) = (module(from), module(to));
+        if mine.map(|m| &m.0) == its.map(|m| &m.0) {
+            return None;
+        }
+        let listed = mine.is_some_and(|(_, may)| may.iter().any(|m| m == to));
+        if listed || (mine.is_none() && its.is_some_and(|(m, _)| m == to)) {
+            return None;
+        }
+        // Of a module it may import, or by code in none, only the inside is
+        // refused.
+        if let Some((m, _)) = its
+            && m != to
+            && mine.is_none_or(|(_, may)| may.contains(m))
+        {
+            return Some((
+                format!("`{to}` is inside the module `{m}`"),
+                format!("import what `{m}` itself makes `pub`; [modules] in dovy.toml says what the modules are"),
+            ));
+        }
+        let shown = if to.is_empty() { "the root package".to_string() } else { format!("`{to}`") };
+        let (mine, may) = mine?;
+        let help = if to.is_empty() {
+            "the root package puts the modules together: move what they share to a package of its own".to_string()
+        } else {
+            let list: Vec<String> = may.iter().map(String::as_str).chain([to]).map(|m| format!("\"{m}\"")).collect();
+            format!("if it should, say so in [modules] of dovy.toml: `{mine} = [{}]`", list.join(", "))
+        };
+        Some((format!("the module `{mine}` may not import {shown}"), help))
+    }
+
     /// The package names `file` can import, for suggestions.
     fn importable(&self, file: usize) -> Vec<String> {
         let Some(scope) = self.file_scope.get(file).and_then(|s| self.scopes.get(*s)) else {
@@ -623,6 +681,10 @@ pub(crate) fn check_imports(cx: &mut Cx) {
                     "this imports the file's own package",
                     Some("the files of a package see each other's declarations without imports".into()),
                 );
+                continue;
+            }
+            if let Some((message, help)) = cx.pkgs.module_refusal(file, i.pkg) {
+                cx.error(file, i.range, message, Some(help));
                 continue;
             }
             let extension = cx

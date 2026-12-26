@@ -34,7 +34,7 @@ error: `@EncodedAs` is not for a generic type, as `Box` is
    |
 29 | @EncodedAs(String)
    | ^^^^^^^^^^^^^^^^^^
-error: `@EncodedAs` is used on a type: a value, a class or an enum
+error: `@EncodedAs` is used on a type or a field: a value, a class or an enum that has a text
   --> encoded_as.dovy:32:1
    |
 32 | @EncodedAs(String)

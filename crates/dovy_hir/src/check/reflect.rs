@@ -524,7 +524,28 @@ impl BodyCk<'_> {
             let there = listed.is_empty() || formats.get(format).is_some_and(|f| listed.contains(f));
             there && (on == "null" || format <= formats.len() && on == direction)
         });
-        self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
+        if yes || format >= formats.len() {
+            return self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range);
+        }
+        // The program's own rule of the field, which the compiler runs.
+        let owner = crate::Annotated::Field(self.cx.hir.declaring(adt, index), index);
+        let rule = self
+            .cx
+            .hir
+            .annotations_on(owner)
+            .find_map(|u| Some((self.cx.hir.annotation_defs[u.ann.0 as usize].include?, u.args.clone())));
+        let Some((include, own)) = rule else {
+            return self.alloc(ExprKind::Lit(Lit::Bool(false)), Ty::Bool, range);
+        };
+        let mut given: Vec<ExprId> = own.iter().map(|f| self.annotation_constant(*f, range)).collect();
+        for (of, name) in [("Format", formats[format].as_str()), ("Direction", direction.as_str())] {
+            let Some(Item::Adt(adt)) = self.cx.prelude_item(of) else { return self.error_expr(range) };
+            let place = variants(self.cx, of).iter().position(|v| v == name).unwrap_or(0);
+            let made = ExprKind::Variant { adt, variant: place, fields: Vec::new() };
+            given.push(self.alloc(made, Ty::Adt(adt), range));
+        }
+        let written = self.plain_call(include, given, Ty::Bool, range);
+        self.alloc(ExprKind::Unary(crate::UnOp::Not, written), Ty::Bool, range)
     }
 
     /// The place in `Format` that the argument `text` names: a variant, a
@@ -535,6 +556,56 @@ impl BodyCk<'_> {
             _ => None,
         });
         bound.or_else(|| text.parse().ok()).or_else(|| formats.iter().position(|v| *v == last_name(text)))
+    }
+
+    /// `m.hasCodec(F)`: whether the type or the field has a codec in the
+    /// format at the place `F`, and the calls of it: `m.writeWith(F, x,
+    /// out)`, `m.readWith(F, input)` and `m.codecShape(F)` (24.2).
+    fn reflect_codec(&mut self, m: Meta, name: &str, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let formats = variants(self.cx, "Format");
+        let given: Vec<SyntaxNode> = args.iter().filter(|a| a.name().is_none()).filter_map(|a| a.expr()).collect();
+        let place = given.first().and_then(|f| self.format_place(&f.text().to_string(), &formats));
+        let count = match name {
+            "writeWith" => 3,
+            "readWith" => 2,
+            _ => 1,
+        };
+        let Some(place) = place.filter(|_| given.len() == count && args.len() == count) else {
+            self.error_help(
+                range,
+                format!("`{name}` takes a format the compiler knows, and what the codec writes or reads"),
+                "write `T.hasCodec(Format.Json)`, `T.writeWith(Format.Json, x, out)` or `T.readWith(Format.Json, input)`",
+            );
+            return self.error_expr(range);
+        };
+        let owner = match m {
+            Meta::Type(t) => self.cx.hir.adt_of(t).map(|(a, _)| crate::Annotated::Adt(a)),
+            Meta::Field { adt, index, .. } => Some(crate::Annotated::Field(self.cx.hir.declaring(adt, index), index)),
+            _ => None,
+        };
+        let format = crate::codecs::format_at(place, &formats);
+        let found = owner.and_then(|o| crate::codecs::of(self.cx, o, format).cloned());
+        if name == "hasCodec" {
+            return self.alloc(ExprKind::Lit(Lit::Bool(found.is_some())), Ty::Bool, range);
+        }
+        let Some(u) = found else {
+            self.error_help(range, format!("`{name}` is for what has a codec there"), "ask first with `hasCodec`");
+            return self.error_expr(range);
+        };
+        let func = match name {
+            "writeWith" => u.write,
+            "readWith" => u.read,
+            _ => u.shape,
+        };
+        let def = &self.cx.hir.funcs[func.0 as usize];
+        let (types, ret): (Vec<Ty>, Ty) = (def.params.iter().map(|p| p.ty).collect(), def.ret);
+        let mut out = Vec::new();
+        for (e, ty) in given[1..].iter().zip(types) {
+            let e = self.expr(e, Expect::Ty(ty));
+            self.coerce(e, ty);
+            out.push(e);
+        }
+        self.plain_call(func, out, ret, range)
     }
 
     /// `T.derives(Format.Avro)`: whether the type names it in `@Derive`.
@@ -1067,6 +1138,9 @@ impl BodyCk<'_> {
                     self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
                 }
                 (Meta::Type(t), "derives") => self.reflect_derives(t, args, range),
+                (Meta::Type(_) | Meta::Field { .. }, "hasCodec" | "writeWith" | "readWith" | "codecShape") => {
+                    self.reflect_codec(meta, &name, args, range)
+                }
                 (Meta::Type(t), "fromText") => self.read_text(t, args, range),
                 (_, "annotation") => return self.reflect_annotation(call),
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
@@ -1922,6 +1996,9 @@ impl BodyCk<'_> {
             span: def.span,
             generics: Vec::new(),
         };
+        if let crate::FuncKind::Extension { recv, getter } = spec.kind {
+            spec.kind = crate::FuncKind::Extension { recv: self.cx.hir.subst(recv, &bindings), getter };
+        }
         let mut defaults = Vec::new();
         for p in &mut spec.params {
             let depends = self.cx.hir.has_params(p.ty);

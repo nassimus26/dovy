@@ -95,6 +95,15 @@ pub class Collected(c: Collector) {
     var wrapNames: Map<Int, Int> = [:]
     var partsOf: Map<Int, Int> = [:]
 
+    // Where the name of the wrapped function `f`, whose body is generated,
+    // is written in its file; -1 for any other function.
+    pub fun nameWritten(f: Int): Int {
+        if source(f).kind != SOURCE_GENERATED {
+            return -1
+        }
+        return wrapNames[f] ?? -1
+    }
+
     // Where the body of `f` is written, and what it is.
     pub fun source(f: Int): FuncSource {
         if sources.count == 0 {
@@ -120,10 +129,18 @@ pub class Collected(c: Collector) {
             let value = c.constExprs[i]
             let arg = c.argExprs[i]
             let test = c.testExprs[i]
+            let level = c.wrapMade[i]
             if test != null {
                 sources[i] = FuncSource(SOURCE_TEST, test.file, test.tree, test.node)
             } else if spot != null {
                 sources[i] = FuncSource(SOURCE_FUN, spot.file, spot.tree, spot.node)
+            } else if level != null {
+                sources[i] = FuncSource(SOURCE_GENERATED, level.file, level.tree, level.node)
+                wrapAts[i] = level.at
+                wrapEnds[i] = level.end
+                if level.named >= 0 {
+                    wrapNames[i] = level.named
+                }
             } else if value != null {
                 sources[i] = FuncSource(SOURCE_CONST, value.file, value.tree, value.node)
             } else if arg != null {
@@ -1507,6 +1524,9 @@ pub class Collected(c: Collector) {
 
     // The formats of the `@Skip` on a field, then its direction, by the last
     // name of the path written for each; null where there is none.
+    // The codec of a type or a field in `format`, or null.
+    pub fun codecOf(on: Int, id: Int, index: Int, format: String): CodecUse? = c.codecOf(on, id, index, format)
+
     // Whether `adt` derives the format `name`.
     pub fun derivesNamed(adt: Int, name: String): Bool = c.derivesNamed(adt, name)
 
@@ -2003,6 +2023,7 @@ pub fun collected(files: List<Tree>): Collected {
     c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
+    c.program.declared = g.declared
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     c.run()
@@ -2025,6 +2046,7 @@ pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Col
     }
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
+    c.program.declared = g.declared
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     var i = 0

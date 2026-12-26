@@ -6,9 +6,7 @@
 // unchanged, and its dialect: the live schema read from the catalog, since
 // Dovy-DB has no `information_schema`.
 
-import sql
 import sql.{Driver, DbError, DbErrorKind, SqlValue, Rows, Exec}
-import dovydb
 import dovydb.{Datum, packedText, Catalog, Tables, Isolation}
 import dovydb_sql.{Session, SqlError, ResultSet}
 import migrate.{Dialect, LockRow}
