@@ -2706,6 +2706,7 @@ pub(crate) fn check_parses(
 ) -> (Hir, Vec<Diagnostic>, incremental::Incr) {
     let mut cx = collect::collect_with(all, layout, tys);
     cx.incr = incr;
+    incremental::keep_or_drop(&mut cx);
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
