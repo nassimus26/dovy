@@ -180,7 +180,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.5 A web service | run/http2.dovy, run/http2_limits.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_framing.dovy, run/http_handler_failure.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_middleware_streams.dovy, run/http_proxy.dovy, run/http_server.dovy, run/http_shared_pool_tls.dovy, run/http_slow_client.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/report_ranges.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
-| 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/crypto_bcrypt.dovy, run/https.dovy, run/quic.dovy, run/quic_hostile.dovy, run/quic_keys.dovy, run/tls.dovy |
+| 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/crypto_bcrypt.dovy, run/https.dovy, run/quic.dovy, run/quic_hostile.dovy, run/quic_keys.dovy, run/tls.dovy, run/tls_between.dovy |
 | 17.9 Stability | none |
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/bytes_views.dovy, run/collections_cache_pressure.dovy, run/collections_weak_cache.dovy, run/fs_links_modes.dovy, run/fs_lock.dovy, run/fs_open_files.dovy, run/fs_remove_all.dovy, run/fs_stdin.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
 | 17.11 Reading what is not trusted | run/crypto_algorithms.dovy, run/der.dovy, run/keystore.dovy, run/net_dns.dovy, run/net_dns_encrypted.dovy, run/net_dnssec.dovy, run/os_run.dovy, run/tls_observe.dovy, run/x509_describe.dovy |
