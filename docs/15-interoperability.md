@@ -697,7 +697,7 @@ scikit-learn: `learn`, as learn.compat.sklearn
 
 `requests` works the same way, over Dovy's own `http`:
 
-```kotlin dovy
+```kotlin dovy no-run
 import py "requests"
 
 fun main(): Result<Unit> {

@@ -674,6 +674,13 @@ prefer-native = true        # false: always use the Python packages
 
 [python-dependencies]
 scikit-learn = { version = "&gt;=1.5", native = "only" }   # a missing name is an error</code></pre></div>
+<p>A package of your own can replace a Python one. It says so in its <code>dovy.toml</code>, and has the module's names in one of its packages:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[package]
+name = "slugs"
+
+[provides]
+python = { package = "python-slugify", module = "slugify", facade = "compat" }</code></pre></div>
+<p>A project that depends on <code>slugs</code> then writes <code>python-slugify = { version = "&gt;=8", native = "slugs" }</code>, and its <code>import py "slugify"</code> is <code>slugs.compat</code>.</p>
 <p>With <code>native = false</code> a package stays in Python. <code>dovy tree --native</code> shows what goes where:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy tree --native
 scikit-learn: `learn`, as learn.compat.sklearn
@@ -690,6 +697,17 @@ fun main(): Result&lt;Unit&gt; {
     return Ok(Unit)
 }</code></pre></div>
 <p>What <code>requests</code> raises in Python is an <code>Err</code> here, so a failed request cannot be missed.</p>
+<p><code>re</code> runs on Dovy's <code>Regex</code>, and a pattern means what it means in Python:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "re"
+
+fun main() {
+    let date = re.compile("(?P&lt;year&gt;\\d{4})-(?P&lt;month&gt;\\d\\d)")
+    let m = date.search("due 2026-12") ?? return
+    print("${m.group("year")} ${m.group(2)} ${m.span()}")
+    print(date.sub("\\g&lt;month&gt;/\\1", "2026-12, 2027-01"))
+    print(re.subWith("[a-z]+", "ab 12 cd") { it.group().upper() })
+}</code></pre></div>
+<p><code>match</code> is a keyword of Dovy, so <code>re.match</code> is <code>re.match_</code>, and <code>re.sub</code> given a function is <code>re.subWith</code>. A pattern with a back-reference (<code>\1</code> in the pattern itself) needs Python's <code>re</code>: in return, no pattern can take more than time linear in the text.</p>
 <p>The details are in <a href="../spec/15-interop.html#1510-native-dovy-libraries-first">15.10</a>.</p>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
