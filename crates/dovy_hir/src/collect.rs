@@ -378,6 +378,8 @@ pub(crate) struct Cx {
     pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
     /// Annotations whose `apply` wraps a function or registers it (13.6).
     pub applies: Vec<crate::wrap::Apply>,
+    /// The annotations that declare `finish` (13.9).
+    pub finishes: Vec<crate::wrap::Finish>,
     /// Each wrapping annotation written on a type, with the methods it
     /// chooses (13.6).
     pub type_wraps: HashMap<(Annotated, crate::AnnId), crate::wrap::Choice>,
@@ -1901,6 +1903,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         trait_outer: HashMap::new(),
         inherited,
         applies: Vec::new(),
+        finishes: Vec::new(),
         type_wraps: HashMap::new(),
         unwrapped: HashMap::new(),
         check_templates: Default::default(),
@@ -2020,7 +2023,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 parse.tree().decls().filter(|d| d.kind() == EXTEND_DECL && cx.is_generated(file, d)).collect();
             for decl in blocks {
                 let named = decl.children().find(|n| is_type_node(n.kind())).and_then(|t| child(&t, PATH));
-                let Some(name) = named.and_then(|p| child(&p, NAME_REF)).map(|n| n.text().to_string()) else { continue };
+                let Some(name) = named.and_then(|p| child(&p, NAME_REF)).map(|n| n.text().to_string()) else {
+                    continue;
+                };
                 let own = adts.iter().find(|a| {
                     a.file == file && !cx.nested_in.contains_key(&a.id) && cx.hir.adts[a.id.0 as usize].name == name
                 });
@@ -2433,6 +2438,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::tx::transactional(&mut cx);
     crate::inject::wire(&mut cx, files);
     crate::wrap::generate(&mut cx);
+    crate::quote::finish(&mut cx);
     crate::reflect::detect(&mut cx);
     cx
 }

@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A size in bytes written with its unit (chapter 24.3): `512KB`, `10MiB`.
+// A setting, a JSON field or a route parameter of this type is that text.
+
+const DECIMAL: List<String> = ["KB", "MB", "GB", "TB", "PB"]
+const BINARY: List<String> = ["KiB", "MiB", "GiB", "TiB", "PiB"]
+
+/// A number of bytes: `ByteSize.parse("10MiB")`, `ByteSize.mib(10)`.
+///
+/// `KB`, `MB`, `GB`, `TB` and `PB` are powers of 1000; `KiB`, `MiB`, `GiB`,
+/// `TiB` and `PiB` powers of 1024. `show()` gives the largest unit that
+/// writes the size exactly, so what is written is read back as the same
+/// number of bytes.
+@EncodedAs(String)
+pub value ByteSize(pub bytes: Int) : Add, Sub, Ord {
+    pub static fun kb(n: Int): ByteSize = ByteSize(n * 1000)
+
+    pub static fun mb(n: Int): ByteSize = ByteSize(n * 1000000)
+
+    pub static fun gb(n: Int): ByteSize = ByteSize(n * 1000000000)
+
+    pub static fun kib(n: Int): ByteSize = ByteSize(n * 1024)
+
+    pub static fun mib(n: Int): ByteSize = ByteSize(n * 1048576)
+
+    pub static fun gib(n: Int): ByteSize = ByteSize(n * 1073741824)
+
+    /// The size written in `text`: a whole number of bytes (`4096`,
+    /// `4096B`), or a number and a unit (`512KB`, `10 MiB`, `1.5GB`).
+    /// Units are read whatever their case. Null for anything else, for a
+    /// negative size and for one that is not a whole number of bytes.
+    pub static fun parse(text: String): ByteSize? {
+        let t = text.trim()
+        var digits = 0
+        while digits < t.byteCount and ((t.__byte(digits) >= 0x30 and t.__byte(digits) <= 0x39) or t.__byte(digits) == 0x2E or t.__byte(digits) == 0x5F) {
+            digits += 1
+        }
+        if digits == 0 {
+            return null
+        }
+        let number = t.__slice(0, digits).replace("_", "")
+        let unit = t.__slice(digits, t.byteCount).trim().lower()
+        var scale = -1
+        if unit == "" or unit == "b" {
+            scale = 1
+        }
+        var decimal = 1000
+        for u in DECIMAL {
+            if unit == u.lower() {
+                scale = decimal
+            }
+            decimal = decimal * 1000
+        }
+        var binary = 1024
+        for u in BINARY {
+            if unit == u.lower() {
+                scale = binary
+            }
+            binary = binary * 1024
+        }
+        if scale < 0 {
+            return null
+        }
+        let whole = number.toInt()
+        if whole != null {
+            return ByteSize(whole * scale)
+        }
+        let part = number.toFloat() ?? return null
+        let bytes = part * f64(scale)
+        if bytes.floor() != bytes {
+            return null
+        }
+        return ByteSize(Int(bytes))
+    }
+
+    fun add(other: ByteSize): ByteSize = ByteSize(bytes + other.bytes)
+
+    fun sub(other: ByteSize): ByteSize = ByteSize(bytes - other.bytes)
+
+    override fun compare(other: ByteSize): Int = bytes.compare(other.bytes)
+
+    /// The size with the largest unit that writes it exactly, a decimal
+    /// one where both do: `10MiB`, `512KB`, `1023B`.
+    pub fun show(): String {
+        if bytes == 0 {
+            return "0B"
+        }
+        var best = "${bytes}B"
+        var level = 0
+        var at = 1
+        var scale = 1024
+        for u in BINARY {
+            if bytes % scale == 0 {
+                best = "${bytes / scale}$u"
+                level = at
+            }
+            scale = scale * 1024
+            at += 1
+        }
+        at = 1
+        scale = 1000
+        for u in DECIMAL {
+            if bytes % scale == 0 and at >= level {
+                best = "${bytes / scale}$u"
+                level = at
+            }
+            scale = scale * 1000
+            at += 1
+        }
+        return best
+    }
+}

@@ -1532,6 +1532,9 @@ struct FnLower<'l, 'a> {
     growing: Option<ExprId>,
     /// Set for the one concatenation that `growing` names.
     grow: bool,
+    /// The text of an integer that the call being lowered only copies, so
+    /// that it may stay in this function\'s memory.
+    framed: Option<ExprId>,
 }
 
 impl<'a> Lower<'a> {
@@ -1683,6 +1686,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             dropped: None,
             growing: None,
             grow: false,
+            framed: None,
         };
         f.loc = f.func.loc;
         if def.span.file == f.l.hir.prelude_file && def.name.rsplit('.').next() == Some("dotAccumulate") {
@@ -2451,21 +2455,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // Every part's text first, then the parts joined up to
                 // four at a time: one new string for most interpolations,
                 // not one per part.
-                let mut texts: Vec<Place> = Vec::new();
-                for part in parts {
-                    texts.push(match part {
-                        hir::InterpPart::Text(t) => self.str_lit(t),
-                        hir::InterpPart::Expr(x) => {
-                            let v = self.expr(*x);
-                            match self.ty(*x) {
-                                // Joined below and not kept: its text
-                                // needs no block of its own.
-                                Ty::Int(_) if parts.len() > 1 => self.show_in_frame(v, self.ty(*x)),
-                                ty => self.show(v, ty),
-                            }
-                        }
-                    });
-                }
+                let mut texts = self.texts_of(e, parts);
                 while texts.len() > 1 {
                     let group: Vec<Place> = texts.drain(..texts.len().min(4)).collect();
                     let joined = self.concat_all(&group);
@@ -2475,6 +2465,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::Error => unreachable!("lowering a program with errors"),
         }
+    }
+
+    /// The text of each part of the interpolation `e`.
+    fn texts_of(&mut self, e: ExprId, parts: &[hir::InterpPart]) -> Vec<Place> {
+        let mut texts: Vec<Place> = Vec::new();
+        for part in parts {
+            texts.push(match part {
+                hir::InterpPart::Text(t) => self.str_lit(t),
+                hir::InterpPart::Expr(x) => {
+                    let v = self.expr(*x);
+                    match self.ty(*x) {
+                        // Joined by the caller and not kept: its text
+                        // needs no block of its own.
+                        Ty::Int(_) if parts.len() > 1 || self.framed == Some(e) => self.show_in_frame(v, self.ty(*x)),
+                        ty => self.show(v, ty),
+                    }
+                }
+            });
+        }
+        texts
     }
 
     /// A preemption poll (chapter 11.1): at the entry of every function
@@ -2824,6 +2834,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
         ret_ty: Ty,
         direct: bool,
     ) -> Val {
+        // `sb.append("$n")` copies the digits into its own buffer.
+        if let [(_, text)] = args
+            && let ExprKind::Interp(parts) = &self.body.expr(*text).kind
+            && parts.len() == 1
+            && matches!(self.l.hir.func(func).name.as_str(), "StringBuilder.append" | "ByteBuffer.addText")
+        {
+            self.framed = Some(*text);
+        }
         // Whether this is the call a statement is made of.
         let dropped = receiver.is_some() && self.dropped == receiver;
         if dropped {
@@ -4501,6 +4519,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let Some(p) = self.place(*target) else { return };
                 let current = if p.ty.is_agg() { Val::Mem(p) } else { Val::Op(Operand::Copy(p)) };
                 let current = if self.may_write(*value) { self.snapshot(current) } else { current };
+                // `s += "$x,$y"`: each part goes into the room of `s`, with
+                // no string made of them first.
+                if *op == hir::BinOp::Add
+                    && self.grows(*target)
+                    && let ExprKind::Interp(parts) = &self.body.expr(*value).kind
+                    && matches!(parts.len(), 2 | 3)
+                {
+                    let current = self.mem(current, MTy::Agg(STRING));
+                    let mut texts = self.texts_of(*value, parts);
+                    if texts.len() == 2 {
+                        texts.push(self.str_lit(""));
+                    }
+                    let out = self.temp(MTy::Agg(STRING));
+                    let mut args = vec![Operand::Addr(out), Operand::Addr(current)];
+                    args.extend(texts.into_iter().map(Operand::Addr));
+                    self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ConcatGrow4), args });
+                    self.own(Val::Mem(out), Ty::Str);
+                    self.replace(p, Val::Mem(out), Ty::Str);
+                    return;
+                }
                 let v = self.expr(*value);
                 let site = self.site(*value);
                 self.grow = *op == hir::BinOp::Add && self.grows(*target);

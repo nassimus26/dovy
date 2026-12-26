@@ -935,6 +935,8 @@ pub enum RuntimeFn {
     /// `a`'s block and it has room after `a`, `b` is copied there and the
     /// result shares the block; a new block is made with room to grow.
     ConcatGrow,
+    /// `ConcatGrow` of three more texts, any of them empty.
+    ConcatGrow4,
     /// `(out: *String, a, b, c: *String)`: three texts joined in one new
     /// string, for interpolations.
     Concat3,
@@ -1304,6 +1306,7 @@ impl RuntimeFn {
             RuntimeFn::Print => "dovy_rt_print",
             RuntimeFn::Concat => "dovy_rt_concat",
             RuntimeFn::ConcatGrow => "dovy_rt_concat_grow",
+            RuntimeFn::ConcatGrow4 => "dovy_rt_concat_grow4",
             RuntimeFn::Concat3 => "dovy_rt_concat3",
             RuntimeFn::Concat4 => "dovy_rt_concat4",
             RuntimeFn::FmtI64 => "dovy_rt_fmt_i64",
@@ -1459,7 +1462,7 @@ impl RuntimeFn {
             RuntimeFn::Print => (&[Ptr], None),
             RuntimeFn::Concat | RuntimeFn::ConcatGrow => (&[Ptr, Ptr, Ptr], None),
             RuntimeFn::Concat3 => (&[Ptr, Ptr, Ptr, Ptr], None),
-            RuntimeFn::Concat4 => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
+            RuntimeFn::Concat4 | RuntimeFn::ConcatGrow4 => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
             RuntimeFn::FmtI64 | RuntimeFn::FmtU64 | RuntimeFn::FmtHex => (&[Ptr, I64], None),
             RuntimeFn::FmtI64In | RuntimeFn::FmtU64In => (&[Ptr, I64, Ptr], None),
             RuntimeFn::FfiCall | RuntimeFn::FromC => (&[Ptr, Ptr], None),

@@ -486,11 +486,12 @@ fn edit_distance(a: &str, b: &str) -> usize {
 const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
 /// The functions [`Checker::builtin_call`] knows besides the conversions:
 /// any other name it is given is unknown.
-const BUILTIN_CALLS: [&str; 14] = [
+const BUILTIN_CALLS: [&str; 15] = [
     "compileError",
     "assertCompiles",
     "assertCompileError",
     "assertCompileWarning",
+    "assertExpands",
     "print",
     "__identity",
     "__tag",
@@ -7577,7 +7578,8 @@ impl<'a> BodyCk<'a> {
                 .safe_access(recv, range, |ck, r| ck.method_of(r, &name, name_range, args, range, Expect::Infer));
         }
         let call = self.method_of(recv, &name, name_range, args, range, expect);
-        self.append_slice(call)
+        let call = self.append_slice(call);
+        self.append_parts(call)
     }
 
     /// `sb.append(text.slice(from, until))` on a `StringBuilder` becomes
@@ -7611,6 +7613,110 @@ impl<'a> BodyCk<'a> {
         self.body.exprs[call.0 as usize].kind =
             ExprKind::Call { func: f, receiver: Some(sb), args, defaults: Vec::new(), targs: Vec::new() };
         call
+    }
+
+    /// `sb.append("a$n b$s")` on a `StringBuilder`, and `addText` on a
+    /// `ByteBuffer`, append each part in its turn, with no string made of
+    /// them all (17.4). Every value is worked out before the first part is
+    /// appended, as when the string was made first: one may read the
+    /// builder, or fail.
+    fn append_parts(&mut self, call: ExprId) -> ExprId {
+        let ExprKind::Call { func, receiver: Some(recv), ref args, ref defaults, .. } = *self.kind(call) else {
+            return call;
+        };
+        if args.len() != 1 || !defaults.is_empty() {
+            return call;
+        }
+        if !matches!(self.cx.hir.func(func).name.as_str(), "StringBuilder.append" | "ByteBuffer.addText") {
+            return call;
+        }
+        let whole = args[0].1;
+        let mut parts = Vec::new();
+        self.text_parts(whole, &mut parts);
+        if parts.len() < 2 {
+            return call;
+        }
+        let (range, ty) = (self.range(call), self.ty(call));
+        let mut stmts = Vec::new();
+        let on_ty = self.ty(recv);
+        let on = self.temp(on_ty);
+        stmts.push(Stmt::Let { local: on, init: Some(recv) });
+        let mut texts = Vec::new();
+        for part in parts {
+            texts.push(match part {
+                InterpPart::Text(t) => self.alloc(ExprKind::Lit(Lit::Str(t)), Ty::Str, range),
+                InterpPart::Expr(e) => {
+                    let (at, ty) = (self.range(e), self.ty(e));
+                    // An integer is written as digits in its turn; the text
+                    // of another value, which its `show` may make, is made
+                    // now.
+                    let (value, held) = match ty {
+                        Ty::Str | Ty::Int(_) => (e, ty),
+                        _ => (self.alloc(ExprKind::Interp(vec![InterpPart::Expr(e)]), Ty::Str, at), Ty::Str),
+                    };
+                    let steady = match *self.kind(value) {
+                        ExprKind::Local(l) => {
+                            let d = &self.body.locals[l.0 as usize];
+                            !d.mutable && !d.boxed && !d.inout
+                        }
+                        _ => false,
+                    };
+                    let read = if steady {
+                        value
+                    } else {
+                        let local = self.temp(held);
+                        stmts.push(Stmt::Let { local, init: Some(value) });
+                        self.alloc(ExprKind::Local(local), held, at)
+                    };
+                    match held {
+                        Ty::Str => read,
+                        _ => self.alloc(ExprKind::Interp(vec![InterpPart::Expr(read)]), Ty::Str, at),
+                    }
+                }
+            });
+        }
+        for text in texts {
+            let on = self.alloc(ExprKind::Local(on), on_ty, range);
+            let one = ExprKind::Call {
+                func,
+                receiver: Some(on),
+                args: vec![(0, text)],
+                defaults: Vec::new(),
+                targs: Vec::new(),
+            };
+            let one = self.alloc(one, ty, range);
+            stmts.push(Stmt::Expr(one));
+        }
+        let tail = self.alloc(ExprKind::Local(on), on_ty, range);
+        self.body.exprs[call.0 as usize].kind = ExprKind::Block { stmts, tail: Some(tail) };
+        call
+    }
+
+    /// The parts of a text made by interpolation or `+`, in order; empty
+    /// ones are left out.
+    fn text_parts(&self, e: ExprId, out: &mut Vec<InterpPart>) {
+        match self.kind(e) {
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    match p {
+                        InterpPart::Text(t) if t.is_empty() => {}
+                        InterpPart::Text(t) => out.push(InterpPart::Text(t.clone())),
+                        InterpPart::Expr(x) if self.ty(*x) == Ty::Str => self.text_parts(*x, out),
+                        InterpPart::Expr(x) => out.push(InterpPart::Expr(*x)),
+                    }
+                }
+            }
+            ExprKind::Binary(BinOp::Add, l, r) if self.ty(e) == Ty::Str => {
+                self.text_parts(*l, out);
+                self.text_parts(*r, out);
+            }
+            ExprKind::Lit(Lit::Str(t)) => {
+                if !t.is_empty() {
+                    out.push(InterpPart::Text(t.clone()));
+                }
+            }
+            _ => out.push(InterpPart::Expr(e)),
+        }
     }
 
     /// `recv.name(args)`, with `recv` checked.
@@ -8427,7 +8533,7 @@ impl<'a> BodyCk<'a> {
         self.arg_modes.clear();
         self.c_varargs = false;
         let Some(mut written) = written else { return self.error_expr(range) };
-        self.fill_call_sites(func, &mut written, range);
+        self.fill_call_sites(func, args, &mut written, range);
         if let (FuncKind::Method { mutates: true, .. }, Some(r)) = (kind, receiver)
             && let Some(root) = self.root_local(r)
             && let Some((_, e)) =
@@ -8810,7 +8916,13 @@ impl<'a> BodyCk<'a> {
     /// in the same function, the same each time the program is built.
     /// It hashes the calling function's name with the count of such calls
     /// before it in the body.
-    fn fill_call_sites(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, range: TextRange) {
+    fn fill_call_sites(
+        &mut self,
+        func: FuncId,
+        args: &[ast::Arg],
+        written: &mut Vec<(usize, ExprId)>,
+        range: TextRange,
+    ) {
         let n = self.cx.hir.funcs[func.0 as usize].params.len();
         for i in 0..n {
             if i > 0
@@ -8818,6 +8930,22 @@ impl<'a> BodyCk<'a> {
                 && self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "FunctionName")
             {
                 self.fill_function_name(func, i, written, range);
+                continue;
+            }
+            if i > 0
+                && !written.iter().any(|(k, _)| *k == i)
+                && self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "ArgumentText")
+            {
+                let before = written.iter().find(|(k, _)| *k == i - 1).map(|(_, e)| self.range(*e));
+                let root = args.first().and_then(|a| a.syntax().ancestors().last());
+                let text = match (before, root) {
+                    (Some(at), Some(root)) if root.text_range().contains_range(at) => {
+                        argument_text(&root.text().slice(at).to_string())
+                    }
+                    _ => String::new(),
+                };
+                let e = self.alloc(ExprKind::Lit(Lit::Str(text)), Ty::Str, range);
+                written.push((i, e));
                 continue;
             }
             let hidden = self.cx.hir.funcs[func.0 as usize].params[i].name == crate::wrap::SITE_PARAM;
@@ -9488,7 +9616,7 @@ impl<'a> BodyCk<'a> {
                 range,
             );
         }
-        if matches!(name, "assertCompiles" | "assertCompileError" | "assertCompileWarning") {
+        if matches!(name, "assertCompiles" | "assertCompileError" | "assertCompileWarning" | "assertExpands") {
             return self.compile_assertion(name, args, range);
         }
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
@@ -10598,5 +10726,18 @@ fn site_walk(
             }
         }
         *counts = merged;
+    }
+}
+
+/// What an `@ArgumentText` parameter gets for the argument written `text`
+/// (13.2): the text on one line, or nothing when it is `it` or starts with a
+/// literal, a list or a block.
+fn argument_text(text: &str) -> String {
+    let literal = |b: u8| b.is_ascii_digit() || matches!(b, b'"' | b'\'' | b'[' | b'{');
+    match text.as_bytes() {
+        [] | b"it" => String::new(),
+        [b, ..] if literal(*b) => String::new(),
+        [b'-', b, ..] if literal(*b) => String::new(),
+        _ => text.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
     }
 }

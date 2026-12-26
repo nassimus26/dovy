@@ -17,6 +17,12 @@ mail:
   smtp_host: mx
   password: ${file:/run/secrets/pw}
   region: ~
+store:
+  max-body: 1.5KiB
+  cache: 4096
+  since: 2026-12-09
+  opened: 2026-12-09T10:15:30+01:00
+  home: https://dovy.cc/docs?x=1
 hosts:
   - a
   - b

@@ -1,0 +1,4 @@
+no orders: datasource.url: missing, and no source sets it
+shop@db.internal:6432/shop, password 6 long, 4 connections
+reports@db.internal:5432/shop, password 13 long, 10 connections
+Err(datasource.pool: must be at least 1 (from --datasource.pool))

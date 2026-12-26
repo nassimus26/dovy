@@ -1102,18 +1102,33 @@ Besides `T.fields`, a generic function can list `T.methods`, `T.constructor`, `T
 
 Annotations such as `@Data`, `@Builder` and your own `annotation` declarations attach information that compile-time code reads.
 
-Your own annotations can act, with the same power as the standard library's `@Timed`, `@Repository` or `@Builder`: an annotation's `apply` runs in the compiler on the declaration it is written on, checks it, visits its fields, methods and function bodies, wraps functions, implements traits, and generates new methods, nested types or resource files beside it. Nothing is registered: users import the annotation like any declaration. (`apply` with checks on functions and types, registries and wrapping works today: `apply(target: TypeDecl)` reads the type through reflection and reports with `target.error(...)` or `field.warning(...)` at the declaration, and `target.addMethod(quote { ... })` generates a method; visitors, generated nested types, `finish` over every use, `assertCompileError` and `dovy expand` are planned: [spec 13.9](https://dovy.cc/spec/13-annotations-and-comptime.md#139-writing-your-own-annotations).)
+Your own annotations can act, with the same power as the standard library's `@Timed`, `@Repository` or `@Builder`: an annotation's `apply` runs in the compiler on the declaration it is written on, checks it, wraps functions, and generates methods, nested types, declarations or resource files beside it. Nothing is registered: users import the annotation like any declaration. `apply(target: TypeDecl)` reads the type through reflection and reports with `target.error(...)` or `field.warning(...)` at the declaration; `target.addMethod(quote { ... })` generates a method, and `addNestedType` and `addDeclaration` a type or a function. `dovy expand file.dovy` prints what was generated ([spec 13.9](https://dovy.cc/spec/13-annotations-and-comptime.md#139-writing-your-own-annotations)).
 
 ```kotlin
 annotation Entity(table: String) on Type {
     comptime fun apply(target: TypeDecl) {
         comptime for f in target.fields {
-            if f.annotation<Id>() != null && f.type.isNullable { f.error("an @Id field cannot be nullable") }
+            if f.annotation<Id>() != null and f.type.isNullable { f.error("an @Id field cannot be nullable") }
         }
         target.addStaticMethod(quote { pub fun tableName(): String = $table })
     }
 }
 ```
+
+`finish` sees every use of the annotation at once, after the whole program was read. It is the place for a rule between declarations, or for a file that lists them:
+
+```kotlin
+annotation Page(path: String) on Function {
+    comptime fun finish(uses: List<Use<Page, FunctionDecl>>) {
+        for (a, b) in uses.pairs() {
+            if a.args.path == b.args.path { b.target.error("this page has the path of ${a.target.name}") }
+        }
+        emitResource("pages.txt", uses.map { u -> u.args.path }.join("\n"))
+    }
+}
+```
+
+The file is written beside the program, in `<program>.resources/<package>/pages.txt`, and `dovy build` lists it with what it built.
 
 A wrapping annotation written on a class wraps each of its `pub` methods, the way an aspect does, but visible on the class: `@Timed(only = ["find*"]) class OrderService(...)`. `except` leaves methods out, and `@Unwrapped(Timed)` opts one method out. It may also be written on an `extend` block, and one annotation may bundle several: `annotation Service(name: String) = [Component, Transactional, Timed]`. The editor shows the wrappers around a function when you hover it, and `dovy explain wrappers file.dovy` lists them for every function ([spec 13.6](https://dovy.cc/spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)).
 

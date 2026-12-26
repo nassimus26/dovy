@@ -184,6 +184,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // What each acting annotation does, the functions made for the wrap
     // ones, by their number, and the compile-time registries.
     internal var applies: List<Apply> = []
+    // The annotations that declare `finish` (13.9).
+    internal var finishes: List<Finish> = []
     // Each wrapping annotation written on a type, by `type:annotation`,
     // with the methods it chooses (13.6).
     internal var typeWraps: Map<String, Choice> = [:]
@@ -4269,6 +4271,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.transactional()
         self.wire()
         self.generateWraps()
+        self.finishAnnotations()
         self.detectReflection()
         wellKnown()
     }

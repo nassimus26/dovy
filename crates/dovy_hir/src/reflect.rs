@@ -129,7 +129,8 @@ pub(crate) fn detect(cx: &mut Cx) {
         // package, of the prelude, or of a package it names.
         // An extension is called on a value, `x.name(...)`, or by its name
         // alone from another extension; a method, from what names its type.
-        let (methods, others): (Vec<FuncId>, Vec<FuncId>) = found.iter().copied().partition(|f| owner_of(cx, *f).is_some());
+        let (methods, others): (Vec<FuncId>, Vec<FuncId>) =
+            found.iter().copied().partition(|f| owner_of(cx, *f).is_some());
         let methods: Vec<(crate::AdtId, String, String)> = methods
             .iter()
             .filter_map(|f| {
@@ -141,7 +142,9 @@ pub(crate) fn detect(cx: &mut Cx) {
         let named = |list: &[FuncId]| -> HashSet<(usize, String)> {
             list.iter()
                 .filter_map(|f| match &cx.sources[f.0 as usize] {
-                    Source::Fun { file, .. } | Source::Generated { file, .. } => Some((cx.pkgs.pkg_of(*file), short(&cx.hir.funcs[f.0 as usize].name))),
+                    Source::Fun { file, .. } | Source::Generated { file, .. } => {
+                        Some((cx.pkgs.pkg_of(*file), short(&cx.hir.funcs[f.0 as usize].name)))
+                    }
                     _ => None,
                 })
                 .collect()

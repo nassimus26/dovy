@@ -19,7 +19,7 @@ use crate::quote::{Filler, TypeText, Val, literal, unparsed};
 
 /// What `dovy expand` shows of a generated declaration: the file, the
 /// annotation, and the code as it is written after the file.
-pub(crate) type Declared = (usize, String, String);
+pub(crate) type Declared = (usize, String, String, String);
 
 /// A problem of the generation: the file, the place and what is wrong.
 type Problem = (usize, TextRange, String);
@@ -66,7 +66,7 @@ pub(crate) fn with_declared(files: &[Parse]) -> (Option<Vec<Parse>>, Vec<Problem
                     let Act::Apply(target, block) = &m.act else { continue };
                     let mut vars = vec![(target.clone(), Val::Type(on.clone()))];
                     vars.extend(args);
-                    let mut f = Filler { vars, failed: None, shift: 0 };
+                    let mut f = Filler::new(vars);
                     let made = f.run(block, target, &ACTIONS);
                     // A problem elsewhere in the block is reported once the
                     // types are known, by `quote::generate`.
@@ -115,7 +115,7 @@ pub(crate) fn with_declared(files: &[Parse]) -> (Option<Vec<Parse>>, Vec<Problem
                             format!("{}\n", c.text)
                         };
                         extra.push_str(&format!("\n{code}"));
-                        declared.push((file, m.name.clone(), code));
+                        declared.push((file, m.name.clone(), code, on.name.clone()));
                     }
                 }
             }
@@ -206,9 +206,8 @@ fn uses<'a>(
     // One of the file itself first: two packages may use the same name.
     let named: Vec<&Maker> = makers.iter().filter(|m| m.name == name).collect();
     let Some(m) = named.iter().find(|m| m.file == file).or(named.first()).copied() else { return };
-    let given: Vec<SyntaxNode> = child(written, ARG_LIST)
-        .map(|l| l.children().filter(|a| a.kind() == ARG).collect())
-        .unwrap_or_default();
+    let given: Vec<SyntaxNode> =
+        child(written, ARG_LIST).map(|l| l.children().filter(|a| a.kind() == ARG).collect()).unwrap_or_default();
     let value = |e: &SyntaxNode| {
         literal(e).unwrap_or_else(|| {
             let text = e.text().to_string();
@@ -224,7 +223,7 @@ fn uses<'a>(
         let by_name = given.iter().find(|a| child(a, NAME).is_some_and(|n| n.text() == p.as_str()));
         let by_place = given.get(i).filter(|a| child(a, NAME).is_none());
         let expr = by_name.or(by_place).and_then(|a| a.children().filter(|c| c.kind() != NAME).last());
-        if let Some(v) = expr.as_ref().map(&value).or_else(|| default.as_ref().map(&value)) {
+        if let Some(v) = expr.as_ref().map(value).or_else(|| default.as_ref().map(value)) {
             args.push((p.clone(), v));
         }
     }
