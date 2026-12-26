@@ -126,8 +126,11 @@ extend BodyCk {
             let f = program.funcs[m.id]
             return f.params.count == 0 and f.ret == STR
         }
+        // An error shows its message, and a trait that extends `Show` has
+        // the value's own `show()`.
         let d = types.dynOf(t) ?? return false
-        return program.traits[d.id].name == "Error"
+        let shows = self.preludeTrait("Show")
+        return self.withSupers(d, null).any { s -> s.id == shows or program.traits[s.id].name == "Error" }
     }
 
     internal fun hasOrder(t: Type): Bool {

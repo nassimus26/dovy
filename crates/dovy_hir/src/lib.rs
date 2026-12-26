@@ -1323,6 +1323,25 @@ impl Hir {
         out
     }
 
+    /// The member that gives the text of a value held as a trait type of
+    /// `tr`, by its place in the method table: `message()` of an error,
+    /// `show()` of a trait that extends `Show`; `None` for the others.
+    pub fn text_slot(&self, tr: &TraitRef) -> Option<usize> {
+        let all = Self::supers_in(&self.traits, tr, None, &mut |t, _| t);
+        let slot = |found: &dyn Fn(&TraitDef, TraitId) -> bool, name: &str| {
+            let mut at = 0;
+            for t in &all {
+                let def = self.trait_def(t.trait_);
+                if found(def, t.trait_) {
+                    return def.members.iter().position(|m| m.name == name).map(|i| at + i);
+                }
+                at += def.members.len();
+            }
+            None
+        };
+        slot(&|def, _| def.name == "Error", "message").or_else(|| slot(&|_, id| Some(id) == self.show_trait, "show"))
+    }
+
     /// The implementation of `trait_` by the declared type of `ty`, with its
     /// trait arguments for `ty`.
     pub fn impl_of(&mut self, ty: Ty, trait_: TraitId) -> Option<(Impl, Vec<Ty>)> {

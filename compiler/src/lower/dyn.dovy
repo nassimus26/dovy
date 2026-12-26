@@ -98,6 +98,23 @@ extend Lower {
         return -1
     }
 
+    // The slot of the member that gives the text of a value held as `dyn`:
+    // `message()` of an error, `show()` of a trait that extends `Show`; -1
+    // for the others.
+    internal fun textSlot(dyn: Type): Int {
+        let of = tys.dynOf(dyn) ?? return -1
+        for t in supersOf(of) {
+            if hir.traits[t.id].name == "Error" {
+                for (i, m) in hir.traits[t.id].members.indexed() {
+                    if m.name == "message" {
+                        return self.dynSlot(dyn, t.id, i)
+                    }
+                }
+            }
+        }
+        return self.dynSlot(dyn, showTrait, 0)
+    }
+
     // The method table of `concrete` for the trait type `dyn`, or null
     // with `gap` set when a member cannot be found yet.
     internal fun vtable(concrete: Type, dyn: Type): Int? {

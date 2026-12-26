@@ -658,18 +658,9 @@ extend FnLower {
             return strLit("<${l.show(t)}>")
         }
         if k == TypeKind.Dyn {
-            // An error shows its message.
-            let tr = l.tys.dynOf(t)
-            var index = -1
-            if tr != null and l.hir.traits[tr.id].name == "Error" {
-                var i = 0
-                for m in l.hir.traits[tr.id].members {
-                    if m.name == "message" and index < 0 {
-                        index = i
-                    }
-                    i += 1
-                }
-            }
+            // An error shows its message, and a value held as a trait that
+            // extends `Show` its own text.
+            let index = l.textSlot(t)
             let fm = l.mty(t)
             if index < 0 or fm == null {
                 // Reached through a type parameter.

@@ -7563,11 +7563,12 @@ fun __toDynValue<T>(x: T): Dynamic {
     comptime if T.kind == Function {
         return Dynamic(x, { "<function>" }, member, item, call)
     }
-    // Nor has a value held as `any Trait`, but an error, its message.
-    comptime if T.kind == Trait and T.name != "any Error" {
+    // Nor has a value held as `any Trait`, but an error, its message, and
+    // one of a trait that extends `Show`.
+    comptime if T.kind == Trait and not T.implements<Show>() {
         return Dynamic(x, { "<${T.name}>" }, member, item, call)
     }
-    comptime if T.kind != Function and (T.kind != Trait or T.name == "any Error") {
+    comptime if T.kind != Function and (T.kind != Trait or T.implements<Show>()) {
         return Dynamic(x, { "$x" }, member, item, call)
     }
     fail("unreachable")

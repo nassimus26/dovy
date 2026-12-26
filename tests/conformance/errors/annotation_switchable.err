@@ -1,19 +1,19 @@
 error: `@Switchable` is written on an annotation that wraps functions
- --> annotation_switchable.dovy:5:1
+ --> annotation_switchable.dovy:8:1
   |
-5 | @Switchable
+8 | @Switchable
   | ^^^^^^^^^^^
   |
 help: what an annotation checks, generates or registers does not depend on the configuration
 error: `@Switchable` takes `default = true` or `default = false`
-  --> annotation_switchable.dovy:14:1
+  --> annotation_switchable.dovy:17:1
    |
-14 | @Switchable(default = "no")
+17 | @Switchable(default = "no")
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 error: `@Switchable` is written on an annotation that wraps functions
-  --> annotation_switchable.dovy:19:1
+  --> annotation_switchable.dovy:22:1
    |
-19 | @Switchable
+22 | @Switchable
    | ^^^^^^^^^^^
    |
 help: what an annotation checks, generates or registers does not depend on the configuration
