@@ -1241,10 +1241,17 @@ impl Cx {
 
     fn self_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
         // Inside a trait, `Self` is a type parameter of that name.
+        let bindings = &self.reflect.bindings;
         if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == "Self") {
-            return Ty::Param(*p);
+            return bindings.iter().find(|(q, _)| q == p).map_or(Ty::Param(*p), |(_, t)| *t);
         }
         match self_adt {
+            // In the expansion of a reflective method, with the type's own
+            // parameters filled in.
+            Some(id) if !bindings.is_empty() => {
+                let (own, bindings) = (self.hir.self_ty(id), bindings.clone());
+                self.hir.subst(own, &bindings)
+            }
             Some(id) => self.hir.self_ty(id),
             None => {
                 self.error(file, node.text_range(), "`Self` means the enclosing type, and there is none here", None);

@@ -6,7 +6,7 @@
 // (whether a callee is closed, which function a trait member is for a
 // type).
 
-import check.{Checker, Body, Expr, afterBodies, remoteDispatch, finishWarnings, lintOpen}
+import check.{Checker, Body, Expr, afterBodies, expandLate, remoteDispatch, finishWarnings, lintOpen}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
@@ -41,7 +41,8 @@ extend Lower {
     // does not know how to find it yet.
     internal fun resolve(f: Int, targs: List<Type>): Target? {
         let def = hir.funcs[f]
-        if def.kind != FuncKind.Member {
+        // The expansion of a trait's default is for one type already.
+        if def.kind != FuncKind.Member or targs.count == 0 {
             return Target(f, targs)
         }
         let tr = def.owner
@@ -132,8 +133,9 @@ extend Lower {
 
     fun closedIn(f0: Int, targs0: List<Type>, depth: Int): Bool {
         let r = resolve(f0, targs0) ?? return false
-        let f = r.func
-        let targs = r.targs
+        let made = ck.expansionOf(r.func, r.targs)
+        let f = if made >= 0 then made else r.func
+        let targs = if made >= 0 then [] else r.targs
         let key = fkey(f, targs)
         let known = closedFns[key]
         if known != null {
@@ -161,7 +163,7 @@ extend Lower {
             closedFns[key] = primitive
             return primitive
         }
-        if isDispatched(f) {
+        if isDispatched(r.func) {
             return false
         }
         var takesFn = false
@@ -598,7 +600,10 @@ extend FnLower {
         while i < body.locals.count {
             if body.locals[i].isSelf {
                 let selfTy = localTys[i]
-                if l.closeMethod(selfTy) != owner or l.inLine(selfTy) {
+                // One that reflects on its type's parameters runs as an
+                // expansion.
+                let close = l.closeMethod(selfTy)
+                if (close != owner and (close < 0 or not l.ck.expands(owner, close))) or l.inLine(selfTy) {
                     return
                 }
                 let me = locals[i]
@@ -886,6 +891,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
         f += 1
     }
+    expandLate(ck)
     lap("check bodies", t)
     t = __monotonicNanos()
     remoteDispatch(ck)

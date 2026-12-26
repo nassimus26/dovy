@@ -6362,6 +6362,10 @@ pub enum BuildError : Error {
 /// `T.kind` (chapter 13.5).
 pub enum TypeKind { Value, Class, Enum, Trait, Primitive, Tuple, Function, Nullable }
 
+/// Who may use a field, in a function that reflects on it:
+/// `field.visibility` (chapter 13.5). `Pub` is as visible as its type.
+pub enum Visibility { Pub, PubRead, Internal, Protected, Private }
+
 // The address of C memory holding a `T`, not counted (chapters 10.8 and
 // 15.2). Only `unsafe` code reads or writes through it, or moves it.
 pub(read) value Ptr<T>() {
