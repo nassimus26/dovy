@@ -11,6 +11,10 @@
 //! [`W`] here, whose value is an address of the module's memory, or for a
 //! string's first word the bytes of a short text.
 //!
+//! The same runtime serves a microcontroller with no operating system
+//! (`thumbv7em-none`, chapter 23.8), whose addresses have 32 bits too: what
+//! it asks of the board is in `board.rs`, in place of `host.rs`.
+//!
 //! There is one thread. Files, sockets, processes and the environment do
 //! not exist: `fs` answers that they are not supported.
 
@@ -26,6 +30,7 @@ mod fiber;
 #[path = "../../dovy_runtime/src/half.rs"]
 mod half;
 mod heap;
+#[cfg_attr(target_arch = "arm", path = "board.rs")]
 mod host;
 mod rc;
 #[path = "../../dovy_runtime/src/search.rs"]
@@ -66,7 +71,12 @@ pub extern "C" fn dovy_rt_main_closed(argc: i32, argv: W, entry: W) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_init() {
     let mut bytes = [0u8; 32];
+    #[cfg(target_arch = "wasm32")]
     host::random(&mut bytes);
+    // A microcontroller has nothing random that every one of them shares:
+    // its hashes are the same each time.
+    #[cfg(not(target_arch = "wasm32"))]
+    bytes.iter_mut().zip(1u8..).for_each(|(b, i)| *b = i.wrapping_mul(0x9d) ^ 0x5a);
     for (i, b) in bytes.chunks_exact(8).enumerate() {
         // Odd, so that no key multiplies a hash to zero.
         // SAFETY: one thread.
@@ -1088,8 +1098,12 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, _a: W, _b: W) {
     let f = fiber::current();
     f.fs_status = 0;
     let text: &[u8] = match op % 1000 {
+        #[cfg(target_arch = "wasm32")]
         TARGET => b"wasm32-unknown-unknown",
+        #[cfg(not(target_arch = "wasm32"))]
+        TARGET => b"thumbv7em-none-eabi",
         CPU_COUNT => b"1",
+        #[cfg(target_arch = "wasm32")]
         ENTROPY => {
             let mut bytes = [0u8; 8];
             host::random(&mut bytes);
@@ -1111,5 +1125,8 @@ pub extern "C" fn dovy_rt_fs_status() -> i64 {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     host::write(2, b"fatal error in the Dovy runtime\n");
-    core::arch::wasm32::unreachable()
+    #[cfg(target_arch = "wasm32")]
+    core::arch::wasm32::unreachable();
+    #[cfg(not(target_arch = "wasm32"))]
+    host::exit(FAILURE_STATUS)
 }

@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Builds for a microcontroller (`thumbv7em-none`, chapter 23.8), run by
+//! QEMU's `mps2-an386`, a Cortex-M4 with no operating system: a program of
+//! `tests/board/`, programs of the conformance suite compared with their
+//! recorded output, and what a program that goes wrong says.
+//!
+//! The target is tested when this `dovy` carries its runtime
+//! (`DOVY_RUNTIME_TARGETS=thumbv7em-none-eabi`) and `ld.lld` and
+//! `qemu-system-arm` are installed; otherwise the test says what it
+//! skipped, or fails when `DOVY_BOARD_REQUIRED` is set.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn build(source: &Path, out: &Path, chip: &str, release: bool) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    c.args(["build", "--target", "thumbv7em-none", "--chip", chip, "-o"]).arg(out);
+    if release {
+        c.arg("--release");
+    }
+    c.arg(source).env("NO_COLOR", "1").output().expect("dovy runs")
+}
+
+fn skipped(why: &str) {
+    assert!(std::env::var_os("DOVY_BOARD_REQUIRED").is_none(), "DOVY_BOARD_REQUIRED is set, but: {why}");
+    eprintln!("skipped: {why}");
+}
+
+/// A directory for the test `name`, or `None` when the target cannot be
+/// built and run here.
+fn ready(name: &str) -> Option<PathBuf> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("empty.dovy");
+    std::fs::write(&source, "fun main() {}\n").unwrap();
+    let o = build(&source, &dir.join("empty"), "mps2-an386", false);
+    if !o.status.success() {
+        let why = text(&o.stderr);
+        assert!(why.contains("carries the runtime for") || why.contains("needs LLVM's"), "{why}");
+        skipped(&why);
+        return None;
+    }
+    if Command::new("qemu-system-arm").arg("--version").output().is_err() {
+        skipped("qemu-system-arm is not installed");
+        return None;
+    }
+    Some(dir)
+}
+
+/// Run `program` in the emulator, for a minute at most: its output, its
+/// errors and its status, which is `None` when it did not end.
+fn emulate(program: &Path) -> (String, String, Option<i32>) {
+    let file = |end: &str| program.with_extension(end);
+    let mut child = Command::new("qemu-system-arm")
+        .args(["-M", "mps2-an386", "-display", "none", "-monitor", "none", "-serial", "none"])
+        .args(["-semihosting-config", "enable=on,target=native", "-kernel"])
+        .arg(program)
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(file("stdout")).unwrap())
+        .stderr(std::fs::File::create(file("stderr")).unwrap())
+        .spawn()
+        .expect("qemu-system-arm runs");
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s.code();
+        }
+        if start.elapsed() > Duration::from_secs(60) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let read = |end: &str| text(&std::fs::read(file(end)).unwrap());
+    (read("stdout"), read("stderr"), status)
+}
+
+#[test]
+fn a_program_runs_on_a_microcontroller() {
+    let Some(dir) = ready("board-hello") else { return };
+    let source = root().join("tests/board/hello.dovy");
+    let want = std::fs::read_to_string(root().join("tests/board/hello.out")).unwrap();
+    for release in [false, true] {
+        let out = dir.join(if release { "hello-release" } else { "hello-dev" });
+        let o = build(&source, &out, "mps2-an386", release);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let (got, err, status) = emulate(&out);
+        assert!(got == want && status == Some(0), "release {release}: {status:?}\n{got}{err}");
+    }
+    // The same program fits a chip one buys.
+    let out = dir.join("hello-stm32");
+    let o = build(&source, &out, "stm32f405", true);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+}
+
+const PROGRAMS: [&str; 20] = [
+    "float_text",
+    "append_parts",
+    "string_append",
+    "strings",
+    "string_api",
+    "string_builder",
+    "sort_strings",
+    "maps",
+    "floats",
+    "traits",
+    "enums",
+    "generics",
+    "classes",
+    "cycles",
+    "collections_weak_cache",
+    "close_failure",
+    "cast_failure",
+    "json",
+    "regex",
+    "sort_radix",
+];
+
+#[test]
+fn conformance_programs_run_on_a_microcontroller() {
+    let Some(dir) = ready("board-suite") else { return };
+    let run = root().join("tests/conformance/run");
+    let mut wrong = Vec::new();
+    for name in PROGRAMS {
+        let out = dir.join(name);
+        let o = build(&run.join(format!("{name}.dovy")), &out, "mps2-an386", false);
+        if !o.status.success() {
+            wrong.push(format!("{name}: {}", text(&o.stderr)));
+            continue;
+        }
+        let status = std::fs::read_to_string(run.join(format!("{name}.status"))).ok();
+        let status: i32 = status.map_or(0, |s| s.trim().parse().unwrap());
+        let failed = run.join(format!("{name}.fail")).exists();
+        let want = std::fs::read_to_string(run.join(format!("{name}.out"))).unwrap();
+        let (got, err, code) = emulate(&out);
+        if got != want || (!failed && code != Some(status)) {
+            wrong.push(format!("{name}: {code:?}\n{got}{err}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+#[test]
+fn a_program_that_goes_wrong_says_so() {
+    let Some(dir) = ready("board-wrong") else { return };
+    for (name, body, says) in [
+        ("index", "let xs = [1, 2, 3]\n    print(xs[xs.count + 4])", "failure: "),
+        ("deep", "print(deep(1))", "stack overflow"),
+        ("memory", "var all: List<Int> = []\n    while true {\n        all.add(1)\n    }", "out of memory"),
+    ] {
+        let source = dir.join(format!("{name}.dovy"));
+        let deep = "fun deep(n: Int): Int = if n == 0 then 0 else deep(n + 1) + n % 7\n";
+        std::fs::write(&source, format!("{deep}\nfun main() {{\n    {body}\n}}\n")).unwrap();
+        let out = dir.join(name);
+        let o = build(&source, &out, "mps2-an386", false);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let (_, err, status) = emulate(&out);
+        assert!(err.contains(says) && status == Some(70), "{name}: {status:?}\n{err}");
+    }
+}

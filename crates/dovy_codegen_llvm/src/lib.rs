@@ -59,7 +59,7 @@ impl Backend for Llvm {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { architectures: vec!["x86_64", "aarch64", "wasm32"], optimizes: true }
+        Capabilities { architectures: vec!["x86_64", "aarch64", "wasm32", "thumbv7em"], optimizes: true }
     }
 
     fn compile(&self, program: &Program, options: &Options) -> Result<Vec<u8>, Error> {
@@ -101,12 +101,18 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
         m.entry_points();
     }
     let ir = m.finish(triple);
-    Ok(if is_wasm(triple) { wasm::rewrite(&ir) } else { ir })
+    Ok(if is_wasm(triple) || is_board(triple) { wasm::rewrite(&ir) } else { ir })
 }
 
 /// Whether the target is WebAssembly with 32-bit addresses (`wasm.rs`).
 fn is_wasm(triple: &Triple) -> bool {
     triple.architecture == target_lexicon::Architecture::Wasm32
+}
+
+/// Whether the target is a microcontroller (chapter 23.8), whose addresses
+/// have 32 bits as WebAssembly's do.
+fn is_board(triple: &Triple) -> bool {
+    matches!(triple.architecture, target_lexicon::Architecture::Arm(_))
 }
 
 // ------------------------------------------------------------------ types
