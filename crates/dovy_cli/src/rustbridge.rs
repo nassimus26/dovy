@@ -780,6 +780,44 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     Ok(())
 }
 
+/// `dovy bind rust CRATE[::module]`: write the package `import rust` makes
+/// for a crate of the project's `[rust-dependencies]` to `out`
+/// (`bindings/<name>` by default), to read it or to start a curated wrapper
+/// from; `import rust` never needs it. Gives what it says when done.
+pub fn bind(module: &str, name: Option<&str>, out: Option<&Path>) -> Result<String, String> {
+    if module.is_empty() || !module.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') {
+        return Err(format!("`{module}` is not a Rust crate or module: write `serde_json` or `regex::bytes`"));
+    }
+    let here = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
+    let root = project_of(&here.join("dovy.toml")).ok_or(
+        "`dovy bind rust` reads the crates of a project: run it in one, with the crate in [rust-dependencies]",
+    )?;
+    let name = name.unwrap_or_else(|| module.rsplit("::").next().unwrap_or(module));
+    let first = name.chars().next().unwrap_or('0');
+    if !(first.is_ascii_alphabetic() || first == '_') || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!("`{name}` cannot name a package: use letters, digits and `_`"));
+    }
+    let out = out.map_or_else(|| PathBuf::from("bindings").join(name), Path::to_path_buf);
+    // A program that only imports it, built beside the project's own builds.
+    let work = root.join("target").join("bind");
+    let file = work.join("bind.dovy");
+    std::fs::create_dir_all(&work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
+    std::fs::write(&file, format!("import rust \"{module}\"\n"))
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    let unit = crate::project::load(Some(&file), crate::targets::current(), &work, &Default::default())?;
+    let shown = format!("<rust \"{module}\">");
+    let made =
+        unit.files.iter().find(|f| f.display == shown).ok_or_else(|| format!("nothing was bound for `{module}`"))?;
+    std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let package = out.join(format!("{name}.dovy"));
+    std::fs::write(&package, &made.text).map_err(|e| format!("cannot write {}: {e}", package.display()))?;
+    let left = made.text.lines().filter(|l| l.starts_with("// - `")).count();
+    Ok(format!(
+        "Wrote {} from the Rust module {module} ({left} not bound, listed at the end of the package)",
+        package.display()
+    ))
+}
+
 /// The bridge's static library as one relocatable object that exports
 /// only the bridge's functions (`dovyrs_*`): its copy of Rust's standard
 /// library, which defines what the Dovy runtime's Rust code also defines

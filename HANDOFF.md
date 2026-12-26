@@ -3610,8 +3610,8 @@ that compares their dumps.
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
    rust-std per target); Windows,
    WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
-   but untested); LTO; `dovy bind
-   rust`. The older `import rust "serde"` line of the errors test
+   but untested); LTO.
+   The older `import rust "serde"` line of the errors test
    `c_import` became an `import java` line, as Rust is now imported.
    State: the second slice is complete and tested (selfhost_rust, on macOS
    and in both build modes); start from "Next" above.
