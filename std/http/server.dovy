@@ -68,6 +68,15 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         }
     }
 
+    // A body that ends with the connection is whole only if TLS says so:
+    // anyone on the way can end a connection.
+    internal fun checkEnd(): Result<Unit, HttpError> {
+        if secure?.isCutShort ?? false {
+            return Err(HttpError(HttpErrorKind.Network, "the connection ended without the end of its TLS data: the body may be cut short"))
+        }
+        return Ok(Unit)
+    }
+
     // Its sending side, for a fiber that does not read it.
     internal fun outlet(): Result<Outlet, HttpError> {
         let t = secure ?? return Ok(Outlet(tcp, null))
@@ -220,6 +229,8 @@ internal class Wire(stream: Connection, internal limit: Int) {
         return Ok(not fill()?)
     }
 
+    internal fun checkEnd(): Result<Unit, HttpError> = stream.checkEnd()
+
     // Everything to the end of the stream.
     internal fun rest(): Result<Bytes, HttpError> {
         while fill()? {
@@ -227,6 +238,7 @@ internal class Wire(stream: Connection, internal limit: Int) {
                 return Err(HttpError(HttpErrorKind.TooLarge, "a body of more than $limit bytes"))
             }
         }
+        checkEnd()?
         return take(pending.count - at)
     }
 

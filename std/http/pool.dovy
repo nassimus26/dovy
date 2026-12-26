@@ -37,6 +37,9 @@ internal class BodyReader(internal wire: Wire, internal length: Int) {
         if length == -2 {
             let piece = wire.some(PIECE)?
             ended = piece == null
+            if ended {
+                wire.checkEnd()?
+            }
             return Ok(piece)
         }
         if length == -1 and (first or left == 0) {
