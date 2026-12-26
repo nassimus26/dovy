@@ -202,8 +202,10 @@ if (navToggle) {
 // Dovy blocks the playground can run get a Run button and can be edited;
 // the code runs on dovy.cc's own hosting, in Dovy's script sandbox
 // (playground.html; the address /demo/play/run). run-snippets.json lists the blocks that run as written
-// (dovy-serve --runnable site/ writes it); the others are marked as
-// needing the compiler.
+// in the server alone (dovy-serve --runnable site/ writes it), and
+// run-snippets-full.json those that run with the full engine beside it
+// (the same command with DOVY_SCRIPT_WORKER set); the others are marked
+// as needing the compiler.
 {
   const blocks = [...document.querySelectorAll(".code-card pre code.dovy")];
   const fnv = (text) => {
@@ -281,7 +283,12 @@ if (navToggle) {
   };
   if (blocks.length && window.fetch && window.TextEncoder && typeof BigInt === "function") {
     const root = (document.querySelector('script[src*="common.js"]').getAttribute("src").match(/^((?:\.\.\/)*)/) || ["", ""])[1];
-    fetch(root + "run-snippets.json").then((r) => r.ok ? r.json() : null).then((m) => {
+    // run-snippets-live.json is there only while the server on dovy.cc has
+    // the full engine: the job that uploads the server puts it after a run
+    // of the full engine on the live site, and takes it away when that run
+    // fails. Without it, run-snippets.json lists what the server runs alone.
+    const list = (name) => fetch(root + name).then((r) => r.ok ? r.json() : null).catch(() => null);
+    list("run-snippets-live.json").then((m) => m && Array.isArray(m.runnable) ? m : list("run-snippets.json")).then((m) => {
       if (!m) return;
       const ok = new Set(m.runnable);
       blocks.forEach((code) => (ok.has(fnv(code.textContent)) ? addRun(code) : markCompiled(code)));

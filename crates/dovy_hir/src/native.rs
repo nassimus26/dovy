@@ -40,6 +40,9 @@ pub const NATIVE: &[Native<'static>] = &[
         facade: "http.compat.requests",
         provided: false,
     },
+    Native { package: "httpx", module: "httpx", library: "http", facade: "http.compat.httpx", provided: false },
+    Native { package: "tomllib", module: "tomllib", library: "toml", facade: "toml.compat.tomllib", provided: false },
+    Native { package: "tomli", module: "tomli", library: "toml", facade: "toml.compat.tomllib", provided: false },
     Native { package: "re", module: "re", library: "Regex", facade: "text.compat.re", provided: false },
     Native { package: "regex", module: "regex", library: "Regex", facade: "text.compat.re", provided: false },
 ];

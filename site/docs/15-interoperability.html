@@ -706,7 +706,7 @@ fun main(): Result&lt;Unit&gt; {
     return Ok(Unit)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 200 {"page":2}</div></div>
-<p>What <code>requests</code> raises in Python is an <code>Err</code> here, so a failed request cannot be missed.</p>
+<p>What <code>requests</code> raises in Python is an <code>Err</code> here, so a failed request cannot be missed. <code>httpx</code> runs on <code>http</code> too, with <code>httpx.Client(baseUrl = "...")</code> and redirects followed only when asked (<code>followRedirects = true</code>), and <code>tomllib.loads</code> runs on <code>toml</code>.</p>
 <p><code>re</code> runs on Dovy's <code>Regex</code>, and a pattern means what it means in Python:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "re"
 
