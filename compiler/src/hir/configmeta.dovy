@@ -450,6 +450,7 @@ class ConfigCollect(c: Collector) {
             p.defStart = tree.starts[nameNode]
             p.defEnd = tree.ends[nameNode]
             p.follows = follows
+            p.library = c.pkgs.names[c.pkgs.pkgOf(written.file)].startsWith("std.")
             meta.props.add(p)
         }
     }

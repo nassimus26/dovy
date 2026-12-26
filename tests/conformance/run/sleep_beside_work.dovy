@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A fiber that sleeps wakes in time while the fiber that took its carrier
 // computes without waiting for anything (chapter 11.1).
 
