@@ -27,7 +27,7 @@ fun projectPython(root: String, graph: Graph, offline: Bool): Result<String, Str
     return toolPython(python, joinPath(joinPath(joinPath(root, "target"), "python"), version))
 }
 
-fun pyFetching(offline: Bool): Fetching {
+internal fun pyFetching(offline: Bool): Fetching {
     let how = Fetching()
     how.offline = offline
     return how
@@ -192,7 +192,7 @@ fun pySpecOf(a: AddRequest): Result<(String, String), String> {
     return Ok((spec.__slice(0, at), asked.trim()))
 }
 
-fun repoName(git: String?): String? {
+internal fun repoName(git: String?): String? {
     var g = git ?? return null
     while g.endsWith("/") {
         g = g.__slice(0, g.byteCount - 1)

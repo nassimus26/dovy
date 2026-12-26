@@ -627,3 +627,92 @@ fn archives_download_over_https_as_dovy_does() {
     // The same bytes in the same place of each cache.
     assert_eq!(tree(&base.join("home-rust/cache/archives")), tree(&base.join("home-dovy/cache/archives")));
 }
+
+/// `dovy add --c` and `dovy remove --c` (12.4): an installed library found
+/// through pkg-config, one built from Git, and what cannot be added, which
+/// leaves the project as it was.
+#[test]
+fn both_compilers_add_and_remove_a_c_library() {
+    if !have("git") || !have("make") || !have("clang") || !have("pkg-config") {
+        eprintln!("skipped: git, make, clang and pkg-config are needed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let exe = dovyc(&base);
+    let pc = format!(
+        "prefix={}/wave\nName: wave\nDescription: waves\nVersion: 1.4\nCflags: -I${{prefix}}/include\nLibs: -L${{prefix}}/lib -lwave\n",
+        base.display()
+    );
+    write_tree(
+        &base,
+        &[
+            ("wave/pc/libwave.pc", pc.as_str()),
+            ("wave/include/wave.h", "int wave(void);\n"),
+            ("mul/mul.h", "long mul(long a, long b);\n"),
+            ("mul/mul.c", "#include \"mul.h\"\nlong mul(long a, long b) { return a * b; }\n"),
+            (
+                "mul/Makefile",
+                "libmul.a: mul.c\n\t$(CC) $(CFLAGS) -c mul.c -o mul.o\n\tar rcs libmul.a mul.o\ninstall: libmul.a\n\tmkdir -p $(PREFIX)/lib $(PREFIX)/include\n\tcp libmul.a $(PREFIX)/lib/\n\tcp mul.h $(PREFIX)/include/\n",
+            ),
+        ],
+    );
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "first"], &["tag", "v0.2.0"]] {
+        let o = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(base.join("mul"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+    }
+    let url = format!("file://{}/mul", base.display());
+    let mut all = Vec::new();
+    for (side, program) in [("rust", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovy", exe)] {
+        let app = base.join(side);
+        let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+        write_tree(&app, &[("dovy.toml", manifest), ("src/main.dovy", "fun main() {\n    print(1)\n}\n")]);
+        let read = |f: &str| std::fs::read_to_string(app.join(f)).unwrap_or_default();
+        let mut seen = Vec::new();
+        let mut step = |args: &[&str]| {
+            let o = Command::new(&program)
+                .args(args)
+                .current_dir(&app)
+                .env("PWD", &app)
+                .env("NO_COLOR", "1")
+                .env("DOVY_HOME", base.join(format!("home-{side}")))
+                .env("PKG_CONFIG_PATH", base.join("wave/pc"))
+                .output()
+                .unwrap();
+            seen.push((args.join(" "), o.status.success(), stderr(&o), read("dovy.toml"), read("dovy.lock")));
+            (o.status.success(), stderr(&o))
+        };
+        let wave = step(&["add", "--c", "libwave@1.2"]);
+        assert!(wave.0 && wave.1.contains("use      import c \"wave.h\""), "{side}: {wave:?}");
+        let line = "libwave = { system = \"libwave\", version = \"1.2\", header = \"wave.h\" }";
+        assert!(read("dovy.toml").contains(line), "{side}: {}", read("dovy.toml"));
+        let mul = step(&["add", "--c", "--git", &url]);
+        assert!(mul.0 && mul.1.contains("Added c mul, from Git, v0.2.0"), "{side}: {mul:?}");
+        assert!(read("dovy.lock").contains("commit"), "{side}: {}", read("dovy.lock"));
+        let before = (read("dovy.toml"), read("dovy.lock"));
+        for args in [
+            &["add", "--c", "libwave"][..],
+            &["add", "c:nosuchlib"],
+            &["add", "--c", "zstd/1.5.6", "--vcpkg"],
+            &["add", "--c", "wave2@1", "--vcpkg"],
+            &["add", "--c", "math", "--header", "nosuch.h"],
+            &["add", "json", "--vcpkg"],
+            &["remove", "--c", "other"],
+        ] {
+            let failed = step(args);
+            assert!(!failed.0, "{side}: {args:?} {}", failed.1);
+            assert_eq!((read("dovy.toml"), read("dovy.lock")), before, "{side}: {args:?}");
+        }
+        assert!(step(&["remove", "--c", "mul"]).0 && !read("dovy.lock").contains("mul"), "{side}");
+        assert!(step(&["remove", "--c", "libwave"]).0 && !read("dovy.toml").contains("wave"), "{side}");
+        all.push(seen);
+    }
+    for (a, b) in all[0].iter().zip(&all[1]) {
+        assert_eq!(a, b);
+    }
+}

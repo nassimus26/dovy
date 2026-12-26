@@ -256,7 +256,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     Ok(())
 }
 
-fn clang() -> String {
+pub fn clang() -> String {
     if let Ok(c) = std::env::var("DOVY_CLANG") {
         return c;
     }
@@ -268,7 +268,7 @@ fn clang() -> String {
     "clang".into()
 }
 
-fn no_clang(e: &std::io::Error) -> String {
+pub fn no_clang(e: &std::io::Error) -> String {
     format!(
         "`import c` reads C headers with clang, which could not be run ({e}); install it: `xcode-select --install` on macOS, `sudo apt install clang` on Debian and Ubuntu, or from llvm.org"
     )

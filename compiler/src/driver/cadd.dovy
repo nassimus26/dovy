@@ -1,0 +1,161 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc add --c` and `dovyc remove --c` (chapters 12.4 and 12.11), as
+// crates/dovy_cli/src/cadd.rs does them.
+
+import fs
+import os
+
+// `dovyc add --c`: what to say. A failure leaves `dovy.toml` and
+// `dovy.lock` as they were.
+internal fun addCDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    if a.git == null and (a.tag != null or a.branch != null or a.rev != null) {
+        return Err("--tag, --branch and --rev go with --git for a C library")
+    }
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let lock = readLockOf(root)
+    let done = cAddEntry(root, tomlPath, text, a, offline)
+    if done is Err {
+        let _ = fs.writeText(tomlPath, text)
+        if lock != null {
+            let _ = writeLockOf(root, lock)
+        } else {
+            let _ = fs.remove(joinPath(root, "dovy.lock"))
+        }
+    }
+    return done
+}
+
+fun cAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offline: Bool): Result<String, String> {
+    var spec = a.repo ?? repoName(a.git) ?? ""
+    if spec.startsWith("c:") {
+        spec = spec.__slice(2, spec.byteCount)
+    }
+    var version: String? = null
+    let at = spec.__find("@", 0)
+    if at >= 0 {
+        version = spec.__slice(at + 1, spec.byteCount).trim()
+        spec = spec.__slice(0, at)
+    }
+    let conan = spec.contains("/")
+    if conan and (a.vcpkg or a.git != null) {
+        return Err("`$spec` is a Conan reference; it goes with no --vcpkg and no --git")
+    }
+    let key = spec.split("/")[0]
+    if key == "" {
+        return Err("name a C library, such as `dovy add --c sqlite3`")
+    }
+    let kind = if a.git != null then "git" else if conan then "conan" else if a.vcpkg then "vcpkg" else "system"
+    if version != null and kind != "system" {
+        return Err("a version is for an installed library, `NAME@1.6`; Conan's is in `NAME/1.6.0`, and a repository takes --tag, --branch or --rev")
+    }
+    var members = [(kind, tomlString(a.git ?? spec))]
+    for (k, v) in [("tag", a.tag), ("branch", a.branch), ("rev", a.rev), ("version", version)] {
+        if v != null {
+            members.add((k, tomlString(v)))
+        }
+    }
+    let was = match parseManifest(text, root) {
+        Ok(m) -> m
+        Err(e) -> return Err(e)
+    }
+    for d in was.cDependencies {
+        if d.key == key {
+            return Err("`$key` is already a C dependency; remove it first with `dovy remove --c $key`")
+        }
+    }
+    cWrite(tomlPath, manifestWith(text, "c-dependencies", rsTomlKey(key), inlineTable(members))?)?
+    let how = pyFetching(offline)
+    let graph = resolveGraph(root, false, how)?
+    var declared: List<CDep> = []
+    for p in graph.packages {
+        declared.addAll(p.manifest.cDependencies)
+    }
+    let libs = cLibraries(root, declared, how)?
+    // The header `import c` names.
+    let bare = if key.startsWith("lib") then key.__slice(3, key.byteCount) else key
+    let given = a.header
+    let tried = if given != null then [given] else ["$key.h", "$bare.h", "$key/$key.h", "$bare/$bare.h"]
+    var header: String? = null
+    for h in tried {
+        if header == null and hasHeader(h, libs.cflags)? {
+            header = h
+        }
+    }
+    if given != null and header == null {
+        return Err("the C library `$key` has no header `$given` that clang finds")
+    }
+    var known = true
+    for u in libs.unverified {
+        if u.1.contains("of `$key` may not be installed") {
+            known = false
+        }
+    }
+    if kind == "system" and not known and header == null {
+        return Err("the C library `$spec` is not installed here: pkg-config does not know it, and clang finds no `${tried[0]}`\nhelp: install it with the system's package manager, or have `dovy` build it: `dovy add --c $spec --vcpkg`, or `--git` with its repository")
+    }
+    let found = header
+    if found != null {
+        members.add(("header", tomlString(found)))
+        cWrite(tomlPath, manifestWith(text, "c-dependencies", rsTomlKey(key), inlineTable(members))?)?
+    }
+    var own = Foreign("c", "", "")
+    for f in parseForeign(readLockOf(root) ?? "")? {
+        if f.kind == "c" and f.name == key {
+            own = f
+        }
+    }
+    let commit = own.commit ?? ""
+    let from = match kind {
+        "git" -> "from Git, ${own.tag ?? commit.__slice(0, min(12, commit.byteCount))}"
+        "conan" -> "${own.version ?? ""} from Conan"
+        "vcpkg" -> "${own.version ?? ""} from vcpkg"
+        else -> "installed on this machine"
+    }
+    let used = if found != null then "import c \"$found\"" else "import c with one of its headers"
+    return Ok("Added c $key, $from\n  use      $used")
+}
+
+fun cWrite(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
+    Ok(_) -> Ok(Unit)
+    Err(e) -> Err("cannot write dovy.toml: ${e.message}")
+}
+
+// Whether clang finds `header` with `flags`.
+fun hasHeader(header: String, flags: List<String>): Result<Bool, String> {
+    var args: List<String> = []
+    args.addAll(flags)
+    args.addAll(["-M", "-x", "c", "-include", header, if WINDOWS then "NUL" else "/dev/null"])
+    return match os.run(clang(), args) {
+        Ok(o) -> Ok(o.success)
+        Err(e) -> Err(noClang(e.message))
+    }
+}
+
+// `dovyc remove --c NAME`: the entry, and its pin in the lock file.
+pub fun removeCDependency(start: String, name: String): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let edited = manifestWithout(text, ["c-dependencies"], name)? ?? return Err("`$name` is not a C dependency")
+    cWrite(tomlPath, edited)?
+    let old = readLockOf(root)
+    if old != null {
+        let locked = parseForeign(old)?
+        let kept = locked.filter { it.kind != "c" or it.name != name }
+        let new = writeLock(parseLock(old)?, writeForeign(kept))
+        if new != old {
+            writeLockOf(root, new)?
+        }
+    }
+    return Ok("Removed c $name")
+}

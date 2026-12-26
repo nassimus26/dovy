@@ -226,7 +226,7 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 |---|---|
 | `dovy add github.com/acme/orm@0.9` | Add a dependency, resolve and update the lock file. `--branch`, `--rev`, `--tag`, `--dir`, `--dev`, `--features` and `--optional` select the other forms |
 | `dovy add json`, `dovy add json@1.2` | Add a package of the registry; without a requirement, the newest published version's line. `--registry` names another registry |
-| `dovy add --c sqlite3`, `--python pandas`, `--rust serde_json`, `--java g:a:v`, `--js chart.js` | Add a foreign library in one step, also written `py:pandas`, `rust:serde_json`: the entry, the interpreter or toolchain it needs, the lock, the build or install, and its typed bindings (12.11). A library with a native Dovy replacement adds that instead ([15.10](15-interop.md#1510-native-dovy-libraries-first)). `dovy remove --python pandas` and the others undo it |
+| `dovy add --c sqlite3`, `--python pandas`, `--rust serde_json`, `--java g:a:v`, `--js chart.js` | Add a foreign library in one step, also written `py:pandas`, `rust:serde_json`: the entry, the interpreter or toolchain it needs, the lock, the build or install, and its typed bindings (12.11). A library with a native Dovy replacement adds that instead ([15.10](15-interop.md#1510-native-dovy-libraries-first)). `dovy remove --python pandas` and the others undo it. For C: an installed library (`--c libpng@1.6`), `--c sqlite3 --vcpkg`, Conan's `--c zstd/1.5.6`, or `--c --git URL`, with `--header` when the header is not named as the library |
 | `dovy search json parser` | Search the registry by name, keyword and description |
 | `dovy remove orm` | Remove it |
 | `dovy update`, `dovy update orm` | Move to the newest versions the requirements allow, and follow branches |
@@ -582,7 +582,7 @@ Each foreign dependency is resolved for every target the build asks for, and the
   - Builds from Git and archives run without network on Linux and macOS.
   - Python: `[python] version = "3.13"` pins a relocatable CPython, downloaded once and locked with its hash per target. A release build ships it next to the executable, so the machine it runs on needs no Python. `"system"` uses the installed one.
   - `[python-dependencies]` installs wheels with uv into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.
-  - Not yet: `dovy audit`, Java, Rust and JavaScript dependencies, `dovy add --c`, `--java` and `--js`, and `native` on entries other than those of `[python-dependencies]` (15.10).
+  - Not yet: `dovy audit`, Java and JavaScript dependencies, `dovy add --java` and `--js`, and `native` on entries other than those of `[python-dependencies]` (15.10).
 
 
 ---

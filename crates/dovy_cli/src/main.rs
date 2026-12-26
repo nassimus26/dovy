@@ -7,6 +7,7 @@ mod api;
 mod apikey;
 mod bench;
 mod cachelock;
+mod cadd;
 mod cbom;
 mod cbuild;
 mod changed;
@@ -208,6 +209,9 @@ enum Command {
         /// A package of `[python-dependencies]`.
         #[arg(long, conflicts_with_all = ["go", "rust"])]
         python: bool,
+        /// A library of `[c-dependencies]`.
+        #[arg(long, conflicts_with_all = ["go", "rust", "python"])]
+        c: bool,
     },
     /// Run the project's Python in its own environment: a prompt, a script
     /// or a module, as `dovy python -m pip list` (chapter 15.3).
@@ -714,7 +718,9 @@ fn command(cli: Cli) -> ExitCode {
             Ok(status) => Ok(ExitCode::from(status.clamp(0, 255) as u8)),
             Err(e) => done(Err(e)),
         },
-        Command::Remove { name, go, rust, python } => done(if python {
+        Command::Remove { name, go, rust, python, c } => done(if c {
+            deps::remove_c(&name)
+        } else if python {
             deps::remove_python(&name, cli.offline)
         } else if go {
             deps::remove_go(&name)

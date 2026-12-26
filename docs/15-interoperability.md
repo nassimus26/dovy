@@ -435,6 +435,17 @@ duckdb  = { git = "github.com/duckdb/duckdb", tag = "v1.1.3", build = "cmake", h
 png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", dnf = "libpng-devel" } }
 ```
 
+`dovy add --c` writes such a line, finds or builds the library, and prints the import to use:
+
+```text
+$ dovy add --c libpng@1.6                        # installed on this machine
+$ dovy add --c sqlite3 --vcpkg                   # built by vcpkg
+$ dovy add --c zstd/1.5.6                        # from Conan
+$ dovy add --c --git https://github.com/madler/zlib --tag v1.3.1
+```
+
+`--header` names the header when it is not called after the library, and `dovy remove --c sqlite3` takes the library out again.
+
 C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in `dovy.lock`. Variadic functions (`printf`), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.
 
 ## Calling Rust
