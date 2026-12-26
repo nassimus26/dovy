@@ -3590,8 +3590,9 @@ that compares their dumps.
    interop for `wasm32-web`). Done, the same in both compilers:
    `[rust-dependencies]` (Cargo's keys, copied into the bridge crate's
    `Cargo.toml` with paths made absolute) and `[rust] version` (`system`,
-   the installed release, or rustup's for now: see the decision of
-   2026-12-20); `dovy add --rust` / `rust:<crate>` (`cargo add` in a
+   the installed release, or one in `~/.dovy/cache/rust`, which
+   `fetched`/`rsFetched` downloads: rustc, cargo and rust-std, pinned by
+   the hash of the release's index; rustup is not used); `dovy add --rust` / `rust:<crate>` (`cargo add` in a
    scratch crate finds the version, the entry is written in a fixed key
    order, the toolchain pinned, the graph resolved) and `dovy remove
    --rust`; `Cargo.lock` kept as `rust` entries of `dovy.lock`; the
@@ -3631,9 +3632,7 @@ that compares their dumps.
    beside it. To test on Linux from the Mac: `rust:1-alpine`, offline, with
    the Cargo registry mounted and a writable copy of the sources (no
    `clang` there, so no release builds);
-   the toolchain downloaded into
-   `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
-   rust-std per target); Windows,
+   Windows,
    WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
    but untested); LTO.
    The older `import rust "serde"` line of the errors test

@@ -142,14 +142,16 @@ fn tool(name: &str) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// The toolchain a build uses: its `cargo` and `rustc`, maybe run through
-/// rustup for a pinned release, and its version.
+/// The toolchain a build uses: its `cargo` and `rustc`, the installed ones
+/// or a release in `dovy`'s cache, and its version.
 pub struct Toolchain {
     cargo: PathBuf,
     rustc: PathBuf,
-    /// `rustup run <release>` before each command, for a pinned release
-    /// that is not the installed one.
-    rustup: Option<(PathBuf, String)>,
+    /// Its `rustdoc`, for a release in the cache, whose `cargo` has to be
+    /// told which compiler is its own.
+    rustdoc: Option<PathBuf>,
+    /// The machine it runs on, as Rust names it.
+    host: String,
     pub version: String,
 }
 
@@ -158,27 +160,37 @@ impl Toolchain {
     /// build scripts and procedural macros run with it, so it has no
     /// network and, on macOS, writes only there (12.11).
     fn confined_cargo(&self, dir: &Path) -> Command {
-        let open = self.cargo();
-        let mut c = crate::cbuild::sandboxed(Path::new(open.get_program()), dir, &cargo_state());
-        c.args(open.get_args());
-        c
-    }
-    fn command(&self, which: &Path) -> Command {
-        match &self.rustup {
-            Some((rustup, release)) => {
-                let mut c = Command::new(rustup);
-                c.arg("run").arg(release).arg(which.file_name().unwrap_or(which.as_os_str()));
-                c
-            }
-            None => Command::new(which),
-        }
+        self.with_own(crate::cbuild::sandboxed(&self.cargo, dir, &cargo_state()))
     }
     fn cargo(&self) -> Command {
-        self.command(&self.cargo)
+        self.with_own(Command::new(&self.cargo))
+    }
+    fn with_own(&self, mut c: Command) -> Command {
+        if let Some(rustdoc) = &self.rustdoc {
+            c.env("RUSTC", &self.rustc).env("RUSTDOC", rustdoc);
+        }
+        c
     }
     fn rustc(&self) -> Command {
-        self.command(&self.rustc)
+        Command::new(&self.rustc)
     }
+    /// Whether Cargo has to be told that it builds for `triple`.
+    fn cross(&self, triple: &str) -> bool {
+        !same_machine(&self.host, triple)
+    }
+    /// Where the standard library of `triple` is, when it is there.
+    fn std_dir(&self, triple: &str) -> Option<PathBuf> {
+        let o = self.rustc().args(["--print", "target-libdir", "--target", triple]).output().ok()?;
+        let dir = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+        (o.status.success() && dir.is_dir()).then_some(dir)
+    }
+}
+
+/// Whether two triples name one machine: a Linux distribution gives its
+/// own Rust a vendor of its own (`aarch64-alpine-linux-musl`).
+fn same_machine(a: &str, b: &str) -> bool {
+    let ends = |t: &str| (t.split('-').next().map(str::to_string), t.split('-').next_back().map(str::to_string));
+    a == b || (a.contains("-linux-") && b.contains("-linux-") && ends(a) == ends(b))
 }
 
 /// The files with which Cargo locks its cache and notes what it used, which
@@ -192,75 +204,231 @@ fn cargo_state() -> Vec<PathBuf> {
 }
 
 fn missing() -> String {
-    "`import rust` needs a Rust toolchain (cargo and rustc), which was not found; install it from https://rustup.rs, or name them with DOVY_CARGO and DOVY_RUSTC".into()
+    "`[rust] version = \"system\"` uses the installed Rust (cargo and rustc), which was not found; pin a release, such as `version = \"1.100.1\"`, for `dovy` to fetch it, or name them with DOVY_CARGO and DOVY_RUSTC".into()
 }
 
-/// The release of a `rustc -V` line: `1.97.0`.
-fn release_of(line: &str) -> String {
-    line.split_whitespace().nth(1).unwrap_or("").to_string()
+/// The release `dovy` fetches when no Rust is installed and none is pinned.
+const RELEASE: &str = "1.100.1";
+
+/// Where Rust's releases are; `RUSTUP_DIST_SERVER` names a mirror, as for
+/// rustup.
+const DIST: &str = "https://static.rust-lang.org";
+
+/// The kind of the lock file's entry for the toolchain.
+const TOOLCHAIN: &str = "toolchain";
+
+/// Whether the release `version` is what `[rust] version = "pin"` asks for:
+/// `1.90` is any `1.90.x`.
+fn fits(version: &str, pin: &str) -> bool {
+    version == pin || version.strip_prefix(pin).is_some_and(|r| r.starts_with('.'))
 }
 
-/// The toolchain for `[rust] version`: `"system"` (or none) is the
-/// installed one; a release is the installed one when it is that release,
-/// else the one rustup has or installs, with the standard library of
-/// `triple`.
-pub fn toolchain(pinned: Option<&str>, triple: &str) -> Result<Toolchain, String> {
-    let cargo = tool("cargo").ok_or_else(missing)?;
-    let rustc = tool("rustc").ok_or_else(missing)?;
-    let installed = Toolchain { cargo, rustc, rustup: None, version: String::new() };
-    let line = run(installed.rustc().arg("-V"), "`rustc -V`")?;
-    let system = release_of(&line);
-    let mut chosen = installed;
-    match pinned {
-        None | Some("system") => chosen.version = system,
-        Some(v) if v == system => chosen.version = system,
-        Some(v) => {
-            let Some(rustup) = tool("rustup") else {
-                return Err(format!(
-                    "[rust] version pins Rust {v}, but the installed toolchain is {system} and rustup, which would fetch {v}, was not found; set `version = \"system\"` or `\"{system}\"`"
-                ));
+/// The toolchain for `[rust] version`: `"system"` is the installed one; a
+/// release is the installed one when it is that release, else the one in
+/// `dovy`'s cache, fetched when it is not there; none is the installed one
+/// when there is one. It has the standard library of `triple`. A release
+/// that is fetched is recorded in the lock file of the project at `root`.
+pub fn toolchain(pinned: Option<&str>, triple: &str, root: Option<&Path>) -> Result<Toolchain, String> {
+    let installed = match (tool("cargo"), tool("rustc")) {
+        (Some(cargo), Some(rustc)) => {
+            let text = run(Command::new(&rustc).arg("-vV"), "`rustc -vV`")?;
+            let field = |k: &str| {
+                text.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).unwrap_or_default()
             };
-            let has = Command::new(&rustup).args(["run", v, "rustc", "-V"]).output().is_ok_and(|o| o.status.success());
-            if !has {
-                if crate::OFFLINE.get().copied().unwrap_or(false) {
-                    return Err(format!("Rust {v} is not installed, and --offline does not fetch it"));
-                }
-                run(
-                    Command::new(&rustup).args(["toolchain", "install", v, "--profile", "minimal", "--no-self-update"]),
-                    &format!("fetching Rust {v}"),
-                )?;
-            }
-            chosen.rustup = Some((rustup, v.to_string()));
-            chosen.version = v.to_string();
+            Some(Toolchain { cargo, rustc, rustdoc: None, host: field("host:"), version: field("release:") })
         }
-    }
+        _ => None,
+    };
+    let locked = root.and_then(|r| locked_release(r, pinned.unwrap_or(RELEASE)));
+    let own = |release: &str| {
+        let (tc, sum) = fetched(release, locked.as_ref(), triple)?;
+        if let Some(r) = root {
+            keep_release(r, &tc.version, &sum)?;
+        }
+        Ok::<_, String>(tc)
+    };
+    let mut chosen = match (pinned, installed) {
+        (Some("system"), None) => return Err(missing()),
+        (None | Some("system"), Some(tc)) => tc,
+        (Some(v), Some(tc)) if fits(&tc.version, v) && locked.as_ref().is_none_or(|(l, _)| *l == tc.version) => tc,
+        (v, _) => own(v.unwrap_or(RELEASE))?,
+    };
     let minor: u32 = chosen.version.split('.').nth(1).and_then(|m| m.parse().ok()).unwrap_or(0);
     if !chosen.version.starts_with("1.") || minor < MIN_MINOR {
         return Err(format!("`import rust` needs Rust 1.{MIN_MINOR} or newer; the toolchain is {}", chosen.version));
     }
-    // The standard library of a target other than the host's.
-    if crate::targets::cross() {
-        let rustup = chosen.rustup.as_ref().map(|(r, _)| r.clone()).or_else(|| tool("rustup"));
-        let has_std = chosen
-            .rustc()
-            .args(["--print", "target-libdir", "--target", triple])
-            .output()
-            .ok()
-            .and_then(|o| o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string()))
-            .is_some_and(|d| Path::new(&d).is_dir());
-        if !has_std {
-            let Some(rustup) = rustup else {
-                return Err(format!(
-                    "the Rust standard library for `{triple}` is not installed, and rustup, which would fetch it, was not found"
-                ));
-            };
-            run(
-                Command::new(&rustup).args(["target", "add", "--toolchain", &chosen.version, triple]),
-                &format!("fetching Rust's standard library for {triple}"),
-            )?;
-        }
+    // The installed one may lack the standard library of another target:
+    // the same release from the cache has it, and the machine stays as it is.
+    if chosen.cross(triple) && chosen.std_dir(triple).is_none() {
+        let version = chosen.version.clone();
+        chosen = own(&version).map_err(|e| {
+            format!(
+                "the installed Rust {version} has no standard library for `{triple}`, and dovy cannot fetch it: {e}"
+            )
+        })?;
     }
     Ok(chosen)
+}
+
+/// The release the lock file of the project at `root` holds for `pin`, and
+/// the hash of its index.
+fn locked_release(root: &Path, pin: &str) -> Option<(String, String)> {
+    let foreign = dovy_pkg::lock::parse_foreign(&crate::lockfile::read(root)?).ok()?;
+    let f = foreign.into_iter().find(|f| f.kind == TOOLCHAIN && f.name == "rust")?;
+    let version = f.version.filter(|v| fits(v, pin))?;
+    Some((version, f.sha256?))
+}
+
+/// Record the release `version` in the lock file of the project at `root`.
+fn keep_release(root: &Path, version: &str, sum: &str) -> Result<(), String> {
+    let old = crate::lockfile::read(root).unwrap_or_else(|| dovy_pkg::lock::HEADER.to_string());
+    let mut foreign: Vec<_> =
+        dovy_pkg::lock::parse_foreign(&old)?.into_iter().filter(|f| f.kind != TOOLCHAIN || f.name != "rust").collect();
+    foreign.push(dovy_pkg::lock::Foreign {
+        kind: TOOLCHAIN.into(),
+        name: "rust".into(),
+        source: format!("{DIST}/dist"),
+        version: Some(version.into()),
+        sha256: Some(sum.into()),
+        ..Default::default()
+    });
+    let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
+    if new != old {
+        crate::lockfile::write(root, &new)?;
+    }
+    Ok(())
+}
+
+/// The triple of this machine's own Rust: a static `dovy` made for musl
+/// also runs where the C library is glibc.
+fn rust_host() -> String {
+    let own = crate::targets::host_triple();
+    let arch = own.split('-').next().unwrap_or("");
+    if own.ends_with("-linux-musl") && !Path::new(&format!("/lib/ld-musl-{arch}.so.1")).exists() {
+        return own.replace("-musl", "-gnu");
+    }
+    own.to_string()
+}
+
+/// A Rust release in `dovy`'s cache, `~/.dovy/cache/rust/<version>-<host>`,
+/// with the standard library of `triple`, and the hash of the release's
+/// index. What is missing is downloaded from Rust's own server: the index of
+/// the release, which has to be the one the lock file names, holds the hash
+/// of every archive.
+fn fetched(release: &str, locked: Option<&(String, String)>, triple: &str) -> Result<(Toolchain, String), String> {
+    let _held = crate::cachelock::hold();
+    let host = rust_host();
+    let cache = dovy_pkg::resolve::dovy_home().join("cache");
+    let store = cache.join("rust");
+    let exe = |n: &str| if cfg!(windows) { format!("{n}.exe") } else { n.to_string() };
+    let std_of = |dir: &Path, t: &str| dir.join("lib").join("rustlib").join(t).join("lib");
+    let made = |dir: &Path, version: &str| Toolchain {
+        cargo: dir.join("bin").join(exe("cargo")),
+        rustc: dir.join("bin").join(exe("rustc")),
+        rustdoc: Some(dir.join("bin").join(exe("rustdoc"))),
+        host: host.clone(),
+        version: version.to_string(),
+    };
+    let sum_of = |dir: &Path| std::fs::read_to_string(dir.join(".index")).ok().map(|s| s.trim().to_string());
+    let version = locked.map_or(release, |(v, _)| v.as_str());
+    let dir = store.join(format!("{version}-{host}"));
+    if let Some(sum) = sum_of(&dir)
+        && locked.is_none_or(|(_, l)| *l == sum)
+        && std_of(&dir, triple).is_dir()
+    {
+        return Ok((made(&dir, version), sum));
+    }
+    if crate::OFFLINE.get().copied().unwrap_or(false) {
+        return Err(format!("Rust {version} for {triple} is not in dovy's cache, and --offline does not fetch it"));
+    }
+
+    let server = std::env::var("RUSTUP_DIST_SERVER").ok().filter(|s| !s.trim().is_empty());
+    let server = server.as_deref().unwrap_or(DIST).trim_end_matches('/');
+    let url = format!("{server}/dist/channel-rust-{version}.toml");
+    dovy_pkg::archive::forget(&url, &cache);
+    let (bytes, sum) = dovy_pkg::archive::fetch(&url, &cache, false).map_err(|e| format!("Rust {version}: {e}"))?;
+    dovy_pkg::archive::forget(&url, &cache);
+    let sum = sum.trim_start_matches("sha256:").to_string();
+    if let Some((_, l)) = locked
+        && *l != sum
+    {
+        return Err(format!("the index of Rust {version} has the SHA-256 {sum}, but dovy.lock says {l}"));
+    }
+    let index: toml::Table =
+        String::from_utf8_lossy(&bytes).parse().map_err(|e| format!("the index of Rust {version}: {e}"))?;
+    let package = |name: &str| index.get("pkg").and_then(|p| p.get(name));
+    let version = package("rust")
+        .and_then(|p| p.get("version"))
+        .and_then(|v| v.as_str())
+        .and_then(|v| v.split(' ').next())
+        .filter(|v| fits(v, version))
+        .ok_or_else(|| format!("{url} is not the index of Rust {version}"))?
+        .to_string();
+    let dir = store.join(format!("{version}-{host}"));
+    let ready = sum_of(&dir).is_some_and(|s| s == sum);
+
+    // Made beside its place, which it takes once it is complete.
+    let staging = store.join(format!(".{version}-{host}.partial"));
+    let _ = std::fs::remove_dir_all(&staging);
+    let root = if ready { dir.clone() } else { staging.join("rust") };
+    let mut parts: Vec<(&str, &str)> = Vec::new();
+    if !ready {
+        parts.extend([("rustc", host.as_str()), ("cargo", host.as_str()), ("rust-std", host.as_str())]);
+    }
+    if triple != host && !std_of(&root, triple).is_dir() {
+        parts.push(("rust-std", triple));
+    }
+    let install = || -> Result<(), String> {
+        for (name, target) in parts {
+            let part = package(name).and_then(|p| p.get("target")).and_then(|t| t.get(target));
+            let text = |k: &str| part.and_then(|p| p.get(k)).and_then(|v| v.as_str());
+            let (Some(from), Some(hash)) = (text("url"), text("hash")) else {
+                return Err(match name {
+                    "rust-std" => format!("Rust {version} has no standard library for `{target}`"),
+                    _ => format!("Rust {version} has no `{name}` for this machine ({target})"),
+                });
+            };
+            let from = from.replacen(DIST, server, 1);
+            eprintln!("Downloading {from}");
+            let (bytes, got) = dovy_pkg::archive::fetch(&from, &cache, false)?;
+            dovy_pkg::archive::forget(&from, &cache);
+            if got != format!("sha256:{hash}") {
+                return Err(format!("{from} has the checksum {got}, but Rust's index says sha256:{hash}"));
+            }
+            let unpacked = staging.join("part");
+            let _ = std::fs::remove_dir_all(&unpacked);
+            dovy_pkg::archive::unpack(&from, &bytes, &unpacked)?;
+            let inner = if name == "rust-std" { format!("rust-std-{target}") } else { name.to_string() };
+            merge_tree(&unpacked.join(inner), &root).map_err(|e| format!("cannot install {from}: {e}"))?;
+        }
+        if !ready {
+            std::fs::write(root.join(".index"), &sum)
+                .and_then(|()| match std::fs::remove_dir_all(&dir) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                    _ => std::fs::rename(&root, &dir),
+                })
+                .map_err(|e| format!("cannot write {}: {e}", dir.display()))?;
+        }
+        Ok(())
+    };
+    let done = install();
+    let _ = std::fs::remove_dir_all(&staging);
+    done.map(|()| (made(&dir, &version), sum))
+}
+
+/// Move what is under `from` into `to`, their common directories merged.
+fn merge_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() && dest.is_dir() {
+            merge_tree(&entry.path(), &dest)?;
+        } else {
+            std::fs::rename(entry.path(), &dest)?;
+        }
+    }
+    Ok(())
 }
 
 fn run(cmd: &mut Command, what: &str) -> Result<String, String> {
@@ -564,13 +732,13 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         }
     }
 
-    let tc = toolchain(pinned.as_deref(), triple).map_err(wrap)?;
+    let tc = toolchain(pinned.as_deref(), triple, root.as_deref()).map_err(wrap)?;
     let dir = unit.out_dir.join("rust");
     let bridge = dir.join("bridge");
     let target_dir = dir.join("target");
     let gen_dir = dir.join("gen");
     let offline = crate::OFFLINE.get().copied().unwrap_or(false);
-    let cross = crate::targets::cross();
+    let cross = tc.cross(triple);
     let cargo_cmd = |args: &[&str]| {
         let mut c = tc.cargo();
         c.args(args).current_dir(&bridge).env("CARGO_TARGET_DIR", &target_dir).env_remove("RUSTFLAGS");
@@ -1047,7 +1215,7 @@ pub fn add_rust(root: &Path, a: &AddRust, offline: bool) -> Result<String, Strin
     let doc: toml::Table = text.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
     let pinned = doc.get("rust").and_then(|g| g.get("version")).and_then(|v| v.as_str()).map(str::to_string);
     let triple = crate::targets::current();
-    let tc = toolchain(pinned.as_deref(), triple)?;
+    let tc = toolchain(pinned.as_deref(), triple, Some(root))?;
     let (name, req) = match a.spec.as_deref() {
         Some(s) => match s.split_once('@') {
             Some((n, r)) => (Some(n.to_string()), Some(r.to_string())),
@@ -1247,13 +1415,13 @@ pub fn remove_rust(root: &Path, name: &str) -> Result<String, String> {
         let tc = manifest(root)
             .ok()
             .and_then(|(v, deps)| (!deps.is_empty()).then_some(v))
-            .map(|v| toolchain(v.as_deref(), crate::targets::current()));
+            .map(|v| toolchain(v.as_deref(), crate::targets::current(), Some(root)));
         match tc {
             Some(Ok(tc)) => {
                 let _ = resolve(root, &tc, true);
             }
             _ => {
-                let kept: Vec<_> = foreign.into_iter().filter(|f| f.kind != "rust").collect();
+                let kept: Vec<_> = foreign.into_iter().filter(|f| f.kind != "rust" && f.kind != TOOLCHAIN).collect();
                 let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&lock)?, &kept);
                 crate::lockfile::write(root, &new)?;
             }

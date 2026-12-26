@@ -1016,3 +1016,138 @@ fn both_compilers_make_generic_types_at_their_uses() {
     }
     assert_eq!(seen[0], seen[1], "the bindings and errors of dovy, then dovyc");
 }
+
+/// A server of Rust releases under `at`, whose release 1.98.7 is made of the
+/// installed tools: its index, and an archive for each part.
+fn rust_server(at: &Path) {
+    let host = stdout(&Command::new("rustc").arg("-vV").output().unwrap());
+    let host = host.lines().find_map(|l| l.strip_prefix("host: ")).unwrap().to_string();
+    let found = |tool: &str| {
+        let o = Command::new("sh").arg("-c").arg(format!("command -v {tool}")).output().unwrap();
+        stdout(&o).trim().to_string()
+    };
+    let dist = at.join("dist");
+    let mut index =
+        String::from("manifest-version = \"2\"\n\n[pkg.rust]\nversion = \"1.98.7 (0123456789 2026-08-20)\"\n");
+    let std_part = format!("rust-std-{host}");
+    let script = |tool: &str| format!("#!/bin/sh\nexec '{}' \"$@\"\n", found(tool));
+    for (package, inner, files) in [
+        ("rustc", "rustc", vec![("bin/rustc".to_string(), script("rustc")), ("bin/rustdoc".into(), script("rustdoc"))]),
+        ("cargo", "cargo", vec![("bin/cargo".into(), script("cargo"))]),
+        ("rust-std", &std_part, vec![(format!("lib/rustlib/{host}/lib/libstd.rlib"), String::new())]),
+    ] {
+        let top = format!("{package}-1.98.7-{host}");
+        for (file, text) in files {
+            let path = dist.join(&top).join(inner).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            assert!(Command::new("chmod").arg("755").arg(&path).status().unwrap().success());
+        }
+        let archive = format!("{top}.tar.gz");
+        let made = Command::new("tar").args(["-czf", &archive, &top]).current_dir(&dist).status().unwrap();
+        assert!(made.success());
+        let hash = dovy_pkg::hex_digest(&std::fs::read(dist.join(&archive)).unwrap());
+        index.push_str(&format!(
+            "\n[pkg.{package}.target.{host}]\navailable = true\nurl = \"https://static.rust-lang.org/dist/{archive}\"\nhash = \"{hash}\"\n"
+        ));
+    }
+    for name in ["1.98", "1.98.7"] {
+        std::fs::write(dist.join(format!("channel-rust-{name}.toml")), &index).unwrap();
+    }
+}
+
+/// The release `[rust] version` pins comes into `dovy`'s cache, checked, and
+/// into the lock file, whether Rust is installed or not.
+#[test]
+fn both_compilers_fetch_the_pinned_rust() {
+    if !have_cargo() {
+        eprintln!("skipped: Cargo is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let server = base.join("server");
+    rust_server(&server);
+    let url = format!("file://{}", server.display());
+    let mut seen = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        let home = base.join(format!("home-{side}"));
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust]\nversion = \"1.98\"\n\n[rust-dependencies]\ntextkit = { path = \"textkit\" }\n",
+                ),
+                ("textkit/Cargo.toml", TEXTKIT_TOML),
+                ("textkit/src/lib.rs", TEXTKIT_RS),
+                ("src/main.dovy", "import rust \"textkit\"\n\nfun main() {\n    print(textkit.shout(\"hi\"))\n}\n"),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let build = |home: &Path, more: &[&str], server: &str| {
+            let _ = std::fs::remove_dir_all(app.join("target"));
+            let mut args = vec!["build", ".", "-o", exe.to_str().unwrap()];
+            args.extend(more);
+            let mut c = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(&dovyc) };
+            c.args(&args)
+                .current_dir(&app)
+                .env("NO_COLOR", "1")
+                .env("DOVY_HOME", home)
+                .env("RUSTUP_DIST_SERVER", server);
+            if side == "dovy" {
+                c.arg("--std").arg(root().join("std"));
+                c.arg("--prelude").arg(root().join("crates/dovy_hir/src")).arg("--runtime").arg(&runtime);
+            }
+            c.output().unwrap()
+        };
+        let o = build(&home, &[], &url);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        assert_eq!(stderr(&o).matches("Downloading file://").count(), 3, "{side}: {}", stderr(&o));
+        assert_eq!(stdout(&Command::new(&exe).output().unwrap()), "HI\n", "{side}");
+        let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+        assert!(lock.contains("\"toolchain\"") && lock.contains("\"1.98.7\""), "{side}: {lock}");
+        // One release, and neither its archives nor what it was made from.
+        let kept: Vec<_> = std::fs::read_dir(home.join("cache/rust")).unwrap().flatten().collect();
+        assert_eq!(kept.len(), 1, "{side}: {kept:?}");
+        assert_eq!(std::fs::read_dir(home.join("cache/archives")).unwrap().count(), 0, "{side}");
+
+        // From the cache, with no server.
+        let o = build(&home, &["--offline"], "file:///nowhere");
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+
+        // Another machine: nothing is fetched offline, and the release has
+        // to be the one the lock file names.
+        let other = base.join(format!("other-{side}"));
+        let offline = stderr(&build(&other, &["--offline"], &url));
+        assert!(offline.contains("Rust 1.98.7 for ") && offline.contains("--offline"), "{side}: {offline}");
+        let index = server.join("dist/channel-rust-1.98.7.toml");
+        let good = std::fs::read_to_string(&index).unwrap();
+        std::fs::write(&index, format!("{good}\n# changed\n")).unwrap();
+        let changed = stderr(&build(&other, &[], &url));
+        assert!(changed.contains("the index of Rust 1.98.7 has the SHA-256 "), "{side}: {changed}");
+        std::fs::write(&index, &good).unwrap();
+
+        // An archive that is not the one the index names is not installed.
+        let cargo = std::fs::read_dir(server.join("dist"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.to_string_lossy().ends_with(".tar.gz")
+                    && p.file_name().unwrap().to_string_lossy().starts_with("cargo-")
+            })
+            .unwrap();
+        let whole = std::fs::read(&cargo).unwrap();
+        std::fs::write(&cargo, &whole[..whole.len() - 1]).unwrap();
+        let cut = stderr(&build(&other, &[], &url));
+        std::fs::write(&cargo, &whole).unwrap();
+        assert!(cut.contains("but Rust's index says sha256:"), "{side}: {cut}");
+        assert_eq!(std::fs::read_dir(other.join("cache/rust")).map_or(0, |d| d.count()), 0, "{side}");
+        seen.push((lock, offline, changed, cut));
+    }
+    assert_eq!(seen[0], seen[1], "dovy, then dovyc");
+}
