@@ -24,7 +24,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261226more">
+<link rel="stylesheet" href="style.css?v=20261226btn">
 <link rel="stylesheet" href="ecosystem.css?v=20261218d6">
 <link rel="stylesheet" href="interop.css?v=20261215e">
 <link rel="stylesheet" href="faq.css?v=20261216b">
@@ -102,7 +102,7 @@
    "name": "Is Dovy ready for production?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Not yet: Dovy is before 1.0. The whole language compiles and runs natively, with a debugger, IDE plugins and a compiler written in Dovy itself, and the Ecosystem products are being built to prove it on real workloads. The roadmap shows what works today."
+    "text": "Not yet: Dovy is at 0.x, on its way to 0.6, the version ready for everyday use. The whole language compiles and runs natively, with a debugger, IDE plugins and a compiler written in Dovy itself, and the Ecosystem products are being built to prove it on real workloads. The roadmap shows what works today."
    }
   },
   {
@@ -126,7 +126,7 @@
    "name": "Is Dovy memory-safe?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Yes, in code without unsafe. An index out of range and an integer overflow stop the computation; use after free cannot be written, because references are counted and there is no free; a null dereference, a read of an unassigned variable and a data race between fibers do not compile. Each guarantee has a rule in the specification and tests. Outside it: unsafe blocks, C and C++ libraries, and bugs in the runtime or the compiler. Dovy is before 1.0 and has not been audited by a third party. Read Dovy and memory safety."
+    "text": "Yes, in code without unsafe. An index out of range and an integer overflow stop the computation; use after free cannot be written, because references are counted and there is no free; a null dereference, a read of an unassigned variable and a data race between fibers do not compile. Each guarantee has a rule in the specification and tests. Outside it: unsafe blocks, C and C++ libraries, and bugs in the runtime or the compiler. Dovy is a young language at 0.x and has not been audited by a third party. Read Dovy and memory safety."
    }
   },
   {
@@ -473,7 +473,7 @@ extend Int : Describe {
         </details>
         <details class="qa" id="q9">
           <summary>Is Dovy ready for production?</summary>
-          <p>Not yet: Dovy is before 1.0. The whole language compiles and runs natively, with a debugger, IDE plugins and a compiler written in Dovy itself, and the <a href="ecosystem.html">Ecosystem</a> products are being built to prove it on real workloads. The <a href="spec/roadmap.html">roadmap</a> shows what works today.</p>
+          <p>Not yet: Dovy is at 0.x, on its way to 0.6, the version ready for everyday use. The whole language compiles and runs natively, with a debugger, IDE plugins and a compiler written in Dovy itself, and the <a href="ecosystem.html">Ecosystem</a> products are being built to prove it on real workloads. The <a href="spec/roadmap.html">roadmap</a> shows what works today.</p>
         </details>
         <details class="qa" id="q10">
           <summary>Which platforms does it run on?</summary>
@@ -485,7 +485,7 @@ extend Int : Describe {
         </details>
         <details class="qa" id="q12">
           <summary>Is Dovy memory-safe?</summary>
-          <p>Yes, in code without <code>unsafe</code>. An index out of range and an integer overflow stop the computation; use after free cannot be written, because references are counted and there is no <code>free</code>; a null dereference, a read of an unassigned variable and a data race between fibers do not compile. Each guarantee has a rule in the specification and tests. Outside it: <code>unsafe</code> blocks, C and C++ libraries, and bugs in the runtime or the compiler. Dovy is before 1.0 and has not been audited by a third party. Read <a href="safety.html">Dovy and memory safety</a>.</p>
+          <p>Yes, in code without <code>unsafe</code>. An index out of range and an integer overflow stop the computation; use after free cannot be written, because references are counted and there is no <code>free</code>; a null dereference, a read of an unassigned variable and a data race between fibers do not compile. Each guarantee has a rule in the specification and tests. Outside it: <code>unsafe</code> blocks, C and C++ libraries, and bugs in the runtime or the compiler. Dovy is a young language at 0.x and has not been audited by a third party. Read <a href="safety.html">Dovy and memory safety</a>.</p>
         </details>
         <details class="qa" id="q13">
           <summary>Is Dovy safer than Rust?</summary>
@@ -532,6 +532,6 @@ extend Int : Describe {
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261226more" defer></script>
+<script src="common.js?v=20261226dove17" defer></script>
 </body>
 </html>

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dovy book examples you can run</title>
-<meta name="description" content="1051 examples and exercise solutions from the four Dovy books, with the output each prints. 181 of them run on dovy.cc in Dovy's script sandbox.">
+<meta name="description" content="1051 examples and exercise solutions from the four Dovy books, with the output each prints. 179 of them run on dovy.cc in Dovy's script sandbox.">
 <meta property="og:title" content="Dovy book examples you can run">
-<meta property="og:description" content="1051 examples and exercise solutions from the four Dovy books, with the output each prints. 181 of them run on dovy.cc in Dovy's script sandbox.">
+<meta property="og:description" content="1051 examples and exercise solutions from the four Dovy books, with the output each prints. 179 of them run on dovy.cc in Dovy's script sandbox.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:url" content="https://dovy.cc/demo.html">
@@ -18,7 +18,7 @@
 <meta name="twitter:card" content="summary">
 <meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:title" content="Dovy book examples you can run">
-<meta name="twitter:description" content="1051 examples and exercise solutions from the four Dovy books, with the output each prints. 181 of them run on dovy.cc in Dovy's script sandbox.">
+<meta name="twitter:description" content="1051 examples and exercise solutions from the four Dovy books, with the output each prints. 179 of them run on dovy.cc in Dovy's script sandbox.">
 <link rel="canonical" href="https://dovy.cc/demo.html">
 <script type="application/ld+json">
 {
@@ -26,7 +26,7 @@
   "@graph": [{
   "@type": "WebPage",
   "name": "Dovy book examples you can run",
-  "description": "1051 examples and exercise solutions from the four Dovy books, with the output each prints. 181 of them run on dovy.cc in Dovy's script sandbox.",
+  "description": "1051 examples and exercise solutions from the four Dovy books, with the output each prints. 179 of them run on dovy.cc in Dovy's script sandbox.",
   "url": "https://dovy.cc/demo.html",
   "inLanguage": "en",
   "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
@@ -42,7 +42,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261226more">
+<link rel="stylesheet" href="style.css?v=20261226btn">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -82,7 +82,7 @@
   <section class="band play">
     <div class="wrap">
       <h1 class="as-h2">Book examples you can run</h1>
-      <p class="section-lead">1051 examples from the four Dovy books, with the solutions of the exercises and the output each one prints. 181 of them run right here: change them and run them again.</p>
+      <p class="section-lead">1051 examples from the four Dovy books, with the solutions of the exercises and the output each one prints. 179 of them run right here: change them and run them again.</p>
       <div class="play-bar">
         <label>Book <select id="demo-book"></select></label>
         <label>Chapter <select id="demo-chapter"></select></label>
@@ -126,7 +126,7 @@
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261226more" defer></script>
+<script src="common.js?v=20261226dove17" defer></script>
 <script src="app.js?v=20261217side" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
 <script>
@@ -147,7 +147,7 @@
   };
   const pickChapter = () => { fill(example, BOOKS[book.value].chapters[chapter.value].examples); show(); };
   const load = async (i) => {
-    if (!BOOKS[i].chapters) BOOKS[i].chapters = (await (await fetch("demo-book-" + (Number(i) + 1) + ".json?v=40188954")).json()).chapters;
+    if (!BOOKS[i].chapters) BOOKS[i].chapters = (await (await fetch("demo-book-" + (Number(i) + 1) + ".json?v=14239938")).json()).chapters;
   };
   const pickBook = async () => { await load(book.value); fill(chapter, BOOKS[book.value].chapters); pickChapter(); };
   const label = (e) => (e.run ? "▶ " : "") + e.name;
