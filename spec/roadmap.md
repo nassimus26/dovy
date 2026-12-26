@@ -73,6 +73,8 @@ Units changed as the plan grew: the compiler in Dovy was added on 2026-12-12, th
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
+**To 0.8, ready to use: about 91%** (104.9 of 115.2 units of work): every phase but the migration demo (Phase 6) and the stable release (Phase 8). This is the figure dovy.cc and the README lead with: 0.8 is the version a team can use every day, and it needs nothing from outside the project, while 1.0 waits for outside users, a real service to migrate and an outside security review. When a row's Done changes, this figure changes with the overall one: the units done in Phases 0 to 5 and 7, over 115.2.
+
 **Overall: about 83%** (108.0 of 130.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 61% (79.4 of 130.2).
 
 ### Phase 0. Foundation: 100%

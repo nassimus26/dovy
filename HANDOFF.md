@@ -49,6 +49,12 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 ## Where progress is recorded
 
+- The headline figure is **to 0.8, ready to use** (owner, 2026-12-26: 1.0 is too
+  much to promise while nobody outside uses the stack): the units done in
+  Phases 0 to 5 and 7 over 115.2, that is every phase but the migration demo
+  (6) and the stable release (8). When a row's Done changes, update it with
+  the overall figure in `spec/roadmap.md`, the README's "Total to 0.8" row and
+  the `overall` line of `site/index.html` and `site/roadmap.html`.
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
   2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
