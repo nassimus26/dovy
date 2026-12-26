@@ -276,6 +276,28 @@ struct Block {
     kind: Kind,
 }
 
+/// What the program did, for `runtime.stats()` (chapter 20.10): the counts
+/// an interpreter without threads, a reactor or a pool of blocks has.
+#[derive(Default)]
+struct Counted {
+    allocated: u64,
+    allocated_bytes: u64,
+    freed: u64,
+    freed_bytes: u64,
+    switches: u64,
+    channel_waits: u64,
+    other_waits: u64,
+    task_waits: u64,
+    atomic_retries: u64,
+    read: u64,
+    written: u64,
+    cycle_runs: u64,
+    cycles_examined: u64,
+    cycles_freed: u64,
+    cycle_nanos: u64,
+    cycle_longest: u64,
+}
+
 /// A call in progress, for stack traces.
 struct Frame {
     func: FuncId,
@@ -306,6 +328,7 @@ struct Machine<'p> {
     /// Whether an allocation went past the script's memory limit: it got an
     /// empty block, and the statement under way stops with the limit.
     over_memory: bool,
+    counted: Counted,
     out: Outcome,
     stdin: Vec<u8>,
     stdin_at: usize,
@@ -353,8 +376,12 @@ fn mask(v: u64, ty: MTy) -> u64 {
     }
 }
 
+/// When the first program of this process started.
+static START: std::sync::OnceLock<std::time::SystemTime> = std::sync::OnceLock::new();
+
 impl<'p> Machine<'p> {
     fn new(p: &'p Program, options: &Options<'_>) -> Result<Machine<'p>, Error> {
+        START.get_or_init(std::time::SystemTime::now);
         if p.ptr_bytes != 8 {
             return Err(Error::Unsupported("targets with 4-byte pointers".into()));
         }
@@ -367,6 +394,7 @@ impl<'p> Machine<'p> {
             type_infos: Vec::new(),
             globals: Vec::new(),
             live: 0,
+            counted: Counted::default(),
             heap: 0,
             over_memory: false,
             out: Outcome::default(),
@@ -445,6 +473,54 @@ impl<'p> Machine<'p> {
         Ok(m)
     }
 
+    /// The lines of `runtime.stats()`, under the runtime's names: what the
+    /// interpreter counts, one carrier, and how it runs the program. The
+    /// blocks have no size classes here, so all are in the one of size 0.
+    fn runtime_stats(&self) -> String {
+        let c = &self.counted;
+        let (started, finished, ready) = self.sched.counts();
+        let start = START.get_or_init(std::time::SystemTime::now);
+        let wall = start.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        let up = start.elapsed().map_or(0, |d| d.as_nanos() as u64);
+        let mut out = format!(
+            "build.version {}\nbuild.target {}\nbuild.profile dev\nbuild.backend interpreter\nclass 0 {} {}\nqueue {ready}",
+            env!("CARGO_PKG_VERSION"),
+            host_target(),
+            c.allocated,
+            c.freed
+        );
+        for (name, v) in [
+            ("memory.allocatedBlocks", c.allocated),
+            ("memory.allocatedBytes", c.allocated_bytes),
+            ("memory.freedBlocks", c.freed),
+            ("memory.freedBytes", c.freed_bytes),
+            ("cycles.runs", c.cycle_runs),
+            ("cycles.examined", c.cycles_examined),
+            ("cycles.freed", c.cycles_freed),
+            ("cycles.nanos", c.cycle_nanos),
+            ("cycles.longestNanos", c.cycle_longest),
+            ("fibers.started", started),
+            ("fibers.finished", finished),
+            ("scheduler.carriers", 1),
+            ("scheduler.ready", ready),
+            ("scheduler.switches", c.switches),
+            ("locks.atomicRetries", c.atomic_retries),
+            ("locks.conditionWaits", c.channel_waits + c.other_waits),
+            ("locks.channelWaits", c.channel_waits),
+            ("locks.otherWaits", c.other_waits),
+            ("locks.taskWaits", c.task_waits),
+            ("io.bytesRead", c.read),
+            ("io.bytesWritten", c.written),
+            // One thread at a time runs the program: the time since it
+            // started stands for its processor time.
+            ("process.userNanos", up),
+            ("process.startWallNanos", WALL_START),
+        ] {
+            out.push_str(&format!("\n{name} {v}"));
+        }
+        out
+    }
+
     // ------------------------------------------------------------ memory
 
     fn block(&mut self, size: usize, kind: Kind) -> u64 {
@@ -468,6 +544,8 @@ impl<'p> Machine<'p> {
         };
         if kind == Kind::Heap {
             self.live += 1;
+            self.counted.allocated += 1;
+            self.counted.allocated_bytes += size as u64;
         }
         addr(id, 0)
     }
@@ -479,6 +557,8 @@ impl<'p> Machine<'p> {
                 if let Some(b) = slot.as_ref().filter(|b| b.kind == Kind::Heap) {
                     self.live -= 1;
                     self.heap = self.heap.saturating_sub(b.bytes.len());
+                    self.counted.freed += 1;
+                    self.counted.freed_bytes += b.bytes.len() as u64;
                 }
                 *slot = None;
                 self.freed.push_back(id as u32);
@@ -766,6 +846,7 @@ impl<'p> Machine<'p> {
             return Ok(());
         }
         self.collecting = true;
+        let begun = std::time::Instant::now();
         let mut roots = std::mem::take(&mut self.roots);
         let mut candidates = Vec::new();
         while let Some(b) = roots.pop() {
@@ -795,6 +876,12 @@ impl<'p> Machine<'p> {
         for &c in &candidates {
             self.weak_release(c)?;
         }
+        let nanos = begun.elapsed().as_nanos() as u64;
+        self.counted.cycle_runs += 1;
+        self.counted.cycles_examined += candidates.len() as u64;
+        self.counted.cycles_freed += white.len() as u64;
+        self.counted.cycle_nanos += nanos;
+        self.counted.cycle_longest = self.counted.cycle_longest.max(nanos);
         self.collecting = false;
         if self.roots.len() >= THRESHOLD {
             self.collect()?;
@@ -1878,7 +1965,7 @@ impl<'p> Machine<'p> {
                     self.new_str(arg(0)?, b"0")?;
                     return Ok(None);
                 }
-                if (40..1000).contains(&op) && op != 56 {
+                if (40..1000).contains(&op) && op != 56 && op != RUNTIME_STATS {
                     return unsupported("sockets");
                 }
                 let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();
@@ -1942,9 +2029,16 @@ impl<'p> Machine<'p> {
                         self.out.stderr.extend_from_slice(&b);
                     }
                     (0, Vec::new())
+                } else if op == RUNTIME_STATS {
+                    (0, self.runtime_stats().into_bytes())
                 } else {
                     fs_op(op, &a, &b)
                 };
+                match op {
+                    0 | 12 | 14 => self.counted.read += text.len() as u64,
+                    1 | 2 | 13 | 15 if status == 0 => self.counted.written += b.len() as u64,
+                    _ => {}
+                }
                 self.fs_status = status;
                 self.new_str(out, &text)?;
                 None
@@ -2035,8 +2129,11 @@ impl<'p> Machine<'p> {
                 self.retain(arg(0)?)?;
                 Some(arg(0)?)
             }
+            // A negative word: an `Atomic`'s object another fiber's change
+            // kept from being published.
             R::WordRelease => {
-                self.release(arg(0)?)?;
+                self.counted.atomic_retries += u64::from((arg(0)? as i64) < 0);
+                self.release((arg(0)? as i64).unsigned_abs())?;
                 None
             }
             R::WordRetire => {
@@ -2155,7 +2252,7 @@ impl<'p> Machine<'p> {
             R::CpuNow => Some(self.now()),
             // The reference interpreter runs on virtual time: the wall
             // clock starts at 2026-01-01T00:00:00Z and follows it.
-            R::WallNow => Some(self.now().saturating_add(1_767_225_600_000_000_000)),
+            R::WallNow => Some(self.now().saturating_add(WALL_START)),
             R::TaskFailure => {
                 let slot = arg(0)?;
                 let word = self.load(slot, MTy::I64)?;
@@ -2636,6 +2733,11 @@ fn remove_file(path: &str) -> std::io::Result<()> {
 
 /// A file operation of the `fs` package, as the runtime's `dovy_rt_fs`
 /// does it: its status (`kind * 10000 + errno`) and its text result.
+/// `runtime.stats()`, among the operations of `RuntimeFn::Fs`.
+/// The wall clock when an interpreted program starts, the same each run.
+const WALL_START: u64 = 1_767_225_600_000_000_000;
+const RUNTIME_STATS: i64 = 80;
+
 fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     use std::io::{ErrorKind as K, Write};
     // Flags added to an operation, in thousands: 1 reads bytes, not text;
@@ -2935,17 +3037,6 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         28 => run_process(a, b),
         // The target: the interpreter runs the program where it is.
         29 => (0, host_target().as_bytes().to_vec()),
-        // `runtime.stats()`: the interpreter keeps none of the runtime's
-        // counters; it says what it was built as, and one carrier.
-        80 => (
-            0,
-            format!(
-                "build.version {}\nbuild.target {}\nscheduler.carriers 1",
-                env!("CARGO_PKG_VERSION"),
-                host_target()
-            )
-            .into_bytes(),
-        ),
         // `perf.measure`'s costs: the interpreter keeps no allocator
         // counters, so every count is 0.
         81 => (0, vec!["0".repeat(20); 11].join(" ").into_bytes()),

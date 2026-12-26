@@ -166,6 +166,16 @@ To publish a package: `dovy release 1.0.0 --push` tags and pushes the version, t
 
 The VS Code and IntelliJ extensions start both for you.
 
+## A running program
+
+| Command | What it does |
+|---|---|
+| `dovy monitor` | The Dovy programs that run on this machine (macOS and Linux) |
+| `dovy monitor PID` | What one of them does, live: processor, memory, fibers, scheduler, waits; `--once`, `--stacks` for the stack of every fiber, `--web` for a page |
+| `dovy profile cpu PID` | Where its time goes, with a flame graph; `locks` for what fibers wait for, `memory` for what allocates and stays live |
+| `dovy profile dump PID` | What the flight recorder kept of its last moments |
+| `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof or folded stacks |
+
 ## The manifest: dovy.toml
 
 ```toml

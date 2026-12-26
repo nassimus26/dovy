@@ -298,6 +298,9 @@ fun commandOf(args: List<String>): Int {
     if args.count >= 1 and args[0] == "serve" {
         return serveCommand(args)
     }
+    if args.count >= 1 and (args[0] == "monitor" or args[0] == "profile") {
+        return monitorCommand(args)
+    }
     if args.count >= 1 and args[0] == "jupyter" {
         return jupyterCommand(args)
     }

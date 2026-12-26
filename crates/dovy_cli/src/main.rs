@@ -280,6 +280,25 @@ enum Command {
         #[command(subcommand)]
         action: config::ConfigAction,
     },
+    /// List the Dovy programs that run on this machine, or show what one
+    /// does: its processor time, memory, fibers and waits (chapter 20.10).
+    #[command(disable_help_flag = true)]
+    Monitor {
+        /// The arguments of `dovy-monitor monitor`: `[PID [--once |
+        /// --stacks | --web [--port N]]]`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Record where a running program spends its time, and read such
+    /// recordings (chapter 20.9).
+    #[command(disable_help_flag = true)]
+    Profile {
+        /// The arguments of `dovy-monitor profile`: `cpu PID [--for 30s]
+        /// [--hz N] [-o FILE]`, `show FILE`, `diff BEFORE AFTER` or
+        /// `export FILE --format html|folded|pprof`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Serve a folder of `.dovy` pages next to HTML and CSS, as shared
     /// hosting serves PHP, over HTTP, FastCGI or CGI (chapter 31.11).
     #[command(disable_help_flag = true)]
@@ -682,6 +701,8 @@ fn command(cli: Cli) -> ExitCode {
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Cluster { action } => cluster(&action),
         Command::Db { action } => done(db::run(&action)),
+        Command::Monitor { args } => serve::monitor("monitor", &args).map_err(Failure::from),
+        Command::Profile { args } => serve::monitor("profile", &args).map_err(Failure::from),
         Command::Serve { args } => serve::run(&args).map_err(Failure::from),
         Command::Config { action } => done(config::run(&action)),
         Command::Jupyter { action } => jupyter::run(&action),

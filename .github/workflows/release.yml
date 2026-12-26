@@ -108,6 +108,9 @@ jobs:
             echo "ASSET=dist/$name.zip" >> "$GITHUB_ENV"
           else
             cp target/release/dovy "dist/$name/"
+            # `dovy monitor` and `dovy profile`, beside `dovy`.
+            target/release/dovy build --release tools/monitor -o "dist/$name/dovy-monitor"
+            strip "dist/$name/dovy-monitor"
             tar -C dist -czf "dist/$name.tar.gz" "$name"
             echo "ASSET=dist/$name.tar.gz" >> "$GITHUB_ENV"
           fi

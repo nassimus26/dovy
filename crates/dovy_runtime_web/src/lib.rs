@@ -794,7 +794,7 @@ pub extern "C" fn dovy_rt_word_ref(w: i64) -> W {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_word_release(w: i64) {
-    rc::dovy_rt_release(w as W)
+    rc::dovy_rt_release(w.unsigned_abs() as W)
 }
 
 /// No other operation is in the middle of reading the word: a fiber gives

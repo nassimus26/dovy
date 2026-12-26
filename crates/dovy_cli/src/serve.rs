@@ -1,39 +1,52 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `dovy serve` (chapter 31.11): serves a folder of `.dovy` pages next to
-//! HTML and CSS, as shared hosting serves PHP. The server is `dovy-serve`,
-//! a Dovy program (`hosting/serve`) shipped beside `dovy`; this command
-//! finds it and runs it with the same arguments.
+//! The commands that are Dovy programs of their own, shipped beside `dovy`
+//! and run with the same arguments: `dovy serve` (chapter 31.11), which
+//! serves a folder of `.dovy` pages as shared hosting serves PHP, is
+//! `dovy-serve` (`hosting/serve`); `dovy monitor` and `dovy profile`
+//! (chapters 20.6 and 20.9) are `dovy-monitor` (`tools/monitor`).
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const NAME: &str = if cfg!(windows) { "dovy-serve.exe" } else { "dovy-serve" };
-
-/// Where `dovy-serve` is: `DOVY_SERVE`, beside this `dovy`, or on `PATH`.
-fn find() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("DOVY_SERVE") {
+/// Where the program `name` is: the file the variable `named` gives,
+/// beside this `dovy`, or on `PATH`.
+fn find(name: &str, named: &str) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(named) {
         return Some(PathBuf::from(p));
     }
     if let Ok(exe) = std::env::current_exe() {
-        let beside = exe.with_file_name(NAME);
+        let beside = exe.with_file_name(name);
         if beside.is_file() {
             return Some(beside);
         }
     }
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(NAME)).find(|p| p.is_file())
+    std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-pub fn run(args: &[String]) -> Result<ExitCode, String> {
-    let Some(server) = find() else {
+/// Run the program `name`, whose source is `source`, for `dovy command`.
+fn start(command: &str, name: &str, source: &str, named: &str, args: &[&str]) -> Result<ExitCode, String> {
+    let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let Some(program) = find(&name, named) else {
         return Err(format!(
-            "`dovy serve` runs `{NAME}`, which is not beside `dovy` nor on PATH: it ships in the release archives, \
-             or build it with `dovy build --release hosting/serve -o {NAME}` (or set DOVY_SERVE to its path)"
+            "`dovy {command}` runs `{name}`, which is not beside `dovy` nor on PATH: it ships in the release archives, \
+             or build it with `dovy build --release {source} -o {name}` (or set {named} to its path)"
         ));
     };
     let status =
-        Command::new(&server).args(args).status().map_err(|e| format!("cannot run {}: {e}", server.display()))?;
+        Command::new(&program).args(args).status().map_err(|e| format!("cannot run {}: {e}", program.display()))?;
     Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+}
+
+pub fn run(args: &[String]) -> Result<ExitCode, String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    start("serve", "dovy-serve", "hosting/serve", "DOVY_SERVE", &args)
+}
+
+/// `dovy monitor` and `dovy profile`, which `command` says.
+pub fn monitor(command: &str, args: &[String]) -> Result<ExitCode, String> {
+    let args: Vec<&str> = std::iter::once(command).chain(args.iter().map(String::as_str)).collect();
+    start(command, "dovy-monitor", "tools/monitor", "DOVY_MONITOR", &args)
 }

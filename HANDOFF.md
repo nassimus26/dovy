@@ -3665,6 +3665,28 @@ that compares their dumps.
    memory returned to the system, live arenas, foreign-call time, Atomic
    retries, waits by kind, build profile and backend; the interpreter
    answers op 80 with the build info only.
+   (26 Dec: item 2 done, the interpreter counts too; row 7.3 at 75%.)
+   Items 4 to 10, 26 Dec (monitoring lane, `claude/dovy-jobs-93d646`):
+   - `std/metrics/formats.dovy` (OpenMetrics, protobuf, `scrape(accept)`),
+     `std/metrics/push`, test `run/metrics_formats`. Not tried with a real
+     Prometheus, Grafana or protoc: none is on the Mac.
+   - Runtime: `diag.rs` (attach by `SIGURG` + `/tmp/dovy-UID/PID.attach`,
+     socket `PID.sock`, one request line, answer = length line + text;
+     thread started at the first idle carrier, poll or long wait),
+     `sampler.rs` (CPU samples by `SIGPROF`, every fiber's stack),
+     `watch.rs` (waits, allocations: `Worker::no_pool` makes compiled code
+     call the runtime), `flight.rs` (the ring). Requests: `stats`,
+     `stacks`, `cpu start HZ|stop|read`, `waits start|read|stop`,
+     `memory start RATE|read|stop`, `flight`.
+   - The trace tables now name the drop functions (`drop Type`), hidden
+     from traces: the runtime reads a block's type there. Same in dovyc.
+   - Tool: `tools/monitor` -> `dovy-monitor`, run by `dovy monitor` and
+     `dovy profile` (and dovyc's) from beside the program, or
+     `DOVY_MONITOR`; release archives of macOS and Linux, not the deb/rpm.
+     Test `cargo test -p dovy_cli --test monitor`.
+   - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
+     takes a `shared` lock again at once starves the one that waits (no
+     hand-over after a time).
    Item 3 at 90%: `metrics.runtime()` (a flag on `Registry`; `render`
    and `snapshot` are `@ParksLocked` because they read `runtime.stats()`
    under the registry's lock) and `runtimePoints`/`renderPoints` in

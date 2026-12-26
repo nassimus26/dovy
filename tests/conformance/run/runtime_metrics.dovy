@@ -48,6 +48,8 @@ fun main(): Result<Unit, HttpError> {
     print(has(text, "# TYPE dovy_cycle_collector_longest_pause_seconds gauge"))
     print(has(text, "# TYPE dovy_lock_waits_total counter"))
     print(has(text, "# TYPE dovy_io_read_bytes_total counter"))
+    print(has(text, "# TYPE dovy_foreign_call_seconds_total counter"))
+    print(text.contains("dovy_waits_total{kind=\"channel\"} "))
     print("build info: ${text.contains("dovy_build_info{version=\"")}")
     print("one HELP per name: ${text.split("\n").filter { it.startsWith("# TYPE dovy_memory_class_allocated_blocks_total ") }.count == 1}")
     print("the points: ${metrics.global().snapshot().count > 40}")
