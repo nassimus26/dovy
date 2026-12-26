@@ -758,6 +758,117 @@ fn both_compilers_type_python_packages_the_same() {
     assert_eq!(all[0], all[1]);
 }
 
+/// A package whose functions are in a compiled module: `area` and `label`
+/// say their signature as CPython's own do, `half` as Cython does, `plain`
+/// says nothing, and `count` is also another type's method.
+const NATIVE: &str = r#"#include <Python.h>
+static PyObject *area(PyObject *m, PyObject *a) {
+    double w, h = 2;
+    return PyArg_ParseTuple(a, "d|d", &w, &h) ? PyFloat_FromDouble(w * h) : NULL;
+}
+static PyObject *label(PyObject *m, PyObject *a, PyObject *k) {
+    static char *names[] = {"text", "loud", NULL};
+    const char *t;
+    int loud = 0;
+    if (!PyArg_ParseTupleAndKeywords(a, k, "s|p", names, &t, &loud)) return NULL;
+    return PyUnicode_FromFormat("%s%s", t, loud ? "!" : "");
+}
+static PyMethodDef methods[] = {
+    {"half", area, METH_VARARGS, "half(double w, double h=0.5)\nHalf of it."},
+    {"label", (PyCFunction)label, METH_VARARGS | METH_KEYWORDS,
+     "label($module, /, text, loud=False)\n--\n\nNames it.\n\nParameters\n----------\ntext : str\n    The text.\n"},
+    {"plain", area, METH_VARARGS, "plain(w, h)\n--\n\nSays no type."},
+    {"count", area, METH_VARARGS, "count(double w)\nOne."},
+    {"count_", area, METH_VARARGS, "count(str text, int n)\nTwo."},
+    {NULL},
+};
+static struct PyModuleDef module = {PyModuleDef_HEAD_INIT, "_native", NULL, -1, methods};
+PyMODINIT_FUNC PyInit__native(void) { return PyModule_Create(&module); }
+"#;
+
+/// The functions of a compiled module have the types its file gives
+/// (15.3), read without loading it.
+#[test]
+fn both_compilers_type_compiled_python_functions_the_same() {
+    let include = Command::new(interpreter())
+        .args(["-c", "import sysconfig; print(sysconfig.get_path('include'))"])
+        .output()
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+    let Some(include) = include.ok().filter(|i| i.join("Python.h").is_file() && !cfg!(windows)) else {
+        eprintln!("skipped: no Python headers");
+        return;
+    };
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = paths::real(tmp.path());
+    let exe = dovyc(&dir);
+    write(&dir.join("native.c"), NATIVE);
+    let mut cc = Command::new("cc");
+    cc.args(["-shared", "-fPIC", "-w", "native.c", "-o", "_native.so", "-I"]).arg(&include).current_dir(&dir);
+    if cfg!(target_os = "macos") {
+        cc.args(["-undefined", "dynamic_lookup"]);
+    }
+    let built = cc.output().unwrap();
+    assert!(built.status.success(), "{}", text(&built));
+    let program = "import py \"fast\"\n\nfun main(): Result<Unit> {\n    let a = fast.half(4.0)?\n    print(\"$a ${fast.label(\"x\", loud = true)?} ${fast.plain(3.0, 2.0)} ${fast.count(1.5)}\")\n    return Ok(())\n}\n";
+    let mut all = Vec::new();
+    for (name, compiler) in [("rust", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovy", exe)] {
+        // A stub of the project's environment is made from what is there.
+        let project = dir.join(name).join("app");
+        let wheel = MAKE_WHEEL
+            .replace("greet", "fast")
+            .replace("\"def hello(name):\\n    return 'hello ' + name\\n__version__ = '1.0'\\n\"", "\"from ._native import half, label, plain, count\\n\"")
+            .replace("rec = []", "rec = []\nnative = open(sys.argv[2], 'rb').read()")
+            .replace("    rec.append(\"fast-1.0", "    z.writestr(\"fast/_native.so\", native)\n    rec.append(\"fast/_native.so,,\")\n    rec.append(\"fast-1.0");
+        let made = Command::new(interpreter())
+            .args(["-I", "-c", &wheel])
+            .args([dir.join("wheels"), dir.join("_native.so")])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", text(&made));
+        write(
+            &project.join("dovy.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[python]\nversion = \"system\"\n",
+        );
+        write(&project.join("src/main.dovy"), "fun main() {\n    print(1)\n}\n");
+        let run = |args: &[&str]| {
+            Command::new(&compiler)
+                .args(args)
+                .current_dir(&project)
+                .env("PWD", &project)
+                .env("DOVY_HOME", dir.join("home"))
+                .env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .output()
+                .unwrap()
+        };
+        let index = format!("file://{}", dir.join("wheels/fast").display());
+        let added = run(&["add", "--python", "fast", "--index", &index]);
+        assert!(added.status.success(), "{name}: {}", text(&added));
+        write(&project.join("src/main.dovy"), program);
+        let checked = run(&["check", "."]);
+        assert!(checked.status.success(), "{name}: {}", text(&checked));
+        let stub = std::fs::read_to_string(project.join("target/python/stubs/fast/__init__.pyi")).unwrap();
+        assert_eq!(
+            stub,
+            "count: Any\ndef half(w: float, h: float = ...) -> Any: ...\ndef label(text: str, loud: bool = ...) -> Any: ...\nplain: Any\n",
+            "{name}"
+        );
+        write(&project.join("src/main.dovy"), &program.replace("half(4.0)", "half(\"4\")"));
+        let wrong = run(&["check", "."]);
+        assert!(!wrong.status.success() && text(&wrong).contains("expected `f64`"), "{name}: {}", text(&wrong));
+        if name == "rust" {
+            write(&project.join("src/main.dovy"), program);
+            let ran = run(&["run", "."]);
+            assert_eq!(String::from_utf8_lossy(&ran.stdout), "8 x! 6 3\n", "{}", text(&ran));
+        }
+        all.push(message(&wrong));
+    }
+    assert_eq!(all[0], all[1]);
+}
+
 /// A stand-in for NumPy: what `python.numpy` asks of it here.
 const NUMPY: &str = "class ndarray:\n    def __init__(self, shape, v):\n        self.shape, self.v = tuple(shape), v\n    def tolist(self):\n        return [self.v] * self.shape[0]\n\ndef ones(shape, dtype='float64'):\n    return ndarray(shape, 1.0)\n\ndef median(a):\n    return a.v if isinstance(a, ndarray) else sorted(a)[len(a) // 2]\n";
 

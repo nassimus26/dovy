@@ -3660,7 +3660,7 @@ that compares their dumps.
    and in both build modes); start from "Next" above.
 
    **Python packages in one step, spec 15.3** (same branch, 26 Dec; Phase 7
-   row at 75%): `crates/dovy_cli/src/python.rs` (`add`, `remove`, `run`,
+   row at 80%): `crates/dovy_cli/src/python.rs` (`add`, `remove`, `run`,
    `uv*`) and `pystubs.rs`; `compiler/src/driver/pyadd.dovy`,
    `pyuv.dovy`, `pyenv.dovy`, `pystubs.dovy`; both run
    `compiler/src/driver/pystubs_gen.py`, which writes stubs from a
