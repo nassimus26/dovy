@@ -3749,6 +3749,8 @@ that compares their dumps.
    Bless one program with a filter (`DOVY_CONFORMANCE_ONLY`) and the
    inventory loses its other rows: rerun `programs_name_existing_sections`
    alone with `DOVY_BLESS=1` and no filter.
+   `cargo test -p dovy_hir --test incremental` takes about 20 minutes when
+   it passes: it stops at the first program that differs.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`

@@ -1161,6 +1161,21 @@ impl Str {
 /// Exit status of a program that fails.
 const FAILURE_STATUS: i32 = 70;
 
+/// Held while a line is written: a system keeps only a short write to a
+/// pipe in one piece (512 bytes on macOS), so without it a long line of one
+/// thread could hold a line of another.
+static PRINTING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Wait for [`PRINTING`], and take it. The thread that holds it may wait
+/// for a slow reader of the output, so this sleeps rather than spin.
+fn printing() {
+    let mut turns = 0u32;
+    while PRINTING.swap(true, Ordering::Acquire) {
+        turns += 1;
+        if turns < 32 { sys::yield_thread() } else { sys::nap() }
+    }
+}
+
 /// `print(text)`: write the text and a line break to standard output.
 ///
 /// # Safety
@@ -1170,9 +1185,9 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
     // SAFETY: guaranteed by the caller.
     let text = unsafe { (*s).bytes() };
     let len = text.len();
-    // One write for the common case, so lines from concurrent writers do
-    // not interleave mid-line.
+    // One write for the common case.
     let mut line = [0u8; 1024];
+    printing();
     if len < line.len() {
         line[..len].copy_from_slice(text);
         line[len] = b'\n';
@@ -1181,6 +1196,7 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
         sys::write_stdout(text);
         sys::write_stdout(b"\n");
     }
+    PRINTING.store(false, Ordering::Release);
 }
 
 /// `dovy_rt_alloc` for a size the compiler knows, as its size class
