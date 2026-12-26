@@ -348,7 +348,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.4 Deep learning: Dovy-AI: 85% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 93% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
-| 7.2 Database schema versioning (24.6): 86% | none |
+| 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
 169 of 344 sections named; 146 programs name no section.

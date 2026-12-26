@@ -56,9 +56,10 @@ jobs:
   test:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    # A hang fails the job in five hours, not GitHub's six: the tests alone
-    # take three on Linux and on the Arm Mac, and more on the others.
-    timeout-minutes: 300
+    # A hang fails the job before GitHub's six hours do: the tests alone take
+    # three on Linux and on the Arm Mac, and more on the others. The Intel
+    # Mac takes three and a half on a good machine, over five on a slow one.
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:

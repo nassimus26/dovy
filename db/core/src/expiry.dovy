@@ -45,6 +45,30 @@ pub fun visibleAt(v: Bytes, now: Int): Bytes? {
     return if at <= now { null } else { v.slice(STAMP_BYTES, v.count) }
 }
 
+// A length of time as a program writes it, in the largest unit that holds
+// it whole: `90d`, `36h`, `250ms`; `0s` for none.
+pub fun spanText(d: Duration): String {
+    for (unit, nanos) in SPANS {
+        if d.nanos != 0 and d.nanos % nanos == 0 {
+            return "${d.nanos / nanos}$unit"
+        }
+    }
+    return "0s"
+}
+
+// The length of time `spanText` writes; null for another text.
+pub fun spanIn(text: String): Duration? {
+    for (unit, nanos) in SPANS {
+        if text.endsWith(unit) {
+            let n = text.dropLast(unit.byteCount).toInt() ?? continue
+            return if n < 0 or n > NEVER / nanos { null } else { Duration(n * nanos) }
+        }
+    }
+    return null
+}
+
+const SPANS: List<(String, Int)> = [("d", 86400000000000), ("h", 3600000000000), ("min", 60000000000), ("s", 1000000000), ("ms", 1000000), ("us", 1000), ("ns", 1)]
+
 // A time no clock reaches.
 internal const NEVER: Int = 9223372036854775807
 

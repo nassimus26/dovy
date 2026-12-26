@@ -8,12 +8,14 @@ Dovy-DB is a transactional, multi-model database written in Dovy. It is one stor
 | `db/sql` | A SQL subset over tables, with secondary indexes, joins, aggregates, transaction blocks and savepoints, PostgreSQL's locking clauses and error codes; collections of documents and the other models' table functions in the same statements |
 | `db/server` | The PostgreSQL wire protocol (simple and extended queries, text and binary formats, pipelines), TLS and SCRAM-SHA-256 passwords |
 | `db/documents` | JSON documents in collections, with MongoDB-style filters and updates and indexes on paths |
+| `db/keyspaces` | JSON values under keys, with a time to live and secondary indexes |
 | `db/vectors` | Vector indexes: exact search and HNSW, with filters |
 | `db/search` | Full-text search: analyzers for English, French and parts of words, phrases, prefixes and misspelt words, BM25, highlights and facets, with PostgreSQL's text-search types and functions in SQL |
 | `db/hybrid` | One ranking from a text search and a vector search |
 | `db/geo` | Points on the Earth (distances, boxes, polygons, nearest), and geometries of every kind with PostGIS's column types and functions, reference systems and a spatial index in SQL |
-| `db/graph` | Nodes and directed, typed edges, traversals, shortest paths and patterns |
+| `db/graph` | Nodes and directed, typed edges, declared node and edge types, traversals, shortest paths and patterns |
 | `db/timeseries` | Compressed time series with aggregation, downsampling and retention |
+| `db/migrate` | Versioned migrations of the tables and of every model, in one history, written from your types and checked at startup |
 | `db/s3` | Backups kept in S3 and the object stores that speak its protocol |
 
 Every model keeps its data as keys of the same ordered key space. That is why one transaction can write rows, documents, vectors and edges together and commit them atomically, why a backup holds all of them, and why the isolation levels of [Transactions](transactions.md) apply to all of them the same way.
