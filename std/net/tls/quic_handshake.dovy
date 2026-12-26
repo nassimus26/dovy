@@ -319,9 +319,7 @@ pub class QuicHandshake(
             }
             peerCertificates = chain
             if client.verify {
-                let given = client.roots
-                let roots = if given == null { systemRootsDescribed } else { describedRoots(given) }
-                verifiedChain = match described.verify(chain, roots, host = serverName) {
+                verifiedChain = match verifyFor(chain, client.roots, serverName) {
                     Ok(v) -> v
                     Err(e) -> return Err(TlsError(TlsErrorKind.Certificate, e.message))
                 }

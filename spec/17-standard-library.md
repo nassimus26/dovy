@@ -331,7 +331,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 - Client and server, with key updates, ALPN, server names and alerts.
 - Key exchange: hybrid X25519MLKEM768 (post-quantum), X25519 and P-256.
 - Suites: AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305.
-- `TlsStream.connect(host, port)` checks the server's chain with `x509.verify` against the system's roots or given ones, and checks its name.
+- `TlsStream.connect(host, port)` checks the server's chain with `x509.verify` against the system's roots or given ones, and checks its name. On Windows those are the roots of its certificate store trusted for servers, without the certificates it refuses; a root Windows has not fetched yet is asked of it when a chain needs it.
 - `TlsStream.accept(tcp, TlsServerConfig(chain, key))` serves with an ECDSA, RSA-PSS or Ed25519 key.
 - The client also speaks TLS 1.2 to older servers, and refuses downgrades.
 - Tested against OpenSSL, PostgreSQL and public servers.

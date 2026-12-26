@@ -269,6 +269,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("text", "text/align.dovy"),
     StdFile("text.compat.re", "text/compat/re.dovy"),
     StdFile("net.tls", "net/tls/x509.dovy"),
+    StdFile("net.tls", "net/tls/windows.dovy"),
     StdFile("net.tls", "net/tls/tls.dovy"),
     StdFile("net.tls", "net/tls/quic_handshake.dovy"),
     StdFile("net.quic", "net/quic/quic.dovy"),

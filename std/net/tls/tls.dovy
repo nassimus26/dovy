@@ -358,6 +358,25 @@ internal fun describedRoots(store: TrustStore): List<described.Certificate> {
     return out
 }
 
+// `x509.verify` against the roots given, or the system's. Windows fetches
+// a root the first time one is needed: when none of those it holds is the
+// chain's, it is asked for it, and the chain is verified again with what
+// its store then holds.
+internal fun verifyFor(chain: List<described.Certificate>, given: TrustStore?, host: String): Result<described.VerifiedChain, described.VerifyError> {
+    if given != null {
+        return described.verify(chain, describedRoots(given), host = host)
+    }
+    let first = described.verify(chain, systemRootsDescribed, host = host)
+    let unknown = match first {
+        Ok(_) -> false
+        Err(e) -> e.reason == "the chain does not lead to a trusted root"
+    }
+    if not WINDOWS or not unknown or not fetchRoot(chain.map { it.raw }) {
+        return first
+    }
+    return described.verify(chain, describedRoots(TrustStore.system()), host = host)
+}
+
 // Record content types and handshake message types.
 const CHANGE_CIPHER_SPEC: Int = 20
 const ALERT: Int = 21
@@ -849,9 +868,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
                 }
             }
         }
-        let given = config.roots
-        let roots = if given == null { systemRootsDescribed } else { describedRoots(given) }
-        return match described.verify(chain, roots, host = serverName) {
+        return match verifyFor(chain, config.roots, serverName) {
             Ok(v) -> Ok(v)
             Err(e) -> Err(TlsError(TlsErrorKind.Certificate, e.message))
         }
