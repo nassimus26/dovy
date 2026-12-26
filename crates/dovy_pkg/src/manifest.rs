@@ -74,6 +74,15 @@ pub struct Manifest {
     /// `[target.NAME] runner` (chapter 19.12): the program that runs the
     /// tests built for another target, with its arguments, by target.
     pub runners: Vec<(String, Vec<String>)>,
+    /// `[target.NAME]` of a microcontroller (chapter 23.8): the chip and
+    /// its stacks, by target.
+    pub boards: Vec<(String, Board)>,
+    /// `[profile] runtime` (chapter 23.8): what the program runs on, one
+    /// of [`RUNTIMES`]; not given, the target says.
+    pub runtime: Option<String>,
+    /// `[package] runtime = ["embedded", "hosted"]` (chapter 23.8): what
+    /// the package can run on; not given, it says nothing.
+    pub runtimes: Option<Vec<String>>,
     /// `[tasks]` (chapter 18.1): `dovy` commands by name, each the words
     /// after `dovy`.
     pub tasks: Vec<(String, Vec<String>)>,
@@ -194,6 +203,42 @@ fn parse_provides(value: Option<&toml::Value>) -> Result<Vec<Provided>, String> 
         });
     }
     Ok(out)
+}
+
+/// The chip a program for a microcontroller is linked for, and the bytes of
+/// the stacks of `main` and of each task (chapter 23.8).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Board {
+    pub chip: Option<String>,
+    pub stack: Option<u32>,
+    pub task_stack: Option<u32>,
+}
+
+/// What a program may run on: an operating system, or a microcontroller.
+pub const RUNTIMES: [&str; 2] = ["hosted", "embedded"];
+
+fn runtime_named(ctx: &str, v: &toml::Value) -> Result<String, String> {
+    match v.as_str() {
+        Some(s) if RUNTIMES.contains(&s) => Ok(s.to_string()),
+        _ => Err(format!(
+            "{ctx} = {v}: write \"hosted\", for programs on an operating system, or \"embedded\", for microcontrollers"
+        )),
+    }
+}
+
+/// `stack` and `task-stack` of `[target.NAME]`: a multiple of `step`
+/// between it and `most`.
+fn stack_size(name: &str, key: &str, t: &toml::Table, step: u32, most: u32) -> Result<Option<u32>, String> {
+    let Some(v) = t.get(key) else { return Ok(None) };
+    let size = v.as_str().and_then(parse_size).and_then(|n| u32::try_from(n).ok());
+    match size.filter(|n| (step..=most).contains(n) && n % step == 0) {
+        Some(n) => Ok(Some(n)),
+        None => Err(format!(
+            "[target.{name}] {key} = {v}: write a multiple of {} KB up to {} KB, like \"8 KB\"",
+            step >> 10,
+            most >> 10
+        )),
+    }
 }
 
 impl Manifest {
@@ -977,14 +1022,33 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         }
     };
     let mut runners = Vec::new();
+    let mut boards = Vec::new();
     if let Some(t) = table.get("target") {
         let t = t.as_table().ok_or("[target] holds a table for each target, like `[target.linux-arm64]`")?;
         for (name, v) in t {
             let t = v.as_table().ok_or_else(|| {
                 format!("[target] {name} must be a table, like `[target.{name}]` then `runner = \"...\"`")
             })?;
-            if let Some(k) = t.keys().find(|k| *k != "runner") {
-                return Err(format!("[target.{name}]: unknown key `{k}`; [target.{name}] takes `runner`"));
+            if let Some(k) = t.keys().find(|k| !["runner", "chip", "stack", "task-stack"].contains(&k.as_str())) {
+                return Err(format!(
+                    "[target.{name}]: unknown key `{k}`; [target.{name}] takes `runner`, and for a microcontroller \
+                     `chip`, `stack` and `task-stack`"
+                ));
+            }
+            let chip = match t.get("chip") {
+                None => None,
+                Some(toml::Value::String(s)) => Some(s.clone()),
+                Some(v) => {
+                    return Err(format!("[target.{name}] chip = {v}: write the chip's name, like \"stm32f405\""));
+                }
+            };
+            let board = Board {
+                chip,
+                stack: stack_size(name, "stack", t, 1 << 10, 1 << 20)?,
+                task_stack: stack_size(name, "task-stack", t, 2 << 10, 64 << 10)?,
+            };
+            if board != Board::default() {
+                boards.push((name.clone(), board));
             }
             let words: Option<Vec<String>> = match t.get("runner") {
                 None => continue,
@@ -1017,12 +1081,25 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             }
         }
     };
+    let runtimes = match package.get("runtime") {
+        None => None,
+        Some(toml::Value::Array(a)) if !a.is_empty() => {
+            Some(a.iter().map(|v| runtime_named("[package] runtime", v)).collect::<Result<Vec<_>, _>>()?)
+        }
+        Some(_) => {
+            return Err("[package] runtime lists what the package can run on, like [\"embedded\", \"hosted\"]".into());
+        }
+    };
+    let mut runtime = None;
     let mut size_budget = None;
     let release_deps = match table.get("profile") {
         None => false,
         Some(t) => {
             let t = t.as_table().ok_or("[profile] must be a table, like `[profile.dev]`")?;
-            if let Some(k) = t.keys().find(|k| *k != "dev" && *k != "release") {
+            if let Some(v) = t.get("runtime") {
+                runtime = Some(runtime_named("[profile] runtime", v)?);
+            }
+            if let Some(k) = t.keys().find(|k| *k != "dev" && *k != "release" && *k != "runtime") {
                 return Err(format!("[profile.{k}]: unknown profile; the profiles are `dev` and `release`"));
             }
             if let Some(r) = t.get("release") {
@@ -1086,6 +1163,9 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         keywords,
         registries,
         runners,
+        boards,
+        runtime,
+        runtimes,
         tasks: tasks_of(&table)?,
     })
 }
@@ -1583,6 +1663,33 @@ mod tests {
         }
         assert!(m("[target.linux-arm64]\nlinker = \"ld\"").unwrap_err().contains("unknown key `linker`"));
         assert!(m("[target]\nlinux-arm64 = 1").unwrap_err().contains("[target] linux-arm64 must be a table"));
+    }
+
+    #[test]
+    fn a_microcontroller_program_is_described() {
+        let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p"));
+        let all = "runtime = [\"embedded\", \"hosted\"]\n[profile]\nruntime = \"embedded\"\n[target.thumbv7em-none]\n\
+                   chip = \"stm32f405\"\nstack = \"4 KB\"\ntask-stack = \"2 KB\"";
+        let got = m(all).unwrap();
+        assert_eq!(got.runtime.as_deref(), Some("embedded"));
+        assert_eq!(got.runtimes, Some(vec!["embedded".to_string(), "hosted".to_string()]));
+        let board = Board { chip: Some("stm32f405".into()), stack: Some(4096), task_stack: Some(2048) };
+        assert_eq!(got.boards, vec![("thumbv7em-none".to_string(), board)]);
+        assert!(got.runners.is_empty());
+        let plain = m("").unwrap();
+        assert!(plain.runtime.is_none() && plain.runtimes.is_none() && plain.boards.is_empty());
+        for (bad, says) in [
+            ("runtime = \"embedded\"", "lists what the package can run on"),
+            ("runtime = [\"board\"]", "[package] runtime = \"board\""),
+            ("[profile]\nruntime = \"board\"", "[profile] runtime = \"board\""),
+            ("[target.thumbv7em-none]\nchip = 4", "write the chip's name"),
+            ("[target.thumbv7em-none]\nstack = \"100 B\"", "a multiple of 1 KB up to 1024 KB"),
+            ("[target.thumbv7em-none]\ntask-stack = \"3 KB\"", "a multiple of 2 KB up to 64 KB"),
+            ("[target.thumbv7em-none]\ntask-stack = 4096", "a multiple of 2 KB up to 64 KB"),
+        ] {
+            let e = m(bad).unwrap_err();
+            assert!(e.contains(says), "{bad}: {e}");
+        }
     }
 
     #[test]

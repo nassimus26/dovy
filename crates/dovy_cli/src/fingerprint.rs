@@ -88,10 +88,11 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
     let _ = writeln!(text, "dovy {} {}", env!("CARGO_PKG_VERSION"), describe(&me)?);
     let _ = writeln!(
         text,
-        "target {} cpu {:?} chip {:?} release {} out {}",
+        "target {} cpu {:?} chip {:?} {:?} release {} out {}",
         crate::targets::current(),
         args.cpu,
         args.chip,
+        unit.board,
         args.release,
         exe.display()
     );

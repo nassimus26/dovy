@@ -35,7 +35,11 @@ const CALL_STACK: usize = 1 << 20;
 /// On a microcontroller the calls are there too; `main` has the stack the
 /// linker's script gives.
 #[cfg(not(target_arch = "wasm32"))]
-const TASK_STACK: usize = 8 << 10;
+unsafe extern "C" {
+    /// The bytes of a task's stack, as the address of a symbol: a multiple
+    /// of 2 KB, `task-stack` of `dovy.toml` (chapter 23.8).
+    static __task_stack: u8;
+}
 /// The stacks kept for the next tasks.
 const SPARES: usize = if cfg!(target_arch = "wasm32") { 8 } else { 2 };
 /// What the lowest word of a stack holds while nothing overflowed it.
@@ -554,11 +558,15 @@ pub extern "C" fn dovy_web_begin(f: *mut Fiber) -> usize {
     let fresh = fresh();
     let Some(i) = fresh.iter().position(|&x| x == f) else { return 0 };
     fresh.remove(i);
+    #[cfg(target_arch = "wasm32")]
+    let size = TASK_STACK;
+    #[cfg(not(target_arch = "wasm32"))]
+    let size = &raw const __task_stack as usize;
     // SAFETY: a fresh fiber lives until it ran.
     unsafe {
         (*f).started = true;
-        (*f).stack = stack(TASK_STACK);
-        (*f).stack_size = TASK_STACK;
+        (*f).stack = stack(size);
+        (*f).stack_size = size;
     }
     dovy_web_enter(f)
 }

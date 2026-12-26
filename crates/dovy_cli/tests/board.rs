@@ -222,3 +222,40 @@ fn a_program_that_goes_wrong_says_so() {
         assert!(err.contains(says) && status == Some(70), "{name}: {status:?}\n{err}");
     }
 }
+
+/// A project names its chip and its stacks in `dovy.toml`, and a package
+/// that needs an operating system is refused.
+#[test]
+fn a_project_describes_its_microcontroller() {
+    let Some(dir) = ready("board-project") else { return };
+    let toml = |extra: &str| {
+        format!(
+            "[package]\nname = \"deep\"\nversion = \"0.1.0\"\n\n[profile]\nruntime = \"embedded\"\n\n\
+             [target.thumbv7em-none]\nchip = \"mps2-an386\"\n{extra}"
+        )
+    };
+    let source = "fun deep(n: Int): Int = if n == 0 then 0 else deep(n - 1) + n % 7\n\n\
+                  fun main() {\n    let t = async { deep(400) }\n    print(await t)\n}\n";
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.dovy"), source).unwrap();
+    let make = |extra: &str| {
+        std::fs::write(dir.join("dovy.toml"), toml(extra)).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        c.args(["build", "--target", "thumbv7em-none", "-o"]).arg(dir.join("deep"));
+        c.arg(&dir).env("NO_COLOR", "1").output().expect("dovy runs")
+    };
+    for (stack, ends) in [("2 KB", 70), ("64 KB", 0)] {
+        let o = make(&format!("task-stack = \"{stack}\"\n"));
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let (got, err, status) = emulate(&dir.join("deep"));
+        assert!(status == Some(ends), "{stack}: {status:?}\n{got}{err}");
+        assert!(if ends == 0 { got == "1198\n" } else { err.contains("stack overflow") }, "{stack}: {got}{err}");
+    }
+    let lib = dir.join("files");
+    std::fs::create_dir_all(lib.join("src")).unwrap();
+    std::fs::write(lib.join("src/lib.dovy"), "pub fun one(): Int = 1\n").unwrap();
+    std::fs::write(lib.join("dovy.toml"), "[package]\nname = \"files\"\nversion = \"0.1.0\"\nruntime = [\"hosted\"]\n")
+        .unwrap();
+    let o = make("\n[dependencies]\nfiles = { path = \"files\" }\n");
+    assert!(text(&o.stderr).contains("package `files` does not run on"), "{}", text(&o.stderr));
+}

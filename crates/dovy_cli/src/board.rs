@@ -4,6 +4,8 @@
 //! Linking a program for a microcontroller (chapter 23.8): the memory of
 //! the chip `--chip` names, and the script that lays the program out in it.
 
+use dovy_pkg::manifest::Board;
+use dovy_pkg::resolve::Graph;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -28,19 +30,63 @@ const CHIPS: [Chip; 5] = [
     Chip { name: "mps2-an386", flash: (0, 4096 * K), ram: (0x2000_0000, 4096 * K), hertz: 25_000_000 },
 ];
 
-static CHOSEN: OnceLock<&Chip> = OnceLock::new();
+/// The chip to link for, and the bytes of the stacks of `main` and of each
+/// task.
+struct Chosen {
+    chip: &'static Chip,
+    stack: u32,
+    task_stack: u32,
+}
 
-/// Take the chip of `--chip` for a build for `triple`: needed by a
-/// microcontroller's target, refused by the others.
-pub fn select(triple: &str, chip: Option<&str>) -> Result<(), String> {
+static CHOSEN: OnceLock<Chosen> = OnceLock::new();
+
+/// What `dovy.toml` says of the microcontroller `triple`, once the program
+/// and its packages are known to run on what they are built for: the
+/// `runtime` of `[profile]` and of each `[package]`.
+pub fn of(graph: &Graph, triple: &str) -> Result<Board, String> {
+    let root = &graph.packages[0].manifest;
+    let small = crate::targets::board(triple);
+    let name = crate::targets::name_of(triple);
+    if small && root.runtime.as_deref() == Some("hosted") {
+        return Err(format!(
+            "`{}` is a program for an operating system (`[profile] runtime = \"hosted\"`), and {name} has none: \
+             write `runtime = \"embedded\"`",
+            root.name
+        ));
+    }
+    // A program for a microcontroller may be built for the computer too, to
+    // test it: its packages are still those the microcontroller can have.
+    let needs: &[&str] = match (small, root.runtime.as_deref()) {
+        (true, _) => &["embedded"],
+        (false, Some("embedded")) => &["embedded", "hosted"],
+        (false, _) => &["hosted"],
+    };
+    for p in &graph.packages {
+        let Some(can) = &p.manifest.runtimes else { continue };
+        if let Some(need) = needs.iter().find(|n| !can.iter().any(|c| c == *n)) {
+            return Err(format!(
+                "package `{}` does not run on what this program is built for: it needs `{need}`, and the `runtime` of \
+                 the package's dovy.toml lists {}",
+                p.manifest.name,
+                can.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    Ok(root.boards.iter().find(|(n, _)| n == name).map(|(_, b)| b.clone()).unwrap_or_default())
+}
+
+/// Take the chip of `--chip`, or else of `[target.NAME]`, for a build for
+/// `triple`: needed by a microcontroller's target, refused by the others.
+pub fn select(triple: &str, chip: Option<&str>, board: &Board) -> Result<(), String> {
     let names = || CHIPS.iter().map(|c| format!("`{}`", c.name)).collect::<Vec<_>>().join(", ");
-    match (crate::targets::board(triple), chip) {
+    match (crate::targets::board(triple), chip.or(board.chip.as_deref())) {
         (false, None) => Ok(()),
         (false, Some(_)) => Err("`--chip` goes with a target that has no operating system, such as \
              `--target thumbv7em-none`"
             .into()),
         (true, None) => Err(format!(
-            "a program for {} is laid out in the memory of one chip: name it with `--chip`, one of {}",
+            "a program for {0} is laid out in the memory of one chip: name it with `--chip`, or in dovy.toml with \
+             `chip` under `[target.{0}]`, one of {1}",
             crate::targets::name_of(triple),
             names()
         )),
@@ -49,7 +95,15 @@ pub fn select(triple: &str, chip: Option<&str>) -> Result<(), String> {
                 .iter()
                 .find(|c| c.name == name)
                 .ok_or_else(|| format!("unknown chip `{name}`; the chips are {}", names()))?;
-            let _ = CHOSEN.set(chip);
+            let stack = board.stack.unwrap_or((chip.ram.1 / 8).clamp(4 * K, 64 * K));
+            if stack > chip.ram.1 / 2 {
+                return Err(format!(
+                    "a `stack` of {} KB is more than half of the {} KB of memory of `{name}`",
+                    stack / K,
+                    chip.ram.1 / K
+                ));
+            }
+            let _ = CHOSEN.set(Chosen { chip, stack, task_stack: board.task_stack.unwrap_or(8 * K) });
             Ok(())
         }
     }
@@ -57,8 +111,8 @@ pub fn select(triple: &str, chip: Option<&str>) -> Result<(), String> {
 
 /// The linker's script. The stack is at the start of the memory, so that
 /// one that overflows leaves it and faults.
-fn script(chip: &Chip) -> String {
-    let stack = (chip.ram.1 / 8).clamp(4 * K, 64 * K);
+fn script(chosen: &Chosen) -> String {
+    let Chosen { chip, stack, task_stack } = chosen;
     format!(
         "ENTRY(dovy_board_reset)
 EXTERN(dovy_board_reset)
@@ -67,6 +121,7 @@ MEMORY {{
   RAM (rwx) : ORIGIN = {:#x}, LENGTH = {:#x}
 }}
 __dovy_clock = {};
+__task_stack = {};
 __ram_start = {:#x};
 __stack_top = ORIGIN(RAM);
 SECTIONS {{
@@ -86,14 +141,15 @@ SECTIONS {{
         chip.ram.0 + stack,
         chip.ram.1 - stack,
         chip.hertz,
+        task_stack,
         chip.ram.0
     )
 }
 
 pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Result<(), String> {
-    let chip = CHOSEN.get().ok_or("no chip was named with `--chip`")?;
+    let chosen = CHOSEN.get().ok_or("no chip was named with `--chip`")?;
     let layout = object.with_extension("ld");
-    std::fs::write(&layout, script(chip)).map_err(|e| format!("cannot write {}: {e}", layout.display()))?;
+    std::fs::write(&layout, script(chosen)).map_err(|e| format!("cannot write {}: {e}", layout.display()))?;
     let mut cmd = crate::toolchain::board_ld()?;
     cmd.arg("--gc-sections").arg("-T").arg(&layout);
     if release {
@@ -114,10 +170,15 @@ mod tests {
 
     #[test]
     fn a_chip_goes_with_a_microcontroller() {
-        assert!(select("aarch64-apple-darwin", None).is_ok());
-        assert!(select("aarch64-apple-darwin", Some("stm32f405")).unwrap_err().contains("no operating system"));
-        assert!(select("thumbv7em-none-eabi", None).unwrap_err().contains("`stm32f411`"));
-        assert!(select("thumbv7em-none-eabi", Some("z80")).unwrap_err().contains("unknown chip"));
-        assert!(script(&CHIPS[1]).contains("ORIGIN = 0x20004000, LENGTH = 0x1c000"));
+        let none = Board::default();
+        assert!(select("aarch64-apple-darwin", None, &none).is_ok());
+        assert!(select("aarch64-apple-darwin", Some("stm32f405"), &none).unwrap_err().contains("no operating system"));
+        assert!(select("thumbv7em-none-eabi", None, &none).unwrap_err().contains("`stm32f411`"));
+        assert!(select("thumbv7em-none-eabi", Some("z80"), &none).unwrap_err().contains("unknown chip"));
+        let large = Board { chip: Some("stm32f401".into()), stack: Some(48 * K), task_stack: None };
+        assert!(select("thumbv7em-none-eabi", None, &large).unwrap_err().contains("more than half of the 64 KB"));
+        let chosen = Chosen { chip: &CHIPS[1], stack: 16 * K, task_stack: 4 * K };
+        assert!(script(&chosen).contains("__task_stack = 4096;"));
+        assert!(script(&chosen).contains("ORIGIN = 0x20004000, LENGTH = 0x1c000"));
     }
 }

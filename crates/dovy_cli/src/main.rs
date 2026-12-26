@@ -1999,7 +1999,6 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if let Some(name) = &args.target {
         let (triple, _) = targets::resolve(name)?;
         select_target(&triple)?;
-        board::select(&triple, args.chip.as_deref())?;
         // `dovy run --watch` runs a program of another system under the
         // program that runs its tests (Wine for Windows, 19.12).
         let runs_here = hot::watching() && test::runner_program(&[]).is_ok_and(|r| !r.is_empty());
@@ -2011,8 +2010,6 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             )
             .into());
         }
-    } else {
-        board::select(targets::host_triple(), args.chip.as_deref())?;
     }
     if args.timings {
         timings::enable();
@@ -2034,6 +2031,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     let mut unit = timings::time("load", || {
         project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options())
     })?;
+    board::select(targets::current(), args.chip.as_deref(), &unit.board)?;
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
     if unit.package_only {
