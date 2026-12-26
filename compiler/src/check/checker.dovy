@@ -103,6 +103,8 @@ pub class Checker(pub cx: Collected) {
     internal var callSiteParams: Set<Int>? = null
     // The `@FunctionName` parameters (13.2), once found: `func * 4096 + index`.
     internal var functionNameParams: Set<Int>? = null
+    // The `@ArgumentText` parameters (13.2), found with them.
+    internal var argumentTextParams: Set<Int> = []
     pub var errors: List<BodyError> = []
     internal var extensions: Map<String, List<Extension>> = [:]
     // The generic functions that reflect on their type parameters, checked
@@ -8622,20 +8624,41 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if def.builtin and def.name == "FunctionName" {
                         found.add(u.id * 4096 + u.index)
                     }
+                    if def.builtin and def.name == "ArgumentText" {
+                        ck.argumentTextParams.add(u.id * 4096 + u.index)
+                    }
                 }
             }
             ck.functionNameParams = found
             named = found
         }
         let set = named ?? return written
-        if set.isEmpty {
+        if set.isEmpty and ck.argumentTextParams.isEmpty {
             return written
         }
         var items = written.items
         var places = written.places
         var i = 1
         while i < program.funcs[f].params.count {
-            if places.contains(i) or not set.contains(f * 4096 + i) {
+            let texts = ck.argumentTextParams.contains(f * 4096 + i)
+            if places.contains(i) or not (texts or set.contains(f * 4096 + i)) {
+                i += 1
+                continue
+            }
+            if texts {
+                var said = ""
+                for (k, place) in places.indexed() {
+                    if place == i - 1 {
+                        let x = body.exprs[items[k]]
+                        if x.start >= 0 and x.start <= x.end and x.end <= tree.text.byteCount {
+                            said = argumentText(tree.text.__slice(x.start, x.end))
+                        }
+                    }
+                }
+                let shown = alloc(E_LIT, STR, start, end)
+                shown.lit = strLit(said)
+                items.add(body.exprs.count - 1)
+                places.add(i)
                 i += 1
                 continue
             }
@@ -9986,4 +10009,37 @@ internal fun siteWalk(tree: Tree, node: Int, counts: inout Map<String, Int>, out
         }
         counts = merged
     }
+}
+
+// What an `@ArgumentText` parameter gets for the argument written `text`
+// (13.2), as `argument_text` of crates/dovy_hir/src/check.rs: the text on
+// one line, or nothing when it is `it` or starts with a literal, a list or a
+// block.
+fun argumentText(text: String): String {
+    if text.isEmpty or text == "it" {
+        return ""
+    }
+    var b = Int(text.byteAt(0))
+    if b == 45 and text.byteCount > 1 {
+        b = Int(text.byteAt(1))
+    }
+    if b >= 48 and b <= 57 or b == 34 or b == 39 or b == 91 or b == 123 {
+        return ""
+    }
+    var out = StringBuilder()
+    var gap = false
+    for word in text.split("\n") {
+        for w in word.split(" ") {
+            let part = w.trim()
+            if part.isEmpty {
+                continue
+            }
+            if gap {
+                out.append(" ")
+            }
+            out.append(part)
+            gap = true
+        }
+    }
+    return out.build()
 }

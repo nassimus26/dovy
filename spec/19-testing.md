@@ -135,7 +135,7 @@ softly {
   - A failure lists every differing field by its path (`customer.address.city`, `lines[2].price`) with both values, and the fields present on one side only.
   - `isNotEqualTo` and `allSatisfy` accept the same configuration. A project sets a default once, in a `@BeforeAll` or in `dovy.toml` (`[test.recursive-comparison] ignore-types = ["Instant"]`).
 - **Other comparisons:** `isEqualToIgnoring(x, "id", "createdAt")` as a short form, `withComparator` of a recursive comparison for every value of a type, and `assert`'s `==`, which prints the same field-by-field diff without the options.
-- **Messages:** every failure shows the subject's expression, its value, what was expected and a diff; `.describedAs("the invoice of $id")` adds context.
+- **Messages:** every failure starts with the subject's expression as the test writes it, `[order.lines] expected ...`, unless that is a literal, a list or a block (`@ArgumentText`, 13.2), then says its value, what was expected and a diff; `.describedAs("the invoice of $id")` puts its own words in the expression's place.
 - **Soft assertions:** `softly { }` collects every failed check of its block and fails once with all of them; `@Softly` on a test does the same for the whole test.
 - **Custom assertions:** an extension function on `Subject<Invoice>` adds `assertThat(invoice).isPaid()` with the same messages and chaining, so a project grows its own vocabulary as AssertJ's custom assertions do.
 - **Performance:** `assertThat { block }` also offers the checks of [19.14](#1914-performance-and-profiling-tests): `allocatesAtMost(16.kib)`, `allocatesNothing()`, `completesWithin(200.us)` (release builds).

@@ -50,6 +50,28 @@ fun main() {
     let t = Instant.now()
     assertThat(t).isBefore(t + 1s).isAfter(t - 1s).isCloseTo(t + 5ms, within = 10ms)
     show { assertThat(P3(t)).usingRecursiveComparison().withTimeTolerance(1s).isEqualTo(P3(t + 100ms)) }
+    expressions()
 }
 
 value P3(pub at: Instant)
+
+// The expression in front of a message (13.2, `@ArgumentText`).
+value Order(pub lines: List<Int>) {
+    pub fun total(scale: Int): Int = lines.count * scale
+}
+
+fun named(x: Int, @ArgumentText text: String = "none"): String = "<$text>"
+
+fun expressions() {
+    let order = Order([1, 2])
+    show { assertThat(order.lines).isEmpty() }
+    show { assertThat(order.total(2)
+        + 1).isEqualTo(4) }
+    show { assertThat(order.lines).describedAs("the lines").isEmpty() }
+    show { assertThat(order.lines).first().isEqualTo(3) }
+    show { assertThat(5).isEqualTo(4) }
+    show { assertThat(-5).isEqualTo(4) }
+    show { assertThat([1]).isEmpty() }
+    print(named(order.total(scale = 3)))
+    print(named(x = order.lines[0], text = "given"))
+}

@@ -134,7 +134,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | none |
 | 13.3 Declaring an annotation | none |
 | 13.4 Compile-time evaluation | none |
-| 13.5 Reflection | run/reflect_extensions.dovy |
+| 13.5 Reflection | none |
 | 13.6 Annotations that act | none |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
@@ -201,7 +201,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 18.12 Bill of materials and provenance | none |
 | 19.1 Tests | none |
 | 19.2 Test access: every member, whatever its visibility | none |
-| 19.3 Assertions | none |
+| 19.3 Assertions | run/assert_more.dovy, run/assert_packages.dovy, run/assert_that.dovy |
 | 19.4 Fallible tests | none |
 | 19.5 Parameterized and table tests | none |
 | 19.6 Fixtures, setup and cleanup | none |
