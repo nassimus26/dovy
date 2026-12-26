@@ -40,7 +40,7 @@ global_asm!(
     ".word dovy_board_fault_entry", // PendSV
     ".word dovy_board_tick",
     ".rept 240",
-    ".word dovy_board_fault_entry",
+    ".word dovy_board_line",
     ".endr",
     ".section .text.dovy_board_reset, \"ax\"",
     ".global dovy_board_reset",
@@ -295,6 +295,7 @@ fn others(from: usize, kept: *mut usize) {
     // or was never started.
     unsafe {
         loop {
+            answer();
             if ALARM != 0 && now() >= ALARM {
                 ALARM = 0;
                 fiber::dovy_web_enter(null_mut());
@@ -317,7 +318,7 @@ fn others(from: usize, kept: *mut usize) {
                     guard(fiber::stack_of(f));
                     return dovy_board_switch(kept, at as usize);
                 }
-                None if ALARM != 0 => rest(),
+                None if ALARM != 0 || fiber::listening() => rest_unless_asked(),
                 None => {
                     write(2, b"failure: deadlock: every fiber waits for another\n");
                     exit(crate::FAILURE_STATUS)
@@ -355,6 +356,100 @@ fn guard(stack: usize) {
         CONTROL.write_volatile(0b101);
         asm!("dsb", "isb", options(nostack));
     }
+}
+
+// -------------------------------------------------- registers and interrupts
+
+// What `std/board` calls. Each access is one instruction, made in the order
+// of the program.
+macro_rules! register {
+    ($($read:ident $write:ident $t:ty;)*) => {$(
+        #[unsafe(no_mangle)]
+        unsafe extern "C" fn $read(address: i64) -> $t {
+            // SAFETY: the program says that a register is there.
+            unsafe { (address as usize as *const $t).read_volatile() }
+        }
+
+        #[unsafe(no_mangle)]
+        unsafe extern "C" fn $write(address: i64, value: $t) {
+            // SAFETY: as above.
+            unsafe { (address as usize as *mut $t).write_volatile(value) }
+        }
+    )*};
+}
+
+register! {
+    dovy_board_read8 dovy_board_write8 u8;
+    dovy_board_read16 dovy_board_write16 u16;
+    dovy_board_read32 dovy_board_write32 u32;
+}
+
+/// The interrupt lines that asked, one bit each, set by the handler and
+/// cleared by the scheduler.
+static mut ASKED: [u32; 8] = [0; 8];
+
+const LINE_ON: usize = 0xe000_e100;
+const LINE_OFF: usize = 0xe000_e180;
+
+/// The handler of every line: turn it off, since its device goes on asking
+/// until the program answers it, and note it.
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_line() {
+    let number: u32;
+    // SAFETY: the number of the running exception, 16 for the line 0; the
+    // scheduler reads the bits with interrupts masked.
+    unsafe {
+        asm!("mrs {}, ipsr", out(reg) number, options(nomem, nostack));
+        let n = (number & 0x1ff) as usize - 16;
+        ((LINE_OFF + n / 32 * 4) as *mut u32).write_volatile(1 << (n % 32));
+        asm!("dsb", options(nostack));
+        let word = (&raw mut ASKED).cast::<u32>().add(n / 32);
+        word.write_volatile(word.read_volatile() | 1 << (n % 32));
+    }
+}
+
+/// Wait for the line `n`, from 0 to 239: 0, or 1 when another fiber waits
+/// for it. A cancellation ends the wait too.
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_wait(n: i64) -> i64 {
+    let n = n as usize;
+    if !fiber::listen(n) {
+        return 1;
+    }
+    // SAFETY: the registers of the interrupt controller.
+    unsafe { ((LINE_ON + n / 32 * 4) as *mut u32).write_volatile(1 << (n % 32)) };
+    fiber::park_listening();
+    // SAFETY: as above.
+    unsafe { ((LINE_OFF + n / 32 * 4) as *mut u32).write_volatile(1 << (n % 32)) };
+    0
+}
+
+/// Let the fibers go on whose line asked.
+fn answer() {
+    for k in 0..8 {
+        // SAFETY: the handler writes the bits.
+        let mut bits = critical(|| unsafe {
+            let word = (&raw mut ASKED).cast::<u32>().add(k);
+            let bits = word.read_volatile();
+            word.write_volatile(0);
+            bits
+        });
+        while bits != 0 {
+            fiber::heard(k * 32 + bits.trailing_zeros() as usize);
+            bits &= bits - 1;
+        }
+    }
+}
+
+/// Stop the processor until the next interrupt, unless a line asked since
+/// [`answer`]: one masked interrupt is enough to wake it.
+fn rest_unless_asked() {
+    critical(|| {
+        // SAFETY: as in `answer`.
+        if unsafe { (&raw const ASKED).read_volatile() } == [0; 8] {
+            rest();
+        }
+    });
 }
 
 // ----------------------------------------------------- 64-bit atomic steps

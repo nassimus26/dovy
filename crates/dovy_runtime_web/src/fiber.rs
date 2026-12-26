@@ -52,6 +52,9 @@ enum Park {
     Condition(*mut Monitor),
     /// For the lock of an object, or a `lazy let`.
     Lock,
+    /// For an interrupt line of a microcontroller.
+    #[cfg(not(target_arch = "wasm32"))]
+    Line,
 }
 
 pub struct Fiber {
@@ -359,6 +362,11 @@ fn cancel(at: *mut Fiber, reason: u64) {
             unsafe { unlink(&raw mut (*m).waiting, at) };
             wake(at);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Park::Line => {
+            lines().retain(|l| l.1 != at);
+            wake(at);
+        }
     }
 }
 
@@ -378,6 +386,47 @@ pub fn shield(on: bool) {
             f.cancel = core::mem::take(&mut f.held);
         }
     }
+}
+
+/// The interrupt lines waited for, and by which fiber.
+#[cfg(not(target_arch = "wasm32"))]
+static mut LINES: Vec<(usize, *mut Fiber)> = Vec::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lines() -> &'static mut Vec<(usize, *mut Fiber)> {
+    // SAFETY: one thread, and no handler uses it.
+    unsafe { &mut *(&raw mut LINES) }
+}
+
+/// The running fiber is about to wait for the line `n`; false when another
+/// one does.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn listen(n: usize) -> bool {
+    if lines().iter().any(|l| l.0 == n) {
+        return false;
+    }
+    lines().push((n, me()));
+    true
+}
+
+/// Wait for the line given to [`listen`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn park_listening() {
+    current().parked = Park::Line;
+    park();
+}
+
+/// The line `n` asked.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn heard(n: usize) {
+    if let Some(i) = lines().iter().position(|l| l.0 == n) {
+        wake(lines().swap_remove(i).1);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn listening() -> bool {
+    !lines().is_empty()
 }
 
 // ----------------------------------------------------------------- the page

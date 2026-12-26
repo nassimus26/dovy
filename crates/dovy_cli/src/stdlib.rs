@@ -128,6 +128,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
     ("uuid", "uuid/uuid.dovy", include_str!("../../../std/uuid/uuid.dovy")),
+    ("board", "board/board.dovy", include_str!("../../../std/board/board.dovy")),
     ("cli", "cli/cli.dovy", include_str!("../../../std/cli/cli.dovy")),
     ("mail", "mail/mail.dovy", include_str!("../../../std/mail/mail.dovy")),
     ("term", "term/term.dovy", include_str!("../../../std/term/term.dovy")),

@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+/// The hardware of a microcontroller, in a program with no operating
+/// system under it (chapter 23.8): registers and interrupts. On other
+/// targets a use of it fails.
+unsafe fun readAt<T>(address: Int): T {
+    comptime if T.name == "u8" {
+        return unsafe { read8(address) }
+    } else if T.name == "u16" {
+        return unsafe { read16(address) }
+    } else if T.name == "u32" {
+        return unsafe { read32(address) }
+    } else {
+        compileError("a register holds a `u8`, a `u16` or a `u32`, not a `${T.name}`")
+    }
+}
+
+unsafe fun writeAt<T>(address: Int, value: T) {
+    comptime if T.name == "u8" {
+        unsafe { write8(address, value) }
+    } else if T.name == "u16" {
+        unsafe { write16(address, value) }
+    } else if T.name == "u32" {
+        unsafe { write32(address, value) }
+    } else {
+        compileError("a register holds a `u8`, a `u16` or a `u32`, not a `${T.name}`")
+    }
+}
+
+/// A register at a fixed address. Each `read` and each `write` reaches the
+/// device, in the order the program makes them: none is left out, made
+/// twice or moved by the optimizer. `T` is `u8`, `u16` or `u32`, which the
+/// processor reads and writes in one step.
+pub value Volatile<T>(pub address: Int) {
+    /// What the register holds now.
+    pub unsafe fun read(): T = unsafe { readAt<T>(address) }
+
+    /// Give `value` to the register.
+    pub unsafe fun write(value: T): Unit {
+        unsafe { writeAt<T>(address, value) }
+    }
+
+    /// Read the register, and write what `change` makes of it. An
+    /// interrupt or another task may come between the two.
+    pub unsafe fun modify(change: (T) -> T): Unit {
+        unsafe { writeAt<T>(address, change(readAt<T>(address))) }
+    }
+}
+
+/// The interrupt line `number` of the processor, as the chip's manual
+/// numbers them from 0.
+///
+/// ```dovy
+/// let timer = Interrupt(28)
+/// while true {
+///     timer.wait()
+///     // Tell the device it was seen, then do the work.
+/// }
+/// ```
+///
+/// No code of the program runs inside the interrupt: the task that waits
+/// goes on right after it, and may allocate, lock and wait as any other.
+/// The line is off except while a task waits for it, so a device that
+/// still asks at the next `wait` is served at once.
+pub value Interrupt(pub number: Int) {
+    /// Wait until the device asks. One task at a time waits for a line.
+    pub fun wait(): Unit {
+        require(number >= 0 and number < 240, "an interrupt line is from 0 to 239, not $number")
+        checkCancelled()
+        require(unsafe { waitFor(number) } == 0, "another task waits for the interrupt line $number")
+        checkCancelled()
+    }
+}
+
+@When(os == "none")
+@Foreign("dovy_board_read8")
+unsafe fun read8(address: Int): u8
+@When(os == "none")
+@Foreign("dovy_board_read16")
+unsafe fun read16(address: Int): u16
+@When(os == "none")
+@Foreign("dovy_board_read32")
+unsafe fun read32(address: Int): u32
+@When(os == "none")
+@Foreign("dovy_board_write8")
+unsafe fun write8(address: Int, value: u8)
+@When(os == "none")
+@Foreign("dovy_board_write16")
+unsafe fun write16(address: Int, value: u16)
+@When(os == "none")
+@Foreign("dovy_board_write32")
+unsafe fun write32(address: Int, value: u32)
+@When(os == "none")
+@Foreign("dovy_board_wait")
+unsafe fun waitFor(line: Int): Int
+
+@When(os != "none")
+const ELSEWHERE: String = "`board` works in a program built for a microcontroller, such as with `--target thumbv7em-none`"
+
+@When(os != "none")
+unsafe fun read8(address: Int): u8 = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun read16(address: Int): u16 = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun read32(address: Int): u32 = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun write8(address: Int, value: u8): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun write16(address: Int, value: u16): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun write32(address: Int, value: u32): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun waitFor(line: Int): Int = fail(ELSEWHERE)

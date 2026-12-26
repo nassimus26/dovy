@@ -113,6 +113,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("net", "net/net.dovy"),
     StdFile("objectstore", "objectstore/objectstore.dovy"),
     StdFile("uuid", "uuid/uuid.dovy"),
+    StdFile("board", "board/board.dovy"),
     StdFile("cli", "cli/cli.dovy"),
     StdFile("mail", "mail/mail.dovy"),
     StdFile("term", "term/term.dovy"),

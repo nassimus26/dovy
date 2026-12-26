@@ -262,8 +262,9 @@ A package states what it needs, `runtime = ["hosted"]` or `["embedded", "hosted"
 - The stack is below the data, so one that overflows stops the program with a message instead of writing over the data. A full memory stops it too.
 - Tasks, channels, locks, timeouts and `sleep` work as on other targets, on one thread: a task runs until it waits, and a long loop gives way to the others. With nothing to run the processor sleeps until the next timer interrupt. A deadlock is reported.
 - A task has a stack of 8 KB from the heap. Its lowest bytes are read-only (the memory protection unit), so one that overflows stops the program too.
+- The `board` package reaches the hardware. `Volatile<u32>(address)` is a register, whose `read`, `write` and `modify` are `unsafe` and are made once each, in order. `Interrupt(line).wait()` parks a task until the device asks: the runtime's handler turns the line off and wakes the task, so no code of the program runs inside an interrupt, and the task may allocate and wait. On other targets `board` compiles and fails when used.
 - There is no source of random numbers: a request for one is an error, and hashes are the same at each start.
-- The rest of this section is a Phase 7 item of the [roadmap](roadmap.md): the profiles, registers and interrupts, the other targets, flashing and on-board tests.
+- The rest of this section is a Phase 7 item of the [roadmap](roadmap.md): the profiles, register blocks, `@Interrupt` handlers, the other targets, flashing and on-board tests.
 
 ## 23.9 Libraries, dynamic linking and plugins
 

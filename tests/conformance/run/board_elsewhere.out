@@ -1,0 +1,4 @@
+1073741824
+`board` works in a program built for a microcontroller, such as with `--target thumbv7em-none`
+true
+true

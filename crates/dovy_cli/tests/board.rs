@@ -63,7 +63,8 @@ fn ready(name: &str) -> Option<PathBuf> {
 fn emulate(program: &Path) -> (String, String, Option<i32>) {
     let file = |end: &str| program.with_extension(end);
     let mut child = Command::new("qemu-system-arm")
-        .args(["-M", "mps2-an386", "-display", "none", "-monitor", "none", "-serial", "none"])
+        .args(["-M", "mps2-an386", "-display", "none", "-monitor", "none", "-serial"])
+        .arg(format!("file:{}", file("serial").display()))
         .args(["-semihosting-config", "enable=on,target=native", "-kernel"])
         .arg(program)
         .stdin(Stdio::null())
@@ -103,6 +104,20 @@ fn a_program_runs_on_a_microcontroller() {
     let out = dir.join("hello-stm32");
     let o = build(&source, &out, "stm32f405", true);
     assert!(o.status.success(), "{}", text(&o.stderr));
+}
+
+#[test]
+fn a_program_uses_registers_and_interrupts() {
+    let Some(dir) = ready("board-registers") else { return };
+    let want = std::fs::read_to_string(root().join("tests/board/registers.out")).unwrap();
+    for release in [false, true] {
+        let out = dir.join(if release { "registers-release" } else { "registers-dev" });
+        let o = build(&root().join("tests/board/registers.dovy"), &out, "mps2-an386", release);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let (got, err, status) = emulate(&out);
+        assert!(got == want && status == Some(0), "release {release}: {status:?}\n{got}{err}");
+        assert_eq!(std::fs::read_to_string(out.with_extension("serial")).unwrap(), "from the serial port\n");
+    }
 }
 
 const PROGRAMS: [&str; 34] = [
