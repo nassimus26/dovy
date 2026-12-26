@@ -39,6 +39,21 @@ fun wellFormed(b: List<Int>): Bool {
     return true
 }
 
+// `word` with `before` letters ahead of it and `after` behind it.
+fun padded(word: List<Int>, before: Int, after: Int): List<Int> {
+    var all: List<Int> = []
+    for _ in 0..<before { all.add(0x61) }
+    all.addAll(word)
+    for _ in 0..<after { all.add(0x7A) }
+    return all
+}
+
+fun accepts(all: List<Int>): Bool {
+    let out = ByteBuffer()
+    for b in all { out.add(u8(b)) }
+    return out.toBytes().decodeUtf8() != null
+}
+
 fun main() {
     let edges = [0x00, 0x41, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xFF]
     var checked = 0
@@ -50,13 +65,8 @@ fun main() {
                 for length in 1..<5 {
                     let word = [lead, second, third, third].slice(0, length)
                     for (before, after) in [(0, 0), (0, 9), (1, 5), (6, 0), (7, 8), (9, 3)] {
-                        var all: List<Int> = []
-                        for _ in 0..<before { all.add(0x61) }
-                        all.addAll(word)
-                        for _ in 0..<after { all.add(0x7A) }
-                        let out = ByteBuffer()
-                        for b in all { out.add(u8(b)) }
-                        let read = out.toBytes().decodeUtf8() != null
+                        let all = padded(word, before, after)
+                        let read = accepts(all)
                         checked += 1
                         if read { accepted += 1 }
                         if read != wellFormed(all) { wrong += 1 }
