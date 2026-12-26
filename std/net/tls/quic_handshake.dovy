@@ -100,6 +100,13 @@ pub class QuicHandshake(
             return Ok(Unit)
         }
         while true {
+            let waiting = if level == QUIC_INITIAL { inInitial } else { inHandshake }
+            if waiting.count >= 4 {
+                let n = Int(waiting[1]) * 65536 + Int(waiting[2]) * 256 + Int(waiting[3])
+                if n > HANDSHAKE_MOST {
+                    return Err(protocol("a handshake message of $n bytes"))
+                }
+            }
             let message = next(level) ?? break
             let (kind, body) = message
             if isServer {

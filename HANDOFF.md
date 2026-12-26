@@ -5348,11 +5348,17 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   runtime now ends the program (`a list written past its room`) instead of
   overwriting the next block. `__string` takes bytes nobody checked: use
   `decodeUtf8` for bytes from outside.
+- A recursive reader counts its depth (`DEEPEST`), and a decompressor takes a
+  `limit`: keep both for a new format.
+- Anyone can write a QUIC Initial packet (its keys come from the packet), so
+  whatever `QuicConnection.frames` does before the handshake is over is done
+  for a stranger. `run/quic_hostile` forges such packets.
+- A server's writes go through `Connection.write`, which times each 64 KiB: a
+  new way to answer must use it.
 - Left: `getUnchecked` and `loadUnchecked` in `std/tensor` and `std/ml`, the
-  rest of the runtime's `unsafe` entry points, TLS and QUIC states, a limit
-  on what `gunzip`, `inflate`, `brotli`, FLAC and Parquet runs grow to, an
-  HTTP client that does not read its answer, HTTP/3's body limit and the maps
-  `serveHttp3` never empties, the declaration of the stable APIs.
+  rest of the runtime's `unsafe` entry points, `crypto` itself, the order in
+  which TLS accepts messages, what FLAC and Parquet runs grow to, streamed
+  HTTP/1.1 bodies that arrive slowly, the declaration of the stable APIs.
 
 ### homebrew-core
 

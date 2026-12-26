@@ -167,6 +167,9 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
                 n = Int(ext[0]) * 256 + Int(ext[1])
             } else if n == 127 {
                 let ext = wire.take(8)?
+                if Int(ext[0]) != 0 {
+                    return Err(HttpError(HttpErrorKind.TooLarge, "a message of more than ${wire.limit} bytes"))
+                }
                 n = 0
                 for i in 0..<8 {
                     n = n * 256 + Int(ext[i])

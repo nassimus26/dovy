@@ -1,0 +1,21 @@
+small true true true
+gzip: compress: the data unpacks to more than 1000 bytes
+zlib: compress: the data unpacks to more than 1000 bytes
+deflate: compress: the data unpacks to more than 1000 bytes
+zstd: compress: the data unpacks to more than 1000 bytes
+brotli: compress: the data unpacks to more than 1000 bytes
+gzip: compress: the data unpacks to more than 2999999 bytes
+zlib: compress: the data unpacks to more than 2999999 bytes
+deflate: compress: the data unpacks to more than 2999999 bytes
+zstd: compress: the data unpacks to more than 2999999 bytes
+brotli: compress: the data unpacks to more than 2999999 bytes
+gzip: 3000000 bytes
+zlib: 3000000 bytes
+deflate: 3000000 bytes
+zstd: 3000000 bytes
+brotli: 3000000 bytes
+two members: compress: the data unpacks to more than 4000000 bytes
+two frames: compress: the data unpacks to more than 4000000 bytes
+no limit: 6000000 bytes
+stored: compress: the data unpacks to more than 2 bytes
+a large block: compress: a block of 2097151 bytes, more than a block holds

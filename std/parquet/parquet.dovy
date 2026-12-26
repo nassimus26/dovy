@@ -1653,7 +1653,7 @@ fun decompress(body: Bytes, codec: Int, size: Int): Result<Bytes, ParquetError> 
         return Ok(out)
     }
     if codec == 2 or codec == 6 {
-        let out = match if codec == 2 { compress.gunzip(body) } else { compress.unzstd(body) } {
+        let out = match if codec == 2 { compress.gunzip(body, size) } else { compress.unzstd(body, size) } {
             Ok(b) -> b
             Err(e) -> return Err(ParquetError(e.message))
         }

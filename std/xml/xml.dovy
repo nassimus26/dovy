@@ -82,7 +82,12 @@ pub fun encode<T>(x: T, root: String = "", pretty: Bool = false): String {
 
 fun rootName<T>(): String = T.name
 
+// How deep a document may nest, as in JSON: each level takes stack, and a
+// text of a few kilobytes could ask for thousands.
+const DEEPEST: Int = 512
+
 internal class Reader(text: String) {
+    var depth: Int = 0
     internal let bytes: Bytes = text.bytes()
     internal var i: Int = 0
 
@@ -202,6 +207,16 @@ internal class Reader(text: String) {
     }
 
     internal fun element(): Result<XmlElement, DecodeError> {
+        if depth >= DEEPEST {
+            return Err(fail("nested more than $DEEPEST deep"))
+        }
+        depth += 1
+        let r = elementHere()
+        depth -= 1
+        return r
+    }
+
+    fun elementHere(): Result<XmlElement, DecodeError> {
         i += 1
         let tag = name()?
         var attributes: List<(String, String)> = []

@@ -15,6 +15,11 @@ internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Networ
 // A connection, in the clear or over TLS. It belongs to the fiber that
 // made it.
 internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
+    // A server's connections and this one's number among them: a client that
+    // does not read what it is sent has its time too.
+    internal var served: OpenConnections? = null
+    internal var number = 0
+
     // Who the other side is, when mutual TLS asked.
     internal fun client(): Certificate? = secure?.clientCertificate
 
@@ -33,6 +38,23 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
     }
 
     internal fun write(data: Bytes): Result<Unit, HttpError> {
+        let s = served ?? return writeAll(data)
+        // Piece by piece: what counts is that the client reads, not how much
+        // it is sent.
+        var at = 0
+        while true {
+            let end = min(at + 65536, data.count)
+            s.writing(number)
+            let r = writeAll(if at == 0 and end == data.count { data } else { data.slice(at, end) })
+            s.wrote(number)
+            if r is Err or end == data.count {
+                return r
+            }
+            at = end
+        }
+    }
+
+    fun writeAll(data: Bytes): Result<Unit, HttpError> {
         let t = secure
         if t != null {
             return match t.write(data) {
@@ -950,6 +972,9 @@ internal shared class OpenConnections(patience: Int = 0) {
     // When each connection whose client is to send something is given up,
     // on the clock that only goes forward.
     var due = Map<Int, Int>()
+    // The same for those a write waits on; -id for one that waits for the
+    // client to open its HTTP/2 window.
+    var stuck = Map<Int, Int>()
     var next = 0
     var conns = Map<Int, TcpStream>()
     var busy = Map<Int, Bool>()
@@ -989,15 +1014,33 @@ internal shared class OpenConnections(patience: Int = 0) {
                 late.add(id)
             }
         }
+        for (id, at) in stuck.entries {
+            if at <= now {
+                late.add(if id < 0 { -id } else { id })
+            }
+        }
         var out = List<TcpStream>()
         for id in late {
             _ = due.remove(id)
+            wrote(id)
+            wrote(-id)
             let c = conns[id]
             if c != null {
                 out.add(c)
             }
         }
         return out
+    }
+
+    // A write to connection `id` starts, and has gone through.
+    internal fun writing(id: Int) {
+        if patience > 0 {
+            stuck[id] = __monotonicNanos() + patience
+        }
+    }
+
+    internal fun wrote(id: Int) {
+        _ = stuck.remove(id)
     }
 
     // Nothing is awaited of the client of `id`.
@@ -1009,6 +1052,8 @@ internal shared class OpenConnections(patience: Int = 0) {
         _ = conns.remove(id)
         _ = busy.remove(id)
         _ = due.remove(id)
+        wrote(id)
+        wrote(-id)
     }
 
     internal fun isClosing(): Bool = closing
@@ -1069,6 +1114,8 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         }
     }
     let conn = Connection(tcp, tlsStream)
+    conn.served = served
+    conn.number = id
     let wire = Wire(conn, limit)
     if (tlsStream?.alpn ?? "") == "h2" {
         match wire.take(PREFACE.byteCount) {

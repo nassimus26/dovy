@@ -395,6 +395,10 @@ const KEY_UPDATE: Int = 24
 
 const MAX_RECORD: Int = 16384
 
+// The longest handshake message read: chains of certificates are far
+// shorter, and the peer is not known yet.
+internal const HANDSHAKE_MOST: Int = 131072
+
 // A cipher suite: its code, AEAD and hash.
 internal value Suite(code: Int, aead: Aead, hash: Hash)
 
@@ -1125,6 +1129,9 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         while true {
             if handshakeBuffer.count >= 4 {
                 let n = Int(handshakeBuffer[1]) * 65536 + Int(handshakeBuffer[2]) * 256 + Int(handshakeBuffer[3])
+                if n > HANDSHAKE_MOST {
+                    return Err(protocol("a handshake message of $n bytes"))
+                }
                 if handshakeBuffer.count >= 4 + n {
                     let kind = Int(handshakeBuffer[0])
                     var body = List<u8>()
@@ -1766,6 +1773,9 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     fun postHandshake() : Result<Unit, TlsError> {
         while handshakeBuffer.count >= 4 {
             let n = Int(handshakeBuffer[1]) * 65536 + Int(handshakeBuffer[2]) * 256 + Int(handshakeBuffer[3])
+            if n > HANDSHAKE_MOST {
+                return Err(protocol("a handshake message of $n bytes"))
+            }
             if handshakeBuffer.count < 4 + n {
                 break
             }

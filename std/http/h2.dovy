@@ -571,9 +571,11 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     // error if the peer reset the stream.
     internal fun sendData(stream: Int, body: Bytes, end: Bool): Result<Unit, H2Failure> {
         var at = 0
+        var waits = false
         while at < body.count {
             let s = streams.get(stream)
             if s == null {
+                served?.wrote(-id)
                 return if end { Ok(Unit) } else { Err(H2Failure(-1, "the client reset the stream")) }
             }
             var n = body.count - at
@@ -587,10 +589,19 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 n = s.sendWindow
             }
             if n <= 0 {
+                // The client has its time to open the window.
+                if not waits {
+                    waits = true
+                    served?.writing(-id)
+                }
                 if not step()? {
                     return Err(H2Failure(-1, "the connection ended while a body was sent"))
                 }
                 continue
+            }
+            if waits {
+                waits = false
+                served?.wrote(-id)
             }
             let last = at + n >= body.count
             send(DATA, if last and end { END_STREAM } else { 0 }, stream, body.slice(at, at + n))?
@@ -659,6 +670,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 if d.part == PART_WHOLE or d.part == PART_END or d.part == PART_BROKEN {
                     running -= 1
                 }
+                // What it is sent may take its time: that is not idling.
+                served?.rest(id)
+                idle = false
                 sendPart(d)?
             }
             flushAll()?

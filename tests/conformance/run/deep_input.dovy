@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Documents nested a hundred thousand deep (chapter 17): every reader
+// takes a level of the stack for each, so past a few hundred they are
+// refused rather than read until the stack ends. A GraphQL request whose
+// fragments double at each step is refused before it is written out.
+
+import graphql
+import http
+import json
+import toml
+import xml
+import yaml
+
+@GraphQL
+shared class Asks() {
+    @Query
+    fun one(): Int = 1
+
+    @Query
+    fun sum(of: List<Int>): Int = of.count
+}
+
+fun tell(name: String, error: any Error?) {
+    print("$name: ${error?.message ?? "read"}")
+}
+
+fun errorOf<T, E: Error>(r: Result<T, E>): any Error? = match r {
+    Ok(_)  -> null
+    Err(e) -> e
+}
+
+fun main() {
+    for n in [100, 100000] {
+        print("$n deep")
+        tell("json", errorOf(json.parse("[".repeat(n) + "]".repeat(n))))
+        tell("toml", errorOf(toml.parse("a = " + "[".repeat(n) + "]".repeat(n))))
+        tell("toml tables", errorOf(toml.parse("a = " + "{b = ".repeat(n) + "1" + "}".repeat(n))))
+        tell("toml header", errorOf(toml.parse("[" + "a.".repeat(n) + "a]")))
+        tell("toml key", errorOf(toml.parse("a.".repeat(n) + "a = 1")))
+        tell("yaml", errorOf(yaml.parse("[".repeat(n) + "]".repeat(n))))
+        tell("yaml items", errorOf(yaml.parse("- ".repeat(n) + "1")))
+        tell("xml", errorOf(xml.parse("<a>".repeat(n) + "</a>".repeat(n))))
+    }
+
+    let g = Asks()
+    let n = 100000
+    print(json.encode(g.execute("{ one }")))
+    print(json.encode(g.execute("{ a ".repeat(n) + "}".repeat(n))))
+    print(json.encode(g.execute("{ sum(of: " + "[".repeat(n) + "]".repeat(n) + ") }")))
+    let bomb = StringBuilder()
+    bomb.append("{ ...f0 }")
+    for i in 0..<60 {
+        bomb.append(" fragment f$i on Query { ...f${i + 1} ...f${i + 1} }")
+    }
+    bomb.append(" fragment f60 on Query { one }")
+    print(json.encode(g.execute(bomb.build())))
+}

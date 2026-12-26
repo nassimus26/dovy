@@ -88,7 +88,11 @@ pub fun decodePng(bytes: Bytes): Result<Image, ImageError> {
     if h.color == 3 and palette.count == 0 {
         return Err(ImageError("a palette image without PLTE"))
     }
-    let raw = (unzlib(compressed.toBytes()).ok() ?? return Err(ImageError("the image data does not inflate"))).toList()
+    // The rows of the picture, those of the seven passes of an interlaced
+    // one at most: what is past them is not unpacked.
+    let row = 1 + (h.width * samplesPerPixel(h.color) * h.depth + 7) / 8
+    let most = (2 * h.height + 7) * min(row, 1073741824)
+    let raw = (unzlib(compressed.toBytes(), most).ok() ?? return Err(ImageError("the image data does not inflate"))).toList()
     let samples = samplesPerPixel(h.color)
     let bits = samples * h.depth
     let bpp = max(1, bits / 8)
