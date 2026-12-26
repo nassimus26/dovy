@@ -110,6 +110,9 @@ struct Comp {
     primary: bool,
     /// Its place in a `List<any T>` (`@Order`), then declaration order.
     order: i64,
+    /// `whenConfig`: the place in `Graph::settings` of the setting that
+    /// must be `true`, when the program is wired, for it to exist (24.3).
+    setting: Option<usize>,
 }
 
 /// The bindings of the program.
@@ -121,6 +124,8 @@ struct Graph {
     /// Components left out by a `when` condition that is false, with the
     /// condition as written.
     excluded: Vec<(AdtId, String)>,
+    /// The settings named by `whenConfig`.
+    settings: Vec<String>,
 }
 
 /// The text of a string argument of an annotation, as written.
@@ -432,6 +437,7 @@ fn holds(cx: &mut Cx, u: &crate::AnnotationUse, excluded: &mut Vec<(AdtId, Strin
 fn bindings(cx: &mut Cx, current: Option<&str>) -> Graph {
     let mut components = Vec::new();
     let mut excluded = Vec::new();
+    let mut settings: Vec<String> = Vec::new();
     for a in 0..cx.hir.adts.len() {
         let id = AdtId(a as u32);
         let primary = cx.hir.has_builtin(Annotated::Adt(id), "Primary");
@@ -459,11 +465,15 @@ fn bindings(cx: &mut Cx, current: Option<&str>) -> Graph {
             if !holds(cx, &u, &mut excluded, id) {
                 continue;
             }
-            components.push(Comp { adt: id, scope, primary, order });
+            let setting = arg_str(cx, &u, 3).filter(|k| !k.is_empty()).map(|k| {
+                settings.push(k);
+                settings.len() - 1
+            });
+            components.push(Comp { adt: id, scope, primary, order, setting });
         } else if cx.hir.has_builtin(Annotated::Adt(id), "Controller") {
             // A controller is a shared component (24.5), so `wire` builds
             // it with what it needs, ready for `Server.serve`.
-            components.push(Comp { adt: id, scope: Kind::Shared, primary, order });
+            components.push(Comp { adt: id, scope: Kind::Shared, primary, order, setting: None });
         }
     }
     components.sort_by_key(|c| c.order);
@@ -481,7 +491,7 @@ fn bindings(cx: &mut Cx, current: Option<&str>) -> Graph {
             }
         }
     }
-    Graph { components, providers, excluded }
+    Graph { components, providers, excluded, settings }
 }
 
 struct Plan<'a> {
@@ -513,6 +523,9 @@ struct Plan<'a> {
     lazy_marks: Vec<usize>,
     /// Variables declared before everything else.
     decls: Vec<String>,
+    /// The components under `whenConfig` being built inside the test of
+    /// their setting.
+    conditional: Vec<AdtId>,
 }
 
 impl Plan<'_> {
@@ -533,6 +546,7 @@ impl Plan<'_> {
             forward: HashMap::new(),
             lazy_marks: Vec::new(),
             decls: Vec::new(),
+            conditional: Vec::new(),
         }
     }
 
@@ -748,13 +762,148 @@ impl Plan<'_> {
             return self.bound(*elem);
         }
         let (c, p) = self.candidates(inner);
-        !c.is_empty() || !p.is_empty()
+        !c.is_empty() || !p.is_empty() || self.is_config(inner) || self.live_config(inner).is_some()
+    }
+
+    /// A component in a `List<any T>` or a `Map<String, any T>` cannot be
+    /// under `whenConfig` yet.
+    fn unconditional(&self, c: Comp) -> Result<(), String> {
+        let Some(k) = c.setting else { return Ok(()) };
+        Err(format!(
+            "`{}` exists only when the setting `{}` is `true`, and a list or a map of components cannot hold such a one yet{}",
+            self.cx.hir.adts[c.adt.0 as usize].name,
+            self.graph.settings[k],
+            self.chain()
+        ))
+    }
+
+    /// The component that gives `want`, when it is under `whenConfig`.
+    fn when_setting(&self, want: Ty) -> Option<Comp> {
+        if self.made.contains_key(&want) {
+            return None;
+        }
+        let (comps, provs) = self.candidates(want);
+        if !provs.is_empty() {
+            return None;
+        }
+        let primary: Vec<Comp> = comps.iter().copied().filter(|c| c.primary).collect();
+        let chosen = if comps.len() == 1 {
+            comps.first().copied()
+        } else {
+            primary.first().copied().filter(|_| primary.len() == 1)
+        };
+        chosen.filter(|c| c.setting.is_some())
+    }
+
+    /// `T?` for a component under `whenConfig`: the component when its
+    /// setting is `true` as the program is wired, else null. What it needs
+    /// is built either way, so that it is shared with the rest of the graph.
+    fn resolve_conditional(&mut self, want: Ty, inner: Ty, comp: Comp) -> Result<String, String> {
+        if let Some(v) = self.made.get(&want) {
+            return Ok(v.clone());
+        }
+        let def = self.cx.hir.adts[comp.adt.0 as usize].clone();
+        let key = self.graph.settings[comp.setting.unwrap_or(0)].clone();
+        if comp.scope != Kind::Shared || !self.outer.is_empty() {
+            return Err(format!(
+                "`{}` is under `whenConfig` and has scope `{}`: only a component built once for the graph can depend on a setting yet{}",
+                def.name,
+                comp.scope.name(),
+                self.chain()
+            ));
+        }
+        let Some(config) = crate::web::alias(self.cx, self.file, "config") else {
+            return Err(format!(
+                "import `config`, whose `enabled` reads the setting `{key}` of `{}`{}",
+                def.name,
+                self.chain()
+            ));
+        };
+        self.making.push(def.name.clone());
+        let needs = self.args(def.ctor);
+        self.making.pop();
+        needs?;
+        let name = self.fresh();
+        let shown = self.show(want);
+        let outer_lines = std::mem::take(&mut self.lines);
+        let outer_made = self.made.clone();
+        let mark = self.closers.len();
+        self.conditional.push(comp.adt);
+        let built = self.resolve(inner);
+        self.conditional.pop();
+        let lines = std::mem::replace(&mut self.lines, outer_lines);
+        self.made = outer_made;
+        let v = built?;
+        // What closes it reads the variable that is null when it is absent.
+        for c in self.closers.split_off(mark) {
+            let own = format!("{{ {v}.");
+            if !c.starts_with(&own) {
+                return Err(format!(
+                    "`{}` is under `whenConfig` and is `Closeable`, which is not supported yet: give it a `@Destroy` method{}",
+                    def.name,
+                    self.chain()
+                ));
+            }
+            self.closers.push(c.replacen(&own, &format!("{{ {name}?."), 1));
+        }
+        self.lines.push(format!("    var {name}: {shown} = null"));
+        self.lines.push(format!("    if {config}.enabled({key:?})? {{"));
+        self.lines.extend(lines.iter().map(|l| format!("    {l}")));
+        self.lines.push(format!("        {name} = {v}"));
+        self.lines.push("    }".to_string());
+        self.fallible = true;
+        self.made.insert(want, name.clone());
+        Ok(name)
+    }
+
+    /// Whether `ty` is a configuration type (`@Derive(Config)`, 24.3):
+    /// with no binding of its own, `config.load` provides it.
+    fn is_config(&self, ty: Ty) -> bool {
+        self.cx.hir.adt_of(ty).is_some_and(|(adt, args)| {
+            args.is_empty() && self.cx.hir.derive_formats.iter().any(|(a, n)| *a == adt && n == "Config")
+        })
+    }
+
+    /// The configuration type `T` of a `config.Live<T>`, which
+    /// `config.watch` provides.
+    fn live_config(&self, ty: Ty) -> Option<Ty> {
+        let (adt, [inner]) = self.cx.hir.adt_of(ty)? else { return None };
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let pkg = self.cx.pkgs.pkg_of(self.cx.hir.funcs[def.ctor.0 as usize].span.file);
+        let name = &self.cx.pkgs.names[pkg];
+        let live = def.name.rsplit('.').next() == Some("Live") && (name == "config" || name == "std.config");
+        (live && self.is_config(*inner)).then_some(*inner)
+    }
+
+    /// `config.load<T>()?` or `config.watch<T>()?`, for a configuration
+    /// type nothing else provides: the wiring fails with its problems.
+    fn resolve_config(&mut self, want: Ty, of: Ty, call: &str) -> Result<String, String> {
+        let shown = self.show(of);
+        let Some(config) = crate::web::alias(self.cx, self.file, "config") else {
+            return Err(format!("import `config`, whose `{call}` gives `{}`{}", self.show(want), self.chain()));
+        };
+        // A configuration type of another package (`sql.DataSourceConfig`)
+        // is written under the name this file imports the package by.
+        let shown = match self.cx.hir.adt_of(of) {
+            Some((adt, _)) => {
+                let def = &self.cx.hir.adts[adt.0 as usize];
+                let pkg = self.cx.pkgs.pkg_of(self.cx.hir.funcs[def.ctor.0 as usize].span.file);
+                let name = def.name.rsplit('.').next().unwrap_or(&def.name).to_string();
+                self.qualify(pkg, &name).map_err(|e| format!("{e}{}", self.chain()))?
+            }
+            None => shown,
+        };
+        self.fallible = true;
+        Ok(self.bind(want, format!("{config}.{call}<{shown}>()?"), false))
     }
 
     /// An expression of the generated code giving a `want`.
     fn resolve(&mut self, want: Ty) -> Result<String, String> {
         if let Ty::Nullable(_) = want {
             let inner = self.cx.hir.inner(want).unwrap_or(want);
+            if let Some(comp) = self.when_setting(inner) {
+                return self.resolve_conditional(want, inner, comp);
+            }
             return if self.bound(inner) { self.resolve(inner) } else { Ok("null".into()) };
         }
         if let Some(v) = self.made.get(&want) {
@@ -786,6 +935,7 @@ impl Plan<'_> {
             let (comps, _) = self.candidates(*elem);
             let mut items = Vec::new();
             for c in comps {
+                self.unconditional(c)?;
                 let own = self.cx.hir.app(c.adt, vec![]);
                 items.push(self.resolve(own)?);
             }
@@ -803,6 +953,7 @@ impl Plan<'_> {
             let (comps, _) = self.candidates(elem);
             let mut items = Vec::new();
             for c in comps {
+                self.unconditional(c)?;
                 let own = self.cx.hir.app(c.adt, vec![]);
                 let v = self.resolve(own)?;
                 let name = named(self.cx, Annotated::Adt(c.adt))
@@ -815,6 +966,16 @@ impl Plan<'_> {
         }
         let (mut comps, provs) = self.candidates(want);
         let shown = self.show(want);
+        // A configuration type nothing provides is loaded, and a `Live` of
+        // one is watched (24.3, Injection).
+        if comps.is_empty() && provs.is_empty() {
+            if self.is_config(want) {
+                return self.resolve_config(want, want, "load");
+            }
+            if let Some(inner) = self.live_config(want) {
+                return self.resolve_config(want, inner, "watch");
+            }
+        }
         if comps.len() + provs.len() > 1 {
             let primary: Vec<_> = comps.iter().copied().filter(|c| c.primary).collect();
             if primary.len() == 1 && provs.is_empty() {
@@ -863,6 +1024,16 @@ impl Plan<'_> {
             ));
         };
         let def = self.cx.hir.adts[adt.0 as usize].clone();
+        if let Some(k) = comps.first().and_then(|c| c.setting)
+            && !self.conditional.contains(&adt)
+        {
+            return Err(format!(
+                "`{}` exists only when the setting `{}` is `true`, which is known when the program runs{}; take it as `{shown}?` to accept its absence",
+                def.name,
+                self.graph.settings[k],
+                self.chain()
+            ));
+        }
         if def.kind == AdtKind::Enum || !def.generics.is_empty() {
             return Err(format!(
                 "`{}` cannot be a component: it needs a constructor without type parameters",

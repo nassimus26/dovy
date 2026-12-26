@@ -1,0 +1,33 @@
+512KB: 512KB 512000
+10MiB: 10MiB 10485760
+1.5GB: 1500MB 1500000000
+64 mb: 64MB 64000000
+4096: 4KiB 4096
+4096B: 4KiB 4096
+1_000kb: 1MB 1000000
+0: 0B 0
+2PiB: 2PiB 2251799813685248
+1.5B: null null
+-1KB: null null
+KB: null null
+3XB: null null
+10241KiB
+1500KB
+true
+Ok(Store(maxBody=1MiB, cache=null, since=2026-01-01, opened=null, home=null, peers=[], primary=localhost:5432, idle=PT5M))
+Ok(Store(maxBody=10MiB, cache=4KiB, since=2026-12-09, opened=2026-12-09T10:15:30Z, home=https://dovy.cc/docs?x=1, peers=[a:1, b:2], primary=db:5433, idle=PT0.25S))
+maxBody = "10MiB"  (<dir>/app.toml)
+cache = "4KiB"  (<dir>/app.toml)
+since = "2026-12-09"  (<dir>/app.toml)
+opened = "2026-12-09T10:15:30Z"  (<dir>/app.toml)
+home = "https://dovy.cc/docs?x=1"  (<dir>/app.toml)
+peers = ["a:1","b:2"]  (<dir>/app.toml)
+primary = "db:5433"  (<dir>/app.toml)
+idle = PT0.25S  (<dir>/app.toml)
+
+Ok(Store(maxBody=2GiB, cache=4KiB, since=2024-02-29, opened=2026-12-09T10:15:30.5Z, home=http://localhost:8080/, peers=[c:3, d:4], primary=replica:5434, idle=PT0.25S))
+Err(maxBody: `10 parsecs` is not a `ByteSize` (from env SHOP_MAX_BODY))
+Err(since: `2026-02-30` is not a `Date` (from env SHOP_SINCE))
+Err(opened: `yesterday` is not a `Instant` (from --opened))
+Err(home: not supported: the scheme `ftp` (from --home))
+Err(primary: `db` is not a `Endpoint` (from --primary))

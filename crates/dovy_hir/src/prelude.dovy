@@ -6686,8 +6686,10 @@ pub annotation Fixed on Field
 /// With a `profile` (`"dev"`, `"!prod"`, `"dev, test"`) it exists only in
 /// the profiles named, chosen at build time. With `when`, a compile-time
 /// condition (`Feature.enabled("search")`, `Target.os() == "linux"`, a
-/// constant), it exists only where the condition holds.
-pub annotation Component(scope: Scope = Scope.Shared, profile: String = "", when: Bool = true) on Type
+/// constant), it exists only where the condition holds. With `whenConfig`
+/// (`"search.enabled"`), it exists only when that setting is `true` as the
+/// program is wired, and what needs it takes it as `T?` (24.3).
+pub annotation Component(scope: Scope = Scope.Shared, profile: String = "", when: Bool = true, whenConfig: String = "") on Type
 
 /// What a build is for (chapters 12.7 and 13.4), known only at compile
 /// time: in a `const`, an annotation's argument or a `comptime` block.

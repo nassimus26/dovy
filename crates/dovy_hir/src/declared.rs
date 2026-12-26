@@ -223,7 +223,7 @@ fn uses<'a>(
         let by_name = given.iter().find(|a| child(a, NAME).is_some_and(|n| n.text() == p.as_str()));
         let by_place = given.get(i).filter(|a| child(a, NAME).is_none());
         let expr = by_name.or(by_place).and_then(|a| a.children().filter(|c| c.kind() != NAME).last());
-        if let Some(v) = expr.as_ref().map(&value).or_else(|| default.as_ref().map(&value)) {
+        if let Some(v) = expr.as_ref().map(value).or_else(|| default.as_ref().map(value)) {
             args.push((p.clone(), v));
         }
     }

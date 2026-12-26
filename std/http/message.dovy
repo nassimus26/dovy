@@ -271,7 +271,9 @@ pub fun reason(status: Int): String = match status {
     _ -> "Status $status"
 }
 
-// A URL of the `http` scheme: `http://host:port/path?query`.
+// A URL of the `http` scheme: `http://host:port/path?query`. A setting, a
+// JSON field or a route parameter of this type is that text (24.2).
+@EncodedAs(String)
 pub value Url(pub scheme: String, pub host: String, pub port: Int, pub path: String = "/", pub query: String = "") {
     // The URL in `text`, or the reason it is not one.
     pub static fun parse(text: String): Result<Url, HttpError> {

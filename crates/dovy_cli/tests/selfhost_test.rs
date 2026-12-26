@@ -1082,6 +1082,11 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
                 "error: must be at most 500",
                 "error: `${nope}` names no setting",
                 "error: `mail.region` cannot be null",
+                "error: expected a size in bytes (`512KB`, `10MiB`, `4096`), found a string",
+                "error: expected a size in bytes (`512KB`, `10MiB`, `4096`), found a number",
+                "error: expected a date (`2026-12-09`), found a string",
+                "error: expected an instant (`2026-12-09T10:15:30Z`), found a string",
+                "error: expected a URL (`https://host/path`), found a string",
                 "error: the configuration files have ",
             ] {
                 assert!(report.contains(expected), "{expected} is missing:\n{report}");
