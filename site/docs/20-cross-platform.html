@@ -157,7 +157,7 @@ windows-x64         this dovy does not carry its runtime
 ...</code></pre></div>
 <p>A <code>dovy</code> built from source carries the runtime of the machine it was built on; build it with <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu</code> (and other targets) to carry theirs too.</p>
 <h2 id="a-program-for-a-microcontroller">A program for a microcontroller</h2>
-<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. Name the chip on every build: the program is laid out in that chip's memory. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
+<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
 <p>The <code>board</code> package reaches the hardware. <code>Volatile&lt;u32&gt;(address)</code> is a register: each <code>read</code> and <code>write</code> reaches the device once, in order, and is <code>unsafe</code>, since only the chip's manual says what an address does. <code>Interrupt(line).wait()</code> parks a task until the device asks, while the others go on:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, Volatile}
 
@@ -171,6 +171,15 @@ fun ticks(count: Int) {
         unsafe { Volatile&lt;u32&gt;(TIMER + 12).write(1) }
     }
 }</code></pre></div>
+<p>A project says the same in <code>dovy.toml</code>, with the stacks its program needs, and builds with <code>dovy build --target thumbv7em-none</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[profile]
+runtime = "embedded"
+
+[target.thumbv7em-none]
+chip = "stm32f405"
+stack = "8 KB"        # of `main`
+task-stack = "4 KB"   # of each task, a multiple of 2 KB</code></pre></div>
+<p>The same project builds and runs its tests on your computer. A package says what it can run on with <code>runtime = ["embedded", "hosted"]</code> under <code>[package]</code>, and a build stops at one that does not run on its target.</p>
 <p><code>print</code> writes to the debug probe or the emulator. A stack that overflows, a full memory and a deadlock each stop the program with a message.</p>
 <h2 id="the-same-program-everywhere">The same program everywhere</h2>
 <p>The program below touches the places where programs usually differ between systems: paths, files and line endings, integer sizes, floating-point results, text encoding and time zones. It prints the same output on macOS, Linux and Windows, on x64 and arm64:</p>
