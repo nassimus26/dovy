@@ -352,17 +352,17 @@ fun rsBridgeManifest(deps: List<(String, JsonValue)>): String {
     return "# Written by `dovy` for `import rust` (chapter 15.4): the program's bridge to its Rust crates.\n[package]\nname = \"$RS_BRIDGE\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"src/lib.rs\"\ncrate-type = [\"staticlib\"]\n\n[dependencies]\n${lines.build()}\n[profile.release]\npanic = \"unwind\"\nopt-level = 3\ndebug = false\nincremental = false\n\n# A workspace of its own, whatever lies above it.\n[workspace]\n"
 }
 
-// Tokio as the bridge depends on it, to run what the crates start on it:
-// the name it goes by, and its table of the manifest. The program's own
-// entry when it has one, whose source it must share.
-fun rsTokioEntry(deps: List<(String, JsonValue)>): (String, String) {
-    var key = "tokio"
+// A crate the bridge itself calls (Tokio, serde) as it depends on it: the
+// name it goes by, and its line of the manifest. The program's own entry
+// when it has one, whose source it must share.
+fun rsOwnEntry(deps: List<(String, JsonValue)>, name: String, feature: String): (String, String) {
+    var key = name
     var parts = ["version = \"1\""]
     var features: List<String> = []
     for (k, v) in deps {
         match v {
             JsonValue.Object(members) -> {
-                if (stringOf(memberOf(members, "package")) ?? k) == "tokio" {
+                if (stringOf(memberOf(members, "package")) ?? k) == name {
                     key = k
                     parts = []
                     for m in sortedMembers(members) {
@@ -381,15 +381,18 @@ fun rsTokioEntry(deps: List<(String, JsonValue)>): (String, String) {
                 }
             }
             else -> {
-                if k == "tokio" {
+                if k == name {
                     parts = ["version = ${rsInline(v)}"]
                 }
             }
         }
     }
-    features.add("\"rt-multi-thread\"")
-    return (key, "\n[target.'cfg(all())'.dependencies]\n${rsTomlKey(key)} = { ${parts.join(", ")}, features = [${features.join(", ")}] }\n")
+    features.add("\"$feature\"")
+    return (key, "${rsTomlKey(key)} = { ${parts.join(", ")}, features = [${features.join(", ")}] }\n")
 }
+
+// Whether version 1 of the crate `name` is in the graph Cargo resolved.
+fun rsUses(graph: String, name: String): Bool = graph.contains("{\"name\":\"$name\",\"version\":\"1.")
 
 // The packages of a `Cargo.lock` as the `rust` entries of `dovy.lock`
 // (`lock_entries`), the bridge crate left out.
@@ -708,11 +711,21 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             Ok(g) -> g
             Err(e) -> return Err("$wrap$e")
         }
-        var tokio = ""
-        if graph.contains("{\"name\":\"tokio\",\"version\":\"1.") {
-            let (key, table) = rsTokioEntry(deps)
-            tokio = rsCrateName(key)
-            rsWriteIfChanged(joinPath(bridge, "Cargo.toml"), "$manifestText$table")?
+        // What the bridge calls itself, when the crates use it: Tokio, to run
+        // what they start on it, and serde, for Dovy's types.
+        let serde = if rsUses(graph, "serde") { "serde" } else { "serde_core" }
+        var ownArgs: List<String> = []
+        var ownLines = ""
+        for (option, name, feature) in [("-tokio", "tokio", "rt-multi-thread"), ("-serde", serde, "std")] {
+            if rsUses(graph, name) {
+                let (key, line) = rsOwnEntry(deps, name, feature)
+                ownArgs.add(option)
+                ownArgs.add(rsCrateName(key))
+                ownLines += line
+            }
+        }
+        if ownLines != "" {
+            rsWriteIfChanged(joinPath(bridge, "Cargo.toml"), "$manifestText\n[target.'cfg(all())'.dependencies]\n$ownLines")?
             match rsWith(tc, tc.cargo, resolve, bridge, env, "`cargo metadata`") {
                 Err(e) -> return Err("$wrap$e")
                 else -> {}
@@ -766,9 +779,8 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             Err(e) -> return Err("$wrap$e")
         }
         var genArgs = ["-out", dir]
-        if tokio != "" {
-            genArgs.add("-tokio")
-            genArgs.add(tokio)
+        for a in ownArgs {
+            genArgs.add(a)
         }
         for (t, p) in wanted {
             let key = crateOf[t] ?? ""

@@ -444,11 +444,11 @@ fn bridge_manifest(deps: &BTreeMap<String, toml::Value>) -> String {
     )
 }
 
-/// Tokio as the bridge depends on it, to run what the crates start on it:
-/// the name it goes by, and its table of the manifest. The program's own
-/// entry when it has one, whose source it must share.
-fn tokio_entry(deps: &BTreeMap<String, toml::Value>) -> (String, String) {
-    let own = deps.iter().find(|(k, v)| v.get("package").and_then(|p| p.as_str()).unwrap_or(k) == "tokio");
+/// A crate the bridge itself calls (Tokio, serde) as it depends on it: the
+/// name it goes by, and its line of the manifest. The program's own entry
+/// when it has one, whose source it must share.
+fn own_entry(deps: &BTreeMap<String, toml::Value>, name: &str, feature: &str) -> (String, String) {
+    let own = deps.iter().find(|(k, v)| v.get("package").and_then(|p| p.as_str()).unwrap_or(k) == name);
     let (key, parts, features) = match own {
         Some((k, toml::Value::Table(t))) => {
             let features = t.get("features").and_then(|f| f.as_array()).cloned().unwrap_or_default();
@@ -460,17 +460,12 @@ fn tokio_entry(deps: &BTreeMap<String, toml::Value>) -> (String, String) {
             (k.clone(), parts, features)
         }
         Some((k, v)) => (k.clone(), vec![format!("version = {}", inline(v))], Vec::new()),
-        None => ("tokio".to_string(), vec!["version = \"1\"".to_string()], Vec::new()),
+        None => (name.to_string(), vec!["version = \"1\"".to_string()], Vec::new()),
     };
     let mut features: Vec<String> = features.iter().map(inline).collect();
-    features.push("\"rt-multi-thread\"".into());
-    let table = format!(
-        "\n[target.'cfg(all())'.dependencies]\n{} = {{ {}, features = [{}] }}\n",
-        toml_key(&key),
-        parts.join(", "),
-        features.join(", ")
-    );
-    (key, table)
+    features.push(format!("\"{feature}\""));
+    let line = format!("{} = {{ {}, features = [{}] }}\n", toml_key(&key), parts.join(", "), features.join(", "));
+    (key, line)
 }
 
 /// Adds a package of bindings for each Rust module the unit's files
@@ -633,9 +628,24 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         }
         // Resolve: Cargo completes the lock with what the manifests add.
         let resolve = || run(&mut cargo_cmd(&["metadata", "--format-version", "1"]), "`cargo metadata`").map_err(wrap);
-        let tokio = resolve()?.contains("{\"name\":\"tokio\",\"version\":\"1.").then(|| tokio_entry(&deps));
-        if let Some((_, table)) = &tokio {
-            write_if_changed(&bridge.join("Cargo.toml"), &format!("{manifest_text}{table}"))?;
+        let graph = resolve()?;
+        let used = |name: &str| graph.contains(&format!("{{\"name\":\"{name}\",\"version\":\"1."));
+        // What the bridge calls itself, when the crates use it: Tokio, to run
+        // what they start on it, and serde, for Dovy's types.
+        let serde = if used("serde") { "serde" } else { "serde_core" };
+        let mut own = Vec::new();
+        for (option, name, feature) in [("-tokio", "tokio", "rt-multi-thread"), ("-serde", serde, "std")] {
+            if used(name) {
+                let (key, line) = own_entry(&deps, name, feature);
+                own.push((option, crate_name(&key), line));
+            }
+        }
+        if !own.is_empty() {
+            let lines: String = own.iter().map(|o| o.2.as_str()).collect();
+            write_if_changed(
+                &bridge.join("Cargo.toml"),
+                &format!("{manifest_text}\n[target.'cfg(all())'.dependencies]\n{lines}"),
+            )?;
             resolve()?;
         }
         // Each imported crate's API, as rustdoc's JSON.
@@ -664,8 +674,8 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         // The bindings and the bridge's code.
         let gen_exe = generator(&tc, &gen_dir).map_err(wrap)?;
         let mut args: Vec<OsString> = vec!["-out".into(), dir.clone().into()];
-        if let Some((key, _)) = &tokio {
-            args.extend(["-tokio".into(), crate_name(key).into()]);
+        for (option, name, _) in &own {
+            args.extend([(*option).into(), name.into()]);
         }
         for (t, p) in &wanted {
             let key = &crate_of[t];

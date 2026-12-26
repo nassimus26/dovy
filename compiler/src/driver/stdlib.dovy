@@ -212,6 +212,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("javalib", "javalib/javalib.dovy"),
     StdFile("cppbridge", "cppbridge/cppbridge.dovy"),
     StdFile("rustbridge", "rustbridge/rustbridge.dovy"),
+    StdFile("rustbridge", "rustbridge/serde.dovy"),
     StdFile("python", "python/python.dovy"),
     StdFile("python.numpy", "python/numpy.dovy"),
     StdFile("python.pandas", "python/pandas.dovy"),

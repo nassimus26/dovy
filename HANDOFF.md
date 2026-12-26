@@ -3602,8 +3602,10 @@ that compares their dumps.
    lists it. macOS prelinks with `cc -r -exported_symbol`. Test crate and
    program: `crates/dovy_cli/tests/rustkit/`. To try real crates, make a
    project with them and read the `Not bound yet` list at the end of
-   `target/dev/rust/__rust_<crate>.dovy`. Next, in order: serde for
-   Dovy's types; generics at their uses (needs the checker's uses, 21.3)
+   `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
+   to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
+   the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
+   order: generics at their uses (needs the checker's uses, 21.3)
    and bridging only the items used; the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
    rust-std per target); Windows,
