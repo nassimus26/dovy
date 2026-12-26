@@ -1,0 +1,197 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Python packages from Git repositories (chapter 15.3): the commit, and
+// the wheel built from it, as `git_wheel` and what is around it do in
+// crates/dovy_cli/src/python.rs.
+
+import fs
+import os
+
+// A package to install: its version and the hash of its file; for one
+// from Git the commit, until its wheel is built here.
+internal value PyChosen(name: String, version: String, hash: String?, wheel: String?)
+
+fun gitCache(): String = joinPath(dovyHome(), "cache")
+
+internal fun fileUrl(path: String): String {
+    let p = path.replace("\\", "/").replace("%", "%25").replace(" ", "%20").replace("#", "%23")
+    return if p.startsWith("/") then "file://$p" else "file:///$p"
+}
+
+// The commit of each package of `all` from Git, and its tag, by name: the
+// locked one, unless `dovy update` moves it.
+internal fun pyCommits(all: List<PyDep>, foreign: List<Foreign>, updating: Bool): Result<Map<String, (String, String?)>, String> {
+    var out: Map<String, (String, String?)> = [:]
+    for d in all {
+        let url = d.git ?? continue
+        let name = pyNormalize(d.name)
+        var known: (String, String?)? = null
+        for f in foreign {
+            let c = f.commit
+            if known == null and f.kind == "python" and f.name == name and c != null and f.requires.contains(pyRequested(d)) {
+                known = (c, f.tag)
+            }
+        }
+        let locked = known
+        if locked != null and not updating {
+            out[name] = locked
+            continue
+        }
+        let what = "Python dependency `${d.name}`"
+        out[name] = if d.select == "" then resolveCommit(what, url, "tag", newestTag(what, url)?, gitCache())? else resolveCommit(what, url, d.select, d.selectValue, gitCache())?
+    }
+    return Ok(out)
+}
+
+// The newest tag of a repository that is a final version as Python writes
+// them: `v1.4`, `2.0.1`, `2024.10.1.2`.
+fun newestTag(what: String, url: String): Result<String, String> {
+    let refs = match listRefs(url, gitCache()) {
+        Ok(r) -> r
+        Err(e) -> return Err("$what: $e")
+    }
+    var best: List<Int> = []
+    var newest: String? = null
+    for r in refs {
+        if not r.name.startsWith("refs/tags/") {
+            continue
+        }
+        let t = r.name.__slice(10, r.name.byteCount)
+        var v = versionParts(if t.startsWith("v") then t.__slice(1, t.byteCount) else t) ?? continue
+        // `1.0` is `1`.
+        while v.count > 0 and v[v.count - 1] == 0 {
+            v = v.take(v.count - 1)
+        }
+        if newest == null or compareParts(v, best) >= 0 {
+            best = v
+            newest = t
+        }
+    }
+    return Ok(newest ?? return Err("$what: $url has no version tag; give `tag`, `branch` or `rev`"))
+}
+
+// Whether the wheel built here from a repository runs on `target`.
+internal fun pyFits(d: PyDep, file: String, target: String, host: String): Result<Unit, String> {
+    if target == host or file.endsWith("-none-any.whl") {
+        return Ok(Unit)
+    }
+    return Err("Python dependency `${d.name}`: what is built here from its repository holds compiled code for $host, not for $target; restrict it with `targets = [\"$host\"]`, or take it from an index")
+}
+
+// `chosen` with the wheel of each package from Git, built when this
+// machine has not.
+internal fun withWheels(
+    chosen: List<PyChosen>,
+    pins: List<Foreign>,
+    wanted: List<PyDep>,
+    root: String,
+    python: String,
+    version: String,
+    uv: String?,
+    target: String,
+    offline: Bool,
+): Result<List<PyChosen>, String> {
+    var out: List<PyChosen> = []
+    for c in chosen {
+        var made = c
+        for p in pins {
+            let commit = p.commit
+            if commit == null or p.name != c.name {
+                continue
+            }
+            for d in wanted {
+                if pyNormalize(d.name) == p.name {
+                    let file = gitWheel(root, d, commit, p.tag, python, version, uv, offline)?
+                    pyFits(d, file, target, hostTargetName())?
+                    let bytes = match fs.readBytes(file) {
+                        Ok(b) -> b
+                        Err(e) -> return Err("cannot read $file: ${e.message}")
+                    }
+                    made = PyChosen(c.name, c.version, hexDigest(bytes), fileUrl(file))
+                }
+            }
+        }
+        out.add(made)
+    }
+    return Ok(out)
+}
+
+fun wheelsIn(dir: String): List<String> {
+    var out: List<String> = []
+    for f in fs.list(dir).ok() ?? [] {
+        if f.endsWith(".whl") {
+            out.add(f)
+        }
+    }
+    return sortedBytes(out)
+}
+
+// The wheel of `d` at `commit` of its repository, built once for the
+// project with this interpreter.
+internal fun gitWheel(root: String, d: PyDep, commit: String, tag: String?, python: String, version: String, uv: String?, offline: Bool): Result<String, String> {
+    let ctx = "Python dependency `${d.name}`"
+    let url = d.git ?? return Err("$ctx: it is not from a Git repository")
+    let name = pyNormalize(d.name)
+    let base = joinPath(joinPath(root, "target"), "python")
+    let dir = joinPath(joinPath(base, "git"), "$name-${commit.__slice(0, min(12, commit.byteCount))}-$version")
+    let before = wheelsIn(dir)
+    if not before.isEmpty {
+        return Ok(joinPath(dir, before[0]))
+    }
+    let cache = gitCache()
+    if not offline {
+        match gitFetch(url, commit, cache) {
+            Err(e) -> return Err("$ctx: $e")
+            else -> {}
+        }
+    }
+    removeAll(dir)
+    let src = joinPath(dir, "src")
+    let made = joinPath(dir, "out")
+    match checkoutInto(url, commit, cache, src) {
+        Err(e) -> return Err("$ctx: $e")
+        else -> {}
+    }
+    let cmd = if uv != null then uvCommand(uv, ["build", "--wheel", "--python", python, "--out-dir", made]) else pipCommand(toolPython(python, joinPath(base, "pip-$version"))?, null, version)
+    var args = cmd.args
+    if uv == null {
+        args.add("wheel")
+        addAll(&args, PIP_QUIET)
+        addAll(&args, ["--no-deps", "-w", made])
+    } else if offline {
+        args.add("--offline")
+    }
+    indexArgs(&args, [d])
+    args.add(src)
+    cmd.args = args
+    // A version made from Git's tags cannot be read from these sources.
+    cmd.env["SETUPTOOLS_SCM_PRETEND_VERSION"] = if tag != null then (if tag.startsWith("v") then tag.__slice(1, tag.byteCount) else tag) else "0+g${commit.__slice(0, min(7, commit.byteCount))}"
+    let done = match os.run(cmd.program, cmd.args, env = cmd.env) {
+        Ok(o) -> o
+        Err(e) -> return Err("$ctx: cannot run the build of its wheel: ${e.message}")
+    }
+    removeAll(src)
+    if not done.success {
+        removeAll(dir)
+        return Err("$ctx: its wheel could not be built from $url at $commit:\n${done.stderr.trim()}")
+    }
+    // Out of `out` once whole, so that a build cut short is made again.
+    for file in wheelsIn(made) {
+        let called = pyNormalize(file.split("-")[0])
+        if called != name {
+            removeAll(dir)
+            return Err("$ctx: the package of $url is called `$called`; name it so")
+        }
+        match fs.rename(joinPath(made, file), joinPath(dir, file)) {
+            Err(e) -> return Err("$ctx: cannot keep its wheel: ${e.message}")
+            else -> {}
+        }
+    }
+    removeAll(made)
+    let built = wheelsIn(dir)
+    if built.isEmpty {
+        return Err("$ctx: the build of $url gave no wheel")
+    }
+    return Ok(joinPath(dir, built[0]))
+}

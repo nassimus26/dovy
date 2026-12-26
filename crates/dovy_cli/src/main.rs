@@ -150,6 +150,10 @@ enum Command {
         /// call: park, take other objects' locks (chapter 18.2).
         #[arg(long, value_name = "NAME")]
         effects: Option<String>,
+        /// Print the names of Python modules the program uses through `dyn`,
+        /// and where their types would come from (chapter 15.3).
+        #[arg(long)]
+        python_types: bool,
         /// Print every problem as JSON, with its fixes and their class
         /// (`proven` or `compiles`) and the problem it shares a cause with.
         #[arg(long)]
@@ -689,9 +693,9 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
-        Command::Check { path, group, package, jobs, member, watch, effects, json } => {
+        Command::Check { path, group, package, jobs, member, watch, effects, python_types, json } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
-            check(path.as_deref(), chosen, watch, effects.as_deref(), json)
+            check(path.as_deref(), chosen, watch, effects.as_deref(), python_types, json)
         }
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
@@ -1818,6 +1822,7 @@ fn check(
     (group, package, jobs, member): (Option<&str>, Option<&str>, Option<usize>, Option<&Path>),
     watching: bool,
     effects: Option<&str>,
+    python_types: bool,
     json: bool,
 ) -> Result<ExitCode, Failure> {
     let one = |path: Option<&Path>| -> Result<ExitCode, Failure> {
@@ -1829,6 +1834,9 @@ fn check(
         }
         if let Some(name) = effects {
             dovy_hir::effects::request_report(name);
+        }
+        if python_types {
+            dovy_hir::request_python_used();
         }
         // A folder of scripts (31.7).
         if let Some(dir) = path.filter(|p| p.join("script.toml").is_file()) {
@@ -1842,7 +1850,12 @@ fn check(
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");
         }
-        checked.map(|_| ExitCode::SUCCESS)
+        let (unit, _) = checked?;
+        if let Some(used) = dovy_hir::take_python_used() {
+            let files: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
+            print!("{}", pystubs::report(unit.root.as_deref(), &files, &used));
+        }
+        Ok(ExitCode::SUCCESS)
     };
     // One member, for the `dovy` checking the workspace.
     let alone = |m: &Path| match one(Some(m)) {

@@ -269,9 +269,9 @@ internal fun parseForeign(text: String): Result<List<Foreign>, String> {
                     if a != null {
                         let target = stringOf(memberOf(a, "target"))
                         let file = stringOf(memberOf(a, "file"))
-                        let sha = stringOf(memberOf(a, "sha256"))
-                        if target != null and file != null and sha != null {
-                            f.artifacts.add(Artifact(target, file, sha))
+                        if target != null and file != null {
+                            // Empty for a wheel built from a Git commit, which pins it.
+                            f.artifacts.add(Artifact(target, file, stringOf(memberOf(a, "sha256")) ?? ""))
                         }
                     }
                 }
@@ -327,7 +327,8 @@ internal fun writeForeign(entries: List<Foreign>): String {
             let list = f.artifacts.sortedWith { a, b -> compareBytes(a.target, b.target) }
             out.append("artifacts = [")
             for a in list {
-                out.append("\n    { target = ${quoteToml(a.target)}, file = ${quoteToml(a.file)}, sha256 = ${quoteToml(a.sha256)} },")
+                let sum = if a.sha256 == "" then "" else ", sha256 = ${quoteToml(a.sha256)}"
+                out.append("\n    { target = ${quoteToml(a.target)}, file = ${quoteToml(a.file)}$sum },")
             }
             out.append("\n]\n")
         }

@@ -375,6 +375,154 @@ fn both_compilers_add_and_remove_a_python_package() {
     assert_eq!(all[0], all[1]);
 }
 
+/// The build backend of a package kept in its own repository, which needs
+/// nothing from an index.
+const BACKEND: &str = r#"import base64, hashlib, os, zipfile
+def build_wheel(out, config_settings=None, metadata_directory=None):
+    version = open("VERSION").read().strip()
+    info = f"tidy-{version}.dist-info"
+    files = {
+        "tidy/__init__.py": open("tidy/__init__.py").read(),
+        "tidy/py.typed": "",
+        f"{info}/METADATA": f"Metadata-Version: 2.1\nName: tidy\nVersion: {version}\nRequires-Dist: greet\n",
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: own\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    digest = lambda t: base64.urlsafe_b64encode(hashlib.sha256(t.encode()).digest()).rstrip(b"=").decode()
+    record = "".join(f"{n},sha256={digest(t)},{len(t)}\n" for n, t in files.items()) + f"{info}/RECORD,,\n"
+    name = f"tidy-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(os.path.join(out, name), "w") as z:
+        for n, t in {**files, f"{info}/RECORD": record}.items():
+            z.writestr(n, t)
+    return name
+"#;
+
+/// A package from a Git repository (15.3): built here, pinned by its commit,
+/// and only when the project lets it run its build.
+#[test]
+fn both_compilers_take_a_python_package_from_git() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = paths::real(tmp.path());
+    let exe = dovyc(&dir);
+    let made =
+        Command::new(interpreter()).arg("-I").arg("-c").arg(MAKE_WHEEL).arg(dir.join("wheels")).status().unwrap();
+    assert!(made.success());
+    let index = format!("file://{}", dir.join("wheels/greet").display());
+    let repo = dir.join("tidy.git");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let commit = |version: &str| {
+        write(&repo.join("VERSION"), version);
+        write(
+            &repo.join("tidy/__init__.py"),
+            &format!("import greet\ndef up(name: str) -> str:\n    return greet.hello(name) + ' {version}'\n"),
+        );
+        git(&["add", "."]);
+        git(&["commit", "-qm", version]);
+        git(&["rev-parse", "HEAD"])
+    };
+    write(
+        &repo.join("pyproject.toml"),
+        "[build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n",
+    );
+    write(&repo.join("backend.py"), BACKEND);
+    git(&["init", "-q"]);
+    let first = commit("1.0");
+    git(&["tag", "v1.0"]);
+    let second = commit("1.1");
+    let url = format!("file://{}", repo.display());
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[python]\nversion = \"system\"\n";
+    let program = "import py \"tidy\"\n\nfun main(): Result<Unit> {\n    let t: String = tidy.up(\"you\")?\n    print(t)\n    return Ok(())\n}\n";
+    let mut all = Vec::new();
+    for (name, tool) in [("rust", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovy", exe)] {
+        let project = dir.join(name).join("app");
+        write(&project.join("dovy.toml"), manifest);
+        write(&project.join("src/main.dovy"), program);
+        let run = |args: &[&str]| {
+            Command::new(&tool)
+                .args(args)
+                .current_dir(&project)
+                .env("PWD", &project)
+                .env("DOVY_HOME", dir.join("home"))
+                .env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .output()
+                .unwrap()
+        };
+        let read = |f: &str| std::fs::read_to_string(project.join(f)).unwrap_or_default();
+        let mut seen = Vec::new();
+        // Its build would run its code: refused until the project says so.
+        let refused = run(&["add", "--python", "--git", &url, "--index", &index]);
+        assert!(
+            !refused.status.success() && text(&refused).contains("allow-source = true"),
+            "{name}: {}",
+            text(&refused)
+        );
+        assert_eq!(read("dovy.toml"), manifest, "{name}");
+        seen.push(message(&refused));
+        let open = format!("{manifest}allow-source = true\n");
+        write(&project.join("dovy.toml"), &open);
+        // The newest version tag, written down.
+        let added = run(&["add", "--python", "--git", &url, "--index", &index]);
+        assert!(added.status.success(), "{name}: {}", text(&added));
+        assert!(read("dovy.toml").contains("tag = \"v1.0\""), "{name}: {}", read("dovy.toml"));
+        let lock = read("dovy.lock");
+        assert!(lock.contains(&first) && lock.contains("file = \"tidy-1.0-py3-none-any.whl\" }"), "{name}: {lock}");
+        seen.extend([text(&added), read("dovy.toml"), lock.clone()]);
+        // A fresh clone builds the same commit and leaves the lock file.
+        std::fs::remove_dir_all(project.join("target")).unwrap();
+        let ran = run(&["python", "-c", "import tidy; print(tidy.up('you'))"]);
+        assert_eq!(text(&ran), "hello you 1.0\n", "{name}");
+        assert_eq!(read("dovy.lock"), lock, "{name}");
+        let checked = run(&["check", "."]);
+        assert!(checked.status.success(), "{name}: {}", text(&checked));
+        if name == "rust" {
+            let ran = run(&["run", "."]);
+            assert_eq!(String::from_utf8_lossy(&ran.stdout), "hello you 1.0\n", "{}", text(&ran));
+        }
+        // Another commit.
+        write(&project.join("dovy.toml"), &read("dovy.toml").replace("tag = \"v1.0\"", "branch = \"main\""));
+        let ran = run(&["python", "-c", "import tidy; print(tidy.up('you'))"]);
+        assert_eq!(text(&ran), "hello you 1.1\n", "{name}");
+        assert!(read("dovy.lock").contains(&second), "{name}: {}", read("dovy.lock"));
+        seen.push(read("dovy.lock"));
+        // By branch, from the command line.
+        write(&project.join("dovy.toml"), &open);
+        let added = run(&["add", "--python", "tidy", "--git", &url, "--branch", "main", "--index", &index]);
+        assert!(added.status.success(), "{name}: {}", text(&added));
+        assert!(read("dovy.toml").contains("branch = \"main\""), "{name}: {}", read("dovy.toml"));
+        seen.extend([text(&added), read("dovy.toml")]);
+        assert!(!run(&["add", "--python", "greet", "--tag", "v1.0"]).status.success(), "{name}");
+        assert!(!run(&["add", "json", "--git", &url]).status.success(), "{name}");
+        // What cannot be: a name that is not the package's, two sources.
+        for (line, why) in [
+            (format!("other = {{ git = \"{url}\", tag = \"v1.0\", index = \"{index}\" }}"), "is called `tidy`"),
+            (format!("tidy = {{ git = \"{url}\", version = \"1.0\" }}"), "`version` or `git`, not both"),
+            (
+                "tidy = { version = \"1.0\", tag = \"v1.0\" }".to_string(),
+                "`tag` is for a package from a Git repository",
+            ),
+        ] {
+            write(&project.join("dovy.toml"), &format!("{open}\n[python-dependencies]\n{line}\n"));
+            let failed = run(&["python", "-c", "print(1)"]);
+            assert!(!failed.status.success() && text(&failed).contains(why), "{name}: {}", text(&failed));
+            seen.push(message(&failed));
+        }
+        all.push(seen);
+    }
+    assert_eq!(all[0], all[1]);
+}
+
 /// Four packages and two of types: `shapes` has `py.typed`, `plain` only
 /// annotations, `bare` nothing but typeshed's stubs, and what is published
 /// as the types of `loud` would run code.
@@ -491,6 +639,24 @@ fun main(): Result<Unit> {
 }
 "#;
 
+/// What `--python-types` says of `TYPED_PROGRAM` with a module of Python's
+/// own and a typed module as `dyn`.
+const PYTHON_TYPES: &str = "loud, typed from target/python/stubs/loud/__init__.pyi
+    cry  src/main.dovy:23:11 and 1 more
+    to type them: copy that stub to stubs/loud/__init__.pyi and say more there
+plain, typed from target/python/stubs/plain/__init__.pyi
+    Thing  src/main.dovy:17:11
+    any_of  src/main.dovy:18:11
+    scale  src/main.dovy:19:11
+    to type them: copy that stub to stubs/plain/__init__.pyi and say more there
+shapes, typed from target/python/stubs/shapes/__init__.pyi
+    parts  src/main.dovy:26:11
+    to type them: copy that stub to stubs/shapes/__init__.pyi and say more there
+statistics has no types: it is Python's own, or outside the project's environment
+    median  src/main.dovy:25:11
+    to type them: write stubs/statistics/__init__.pyi
+";
+
 /// The types of `import py` (15.3): from the source of a package, from
 /// typeshed's stubs, which `dovy add` takes, and never from a package that
 /// holds more than stubs.
@@ -550,6 +716,27 @@ fn both_compilers_type_python_packages_the_same() {
         let wrong = run(&["check", "."]);
         assert!(!wrong.status.success() && text(&wrong).contains("expected `Int`"), "{name}: {}", text(&wrong));
         seen.push(message(&wrong));
+        // The names used through `dyn`, and where their types would come from.
+        write(
+            &project.join("src/main.dovy"),
+            &TYPED_PROGRAM.replace(
+                "    return Ok(())\n",
+                "    print(\"${loud.cry()}\")\n    print(statistics.median([1]))\n    print(shapes.pyModule.parts)\n    return Ok(())\n",
+            )
+            .replace("import py \"loud\"\n", "import py \"loud\"\nimport py \"statistics\"\n"),
+        );
+        let untyped = run(&["check", ".", "--python-types"]);
+        assert!(untyped.status.success(), "{name}: {}", text(&untyped));
+        assert_eq!(String::from_utf8_lossy(&untyped.stdout), PYTHON_TYPES, "{name}");
+        // The stub it asks for gives the name its type.
+        let one = "import py \"loud\"\n\nfun main(): Result<Unit> {\n    let t: String = loud.cry()?\n    print(t)\n    return Ok(())\n}\n";
+        write(&project.join("src/main.dovy"), one);
+        write(&project.join("stubs/loud/__init__.pyi"), "def cry() -> str: ...\n");
+        let stubbed = run(&["check", ".", "--python-types"]);
+        let whole = "every name the program takes from Python modules has a type\n";
+        assert_eq!(String::from_utf8_lossy(&stubbed.stdout), whole, "{name}: {}", text(&stubbed));
+        std::fs::remove_dir_all(project.join("stubs")).unwrap();
+        write(&project.join("src/main.dovy"), TYPED_PROGRAM);
         // `generate-stubs = false` leaves a package untyped.
         let manifest = read("dovy.toml");
         let line = manifest.lines().find(|l| l.starts_with("plain")).unwrap();

@@ -145,7 +145,7 @@
 <tr><td><code>dovy run</code></td><td>Build and run. <code>dovy run script.dovy</code> runs a single file</td></tr>
 <tr><td><code>dovy build</code></td><td>Build. <code>--release</code> for an optimized binary, <code>--target</code> to cross-compile</td></tr>
 <tr><td><code>dovy targets</code></td><td>List the targets and what each still needs on this machine (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>)</td></tr>
-<tr><td><code>dovy check</code></td><td>Type-check without generating code; the fastest feedback. <code>--watch</code> checks again on every change, incrementally; <code>--effects NAME</code> prints what the functions called <code>NAME</code> may do and through which call: park, hold a lock, take other classes' locks (<a href="11-concurrency.html#116-shared-class">11.6</a>)</td></tr>
+<tr><td><code>dovy check</code></td><td>Type-check without generating code; the fastest feedback.<details class="more"><summary>Details</summary><ul><li><code>--watch</code> checks again on every change, incrementally; <code>--effects NAME</code> prints what the functions called <code>NAME</code> may do and through which call: park, hold a lock, take other classes' locks (<a href="11-concurrency.html#116-shared-class">11.6</a>); <code>--python-types</code> lists the names of Python modules used through <code>dyn</code>, and where their types would come from (<a href="15-interop.html#153-python">15.3</a>)</li></ul></details></td></tr>
 <tr><td><code>dovy test</code></td><td>Run tests; <a href="19-testing.html">chapter 19</a></td></tr>
 <tr><td><code>dovy bench</code></td><td>Run benchmarks</td></tr>
 <tr><td><code>dovy fmt</code></td><td>Format the project</td></tr>

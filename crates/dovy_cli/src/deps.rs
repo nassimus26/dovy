@@ -58,17 +58,19 @@ pub struct AddArgs {
     /// goes into `[rust-dependencies]`.
     #[arg(long, conflicts_with_all = ["go", "dir", "registry", "dev", "optional", "name"])]
     pub rust: bool,
-    /// For `--rust`: a crate from a Git repository.
-    #[arg(long, requires = "rust", conflicts_with = "path")]
+    /// For `--rust` and `--python`: a crate or a package from a Git
+    /// repository.
+    #[arg(long, conflicts_with = "path")]
     pub git: Option<String>,
     /// For `--rust`: without the crate's default features.
     #[arg(long, requires = "rust")]
     pub no_default_features: bool,
     /// A Python package, for `import py` (chapter 15.3): `dovy add --python
     /// pandas[@2.2]` (or `dovy add py:pandas`), with `--extras` and
-    /// `--index`. It goes into `[python-dependencies]`, resolved, locked
-    /// and installed at once.
-    #[arg(long, conflicts_with_all = ["go", "rust", "path", "branch", "rev", "tag", "dir", "registry", "dev", "optional", "name", "features"])]
+    /// `--index`, or `--git URL` with `--tag`, `--branch` or `--rev`. It
+    /// goes into `[python-dependencies]`, resolved, locked and installed
+    /// at once.
+    #[arg(long, conflicts_with_all = ["go", "rust", "path", "dir", "registry", "dev", "optional", "name", "features"])]
     pub python: bool,
     /// For `--python`: the package's optional parts, `--extras sql,excel`.
     #[arg(long, value_delimiter = ',')]
@@ -102,6 +104,19 @@ fn default_key(repo: &str) -> String {
 
 /// `dovy add`: write the dependency into the manifest, resolve, and lock.
 pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
+    let of = |flag: bool, prefix: &str| flag || args.repo.as_deref().is_some_and(|r| r.starts_with(prefix));
+    if args.git.is_some() && !of(args.rust, "rust:") && !of(args.python, "py:") {
+        return Err(
+            "--git goes with --rust or --python; name a repository of Dovy's as `dovy add github.com/owner/repo`"
+                .into(),
+        );
+    }
+    if of(args.python, "py:")
+        && args.git.is_none()
+        && (args.tag.is_some() || args.branch.is_some() || args.rev.is_some())
+    {
+        return Err("--tag, --branch and --rev go with --git for a Python package; a version is `NAME@2.0`".into());
+    }
     if args.go {
         return add_go(args, offline);
     }
@@ -120,11 +135,18 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
         return Ok(());
     }
     if args.python || args.repo.as_deref().is_some_and(|r| r.starts_with("py:")) {
-        let spec = args.repo.as_deref().ok_or("name a Python package, such as `dovy add --python pandas`")?;
+        // A repository given alone is most often named as its package.
+        let named = args.git.as_deref().map(|g| g.trim_end_matches('/').trim_end_matches(".git"));
+        let named = named.and_then(|g| g.rsplit(['/', ':']).next());
+        let spec = args.repo.as_deref().or(named).ok_or("name a Python package, such as `dovy add --python pandas`")?;
         let a = crate::python::AddPython {
             spec: spec.strip_prefix("py:").unwrap_or(spec).to_string(),
             extras: args.extras.clone(),
             index: args.index.clone(),
+            git: args.git.clone(),
+            tag: args.tag.clone(),
+            branch: args.branch.clone(),
+            rev: args.rev.clone(),
         };
         eprintln!("{}", crate::python::add(&root()?, &a, offline)?);
         return Ok(());

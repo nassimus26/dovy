@@ -122,6 +122,11 @@ pub struct PyDep {
     pub native: Option<String>,
     /// `extras = ["sql"]`: the package's optional parts.
     pub extras: Vec<String>,
+    /// `git = "github.com/owner/repo"`, with one of `tag`, `branch` and
+    /// `rev`: the repository its wheel is built from.
+    pub git: Option<(String, Select)>,
+    /// The wheel built from `git`, as a `file://` URL, once it is.
+    pub wheel: Option<String>,
 }
 
 /// A Python package the package replaces, from `[provides]` (15.10).
@@ -225,6 +230,15 @@ impl PyDep {
         } else {
             format!("{}[{}]", self.name, self.extras.join(","))
         };
+        if let Some(w) = &self.wheel {
+            return format!("{name} @ {w}");
+        }
+        if let Some((url, select)) = &self.git {
+            return match select {
+                Select::Newest | Select::Version(_) => format!("{name} @ git+{url}"),
+                s => format!("{name} @ git+{url} {s}"),
+            };
+        }
         if v.is_empty() || v == "*" {
             name
         } else if v.starts_with(|c: char| c.is_ascii_digit()) {
@@ -1131,16 +1145,31 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
             targets: Vec::new(),
             extras: Vec::new(),
             native: None,
+            git: None,
+            wheel: None,
         }),
         toml::Value::Table(t) => {
-            if let Some(k) = t
-                .keys()
-                .find(|k| !["version", "index", "targets", "extras", "generate-stubs", "native"].contains(&k.as_str()))
-            {
+            let known =
+                ["version", "index", "targets", "extras", "generate-stubs", "native", "git", "tag", "branch", "rev"];
+            if let Some(k) = t.keys().find(|k| !known.contains(&k.as_str())) {
                 return Err(format!(
-                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `extras`, `index`, `targets`, `generate-stubs` and `native`"
+                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `git`, `tag`, `branch`, `rev`, `extras`, `index`, `targets`, `generate-stubs` and `native`"
                 ));
             }
+            let git = if t.contains_key("git") {
+                if t.contains_key("version") {
+                    return Err(format!(
+                        "{ctx}: give `version` or `git`, not both; `tag` names a version of a repository"
+                    ));
+                }
+                let (url, _, select) = git_source(t, &ctx)?;
+                Some((url, select))
+            } else {
+                if let Some(k) = ["tag", "branch", "rev"].iter().find(|k| t.contains_key(**k)) {
+                    return Err(format!("{ctx}: `{k}` is for a package from a Git repository, `git = \"...\"`"));
+                }
+                None
+            };
             let targets = match t.get("targets") {
                 None => Vec::new(),
                 Some(toml::Value::Array(a)) => a
@@ -1182,10 +1211,25 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
                     ));
                 }
             };
-            Ok(PyDep { name: key.to_string(), version, index, targets, extras, native })
+            Ok(PyDep { name: key.to_string(), version, index, targets, extras, native, git, wheel: None })
         }
         _ => Err(format!("{ctx}: write a version requirement, like `{key} = \">=2.0\"`")),
     }
+}
+
+/// `git`, with one of `tag`, `branch` and `rev`: the URL, the repository's
+/// identity and what is taken of it.
+fn git_source(t: &toml::Table, ctx: &str) -> Result<(String, String, Select), String> {
+    let (url, id) = normalize_url(str_field(t, "git", ctx)?.unwrap_or_default()).map_err(|e| format!("{ctx}: {e}"))?;
+    let picks: Vec<&str> = ["tag", "branch", "rev"].into_iter().filter(|k| t.contains_key(*k)).collect();
+    let select = match picks.as_slice() {
+        [] => Select::Newest,
+        ["tag"] => Select::Tag(str_field(t, "tag", ctx)?.unwrap_or_default().to_string()),
+        ["branch"] => Select::Branch(str_field(t, "branch", ctx)?.unwrap_or_default().to_string()),
+        ["rev"] => Select::Rev(str_field(t, "rev", ctx)?.unwrap_or_default().to_string()),
+        _ => return Err(format!("{ctx}: give one of `tag`, `branch` and `rev`")),
+    };
+    Ok((url, id, select))
 }
 
 pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
@@ -1229,16 +1273,7 @@ pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
             CSource::Conan(r.to_string())
         }
         _ => {
-            let (url, id) =
-                normalize_url(str_field(t, "git", &ctx)?.unwrap_or_default()).map_err(|e| format!("{ctx}: {e}"))?;
-            let picks: Vec<&str> = ["tag", "branch", "rev"].into_iter().filter(|k| t.contains_key(*k)).collect();
-            let select = match picks.as_slice() {
-                [] => Select::Newest,
-                ["tag"] => Select::Tag(str_field(t, "tag", &ctx)?.unwrap_or_default().to_string()),
-                ["branch"] => Select::Branch(str_field(t, "branch", &ctx)?.unwrap_or_default().to_string()),
-                ["rev"] => Select::Rev(str_field(t, "rev", &ctx)?.unwrap_or_default().to_string()),
-                _ => return Err(format!("{ctx}: give one of `tag`, `branch` and `rev`")),
-            };
+            let (url, id, select) = git_source(t, &ctx)?;
             CSource::Git { url, id, select }
         }
     };

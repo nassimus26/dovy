@@ -232,6 +232,7 @@ extend BodyCk {
         let found = ck.cx.pythonModule(file, name) ?? return -1
         let target = found.0
         let pkg = found.1
+        ck.pythonUsed.add((file, start, target))
         let stub = ck.cx.packageItem(pkg, "__stub_${target.replace(".", "__")}")
         if stub != null and stub.kind == ITEM_FUNC {
             let t = self.retOf(stub.id, start, end) ?? ERROR

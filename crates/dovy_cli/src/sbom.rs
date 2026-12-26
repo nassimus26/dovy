@@ -226,8 +226,8 @@ fn collect(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Options)
                 continue;
             }
             let purl = match (f.kind.as_str(), &f.version) {
-                ("python", Some(v)) => Some(format!("pkg:pypi/{}@{v}", f.name)),
-                ("python", None) => Some(format!("pkg:pypi/{}", f.name)),
+                ("python", Some(v)) if f.commit.is_none() => Some(format!("pkg:pypi/{}@{v}", f.name)),
+                ("python", None) if f.commit.is_none() => Some(format!("pkg:pypi/{}", f.name)),
                 ("rust", Some(v)) if f.source == CRATES_IO => Some(format!("pkg:cargo/{}@{v}", f.name)),
                 _ => None,
             };
