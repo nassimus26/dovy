@@ -393,15 +393,15 @@ fn behaves_as_specified(program: &Path, out: &std::process::Output) -> Result<()
 /// does: the driver loads it with the standard library, lowering and the
 /// passes make its MIR, the backend its object, and `cc` links it with the
 /// runtime. The programs it builds behave as the conformance suite says,
-/// in dev and release builds. A sample of the suite, on x86-64 Linux and
-/// on Windows (x86-64 and Arm64), where dev builds go through the
-/// compiler's own code generators: `DOVY_SELFHOST_ALL=1` takes every
+/// in dev and release builds. A sample of the suite, on x86-64 Linux, on
+/// Intel Macs and on Windows (x86-64 and Arm64), where dev builds go
+/// through the compiler's own code generators: `DOVY_SELFHOST_ALL=1` takes every
 /// program. Programs that import C headers are left out: this compiler
 /// does not write their bindings yet.
 #[test]
 fn the_dovy_compiler_builds_programs_that_run() {
-    if !((cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) || cfg!(windows)) {
-        eprintln!("selfhost build: SKIPPED, checked on x86-64 Linux and on Windows");
+    if !((cfg!(any(target_os = "linux", target_os = "macos")) && cfg!(target_arch = "x86_64")) || cfg!(windows)) {
+        eprintln!("selfhost build: SKIPPED, checked on x86-64 Linux, on Intel Macs and on Windows");
         return;
     }
     if dovy_codegen_llvm::find_clang().is_err() {
