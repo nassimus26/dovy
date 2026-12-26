@@ -336,9 +336,12 @@ enum Command {
     Expand { file: PathBuf },
     /// Explain what the compiler does to a file's code: `wrappers` lists
     /// every wrapped function with the annotations around it, outermost
-    /// first (13.6), and `security` every route of its program with who may
-    /// call it (24.12).
-    Explain { what: String, file: PathBuf },
+    /// first (13.6), `security` every route of its program with who may call
+    /// it (24.12), and `annotations` those of the program that stand for a
+    /// standard one, the switches of the configuration and the methods left
+    /// out of an annotation of their type (13.6). Without a file, the
+    /// project of the current directory.
+    Explain { what: String, file: Option<PathBuf> },
     /// Work on what the `security` package needs (24.12).
     Security {
         #[command(subcommand)]
@@ -753,7 +756,7 @@ fn command(cli: Cli) -> ExitCode {
             .map_err(Failure::from)
         }
         Command::Expand { file } => expand(&file),
-        Command::Explain { what, file } => explain(&what, &file),
+        Command::Explain { what, file } => explain(&what, file.as_deref()),
         Command::Security { action } => apikey::run(action),
         Command::Bind { lang, header, name, out, include } => {
             if lang != "cpp" {
@@ -1270,13 +1273,28 @@ fn checked_file(file: &Path) -> Result<(project::Unit, dovy_hir::Hir, usize), Fa
     Ok((unit, hir, at))
 }
 
-/// `dovy explain wrappers FILE` (13.6) and `dovy explain security FILE`
-/// (24.12), the routes of the whole program and who may call each.
-fn explain(what: &str, file: &Path) -> Result<ExitCode, Failure> {
-    if what != "wrappers" && what != "security" {
-        return Err(Failure::from(format!("`dovy explain` explains `wrappers` or `security`, not `{what}`")));
+/// `dovy explain wrappers FILE` and `dovy explain annotations [FILE]`
+/// (13.6), and `dovy explain security [FILE]` (24.12), the routes of the
+/// whole program and who may call each.
+fn explain(what: &str, file: Option<&Path>) -> Result<ExitCode, Failure> {
+    if !["wrappers", "security", "annotations"].contains(&what) {
+        return Err(Failure::from(format!(
+            "`dovy explain` explains `wrappers`, `security` or `annotations`, not `{what}`"
+        )));
     }
-    let (unit, hir, at) = checked_file(file)?;
+    if what == "wrappers" && file.is_none() {
+        return Err(Failure::from(
+            "`dovy explain wrappers` takes a file: `dovy explain wrappers src/main.dovy`".to_string(),
+        ));
+    }
+    let (unit, hir, at) = checked_file(file.unwrap_or(Path::new(".")))?;
+    if what == "annotations" {
+        let shown: Vec<&str> = unit.files.iter().map(|f| f.display.as_str()).collect();
+        let mine: Vec<bool> = (0..unit.files.len()).map(|i| unit.file_scope.get(i).is_none_or(|s| *s == 0)).collect();
+        let all = unit.root.as_deref().map(config::all_switches).transpose()?.unwrap_or_default();
+        print!("{}", dovy_hir::switches::annotation_list(&hir, &shown, &mine, &all));
+        return Ok(ExitCode::SUCCESS);
+    }
     if what == "security" {
         let texts: Vec<&str> = unit.files.iter().map(|f| f.text.as_str()).collect();
         let mine: Vec<bool> = unit

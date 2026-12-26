@@ -1383,7 +1383,7 @@ An annotation marked `@Switchable` can be turned off by the program's configurat
 "cache.Cached" = false
 ```
 
-The switch is read when the program is compiled: a use that is off leaves nothing in the binary, and `dovy explain wrappers src/orders.dovy` shows it as off, with the file that did it.
+The switch is read when the program is compiled: a use that is off leaves nothing in the binary, and `dovy explain wrappers src/orders.dovy` shows it as off, with the file that did it. `dovy explain annotations` lists every switch of the project with its value in each profile, and the methods an annotation on their class leaves out.
 
 Written on a whole class, or on an `extend` block, the same annotation wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)):
 

@@ -487,38 +487,37 @@ fn check_reserved(e: &Entry, out: &mut Vec<Problem>) {
 /// project at `root`: `[annotations]` of the base files, then of the files
 /// of each profile of the build, the last one winning.
 pub fn switches(root: &Path) -> Result<Vec<dovy_hir::switches::Switch>, String> {
-    let mut layers = vec![String::new()];
+    let all = all_switches(root)?;
     let profile = dovy_hir::inject::profile().unwrap_or_default();
-    layers.extend(profile.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()));
-    let files = project_files(root);
+    let layers = std::iter::once("").chain(profile.split(',').map(str::trim).filter(|p| !p.is_empty()));
+    Ok(layers.flat_map(|layer| all.iter().filter(move |s| s.profile == layer)).cloned().collect())
+}
+
+/// The same for every profile, the base files first.
+pub fn all_switches(root: &Path) -> Result<Vec<dovy_hir::switches::Switch>, String> {
     let mut out = Vec::new();
-    for layer in &layers {
-        for path in &files {
-            let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            if stem.split_once('.').map_or("", |(_, p)| p) != layer {
+    for path in &project_files(root) {
+        let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        // `app.dev.toml` is of the profile `dev`.
+        let profile = stem.split_once('.').map_or("", |(_, p)| p);
+        let Some(format) = Format::of(path) else { continue };
+        // A file that cannot be read is reported when it is used.
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let file = format!("config/{}", path.file_name().unwrap_or_default().to_string_lossy());
+        for e in files::read(&text, format).entries {
+            if e.path.len() < 2 || e.path[0] != "annotations" || e.value.kind == VKind::Table {
                 continue;
             }
-            let Some(format) = Format::of(path) else { continue };
-            // A file that cannot be read is reported when it is used.
-            let Ok(text) = std::fs::read_to_string(path) else { continue };
-            let file = format!("config/{}", path.file_name().unwrap_or_default().to_string_lossy());
-            for e in files::read(&text, format).entries {
-                if e.path.len() < 2 || e.path[0] != "annotations" {
-                    continue;
-                }
-                if e.value.kind == VKind::Table {
-                    continue;
-                }
-                let name = e.path[1..].join(".");
-                let on = match e.value.text.as_str() {
-                    "true" => true,
-                    "false" => false,
-                    _ => return Err(format!("{file}: `[annotations]` sets `{name}` to `true` or `false`")),
-                };
-                out.push(dovy_hir::switches::Switch { name, on, file: file.clone() });
-            }
+            let name = e.path[1..].join(".");
+            let on = match e.value.text.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(format!("{file}: `[annotations]` sets `{name}` to `true` or `false`")),
+            };
+            out.push(dovy_hir::switches::Switch { name, on, file: file.clone(), profile: profile.to_string() });
         }
     }
+    out.sort_by(|a, b| a.profile.cmp(&b.profile));
     Ok(out)
 }
 

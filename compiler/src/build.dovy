@@ -34,12 +34,12 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
+import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
-import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperList, routeList, Quoted}
+import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperList, routeList, annotationList, Quoted, Switch}
 import syntax
 import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
@@ -1373,8 +1373,13 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
 
 // `dovyc explain wrappers FILE`, as `dovy explain wrappers` (13.6).
 internal fun explainCommand(args: List<String>): Int {
-    if args.count < 2 or (args[1] != "wrappers" and args[1] != "security") {
-        printError("error: `dovy explain` explains `wrappers` or `security`, not `${if args.count >= 2 then args[1] else ""}`")
+    let what = if args.count >= 2 then args[1] else ""
+    if not ["wrappers", "security", "annotations"].contains(what) {
+        printError("error: `dovy explain` explains `wrappers`, `security` or `annotations`, not `$what`")
+        return 1
+    }
+    if what == "wrappers" and args.count == 2 {
+        printError("error: `dovy explain wrappers` takes a file: `dovy explain wrappers src/main.dovy`")
         return 1
     }
     var rest = ["expand"]
@@ -1403,6 +1408,10 @@ internal fun expandCommand(args: List<String>, explain: String = ""): Int {
             path = a
         }
         i += 1
+    }
+    if path == "" and explain != "" {
+        path = "."
+        build.add(path)
     }
     if path == "" {
         printError("error: usage: dovyc expand FILE")
@@ -1447,6 +1456,30 @@ internal fun expandCommand(args: List<String>, explain: String = ""): Int {
     if at >= unit.files.count {
         printError("error: $path has no code")
         return 1
+    }
+    if explain == "annotations" {
+        var shown: List<String> = []
+        var own: List<Bool> = []
+        for (i, f) in unit.files.indexed() {
+            shown.add(shownOf(f))
+            own.add(i >= unit.fileScope.count or unit.fileScope[i] == 0)
+        }
+        var all: List<Switch> = []
+        if unit.root != "" {
+            match allSwitches(unit.root) {
+                Ok(found) -> {
+                    for x in found {
+                        all.add(Switch(x.0, x.1, x.2, x.3))
+                    }
+                }
+                Err(e) -> {
+                    printError("error: $e")
+                    return 1
+                }
+            }
+        }
+        let _ = fs.stdout().write(annotationList(cx.program, shown, own, all))
+        return 0
     }
     if explain == "security" {
         var mine: List<Bool> = []

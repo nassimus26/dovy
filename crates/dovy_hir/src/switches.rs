@@ -22,6 +22,8 @@ pub struct Switch {
     pub on: bool,
     /// The file that sets it, from the project's root.
     pub file: String,
+    /// The profile the file is of; empty for a base file.
+    pub profile: String,
 }
 
 static SWITCHES: Mutex<Vec<Switch>> = Mutex::new(Vec::new());
@@ -36,28 +38,18 @@ pub fn switches() -> Vec<Switch> {
     SWITCHES.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The name configuration gives the annotation: its package's, without the
-/// `std` of the standard library's, then its own.
-pub(crate) fn switch_name(cx: &Cx, ann: AnnId) -> String {
+/// The names configuration may give the annotation: as an import writes its
+/// package, without the `std` of the standard library's, and for one of the
+/// project's own with the project's name first too.
+fn switch_names(cx: &Cx, ann: AnnId) -> Vec<String> {
     let def = &cx.hir.annotation_defs[ann.0 as usize];
-    let pkg = &cx.pkgs.names[cx.pkgs.pkg_of(def.span.file)];
+    let file = def.span.file;
+    let pkg = &cx.pkgs.names[cx.pkgs.pkg_of(file)];
     let pkg = pkg.strip_prefix("std.").unwrap_or(pkg);
-    if pkg.is_empty() { def.name.clone() } else { format!("{pkg}.{}", def.name) }
-}
-
-/// Whether the key `name` is the annotation `ann`: the name as an import
-/// writes its package, so one of the project's own may also start with the
-/// project's name.
-fn names(cx: &Cx, ann: AnnId, name: &str) -> bool {
-    let known = switch_name(cx, ann);
-    if known == name {
-        return true;
-    }
-    let file = cx.hir.annotation_defs[ann.0 as usize].span.file;
+    let known = if pkg.is_empty() { def.name.clone() } else { format!("{pkg}.{}", def.name) };
     let project = cx.pkgs.file_scope.get(file).and_then(|s| cx.pkgs.scopes.get(*s));
-    project.is_some_and(|p| {
-        p.prefix.is_empty() && !p.name.is_empty() && name.strip_prefix(&format!("{}.", p.name)) == Some(known.as_str())
-    })
+    let whole = project.filter(|p| p.prefix.is_empty() && !p.name.is_empty()).map(|p| format!("{}.{known}", p.name));
+    [Some(known), whole].into_iter().flatten().collect()
 }
 
 /// Read `@Switchable` or `@Switchable(default = false)`, written as `node`
@@ -90,13 +82,17 @@ pub(crate) fn read(cx: &mut Cx, file: usize, ann: AnnId, node: &SyntaxNode) {
         );
         return;
     }
-    cx.hir.annotation_defs[ann.0 as usize].switch = Some(default);
+    let names = switch_names(cx, ann);
+    let def = &mut cx.hir.annotation_defs[ann.0 as usize];
+    def.switch = Some(default);
+    def.switch_names = names;
 }
 
 /// Why the uses of `ann` are off in this build; `None` when they are on.
 pub(crate) fn off(cx: &Cx, ann: AnnId) -> Option<String> {
-    let default = cx.hir.annotation_defs[ann.0 as usize].switch?;
-    match switches().into_iter().rev().find(|s| names(cx, ann, &s.name)) {
+    let def = &cx.hir.annotation_defs[ann.0 as usize];
+    let default = def.switch?;
+    match switches().into_iter().rev().find(|s| def.switch_names.contains(&s.name)) {
         Some(s) if s.on => None,
         Some(s) => Some(format!("off: {}", s.file)),
         None if default => None,
@@ -108,7 +104,8 @@ pub(crate) fn off(cx: &Cx, ann: AnnId) -> Option<String> {
 /// one that has no switch.
 pub(crate) fn check(cx: &mut Cx) {
     for s in switches() {
-        let found = (0..cx.hir.annotation_defs.len() as u32).map(AnnId).find(|a| names(cx, *a, &s.name));
+        let found =
+            (0..cx.hir.annotation_defs.len() as u32).map(AnnId).find(|a| switch_names(cx, *a).contains(&s.name));
         let problem = match found {
             Some(a) if cx.hir.annotation_defs[a.0 as usize].switch.is_some() => continue,
             Some(_) => format!(
@@ -123,4 +120,64 @@ pub(crate) fn check(cx: &mut Cx) {
             cx.hir.switch_problems.push(problem);
         }
     }
+}
+
+/// `dovy explain annotations` (13.6): the annotations of the program that
+/// have the name of a standard one, with the files that use them; the
+/// switches, with their value in each profile of the configuration; and the
+/// methods left out of an annotation of their type. `shown` are the files'
+/// names, `mine` which are the project's own, and `all` every switch of
+/// the configuration, the base files' first.
+pub fn annotation_list(hir: &crate::Hir, shown: &[&str], mine: &[bool], all: &[Switch]) -> String {
+    let own = |file: usize| mine.get(file) == Some(&true);
+    let standard = |file: usize| shown.get(file).is_none_or(|_| hir.std_files.contains(&file));
+    let mut out = String::new();
+    let mut section = |title: &str, lines: Vec<String>| {
+        if !lines.is_empty() {
+            out.push_str(&format!("{title}:\n"));
+            lines.iter().for_each(|l| out.push_str(&format!("  {l}\n")));
+        }
+    };
+    let mut lines = Vec::new();
+    for (k, def) in hir.annotation_defs.iter().enumerate() {
+        if standard(def.span.file) || !hir.annotation_defs.iter().any(|d| d.name == def.name && standard(d.span.file)) {
+            continue;
+        }
+        let mut files: Vec<&str> = hir
+            .annotations
+            .iter()
+            .filter(|u| u.ann.0 as usize == k && own(u.span.file))
+            .map(|u| shown[u.span.file])
+            .collect();
+        files.sort_unstable();
+        files.dedup();
+        if !files.is_empty() {
+            lines.push(format!("@{} of {}: {}", def.name, shown[def.span.file], files.join(", ")));
+        }
+    }
+    section("in place of a standard annotation", lines);
+    let mut lines = Vec::new();
+    for def in &hir.annotation_defs {
+        let (Some(default), Some(name)) = (def.switch, def.switch_names.first()) else { continue };
+        let word = |on: bool| if on { "on" } else { "off" };
+        let mut line = format!("{name}: {} by default", word(default));
+        // The last file of a profile wins.
+        let mut set: Vec<&Switch> = Vec::new();
+        for s in all.iter().filter(|s| def.switch_names.contains(&s.name)) {
+            set.retain(|o| o.profile != s.profile);
+            set.push(s);
+        }
+        for s in set {
+            let place = if s.profile.is_empty() { String::new() } else { format!(" in {}", s.profile) };
+            line.push_str(&format!(", {}{place} ({})", word(s.on), s.file));
+        }
+        lines.push(line);
+    }
+    section("switches", lines);
+    let left = hir.exempt.iter().filter(|(f, ..)| own(hir.funcs[f.0 as usize].span.file));
+    let lines = left.map(|(f, a, why)| {
+        format!("{}: @{} ({why})", hir.funcs[f.0 as usize].name, hir.annotation_defs[a.0 as usize].name)
+    });
+    section("left out", lines.collect());
+    out
 }
