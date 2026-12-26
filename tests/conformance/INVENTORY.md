@@ -134,11 +134,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | none |
 | 13.3 Declaring an annotation | none |
 | 13.4 Compile-time evaluation | none |
-| 13.5 Reflection | run/reflect_extensions.dovy, errors/reflection_not_yet.dovy |
-| 13.6 Annotations that act | run/composed_annotations.dovy, run/wrapping_everywhere.dovy, errors/wrapping_refused.dovy |
+| 13.5 Reflection | run/reflect_extensions.dovy |
+| 13.6 Annotations that act | none |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
-| 13.9 Writing your own annotations | run/quote_types.dovy |
+| 13.9 Writing your own annotations | none |
 | 14.1 Goals | none |
 | 14.2 Operator overloading | none |
 | 14.3 Indexing and slicing | none |
@@ -201,7 +201,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 18.12 Bill of materials and provenance | none |
 | 19.1 Tests | none |
 | 19.2 Test access: every member, whatever its visibility | none |
-| 19.3 Assertions | run/assert_more.dovy, run/assert_packages.dovy |
+| 19.3 Assertions | none |
 | 19.4 Fallible tests | none |
 | 19.5 Parameterized and table tests | none |
 | 19.6 Fixtures, setup and cleanup | none |
@@ -351,4 +351,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | none |
 
-4 of 344 sections named; 0 programs name no section.
+1 of 344 sections named; 0 programs name no section.

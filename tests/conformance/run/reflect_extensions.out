@@ -8,3 +8,5 @@ P x y 1
 Int 2Int 2
 true
 false
+Int <5> 5
+String [b] b
