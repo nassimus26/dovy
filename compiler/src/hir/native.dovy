@@ -6,21 +6,26 @@
 // `learn.compat.sklearn` of the standard library, and a name the facade
 // lacks goes to the Python package with a warning. What a manifest says
 // is a list of `<package>=only` and `<package>=false`, `*` standing for
-// every package.
+// every package. `native = "slugs"`, a dependency whose `[provides]` names
+// the package, is `<package>=slugs:<module>:<facade>`, the facade as the
+// project imports it.
 
 // A Python package Dovy replaces: its name on PyPI, the module it is
 // imported as, the library that replaces it, and the facade.
-pub value Native(package: String, module: String, library: String, facade: String)
+// `provided` when a dependency of the project provides it.
+pub value Native(package: String, module: String, library: String, facade: String, provided: Bool = false)
 
 lazy let NATIVE: List<Native> = [
     Native("scikit-learn", "sklearn", "learn", "learn.compat.sklearn"),
     Native("requests", "requests", "http", "http.compat.requests"),
+    Native("re", "re", "Regex", "text.compat.re"),
+    Native("regex", "regex", "Regex", "text.compat.re"),
 ]
 
 // What replaces the Python module `target`: `sklearn`, or a module in it
 // such as `sklearn.linear_model`.
-pub fun nativeModule(target: String): Native? {
-    for n in NATIVE {
+pub fun nativeModule(target: String, choices: List<String>): Native? {
+    for n in nativeAll(choices) {
         if target == n.module or target.startsWith("${n.module}.") {
             return n
         }
@@ -29,8 +34,8 @@ pub fun nativeModule(target: String): Native? {
 }
 
 // What replaces the package `name` of PyPI, given normalized.
-pub fun nativePackage(name: String): Native? {
-    for n in NATIVE {
+pub fun nativePackage(name: String, choices: List<String>): Native? {
+    for n in nativeAll(choices) {
         if n.package == name {
             return n
         }
@@ -38,11 +43,28 @@ pub fun nativePackage(name: String): Native? {
     return null
 }
 
+// What the project's dependencies provide, by its choice, then Dovy's own.
+fun nativeAll(choices: List<String>): List<Native> {
+    var out: List<Native> = []
+    for c in choices {
+        let parts = c.split(":")
+        let at = parts[0].split("=")
+        if parts.count == 3 and at.count == 2 {
+            out.add(Native(at[0], parts[1], at[1], parts[2], true))
+        }
+    }
+    if out.isEmpty {
+        return NATIVE
+    }
+    out.addAll(NATIVE)
+    return out
+}
+
 // Whether a project refuses `n`'s Python package.
 pub fun nativeOnly(choices: List<String>, n: Native): Bool = choices.contains("${n.package}=only") or choices.contains("*=only")
 
 // Whether a project keeps `n`'s Python package everywhere.
-pub fun nativeKept(choices: List<String>, n: Native): Bool = not nativeOnly(choices, n) and (choices.contains("${n.package}=false") or choices.contains("*=false"))
+pub fun nativeKept(choices: List<String>, n: Native): Bool = not n.provided and not nativeOnly(choices, n) and (choices.contains("${n.package}=false") or choices.contains("*=false"))
 
 // `max_iter` as `maxIter`: a name of Python in Dovy's shape. A `_` that
 // starts or ends it stays.

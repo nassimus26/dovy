@@ -1,0 +1,6 @@
+Circle(r=2)
+`n` of `Counter` cannot be set
+`raw` of `P` cannot be called by its name: it has type parameters, or an `inout`, `lazy` or variadic parameter, or is `unsafe`
+List<Int?> null null false true
+Animal woof
+[Shape, Counter, P, Animal]

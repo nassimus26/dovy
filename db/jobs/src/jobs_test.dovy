@@ -55,12 +55,12 @@ shared class Seen() {
 lazy let seen: Seen = Seen()
 
 internal fun Result<T>.must<T>(): T = match self {
-    Ok(v) -> v
+    Ok(v)  -> v
     Err(e) -> fail(e.message)
 }
 
 internal fun Result<T, DbError>.done<T>(): T = match self {
-    Ok(v) -> v
+    Ok(v)  -> v
     Err(e) -> fail(e.message)
 }
 
@@ -245,9 +245,11 @@ test "a dead worker's job is taken over, and its late end is refused" {
 test "a handler longer than the lease keeps its job" {
     let db = openDb("slow")
     let b = backend(db)
-    _ = jobs.enqueue(b, Task1("slow", 900), slow).must()
-    let one = Workers(b, queues = ["slow"], lease = 200ms)
-    let two = Workers(b, queues = ["slow"], lease = 200ms)
+    // The lease is renewed at each third of it: a machine that stands still
+    // for two of them loses the job, so it is not a short one.
+    _ = jobs.enqueue(b, Task1("slow", 2500), slow).must()
+    let one = Workers(b, queues = ["slow"], lease = 1s)
+    let two = Workers(b, queues = ["slow"], lease = 1s)
     let first = async { one.run() }
     let second = async { two.run() }
     seen.until("slow", 2)

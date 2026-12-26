@@ -3623,9 +3623,9 @@ that compares their dumps.
    `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
    to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
    the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
-   order: generic types at their uses, as
-   functions are: `template` in the generator writes the Dovy generic
-   function, `generics.txt` says which instances exist, and `with_uses`
+   order: iterators that borrow from a generic
+   type; how generics work: `template_of` in the generator writes a generic
+   Dovy function, `emit_group` a generic class of them, `generics.txt` says which instances exist, and `with_uses`
    (`rsBridgeAgain`) compares it with the lowered program and builds again;
    on musl the bridge links Rust's own `self-contained/libunwind.a`, copied
    beside it. To test on Linux from the Mac: `rust:1-alpine`, offline, with
@@ -3795,7 +3795,7 @@ that compares their dumps.
    test. Left: see the roadmap row.
    Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
-   `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
+   `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. When
    this was written reflection could not run in methods of generic types,
    so `assertThat` (a free function) builds the field-by-field comparer (`__recurse`) as a
@@ -3850,6 +3850,15 @@ that compares their dumps.
    `check/lines.dovy`). `break` in `comptime for` unrolls it inside two
    loops marked `unrolled`. A default argument that itself reflects
    (`n: String = T.name`) is still an ordinary error.
+   Run-time reflection (26 Dec, `@Derive(Reflect)`): all of it is Dovy in
+   `crates/dovy_hir/src/reflection.dovy`, a fifth file of the prelude, on
+   compile-time reflection. The compilers only add `Reflectable` to marked
+   types and the classes below them (`derive::reflectable`,
+   `members.dovy`), and let the prelude's functions named `__reflect...`
+   see what the author chose (`at_run_time`, `reach_of`; `atRunTime`,
+   `reachOf`). Write `Dynamic` there, never `dyn`: a `dyn` type anywhere
+   turns on `__dynCall` for every program. An error inside the prelude's
+   expansion is reported at the call (`Expansion::refused`).
    A dev build of `dovy` verifies the MIR of all it lowers: checking or
    building `compiler/` takes minutes unless `DOVY_VERIFY_MIR=0`.
    Since 21 Dec:

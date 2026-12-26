@@ -509,7 +509,8 @@ line 1: key must be a string at line 1 column 2
 - **Threads.** A type that is `Send` and `Sync` is a `shared` class. One that is not `Send` stays on the thread that made it.
 - **serde.** A function over `T: Serialize` or `T: Deserialize` takes any Dovy type that JSON writes and reads: `serde_json.to_string(order)`, `toml.from_str<Settings>(text)`. `@Name`, `@Skip`, `@Naming`, `@Strict` and the constraints hold, and an error is the crate's own, with its line and column.
 - **Generic functions and methods** are generic in Dovy too: `kit.largest([3, 9])`, `kit.parsed<Int>("41")`. The build makes them for the types you use: numbers, text, collections of them and the crate's own types. A new type runs Cargo once, for a few seconds. Bounds such as `AsRef<str>`, `Into<T>`, `IntoIterator` and `Fn` become the Dovy type that fits.
-- **Generic types** are named in `[rust-instances]`: `"Floats = Stack<f64>"` gives the class `Floats`. A function listed there, `"largest<i64>"`, gets a name of its own, `largest_i64`.
+- **Generic types** are generic classes: `indexmap.IndexMap<String, Int>.new()`, `kit.Stack<Float>.new()`. A Rust alias, `pub type Names = Stack<String>`, is that same type under another name. A type whose parameter needs a trait of its own crate, such as `DateTime<Tz>` of `chrono`, has a class for each instance instead: `DateTime_Utc`.
+- **Names of your own** go in `[rust-instances]`: `"Floats = Stack<f64>"` names a type `Floats`. A function listed there, `"largest<i64>"`, gets a name of its own, `largest_i64`.
 
 The generated package, in `target/<profile>/rust/`, ends with the list of what it leaves out, with the reason for each item; `dovy bind rust regex::bytes` writes it to `bindings/bytes/`, to read it or to start a wrapper from. `"system"` uses the installed Rust; another release is fetched with rustup when rustup is installed.
 
@@ -674,6 +675,18 @@ prefer-native = true        # false: always use the Python packages
 scikit-learn = { version = ">=1.5", native = "only" }   # a missing name is an error
 ```
 
+A package of your own can replace a Python one. It says so in its `dovy.toml`, and has the module's names in one of its packages:
+
+```toml
+[package]
+name = "slugs"
+
+[provides]
+python = { package = "python-slugify", module = "slugify", facade = "compat" }
+```
+
+A project that depends on `slugs` then writes `python-slugify = { version = ">=8", native = "slugs" }`, and its `import py "slugify"` is `slugs.compat`.
+
 With `native = false` a package stays in Python. `dovy tree --native` shows what goes where:
 
 ```
@@ -687,17 +700,45 @@ scikit-learn: `learn`, as learn.compat.sklearn
 
 ```kotlin dovy
 import py "requests"
+import http.{Response, Router, Server}
 
 fun main(): Result<Unit> {
-    let r = requests.get("https://example.com/api", params = ["page": "2"], timeout = 5)?
+    let router = Router().get("/api") { req -> Response.jsonText("{\"page\":${req.queryParam("page") ?? "1"}}") }
+    let server = Server(host = "127.0.0.1", port = 0).bind()?
+    let serving = async { server.serve(router) }
+
+    let r = requests.get("http://127.0.0.1:${server.port}/api", params = ["page": "2"], timeout = 5)?
     r.raiseForStatus()?
     let data = r.json()?
     print("${r.statusCode} ${data.show()}")
+
+    server.close()
+    let _ = await serving
     return Ok(Unit)
 }
 ```
 
+```text
+200 {"page":2}
+```
+
 What `requests` raises in Python is an `Err` here, so a failed request cannot be missed.
+
+`re` runs on Dovy's `Regex`, and a pattern means what it means in Python:
+
+```kotlin dovy
+import py "re"
+
+fun main() {
+    let date = re.compile("(?P<year>\\d{4})-(?P<month>\\d\\d)")
+    let m = date.search("due 2026-12") ?? return
+    print("${m.group("year")} ${m.group(2)} ${m.span()}")
+    print(date.sub("\\g<month>/\\1", "2026-12, 2027-01"))
+    print(re.subWith("[a-z]+", "ab 12 cd") { it.group().upper() })
+}
+```
+
+`match` is a keyword of Dovy, so `re.match` is `re.match_`, and `re.sub` given a function is `re.subWith`. A pattern with a back-reference (`\1` in the pattern itself) needs Python's `re`: in return, no pattern can take more than time linear in the text.
 
 The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
 

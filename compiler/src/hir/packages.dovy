@@ -408,6 +408,9 @@ internal class Packages {
         return null
     }
 
+    // Whether the packages `a` and `b` are of one project, not the prelude.
+    internal fun oneProject(a: Int, b: Int): Bool = b != prelude and (fileScope.count == 0 or scopeOf(a) == scopeOf(b))
+
     // Whether `pkg` belongs to the project of `file`.
     internal fun sameProject(file: Int, pkg: Int): Bool =
         pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))
@@ -913,7 +916,7 @@ extend Collector {
         // Dovy's own library first (15.10): its facade is bound, and Python
         // has the names it lacks, when the build has Python.
         let choices = pkgs.nativeChoices(file)
-        let native = nativeModule(target)
+        let native = nativeModule(target, choices)
         if native != null and not nativeKept(choices, native) {
             let facade = pkgs.findFrom(file, native.facade)
             if facade >= 0 {

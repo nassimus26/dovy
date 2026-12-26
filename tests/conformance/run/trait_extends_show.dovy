@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A trait that extends `Show` (chapters 2.14 and 5.3): its types get the
+// generated `show()` or write their own, and a value held as the trait
+// shows itself.
+
+trait Named : Show { fun name(): String }
+value Tag(pub t: String) : Named { pub fun name(): String = t }
+open class Pet(pub n: String) : Named {
+    pub fun name(): String = n
+    pub override open fun show(): String = "pet $n"
+}
+class Cat(n: String) : Pet(n) {
+    pub override fun show(): String = "cat $n"
+}
+enum Color : Named {
+    Red
+    Blue
+    pub fun name(): String = "c"
+}
+value Plain(pub x: Int) : Show
+trait DbError : Error { fun code(): Int }
+value Lost(pub message: String) : DbError { pub fun code(): Int = 7 }
+
+value Shelf(pub first: any Named, pub others: List<any Named>, pub none: (any Named)?)
+
+fun told<T: Named>(x: T): String = "${x.show()} $x ${x.name()}"
+fun shown<T: Show>(x: T): String = "$x ${x.show()}"
+
+fun main() {
+    let all: List<any Named> = [Tag("a"), Pet("b"), Cat("c")]
+    for x in all {
+        print("$x ${x.show()} ${x.name()}")
+    }
+    print(all)
+    print("${Color.Red} ${Color.Blue.show()}")
+    print(told(Tag("a")))
+    print(told(Cat("c")))
+    print(Plain(3))
+    print(shown(Plain(4)))
+    print(shown(all[2]))
+    let maybe: (any Named)? = all[1]
+    print(maybe)
+    print(Shelf(Tag("z"), all, null))
+    let e: any DbError = Lost("gone")
+    print("$e ${e.code()}")
+    let d: dyn = all[0]
+    print("$d")
+}

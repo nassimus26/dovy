@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A value held as a trait has text only when the trait extends `Show`
+// (chapter 2.14).
+
+trait Named { fun name(): String }
+value Tag(pub t: String) : Named { pub fun name(): String = t }
+fun main() {
+    let n: any Named = Tag("x")
+    print(n)
+    print("$n")
+}

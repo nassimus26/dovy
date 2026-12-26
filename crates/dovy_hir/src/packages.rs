@@ -370,6 +370,11 @@ impl Packages {
         pkg != self.prelude && (self.file_scope.is_empty() || self.scope_of(pkg) == self.file_scope.get(file).copied())
     }
 
+    /// Whether the packages `a` and `b` are of one project, not the prelude.
+    pub fn one_project(&self, a: usize, b: usize) -> bool {
+        b != self.prelude && (self.file_scope.is_empty() || self.scope_of(a) == self.scope_of(b))
+    }
+
     /// A name `file` imports, marking the import used.
     pub fn imported(&self, file: usize, name: &str) -> Option<Item> {
         let imports = &self.imports[file];
@@ -630,13 +635,13 @@ fn python_import(cx: &mut Cx, file: usize, f: &dovy_syntax::ast::ForeignImport, 
     // Dovy's own library first (15.10): its facade is bound, and Python has
     // the names it lacks, when the build has Python.
     let choices = cx.pkgs.native_choices(file);
-    let facade = crate::native::of_module(&f.target)
+    let facade = crate::native::of_module(&f.target, &choices)
         .filter(|n| !crate::native::kept(&choices, n))
         .and_then(|n| cx.pkgs.find_from(file, n.facade).map(|p| (n, p)));
     let python = cx.pkgs.find_from(file, "python");
     if let Some((n, pkg)) = facade {
         // `native = "only"`: what the facade lacks is an error.
-        let python = python.filter(|_| !crate::native::only(&choices, n));
+        let python = python.filter(|_| !crate::native::only(&choices, &n));
         cx.pkgs
             .foreign
             .entry(pkg)

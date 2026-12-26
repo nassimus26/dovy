@@ -276,7 +276,8 @@ An alias is another name for the same type. For a distinct type, use a one-field
 
 - An alias may take type parameters, `type Pair<T> = (T, T)`, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an `enum` or a `class`).
 - Calling an alias of a type made by calling it makes that type: `Headers()` with `type Headers = Map<String, List<String>>` is an empty map.
-- Status: implemented (`run/type_aliases.dovy`, `errors/type_aliases.dovy`).
+- A static function is called through an alias, with the type arguments the alias gives: `Names.empty()` with `type Names = Stack<String>` is `Stack<String>.empty()`.
+- Status: implemented (`run/type_aliases.dovy`, `run/alias_static.dovy`, `errors/type_aliases.dovy`).
 
 ## 2.13 Generics
 
@@ -340,6 +341,7 @@ The bare name `Shape` is only ever a bound. The word `any` is required because t
 `some Shape` in a parameter type is the short form of a type parameter: `fun draw(s: some Shape)` means `fun draw<T: Shape>(s: T)`. Each `some` is its own anonymous parameter, so the static, flat form is as short to write as the boxed one, and choosing between them is a choice of cost, never of convenience.
 
 - `some` may appear anywhere inside a parameter's type, `List<some Shape>`, and nowhere else: a result, a field or a local names its type or uses `any`. Messages name such a parameter `some Shape`.
+- A value held as `any Shape` shows itself, in interpolation and `print`, when the trait extends `Show`: `trait Shape : Show`. The types that implement it keep the `show()` generated for them, or write their own. An error held as `any Error`, or as a trait that extends `Error`, shows its message. For any other trait, showing a held value is a compile error: a trait that does not say its values have text should not print an address in place of one.
 - Status: `any` and `some` are implemented.
 
 ### Standard traits

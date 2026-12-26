@@ -9,35 +9,66 @@
 //! a program with no such name has no Python beside it. What a manifest
 //! says of a dependency, `native = "only"` or `false`, is a list of
 //! `<package>=only` and `<package>=false`, `*` standing for every package.
+//! `native = "slugs"`, a dependency whose `[provides]` names the package,
+//! is `<package>=slugs:<module>:<facade>`, the facade as the project
+//! imports it.
 
 /// A Python package Dovy replaces: its name on PyPI, the module it is
 /// imported as, the library that replaces it, and the facade.
-pub struct Native {
-    pub package: &'static str,
-    pub module: &'static str,
-    pub library: &'static str,
-    pub facade: &'static str,
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Native<'a> {
+    pub package: &'a str,
+    pub module: &'a str,
+    pub library: &'a str,
+    pub facade: &'a str,
+    /// Whether a dependency of the project provides it.
+    pub provided: bool,
 }
 
-pub const NATIVE: &[Native] = &[
-    Native { package: "scikit-learn", module: "sklearn", library: "learn", facade: "learn.compat.sklearn" },
-    Native { package: "requests", module: "requests", library: "http", facade: "http.compat.requests" },
+pub const NATIVE: &[Native<'static>] = &[
+    Native {
+        package: "scikit-learn",
+        module: "sklearn",
+        library: "learn",
+        facade: "learn.compat.sklearn",
+        provided: false,
+    },
+    Native {
+        package: "requests",
+        module: "requests",
+        library: "http",
+        facade: "http.compat.requests",
+        provided: false,
+    },
+    Native { package: "re", module: "re", library: "Regex", facade: "text.compat.re", provided: false },
+    Native { package: "regex", module: "regex", library: "Regex", facade: "text.compat.re", provided: false },
 ];
 
 /// What replaces the Python module `target`: `sklearn`, or a module in it
 /// such as `sklearn.linear_model`.
-pub fn of_module(target: &str) -> Option<&'static Native> {
-    NATIVE.iter().find(|n| target.strip_prefix(n.module).is_some_and(|r| r.is_empty() || r.starts_with('.')))
+pub fn of_module<'a>(target: &str, choices: &'a [String]) -> Option<Native<'a>> {
+    all(choices).find(|n| target.strip_prefix(n.module).is_some_and(|r| r.is_empty() || r.starts_with('.')))
 }
 
 /// What replaces the package `name` of PyPI, given normalized.
-pub fn of_package(name: &str) -> Option<&'static Native> {
-    NATIVE.iter().find(|n| n.package == name)
+pub fn of_package<'a>(name: &str, choices: &'a [String]) -> Option<Native<'a>> {
+    all(choices).find(|n| n.package == name)
+}
+
+/// What the project's dependencies provide, by its choice, then Dovy's own.
+fn all(choices: &[String]) -> impl Iterator<Item = Native<'_>> {
+    let provided = choices.iter().filter_map(|c| {
+        let (package, how) = c.split_once('=')?;
+        let mut parts = how.split(':');
+        let (library, module, facade) = (parts.next()?, parts.next()?, parts.next()?);
+        Some(Native { package, module, library, facade, provided: true })
+    });
+    provided.chain(NATIVE.iter().copied())
 }
 
 /// Whether a project keeps `n`'s Python package everywhere.
 pub fn kept(choices: &[String], n: &Native) -> bool {
-    said(choices, n, "only").is_none() && said(choices, n, "false").is_some()
+    !n.provided && said(choices, n, "only").is_none() && said(choices, n, "false").is_some()
 }
 
 /// Whether a project refuses `n`'s Python package.
@@ -161,8 +192,13 @@ mod tests {
         assert_eq!(camel("coef_"), "coef_");
         assert_eq!(camel("cluster_centers_"), "clusterCenters_");
         assert_eq!(camel("KMeans"), "KMeans");
-        assert_eq!(of_module("sklearn.linear_model").map(|n| n.library), Some("learn"));
-        assert!(of_module("sklearnex").is_none());
+        assert_eq!(of_module("sklearn.linear_model", &[]).map(|n| n.library), Some("learn"));
+        assert!(of_module("sklearnex", &[]).is_none());
+        let mine = ["*=false".to_string(), "python-slugify=slugs:slugify:slugs.compat".to_string()];
+        let slugs = of_module("slugify", &mine).unwrap();
+        assert_eq!((slugs.library, slugs.facade), ("slugs", "slugs.compat"));
+        assert_eq!(of_package("python-slugify", &mine), Some(slugs));
+        assert!(!kept(&mine, &slugs) && kept(&mine, &NATIVE[0]));
         let says = |c: &[&str]| {
             let c: Vec<String> = c.iter().map(|s| s.to_string()).collect();
             (kept(&c, &NATIVE[0]), only(&c, &NATIVE[0]))

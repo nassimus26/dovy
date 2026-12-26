@@ -1,0 +1,52 @@
+import rust "kit"
+
+value Order(id: Int)
+
+fun fill<T>(xs: List<T>): kit.Stack<T> {
+    let s = kit.Stack<T>.new()
+    for x in xs {
+        s.push(x)
+    }
+    return s
+}
+
+fun main() {
+    let s = kit.Stack<Int>.new()
+    s.push(3).push(9).push(4)
+    print(s.items())
+    print(s.largest())
+    print("$s")
+    print(s.pop())
+    print(s.size())
+    print(s.twice())
+    print(kit.total(s))
+    print(kit.total(kit.numbers(4)))
+    let names: kit.Stack<String> = kit.Names.new()
+    names.push("ada")
+    print(names.items())
+    print(names.clone().eq(names))
+    print(fill(["x", "y"]).items())
+    print(fill([kit.Point(1, 2)]).items()[0].y)
+    print(s.zip(kit.Stack<String>.of(["a", "b"])).items())
+    print(s.map({ n -> "n${n}" }).items())
+    print(kit.single(true).items())
+    print(kit.measure(s))
+    let f = kit.Floats.new()
+    f.push(1.5).push(2.25)
+    print(f.sum())
+    print(kit.Stack<Float>.default().items())
+    let l = kit.Labelled<Int>.new("a", 5)
+    l.value = l.value + 1
+    l.label = "b"
+    print(l.label)
+    print(l.value)
+    print(l.look())
+    for x in kit.Drain<String>.over(["p", "q"]) {
+        print(x)
+    }
+    let t = kit.Table<String, List<Int>>.new()
+    print(t.set("one", [1]))
+    print(t.get("one"))
+    print(t.get("two"))
+    print(t.len())
+}

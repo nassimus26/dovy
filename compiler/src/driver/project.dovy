@@ -441,7 +441,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         scope.knownFeatures = declaredFeatures(p.manifest)
         scope.off = taken.off[i]
         scope.modules = p.manifest.modules
-        scope.native = nativeChoices(p.manifest)
+        scope.native = nativeChoices(taken.graph, i)
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }
@@ -573,7 +573,7 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
         scope.knownFeatures = if i > 0 then declaredFeatures(p.manifest) else null
         scope.off = taken.off[i]
         scope.modules = p.manifest.modules
-        scope.native = nativeChoices(p.manifest)
+        scope.native = nativeChoices(taken.graph, i)
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }

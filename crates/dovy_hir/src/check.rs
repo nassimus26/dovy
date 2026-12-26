@@ -5731,8 +5731,9 @@ impl<'a> BodyCk<'a> {
             Ty::Adt(_) | Ty::App(_) => {
                 self.cx.hir.adt_of(t).is_some_and(|(adt, _)| self.cx.hir.show_methods.contains_key(&adt))
             }
-            // An error shows its message.
-            _ if let Some(tr) = self.cx.hir.dyn_of(t) => self.cx.hir.trait_def(tr.trait_).name == "Error",
+            // An error shows its message, and a trait that extends `Show`
+            // has the value's own `show()`.
+            _ if let Some(tr) = self.cx.hir.dyn_of(t) => self.cx.hir.text_slot(tr).is_some(),
             _ => false,
         }
     }
@@ -5754,7 +5755,12 @@ impl<'a> BodyCk<'a> {
             }
             t if self.cx.hir.dyn_of(t).is_some() => {
                 let range = self.range(e);
-                self.not_yet(range, "showing a trait type as text");
+                let t = self.show(t);
+                self.error_help(
+                    range,
+                    format!("a value held as `{t}` cannot be shown as text: the trait does not extend `Show`"),
+                    "declare the trait with it, `trait Name : Show`, or show one of its members",
+                );
             }
             t => {
                 let range = self.range(e);
@@ -7247,6 +7253,12 @@ impl<'a> BodyCk<'a> {
             return e;
         }
         if callee.kind() == FIELD_EXPR
+            && let Some(lambda) = trailing.as_ref()
+            && let Some(e) = self.reflect_call_block(&callee, &args, lambda, range)
+        {
+            return e;
+        }
+        if callee.kind() == FIELD_EXPR
             && trailing.is_none()
             && let Some(e) = self.reflect_call(&callee, node, &args, range)
         {
@@ -7548,6 +7560,9 @@ impl<'a> BodyCk<'a> {
         }
         if let Some(p) = self.type_param_base(&base) {
             return self.param_static_call(p, &name, name_range, args, range, expect);
+        }
+        if let Some((adt, targs)) = self.alias_base(&base) {
+            return self.static_call_at(adt, targs, base.text_range(), &name, name_range, args, range, expect);
         }
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
@@ -8110,6 +8125,52 @@ impl<'a> BodyCk<'a> {
             self.error(trange, format!("`{adt_name}` takes {want} type argument{s}, and {} {verb} given", targs.len()));
             return self.error_expr(range);
         }
+        self.static_call_at(adt, targs, trange, name, name_range, args, range, expect)
+    }
+
+    /// The type and the type arguments of the alias `base` names, as the
+    /// base of `Names.new()` with `type Names = Stack<String>` (2.12).
+    fn alias_base(&mut self, base: &SyntaxNode) -> Option<(AdtId, Vec<Ty>)> {
+        let item = match base.kind() {
+            PATH_EXPR => {
+                let name = base.text().to_string();
+                if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
+                    return None;
+                }
+                self.cx.lookup(self.file, &name)?
+            }
+            FIELD_EXPR => {
+                let pkg = self.package_base(&base.children().next()?)?;
+                self.cx.pkgs.exported(pkg, &child(base, NAME_REF)?.text().to_string())?
+            }
+            _ => return None,
+        };
+        let Item::Alias(id) = item else { return None };
+        if !self.cx.aliases[id].generics.is_empty() {
+            return None;
+        }
+        let t = self.cx.alias_type(id);
+        let (adt, targs) = self.cx.hir.adt_of(t).map(|(a, targs)| (a, targs.to_vec()))?;
+        if base.kind() == PATH_EXPR {
+            self.cx.item(self.file, &base.text().to_string(), base.text_range());
+        }
+        Some((adt, targs))
+    }
+
+    /// `name(args)`, a static member of `adt` with its type arguments.
+    #[allow(clippy::too_many_arguments)]
+    fn static_call_at(
+        &mut self,
+        adt: AdtId,
+        targs: Vec<Ty>,
+        trange: TextRange,
+        name: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
         match self.cx.members[adt.0 as usize].get(name).copied() {
             Some(Member::Static(f)) => {
                 self.check_vis(adt, name, name_range);

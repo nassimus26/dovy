@@ -3730,9 +3730,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         if k == TypeKind.Dyn {
-            let tr = types.dynOf(t) ?? return
-            if program.traits[tr.id].name != "Error" {
-                self.notYet(body.exprs[e].start, "showing a trait type as text")
+            if not self.showable(t) {
+                error(body.exprs[e].start, "a value held as `${show(t)}` cannot be shown as text: the trait does not extend `Show`", body.exprs[e].end, "declare the trait with it, `trait Name : Show`, or show one of its members")
             }
             return
         }
@@ -6257,6 +6256,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if made != -2 {
                 return made
             }
+            if trailing >= 0 {
+                let r = self.reflectCallBlock(callee, args, trailing, tree.starts[node], tree.ends[node])
+                if r != -2 {
+                    return r
+                }
+            }
             if trailing < 0 {
                 let r = self.reflectCall(callee, node, args, tree.starts[node], tree.ends[node])
                 if r != -2 {
@@ -7043,6 +7048,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if tp >= 0 {
             return self.paramStaticCall(tp, name, nameAt, args, start, end, expect)
         }
+        let aliased = self.aliasBase(base)
+        if aliased != null {
+            return self.staticCallAt(types.adtOf(aliased), types.argsOf(aliased), tree.starts[base], name, nameAt, args, start, end, expect)
+        }
         let adt = staticBase(base)
         if adt >= 0 and bk == Kind.PATH_EXPR {
             itemHere(program.adts[adt].name, tree.starts[base])
@@ -7277,6 +7286,46 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(tat, "`$adtName` takes $wanted type argument${if wanted == 1 then "" else "s"}, and ${targs.count} ${if targs.count == 1 then "is" else "are"} given")
             return errorExpr(start, end)
         }
+        return self.staticCallAt(adt, targs, tat, name, nameAt, args, start, end, expect)
+    }
+
+    // The type of the alias `base` names, as the base of `Names.new()`
+    // with `type Names = Stack<String>` (2.12), or null.
+    internal fun aliasBase(base: Int): Type? {
+        let bk = tree.kinds[base]
+        var found: ItemRef? = null
+        if bk == Kind.PATH_EXPR {
+            let name = tree.textOf(base)
+            if lookupLocal(name) >= 0 or (selfAdt >= 0 and ck.cx.member(selfAdt, name) != null) {
+                return null
+            }
+            found = ck.cx.lookup(file, name)
+        } else if bk == Kind.FIELD_EXPR {
+            let first = tree.firstNode(base)
+            let nameN = tree.child(base, Kind.NAME_REF)
+            let pkg = if first >= 0 and nameN >= 0 then packageBase(first) else -1
+            if pkg < 0 {
+                return null
+            }
+            found = ck.cx.qualifiedItem(file, pkg, tree.textOf(nameN))
+        }
+        let item = found
+        if item == null or item.kind != ITEM_ALIAS or ck.cx.aliasIsGeneric(item.id) {
+            return null
+        }
+        let t = ck.cx.aliasType(item.id)
+        if types.adtOf(t) < 0 {
+            return null
+        }
+        if bk == Kind.PATH_EXPR {
+            itemHere(tree.textOf(base), tree.starts[base])
+        }
+        return t
+    }
+
+    // `name(args)`, a static member of `adt` with its type arguments.
+    internal fun staticCallAt(adt: Int, targs: List<Type>, tat: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let adtName = program.adts[adt].name
         let m = ck.cx.member(adt, name) ?? {
             if name == "checked" and self.hasChecked(adt) {
                 explicitTargs = targs

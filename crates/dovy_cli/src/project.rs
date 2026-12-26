@@ -641,7 +641,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             known_features: Some(dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
             modules: p.manifest.modules.clone(),
-            native: p.manifest.native_choices(),
+            native: crate::python::native_choices(&graph, i),
         });
     }
     module_names(&graph.packages[0].manifest.modules, &files, &file_scope)?;
@@ -802,7 +802,7 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             known_features: (i > 0).then(|| dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
             modules: p.manifest.modules.clone(),
-            native: p.manifest.native_choices(),
+            native: crate::python::native_choices(&graph, i),
         });
     }
     unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &graph, &left_out(&whole, &graph), triple, &opts)?;

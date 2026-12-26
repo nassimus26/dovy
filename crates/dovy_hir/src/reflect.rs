@@ -45,6 +45,9 @@ pub(crate) struct Expansion {
     pub site: Site,
     /// Checking it reported errors.
     pub failed: bool,
+    /// What the prelude's own function refuses these types with, and what
+    /// to do about it: said at the call, which the program can read.
+    pub refused: Option<(String, Option<String>)>,
 }
 
 #[derive(Debug, Default)]
@@ -347,7 +350,7 @@ fn reads_meta(n: &SyntaxNode) -> bool {
 }
 
 /// What reflection reads on a type, `T.name` (13.4).
-pub(crate) const META_PROPS: [&str; 17] = [
+pub(crate) const META_PROPS: [&str; 18] = [
     "name",
     "qualifiedName",
     "kind",
@@ -365,6 +368,7 @@ pub(crate) const META_PROPS: [&str; 17] = [
     "asText",
     "typeArgs",
     "implementations",
+    "isReflected",
 ];
 
 /// Whether `n` is `T` in `T.name` where `name` is a static property of a

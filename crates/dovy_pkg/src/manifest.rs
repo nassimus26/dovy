@@ -55,6 +55,8 @@ pub struct Manifest {
     /// `[package] prefer-native = false` (15.10): Python packages are used
     /// even where a library of Dovy's own replaces them.
     pub prefer_native: bool,
+    /// `[provides]` (15.10): the Python packages it replaces.
+    pub provides: Vec<Provided>,
     /// `[build] embed-sbom = true` (chapter 18.12): the bill of materials
     /// is stored inside the executable as well.
     pub embed_sbom: bool,
@@ -120,6 +122,67 @@ pub struct PyDep {
     pub native: Option<String>,
     /// `extras = ["sql"]`: the package's optional parts.
     pub extras: Vec<String>,
+}
+
+/// A Python package the package replaces, from `[provides]` (15.10).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Provided {
+    /// The package's name on PyPI, normalized.
+    pub package: String,
+    /// The versions whose names it covers, empty when it does not say.
+    pub versions: String,
+    /// The module it is imported as.
+    pub module: String,
+    /// The package of its own that has the module's names, as `compat.x`;
+    /// empty for its root package.
+    pub facade: String,
+}
+
+/// `[provides] python`: a table, or a list of them.
+fn parse_provides(value: Option<&toml::Value>) -> Result<Vec<Provided>, String> {
+    let Some(value) = value else { return Ok(Vec::new()) };
+    let ctx = "[provides]";
+    let shape = || {
+        format!(
+            "{ctx} says which Python packages it replaces, like `python = {{ package = \"python-slugify\", module = \"slugify\", facade = \"compat\" }}`"
+        )
+    };
+    let t = value.as_table().ok_or_else(shape)?;
+    if let Some(k) = t.keys().find(|k| *k != "python") {
+        return Err(format!("{ctx}: unknown key `{k}`; it takes `python`"));
+    }
+    let entries: Vec<&toml::Value> = match t.get("python") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => a.iter().collect(),
+        Some(one) => vec![one],
+    };
+    let mut out: Vec<Provided> = Vec::new();
+    for e in entries {
+        let e = e.as_table().ok_or_else(shape)?;
+        if let Some(k) = e.keys().find(|k| !["package", "versions", "module", "facade"].contains(&k.as_str())) {
+            return Err(format!(
+                "{ctx} python: unknown key `{k}`; it takes `package`, `versions`, `module` and `facade`"
+            ));
+        }
+        let package = py_name(str_field(e, "package", "[provides] python")?.ok_or_else(shape)?);
+        let module = str_field(e, "module", "[provides] python")?.unwrap_or(&package.replace('-', "_")).to_string();
+        let facade = str_field(e, "facade", "[provides] python")?.unwrap_or("").to_string();
+        let named =
+            |s: &str| s.split('.').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+        if !named(&module) || !(facade.is_empty() || named(&facade)) {
+            return Err(format!("{ctx} python: `module` and `facade` are names with dots, like \"compat.slugify\""));
+        }
+        if out.iter().any(|o| o.package == package) {
+            return Err(format!("{ctx} python: `{package}` is there twice"));
+        }
+        out.push(Provided {
+            package,
+            versions: str_field(e, "versions", "[provides] python")?.unwrap_or("").to_string(),
+            module,
+            facade,
+        });
+    }
+    Ok(out)
 }
 
 impl Manifest {
@@ -632,6 +695,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         Some(toml::Value::Boolean(b)) => *b,
         Some(_) => return Err("[package] migrated must be `true` or `false`".into()),
     };
+    let provides = parse_provides(table.get("provides"))?;
     let prefer_native = match table.get("package").and_then(|p| p.get("prefer-native")) {
         None => true,
         Some(toml::Value::Boolean(b)) => *b,
@@ -965,6 +1029,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
     };
     Ok(Manifest {
         prefer_native,
+        provides,
         name,
         version,
         dependencies,

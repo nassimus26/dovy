@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists, sets and maps that hold null cross `dyn` and back, and a type with
+// an `unsafe` method has its other methods there (chapter 2.15).
+
+class Pool(pub n: Int) {
+    pub unsafe fun raw(): Int = 1
+    pub fun twice(): Int = n * 2
+}
+fun main() {
+    let list: List<Int?> = [1, null, 3]
+    let xs: dyn = list
+    let ys = xs as? List<Int?>
+    print("$ys ${xs as? List<Int>} ${xs as? Set<Int?>}")
+    let items: List<dyn> = [1, null]
+    let raw: dyn = items
+    print("${raw as? List<Int?>} ${raw as? List<Int>} ${raw as? List<dyn>}")
+    let m: Map<String, dyn> = ["a": 1, "b": null]
+    let md: dyn = m
+    print("${md as? Map<String, Int?>} ${md as? Map<String, Int>} ${md as? Map<String, dyn>}")
+    let keyed: Map<Int?, String> = [1: "a", null: "b"]
+    let k: dyn = keyed
+    print("$k ${k[1]} ${k as? Map<Int?, String>}")
+    let p: dyn = Pool(4)
+    print(p.twice())
+}
