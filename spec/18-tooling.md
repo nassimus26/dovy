@@ -33,7 +33,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy release` | Check the public API and create the version tag |
 | `dovy publish`, `dovy search` | Propose a released version to the registry, and search it ([12.4](12-modules-and-packages.md#the-registry)) |
 | `dovy migrate` | Translate a Java, Python, PHP or Rust project; [chapter 16](16-migration.md) |
-| `dovy bind` | Generate bindings for a C, C++ or Rust library; [chapter 15](15-interop.md) |
+| `dovy bind` | Generate bindings for a C, C++ or Rust library, [chapter 15](15-interop.md), or the registers of a chip from its SVD file, [chapter 23](23-targets-and-execution.md) |
 | `dovy sbom` / `sign` / `verify` | Print the bill of materials of a binary; sign an output with its bill of materials and provenance, and check them (18.12) |
 | `dovy blame` | Show the original source line of a migrated declaration; [16.8](16-migration.md#168-source-maps) |
 | `dovy profile` | Run under the CPU, memory, lock or task profiler, or attach to a running program; [20.9](20-debugging.md#209-profiling) |

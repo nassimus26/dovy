@@ -6,8 +6,8 @@
 // The compiler written in Rust writes the same text (`svd.rs`).
 
 import fs
-import xml.{XmlElement}
 import xml
+import xml.{XmlElement}
 
 fun childOf(n: XmlElement, name: String): XmlElement? {
     for c in n.children {
@@ -93,7 +93,7 @@ fun isLower(b: Int): Bool = b >= 97 and b <= 122
 fun isDigit(b: Int): Bool = b >= 48 and b <= 57
 
 // The words of a name: `CCMR1_Output` is `ccmr1` and `output`.
-fun wordsOf(name: String): List<String> {
+fun svdWordsOf(name: String): List<String> {
     var out: List<String> = []
     var i = 0
     while i < name.byteCount {
@@ -102,14 +102,18 @@ fun wordsOf(name: String): List<String> {
             continue
         }
         var end = i
-        while end < name.byteCount and (isUpper(name.__byte(end)) or isLower(name.__byte(end)) or isDigit(name.__byte(end))) {
+        while end < name.byteCount and (
+            isUpper(name.__byte(end)) or isLower(name.__byte(end)) or isDigit(name.__byte(end))
+        ) {
             end += 1
         }
         // `OutputMode` is two words, and `GPIOx` is one.
         var from = i
         var k = i + 1
         while k + 1 < end {
-            if isUpper(name.__byte(k)) and isLower(name.__byte(k - 1)) and isLower(name.__byte(k + 1)) {
+            if isUpper(name.__byte(k)) and isLower(
+                name.__byte(k - 1),
+            ) and isLower(name.__byte(k + 1)) {
                 out.add(name.__slice(from, k).lower())
                 from = k
             }
@@ -121,50 +125,58 @@ fun wordsOf(name: String): List<String> {
     return if out.isEmpty then ["unnamed"] else out
 }
 
-fun capital(w: String): String = "${w.__slice(0, 1).upper()}${w.__slice(1, w.byteCount)}"
+fun svdCapital(w: String): String = "${w.__slice(0, 1).upper()}${w.__slice(1, w.byteCount)}"
 
 fun typeName(name: String): String {
-    let s = wordsOf(name).map { capital(it) }.join("")
+    let s = svdWordsOf(name).map { svdCapital(it) }.join("")
     return if isDigit(s.__byte(0)) then "N$s" else s
 }
 
 fun memberName(name: String): String {
-    let w = wordsOf(name)
-    let s = "${w[0]}${w.drop(1).map { capital(it) }.join("")}"
+    let w = svdWordsOf(name)
+    let s = "${w[0]}${w.drop(1).map { svdCapital(it) }.join("")}"
     return if isDigit(s.__byte(0)) then "n$s" else s
 }
 
 fun constName(name: String): String {
-    let s = wordsOf(name).join("_").upper()
+    let s = svdWordsOf(name).join("_").upper()
     return if isDigit(s.__byte(0)) then "N$s" else s
 }
 
 // Words that cannot name a member, and the members every register has.
-const TAKEN: String = "address word and as async await break class comptime const continue else enum export extend extern fail false for fun get if import in init internal is lazy let match new not null open or override package private pub return select self set shared spawn static super then trait true try type unsafe use var where while with yield annotation catch do on of Self"
+const TAKEN: String =
+    "address word and as async await break class comptime const continue else enum export extend extern fail false for fun get if import in init internal is lazy let match new not null open or override package private pub return select self set shared spawn static super then trait true try type unsafe use var where while with yield annotation catch do on of Self"
+
+// The names taken in one place.
+class SvdNames() {
+    var seen: Set<String> = Set()
+
+    pub fun take(name: String): Bool = seen.add(name)
+
+    // `name`, or the first of `name2`, `name3`… that is not taken.
+    pub fun fresh(name: String): String {
+        var out = name
+        var n = 2
+        while not take(out) {
+            out = "$name${if isDigit(name.__byte(name.byteCount - 1)) then "_" else ""}$n"
+            n += 1
+        }
+        return out
+    }
+}
 
 class SvdOut() {
     // The declarations, one after the other.
-    pub var text: StringBuilder = StringBuilder()
-    pub var types: Set<String> = Set()
-    pub var consts: Set<String> = Set()
+    pub let text: StringBuilder = StringBuilder()
+    pub let types: SvdNames = SvdNames()
+    pub let consts: SvdNames = SvdNames()
     pub var left: Int = 0
 }
 
-fun members(): Set<String> {
-    var out: Set<String> = Set()
+fun members(): SvdNames {
+    let out = SvdNames()
     for w in TAKEN.split(" ") {
-        _ = out.add(w)
-    }
-    return out
-}
-
-// `name`, or the first of `name2`, `name3`… that `used` does not have.
-fun fresh(used: Set<String>, name: String): String {
-    var out = name
-    var n = 2
-    while not used.add(out) {
-        out = "$name${if isDigit(name.__byte(name.byteCount - 1)) then "_" else ""}$n"
-        n += 1
+        _ = out.take(w)
     }
     return out
 }
@@ -243,7 +255,7 @@ fun derived(n: XmlElement, siblings: List<XmlElement>): XmlElement {
     let from = parts[parts.count - 1]
     for s in siblings {
         if said(s, "name") == from and originOf(s) == null {
-            var children = n.children.toList()
+            var children = n.children
             for c in s.children {
                 if childOf(n, c.name) == null {
                     children.add(c)
@@ -285,11 +297,11 @@ fun register(out: SvdOut, r: XmlElement, owner: String, path: String, held: Give
         return null
     }
     let short = bare(said(r, "name"))
-    let name = fresh(out.types, "$owner${typeName(short)}")
+    let name = out.types.fresh("$owner${typeName(short)}")
     let kind = match given.access {
-        "read-only"               -> ("ReadOnly", "ReadField")
-        "write-only", "writeOnce" -> ("WriteOnly", "WriteField")
-        _                         -> ("Volatile", "Field")
+        "read-only"                -> ("ReadOnly", "ReadField")
+        "write-only" | "writeOnce" -> ("WriteOnly", "WriteField")
+        _                          -> ("Volatile", "Field")
     }
     var body = StringBuilder()
     var consts = StringBuilder()
@@ -317,7 +329,7 @@ fun register(out: SvdOut, r: XmlElement, owner: String, path: String, held: Give
             }
             body.append("\n")
             doc(body, "    ", said(f, "description"))
-            let member = fresh(used, memberName(n))
+            let member = used.fresh(memberName(n))
             body.append("    pub get $member: $field = $field(address, ${given.size}, $low, $width)\n")
         }
         for e in allOf(f, "enumeratedValues") {
@@ -326,7 +338,7 @@ fun register(out: SvdOut, r: XmlElement, owner: String, path: String, held: Give
                 if number < 0 or number >= 0x1_0000_0000 {
                     continue
                 }
-                let full = fresh(out.consts, "${path}_${constName(short)}_${constName(bare(said(f, "name")))}_${constName(said(v, "name"))}")
+                let full = out.consts.fresh("${path}_${constName(short)}_${constName(bare(said(f, "name")))}_${constName(said(v, "name"))}")
                 doc(consts, "", said(v, "description"))
                 consts.append("pub const $full: u32 = $number\n")
                 named = true
@@ -364,7 +376,7 @@ fun block(out: SvdOut, holder: XmlElement, name: String, path: String, about: St
                 made = register(out, r, name, path, given)
             } else {
                 let short = bare(said(r, "name"))
-                let inner = fresh(out.types, "$name${typeName(short)}")
+                let inner = out.types.fresh("$name${typeName(short)}")
                 block(out, r, inner, "${path}_${constName(short)}", said_, given.of(r))
                 made = inner
             }
@@ -372,7 +384,7 @@ fun block(out: SvdOut, holder: XmlElement, name: String, path: String, about: St
             let m = many(r)
             for (n, shift) in m.each {
                 any = true
-                let member = fresh(used, memberName(n))
+                let member = used.fresh(memberName(n))
                 body.append("\n")
                 doc(body, "    ", said_)
                 if m.count > 0 {
@@ -398,7 +410,7 @@ value SvdPackage(pub text: String, pub count: Int, pub left: Int)
 fun svdPackage(text: String, file: String): Result<SvdPackage, String> {
     let root = match xml.parse(text) {
         Ok(r)  -> r
-        Err(e) -> return Err("$file is not XML: ${e.message}")
+        Err(e) -> return Err("$file is not XML: ${e.reason}")
     }
     let list = childOf(root, "peripherals")
     if list == null or root.name != "device" {
@@ -408,7 +420,7 @@ fun svdPackage(text: String, file: String): Result<SvdPackage, String> {
     let all = allOf(list, "peripheral")
     let out = SvdOut()
     for n in OF_BOARD {
-        _ = out.types.add(n)
+        _ = out.types.take(n)
     }
     var top = StringBuilder()
     // The type of each peripheral, by its name: those derived share it.
@@ -426,10 +438,10 @@ fun svdPackage(text: String, file: String): Result<SvdPackage, String> {
             let known = if pass then made[originOf(p) ?? ""] else null
             var ty = known ?? ""
             if known == null {
-                ty = fresh(out.types, typeName(name))
+                ty = out.types.fresh(typeName(name))
                 block(out, childOf(whole, "registers") ?? XmlElement("registers"), ty, constName(name), said(whole, "description"), given.of(whole))
             }
-            let shown = fresh(out.consts, constName(name))
+            let shown = out.consts.fresh(constName(name))
             top.append("\n")
             doc(top, "", said(whole, "description"))
             top.append("pub const $shown: $ty = $ty(${hexed(at)})\n")
@@ -447,7 +459,7 @@ fun svdPackage(text: String, file: String): Result<SvdPackage, String> {
     }
     for n in lines.keys.sorted() {
         let (name, about) = lines[n] ?? continue
-        let shown = fresh(out.consts, constName("${name}_line"))
+        let shown = out.consts.fresh(constName("${name}_line"))
         top.append("\n")
         doc(top, "", about)
         top.append("pub const $shown: Interrupt = Interrupt($n)\n")
@@ -468,9 +480,13 @@ fun bindSvd(path: String, given: String?, to: String?): Result<String, String> {
     }
     let slashes = path.replace("\\", "/").split("/")
     let file = slashes[slashes.count - 1]
-    let dot = file.split(".")
-    let stem = if dot.count > 1 then dot.dropLast(1).join(".") else file
-    let name = given ?? wordsOf(stem).join("_")
+    var stem = file
+    for i in 1..<file.byteCount {
+        if file.__byte(i) == 46 {
+            stem = file.__slice(0, i)
+        }
+    }
+    let name = given ?? svdWordsOf(stem).join("_")
     var plain = name != "" and not isDigit(name.__byte(0))
     for i in 0..<name.byteCount {
         let b = name.__byte(i)
@@ -519,7 +535,7 @@ internal fun svdBindCommand(args: List<String>): Int {
             print(done)
             return 0
         }
-        Err(e) -> {
+        Err(e)   -> {
             printError("error: $e")
             return 1
         }

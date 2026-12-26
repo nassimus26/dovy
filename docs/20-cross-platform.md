@@ -63,6 +63,20 @@ fun ticks(count: Int) {
 }
 ```
 
+A chip has hundreds of registers. `dovy bind svd stm32f405.svd` writes them as a package, from the SVD file the chip's vendor publishes, so you copy no address and compute no mask:
+
+```kotlin
+import stm32f405.{TIM2, TIM2_LINE}
+
+unsafe {
+    TIM2.arr.word.write(999)     // The whole register.
+    TIM2.cr1.cen.write(1)        // One field; the other bits stay.
+}
+TIM2_LINE.wait()
+```
+
+A register the chip only reads has no `write`, and one it only writes has no `read`. The file goes to `bindings/`; `-o src/stm32f405` puts it in your project.
+
 When a task would react too late, mark a function `@Interrupt(line)`: it runs inside the interrupt. The compiler proves that it neither allocates, waits nor locks. It shares numbers with the tasks through `SharedInt`, and wakes one when there is more to do:
 
 ```kotlin

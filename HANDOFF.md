@@ -5366,7 +5366,7 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
   the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
 
-Embedded (23.8), row at 50%: `crates/dovy_cli/src/board.rs` (chips and the
+Embedded (23.8), row at 60%: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
 console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
 `rustup target add thumbv7em-none-eabi`,
@@ -5381,7 +5381,9 @@ by `others`, the scheduler. `std/board` has registers and interrupt lines
 profile, the chip and the stacks come from `dovy.toml` (`board::of`, `Board` in
 the manifest). An
 `@Interrupt(n)` function is exported as `dovy_board_irq_n`, which replaces the
-weak symbol of the vector table. Next: `dovy bind svd`, then `freestanding`.
+weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
+`compiler/src/driver/svd.dovy`, which write the same text (`tests/svd.rs`, and
+`dovyc_binds_a_chip_as_dovy_does`). Next: `freestanding`.
 
 ### homebrew-core
 

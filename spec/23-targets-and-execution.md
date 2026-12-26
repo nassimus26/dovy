@@ -246,7 +246,7 @@ A package states what it needs, `runtime = ["hosted"]` or `["embedded", "hosted"
 
 **Hardware.**
 - `@Interrupt(28)` marks the handler of a line, placed in the vector table by the linker. A handler is `@NoAlloc` and `@NoSuspend` and takes no lock; it wakes a task with `Interrupt(28).wake()`.
-- `Volatile<T>` reads and writes memory-mapped registers; `@Layout(C)` values with `@At(0x4000_0000)` place a register block at its address. Bit fields of registers are typed values, not masks.
+- `Volatile<T>` reads and writes memory-mapped registers. A register block is a `value` that holds its address, with a member for each register, and for each field of a register: bit fields are typed values, not masks.
 - `dovy bind svd chip.svd` generates a typed register package from the vendor's SVD file, as `import c` does for C headers ([15.2](15-interop.md)); vendor C HALs and RTOS libraries are called through the C interop of chapter 15 unchanged.
 - `critical { }` runs a block with interrupts masked, the embedded form of a lock.
 
@@ -265,11 +265,13 @@ A package states what it needs, `runtime = ["hosted"]` or `["embedded", "hosted"
 - `stack` under `[target.NAME]` is the stack of `main`, an eighth of the chip's memory otherwise; `task-stack` is that of each task, a multiple of 2 KB, 8 KB otherwise, taken from the heap. Its lowest bytes are read-only (the memory protection unit), so one that overflows stops the program too.
 - The `board` package reaches the hardware. `Volatile<u32>(address)` is a register, whose `read`, `write` and `modify` are `unsafe` and are made once each, in order. `Interrupt(line).wait()` parks a task until the device asks: the runtime's handler turns the line off and wakes the task, so no code of the program runs inside an interrupt, and the task may allocate and wait. On other targets `board` compiles and fails when used.
 - `@Interrupt(line)` is written with `@NoAlloc` and `@NoSuspend` on a top-level function with no parameter and no result. The compiler refuses a second function for a line, a line over 239, and a call that may take the lock of a `shared class`, naming the path. The line is on from the start of the program, and wakes a task only through `wake()`, which the next `wait()` remembers.
+- `dovy bind svd chip.svd` writes `bindings/chip/chip.dovy` (`--as` and `-o` choose the name and the directory), the package of the registers the file describes. Each peripheral is a constant (`TIM2`), of a type that peripherals derived from one another share; its registers are members (`TIM2.cr1`), an array of them a function of an index; a register has `word`, the whole of it, and its fields (`TIM2.cr1.cen`); a named value of a field is a constant (`TIM2_CR1_CEN_ENABLED`), and an interrupt is `TIM2_LINE`.
+- What the chip only reads or only writes has no other method: `ReadOnly` and `WriteOnly` for a register, `ReadField` and `WriteField` for a field. A field's `write` reads the register and writes it with the other bits unchanged; that of a register that is only written gives 0 to the other bits. A name that is a word of the language or is taken gets a number (`value2`). A register of a size other than 8, 16 or 32 bits is left out, and the command says how many are.
 - `critical { }` masks the interrupts until the block ends, by a failure too. A wait inside it, or inside a handler, stops the program with a message.
 - `SharedInt(place)` is a number a handler and the tasks share, in one of 64 fixed places: `load`, `store`, `swap` and `add`, each one step. An object made at its first use would be allocated, which `@NoAlloc` refuses in a handler.
 - An empty program takes 6 KB of flash on an `stm32f405`, a blinking light 13 KB, and a program with lists, maps and floats 48 KB. `sleep` and the clocks read the real clock alone: the test clocks (19.7) and the simulated ones are left out of a microcontroller's program.
 - There is no source of random numbers: a request for one is an error, and hashes are the same at each start.
-- The rest of this section is a Phase 7 item of the [roadmap](roadmap.md): the `freestanding` profile, naming the function that needs what a target lacks, register blocks, the other targets, flashing and on-board tests.
+- The rest of this section is a Phase 7 item of the [roadmap](roadmap.md): the `freestanding` profile, naming the function that needs what a target lacks, the other targets, flashing and on-board tests.
 
 ## 23.9 Libraries, dynamic linking and plugins
 
