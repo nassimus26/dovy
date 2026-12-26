@@ -2638,10 +2638,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 names.add(tree.textOf(n))
             }
         }
-        if names.count != 1 {
+        // `Base`, or `package.Base`.
+        let pkg = if names.count == 2 then pkgs.alias(file, names[0]) else -1
+        if names.count != 1 and pkg < 0 {
             return -1
         }
-        let found = lookup(file, names[0]) ?? return -1
+        let found = (if pkg >= 0 then pkgs.exported(pkg, names[1]) else lookup(file, names[0])) ?? return -1
         return if found.kind == ADT and program.adts[found.id].kind == AdtKind.Class then found.id else -1
     }
 

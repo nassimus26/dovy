@@ -4,10 +4,10 @@
 // `dovyc add`, `remove`, `outdated`, `vendor` and `cache clean`, as the
 // commands of `dovy` (chapter 12.4): the work is in driver/deps.dovy.
 
-import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeDependency, removeGoDependency, removeRustDependency, searchRegistry, vendorProject, AddRequest, publishProject, publishMaven, releaseProject}
+import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeDependency, removeGoDependency, removePythonDependency, removeRustDependency, runProjectPython, searchRegistry, vendorProject, AddRequest, publishProject, publishMaven, releaseProject}
 import fs
 
-const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features]] [--offline]"
+const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features] | --python [--extras A,B] [--index URL]] [--offline]"
 
 // Say what a command did on standard error, or why it failed: the exit
 // status.
@@ -51,11 +51,13 @@ internal fun addCommand(args: List<String>): Int {
             a.go = true
         } else if name == "--rust" {
             a.rust = true
+        } else if name == "--python" {
+            a.python = true
         } else if name == "--no-default-features" {
             a.noDefaultFeatures = true
         } else if name == "--offline" {
             offline = true
-        } else if ["--name", "--branch", "--rev", "--tag", "--dir", "--registry", "--path", "--features", "--git"].contains(name) {
+        } else if ["--name", "--branch", "--rev", "--tag", "--dir", "--registry", "--path", "--features", "--git", "--extras", "--index"].contains(name) {
             if value == null {
                 i += 1
                 if i >= args.count {
@@ -80,6 +82,12 @@ internal fun addCommand(args: List<String>): Int {
                 a.path = v
             } else if name == "--git" {
                 a.git = v
+            } else if name == "--index" {
+                a.index = v
+            } else if name == "--extras" {
+                for e in v.split(",") {
+                    a.extras.add(e)
+                }
             } else {
                 for f in v.split(",") {
                     a.features.add(f)
@@ -110,6 +118,9 @@ internal fun addCommand(args: List<String>): Int {
     if a.rust and (a.go or a.dir != null or a.registry != null or a.dev or a.optional or a.name != null) {
         return misused("--rust adds a Rust crate; it goes with a crate name, --path or --git, --features and --no-default-features only", ADD_USAGE)
     }
+    if a.python and (a.go or a.rust or picks > 0 or a.dir != null or a.registry != null or a.path != null or a.dev or a.optional or a.name != null or a.features.count > 0) {
+        return misused("--python adds a Python package; it goes with its name, --extras and --index only", ADD_USAGE)
+    }
     if (a.git != null or a.noDefaultFeatures) and not a.rust {
         return misused("--git and --no-default-features go with --rust", ADD_USAGE)
     }
@@ -122,6 +133,18 @@ internal fun addCommand(args: List<String>): Int {
     return said(addDependency(".", a, offline))
 }
 
+// `dovyc python [arguments]`: the exit status of the project's Python.
+internal fun pythonCommand(args: List<String>): Int {
+    let offline = args.count > 1 and args[1] == "--offline"
+    return match runProjectPython(".", args.drop(if offline then 2 else 1), offline) {
+        Ok(status) -> status
+        Err(e) -> {
+            printError("error: $e")
+            1
+        }
+    }
+}
+
 // `dovyc remove NAME`, `dovyc outdated`, `dovyc vendor` and `dovyc cache
 // clean`: the exit status.
 internal fun dependencyCommand(args: List<String>): Int {
@@ -129,6 +152,7 @@ internal fun dependencyCommand(args: List<String>): Int {
     var offline = false
     var go = false
     var rust = false
+    var python = false
     var names: List<String> = []
     for a in args.drop(1) {
         if a == "--offline" {
@@ -137,6 +161,8 @@ internal fun dependencyCommand(args: List<String>): Int {
             go = true
         } else if a == "--rust" and what == "remove" {
             rust = true
+        } else if a == "--python" and what == "remove" {
+            python = true
         } else if a.startsWith("-") {
             printError("error: unknown option `$a`")
             return 2
@@ -146,13 +172,16 @@ internal fun dependencyCommand(args: List<String>): Int {
     }
     if what == "remove" {
         if names.count != 1 {
-            return misused("name the dependency to remove", "usage: dovyc remove NAME [--go | --rust] [--offline]")
+            return misused("name the dependency to remove", "usage: dovyc remove NAME [--go | --rust | --python] [--offline]")
         }
         if go {
             return said(removeGoDependency(".", names[0]))
         }
         if rust {
             return said(removeRustDependency(".", names[0]))
+        }
+        if python {
+            return said(removePythonDependency(".", names[0], offline))
         }
         return said(removeDependency(".", names[0], offline))
     }

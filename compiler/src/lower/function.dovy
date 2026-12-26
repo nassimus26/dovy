@@ -335,6 +335,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var dropped: Int = -1
     pub var growing: Int = -1
     pub var grow: Bool = false
+    // The text of an integer that the call being lowered only copies, so
+    // that it may stay in this function's memory.
+    pub var framed: Int = -1
     pub var file: Int = 0
     // The parameters: the function's, or the lambda's.
     pub var params: List<Int> = []
@@ -1364,7 +1367,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return Val.None
         }
         if k == E_INTERP {
-            return interp(x)
+            return interp(e, x)
         }
         if k == E_NEW {
             return self.newInstance(x.a, t, x.items)
@@ -1497,9 +1500,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         return out
     }
 
-    fun interp(x: Expr): Val {
-        // Every part's text first, then the parts joined up to four at a
-        // time: one new string for most interpolations.
+    // The text of each part of the interpolation `e`.
+    fun textsOf(e: Int, x: Expr): List<Place> {
         var texts: List<Place> = []
         var i = 0
         while i < x.items.count {
@@ -1509,12 +1511,19 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             } else {
                 let v = expr(part)
                 let pt = ty(part)
-                // Joined below and not kept: its text needs no block of
+                // Joined by the caller and not kept: its text needs no block of
                 // its own.
-                texts.add(if pt.kind == TypeKind.Int and x.items.count > 1 then self.showInFrame(v, pt) else show(v, pt))
+                texts.add(if pt.kind == TypeKind.Int and (x.items.count > 1 or framed == e) then self.showInFrame(v, pt) else show(v, pt))
             }
             i += 1
         }
+        return texts
+    }
+
+    fun interp(e: Int, x: Expr): Val {
+        // Every part's text first, then the parts joined up to four at a
+        // time: one new string for most interpolations.
+        var texts = textsOf(e, x)
         while texts.count > 1 {
             var group: List<Place> = []
             var rest: List<Place> = []
@@ -1772,6 +1781,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         var f = func0
         var targs = targs0
+        // `sb.append("$n")` copies the digits into its own buffer.
+        if args.count == 1 and body.exprs[args[0]].kind == E_INTERP and body.exprs[args[0]].items.count == 1 {
+            let name = l.hir.funcs[f].name
+            if name == "StringBuilder.append" or name == "ByteBuffer.addText" {
+                framed = args[0]
+            }
+        }
         // A trait member called on a trait type goes through the table.
         var dynSlot = -1
         if l.hir.funcs[f].kind == FuncKind.Member {
@@ -2570,6 +2586,25 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         var current = at(p)
         if mayWrite(s.b) {
             current = snapshot(current)
+        }
+        // `s += "$x,$y"`: each part goes into the room of `s`, with no
+        // string made of them first.
+        let added = body.exprs[s.b]
+        if s.c == B_ADD and added.kind == E_INTERP and (added.items.count == 2 or added.items.count == 3) and grows(s.a) {
+            let before = mem(current, MTy.Agg(STRING_LAYOUT))
+            var texts = textsOf(s.b, added)
+            if texts.count == 2 {
+                texts.add(strLit(""))
+            }
+            let out = temp(MTy.Agg(STRING_LAYOUT))
+            var args: List<Operand> = [Operand.Addr(out), Operand.Addr(before)]
+            for piece in texts {
+                args.add(Operand.Addr(piece))
+            }
+            push(Stmt.Call(null, rt(RuntimeFn.ConcatGrow4), args))
+            own(Val.Mem(out), STR)
+            replace(p, Val.Mem(out), STR)
+            return
         }
         let v = expr(s.b)
         let st = site(s.b)

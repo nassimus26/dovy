@@ -283,6 +283,9 @@ fun commandOf(args: List<String>): Int {
     if args.count >= 1 and (args[0] == "tree" or args[0] == "why" or args[0] == "targets") {
         return graphCommand(args)
     }
+    if args.count >= 1 and args[0] == "python" {
+        return pythonCommand(args)
+    }
     if args.count >= 1 and args[0] == "add" {
         return addCommand(args)
     }

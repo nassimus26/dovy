@@ -91,7 +91,10 @@ const WAIT: [&str; 15] = [
     "context_plain_values",
     "fiber_stacks",
 ];
-const PLAIN: [&str; 19] = [
+const PLAIN: [&str; 22] = [
+    "float_text",
+    "append_parts",
+    "string_append",
     "strings",
     "string_api",
     "string_builder",

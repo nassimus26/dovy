@@ -20,6 +20,7 @@
 //! the same for the compiler written in Dovy.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -79,6 +80,26 @@ fn manifest(dir: &Path) -> Result<(Option<String>, BTreeMap<String, toml::Value>
         }
     }
     Ok((version, out))
+}
+
+/// `[rust-instances]` of the manifest at `dir`: for each crate, the types
+/// its generic items are bound with (`Stack<i64>`, `largest<f64>`, or
+/// `IntStack = Stack<i64>` to name one).
+fn instances(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let path = dir.join("dovy.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(Vec::new()) };
+    let doc: toml::Table = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some(all) = doc.get("rust-instances") else { return Ok(Vec::new()) };
+    let wrong =
+        || format!("{}: [rust-instances] lists types by crate, like `mycrate = [\"Stack<i64>\"]`", path.display());
+    let mut out = Vec::new();
+    for (key, v) in all.as_table().ok_or_else(wrong)? {
+        for t in v.as_array().ok_or_else(wrong)? {
+            out.push((crate_name(key), t.as_str().ok_or_else(wrong)?.to_string()));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
 /// The name a dependency's library is imported by: its key, with `-` as
@@ -443,10 +464,13 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let shown = unit.files[first].display.clone();
     let wrap = |e: String| format!("{shown}: `import rust`: {e}");
     let triple = crate::targets::current();
-    if crate::targets::msvc(triple) || triple.contains("windows") || triple.contains("apple") || triple.contains("wasm")
+    if crate::targets::msvc(triple)
+        || triple.contains("windows")
+        || triple.contains("wasm")
+        || (triple.contains("apple") && !(cfg!(target_os = "macos") && triple.contains("darwin")))
     {
         return Err(wrap(format!(
-            "Rust crates are not linked into programs for `{triple}` yet: this release links them for Linux and the BSDs (chapter 15.4)"
+            "Rust crates are not linked into programs for `{triple}` yet: this release links them for Linux, the BSDs and, on a Mac, macOS (chapter 15.4)"
         )));
     }
 
@@ -461,10 +485,16 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         ordered.insert(0, r.clone());
     }
     let mut local_state = String::new();
+    let mut listed: Vec<(String, String)> = Vec::new();
     for (n, dir) in ordered.iter().enumerate() {
         let (version, found) = manifest(dir).map_err(wrap)?;
         if n == 0 {
             pinned = version;
+        }
+        for i in instances(dir).map_err(wrap)? {
+            if !listed.contains(&i) {
+                listed.push(i);
+            }
         }
         for (key, v) in found {
             if let Some(p) = v.get("path").and_then(|p| p.as_str()) {
@@ -521,11 +551,12 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     wanted.sort();
     let object = dir.join("dovyrs.o");
     let stamp_text = format!(
-        "{}\n{} {triple}\n{manifest_text}\n{}\n{local_state}\n{:?}\n",
+        "{}\n{} {triple}\n{manifest_text}\n{}\n{local_state}\n{:?}\n{}\n",
         hash(GENERATOR),
         tc.version,
         hash(&lock),
         wanted,
+        listed.iter().map(|(c, t)| format!("{c}={t}")).collect::<Vec<_>>().join("\n"),
     );
     let stamp = dir.join("stamp");
     let fresh = std::fs::read_to_string(&stamp).is_ok_and(|s| s == stamp_text)
@@ -571,8 +602,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         }
         // The bindings and the bridge's code.
         let gen_exe = generator(&tc, &gen_dir).map_err(wrap)?;
-        let mut generator = Command::new(&gen_exe);
-        generator.arg("-out").arg(&dir);
+        let mut args: Vec<OsString> = vec!["-out".into(), dir.clone().into()];
         for (t, p) in &wanted {
             let key = &crate_of[t];
             // In Rust code the crate goes by its key in [rust-dependencies].
@@ -580,11 +610,19 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
                 Some((_, rest)) => format!("{}::{rest}", crate_name(key)),
                 None => crate_name(key),
             };
-            generator.arg(format!("{rust_path}={p}={}", docs[key].display()));
+            args.push(format!("{rust_path}={p}={}", docs[key].display()).into());
         }
-        run(&mut generator, "the Rust bridge generator").map_err(wrap)?;
-        let code = std::fs::read_to_string(dir.join("lib.rs")).map_err(|e| wrap(format!("cannot read lib.rs: {e}")))?;
-        write_if_changed(&lib_rs, &code)?;
+        for (c, t) in &listed {
+            args.extend(["-instance".into(), format!("{c}={t}").into()]);
+        }
+        let generate = |more: &[OsString]| -> Result<String, String> {
+            run(Command::new(&gen_exe).args(&args).args(more), "the Rust bridge generator").map_err(wrap)?;
+            let code =
+                std::fs::read_to_string(dir.join("lib.rs")).map_err(|e| wrap(format!("cannot read lib.rs: {e}")))?;
+            write_if_changed(&lib_rs, &code)?;
+            Ok(code)
+        };
+        let mut code = generate(&[])?;
         // The bridge, as a static library. Without colors, whatever
         // `CARGO_TERM_COLOR` says: a line of the output is read below.
         let mut c = cargo_cmd(&["rustc", "--color", "never", "--locked", "--release", "--lib"]);
@@ -592,7 +630,24 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             c.args(["--target", triple]);
         }
         c.args(["--", "--print", "native-static-libs"]);
-        let out = c.output().map_err(|e| wrap(format!("cannot run cargo: {e}")))?;
+        let mut out = c.output().map_err(|e| wrap(format!("cannot run cargo: {e}")))?;
+        // A function whose call Rust refuses is left out, and listed with
+        // those not bound: one of them never costs the whole crate. The
+        // compiler finds some errors only once others are gone.
+        for _ in 0..8 {
+            if out.status.success() {
+                break;
+            }
+            let errors = dir.join("errors.txt");
+            std::fs::write(&errors, &out.stderr)
+                .map_err(|e| wrap(format!("cannot write {}: {e}", errors.display())))?;
+            let next = generate(&["-refused".into(), errors.into()])?;
+            if next == code {
+                break;
+            }
+            code = next;
+            out = c.output().map_err(|e| wrap(format!("cannot run cargo: {e}")))?;
+        }
         let err = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
             return Err(wrap(format!("building the Rust crates failed:\n{}", err.trim_end())));
@@ -651,6 +706,15 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
 /// library, which defines what the Dovy runtime's Rust code also defines
 /// (`rust_eh_personality`, the compiler's builtins), stays inside it.
 fn prelink(archive: &Path, object: &Path, triple: &str) -> Result<(), String> {
+    if triple.contains("apple") {
+        // Apple's linker hides what `-exported_symbol` does not name.
+        let arch = if triple.starts_with("aarch64") { "arm64" } else { "x86_64" };
+        let linker = std::env::var_os("DOVY_LINKER").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("cc"));
+        let mut c = Command::new(linker);
+        c.args(["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbol,_dovyrs_*"]);
+        c.arg(format!("-Wl,-force_load,{}", archive.display())).arg("-o").arg(object);
+        return run(&mut c, "linking the Rust bridge").map(|_| ());
+    }
     let whole = object.with_extension("whole.o");
     let ld = std::env::var_os("DOVY_LD").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("ld"));
     let mut c = Command::new(&ld);

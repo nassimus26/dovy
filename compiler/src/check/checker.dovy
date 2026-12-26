@@ -6884,6 +6884,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return self.nestedItemPath(outer, nameN)
                 }
             }
+            // `module.Class`, a class of a stubbed Python module (15.3).
+            if fk == Kind.PATH_EXPR {
+                let module = tree.textOf(first)
+                let own = lookupLocal(module) >= 0 or (selfAdt >= 0 and ck.cx.member(selfAdt, module) != null)
+                if not own and ck.cx.lookup(file, module) == null {
+                    let c = ck.cx.pythonClass(file, module, tree.textOf(nameN))
+                    if c != null and c.kind == ITEM_ADT {
+                        return c
+                    }
+                }
+            }
             let pkg = packageBase(first)
             if pkg < 0 {
                 return null
@@ -7099,7 +7110,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.safeFinish(recv, r, access, start, end)
         }
         let call = methodOf(recv, name, nameAt, args, start, end, expect)
-        return self.appendSlice(call)
+        return self.appendParts(self.appendSlice(call))
     }
 
     // `sb.append(text.slice(from, until))` on a `StringBuilder` becomes
@@ -7144,6 +7155,125 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.more = []
         c.tys = []
         return call
+    }
+
+    // `sb.append("a$n b$s")` on a `StringBuilder`, and `addText` on a
+    // `ByteBuffer`, append each part in its turn, with no string made of
+    // them all (17.4). Every value is worked out before the first part is
+    // appended, as when the string was made first: one may read the
+    // builder, or fail.
+    internal fun appendParts(call: Int): Int {
+        let c = body.exprs[call]
+        if c.kind != E_CALL or c.b < 0 or c.items.count != 1 or c.more.count != 0 {
+            return call
+        }
+        let name = program.funcs[c.a].name
+        if name != "StringBuilder.append" and name != "ByteBuffer.addText" {
+            return call
+        }
+        var values: List<Int> = []
+        var texts: List<String> = []
+        self.textParts(c.items[0], &values, &texts)
+        if values.count < 2 {
+            return call
+        }
+        let func = c.a
+        let recv = c.b
+        let onTy = ty(recv)
+        let on = temp(onTy)
+        var stmts = [Stmt(S_LET, on, recv, -1)]
+        var pieces: List<Int> = []
+        for i in 0..<values.count {
+            if values[i] < 0 {
+                let lit = alloc(E_LIT, STR, c.start, c.end)
+                lit.lit = strLit(texts[i])
+                pieces.add(body.exprs.count - 1)
+                continue
+            }
+            let v = body.exprs[values[i]]
+            var value = values[i]
+            var held = ty(value)
+            // An integer is written as digits in its turn; the text of
+            // another value, which its `show` may make, is made now.
+            if held.kind != TypeKind.Str and held.kind != TypeKind.Int {
+                let shown = alloc(E_INTERP, STR, v.start, v.end)
+                shown.items = [value]
+                shown.texts = [""]
+                value = body.exprs.count - 1
+                held = STR
+            }
+            let x = body.exprs[value]
+            let steady = x.kind == E_LOCAL and not body.locals[x.a].mutable and not body.locals[x.a].boxed and not body.locals[x.a].isInout
+            if not steady {
+                let made = temp(held)
+                stmts.add(Stmt(S_LET, made, value, -1))
+                let read = alloc(E_LOCAL, held, v.start, v.end)
+                read.a = made
+                value = body.exprs.count - 1
+            }
+            if held.kind == TypeKind.Int {
+                let digits = alloc(E_INTERP, STR, v.start, v.end)
+                digits.items = [value]
+                digits.texts = [""]
+                value = body.exprs.count - 1
+            }
+            pieces.add(value)
+        }
+        for piece in pieces {
+            let to = alloc(E_LOCAL, onTy, c.start, c.end)
+            to.a = on
+            let toId = body.exprs.count - 1
+            let one = alloc(E_CALL, c.ty, c.start, c.end)
+            one.a = func
+            one.b = toId
+            one.items = [piece]
+            one.places = [0]
+            stmts.add(exprStmt(body.exprs.count - 1))
+        }
+        let last = alloc(E_LOCAL, onTy, c.start, c.end)
+        last.a = on
+        c.kind = E_BLOCK
+        c.a = body.exprs.count - 1
+        c.b = -1
+        c.items = []
+        c.places = []
+        c.more = []
+        c.tys = []
+        c.stmts = stmts
+        return call
+    }
+
+    // The parts of a text made by interpolation or `+`, in order: a value,
+    // or -1 and its text. Empty ones are left out.
+    internal fun textParts(e: Int, values: inout List<Int>, texts: inout List<String>) {
+        let x = body.exprs[e]
+        if x.kind == E_INTERP {
+            for i in 0..<x.items.count {
+                let part = x.items[i]
+                if part < 0 {
+                    if x.texts[i] != "" {
+                        values.add(-1)
+                        texts.add(x.texts[i])
+                    }
+                } else if ty(part).kind == TypeKind.Str {
+                    self.textParts(part, &values, &texts)
+                } else {
+                    values.add(part)
+                    texts.add("")
+                }
+            }
+        } else if x.kind == E_BINARY and x.c == B_ADD and x.ty.kind == TypeKind.Str {
+            self.textParts(x.a, &values, &texts)
+            self.textParts(x.b, &values, &texts)
+        } else if x.kind == E_LIT and x.lit.kind == L_STR {
+            if x.lit.text != "" {
+                values.add(-1)
+                texts.add(x.lit.text)
+            }
+        } else {
+            values.add(e)
+            texts.add("")
+        }
     }
 
     // `Type<Args>.name(...)`: a static function with the type's
@@ -7652,8 +7782,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 if isFn(ty(c)) or isCFn(ty(c)) {
                     return callValue(c, args, start, end)
                 }
+                // A value of another language may be callable.
+                if isDyn(ty(c)) {
+                    return self.dynCall(c, "__call__", args, start, end)
+                }
                 error(nameAt, "`$name` is a field, not a function", nameAt + name.byteCount)
                 return errorExpr(start, end)
+            }
+            if m.kind == MEMBER_GETTER and isDyn(program.funcs[m.id].ret) {
+                let c = memberOf(recv, name, nameAt, nameAt, nameAt + name.byteCount)
+                return self.dynCall(c, "__call__", args, start, end)
             }
             let adtName = program.adts[adt].name
             if m.kind == MEMBER_STATIC {

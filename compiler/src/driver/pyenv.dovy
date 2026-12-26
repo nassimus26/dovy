@@ -70,7 +70,7 @@ internal fun pyInterpreter(): String =
     os.env("DOVY_PYTHON") ?? (if WINDOWS then "python" else "python3")
 
 // What `python ARGS` printed, trimmed, or why it failed.
-fun pythonOutput(python: String, args: List<String>): Result<String, String> {
+internal fun pythonOutput(python: String, args: List<String>): Result<String, String> {
     let out = match os.run(python, args) {
         Ok(o)  -> o
         Err(e) -> return Err("cannot run $python: ${e.message}")
@@ -112,7 +112,7 @@ internal fun pyNormalize(name: String): String {
 
 // The packages of every `[python-dependencies]`, the root's first, each
 // once.
-fun pyRequirements(graph: Graph): List<PyDep> {
+internal fun pyRequirements(graph: Graph): List<PyDep> {
     var out: List<PyDep> = []
     for p in graph.packages {
         for d in p.manifest.pythonDependencies {
@@ -131,12 +131,12 @@ fun pyRequirements(graph: Graph): List<PyDep> {
 }
 
 // What the lock file records of a requested package.
-fun pyRequested(d: PyDep): String {
+internal fun pyRequested(d: PyDep): String {
     let i = d.index
     return if i != null then "${d.requirement()} @ $i" else d.requirement()
 }
 
-fun sortedBytes(xs: List<String>): List<String> = xs.sortedWith { a, b -> compareBytes(a, b) }
+internal fun sortedBytes(xs: List<String>): List<String> = xs.sortedWith { a, b -> compareBytes(a, b) }
 
 // The interpreter of an environment.
 fun envPython(env: String): String =
@@ -222,7 +222,8 @@ internal fun pyEnvironment(
                 "[python-dependencies] $what, and resolving it needs the network; run without --offline",
             )
         }
-        let tool = toolPython(python, joinPath(joinPath(joinPath(root, "target"), "python"), "pip-$version"))?
+        let uv = pyUv(top.pyPip, all, offline)?
+        let tool = if uv != null then "" else toolPython(python, joinPath(joinPath(joinPath(root, "target"), "python"), "pip-$version"))?
         var targets: List<String> = []
         if full {
             locked.add(host)
@@ -238,7 +239,7 @@ internal fun pyEnvironment(
             if wanted.isEmpty {
                 continue
             }
-            let found = pyResolve(tool, wanted, t, t == host, version, top.allowSource)?
+            let found = if uv != null then uvResolve(uv, python, root, wanted, t, t == host, version, top.allowSource)? else pyResolve(tool, wanted, t, t == host, version, top.allowSource)?
             for r in found {
                 var entry: Foreign? = null
                 for p in pins {
@@ -312,7 +313,7 @@ internal fun pyEnvironment(
             if offline and not localOnly(wanted) {
                 return Err("the Python packages of dovy.lock are not installed, and installing them needs the network; run without --offline")
             }
-            pyInstall(python, env, wanted, top.allowSource, chosen)?
+            pyInstall(pyUv(top.pyPip, wanted, offline)?, python, env, wanted, top.allowSource, chosen)?
             match fs.writeText(marker, summary) {
                 Err(e) -> return Err("cannot write $marker: ${e.message}")
                 else   -> {}
@@ -328,7 +329,8 @@ internal fun pyEnvironment(
         if offline and not localOnly(wanted) {
             return Err("the Python packages of dovy.lock are not installed for $target, and installing them needs the network; run without --offline")
         }
-        let tool = toolPython(python, joinPath(pythonDir, "pip-$version"))?
+        let uv = pyUv(top.pyPip, wanted, offline)?
+        let tool = if uv != null then "" else toolPython(python, joinPath(pythonDir, "pip-$version"))?
         if fs.exists(site) {
             removeAll(site)
         }
@@ -336,14 +338,18 @@ internal fun pyEnvironment(
             Err(e) -> return Err("cannot create $dir: ${e.message}")
             else   -> {}
         }
-        let cmd = pipCommand(tool, target, version)
+        let cmd = if uv != null then uvCommand(uv, ["pip", "install", "--python", python, "--python-version", version]) else pipCommand(tool, target, version)
         var args = cmd.args
-        args.add("install")
-        addAll(&args, PIP_QUIET)
-        args.add("--only-binary=:all:")
-        args.add("--target")
-        args.add(site)
-        platformArgs(&args, target, version)?
+        if uv != null {
+            addAll(&args, ["--python-platform", uvPlatform(target)?, "--only-binary=:all:", "--target", site])
+        } else {
+            args.add("install")
+            addAll(&args, PIP_QUIET)
+            args.add("--only-binary=:all:")
+            args.add("--target")
+            args.add(site)
+            platformArgs(&args, target, version)?
+        }
         indexArgs(&args, wanted)
         requirementsFile(&args, dir, chosen)?
         cmd.args = args
@@ -366,7 +372,7 @@ fun dedupSorted(xs: List<String>): List<String> {
     return out
 }
 
-fun addAll(to: inout List<String>, xs: List<String>) {
+internal fun addAll(to: inout List<String>, xs: List<String>) {
     for x in xs {
         to.add(x)
     }
@@ -400,7 +406,7 @@ fun lockedTargets(pins: List<Foreign>, host: String): List<String> {
 }
 
 // Whether every package comes from a `file://` index.
-fun localOnly(wanted: List<PyDep>): Bool {
+internal fun localOnly(wanted: List<PyDep>): Bool {
     for d in wanted {
         let i = d.index
         if i == null or not i.startsWith("file://") {
@@ -498,7 +504,7 @@ fun platformArgs(args: inout List<String>, target: String, version: String): Res
 
 // The indexes of the packages: when every package names its index, PyPI
 // is not asked at all; a `file://` index is a directory of wheels.
-fun indexArgs(args: inout List<String>, wanted: List<PyDep>) {
+internal fun indexArgs(args: inout List<String>, wanted: List<PyDep>) {
     var indexes: List<String> = []
     var own = true
     for d in wanted {
@@ -559,10 +565,11 @@ fun requirementsFile(args: inout List<String>, dir: String, chosen: List<(String
 
 // Runs pip; a failure names the packages that have no wheel for the
 // targets, with the two fixes (12.11, *Clear failure*).
-fun runPip(cmd: PyCommand, targets: List<String>, allowSource: Bool): Result<Unit, String> {
+internal fun runPip(cmd: PyCommand, targets: List<String>, allowSource: Bool): Result<Unit, String> {
+    let tool = if cmd.args.count > 0 and cmd.args[0] == "--no-config" then "uv" else "pip"
     let out = match os.run(cmd.program, cmd.args, env = cmd.env) {
         Ok(o)  -> o
-        Err(e) -> return Err("cannot run pip: ${e.message}")
+        Err(e) -> return Err("cannot run $tool: ${e.message}")
     }
     if out.success {
         return Ok(Unit)
@@ -586,13 +593,16 @@ fun runPip(cmd: PyCommand, targets: List<String>, allowSource: Bool): Result<Uni
         }
         return Err("[python-dependencies] cannot be resolved for every target:\n${table.build()}fix: restrict the package with `targets = [...]` in [python-dependencies] and the code that uses it with @When, or choose another `index`")
     }
-    let hint = if allowSource then "" else "\n(only wheels are installed; `[python] allow-source = true` lets pip build source distributions)"
-    return Err("pip could not install [python-dependencies]:\n${err.trim()}$hint")
+    if err.contains("No solution found") {
+        return Err("[python-dependencies] cannot be resolved for ${targets.join(", ")}:\n${err.trim()}\nfix: restrict the package with `targets = [...]` in [python-dependencies] and the code that uses it with @When, or choose another `index`")
+    }
+    let hint = if allowSource then "" else "\n(only wheels are installed; `[python] allow-source = true` lets it build source distributions)"
+    return Err("$tool could not install [python-dependencies]:\n${err.trim()}$hint")
 }
 
 // The interpreter of an environment of `dovy`'s own that holds pip, made
 // once, which resolves and installs packages for every target.
-fun toolPython(python: String, env: String): Result<String, String> {
+internal fun toolPython(python: String, env: String): Result<String, String> {
     let p = envPython(env)
     if fs.exists(p) {
         return Ok(p)
@@ -623,7 +633,7 @@ fun makeVenv(python: String, env: String): Result<Unit, String> {
 // A package pip resolved: its normalized name, version, source and wheel.
 internal value Resolved(name: String, version: String?, source: String, artifact: Artifact)
 
-fun jsonStr(v: JsonValue?): String? = match v {
+internal fun jsonStr(v: JsonValue?): String? = match v {
     JsonValue.Str(s) -> s
     else             -> null
 }
@@ -709,11 +719,14 @@ fun firstOf(s: String, a: String, b: String): Int {
 
 // A new environment at `env` with exactly the pinned packages, checked
 // against their hashes.
-fun pyInstall(python: String, env: String, wanted: List<PyDep>, allowSource: Bool, chosen: List<(String, String, String?)>): Result<Unit, String> {
+fun pyInstall(uv: String?, python: String, env: String, wanted: List<PyDep>, allowSource: Bool, chosen: List<(String, String, String?)>): Result<Unit, String> {
     makeVenv(python, env)?
-    let cmd = PyCommand(envPython(env))
-    var args = ["-m", "pip", "install"]
-    addAll(&args, PIP_QUIET)
+    let cmd = if uv != null then uvCommand(uv, ["pip", "install", "--python", envPython(env)]) else PyCommand(envPython(env))
+    var args = cmd.args
+    if uv == null {
+        addAll(&args, ["-m", "pip", "install"])
+        addAll(&args, PIP_QUIET)
+    }
     if not allowSource {
         args.add("--only-binary=:all:")
     }
@@ -737,7 +750,7 @@ internal class Pinned(pub prefix: String, pub minor: String, pub target: String)
 // files, a `file://` directory included.
 const STANDALONE: String = "https://github.com/astral-sh/python-build-standalone/releases/download/20241206"
 const STANDALONE_TAG: String = "20241206"
-const STANDALONE_VERSIONS: List<String> = ["3.13.1", "3.12.8", "3.11.11", "3.10.16", "3.9.21"]
+internal const STANDALONE_VERSIONS: List<String> = ["3.13.1", "3.12.8", "3.11.11", "3.10.16", "3.9.21"]
 
 // The platform of a target, as the relocatable builds name it.
 fun standaloneTriple(target: String): String? = match target {
@@ -1051,7 +1064,38 @@ fun pinnedPythonHeld(root: String, graph: Graph, offline: Bool, update: List<Str
     }
     let parts = full.split(".")
     let minor = if parts.count >= 2 then "${parts[0]}.${parts[1]}" else full
+    if target.startsWith("macos") {
+        nameByRpath(prefix, minor)?
+    }
     return Ok(Pinned(prefix, minor, target))
+}
+
+// The standalone builds name their library for macOS by a path of the
+// machine that built it (`/install/lib`), which a program linked with it
+// would look for: it is named by `@rpath` once, in the cache.
+fun nameByRpath(prefix: String, minor: String): Result<Unit, String> {
+    let file = "libpython$minor.dylib"
+    let lib = joinPath(joinPath(prefix, "lib"), file)
+    let marker = joinPath(prefix, ".dovy-rpath")
+    let tool = "/usr/bin/install_name_tool"
+    if fs.exists(marker) or not fs.exists(lib) or not fs.exists(tool) {
+        return Ok(())
+    }
+    // The change breaks the signature that macOS asks for.
+    for (program, args) in [(tool, ["-id", "@rpath/$file", lib]), ("/usr/bin/codesign", ["-f", "-s", "-", lib])] {
+        match os.run(program, args) {
+            Ok(o) -> {
+                if not o.success {
+                    return Err("naming the Python library failed\n${o.stderr.trimEnd()}")
+                }
+            }
+            Err(e) -> return Err("cannot run $program: ${e.message}")
+        }
+    }
+    return match fs.writeText(marker, "") {
+        Err(e) -> Err("cannot write $marker: ${e.message}")
+        else   -> Ok(())
+    }
 }
 
 // ---------------------------------------------- linking and shipping (15.3)
@@ -1219,7 +1263,7 @@ pub fun shipPython(unit: BuildUnit, exe: String): Result<Unit, String> {
             removeAll(to)
         }
         copyTreeSkipping(p.prefix, "", to, { r: String ->
-            r == "include" or r == "share" or r == ".dovy-unpacked" or r.endsWith("/test") or r.endsWith("/idlelib") or r.endsWith("/tkinter") or r.endsWith("__pycache__")
+            r == "include" or r == "share" or r.startsWith(".dovy-") or r.endsWith("/test") or r.endsWith("/idlelib") or r.endsWith("/tkinter") or r.endsWith("__pycache__")
         })?
         // Windows finds a DLL next to the executable.
         if p.target.startsWith("windows") {

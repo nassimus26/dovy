@@ -346,7 +346,7 @@ internal fun cString(text: String): Ptr<u8> {
 /// right on a device: products on the matrix units of its SIMD groups
 /// (`simdgroup_matrix`) or on the matrix hardware of its cores (`matmul2d`),
 /// work on rows, a SIMD group each, and on windows over planes.
-pub enum OwnKernels { Simd, Cores, Rows, Windows, CoreWindows }
+pub enum OwnKernels { Simd, Cores, Rows, Windows, CoreWindows, LowWindows }
 
 /// A device kernels run on.
 pub class Device(pub backend: Backend, driver: Cuda?) {
@@ -392,6 +392,21 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// pipelines say; 0 on any other.
     pub get simdWidth: Int = metal?.simdWidth() ?? 0
 
+    /// Whether work that allows it runs in mixed precision: its inputs
+    /// read as `bf16` and its sums made in `f32`, as automatic mixed
+    /// precision does in other frameworks. Tensors, weights and their
+    /// gradients stay `f32`; what goes faster is the arithmetic and the
+    /// copies made for it. For now that is the convolutions on the matrix
+    /// hardware of an Apple GPU's cores, once they have given the `f32`
+    /// kernels' results to `bf16`'s precision. Off by default; a queued
+    /// view shares it.
+    pub get mixedPrecision: Bool = work.mixed
+
+    /// Turns mixed precision (`mixedPrecision`) on or off.
+    pub fun useMixedPrecision(on: Bool = true) {
+        work.mixed = on
+    }
+
     /// Whether this is a Metal device whose cores have matrix hardware for
     /// Metal's tensor operations (an M5's, or a later one's).
     pub get tensorUnits: Bool = metal?.tensorUnits() ?? false
@@ -408,6 +423,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
             OwnKernels.Rows -> m.rowsWhy
             OwnKernels.Windows -> m.windowsWhy
             OwnKernels.CoreWindows -> m.coreWindowsWhy
+            OwnKernels.LowWindows -> m.lowWindowsWhy
         }
         if known != null {
             return known
@@ -419,6 +435,7 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
             OwnKernels.Rows -> { m.rowsWhy = why }
             OwnKernels.Windows -> { m.windowsWhy = why }
             OwnKernels.CoreWindows -> { m.coreWindowsWhy = why }
+            OwnKernels.LowWindows -> { m.lowWindowsWhy = why }
         }
         return why
     }
@@ -1084,6 +1101,8 @@ internal class DeviceWork(onCpu: Bool) : Closeable {
     // The bytes the system advises a program to keep on the device, 0 where
     // the memory kept is not trimmed.
     internal var budget: Int = 0
+    // Whether work that allows it runs in mixed precision.
+    internal var mixed: Bool = false
 
     internal get inUse: Int = memory - idleBytes
 
