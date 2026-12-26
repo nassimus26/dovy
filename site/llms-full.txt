@@ -5476,7 +5476,7 @@ fun main(): Result<Unit> {
 Server:
 
 - `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET`, and gives 404 and 405.
-- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish.
+- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish. A client has `requestTimeout` (60 s unless told otherwise) to send a request, with a second more for each KiB of its body. A request whose body could end in two places (two lengths, a length beside `Transfer-Encoding`, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Tested by `run/http_framing.dovy`, `run/http2_limits.dovy` and `run/http_slow_client.dovy`.
 - `Router.use(m)` adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling `next` refuses it. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies, over HTTP/2 and HTTP/1.1; `Exchange.abort` breaks a response off.
 - `Server(tls = ...)` serves HTTPS. HTTP/2 is offered by default over TLS. `http.serveHttp3(router, tls)` serves HTTP/3 over QUIC.
 
@@ -5604,7 +5604,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 - Client and server, with key updates, ALPN, server names and alerts.
 - Key exchange: hybrid X25519MLKEM768 (post-quantum), X25519 and P-256.
 - Suites: AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305.
-- `TlsStream.connect(host, port)` checks the server's chain with `x509.verify` against the system's roots or given ones, and checks its name.
+- `TlsStream.connect(host, port)` checks the server's chain with `x509.verify` against the system's roots or given ones, and checks its name. On Windows those are the roots of its certificate store trusted for servers, without the certificates it refuses; a root Windows has not fetched yet is asked of it when a chain needs it.
 - `TlsStream.accept(tcp, TlsServerConfig(chain, key))` serves with an ECDSA, RSA-PSS or Ed25519 key.
 - The client also speaks TLS 1.2 to older servers, and refuses downgrades.
 - Tested against OpenSSL, PostgreSQL and public servers.

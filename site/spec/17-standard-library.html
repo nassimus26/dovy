@@ -319,7 +319,7 @@ fun main(): Result&lt;Unit&gt; {
 <p>Server:</p>
 <ul>
 <li><code>Router</code> matches methods and paths with <code>{name}</code> and <code>{name...}</code> segments, answers <code>HEAD</code> from <code>GET</code>, and gives 404 and 405.</li>
-<li><code>Server(host, port, workers).bind().serve(router)</code> serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. <code>close()</code> lets the requests in flight finish.</li>
+<li><code>Server(host, port, workers).bind().serve(router)</code> serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. <code>close()</code> lets the requests in flight finish. A client has <code>requestTimeout</code> (60 s unless told otherwise) to send a request, with a second more for each KiB of its body. A request whose body could end in two places (two lengths, a length beside <code>Transfer-Encoding</code>, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Tested by <code>run/http_framing.dovy</code>, <code>run/http2_limits.dovy</code> and <code>run/http_slow_client.dovy</code>.</li>
 <li><code>Router.use(m)</code> adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling <code>next</code> refuses it. <code>Router.websocket</code> upgrades to a WebSocket. <code>Router.events</code> streams server-sent events. <code>Router.stream</code> streams request and response bodies, over HTTP/2 and HTTP/1.1; <code>Exchange.abort</code> breaks a response off.</li>
 <li><code>Server(tls = ...)</code> serves HTTPS. HTTP/2 is offered by default over TLS. <code>http.serveHttp3(router, tls)</code> serves HTTP/3 over QUIC.</li>
 </ul>
@@ -444,7 +444,7 @@ fun main(): Result&lt;Unit&gt; {
 <li>Client and server, with key updates, ALPN, server names and alerts.</li>
 <li>Key exchange: hybrid X25519MLKEM768 (post-quantum), X25519 and P-256.</li>
 <li>Suites: AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305.</li>
-<li><code>TlsStream.connect(host, port)</code> checks the server's chain with <code>x509.verify</code> against the system's roots or given ones, and checks its name.</li>
+<li><code>TlsStream.connect(host, port)</code> checks the server's chain with <code>x509.verify</code> against the system's roots or given ones, and checks its name. On Windows those are the roots of its certificate store trusted for servers, without the certificates it refuses; a root Windows has not fetched yet is asked of it when a chain needs it.</li>
 <li><code>TlsStream.accept(tcp, TlsServerConfig(chain, key))</code> serves with an ECDSA, RSA-PSS or Ed25519 key.</li>
 <li>The client also speaks TLS 1.2 to older servers, and refuses downgrades.</li>
 <li>Tested against OpenSSL, PostgreSQL and public servers.</li>

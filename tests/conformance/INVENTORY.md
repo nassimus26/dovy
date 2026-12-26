@@ -96,7 +96,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.2 Layout | none |
 | 10.3 Copies | run/field_assign_values.dovy |
 | 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy |
-| 10.5 Cycles | run/c_structs.dovy, errors/c_structs.dovy |
+| 10.5 Cycles | run/c_structs.dovy, run/http2_limits.dovy, errors/c_structs.dovy |
 | 10.6 Lifetime of resources | none |
 | 10.7 Safety guarantees | run/memory_safety.dovy, errors/memory_safety.dovy |
 | 10.8 `unsafe` | run/c_calls.dovy, run/simd_pointer.dovy, errors/c_calls.dovy, errors/memory_safety.dovy |
@@ -177,7 +177,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.2 Modules | run/avro.dovy, run/avro_registry.dovy, run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/fs_rename_open.dovy, run/learn_models.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/priority_order.dovy, run/sort_radix.dovy, run/sum_floats.dovy |
 | 17.4 Strings | run/append_parts.dovy, run/char_unicode.dovy, run/chars_cursor.dovy, run/collection_conversions.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_lookaround.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/string_search.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
-| 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_handler_failure.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_middleware_streams.dovy, run/http_proxy.dovy, run/http_server.dovy, run/http_shared_pool_tls.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
+| 17.5 A web service | run/http2.dovy, run/http2_limits.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_framing.dovy, run/http_handler_failure.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_middleware_streams.dovy, run/http_proxy.dovy, run/http_server.dovy, run/http_shared_pool_tls.dovy, run/http_slow_client.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/report_ranges.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
 | 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/crypto_bcrypt.dovy, run/https.dovy, run/quic.dovy, run/quic_keys.dovy, run/tls.dovy |
@@ -351,4 +351,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 80% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-170 of 344 sections named; 156 programs name no section.
+170 of 344 sections named; 157 programs name no section.
