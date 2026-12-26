@@ -1452,8 +1452,14 @@ fn check_and_lower(
         // The configuration files, against the program's configuration
         // types (24.3).
         if let Some(root) = &unit.root {
-            let srcs: Vec<config::meta::Source> =
-                parses.iter().map(|p| config::meta::Source { root: p.syntax() }).collect();
+            let srcs: Vec<config::meta::Source> = parses
+                .iter()
+                .enumerate()
+                .map(|(i, p)| config::meta::Source {
+                    root: p.syntax(),
+                    library: unit.files.get(i).is_some_and(|f| f.display.starts_with("<std>/")),
+                })
+                .collect();
             let meta = config::meta::collect(&hir, &srcs);
             if config_problems(&config::check_project(&meta, root), root) > 0 {
                 return Err(Failure::Reported);

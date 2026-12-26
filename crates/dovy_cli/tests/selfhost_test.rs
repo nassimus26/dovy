@@ -1116,6 +1116,8 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
             assert!(report.contains("warning: `mail.legacy_key` is deprecated: use token"), "{report}");
             assert!(!report.contains("error"), "{report}");
         }
+        // `sql`'s own table is not asked for where no file has it.
+        assert!(!report.contains("datasource"), "{report}");
 
         // `config metadata` and `config schema`: the same JSON, printed
         // and written.
