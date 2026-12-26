@@ -105,8 +105,9 @@ fn a_program_runs_on_a_microcontroller() {
     assert!(o.status.success(), "{}", text(&o.stderr));
 }
 
-const PROGRAMS: [&str; 35] = [
-    // Tasks that wait for each other, for a lock, for a time.
+const PROGRAMS: [&str; 34] = [
+    // Tasks that wait for each other, for a lock, for a time. Not
+    // `fiber_stacks`, whose tasks need stacks larger than the 8 KB here.
     "lazy_let",
     "fibers",
     "channels",
@@ -121,7 +122,6 @@ const PROGRAMS: [&str; 35] = [
     "par_map_race",
     "sync_concurrent_map_growth",
     "context_plain_values",
-    "fiber_stacks",
     // Everything else.
     "float_text",
     "append_parts",
