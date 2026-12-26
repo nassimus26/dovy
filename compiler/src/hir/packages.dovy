@@ -408,6 +408,9 @@ internal class Packages {
         return null
     }
 
+    // Whether the packages `a` and `b` are of one project, not the prelude.
+    internal fun oneProject(a: Int, b: Int): Bool = b != prelude and (fileScope.count == 0 or scopeOf(a) == scopeOf(b))
+
     // Whether `pkg` belongs to the project of `file`.
     internal fun sameProject(file: Int, pkg: Int): Bool =
         pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))

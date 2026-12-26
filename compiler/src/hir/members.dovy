@@ -757,6 +757,39 @@ extend Collector {
         return false
     }
 
+    // The types marked `@Derive(Reflect)` implement `Reflectable`, and so do
+    // the classes below them (chapter 13.5): the trait's default is expanded
+    // for each. `syntax` lists superclasses first.
+    internal fun reflectable() {
+        let tr = preludeTrait("Reflectable")
+        if tr < 0 {
+            return
+        }
+        var funcs: List<Int> = []
+        for m in program.traits[tr].members {
+            funcs.add(m.func)
+        }
+        var having: Map<Int, Bool> = [:]
+        for a in syntax {
+            let def = program.adts[a.id]
+            let above = if def.parent != null then program.types.adtOf(def.parent ?? ERROR) else -1
+            let written = def.impls.any { i -> i.traitRef.id == tr }
+            if written {
+                having[a.id] = true
+            } else if reflected.containsKey(a.id) or above >= 0 and having.containsKey(above) {
+                having[a.id] = true
+                def.impls.add(Impl(TraitRef(tr, []), funcs))
+                var all = members[a.id]
+                for m in program.traits[tr].members {
+                    if not all.containsKey(m.name) {
+                        all[m.name] = Member(METHOD, m.func)
+                    }
+                }
+                members[a.id] = all
+            }
+        }
+    }
+
     // `__dynCall` for each type a program declares: its public methods,
     // reached by name from a `dyn` with arguments converted from `dyn`.
     // A method that takes a function, a nullable, `inout`, `lazy` or
@@ -796,6 +829,14 @@ extend Collector {
                 }
                 if not open or name.startsWith("__") or name == "show" or name == "get" or f.kind != FuncKind.Method or f.generics.count > def.generics.count {
                     continue
+                }
+                // Only `unsafe` code calls one that is `unsafe`.
+                let spot = funcSpots[m.id]
+                if spot != null {
+                    let mods = spot.tree.child(spot.node, Kind.MODIFIERS)
+                    if mods >= 0 and spot.tree.token(mods, Kind.UNSAFE_KW) >= 0 {
+                        continue
+                    }
                 }
                 // An operator implemented once per right operand
                 // (`add$2`) is not picked by a name alone.

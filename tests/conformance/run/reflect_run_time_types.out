@@ -1,0 +1,32 @@
+Point Value [] fields [x: Int Pub false false, y: f64 Pub false false, label: String? Pub false true]
+  new(x: Int, y: f64, label: String?)
+Account Class [] fields [number: String Pub false false, owner: String Internal true true, used: Int PubRead true false]
+  new(number: String, owner: String, secret: Int)
+  touch(by: Int, note: String?): Int Pub static false mut false
+  hush(): String Internal static false mut false
+  pick(): Unit Pub static false mut false
+  fill(out: Int): Unit Pub static false mut false
+  make(n: Int): Account Pub static true mut false
+  nothing(): Unit Pub static false mut false
+  each(f: (Int) -> Int): Int Pub static false mut false
+  total(xs: List<Int>, by: Map<String, Int>): Int Pub static false mut false
+Vault Class [] fields [code: Int Private true false, opened: Int PubRead true false]
+  new(code: Int, opened: Int)
+  open(c: Int): Bool Private static false mut false
+Shape Enum [] fields []
+  new()
+  variant Circle [radius]
+  variant Box [w, h]
+  variant Empty []
+Animal Class [] fields [name: String Pub false false]
+  new(name: String)
+  sound(): String Pub static false mut false
+Cat Class [] fields [name: String Pub false false, lives: Int Pub false false]
+  new(name: String, lives: Int)
+  sound(): String Pub static false mut false
+  climb(): Int Pub static false mut false
+Page<Point> Value [] fields [items: List<Point> Pub false false, next: Int? Pub false false]
+  new(items: List<Point>, next: Int?)
+Map<String, Int?> Value [] fields []
+  new()
+true

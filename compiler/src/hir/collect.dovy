@@ -267,6 +267,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var deriveDefault: List<Int> = []
     internal var deriveDefaultAt: Map<Int, Spot> = [:]
     internal var deriveFormats: List<DerivedFormat> = []
+    // The types marked `@Derive(Reflect)`, which tell their members while
+    // the program runs, and which of them (chapter 13.5): `REACH_PUB` and
+    // the like.
+    internal var reflected: Map<Int, Int> = [:]
     // The formats of `@Derive(Binary)` and the like, to check (24.2).
     internal var compacts: List<Compact> = []
     // The types that are `@EncodedAs(String)`, each with the function that
@@ -1397,6 +1401,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let parts = tree.child(decl, Kind.LIST_EXPR)
         var report = -1
         var switchAt = -1
+        var runtime = false
         for a in tree.nodes(decl) {
             if tree.kinds[a] != Kind.ANNOTATION {
                 continue
@@ -1407,6 +1412,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 report = a
             } else if path >= 0 and tree.textOf(path) == "Switchable" {
                 switchAt = a
+            } else if path >= 0 and tree.textOf(path) == "Runtime" {
+                if tree.child(a, Kind.ARG_LIST) >= 0 {
+                    problem(file, tree, a, "`@Runtime` takes no arguments")
+                }
+                runtime = true
             } else if reportAs {
                 problem(file, tree, a, "`@ReportAs` is written on a composed annotation, `annotation Name = [...]`", "a constraint with a rule of its own gives its `message()`")
             } else {
@@ -1421,6 +1431,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let header = tree.child(decl, Kind.HEADER)
         let def = AnnotationDef(name, isPrelude(file))
         let pkg = pkgs.names[pkgs.pkgOf(file)]
+        def.runtime = runtime
         def.std = pkg.startsWith("std.") or pkg.contains(".std.")
         if header >= 0 {
             for f in tree.nodes(header) {
@@ -4266,10 +4277,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.checkDyn()
         self.checkValueCycles()
         self.checkCloseable()
+        self.reflectable()
         self.generatedMembers()
-        // Only a program that writes `dyn` somewhere reaches methods by
-        // name.
-        if self.writesDyn() {
+        // Only a program that writes `dyn` somewhere, or reflects while it
+        // runs, reaches methods by name.
+        if not reflected.isEmpty or self.writesDyn() {
             self.dynCalls()
         }
         self.remoteCalls()

@@ -6257,6 +6257,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if made != -2 {
                 return made
             }
+            if trailing >= 0 {
+                let r = self.reflectCallBlock(callee, args, trailing, tree.starts[node], tree.ends[node])
+                if r != -2 {
+                    return r
+                }
+            }
             if trailing < 0 {
                 let r = self.reflectCall(callee, node, args, tree.starts[node], tree.ends[node])
                 if r != -2 {

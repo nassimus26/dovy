@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types of another package, whose authors chose what reflection reaches.
+
+@Derive(Reflect(include = Internal))
+pub class Item(pub sku: String, internal var stock: Int, var note: String = "n") {
+    fun quiet(): String = note
+    internal fun take(n: Int) { stock -= n }
+}
+
+pub class Plain(var hidden: Int)
+
+@Derive(Reflect)
+pub value Tally(pub n: Int) {
+    pub mut fun add(k: Int) { n += k }
+}
+
+@Derive(Reflect)
+pub shared class Counter(pub label: String) {
+    var n: Int = 0
+    pub fun next(): Int {
+        n += 1
+        return n
+    }
+}

@@ -91,7 +91,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         // SAFETY: the stack is new, and no one else's.
         stack if fiber::CHECKED && !stack.is_null() => unsafe {
             let here = 0u8;
-            fiber::main_c_stack(&raw const here as usize);
+            fiber::main_c_stack(&raw const here as usize, stack as usize);
             ffi::on_stack(run, entry as *mut u8, stack.add(fiber::STACK_SIZE))
         },
         _ => run(entry as *mut u8),

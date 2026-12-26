@@ -370,6 +370,11 @@ impl Packages {
         pkg != self.prelude && (self.file_scope.is_empty() || self.scope_of(pkg) == self.file_scope.get(file).copied())
     }
 
+    /// Whether the packages `a` and `b` are of one project, not the prelude.
+    pub fn one_project(&self, a: usize, b: usize) -> bool {
+        b != self.prelude && (self.file_scope.is_empty() || self.scope_of(a) == self.scope_of(b))
+    }
+
     /// A name `file` imports, marking the import used.
     pub fn imported(&self, file: usize, name: &str) -> Option<Item> {
         let imports = &self.imports[file];

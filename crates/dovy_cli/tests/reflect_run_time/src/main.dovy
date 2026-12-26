@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Run-time reflection across packages (chapter 13.5).
+
+import items.{Item, Tally, Counter}
+
+@Derive(Reflect)
+value Boxed<T>(pub it: T)
+trait Priced { fun price(): Int }
+value Flat(pub cents: Int) : Priced { pub fun price(): Int = cents }
+
+@Derive(Reflect)
+open class Base<T>(pub held: T) {
+    pub fun swap(other: T): T = other
+    pub fun again(other: T): Base<T> = self
+}
+@Derive(Reflect)
+class Sub(pub k: Int, pub twice: Int = 6) : Base<String>("s")
+
+@Derive(Reflect)
+class Holder(pub var by: any Priced, pub var f: (Int) -> Int, pub var any: dyn, pub var pair: (Int, String), pub next: Holder? = null, pub var bits: u8 = 1)
+
+fun shown(r: Result<dyn, ReflectError>): String = match r { Ok(v) -> "$v", Err(e) -> "error: ${e.message}" }
+fun done(r: Result<Unit, ReflectError>): String = match r { Ok(_) -> "set", Err(e) -> "error: ${e.message}" }
+
+fun main() {
+    for t in TypeInfo.all() { print("${t.qualifiedName} ${t.fields.map { "${it.name}: ${it.type}" }} ${t.methods.map { it.name }}") }
+    let i = reflect(Item("a", 3))
+    print("${shown(i.invoke("take", [1]))} ${shown(i.get("stock"))} ${shown(i.get("note"))}")
+    let t = reflect(Tally(1))
+    print("${shown(t.invoke("add", [4]))} ${t.value()}")
+    let c = reflect(Counter("c"))
+    print("${shown(c.invoke("next"))} ${shown(c.invoke("next"))}")
+    more()
+    kept()
+    let pg = Reflected.of(Boxed(3))
+    print(pg?.type?.show())
+}
+
+fun more() {
+    let s = reflect(Sub(4))
+    print("${s.type} ${shown(s.get("held"))} ${shown(s.invoke("swap", ["x"]))} ${shown(s.get("twice"))}")
+    let made = s.type.construct(["k": 5])
+    match made { Ok(v) -> print((v as Sub).twice), Err(e) -> print(e.message) }
+    let h = Holder(Flat(3), { it + 1 }, 4, (1, "a"))
+    let r = reflect(h)
+    print("${r.type.fields.map { "${it.name}: ${it.type}" }}")
+    print("${done(r.set("by", Flat(9)))} ${h.by.price()} ${done(r.set("by", 3))}")
+    print("${done(r.set("any", "z"))} ${h.any} ${done(r.set("pair", (2, "b")))} ${h.pair}")
+    print("${done(r.set("bits", 7))} ${h.bits}")
+    let g: (Int) -> Int = { it * 10 }
+    print("${done(r.set("f", g))} ${h.f(2)}")
+    let info = TypeInfo.of<Item>()
+    let task = async { info.fields.map { it.name } }
+    print(await task)
+}
+
+trait Named { fun title(): String }
+value Tag(pub t: String) : Named { pub fun title(): String = t }
+fun kept() {
+    let n: any Named = Tag("x")
+    let d: dyn = n
+    print("$d ${(d as? any Named)?.title()}")
+}
