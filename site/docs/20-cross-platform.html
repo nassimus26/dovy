@@ -156,6 +156,22 @@ linux-arm64         this dovy does not carry its runtime
 windows-x64         this dovy does not carry its runtime
 ...</code></pre></div>
 <p>A <code>dovy</code> built from source carries the runtime of the machine it was built on; build it with <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu</code> (and other targets) to carry theirs too.</p>
+<h2 id="a-program-for-a-microcontroller">A program for a microcontroller</h2>
+<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. Name the chip on every build: the program is laid out in that chip's memory. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
+<p>The <code>board</code> package reaches the hardware. <code>Volatile&lt;u32&gt;(address)</code> is a register: each <code>read</code> and <code>write</code> reaches the device once, in order, and is <code>unsafe</code>, since only the chip's manual says what an address does. <code>Interrupt(line).wait()</code> parks a task until the device asks, while the others go on:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, Volatile}
+
+const TIMER: Int = 0x4000_0000
+
+fun ticks(count: Int) {
+    let line = Interrupt(8)
+    for _ in 0..&lt;count {
+        line.wait()
+        // The device asks until it is told that it was heard.
+        unsafe { Volatile&lt;u32&gt;(TIMER + 12).write(1) }
+    }
+}</code></pre></div>
+<p><code>print</code> writes to the debug probe or the emulator. A stack that overflows, a full memory and a deadlock each stop the program with a message.</p>
 <h2 id="the-same-program-everywhere">The same program everywhere</h2>
 <p>The program below touches the places where programs usually differ between systems: paths, files and line endings, integer sizes, floating-point results, text encoding and time zones. It prints the same output on macOS, Linux and Windows, on x64 and arm64:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
@@ -265,6 +281,7 @@ runner = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]</code></pre></div>
 <ul>
 <li><a href="#targets">Targets</a></li>
 <li><a href="#building-for-another-platform">Building for another platform</a></li>
+<li><a href="#a-program-for-a-microcontroller">A program for a microcontroller</a></li>
 <li><a href="#the-same-program-everywhere">The same program everywhere</a></li>
 <li><a href="#what-still-differs-and-how-to-handle-it">What still differs, and how to handle it</a></li>
 <li><a href="#one-file-to-ship">One file to ship</a></li>
