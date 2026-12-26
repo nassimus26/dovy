@@ -269,6 +269,8 @@ pub class Program {
     // Each member an annotation's `apply` generated with `quote` (13.9),
     // for `dovy expand`.
     pub var quoted: List<Quoted> = []
+    // The nested types and the declarations annotations generated (13.9).
+    pub var declared: List<Declared> = []
     // The wrappers around each wrapped function, outermost first (13.6),
     // for `dovy explain wrappers`.
     pub var wrappers: List<Wrappers> = []

@@ -1341,7 +1341,9 @@ annotation Audited on Function {
 
 `@Transactional`, `@Cached`, `@Retry`, `@Timed` and `@Traced` are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.
 
-Planned ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)): the same annotation written on a whole class wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does:
+The block also reads `call.args`, calls the original with others (`call.proceedWith(args)`), and knows the object it is called on (`call.receiver`) and its type (`target.declaringType`). It wraps methods, static functions, extensions and generic functions alike.
+
+Written on a whole class, or on an `extend` block, the same annotation wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)):
 
 ```kotlin
 annotation Service = [Component, Transactional, Timed, Traced]

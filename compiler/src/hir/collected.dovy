@@ -2014,6 +2014,7 @@ pub fun collected(files: List<Tree>): Collected {
     c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
+    c.program.declared = g.declared
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     c.run()
@@ -2036,6 +2037,7 @@ pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Col
     }
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
+    c.program.declared = g.declared
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     var i = 0

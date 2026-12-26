@@ -766,7 +766,7 @@ annotation Entity(table: String) on Type {
 }
 ```
 
-A wrapping annotation written on a class wraps each of its `pub` methods, the way an aspect does, but visible on the class: `@Timed(only = ["find*"]) class OrderService(...)`. `except` leaves methods out, `@Unwrapped(Timed)` opts one method out, and `dovy explain wrappers file.dovy` lists every wrapper around every function ([spec 13.6](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)).
+A wrapping annotation written on a class wraps each of its `pub` methods, the way an aspect does, but visible on the class: `@Timed(only = ["find*"]) class OrderService(...)`. `except` leaves methods out, and `@Unwrapped(Timed)` opts one method out. It may also be written on an `extend` block, and one annotation may bundle several: `annotation Service(name: String) = [Component, Transactional, Timed]`. The editor shows the wrappers around a function when you hover it, and `dovy explain wrappers file.dovy` lists them for every function ([spec 13.6](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)).
 
 ## Memory
 

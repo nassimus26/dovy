@@ -1,0 +1,320 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The declarations an annotation generates beside the type it is written
+// on (chapter 13.9): `target.addNestedType(quote { ... })`, a type inside
+// it, and `target.addDeclaration(quote { ... })`, one of its package. They
+// are made from the syntax of the files alone, before anything is
+// declared, and written after the file of the type. It follows
+// crates/dovy_hir/src/declared.rs of the compiler written in Rust, and
+// writes the same text.
+
+import syntax.{Tree, Kind, parse, parseSnippet}
+
+// A generated declaration, as `dovy expand` shows it: its file, the
+// annotation, and the code as it is written after the file.
+pub value Declared(pub file: Int, pub ann: String, pub text: String)
+
+// The files with what their annotations generate written after them.
+internal class DeclaredFiles(internal var files: List<Tree>) {
+    internal var errors: List<GenError> = []
+    internal var errorFiles: List<Int> = []
+    internal var declared: List<Declared> = []
+
+    internal fun fail(file: Int, start: Int, end: Int, message: String) {
+        errors.add(GenError(start, end, message))
+        errorFiles.add(file)
+    }
+}
+
+// An annotation that generates declarations (`block` is `apply`'s, whose
+// parameter is `target`), or a composed one, whose parts are `parts`.
+class DeclMaker(pub file: Int, pub tree: Tree, pub name: String) {
+    pub var params: List<String> = []
+    pub var defaults: List<Int> = []
+    pub var target: String = ""
+    pub var block: Int = -1
+    pub var parts: List<Int> = []
+}
+
+// A maker reached from a use, with the values of its parameters.
+class MakerUse(pub maker: DeclMaker, pub names: List<String>, pub vals: List<QVal>)
+
+fun generatesDecls(text: String): Bool = text.contains("addNestedType") or text.contains("addDeclaration")
+
+fun isTypeDecl(k: Kind): Bool = k == Kind.VALUE_DECL or k == Kind.CLASS_DECL or k == Kind.ENUM_DECL
+
+internal fun withDeclared(files: List<Tree>): DeclaredFiles {
+    let out = DeclaredFiles(files)
+    if not files.any { t -> generatesDecls(t.text) } {
+        return out
+    }
+    let makers = declMakers(files)
+    if not makers.any { m -> m.block >= 0 } {
+        return out
+    }
+    var made: List<Tree> = []
+    var file = 0
+    for tree in files {
+        var extra = StringBuilder()
+        for decl in tree.nodes(0) {
+            if not isTypeDecl(tree.kinds[decl]) {
+                continue
+            }
+            let name = nameOf(tree, decl) ?? continue
+            let on = typeTextOf(name, tree, decl)
+            for a in tree.nodes(decl) {
+                if tree.kinds[a] != Kind.ANNOTATION {
+                    continue
+                }
+                var reached: List<MakerUse> = []
+                makerUses(makers, file, tree, a, [], [], 0, &reached)
+                for u in reached {
+                    generateDecls(out, file, on, u, &extra)
+                }
+            }
+        }
+        let more = extra.build()
+        if more == "" {
+            made.add(tree)
+        } else {
+            // The file may not end with a line break.
+            let text = "${tree.text}\n$more"
+            let full = parse(text)
+            made.add(if full.errors.count == 0 then full else parseSnippet(text))
+        }
+        file += 1
+    }
+    out.files = made
+    return out
+}
+
+// What the use `u` on the type `on` of `file` generates, added to `extra`.
+fun generateDecls(out: DeclaredFiles, file: Int, on: TypeText, u: MakerUse, extra: inout StringBuilder) {
+    let m = u.maker
+    let f = QuoteFiller()
+    f.names.add(m.target)
+    f.vals.add(qType(Q_TYPE, on))
+    var i = 0
+    while i < u.names.count {
+        f.names.add(u.names[i])
+        f.vals.add(u.vals[i])
+        i += 1
+    }
+    let codes = f.run(m.tree, m.block, m.target, ["addNestedType", "addDeclaration"])
+    // A problem elsewhere in the block is reported once the types are
+    // known, by `generateQuoted`.
+    if f.failed and inDeclAction(m.tree, m.block, m.target, f.failStart, f.failEnd) {
+        out.fail(m.file, f.failStart, f.failEnd, f.failMessage)
+    }
+    for c in codes {
+        let nested = c.method == "addNestedType"
+        let parsed = parse(c.text)
+        if parsed.errors.count > 0 {
+            out.fail(m.file, c.start, c.end, quoteUnparsed(parsed, c.text))
+            continue
+        }
+        var allTypes = true
+        var written = false
+        let body = on.tree.child(on.node, Kind.BODY)
+        for d in parsed.nodes(0) {
+            if parsed.kinds[d] == Kind.ERROR {
+                continue
+            }
+            allTypes = allTypes and isTypeDecl(parsed.kinds[d])
+            let name = nameOf(parsed, d) ?? continue
+            if nested and body >= 0 {
+                for n in on.tree.nodes(body) {
+                    written = written or (isTypeDecl(on.tree.kinds[n]) and nameOf(on.tree, n) == name)
+                }
+            } else if not nested {
+                for n in on.tree.nodes(0) {
+                    written = written or (on.tree.child(n, Kind.RECEIVER) < 0 and nameOf(on.tree, n) == name)
+                }
+            }
+        }
+        if nested and not allTypes {
+            out.fail(m.file, c.start, c.end, "`addNestedType` takes the declaration of a class, a value or an enum")
+            continue
+        }
+        if written {
+            continue
+        }
+        var code = "${c.text}\n"
+        if nested {
+            var lines: List<String> = []
+            for l in c.text.split("\n") {
+                lines.add(if l == "" then "" else "    $l")
+            }
+            let own = on.tree.child(on.node, Kind.TYPE_PARAMS)
+            let params = if own >= 0 then on.tree.textOf(own).trim() else ""
+            code = "extend$params ${on.whole()} {\n${lines.join("\n")}\n}\n"
+        }
+        extra.append("\n$code")
+        out.declared.add(Declared(file, m.name, code))
+    }
+}
+
+// Whether `start..end` is inside a call of one of the actions here.
+fun inDeclAction(tree: Tree, block: Int, target: String, start: Int, end: Int): Bool {
+    var at = block + 1
+    while at < tree.afters[block] {
+        if not tree.isToken(at) and tree.kinds[at] == Kind.CALL_EXPR and tree.starts[at] <= start and end <= tree.ends[at] {
+            let callee = tree.firstNode(at)
+            let text = if callee >= 0 then tree.textOf(callee) else ""
+            if text == "$target.addNestedType" or text == "$target.addDeclaration" {
+                return true
+            }
+        }
+        at += 1
+    }
+    return false
+}
+
+// The annotations of `files` whose `apply` generates declarations, and the
+// composed ones, which may list them.
+fun declMakers(files: List<Tree>): List<DeclMaker> {
+    var out: List<DeclMaker> = []
+    var file = -1
+    for tree in files {
+        file += 1
+        if not tree.text.contains("annotation ") {
+            continue
+        }
+        for decl in tree.nodes(0) {
+            if tree.kinds[decl] != Kind.ANNOTATION_DECL {
+                continue
+            }
+            let name = nameOf(tree, decl) ?? continue
+            let m = DeclMaker(file, tree, name)
+            let header = tree.child(decl, Kind.HEADER)
+            if header >= 0 {
+                for f in tree.nodes(header) {
+                    if tree.kinds[f] == Kind.FIELD {
+                        let p = nameOf(tree, f) ?? continue
+                        m.params.add(p)
+                        m.defaults.add(initializer(tree, f))
+                    }
+                }
+            }
+            let list = tree.child(decl, Kind.LIST_EXPR)
+            if list >= 0 {
+                for p in tree.nodes(list) {
+                    if tree.kinds[p] == Kind.ANNOTATION {
+                        m.parts.add(p)
+                    }
+                }
+                out.add(m)
+                continue
+            }
+            var fn = -1
+            var at = decl + 1
+            while at < tree.afters[decl] and fn < 0 {
+                if not tree.isToken(at) and tree.kinds[at] == Kind.FUN_DECL and nameOf(tree, at) == "apply" {
+                    fn = at
+                }
+                at += 1
+            }
+            if fn < 0 or not generatesDecls(tree.textOf(fn)) {
+                continue
+            }
+            let params = tree.child(fn, Kind.PARAM_LIST)
+            let first = if params >= 0 then tree.child(params, Kind.PARAM) else -1
+            let target = if first >= 0 then nameOf(tree, first) else null
+            let body = tree.child(fn, Kind.FUN_BODY)
+            var block = tree.child(fn, Kind.BLOCK)
+            if block < 0 and body >= 0 {
+                block = tree.child(body, Kind.BLOCK)
+            }
+            if target != null and block >= 0 {
+                m.target = target
+                m.block = block
+                out.add(m)
+            }
+        }
+    }
+    return out
+}
+
+// The annotations that generate, reached from `written` (a use, or a part
+// of a composed annotation whose arguments are `names` and `vals`) in
+// `file`, each with the values of its parameters.
+fun makerUses(makers: List<DeclMaker>, file: Int, tree: Tree, written: Int, names: List<String>, vals: List<QVal>, depth: Int, out: inout List<MakerUse>) {
+    let path = tree.child(written, Kind.PATH)
+    if path < 0 {
+        return
+    }
+    let name = tree.textOf(path).trim().split(".").last() ?? ""
+    // One of the file itself first: two packages may use the same name.
+    var m: DeclMaker? = null
+    for x in makers {
+        if x.name == name and (m == null or (x.file == file and (m?.file ?? -1) != file)) {
+            m = x
+        }
+    }
+    let maker = m ?? return
+    var given: List<Int> = []
+    let list = tree.child(written, Kind.ARG_LIST)
+    if list >= 0 {
+        for a in tree.nodes(list) {
+            if tree.kinds[a] == Kind.ARG {
+                given.add(a)
+            }
+        }
+    }
+    var argNames: List<String> = []
+    var argVals: List<QVal> = []
+    var i = 0
+    while i < maker.params.count {
+        let p = maker.params[i]
+        var arg = -1
+        for a in given {
+            if arg < 0 and nameOf(tree, a) == p {
+                arg = a
+            }
+        }
+        if arg < 0 and i < given.count and tree.child(given[i], Kind.NAME) < 0 {
+            arg = given[i]
+        }
+        var x = -1
+        if arg >= 0 {
+            for n in tree.nodes(arg) {
+                if tree.kinds[n] != Kind.NAME {
+                    x = n
+                }
+            }
+        }
+        if x >= 0 {
+            argNames.add(p)
+            argVals.add(makerValue(tree, x, names, vals))
+        } else if maker.defaults[i] >= 0 {
+            argNames.add(p)
+            argVals.add(makerValue(maker.tree, maker.defaults[i], names, vals))
+        }
+        i += 1
+    }
+    if maker.block >= 0 {
+        out.add(MakerUse(maker, argNames, argVals))
+    } else if depth < 8 {
+        // A composed annotation that lists itself is reported elsewhere.
+        for p in maker.parts {
+            makerUses(makers, maker.file, maker.tree, p, argNames, argVals, depth + 1, &out)
+        }
+    }
+}
+
+// An argument's value: a literal, a parameter of the composed annotation
+// passed on, or code.
+fun makerValue(tree: Tree, x: Int, names: List<String>, vals: List<QVal>): QVal {
+    let lit = quoteLiteral(tree, x)
+    if lit != null {
+        return lit
+    }
+    let text = tree.textOf(x)
+    for (i, n) in names.enumerate() {
+        if n == text {
+            return vals[i]
+        }
+    }
+    return qText(Q_CODE, text)
+}

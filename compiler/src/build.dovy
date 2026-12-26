@@ -1451,7 +1451,7 @@ internal fun expandCommand(args: List<String>, explain: String = ""): Int {
             mine.add(q)
         }
     }
-    let _ = fs.stdout().write(expansion(unit.files[at].text, mine, cx.program))
+    let _ = fs.stdout().write(expansion(unit.files[at].text, at, mine, cx.program))
     return 0
 }
 

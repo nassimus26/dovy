@@ -802,7 +802,7 @@ fn without_generation(block: &SyntaxNode, target: &str, start: usize, rest: &str
         let call = if s.kind() == CALL_EXPR { Some(s.clone()) } else { child(s, CALL_EXPR) };
         let generates = call.and_then(|c| c.children().next()).is_some_and(|callee| {
             let text = callee.text().to_string();
-            ["addMethod", "addStaticMethod", "addNestedType"].iter().any(|m| text == format!("{target}.{m}"))
+            ["addMethod", "addStaticMethod", "addNestedType", "addDeclaration"].iter().any(|m| text == format!("{target}.{m}"))
         });
         if generates {
             blank(&mut out, s.text_range());
