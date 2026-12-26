@@ -92,7 +92,7 @@ fun main(): Result<Unit, HttpError> {
     // A message that says it is longer than the server takes is refused
     // before it is gathered.
     let long = http.send("POST", "http://127.0.0.1:${server.port}/shop.v1.Shop/Echo", Bytes.fromHex("007fffffff0801") ?? Bytes.empty(), http.Headers().with("content-type", "application/grpc-web+proto"))?
-    print((long.body.drop(5).decodeUtf8() ?? "").trim())
+    print((long.body.drop(5).decodeUtf8() ?? "").trim().replace("\r\n", " "))
     // Reflection, as grpcurl asks it: the services, then the file that
     // declares one.
     let reflection = http.Client(priorKnowledge = true)

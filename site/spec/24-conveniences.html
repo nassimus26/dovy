@@ -877,7 +877,9 @@ Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))</code></pre>
 <li><strong>Sign-in.</strong> A path needs a caller who has signed in unless its <code>rule</code> says otherwise (24.12). The service receives the caller in <code>X-User-Id</code> and <code>X-User-Roles</code>; those headers, <code>Forwarded</code> and <code>X-Forwarded-*</code> are dropped when they come from the client. A service that trusts them must be reachable from the gateway only.</li>
 <li><strong>Limits.</strong> <code>limit</code> requests per <code>per</code> for each caller, then 429 with <code>Retry-After</code>. Callers who have not signed in share one count, unless <code>caller</code> tells them apart.</li>
 <li><strong>Failures.</strong> Addresses take turns. One that fails <code>failures</code> times in a row is left alone for <code>reset</code>. A <code>GET</code>, <code>HEAD</code>, <code>PUT</code>, <code>DELETE</code> or <code>OPTIONS</code> goes on to the next address; another method is sent once only. No answer within <code>timeout</code> is a 504, no connection a 502, no address left a 503.</li>
-<li><strong>Limits of the package.</strong> Bodies are read whole, each request opens a connection to its service, and WebSockets are not passed on.</li>
+<li><strong>Bodies</strong> pass through as they arrive, both ways, over connections that are kept. A request goes on to the next address only while none of its body has been sent. An upload cut short is never passed on as a whole one, nor is an answer.</li>
+<li><strong>WebSockets</strong> are carried to the service after the rule, the limit and the breaker. No other protocol is.</li>
+<li><strong>Limits of the package.</strong> The services are spoken to over HTTP/1.1, so gRPC is not carried; a WebSocket must arrive over HTTP/1.1, and over TLS 1.3 when it is encrypted.</li>
 </ul>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: written in Dovy, in <code>packages/gateway</code>.</p>
@@ -1577,7 +1579,7 @@ let report = batch.Job("import-customers", db, params = "2026-12.csv")
 <li><strong>One process at a time.</strong> The runner renews a lease with each chunk. Another process takes the run over once the lease has passed, and a chunk of the one that lost it is rolled back.</li>
 </ul>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: written in Dovy, in <code>packages/batch</code>, over any <code>sql.Database</code>.</p>
+<p>Status: written in Dovy, in <code>packages/batch</code>, over any <code>sql.Database</code>: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.</p>
 </details>
 <h3 id="the-transactional-outbox">The transactional outbox</h3>
 <p>A message to another system must be sent if, and only if, the change it speaks of is committed. The <code>outbox</code> package saves it in the same transaction, and a relay sends it after:</p>
@@ -1596,7 +1598,7 @@ outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) })
 </ul>
 <p>Work for the program itself is a background job (above); the outbox is for systems outside it.</p>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: written in Dovy, in <code>packages/outbox</code>, over any <code>sql.Database</code>.</p>
+<p>Status: written in Dovy, in <code>packages/outbox</code>, over any <code>sql.Database</code>: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.</p>
 </details>
 <h2 id="248-observability">24.8 Observability</h2>
 <div class="table"><table>
