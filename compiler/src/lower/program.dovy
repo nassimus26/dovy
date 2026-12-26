@@ -872,6 +872,11 @@ fun inOrder(errors: List<Problem>): List<Problem> {
 // something is wrong. With `session`, the unit is a cell of a notebook
 // (live.dovy), which may be built again without the values it cannot keep:
 // it is then neither lowered nor reported.
+// Whether a package's functions are lowered when something reaches them:
+// the standard library's, and those `import rust` makes.
+fun loweredOnUse(package: String): Bool =
+    package.startsWith("std.") or package.startsWith("__rust_") or package.contains(".__rust_")
+
 fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true, session: LiveCell? = null): Checked {
     var t = __monotonicNanos()
     let ck = Checker(cx)
@@ -962,9 +967,11 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         // `ml` for one layer does not compile the others, nor every
         // kernel behind them. The program's own packages and its
         // dependencies are lowered whole: something may find their
-        // functions by name (a script's host, a test runner).
+        // functions by name (a script's host, a test runner). The packages
+        // `import rust` makes hold a whole crate, and nothing finds their
+        // functions but the program's code (chapter 15.4).
         let src = cx.source(f)
-        let library = src.file >= 0 and src.file != l.preludeFile and cx.pkgName(cx.pkgOf(src.file)).startsWith("std.")
+        let library = src.file >= 0 and src.file != l.preludeFile and loweredOnUse(cx.pkgName(cx.pkgOf(src.file)))
         let lazy = library and f != l.hir.entry
         if def.generics.count == 0 and src.file != l.preludeFile and not cx.isForeign(f) and not rawCtor and not lazy {
             l.funcId(f, [])

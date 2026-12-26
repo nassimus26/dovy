@@ -736,7 +736,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             .find_map(|l| l.split_once("native-static-libs:").map(|(_, r)| r.trim().to_string()))
             .unwrap_or_default();
         let lib_dir = if cross { target_dir.join(triple).join("release") } else { target_dir.join("release") };
-        prelink(&lib_dir.join(format!("lib{BRIDGE}.a")), &object, triple).map_err(wrap)?;
+        prelink(&lib_dir.join(format!("lib{BRIDGE}.a")), &object, triple, &code).map_err(wrap)?;
         write_if_changed(&libs_file, &native)?;
         // The crates Cargo resolved, kept in the lock file.
         if let (Some(r), Ok(now)) = (&root, std::fs::read_to_string(bridge.join("Cargo.lock"))) {
@@ -818,18 +818,38 @@ pub fn bind(module: &str, name: Option<&str>, out: Option<&Path>) -> Result<Stri
     ))
 }
 
+/// The C functions the bridge's code defines, `dovyrs_*`.
+fn exported(code: &str) -> Vec<&str> {
+    code.lines()
+        .filter_map(|l| l.strip_prefix("pub extern \"C\" fn "))
+        .map(|l| l.split(['(', '<']).next().unwrap_or("").trim())
+        .filter(|n| n.starts_with("dovyrs_"))
+        .collect()
+}
+
 /// The bridge's static library as one relocatable object that exports
 /// only the bridge's functions (`dovyrs_*`): its copy of Rust's standard
 /// library, which defines what the Dovy runtime's Rust code also defines
 /// (`rust_eh_personality`, the compiler's builtins), stays inside it.
-fn prelink(archive: &Path, object: &Path, triple: &str) -> Result<(), String> {
+fn prelink(archive: &Path, object: &Path, triple: &str, code: &str) -> Result<(), String> {
     if triple.contains("apple") {
-        // Apple's linker hides what `-exported_symbol` does not name.
+        // Apple's linker hides what the list does not name. It also takes
+        // the list as what is needed: only the archive's members the bridge
+        // reaches come in, not the compiler's builtins written in assembly,
+        // which would keep the program's linker from leaving out a function
+        // that nothing calls (their code is not in sections of its own).
+        let names = exported(code);
+        if names.is_empty() {
+            return Err("the Rust bridge has no functions".into());
+        }
+        let list = object.with_extension("exports");
+        let text: String = names.iter().map(|n| format!("_{n}\n")).collect();
+        std::fs::write(&list, text).map_err(|e| format!("cannot write {}: {e}", list.display()))?;
         let arch = if triple.starts_with("aarch64") { "arm64" } else { "x86_64" };
         let linker = std::env::var_os("DOVY_LINKER").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("cc"));
         let mut c = Command::new(linker);
-        c.args(["-nostdlib", "-r", "-arch", arch, "-Wl,-exported_symbol,_dovyrs_*"]);
-        c.arg(format!("-Wl,-force_load,{}", archive.display())).arg("-o").arg(object);
+        c.args(["-nostdlib", "-r", "-arch", arch]);
+        c.arg(format!("-Wl,-exported_symbols_list,{}", list.display())).arg(archive).arg("-o").arg(object);
         return run(&mut c, "linking the Rust bridge").map(|_| ());
     }
     let whole = object.with_extension("whole.o");

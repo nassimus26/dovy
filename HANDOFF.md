@@ -3605,8 +3605,8 @@ that compares their dumps.
    `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
    to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
    the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
-   order: generics at their uses (needs the checker's uses, 21.3)
-   and bridging only the items used; the toolchain downloaded into
+   order: generics at their uses (needs the checker's uses, 21.3);
+   the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
    rust-std per target); Windows,
    WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
