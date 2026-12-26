@@ -1,0 +1,330 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An API gateway (chapter 24.5): one address in front of several services.
+//
+//     let gate = gateway.Gateway([
+//         gateway.Path("/orders/{rest...}", ["http://orders-1:8080", "http://orders-2:8080"], limit = 100, per = 1min),
+//         gateway.Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
+//         gateway.Path("/catalog/{rest...}", ["http://catalog:8080/api"], rule = Rule.public(), strip = "/catalog"),
+//     ])
+//     Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))
+//
+// The first path that matches a request takes it. A caller must have signed
+// in unless the path's `rule` says otherwise. The service gets the request
+// with the caller's id in `X-User-Id` and its roles in `X-User-Roles`; what
+// a client puts there itself is dropped.
+//
+// Bodies pass through as they arrive, both ways, over connections that are
+// kept for the next requests, and WebSockets are carried to their service.
+// The services are spoken to over HTTP/1.1.
+
+import http
+import http.{Call, Exchange, Headers, HttpError, HttpErrorKind, Pool, Request, Response, Router}
+import resilience.{Breaker, CircuitState, RateLimiter}
+import security.{Principal, Routes, Rule}
+import sync.{ConcurrentMap, Counter}
+
+// What a path of the gateway leads to.
+pub value Path(
+    // As a router's: `/orders/{rest...}`.
+    pub pattern: String,
+    // The addresses of the service, asked in turn.
+    pub to: List<String>,
+    pub rule: Rule = Rule.signedIn(),
+    // What to take off the front of the path before passing it on.
+    pub strip: String = "",
+    // The methods it passes on; all when empty.
+    pub methods: List<String> = [],
+    // The most requests of one caller per `per`; 0 for no limit.
+    pub limit: Int = 0,
+    pub per: Duration = 1min,
+    // The longest wait for a connection, for the answer to begin once the
+    // request is sent, and for each piece of a body.
+    pub timeout: Duration = 30s,
+    // An address is left alone for `reset` after so many failures in a row.
+    pub failures: Int = 5,
+    pub reset: Duration = 30s,
+)
+
+// The paths, for `Security.protect`, without which no server takes them.
+// `caller` names who a limit counts for: the signed-in caller's id
+// unless it says otherwise. Callers who have not signed in share one count.
+pub value Gateway(
+    pub paths: List<Path>,
+    pub caller: shared (Request) -> String = { _ -> Principal.current()?.id ?? "" },
+    // The connections to the services: its `tls` says whom to trust and
+    // what certificate to show them.
+    pub connections: Pool = Pool(),
+) {
+    pub fun router(): Router {
+        var out = Routes()
+        for p in paths {
+            require(not p.to.isEmpty, "the path ${p.pattern} leads nowhere: give it an address")
+            let lane = Lane(p, p.to.map { Upstream(trimmed(it), Breaker(p.failures, p.reset)) }, caller, Counter(), ConcurrentMap(), connections)
+            out = out.stream("*", p.pattern, p.rule, { exchange -> lane.answer(exchange) })
+        }
+        return out.router()
+    }
+}
+
+// An address of a service, with what is known of its health.
+value Upstream(internal base: String, internal breaker: Breaker)
+
+// The most callers whose limits are kept: past that they start afresh.
+const CALLERS: Int = 100_000
+
+// A path at work.
+value Lane(
+    path: Path,
+    upstreams: List<Upstream>,
+    caller: shared (Request) -> String,
+    turn: Counter,
+    limits: ConcurrentMap<String, RateLimiter>,
+    pool: Pool,
+) {
+    internal fun answer(ex: Exchange) {
+        let request = ex.request
+        let refused = refusalOf(request)
+        if refused != null {
+            give(ex, refused)
+            return
+        }
+        let target = targetOf(request.path, path.strip) ?? {
+            give(ex, Response.badRequest("this path is not passed on"))
+            return
+        }
+        let headers = passedOn(request)
+        let socket = http.asksForSocket(request)
+        // Null when there is no body, which not every request says.
+        let first = if socket { null } else { ex.receive() }
+        let length = if first == null { 0 } else if request.header("Transfer-Encoding") != null { -1 } else { (request.header("Content-Length") ?? "").trim().toInt() ?? -1 }
+        turn.add(1)
+        let from = turn.sum()
+        var last: Response? = null
+        // Each address at most once, from the one whose turn it is.
+        for i in 0..<upstreams.count {
+            let u = upstreams[(from + i) % upstreams.count]
+            if u.breaker.state == CircuitState.Open {
+                continue
+            }
+            let url = if request.query == "" { "${u.base}$target" } else { "${u.base}$target?${request.query}" }
+            var again = true
+            if socket {
+                let joined = u.breaker.call { Ok(http.tunnel(ex, url, headers, pool.tls, path.timeout)?) }
+                match joined {
+                    Ok(t) -> {
+                        let instead = t.answer
+                        t.run()
+                        t.close()
+                        if instead != null {
+                            give(ex, returned(instead))
+                        }
+                        return
+                    }
+                    Err(e) -> {
+                        last = refusal(e)
+                    }
+                }
+                continue
+            }
+            // Not to be reached, and answers that say so, count as failures.
+            let got: Result<Call?> = u.breaker.call {
+                let call = pool.open(request.method, url, headers, length, path.timeout)?
+                // A request is not sent to a second address when the first
+                // may have acted on it, or has had a part of its body.
+                again = first == null and REPEATABLE.contains(request.method)
+                asked(call, ex, first)
+            }
+            match got {
+                Ok(call) -> {
+                    if call != null {
+                        passBack(call, ex)
+                    }
+                    return
+                }
+                Err(e) -> {
+                    last = refusal(e)
+                }
+            }
+            if not again {
+                break
+            }
+        }
+        give(ex, last ?? Response.text("the service is not available", 503).withHeader("Retry-After", "${path.reset.seconds}"))
+    }
+
+    // What the gateway itself has against a request.
+    fun refusalOf(request: Request): Response? {
+        if not path.methods.isEmpty and not path.methods.contains(request.method) {
+            return Response.text("method not allowed", 405).withHeader("Allow", path.methods.join(", "))
+        }
+        if path.limit > 0 {
+            if limits.count > CALLERS {
+                limits.clear()
+            }
+            let who = caller
+            let p = path
+            if not limits.getOrPut(who(request), { RateLimiter(p.limit, p.per) }).tryAcquire() {
+                let wait = p.per.seconds / p.limit
+                return Response.text("too many requests", 429).withHeader("Retry-After", "${if wait < 1 { 1 } else { wait }}")
+            }
+        }
+        return null
+    }
+
+    // Send the body as it comes, and wait for the answer to begin. Null when
+    // the client has gone before the end of its body: the service must not
+    // take what it has for the whole.
+    fun asked(call: Call, ex: Exchange, first: Bytes?): Result<Call?> {
+        var piece = first
+        while true {
+            let data = piece ?? break
+            match call.send(data, path.timeout) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    call.close()
+                    return Err(e)
+                }
+            }
+            piece = ex.receive()
+        }
+        if ex.isCancelled {
+            call.close()
+            return Ok(null)
+        }
+        match call.response(path.timeout) {
+            Ok(r) -> {
+                if r.status < 502 or r.status > 504 {
+                    return Ok(call)
+                }
+                // Read, for the client to have it when no other answers.
+                let body = ByteBuffer()
+                while body.count < 1_000_000 {
+                    let got: Bytes? = call.receive(path.timeout).ok() ?? null
+                    body.addBytes(got ?? break)
+                }
+                call.close()
+                return Err(Unwell(Response(r.status, r.headers, body.toBytes())))
+            }
+            Err(e) -> {
+                call.close()
+                return Err(e)
+            }
+        }
+    }
+
+    // The service's answer, to the client as it arrives.
+    fun passBack(call: Call, ex: Exchange) {
+        use c = call
+        let r = match c.response() {
+            Ok(r) -> r
+            Err(_) -> return
+        }
+        var headers = withoutHop(r.headers)
+        let length = r.header("Content-Length")
+        if length != null and r.header("Transfer-Encoding") == null {
+            headers = headers.with("Content-Length", length)
+        }
+        ex.respond(r.status, headers)
+        while not ex.isCancelled {
+            match c.receive(path.timeout) {
+                Ok(piece) -> {
+                    if piece == null {
+                        ex.finish(withoutHop(c.trailers))
+                        return
+                    }
+                    ex.send(piece)
+                }
+                Err(_) -> {
+                    ex.abort()
+                    return
+                }
+            }
+        }
+    }
+}
+
+// Methods whose request may be sent twice.
+const REPEATABLE: List<String> = ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"]
+
+fun give(ex: Exchange, r: Response) {
+    ex.respond(r.status, r.headers.set("Content-Length", "${r.body.count}"))
+    ex.send(r.body)
+    ex.finish()
+}
+
+// An answer that says the service cannot answer.
+value Unwell(internal response: Response) : Error {
+    pub get message: String = "status ${response.status}"
+}
+
+fun refusal(e: any Error): Response {
+    if e is Unwell {
+        return returned(e.response)
+    }
+    if e is HttpError {
+        return if e.kind == HttpErrorKind.TimedOut { Response.text("the service took too long", 504) } else { Response.text("the service cannot be reached", 502) }
+    }
+    return Response.text("the service is not available", 503)
+}
+
+fun trimmed(base: String): String = if base.endsWith("/") { base.__slice(0, base.byteCount - 1) } else { base }
+
+// The path to ask for, encoded again from the segments the router matched,
+// so that the service reads the path whose rule was checked. Null for one
+// that would climb out of it.
+internal fun targetOf(path: String, strip: String): String? {
+    var parts: List<String> = []
+    for s in path.split("/") {
+        if s == "" {
+            continue
+        }
+        if s == "." or s == ".." or s.contains("\\") or s.contains("\0") {
+            return null
+        }
+        parts.add(s)
+    }
+    let off = strip.split("/").filter { it != "" }
+    if parts.take(off.count) == off {
+        parts = parts.drop(off.count)
+    }
+    return "/${parts.map({ http.percentEncode(it) }).join("/")}"
+}
+
+// Headers that are about one connection, never passed on.
+const HOP: List<String> = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length"]
+
+fun withoutHop(headers: Headers): Headers {
+    var drop = HOP
+    // Those `Connection` names are about it too.
+    for line in headers.all("Connection") {
+        for name in line.split(",") {
+            drop.add(name.trim().lower())
+        }
+    }
+    return Headers(headers.entries.filter { not drop.contains(it.name.lower()) })
+}
+
+fun passedOn(request: Request): Headers {
+    let kept = withoutHop(request.headers).entries.filter { h ->
+        let n = h.name.lower()
+        // Only the gateway says who calls and what it was asked for.
+        n != "host" and n != "x-user-id" and n != "x-user-roles" and n != "forwarded" and not n.startsWith("x-forwarded-")
+    }
+    var out = Headers(kept)
+    let host = request.header("Host")
+    if host != null {
+        out = out.with("X-Forwarded-Host", host)
+    }
+    let who = Principal.current()
+    if who != null {
+        out = out.with("X-User-Id", who.id)
+        if not who.roles.isEmpty {
+            out = out.with("X-User-Roles", who.roles.toList().sorted().join(","))
+        }
+    }
+    return out
+}
+
+fun returned(r: Response): Response = Response(r.status, withoutHop(r.headers), r.body)

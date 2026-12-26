@@ -691,6 +691,30 @@ idle-timeout = "90s"</code></pre></div>
 <li><strong>Not yet:</strong> unknown keys reported by <code>load</code> at run time, <code>@Length</code> and <code>@Pattern</code> in files, <code>Path</code> and <code>Regex</code> settings (there is no <code>Path</code> type yet, and a <code>Regex</code> has no text it is read back from), and <code>datasource.migrate</code> applying the migrations (the setting is read; the <code>migrate</code> package does not act on it yet).</li>
 </ul>
 </details>
+<h3 id="feature-flags">Feature flags</h3>
+<p>The <code>flags</code> package switches features with the configuration. The features are the variants of an enum, so one that does not exist does not compile:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
+import flags
+import flags.{Flag}
+
+enum Feature { NewCheckout, DarkMode }
+
+value Settings(pub flags: Map&lt;String, Flag&gt; = [:])
+
+let live = config.watch&lt;Settings&gt;()?
+let features = flags.of&lt;Feature&gt;({ live.current.flags })
+if features.isOn(Feature.NewCheckout, user.id) { ... }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[flags]
+new-checkout = { on = true, percent = 10, users = ["ada"] }</code></pre></div>
+<ul>
+<li>A flag is off unless the configuration turns it on; then it is on for the <code>users</code> listed and for <code>percent</code> of the others (all of them unless it says less).</li>
+<li>A user's share depends on the feature and the user only: the answer does not change between requests or processes, and whoever has the feature keeps it as <code>percent</code> grows.</li>
+<li>The switches are read at each question, so a configuration that is read again (<code>live.follow</code>, <code>live.reload()</code>) counts at once. A file with a mistake leaves the flags as they were.</li>
+<li><code>features.unknown()</code> lists the names in the configuration that are no feature of the program.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/flags</code>.</p>
+</details>
 <h2 id="244-dependency-injection">24.4 Dependency injection</h2>
 <p>Components declare what they need in their header. The compiler builds the object graph; there is no container at run time.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Component
@@ -839,6 +863,43 @@ let ada = github.user("ada")?</code></pre></div>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: a trait marked <code>@HttpClient</code> gets a generated class <code>&lt;Trait&gt;Client(base, headers)</code> that implements it, so <code>let github: any GitHub = GitHubClient("https://api.github.com", headers)</code> stands for <code>HttpClient.create</code>. Each method must return a <code>Result</code>. A status of 400 or more is an <code>Err</code> with the status and body, and a 404 is <code>null</code> for a nullable result. Not yet: <code>HttpClient.create&lt;T&gt;</code>, <code>auth</code>, retries and timeouts.</p>
 <p>The implementation is generated at compile time. Clients honour <code>@Timeout</code>, <code>@Retry</code> and <code>@CircuitBreaker</code> (24.7), and propagate trace context.</p>
+</details>
+<h3 id="an-api-gateway">An API gateway</h3>
+<p>The <code>gateway</code> package puts one address in front of several services:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gateway.{Gateway, Path}
+import security.{Rule, Security, bearer}
+
+let gate = Gateway([
+    Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
+    Path("/catalog/{rest...}", ["http://catalog:8080/api"], rule = Rule.public(), strip = "/catalog"),
+    Path("/orders/{rest...}", ["http://orders-1:8080", "http://orders-2:8080"], limit = 100, per = 1min),
+])
+Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))</code></pre></div>
+<ul>
+<li><strong>Routes.</strong> The first path that matches takes the request. The service is asked for the path as the router read it, encoded again, so the path whose rule was checked is the one the service sees; one with <code>.</code> or <code>..</code> in it is refused.</li>
+<li><strong>Sign-in.</strong> A path needs a caller who has signed in unless its <code>rule</code> says otherwise (24.12). The service receives the caller in <code>X-User-Id</code> and <code>X-User-Roles</code>; those headers, <code>Forwarded</code> and <code>X-Forwarded-*</code> are dropped when they come from the client. A service that trusts them must be reachable from the gateway only.</li>
+<li><strong>Limits.</strong> <code>limit</code> requests per <code>per</code> for each caller, then 429 with <code>Retry-After</code>. Callers who have not signed in share one count, unless <code>caller</code> tells them apart.</li>
+<li><strong>Failures.</strong> Addresses take turns. One that fails <code>failures</code> times in a row is left alone for <code>reset</code>. A <code>GET</code>, <code>HEAD</code>, <code>PUT</code>, <code>DELETE</code> or <code>OPTIONS</code> goes on to the next address; another method is sent once only. No answer within <code>timeout</code> is a 504, no connection a 502, no address left a 503.</li>
+<li><strong>Bodies</strong> pass through as they arrive, both ways, over connections that are kept. A request goes on to the next address only while none of its body has been sent. An upload cut short is never passed on as a whole one, nor is an answer.</li>
+<li><strong>WebSockets</strong> are carried to the service after the rule, the limit and the breaker. No other protocol is.</li>
+<li><strong>Limits of the package.</strong> The services are spoken to over HTTP/1.1, so gRPC is not carried; a WebSocket must arrive over HTTP/1.1, and over TLS 1.3 when it is encrypted.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/gateway</code>.</p>
+</details>
+<h3 id="links-in-responses">Links in responses</h3>
+<p>The <code>hypermedia</code> package writes what a client can do next into the response, as HAL (<code>application/hal+json</code>):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import hypermedia
+import hypermedia.{Link}
+
+hypermedia.resource(order, [
+    Link("self", "/orders/${order.id}"),
+    Link("cancel", "/orders/${order.id}/cancel"),
+])
+// {"id": 7, "total": 30, "_links": {"self": {"href": "/orders/7"}, "cancel": {...}}}</code></pre></div>
+<p><code>collection</code> writes a list with the links of each item, <code>pageLinks</code> makes <code>self</code>, <code>first</code>, <code>prev</code>, <code>next</code> and <code>last</code> for a page, and <code>linkHeader</code> writes links as a <code>Link</code> header (RFC 8288) for a response whose body stays as it is.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/hypermedia</code>.</p>
 </details>
 <h3 id="what-a-service-speaks">What a service speaks</h3>
 <div class="table"><table>
@@ -1501,6 +1562,46 @@ fun main() {
 <p><strong>Status:</strong> written in Dovy, in <code>packages/jobs</code>, with its backends <code>db/jobs</code> (one database and a cluster) and <code>cache/jobs</code> (Dovy-Cache, one node and a cluster).</p>
 <p>The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row (<a href="../dovy-db/queues-expiry-counters.html">Queues, expiry and counters</a>).</p>
 <p><strong>Status.</strong> The <code>jobs</code> package and its Dovy-DB backend work, on one database and on a cluster. The rest is being built, in the order of step 5.6 of the <a href="roadmap.html">roadmap</a>; the guides say what works today.</p>
+</details>
+<h3 id="batch-jobs">Batch jobs</h3>
+<p>The <code>batch</code> package does long work over many items in chunks, each a transaction that also records how far the step got:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import batch
+
+let report = batch.Job("import-customers", db, params = "2026-12.csv")
+    .chunks("load",
+        read = batch.lines("2026-12.csv"),
+        process = { line -&gt; parseCustomer(line) },
+        write = { customers -&gt; saveAll(customers) },
+        size = 500, skipLimit = 20)
+    .task("totals") { refreshTotals() }
+    .run()?</code></pre></div>
+<ul>
+<li><strong>Restart.</strong> A run is known by the job's name and its <code>params</code>. One that failed, was stopped (<code>stopWhen</code>) or lost its machine goes on from its last chunk at the next <code>run</code>; steps that are done are not run again. What a chunk writes to the job's database is written exactly once, since the chunk and its record commit together. A run that is done is refused, unless <code>again = true</code>.</li>
+<li><strong>Reading.</strong> A reader is a function from where the last page ended to the next page, so a restart does not read from the start again: <code>lines</code> of a file, <code>rows</code> of a query by a growing key, <code>items</code> of a list, or your own. <code>keep</code> leaves items out.</li>
+<li><strong>Errors.</strong> An error that says it may pass (<code>isTransient</code>) is tried again, <code>retries</code> times. An item that still fails is skipped, up to <code>skipLimit</code> in the step and only for the errors <code>skips</code> accepts, and kept with its error (<code>job.skipped()</code>). When a chunk cannot be written, each of its items is tried alone and rolled back, to find which to skip.</li>
+<li><strong>One process at a time.</strong> The runner renews a lease with each chunk. Another process takes the run over once the lease has passed, and a chunk of the one that lost it is rolled back.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/batch</code>, over any <code>sql.Database</code>: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.</p>
+</details>
+<h3 id="the-transactional-outbox">The transactional outbox</h3>
+<p>A message to another system must be sent if, and only if, the change it speaks of is committed. The <code>outbox</code> package saves it in the same transaction, and a relay sends it after:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import outbox
+
+db.transaction {
+    orders.insert(order)?
+    outbox.add(db, "orders", OrderPlaced(order.id), key = order.id)
+}?
+
+outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) }).run()</code></pre></div>
+<ul>
+<li><strong>At least once.</strong> A relay that stops between sending and recording it sends again, under the same <code>id</code>, by which the receiver knows it.</li>
+<li><strong>In order for each key.</strong> A message that fails is tried again after a delay that doubles, and holds back the later ones of its topic and key, and no others. With <code>attempts</code>, one that keeps failing is given up (<code>outbox.dead</code>, <code>outbox.revive</code>) and those behind it go on.</li>
+<li><strong>One relay at a time</strong> sends, whatever number of processes have one; another takes over when it stops.</li>
+</ul>
+<p>Work for the program itself is a background job (above); the outbox is for systems outside it.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/outbox</code>, over any <code>sql.Database</code>: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.</p>
 </details>
 <h2 id="248-observability">24.8 Observability</h2>
 <div class="table"><table>

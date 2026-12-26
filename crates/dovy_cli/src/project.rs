@@ -639,8 +639,10 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             features: features[i].clone(),
             known_features: Some(dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
+            modules: p.manifest.modules.clone(),
         });
     }
+    module_names(&graph.packages[0].manifest.modules, &files, &file_scope)?;
     let out_dir = match cross_dir(triple) {
         Some(t) => root.join("target").join(t).join("dev"),
         None => root.join("target").join("dev"),
@@ -788,6 +790,7 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             // The file itself has the features the command line names.
             known_features: (i > 0).then(|| dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
+            modules: p.manifest.modules.clone(),
         });
     }
     unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &graph, &left_out(&whole, &graph), triple, &opts)?;
@@ -808,6 +811,24 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             }
         })
         .collect();
+    Ok(())
+}
+
+/// Each name in `[modules]` (chapter 12.3) is a package of the project, so
+/// that a misspelt one is not a rule that never holds.
+fn module_names(modules: &[(String, Vec<String>)], files: &[File], file_scope: &[usize]) -> Result<(), String> {
+    let known = |name: &str| {
+        files.iter().zip(file_scope).any(|(f, s)| {
+            *s == 0 && (f.package == name || f.package.strip_prefix(name).is_some_and(|r| r.starts_with('.')))
+        })
+    };
+    for (module, list) in modules {
+        for name in std::iter::once(module).chain(list) {
+            if name.is_empty() || !known(name) {
+                return Err(format!("[modules] names `{name}`, and the project has no such package under src/"));
+            }
+        }
+    }
     Ok(())
 }
 

@@ -27,6 +27,15 @@ extend Collector {
                 continue
             }
             let tree = spot.tree
+            // An extension's type parameters may be its receiver's or its
+            // block's, `extend<T> Box<T> { ... }`, and a method's its type's.
+            if program.funcs[f - 1].kind == FuncKind.Extension or program.ofGenericType(f - 1) {
+                let own = program.extensionParams(f - 1)
+                if own.count > 0 {
+                    candidates.add(ReflectCandidate(f - 1, spot.file, tree, spot.node, own))
+                }
+                continue
+            }
             let list = tree.child(spot.node, Kind.TYPE_PARAMS)
             if list < 0 {
                 continue
@@ -65,6 +74,12 @@ extend Collector {
             }
         }
         var found: List<Int> = []
+        // The generic functions around a wrap.
+        for w in program.wrappers {
+            if wrapMade[w.func] != null and program.funcs[w.func].generics.count > 0 {
+                found.add(w.func)
+            }
+        }
         for c in candidates {
             if reflects(c.tree, c.node, c.names, props) {
                 found.add(c.func)
@@ -74,13 +89,29 @@ extend Collector {
         // the type it passes on is known.
         while true {
             var named: List<PkgName> = []
+            // An extension is called on a value, `x.name(...)`, or by its
+            // name alone from another extension; a method, from what names
+            // its type.
+            var onValues: List<PkgName> = []
             for g in found {
-                let spot = funcSpots[g] ?? continue
-                named.add(PkgName(pkgs.pkgOf(spot.file), lastPart(program.funcs[g].name)))
+                if program.isMember(g) {
+                    continue
+                }
+                let made = wrapMade[g]
+                let spot = funcSpots[g]
+                let file = if made != null then made.file else if spot != null then spot.file else continue
+                let name = PkgName(pkgs.pkgOf(file), lastPart(program.funcs[g].name))
+                if program.funcs[g].kind == FuncKind.Extension {
+                    onValues.add(name)
+                } else {
+                    named.add(name)
+                }
             }
+            let members = found.filter { g -> program.isMember(g) }
             let before = found.count
             for c in candidates {
-                if not found.contains(c.func) and self.callsAny(c, named) {
+                let def = program.funcs[c.func]
+                if not found.contains(c.func) and not program.staysOne(c.func) and (self.callsAny(c, named) or (def.kind == FuncKind.Extension and self.callsAny(c, onValues)) or program.callsMethod(c.func, c.tree, c.node, def.known, members) or (def.known and self.callsOnValue(c, onValues))) {
                     found.add(c.func)
                 }
             }
@@ -93,15 +124,15 @@ extend Collector {
             let def = program.funcs[g]
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node
-            // A method or static function of a type that has no type
-            // parameters of its own is expanded like a free function: the
-            // only types to fill in are the function's.
-            var expandable = def.kind == FuncKind.Free
+            // A method is expanded for the types of its own and of the type
+            // it is called on, unless a call of it may find another when
+            // the program runs.
+            var expandable = def.kind == FuncKind.Free or def.kind == FuncKind.Extension
             if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static {
-                expandable = def.owner >= 0 and program.adts[def.owner].generics.count == 0
+                expandable = def.owner >= 0 and (program.adts[def.owner].generics.count == 0 or not program.dispatched(g))
             }
             if not expandable {
-                problem(spot.file, spot.tree, at, "compile-time reflection in an extension, a trait member or a method of a generic type is not compiled yet")
+                problem(spot.file, spot.tree, at, "compile-time reflection in a trait member, or in a method that implements one for a generic type is not compiled yet")
                 continue
             }
             if not def.known {
@@ -110,6 +141,30 @@ extend Collector {
                 def.ret = ERROR
             }
         }
+    }
+
+    // Whether the function at `c` calls one of `named`, extensions of its
+    // own package or the prelude, on a value: `x.name(...)`.
+    fun callsOnValue(c: ReflectCandidate, named: List<PkgName>): Bool {
+        if named.isEmpty {
+            return false
+        }
+        let own = pkgs.pkgOf(c.file)
+        let tree = c.tree
+        var at = c.node
+        while at < tree.afters[c.node] {
+            if not tree.isToken(at) and tree.kinds[at] == Kind.CALL_EXPR {
+                let callee = tree.firstNode(at)
+                if callee >= 0 and tree.kinds[callee] == Kind.FIELD_EXPR {
+                    let n = tree.child(callee, Kind.NAME_REF)
+                    if n >= 0 and (named.contains(PkgName(own, trimmed(tree, n))) or named.contains(PkgName(pkgs.prelude, trimmed(tree, n)))) {
+                        return true
+                    }
+                }
+            }
+            at += 1
+        }
+        return false
     }
 
     // Whether the function at `c` calls one of `named`.
@@ -130,7 +185,7 @@ extend Collector {
         }
         var at = c.node
         while at < end {
-            if tree.isToken(at) or tree.kinds[at] != Kind.CALL_EXPR {
+            if tree.isToken(at) or tree.kinds[at] != Kind.CALL_EXPR or program.concreteCall(tree, at, c.names) {
                 at += 1
                 continue
             }

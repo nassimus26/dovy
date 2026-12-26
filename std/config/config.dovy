@@ -132,11 +132,13 @@ pub fun explain<T>(sources: Sources = Sources()): Result<String, ConfigError> {
 
 // A configuration read again on demand: `current` is the last one that
 // loaded and validated. A field marked `@Fixed` keeps its start-up value.
-// Reading happens outside any lock; only storing the result takes one.
-pub class Live<T>(
-    let state: LiveState<T>,
-    let reader: shared (T) -> Result<(T, Bool, List<String>), ConfigError>,
-    let stamper: shared () -> String,
+// Reading happens outside any lock; only storing the result takes one. It
+// is a value over that shared state, so every fiber may have it: a route's
+// handler reads `live.current`.
+pub value Live<T>(
+    @Hidden internal state: LiveState<T>,
+    @Hidden internal reader: shared (T) -> Result<(T, Bool, List<String>), ConfigError>,
+    @Hidden internal stamper: shared () -> String,
 ) {
     // The settings a reload changed that need a restart, by key.
     pub get needsRestart: List<String> = state.restartKeys()

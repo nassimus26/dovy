@@ -988,6 +988,13 @@ impl Server {
             value.push_str("\n\n");
             value.push_str(&d);
         }
+        if let Some(Target::Func(f)) = a.occ_at(fi, offset).map(|o| o.target) {
+            let wraps = a.wrappers(f);
+            if !wraps.is_empty() {
+                let shown: Vec<String> = wraps.iter().map(|w| format!("- `{w}`")).collect();
+                value.push_str(&format!("\n\nWrapped by, outermost first:\n\n{}", shown.join("\n")));
+            }
+        }
         if let Some(Target::Field(adt, index)) = a.occ_at(fi, offset).map(|o| o.target) {
             let meta = &self.projects[pi].meta;
             let keys = meta.keys_of_field(adt, index);

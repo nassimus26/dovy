@@ -140,7 +140,8 @@ def from_listings(books_dir, book, url, stats):
     return chapters
 
 
-FENCE = re.compile(r'^```dovy([^\n]*)\n(.*?)^```\n\s*^```output\n(.*?)^```', re.S | re.M)
+# Stop at the next fence even if this listing has no output of its own.
+FENCE = re.compile(r'^```dovy([^\n]*)\n((?:(?!^```).)*?)^```\n\s*^```output\n((?:(?!^```).)*?)^```', re.S | re.M)
 
 
 def from_chapters(books_dir, book, url, stats):
@@ -180,7 +181,7 @@ def collect(books_dir, url):
 
 def page(template, books, count, runnable):
     title = "Dovy book examples you can run"
-    desc = f"{count} programs and exercise solutions from the four Dovy books, with the output each prints. {runnable} of them run on dovy.cc in Dovy's script sandbox."
+    desc = f"{count} examples and exercise solutions from the four Dovy books, with the output each prints. {runnable} of them run on dovy.cc in Dovy's script sandbox."
     t = template
     t = t.replace("Dovy playground: run Dovy in your browser", title)
     t = t.replace("Write Dovy and run it on dovy.cc's own shared hosting, in Dovy's script sandbox.", desc)
@@ -191,7 +192,7 @@ def page(template, books, count, runnable):
   <section class="band play">
     <div class="wrap">
       <h1 class="as-h2">Book examples you can run</h1>
-      <p class="section-lead">{count} programs from the four Dovy books, exactly as printed, with the solutions of the exercises and the output each one prints. {runnable} of them run right here: change them and run them again.</p>
+      <p class="section-lead">{count} examples from the four Dovy books, with the solutions of the exercises and the output each one prints. {runnable} of them run right here: change them and run them again.</p>
       <div class="play-bar">
         <label>Book <select id="demo-book"></select></label>
         <label>Chapter <select id="demo-chapter"></select></label>
@@ -228,7 +229,7 @@ def page(template, books, count, runnable):
     const e = current();
     code.value = e.code; out.className = "run-out play-out";
     run.disabled = !e.run; out.hidden = e.run; out.textContent = e.run ? "" : e.out || "(no output)";
-    note.textContent = e.run ? "" : "The book's output is below. This one needs the dovy command: the sandbox leaves out what it uses.";
+    note.textContent = e.run ? "" : "The book’s output is below. Use the Dovy command locally and include any earlier definitions or files the chapter specifies.";
     file.textContent = BOOKS[book.value].title + " · " + BOOKS[book.value].chapters[chapter.value].title;
     history.replaceState(null, "", "#" + [book.value, chapter.value, example.value].join("-"));
   };

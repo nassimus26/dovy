@@ -23,6 +23,8 @@ pub class TestDecl(pub file: Int, pub name: String, pub start: Int, pub end: Int
     pub var ignore: String? = null
     // `@Serial`: runs alone.
     pub var serial: Bool = false
+    // `@Softly`: every failed `assertThat` check is reported (19.3).
+    pub var softly: Bool = false
     // `@Timeout(d)`, in nanoseconds, or -1.
     pub var timeout: Int = -1
     // `@Tag("slow")`, in the order written.
@@ -104,6 +106,8 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
             t.ignore = strings[0]
         } else if which == "Serial" and args.count == 0 {
             t.serial = true
+        } else if which == "Softly" and args.count == 0 {
+            t.softly = true
         } else if which == "When" or (which == "PublicApiOnly" and args.count == 0) {
             // `@When` is read before tests are, by the `@When` pass (12.7);
             // `@PublicApiOnly` is the file's (19.2, collected.publicOnly).
@@ -119,7 +123,7 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
                 t.problems.add(Problem(file, tree.starts[args[0]], tree.ends[args[0]], "`@Timeout` takes a duration, such as `@Timeout(5s)`"))
             }
         } else {
-            let message = if which == "Ignore" then "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`" else if which == "Serial" then "`@Serial` takes no arguments" else if which == "Tag" then "`@Tag` takes names: `@Tag(\"slow\")`" else if which == "Timeout" then "`@Timeout` takes one duration: `@Timeout(5s)`" else "`@$which` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Tag`, `@Timeout` and `@When`"
+            let message = if which == "Ignore" then "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`" else if which == "Serial" then "`@Serial` takes no arguments" else if which == "Softly" then "`@Softly` takes no arguments" else if which == "Tag" then "`@Tag` takes names: `@Tag(\"slow\")`" else if which == "Timeout" then "`@Timeout` takes one duration: `@Timeout(5s)`" else "`@$which` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
             t.problems.add(Problem(file, tree.starts[a], tree.ends[a], message))
         }
     }
