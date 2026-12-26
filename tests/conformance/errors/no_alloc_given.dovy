@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoAlloc` and `@NoFail` follow a function given to another (11.6): a
+// call of the parameter does what the lambda given there does. One that
+// captures is a new block, and one that is not known may do anything.
+
+value Cell(pub n: Int) {
+    pub fun change(f: (Int) -> Int): Int = twice(n, f)
+}
+
+fun twice(n: Int, f: (Int) -> Int): Int = f(f(n))
+
+@NoAlloc
+@NoFail
+fun proved(): Int = Cell(1).change { it.wrappingAdd(2) }
+
+@NoAlloc
+fun text(): Int = Cell(1).change { "$it".byteCount }
+
+@NoFail
+fun fails(): Int = twice(1) { it + 1 }
+
+@NoAlloc
+fun captures(k: Int): Int = twice(1) { it.wrappingAdd(k) }
+
+@NoAlloc
+fun chosen(first: Bool): Int {
+    var f: (Int) -> Int = { it }
+    if first {
+        f = { it.wrappingMul(2) }
+    }
+    return twice(3, f)
+}
+
+@NoAlloc
+fun forwards(f: (Int) -> Int): Int = Cell(2).change(f)
+
+fun main() {
+    print(proved() + text() + fails() + captures(1) + chosen(true) + forwards { it })
+}

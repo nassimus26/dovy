@@ -5,7 +5,9 @@
 // as crates/dovy_mir/src/effects.rs proves them: an allocation is a call
 // of a runtime function that makes a block, a failure a `fail`, a check
 // that can fail or a runtime function that raises one, and a call
-// through a function value or a method table may do either. Each marked
+// through a function value or a method table may do either, unless a
+// parameter gives the value, which is known where the function is called.
+// Each marked
 // function that may is a breach naming the path, one per position and
 // effect, in the order of the functions.
 
@@ -36,9 +38,10 @@ pub fun effectBreaches(program: Program): List<Breach> {
         }
         let why = effectWhy(program, effect)
         for f in marked {
-            if why.here[f] != "" or why.via[f] >= 0 {
+            if why.may(f) or f in why.open {
                 let name = textOf(program.functions[f].name)
-                let help = if effect == Effect.Alloc then "move what allocates out of it, or remove `@NoAlloc`" else "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`"
+                let help =
+                    if effect == Effect.Alloc then "move what allocates out of it, or remove `@NoAlloc`" else "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`"
                 out.add(Breach(f, effect, "`$name` is `@${annotationOf(effect)}`, but may ${verbOf(effect)}: ${effectPath(program, why, f)}", help))
             }
         }
@@ -66,27 +69,166 @@ pub fun effectBreaches(program: Program): List<Breach> {
 
 // Why each function may have the effect: what it does itself (`here`,
 // empty when nothing), else the first callee that may (`via`, -1 when
-// none).
+// none); with `given`, that callee may only for what it is given to call.
 class EffectWhy {
     internal var here: List<String> = []
     internal var via: List<Int> = []
+    internal var given: Set<Int> = Set()
+    // The functions that call a function value a parameter gives them.
+    internal var open: Map<Int, OpenCall> = [:]
+
+    internal fun may(f: Int): Bool = here[f] != "" or via[f] >= 0
+
+    // `f` calls what its parameter `k` gives: whether that is news.
+    internal fun opens(f: Int, k: Int, here: String, via: Int): Bool {
+        let known = open[f] ?? OpenCall([], here, via)
+        if known.params.contains(k) {
+            return false
+        }
+        var params = known.params
+        params.add(k)
+        open[f] = OpenCall(params.sorted(), known.here, known.via)
+        return true
+    }
 }
+
+// The parameters a function calls, by their places, and the first such
+// call: its own (`here`), or the function it gives its parameter to.
+value OpenCall(internal params: List<Int>, internal here: String, internal via: Int)
+
+// What a call gives for a parameter, as far as calling it goes: one of the
+// functions `known`, the caller's own parameter `param`, or anything (-2).
+value GivenCall(internal known: List<Int>, internal param: Int)
+
+const ANY_CALL: Int = -2
+
+fun knownCall(funcs: List<Int>): GivenCall = GivenCall(funcs, -1)
+
+fun withCall(known: List<Int>, func: Int): GivenCall {
+    var all = known
+    all.add(func)
+    return knownCall(all)
+}
+
+fun anyCall(): GivenCall = GivenCall([], ANY_CALL)
 
 // `f → g → what`.
 fun effectPath(program: Program, why: EffectWhy, f: Int): String {
     var parts = [textOf(program.functions[f].name)]
     var at = f
-    var seen: Set<Int> = Set()
-    while seen.add(at) {
-        if why.here[at] != "" {
-            parts.add(why.here[at])
+    var given = not why.may(f)
+    var seen: Set<String> = Set()
+    while seen.add("$at:$given") {
+        var here = why.here[at]
+        var next = why.via[at]
+        if given {
+            let call = why.open[at] ?? break
+            here = call.here
+            next = call.via
+        } else {
+            given = here == "" and at in why.given
+        }
+        if here != "" {
+            parts.add(here)
             break
         }
-        let g = why.via[at]
-        parts.add(textOf(program.functions[g].name))
-        at = g
+        parts.add(textOf(program.functions[next].name))
+        at = next
     }
     return parts.join(" → ")
+}
+
+// What `f` holds in each local whose address, or first word, is that of a
+// function: known when nothing else is ever stored there.
+fun heldCalls(program: Program, f: Function): Map<Int, GivenCall> {
+    var out: Map<Int, GivenCall> = [:]
+    var i = 0
+    for p in f.params {
+        out[p] = if byRefLocal(f, p) then anyCall() else GivenCall([], i)
+        i += 1
+    }
+    for block in f.blocks {
+        for s in block.stmts {
+            match s.kind {
+                Stmt.Assign(p, rv)            -> {
+                    let func = match rv {
+                        Rvalue.Use(Operand.Const(Const.FuncAddr(g))) -> g
+                        else                                         -> -1
+                    }
+                    if p.offset == 0 and not p.deref {
+                        let known = out[p.local] ?? knownCall([])
+                        out[p.local] = if func >= 0 and known.param == -1 then withCall(known.known, func) else anyCall()
+                    }
+                    match rv {
+                        Rvalue.Use(Operand.Addr(q)) -> {
+                            if not q.deref {
+                                out[q.local] = anyCall()
+                            }
+                        }
+                        else                        -> {}
+                    }
+                }
+                Stmt.Copy(dst, _)             -> {
+                    if not dst.deref {
+                        out[dst.local] = anyCall()
+                    }
+                }
+                Stmt.Call(dest, callee, args) -> {
+                    if dest != null and not dest.deref {
+                        out[dest.local] = anyCall()
+                    }
+                    var k = 0
+                    for a in args {
+                        match a {
+                            Operand.Addr(q) -> {
+                                // A function copies an aggregate it is given,
+                                // unless the parameter is the caller's storage.
+                                let copied = match callee {
+                                    Callee.Func(g) -> givenCopy(program.functions[g], k)
+                                    else           -> false
+                                }
+                                if not copied and not q.deref {
+                                    out[q.local] = anyCall()
+                                }
+                            }
+                            else            -> {}
+                        }
+                        k += 1
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+fun byRefLocal(f: Function, p: Int): Bool = f.byRef.any { it.local == p }
+
+fun givenCopy(g: Function, k: Int): Bool {
+    if k >= g.params.count {
+        return false
+    }
+    let p = g.params[k]
+    return not byRefLocal(g, p)
+}
+
+// What the call argument `a` gives, from `heldCalls`.
+fun givenCall(held: Map<Int, GivenCall>, a: Operand): GivenCall = match a {
+    Operand.Const(Const.FuncAddr(g))  -> knownCall([g])
+    Operand.Addr(p) | Operand.Copy(p) -> if p.deref or p.offset != 0 then anyCall() else held[p.local] ?? anyCall()
+    else                              -> anyCall()
+}
+
+// Whether a call of the runtime passes on the failure a cleanup of `f`
+// handles: what failed is counted already.
+fun passesOn(f: Function, symbol: String, args: List<Operand>): Bool {
+    if symbol != "dovy_rt_rethrow" or args.count != 1 {
+        return false
+    }
+    return match args[0] {
+        Operand.Copy(p) -> not p.deref and f.exn == p.local
+        else            -> false
+    }
 }
 
 // `file:line` of a position.
@@ -100,37 +242,56 @@ fun effectAt(program: Program, loc: Loc): String {
 fun effectWhy(program: Program, effect: Effect): EffectWhy {
     let why = EffectWhy()
     var calls: List<List<Int>> = []
+    // The calls of each function that give it something to call.
+    var gives: List<List<(Int, List<GivenCall>)>> = []
+    var me = -1
     for f in program.functions {
+        me += 1
         var callees: List<Int> = []
         var here = ""
+        let held = heldCalls(program, f)
+        var giving: List<(Int, List<GivenCall>)> = []
         let steps: Set<String> = if effect == Effect.Fail then countedSteps(f) else Set()
         var b = 0
         for block in f.blocks {
             var k = 0
             for s in block.stmts {
                 match s.kind {
-                    Stmt.Call(_, callee, _) -> match callee {
-                        Callee.Func(g) -> {
+                    Stmt.Call(_, callee, args) -> match callee {
+                        Callee.Func(g)         -> {
+                            giving.add((g, args.map { givenCall(held, it) }))
                             if not callees.contains(g) {
                                 callees.add(g)
                             }
                         }
                         Callee.Runtime(symbol) -> {
-                            if here == "" {
+                            if here == "" and not passesOn(f, symbol, args) {
                                 let what = runtimeEffect(symbol, effect)
                                 if what != "" {
                                     here = "$what (${effectAt(program, s.loc)})"
                                 }
                             }
                         }
-                        Callee.Indirect(_) -> {
-                            if here == "" {
-                                here = "a call through a function value or method table (${effectAt(program, s.loc)})"
+                        Callee.Indirect(p)     -> {
+                            let text = "a call through a function value or method table (${effectAt(program, s.loc)})"
+                            let what = givenCall(held, Operand.Copy(p))
+                            if what.param >= 0 {
+                                _ = why.opens(me, what.param, text, -1)
+                            } else if what.param == ANY_CALL {
+                                if here == "" {
+                                    here = text
+                                }
+                            } else {
+                                for g in what.known {
+                                    if not callees.contains(g) {
+                                        callees.add(g)
+                                    }
+                                }
                             }
                         }
-                        else -> {}
+                        else                   -> {}
                     }
-                    Stmt.Assign(_, rv) -> {
+                    Stmt.Assign(_, rv)         -> {
                         if effect == Effect.Fail and here == "" and not steps.contains("$b:$k") {
                             let what = failingRvalue(rv)
                             if what != "" {
@@ -138,41 +299,74 @@ fun effectWhy(program: Program, effect: Effect): EffectWhy {
                             }
                         }
                     }
-                    else -> {}
+                    else                       -> {}
                 }
                 k += 1
             }
             if effect == Effect.Fail and here == "" {
                 match block.term {
-                    Terminator.Fail(_, _) -> {
+                    Terminator.Fail(_, _)    -> {
                         here = "`fail` (${effectAt(program, block.termLoc)})"
                     }
                     Terminator.Trap(kind, _) -> {
                         here = "${trapText(kind)} (${effectAt(program, block.termLoc)})"
                     }
-                    else -> {}
+                    else                     -> {}
                 }
             }
             b += 1
         }
-        // In the order of their ids, as the compiler written in Rust
-        // looks for the first one.
-        var ordered: List<Int> = []
-        for g in callees {
-            var at = ordered.count
-            while at > 0 and ordered[at - 1] > g {
-                at -= 1
-            }
-            ordered.insert(at, g)
-        }
         why.here.add(here)
         why.via.add(-1)
-        calls.add(ordered)
+        calls.add(callees)
+        gives.add(giving)
+    }
+    // Which parameters each function calls, itself or by giving them to
+    // another, to a fixed point; then what each call makes it run.
+    var more = not why.open.isEmpty
+    while more {
+        more = false
+        var f = 0
+        for giving in gives {
+            for (g, args) in giving {
+                let call = why.open[g] ?? continue
+                for k in call.params {
+                    if k < args.count and args[k].param >= 0 and why.opens(f, args[k].param, "", g) {
+                        more = true
+                    }
+                }
+            }
+            f += 1
+        }
+    }
+    var f = 0
+    for giving in gives {
+        var callees = calls[f]
+        for (g, args) in giving {
+            let call = why.open[g] ?? continue
+            for k in call.params {
+                if k >= args.count or args[k].param == ANY_CALL {
+                    if not why.may(f) {
+                        why.via[f] = g
+                        _ = why.given.add(f)
+                    }
+                } else if args[k].param < 0 {
+                    for made in args[k].known {
+                        callees.add(made)
+                    }
+                }
+            }
+        }
+        // In the order of their ids, as the compiler written in Rust
+        // looks for the first one.
+        callees = callees.sorted()
+        calls[f] = callees
+        f += 1
     }
     var changed = true
     while changed {
         changed = false
-        var f = 0
+        f = 0
         while f < calls.count {
             if why.here[f] == "" and why.via[f] < 0 {
                 for g in calls[f] {
@@ -190,14 +384,14 @@ fun effectWhy(program: Program, effect: Effect): EffectWhy {
 }
 
 fun trapText(kind: TrapKind): String = match kind {
-    TrapKind.Overflow -> "an integer overflow"
-    TrapKind.DivideByZero -> "a division by zero"
-    TrapKind.ShiftOutOfRange -> "a shift out of range"
-    TrapKind.LossyConversion -> "a lossy conversion"
+    TrapKind.Overflow         -> "an integer overflow"
+    TrapKind.DivideByZero     -> "a division by zero"
+    TrapKind.ShiftOutOfRange  -> "a shift out of range"
+    TrapKind.LossyConversion  -> "a lossy conversion"
     TrapKind.NegativeExponent -> "a negative exponent"
-    TrapKind.Requirement -> "a failed `require`"
-    TrapKind.Assertion -> "a failed `assert`"
-    TrapKind.IndexOutOfRange -> "an index out of range"
+    TrapKind.Requirement      -> "a failed `require`"
+    TrapKind.Assertion        -> "a failed `assert`"
+    TrapKind.IndexOutOfRange  -> "an index out of range"
 }
 
 // What an operation that may fail is, or "".
@@ -207,40 +401,40 @@ fun failingRvalue(rv: Rvalue): String = match rv {
             BinOp.Add | BinOp.Sub | BinOp.Mul -> "an integer overflow"
             // A constant divisor other than 0 and -1 cannot fail, nor a
             // constant shift below the width.
-            BinOp.Div | BinOp.Rem -> match b {
+            BinOp.Div | BinOp.Rem             -> match b {
                 Operand.Const(Const.Int(d, _)) if d != 0 and d != -1 -> ""
-                else -> "a division by zero or overflow"
+                else                                                 -> "a division by zero or overflow"
             }
-            BinOp.Shl | BinOp.Shr -> match b {
+            BinOp.Shl | BinOp.Shr             -> match b {
                 Operand.Const(Const.Int(n, _)) if n >= 0 and n < bits -> ""
-                else -> "a shift out of range"
+                else                                                  -> "a shift out of range"
             }
-            else -> ""
+            else                              -> ""
         }
-        else -> ""
+        else             -> ""
     }
-    Rvalue.Un(op, num, _, _) -> match num {
+    Rvalue.Un(op, num, _, _)     -> match num {
         Num.Int(_, signed) -> if op == UnOp.Neg and signed then "an integer overflow" else ""
-        else -> ""
+        else               -> ""
     }
-    Rvalue.Cast(from, to, _, _) -> if numHolds(from, to) then "" else "a lossy conversion"
-    else -> ""
+    Rvalue.Cast(from, to, _, _)  -> if numHolds(from, to) then "" else "a lossy conversion"
+    else                         -> ""
 }
 
 // Whether every value of `from` converts to `to` without failing.
 fun numHolds(from: Num, to: Num): Bool = match from {
     Num.Int(fb, fs) -> match to {
         Num.Int(tb, ts) -> (fs == ts and tb >= fb) or (not fs and ts and tb > fb)
-        Num.Float(_) -> true
-        Num.Half(_) -> false
+        Num.Float(_)    -> true
+        Num.Half(_)     -> false
     }
-    Num.Float(fb) -> match to {
+    Num.Float(fb)   -> match to {
         Num.Float(tb) -> tb >= fb
-        else -> false
+        else          -> false
     }
-    Num.Half(a) -> match to {
-        Num.Float(_) -> true
-        Num.Half(b) -> a == b
+    Num.Half(a)     -> match to {
+        Num.Float(_)  -> true
+        Num.Half(b)   -> a == b
         Num.Int(_, _) -> false
     }
 }
@@ -264,10 +458,10 @@ fun runtimeEffect(symbol: String, effect: Effect): String {
         return "a new string"
     }
     return match rt {
-        RuntimeFn.Alloc -> "a new block"
+        RuntimeFn.Alloc                               -> "a new block"
         RuntimeFn.ListReserve | RuntimeFn.AppendBytes -> "a list's room growing"
-        RuntimeFn.FiberStart -> "a new task"
-        else -> "a runtime function that allocates"
+        RuntimeFn.FiberStart                          -> "a new task"
+        else                                          -> "a runtime function that allocates"
     }
 }
 
@@ -283,7 +477,7 @@ fun scalarLocal(p: Place): Int = if not p.deref and p.offset == 0 then p.local e
 // `local/bits/signed`: that the local is below something, on that type.
 fun factKey(local: Int, num: Num): String = match num {
     Num.Int(bits, signed) -> "$local/$bits/$signed"
-    else -> ""
+    else                  -> ""
 }
 
 fun noteAddr(o: Operand, taken: inout Set<Int>) {
@@ -293,7 +487,7 @@ fun noteAddr(o: Operand, taken: inout Set<Int>) {
                 taken.add(p.local)
             }
         }
-        else -> {}
+        else            -> {}
     }
 }
 
@@ -313,20 +507,20 @@ fun stepFact(s: Stmt): String = match s {
                                             key = factKey(scalarLocal(dst), num)
                                         }
                                     }
-                                    else -> {}
+                                    else            -> {}
                                 }
-                                else -> {}
+                                else             -> {}
                             }
                         }
                     }
-                    else -> {}
+                    else            -> {}
                 }
             }
             key
         }
-        else -> ""
+        else                           -> ""
     }
-    else -> ""
+    else                 -> ""
 }
 
 // What a block's walk gives: the facts at its end, the fact its branch
@@ -352,8 +546,8 @@ fun factLocal(key: String): Int {
 // The local a statement writes, or -1.
 fun writtenLocal(s: Stmt): Int {
     match s {
-        Stmt.Assign(dst, _) -> return if dst.deref then -1 else dst.local
-        Stmt.Copy(dst, _) -> return if dst.deref then -1 else dst.local
+        Stmt.Assign(dst, _)   -> return if dst.deref then -1 else dst.local
+        Stmt.Copy(dst, _)     -> return if dst.deref then -1 else dst.local
         Stmt.Call(dest, _, _) -> {
             let d = dest ?? return -1
             return if d.deref then -1 else d.local
@@ -412,13 +606,13 @@ fun walkSteps(f: Function, b: Int, start: List<String>, taken: Set<Int>): StepWa
                                     testFacts.add(key)
                                 }
                             }
-                            else -> {}
+                            else            -> {}
                         }
                     }
                 }
-                else -> {}
+                else                         -> {}
             }
-            else -> {}
+            else                 -> {}
         }
         k += 1
     }
@@ -435,9 +629,9 @@ fun walkSteps(f: Function, b: Int, start: List<String>, taken: Set<Int>): StepWa
                     t += 1
                 }
             }
-            else -> {}
+            else            -> {}
         }
-        else -> {}
+        else                          -> {}
     }
     out.facts = facts
     return out
@@ -461,20 +655,20 @@ fun countedSteps(f: Function): Set<String> {
                 handlers.add(su)
             }
             match s.kind {
-                Stmt.Assign(_, rv) -> match rv {
-                    Rvalue.Use(a) -> noteAddr(a, &taken)
-                    Rvalue.Splat(a) -> noteAddr(a, &taken)
-                    Rvalue.Un(_, _, a, _) -> noteAddr(a, &taken)
-                    Rvalue.Cast(_, _, a, _) -> noteAddr(a, &taken)
+                Stmt.Assign(_, rv)    -> match rv {
+                    Rvalue.Use(a)             -> noteAddr(a, &taken)
+                    Rvalue.Splat(a)           -> noteAddr(a, &taken)
+                    Rvalue.Un(_, _, a, _)     -> noteAddr(a, &taken)
+                    Rvalue.Cast(_, _, a, _)   -> noteAddr(a, &taken)
                     Rvalue.Bin(_, _, a, c, _) -> {
                         noteAddr(a, &taken)
                         noteAddr(c, &taken)
                     }
-                    Rvalue.Offset(a, c, _) -> {
+                    Rvalue.Offset(a, c, _)    -> {
                         noteAddr(a, &taken)
                         noteAddr(c, &taken)
                     }
-                    Rvalue.Fma(_, a, c, d) -> {
+                    Rvalue.Fma(_, a, c, d)    -> {
                         noteAddr(a, &taken)
                         noteAddr(c, &taken)
                         noteAddr(d, &taken)
@@ -490,12 +684,12 @@ fun countedSteps(f: Function): Set<String> {
                         noteAddr(a, &taken)
                     }
                 }
-                Stmt.Copy(_, _) -> {}
+                Stmt.Copy(_, _)       -> {}
             }
         }
         match block.term {
             Terminator.Branch(cond, _, _) -> noteAddr(cond, &taken)
-            else -> {}
+            else                          -> {}
         }
     }
     let n = f.blocks.count
@@ -521,7 +715,7 @@ fun countedSteps(f: Function): Set<String> {
         var targets: List<Int> = []
         var given: List<List<String>> = []
         match f.blocks[b].term {
-            Terminator.Goto(t) -> {
+            Terminator.Goto(t)            -> {
                 targets.add(t)
                 given.add(w.facts)
             }
@@ -535,7 +729,7 @@ fun countedSteps(f: Function): Set<String> {
                 targets.add(no)
                 given.add(w.facts)
             }
-            else -> {}
+            else                          -> {}
         }
         var e = 0
         while e < targets.count {

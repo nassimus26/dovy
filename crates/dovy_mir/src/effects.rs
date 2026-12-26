@@ -16,7 +16,9 @@
 //! do not count.
 //!
 //! What is not known counts against the function: a call through a
-//! function value or a method table may run anything. A C function
+//! function value or a method table may run anything. A function value a
+//! parameter gives is known where the function is called: `apply { it + 1 }`
+//! does what that lambda does. A C function
 //! neither allocates on Dovy's heap nor fails; giving up a reference
 //! frees memory and allocates nothing.
 //!
@@ -25,9 +27,12 @@
 //!
 //! The compiler written in Dovy has the same pass (`compiler/src/mir/effects.dovy`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::{BinOp, Callee, Const, FuncId, Num, Operand, Program, RuntimeFn, Rvalue, Stmt, Terminator, TrapKind, UnOp};
+use crate::{
+    Base, BinOp, Callee, Const, FuncId, LocalId, Num, Operand, Place, Program, RuntimeFn, Rvalue, Stmt, Terminator,
+    TrapKind, UnOp,
+};
 
 /// The two effects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -67,7 +72,23 @@ pub struct Breach {
 enum Why {
     Here(String),
     Via(FuncId),
+    /// A call of the function, which calls a function value it is given:
+    /// what that one is is not known here.
+    Open(FuncId),
 }
+
+/// What a call gives for a parameter, as far as calling it goes.
+enum Given {
+    /// One of these functions.
+    Known(Vec<FuncId>),
+    /// The caller's own parameter, by its place among them.
+    Param(usize),
+    Any,
+}
+
+/// The functions that call a function value a parameter gives them: which
+/// parameters, and the first such call.
+type Open = HashMap<FuncId, (BTreeSet<usize>, Why)>;
 
 /// The breaches of the program's marked functions, one per function and
 /// effect, in the order of the functions. Instances of one generic
@@ -88,9 +109,9 @@ pub fn check(program: &Program) -> Vec<Breach> {
         if marked.is_empty() {
             continue;
         }
-        let why = solve(program, effect);
+        let (why, open) = solve(program, effect);
         for f in marked {
-            if why.contains_key(&f) {
+            if why.contains_key(&f) || open.contains_key(&f) {
                 let name = &program.functions[f.0 as usize].name;
                 out.push(Breach {
                     func: f,
@@ -99,7 +120,7 @@ pub fn check(program: &Program) -> Vec<Breach> {
                         "`{name}` is `@{}`, but may {}: {}",
                         effect.annotation(),
                         effect.verb(),
-                        path(program, &why, f)
+                        path(program, &why, &open, f)
                     ),
                     help: match effect {
                         Effect::Alloc => "move what allocates out of it, or remove `@NoAlloc`".to_string(),
@@ -120,40 +141,123 @@ pub fn check(program: &Program) -> Vec<Breach> {
 }
 
 /// `f → g → what`.
-fn path(program: &Program, why: &HashMap<FuncId, Why>, f: FuncId) -> String {
+fn path(program: &Program, why: &HashMap<FuncId, Why>, open: &Open, f: FuncId) -> String {
     let mut parts = vec![program.functions[f.0 as usize].name.clone()];
     let mut at = f;
-    let mut seen = std::collections::HashSet::new();
-    while seen.insert(at) {
-        match &why[&at] {
+    let mut given = !why.contains_key(&f);
+    let mut seen = HashSet::new();
+    while seen.insert((at, given)) {
+        match if given { &open[&at].1 } else { &why[&at] } {
             Why::Here(what) => {
                 parts.push(what.clone());
                 break;
             }
-            Why::Via(g) => {
-                parts.push(program.functions[g.0 as usize].name.clone());
-                at = *g;
-            }
+            Why::Via(g) => at = *g,
+            Why::Open(g) => (at, given) = (*g, true),
         }
+        parts.push(program.functions[at.0 as usize].name.clone());
     }
     parts.join(" → ")
 }
 
+/// What `f` holds in each local whose address, or first word, is that of a
+/// function: known when nothing else is ever stored there.
+fn held(program: &Program, f: &crate::Function) -> HashMap<LocalId, Given> {
+    let mut out: HashMap<LocalId, Given> = HashMap::new();
+    for (i, p) in f.params.iter().enumerate() {
+        out.insert(*p, if f.by_ref.contains_key(p) { Given::Any } else { Given::Param(i) });
+    }
+    let lost = |out: &mut HashMap<LocalId, Given>, p: &Place| {
+        if let Base::Local(l) = p.base {
+            out.insert(l, Given::Any);
+        }
+    };
+    for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+        match &s.kind {
+            Stmt::Assign(p, Rvalue::Use(Operand::Const(Const::FuncAddr(g)))) if p.offset == 0 => {
+                if let Base::Local(l) = p.base {
+                    match out.entry(l).or_insert_with(|| Given::Known(Vec::new())) {
+                        Given::Known(all) => all.push(*g),
+                        other => *other = Given::Any,
+                    }
+                }
+            }
+            Stmt::Assign(p, rv) => {
+                if p.offset == 0 {
+                    lost(&mut out, p);
+                }
+                if let Rvalue::Use(Operand::Addr(q)) = rv {
+                    lost(&mut out, q);
+                }
+            }
+            Stmt::Copy { dst, .. } => lost(&mut out, dst),
+            Stmt::Call { dest, callee, args } => {
+                if let Some(d) = dest {
+                    lost(&mut out, d);
+                }
+                for (i, a) in args.iter().enumerate() {
+                    let Operand::Addr(q) = a else { continue };
+                    // A function copies an aggregate it is given, unless
+                    // the parameter is the caller's storage.
+                    let copied = match callee {
+                        Callee::Func(g) => {
+                            let g = &program.functions[g.0 as usize];
+                            g.params.get(i).is_some_and(|p| !g.by_ref.contains_key(p))
+                        }
+                        _ => false,
+                    };
+                    if !copied {
+                        lost(&mut out, q);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What the call argument `a` gives, from [`held`].
+fn given(held: &HashMap<LocalId, Given>, a: &Operand) -> Given {
+    match a {
+        Operand::Const(Const::FuncAddr(g)) => Given::Known(vec![*g]),
+        Operand::Addr(Place { base: Base::Local(l), offset: 0, .. })
+        | Operand::Copy(Place { base: Base::Local(l), offset: 0, .. }) => match held.get(l) {
+            Some(Given::Known(all)) => Given::Known(all.clone()),
+            Some(Given::Param(i)) => Given::Param(*i),
+            _ => Given::Any,
+        },
+        _ => Given::Any,
+    }
+}
+
 /// Every function that may have the effect, with why, to a fixed point
 /// over the calls.
-fn solve(program: &Program, effect: Effect) -> HashMap<FuncId, Why> {
+fn solve(program: &Program, effect: Effect) -> (HashMap<FuncId, Why>, Open) {
     let mut why: HashMap<FuncId, Why> = HashMap::new();
+    let mut open: Open = HashMap::new();
+    // The calls of each function that give it something to call.
+    let mut gives: Vec<Vec<(FuncId, Vec<Given>)>> = Vec::with_capacity(program.functions.len());
     let mut calls: Vec<Vec<FuncId>> = Vec::with_capacity(program.functions.len());
-    for (i, f) in program.functions.iter().enumerate() {
+    for (me, f) in program.functions.iter().enumerate() {
+        let me = me as u32;
         let mut callees = Vec::new();
         let mut here: Option<String> = None;
+        let held = held(program, f);
+        let mut giving = Vec::new();
         let steps = if effect == Effect::Fail { counted_steps(f) } else { HashSet::new() };
         for (b, block) in f.blocks.iter().enumerate() {
             for (k, s) in block.stmts.iter().enumerate() {
                 let at = || at(program, s.loc);
                 match &s.kind {
-                    Stmt::Call { callee, .. } => match callee {
-                        Callee::Func(g) => callees.push(*g),
+                    Stmt::Call { callee, args, .. } => match callee {
+                        Callee::Func(g) => {
+                            callees.push(*g);
+                            giving.push((*g, args.iter().map(|a| given(&held, a)).collect()));
+                        }
+                        // A cleanup on the way of a failure raises it again:
+                        // what failed is counted already.
+                        Callee::Runtime(RuntimeFn::Rethrow) if matches!(args[..], [Operand::Copy(Place { base: Base::Local(l), .. })] if Some(l) == f.exn) =>
+                            {}
                         Callee::Runtime(rt) => {
                             if here.is_none()
                                 && let Some(what) = runtime(*rt, effect)
@@ -161,9 +265,16 @@ fn solve(program: &Program, effect: Effect) -> HashMap<FuncId, Why> {
                                 here = Some(format!("{what} ({})", at()));
                             }
                         }
-                        Callee::Indirect(_) => {
-                            if here.is_none() {
-                                here = Some(format!("a call through a function value or method table ({})", at()));
+                        Callee::Indirect(p) => {
+                            let text = || format!("a call through a function value or method table ({})", at());
+                            match given(&held, &Operand::Copy(*p)) {
+                                Given::Known(all) => callees.extend(all),
+                                Given::Param(i) => {
+                                    let first = || (BTreeSet::new(), Why::Here(text()));
+                                    open.entry(FuncId(me)).or_insert_with(first).0.insert(i);
+                                }
+                                Given::Any if here.is_none() => here = Some(text()),
+                                Given::Any => {}
                             }
                         }
                         Callee::IndirectC(_) | Callee::Foreign(_) | Callee::ForeignPtr(..) => {}
@@ -186,12 +297,47 @@ fn solve(program: &Program, effect: Effect) -> HashMap<FuncId, Why> {
                 }
             }
         }
-        callees.sort_by_key(|g| g.0);
-        callees.dedup();
         if let Some(w) = here {
-            why.insert(FuncId(i as u32), Why::Here(w));
+            why.insert(FuncId(me), Why::Here(w));
         }
         calls.push(callees);
+        gives.push(giving);
+    }
+    // Which parameters each function calls, itself or by giving them to
+    // another, to a fixed point; then what each call makes it run.
+    loop {
+        let mut changed = false;
+        for (i, giving) in gives.iter().enumerate() {
+            let f = FuncId(i as u32);
+            for (g, args) in giving {
+                let Some((called, _)) = open.get(g) else { continue };
+                for k in called.clone() {
+                    if let Some(Given::Param(p)) = args.get(k) {
+                        changed |= open.entry(f).or_insert_with(|| (BTreeSet::new(), Why::Open(*g))).0.insert(*p);
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (i, giving) in gives.iter().enumerate() {
+        let f = FuncId(i as u32);
+        for (g, args) in giving {
+            let Some((called, _)) = open.get(g) else { continue };
+            for k in called {
+                match args.get(*k) {
+                    Some(Given::Known(all)) => calls[i].extend(all),
+                    Some(Given::Param(_)) => {}
+                    Some(Given::Any) | None => {
+                        why.entry(f).or_insert(Why::Open(*g));
+                    }
+                }
+            }
+        }
+        calls[i].sort_by_key(|g| g.0);
+        calls[i].dedup();
     }
     loop {
         let mut changed = false;
@@ -206,7 +352,7 @@ fn solve(program: &Program, effect: Effect) -> HashMap<FuncId, Why> {
             }
         }
         if !changed {
-            return why;
+            return (why, open);
         }
     }
 }
@@ -319,7 +465,6 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
 /// locals whose address is never taken qualify, so nothing else writes
 /// them. A block a failure enters starts with no facts.
 fn counted_steps(f: &crate::Function) -> HashSet<(usize, usize)> {
-    use crate::{Base, LocalId, Place};
     type Facts = Vec<(LocalId, Num)>;
     let scalar = |p: &Place| match p.base {
         Base::Local(l) if p.offset == 0 => Some(l),
