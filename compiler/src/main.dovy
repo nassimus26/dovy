@@ -24,11 +24,11 @@ import mir.{cover, optimize, readMir, Report, showReport, verify, verifyFunction
 import syntax.{parse, parseSnippet, Tree, Kind}
 
 // The prelude every program sees, as the compiler written in Rust puts
-// it together from its four files.
+// it together from its files.
 fun preludeText(dir: String): String {
     var out = StringBuilder()
     var first = true
-    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"] {
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy", "reflection.dovy"] {
         if not first {
             out.append("\n")
         }

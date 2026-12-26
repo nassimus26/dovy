@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Derive(Reflect)` (chapter 13.5): the program of the chapter.
+
+@Derive(Reflect)
+pub class Customer(pub id: Int, pub var name: String) {
+    pub fun rename(to: String) { name = to }
+}
+
+fun run(): Result<Unit, any Error> {
+    let c = Customer(1, "Ada")
+    let r = reflect(c)
+    for f in r.type.fields {
+        print("${f.name}: ${f.type.name} = ${r.get(f.name)?}")
+    }
+    r.set("name", "Grace")?
+    print(c.name)
+    r.invoke("rename", ["Ada"])?
+    print(c.name)
+    let other = r.type.construct(["id": 2, "name": "Alan"])?
+    print((other as Customer).name)
+    let t = TypeInfo.find("Customer")
+    print(t?.methods?.count ?? -1)
+    return Ok(())
+}
+
+fun main() {
+    match run() { Ok(_) -> print("done"), Err(e) -> print(e.message) }
+}

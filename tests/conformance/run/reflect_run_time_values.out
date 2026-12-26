@@ -1,0 +1,15 @@
+set
+set
+set
+error: `x` takes `Int`, and was given nine
+error: `Point` has no member `z` that reflection reaches
+set
+Point(x=1, y=2.5, label=null) Point(x=9, y=3, label=null)
+error: `Point` needs `y`, which has no default
+error: `Point` is not made from a `q`
+Point(x=1, y=2, label=null)
+Box 3 error: `Shape` has no member `radius` that reflection reaches
+error: `Shape` has no constructor that reflection may call
+Circle(radius=1.5) error: `Circle` needs `radius`, which has no default
+error: `Token` has no constructor that reflection may call
+Page<Int> [1, 2] set Page(items=[3], next=null)

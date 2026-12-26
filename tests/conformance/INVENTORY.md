@@ -27,7 +27,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.12 Type aliases | run/type_aliases.dovy, errors/type_aliases.dovy |
 | 2.13 Generics | run/method_type_arguments.dovy, run/type_param_defaults.dovy, errors/call_mistakes.dovy, errors/declaration_mistakes.dovy, errors/generic_grows_without_end.dovy |
 | 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, errors/primitive_operators.dovy, errors/some_types.dovy |
-| 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
+| 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_as_trait.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_nullable_elements.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/ml_activations.dovy, run/type_tests.dovy, errors/type_tests.dovy |
 | 2.17 Type inference | errors/report_ranges.dovy |
 | 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/lazy_let_released_in_order.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
@@ -134,7 +134,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | run/cache_invalidate.dovy, run/call_site.dovy, run/wrap_call_site.dovy, errors/cache_invalidate.dovy |
 | 13.3 Declaring an annotation | errors/declaration_mistakes.dovy |
 | 13.4 Compile-time evaluation | run/comptime.dovy, run/inject_conditions.dovy, errors/comptime.dovy |
-| 13.5 Reflection | run/annotation_checks.dovy, run/reflect_defaults.dovy, run/reflect_extensions.dovy, run/reflect_field_info.dovy, run/reflect_generic_members.dovy, run/reflect_members.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy |
+| 13.5 Reflection | run/annotation_checks.dovy, run/reflect_call_block.dovy, run/reflect_defaults.dovy, run/reflect_extensions.dovy, run/reflect_field_info.dovy, run/reflect_generic_members.dovy, run/reflect_members.dovy, run/reflect_run_time.dovy, run/reflect_run_time_classes.dovy, run/reflect_run_time_limits.dovy, run/reflect_run_time_types.dovy, run/reflect_run_time_values.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflect_run_time.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy |
 | 13.6 Annotations that act | run/composed_annotations.dovy, run/type_wraps.dovy, run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_everywhere.dovy, run/wrapping_methods.dovy, errors/type_wraps.dovy, errors/wrapping.dovy, errors/wrapping_refused.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |

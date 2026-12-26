@@ -2381,6 +2381,17 @@ impl BodyCk<'_> {
         if script_api {
             kept.retain(|d| !unshared(d));
         }
+        let prelude = self.cx.hir.prelude_file;
+        // The prelude is not the program's to read: what one of its functions
+        // says of these types is said at the call.
+        if self.file != prelude
+            && let Some(d) = kept.iter().find(|d| d.file == prelude).cloned()
+        {
+            kept.retain(|d| d.file != prelude);
+            if let Some(x) = self.cx.reflect.expansions.get_mut(&id) {
+                x.refused = Some((d.message, d.help));
+            }
+        }
         if self.cx.in_generated_body {
             self.cx.held_diags.extend(kept);
         } else {
@@ -2431,6 +2442,16 @@ impl BodyCk<'_> {
     fn report_failed(&mut self, x: FuncId, fname: &str, targs: &[Ty], range: TextRange) -> Option<FuncId> {
         if !self.cx.reflect.expansions.get(&x).is_some_and(|e| e.failed) {
             return Some(x);
+        }
+        let prelude = self.cx.hir.prelude_file;
+        if self.file != prelude
+            && let Some((message, help)) = self.cx.reflect.expansions.get(&x).and_then(|e| e.refused.clone())
+        {
+            match help {
+                Some(h) => self.error_help(range, message, h),
+                None => self.error(range, message),
+            }
+            return None;
         }
         // Inside another expansion, the outermost call says it. A check the
         // compiler wrote is not the program's to read.
@@ -2501,7 +2522,7 @@ pub(super) fn specialize(
             }
             own.generics = Vec::new();
             let made = cx.add_func(own, cx.sources[d.0 as usize].clone(), RetState::Known);
-            let x = Expansion { template: d, bindings: bindings.clone(), site, failed: false };
+            let x = Expansion { template: d, bindings: bindings.clone(), site, failed: false, refused: None };
             cx.reflect.expansions.insert(made, x);
             p.default = Some(made);
             defaults.push(made);
@@ -2511,7 +2532,7 @@ pub(super) fn specialize(
     let source = cx.sources[func.0 as usize].clone();
     let id = cx.add_func(spec, source, RetState::Known);
     cx.reflect.made.insert(key, id);
-    cx.reflect.expansions.insert(id, Expansion { template: func, bindings, site, failed: false });
+    cx.reflect.expansions.insert(id, Expansion { template: func, bindings, site, failed: false, refused: None });
     let before = cx.diags.len();
     cx.reflect.nesting += 1;
     for d in defaults {

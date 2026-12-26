@@ -45,6 +45,9 @@ pub(crate) struct Expansion {
     pub site: Site,
     /// Checking it reported errors.
     pub failed: bool,
+    /// What the prelude's own function refuses these types with, and what
+    /// to do about it: said at the call, which the program can read.
+    pub refused: Option<(String, Option<String>)>,
 }
 
 #[derive(Debug, Default)]

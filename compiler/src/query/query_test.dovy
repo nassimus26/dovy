@@ -86,7 +86,7 @@ const ON_WINDOWS: Bool = Target.os() == "windows"
 // The prelude every program sees, put together from its three files.
 fun prelude(): Tree {
     var text = ""
-    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"] {
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy", "reflection.dovy"] {
         let part = fs.readText("../crates/dovy_hir/src/$name").ok() ?? fail("no $name")
         text = if text == "" then part else "$text\n$part"
     }

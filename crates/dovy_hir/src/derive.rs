@@ -103,6 +103,8 @@ pub(crate) fn dyn_calls(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
                 || def.generics.len() > own
                 || matches!(def.kind, FuncKind::Method { mutates: true, .. })
                 || !matches!(def.kind, FuncKind::Method { .. })
+                // Only `unsafe` code calls one that is `unsafe`.
+                || cx.hir.unsafe_funcs.contains(&f)
                 || def.params.iter().any(|p| p.inout || p.lazy || p.variadic || !plain(p.ty))
                 // A generic type's own parameters in the signature: the
                 // conversions from and to `dyn` are expanded per type,

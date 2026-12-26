@@ -7793,6 +7793,28 @@ fun __dynItems(v: Dynamic): List<Dynamic>? {
     return __dynCheck(r).value as? List<Dynamic>
 }
 
+// An element of a collection as an `E`, null among those of a `U?`; an
+// error when it is not one.
+fun __dynElement<E>(item: Dynamic): Result<E, Bool> {
+    comptime if E.name == "dyn" {
+        return Ok(item)
+    } else {
+        comptime if E.kind == Nullable {
+            if item.value == null {
+                return Ok(null)
+            }
+            let some: E.inner = __dynElement<E.inner>(item)?
+            return Ok(some)
+        } else {
+            let x = __cast<E>(__dynConvert<E>(item))
+            if x == null {
+                return Err(false)
+            }
+            return Ok(x)
+        }
+    }
+}
+
 fun __dynFillList<E>(items: List<Dynamic>, out: List<E>): Dynamic? {
     // `List<dyn>`: the items as they are.
     comptime if E.name == "dyn" {
@@ -7800,11 +7822,10 @@ fun __dynFillList<E>(items: List<Dynamic>, out: List<E>): Dynamic? {
     }
     var list = out
     for item in items {
-        let x = __cast<E>(__dynConvert<E>(item))
-        if x == null {
-            return null
+        match __dynElement<E>(item) {
+            Ok(x) -> list.add(x)
+            Err(_) -> return null
         }
-        list.add(x)
     }
     return __toDyn(list)
 }
@@ -7812,11 +7833,10 @@ fun __dynFillList<E>(items: List<Dynamic>, out: List<E>): Dynamic? {
 fun __dynFillSet<E>(items: List<Dynamic>, out: Set<E>): Dynamic? {
     var set = out
     for item in items {
-        let x = __cast<E>(__dynConvert<E>(item))
-        if x == null {
-            return null
+        match __dynElement<E>(item) {
+            Ok(x) -> set.add(x)
+            Err(_) -> return null
         }
-        set.add(x)
     }
     return __toDyn(set)
 }
@@ -7828,12 +7848,13 @@ fun __dynFillMap<K, V>(pairs: List<Dynamic>, out: Map<K, V>): Dynamic? {
         if kv == null or kv.count != 2 {
             return null
         }
-        let k = __cast<K>(__dynConvert<K>(kv[0]))
-        let x = __cast<V>(__dynConvert<V>(kv[1]))
-        if k == null or x == null {
-            return null
+        match __dynElement<K>(kv[0]) {
+            Ok(k) -> match __dynElement<V>(kv[1]) {
+                Ok(x) -> map.set(k, x)
+                Err(_) -> return null
+            }
+            Err(_) -> return null
         }
-        map.set(k, x)
     }
     return __toDyn(map)
 }
@@ -7857,10 +7878,21 @@ fun __listItem<E>(l: List<E>, key: Dynamic): Dynamic? {
 }
 
 fun __mapItem<K, V>(m: Map<K, V>, key: Dynamic): Dynamic? {
-    let k = __cast<K>(key)
-    if k == null {
-        return null
+    comptime if K.kind == Nullable {
+        return match __dynElement<K>(key) {
+            Ok(k) -> __mapValue(m, k)
+            Err(_) -> null
+        }
+    } else {
+        let k = __cast<K>(key)
+        if k == null {
+            return null
+        }
+        return __mapValue(m, k)
     }
+}
+
+fun __mapValue<K, V>(m: Map<K, V>, k: K): Dynamic? {
     let v = m.get(k)
     if v == null {
         return null
