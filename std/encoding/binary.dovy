@@ -354,7 +354,7 @@ fun plain<T>(r: BinaryReader): T {
         return __f64FromBits(r.next(8))
     } else if T.name == "f32" {
         return __f32FromBits(r.next(4))
-    } else if T.kind == Value or T.kind == Tuple {
+    } else if T.kind == Value and T.name != "Bytes" and T.name != "Duration" and T.name != "Array" and T.name != "Map" and T.name != "Set" and T.name != "List" or T.kind == Tuple {
         let made: T = T.construct { f -> plain(r) }
         return made
     } else {

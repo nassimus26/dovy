@@ -927,8 +927,6 @@ extend Collector {
         pkgs.pythonModules["$file:$bind"] = PyModule(target, python)
     }
 
-    // Why a package of C bindings does not bind `name`, which its header
-    // declares: the `// - \`name\`: why` lines that end the package.
     // The help for a name of a facade that only Python has (15.10).
     internal fun facadeHelp(pkg: Int): String {
         for f in pkgs.facades.values {
@@ -939,9 +937,15 @@ extend Collector {
         return ""
     }
 
+    // Why a package of C bindings does not bind `name`, which its header
+    // declares: the `// - \`name\`: why` lines that end the package.
     internal fun unboundHelp(pkg: Int, name: String): String {
         if not pkgs.foreignPkgs.contains(pkg) {
             return ""
+        }
+        let facade = facadeHelp(pkg)
+        if facade != "" {
+            return facade
         }
         var first = 0
         while first < pkgs.filePkg.count and pkgs.filePkg[first] != pkg {
