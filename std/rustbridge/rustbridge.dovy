@@ -4,22 +4,136 @@
 // Rust (chapter 15.4): what the bindings `import rust` generates have in
 // common. A crate is called through one static library that Cargo builds
 // for the whole program (the bridge crate), each bound function an
-// `extern "C"` function of it that passes its results in 8-byte slots and
-// gives a status: 0 done, 1 an `Err` (its text and its Rust type in the
-// slots), 2 a panic, caught at the bridge, which fails the calling fiber
-// with the panic's message and where it happened.
+// `extern "C"` function of it. Numbers, texts and lists of numbers are
+// arguments of their own; everything else is written to 8-byte words, on
+// both sides in the same order. A call gives a status: 0 done, 1 an `Err`
+// (its text and its Rust type at slots 0 to 3, the error itself in words
+// at 4), 2 a panic, caught at the bridge, which fails the calling fiber
+// with the panic's message and where it happened, 3 a failure of a Dovy
+// function that Rust called.
+//
+// A Rust value whose contents do not cross is held by a handle: the class
+// its binding generates extends one of the three below, by whether Rust
+// lets its type cross threads. Rust's borrows are checked at the bridge:
+// a view of a part of an object keeps it alive, and changing the object
+// while the view is held fails.
+
+import math.{BigInt}
 
 @Foreign
 unsafe fun malloc(size: c.Size): Ptr<u8>?
 @Foreign
 unsafe fun free(p: Ptr<u8>?)
+@Foreign
+unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun dovy_rt_external(delta: Int)
+@Foreign
+unsafe fun dovyrs_release(h: Int)
+@Foreign
+unsafe fun dovyrs_dup(h: Int)
+@Foreign
+unsafe fun dovyrs_type(h: Int, ret: Ptr<i64>): i32
+@Foreign
+unsafe fun dovyrs_next(h: Int, ret: Ptr<i64>): i32
+@Foreign
+unsafe fun dovyrs_dead(out: Ptr<i64>, cap: Int): Int
+@Foreign
+unsafe fun dovyrs_set_dispatch(f: @Convention(C) (Int, Int, Ptr<i64>, Int, Ptr<i64>) -> i32)
 
 /// An error a Rust function returned (`Err(e)`): the text of its
-/// `Display` (or `Debug`), and its Rust type (`core::num::error::ParseIntError`).
-pub value RustError(pub text: String, pub type: String) : Error {
+/// `Display` (or `Debug`), its Rust type (`core::num::error::ParseIntError`),
+/// and the error itself: an enum to `match` on, an object of the crate, or
+/// a `RustObject` for a type of another crate.
+pub value RustError<E>(pub text: String, pub type: String, pub error: E) : Error {
     pub get message: String = text
     pub fun show(): String = text
 }
+
+/// A Rust value that any fiber may use (`Send` and `Sync`). Rust drops it
+/// when its last Dovy reference goes away.
+pub open shared class RustValue(pub handle: Int) : Closeable {
+    /// Lets go of the Rust value.
+    pub fun close() {
+        let h = handle
+        unsafe { dovyrs_release(h) }
+    }
+
+    /// The value's text (`Display`), or its Rust type.
+    pub open fun show(): String = typeOf(handle)
+}
+
+/// A Rust value that only one fiber uses.
+pub open class LocalRustValue(pub handle: Int) : Closeable {
+    /// Lets go of the Rust value.
+    pub fun close() {
+        let h = handle
+        unsafe { dovyrs_release(h) }
+    }
+
+    /// The value's text (`Display`), or its Rust type.
+    pub open fun show(): String = typeOf(handle)
+}
+
+/// A Rust value that must stay on the thread that made it (not `Send`):
+/// the fiber stays on its carrier while it holds one.
+pub open class PinnedRustValue(pub handle: Int) : Closeable {
+    let pinned: Bool = unsafe { __pinEnter() == 1 }
+
+    /// Lets go of the Rust value.
+    pub fun close() {
+        let h = handle
+        unsafe {
+            dovyrs_release(h)
+            if pinned {
+                __pinLeave()
+            }
+        }
+    }
+
+    /// The value's text (`Display`), or its Rust type.
+    pub open fun show(): String = typeOf(handle)
+}
+
+/// A Rust value of a type the crate takes from another one: to pass back
+/// to Rust, which checks its type.
+pub class RustObject(handle: Int) : LocalRustValue(handle)
+
+/// What a Rust function that gives an `impl Iterator` returns: `for` goes
+/// over it, and `next()` gives each element, then `null`.
+pub class RustIterator<T>(handle: Int, read: (Reader) -> T) : PinnedRustValue(handle), Iterator<T>, Iterable<T> {
+    pub fun next(): T? = unsafe {
+        let s = slots(6)
+        let status = dovyrs_next(handle, s)
+        check(status, s)
+        if status == 1 {
+            freeSlots(s)
+            return null
+        }
+        let r = Reader(s, 0)
+        let v = read(r)
+        r.free()
+        freeSlots(s)
+        v
+    }
+
+    pub fun iterator(): any Iterator<T> = self
+}
+
+fun typeOf(h: Int): String = unsafe {
+    let s = slots(6)
+    check(dovyrs_type(h, s), s)
+    let t = takeString(s, 0)
+    freeSlots(s)
+    t
+}
+
+// ------------------------------------------------ used by the bindings
+
+// Keeps `x` until here: its handle was passed to Rust.
+pub fun alive<T>(x: T) {}
+
+pub fun big(text: String): BigInt = BigInt.parse(text) ?? fail("Rust gave the number $text")
 
 // `count` zeroed slots for a call's results.
 pub unsafe fun slots(count: Int): Ptr<i64> {
@@ -43,9 +157,15 @@ pub unsafe fun freeSlots(s: Ptr<i64>?) {
 }
 
 // After a call: a Rust panic (status 2) fails the calling fiber with the
-// panic's message and where it happened.
+// panic's message and where it happened; a failure of a Dovy function
+// Rust called (3) goes on with its own message.
 pub unsafe fun check(status: i32, s: Ptr<i64>) {
     unsafe {
+        if status == 3 {
+            let text = takeString(s, 0)
+            freeSlots(s)
+            fail(text)
+        }
         if status == 2 {
             let text = takeString(s, 0)
             let at = takeString(s, 2)
@@ -58,16 +178,6 @@ pub unsafe fun check(status: i32, s: Ptr<i64>) {
     }
 }
 
-// The error of a call that returned status 1.
-pub unsafe fun takeError(s: Ptr<i64>): RustError {
-    unsafe {
-        let text = takeString(s, 0)
-        let type = takeString(s, 2)
-        freeSlots(s)
-        return RustError(text, type)
-    }
-}
-
 // The string the bridge wrote at slots `i` and `i + 1` (its bytes and
 // their count), freed once copied.
 pub unsafe fun takeString(s: Ptr<i64>, i: Int): String {
@@ -77,22 +187,360 @@ pub unsafe fun takeString(s: Ptr<i64>, i: Int): String {
             return ""
         }
         let n = s.offset(i + 1).read()
-        var out = String.fromC(p)
-        if out.byteCount != n {
-            // The text holds a zero byte: copy all of it.
-            out = copyBytes(p, n).decodeUtf8() ?? out
-        }
+        let out = textAt(p, n)
         free(p)
         return out
     }
 }
 
-unsafe fun copyBytes(p: Ptr<u8>, n: Int): Bytes {
+// The `n` bytes of text at `p`, after which a zero byte stands.
+unsafe fun textAt(p: Ptr<u8>, n: Int): String {
     unsafe {
+        let out = String.fromC(p)
+        if out.byteCount == n {
+            return out
+        }
+        // The text holds a zero byte: copy all of it.
         var bytes: List<u8> = []
         for j in 0..<n {
             bytes.add(p.offset(j).read())
         }
-        return Bytes.of(bytes)
+        return Bytes.of(bytes).decodeUtf8() ?? out
     }
+}
+
+/// The words a call passes to Rust, or a Dovy function gives it back.
+pub class Writer(answers: Bool = false) {
+    var data: Ptr<i64>? = null
+    var cap: Int = 0
+    pub var count: Int = 0
+
+    pub get at: Ptr<i64>? = data
+
+    // Room for `n` more words.
+    fun room(n: Int): Ptr<i64> = unsafe {
+        let old = data
+        if old != null and count + n <= cap {
+            return old
+        }
+        var size = if cap < 16 { 32 } else { cap * 2 }
+        while size < count + n {
+            size *= 2
+        }
+        let p = (malloc(u64(size * 8)) ?? fail("out of memory for a call to Rust")).cast<i64>()
+        if old != null {
+            _ = memcpy(p.cast<u8>(), old.cast<u8>(), u64(count * 8))
+            freeSlots(old)
+        }
+        data = p
+        cap = size
+        p
+    }
+
+    pub fun int(v: Int) {
+        let p = room(1)
+        unsafe { p.offset(count).write(v) }
+        count += 1
+    }
+
+    pub fun unsigned(v: u64) {
+        let p = room(1)
+        unsafe { p.offset(count).cast<u64>().write(v) }
+        count += 1
+    }
+
+    pub fun float(v: f64) {
+        let p = room(1)
+        unsafe { p.offset(count).cast<f64>().write(v) }
+        count += 1
+    }
+
+    pub fun bool(v: Bool) {
+        int(if v { 1 } else { 0 })
+    }
+
+    pub fun text(v: String) {
+        let n = v.byteCount
+        let words = n / 8 + 1
+        let p = room(words + 1)
+        unsafe {
+            p.offset(count).write(n)
+            if n > 0 {
+                _ = memcpy(p.offset(count + 1).cast<u8>(), v.toC().bytes(), u64(n))
+            }
+        }
+        count += words + 1
+    }
+
+    // The handle of an object; one a Dovy function gives Rust is Rust's.
+    pub fun object(h: Int) {
+        if answers {
+            unsafe { dovyrs_dup(h) }
+        }
+        int(h)
+    }
+
+    pub fun option<T>(v: T?, f: (Writer, T) -> Unit) {
+        if v == null {
+            int(0)
+        } else {
+            int(1)
+            f(self, v)
+        }
+    }
+
+    pub fun list<T>(v: List<T>, f: (Writer, T) -> Unit) {
+        int(v.count)
+        for x in v {
+            f(self, x)
+        }
+    }
+
+    pub fun set<T: Hash + Eq>(v: Set<T>, f: (Writer, T) -> Unit) {
+        int(v.count)
+        for x in v {
+            f(self, x)
+        }
+    }
+
+    pub fun map<K: Hash + Eq, V>(v: Map<K, V>, f: (Writer, K) -> Unit, g: (Writer, V) -> Unit) {
+        int(v.count)
+        for (k, x) in v {
+            f(self, k)
+            g(self, x)
+        }
+    }
+
+    pub fun free() {
+        unsafe { freeSlots(data) }
+        data = null
+    }
+
+    // The words at slots 0 and 1 of `ret`, for Rust to free.
+    pub unsafe fun give(ret: Ptr<i64>) {
+        unsafe {
+            ret.cast<Ptr<i64>?>().write(data)
+            ret.offset(1).write(count)
+        }
+        data = null
+    }
+}
+
+/// The words Rust gives back: their address at slot `i`, their count after.
+pub class Reader(s: Ptr<i64>, i: Int = 0) {
+    let data: Ptr<i64> = unsafe { s.offset(i).cast<Ptr<i64>>().read() }
+    var at: Int = 0
+
+    pub fun int(): Int {
+        let v = unsafe { data.offset(at).read() }
+        at += 1
+        return v
+    }
+
+    pub fun unsigned(): u64 {
+        let v = unsafe { data.offset(at).cast<u64>().read() }
+        at += 1
+        return v
+    }
+
+    pub fun float(): f64 {
+        let v = unsafe { data.offset(at).cast<f64>().read() }
+        at += 1
+        return v
+    }
+
+    pub fun bool(): Bool = int() != 0
+
+    pub fun text(): String {
+        let n = int()
+        let v = unsafe { textAt(data.offset(at).cast<u8>(), n) }
+        at += n / 8 + 1
+        return v
+    }
+
+    pub fun option<T>(f: (Reader) -> T): T? = if int() != 0 { f(self) } else { null }
+
+    pub fun list<T>(f: (Reader) -> T): List<T> {
+        let n = int()
+        var out: List<T> = []
+        for _ in 0..<n {
+            out.add(f(self))
+        }
+        return out
+    }
+
+    pub fun set<T: Hash + Eq>(f: (Reader) -> T): Set<T> {
+        let n = int()
+        var out: Set<T> = Set()
+        for _ in 0..<n {
+            out.add(f(self))
+        }
+        return out
+    }
+
+    pub fun map<K: Hash + Eq, V>(f: (Reader) -> K, g: (Reader) -> V): Map<K, V> {
+        let n = int()
+        var out: Map<K, V> = [:]
+        for _ in 0..<n {
+            let k = f(self)
+            out[k] = g(self)
+        }
+        return out
+    }
+
+    pub fun free() {
+        unsafe { freeSlots(data) }
+    }
+}
+
+// ------------------------------------------------ Dovy functions Rust calls
+
+// A Dovy function Rust calls is known to it by a number. One that Rust may
+// keep, or call from a thread of its own, is a `shared` function and stays
+// in `Callbacks` until Rust drops it; Rust lists the numbers it dropped,
+// and the next registration forgets them. Any other function is lent for
+// one call: it stays in the `Calls` of that call, which only the calling
+// fiber sees, so it may use the variables around it. Rust gives the number,
+// an operation (which method of a trait), and the arguments in words.
+type Callback = (Int, Reader, Writer) -> Unit
+type SharedCallback = shared (Int, Reader, Writer) -> Unit
+
+shared class Callbacks {
+    var next: Int = 1
+    var fns: Map<Int, SharedCallback> = [:]
+
+    pub fun number(): Int {
+        let id = next
+        next += 1
+        return id
+    }
+
+    pub fun add(f: SharedCallback): Int {
+        let id = next
+        next += 1
+        fns[id] = f
+        return id
+    }
+
+    pub fun find(id: Int): SharedCallback? = fns[id]
+
+    pub fun forget(id: Int) {
+        fns.remove(id)
+    }
+
+    pub get live: Int = fns.count
+}
+
+lazy let callbacks: Callbacks = install()
+
+fun install(): Callbacks {
+    unsafe { dovyrs_set_dispatch(dispatch) }
+    return Callbacks()
+}
+
+/// The functions lent to Rust for one call.
+pub class Calls {
+    var fns: Map<Int, Callback> = [:]
+    // The calls this one was made from, whose functions are still lent.
+    let outer: Calls? = LENT.get()
+
+    pub fun add(f: Callback): Int {
+        let id = callbacks.number()
+        fns[id] = f
+        return id
+    }
+
+    pub fun find(id: Int): Callback? = fns[id] ?? outer?.find(id)
+
+    pub fun run(body: () -> i32): i32 {
+        let status = with(LENT.to(self)) { body() }
+        sweep()
+        return status
+    }
+}
+
+lazy let LENT: ContextKey<Calls> = ContextKey<Calls>()
+
+// Keep `f` for Rust, which calls it by the number this gives.
+pub fun register(f: SharedCallback): Int {
+    sweep()
+    return callbacks.add(f)
+}
+
+// Forget the functions Rust dropped.
+fun sweep() {
+    let table = callbacks
+    unsafe {
+        let dead = slots(64)
+        var n = dovyrs_dead(dead, 64)
+        while n > 0 {
+            for i in 0..<n {
+                table.forget(dead.offset(i).read())
+            }
+            n = if n == 64 { dovyrs_dead(dead, 64) } else { 0 }
+        }
+        freeSlots(dead)
+    }
+}
+
+/// How many Dovy functions Rust holds now.
+pub fun liveCallbacks(): Int {
+    sweep()
+    return callbacks.live
+}
+
+fun dispatch(id: Int, op: Int, words: Ptr<i64>, count: Int, ret: Ptr<i64>): i32 {
+    let out = Writer(true)
+    let given = unsafe { slots(2) }
+    unsafe { given.cast<Ptr<i64>>().write(words) }
+    let done = catchFailure({ call(id, op, Reader(given, 0), out) })
+    unsafe { freeSlots(given) }
+    var status = i32(0)
+    if done is Err {
+        let failed = Writer()
+        failed.text(messageOf(done))
+        out.free()
+        unsafe { failed.give(ret) }
+        return i32(2)
+    }
+    unsafe { out.give(ret) }
+    return status
+}
+
+fun messageOf(r: Result<Unit, Failure>): String = match r {
+    Ok(_) -> ""
+    Err(e) -> e.message
+}
+
+fun call(id: Int, op: Int, r: Reader, w: Writer) {
+    let calls = LENT.get()
+    if calls != null {
+        let lent = calls.find(id)
+        if lent != null {
+            let f: Callback = lent
+            f(op, r, w)
+            return
+        }
+    }
+    let kept = callbacks.find(id) ?? fail("Rust called a Dovy function that was lent to it for an earlier call only")
+    kept(op, r, w)
+}
+
+/// The end of a call that runs on a thread of Rust's (an `async fn`): the
+/// calling fiber waits here, and its carrier runs others.
+pub class Wait {
+    let done: Channel<Int> = Channel<Int>(1)
+    pub let id: Int = waiting(done)
+
+    pub fun status(): i32 {
+        let s = done.receive() ?? 2
+        unsafe { dovy_rt_external(-1) }
+        callbacks.forget(id)
+        return i32(s)
+    }
+}
+
+fun waiting(done: Channel<Int>): Int {
+    unsafe { dovy_rt_external(1) }
+    return register({ op, r, w -> done.send(r.int()) })
 }

@@ -6884,6 +6884,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return self.nestedItemPath(outer, nameN)
                 }
             }
+            // `module.Class`, a class of a stubbed Python module (15.3).
+            if fk == Kind.PATH_EXPR {
+                let module = tree.textOf(first)
+                let own = lookupLocal(module) >= 0 or (selfAdt >= 0 and ck.cx.member(selfAdt, module) != null)
+                if not own and ck.cx.lookup(file, module) == null {
+                    let c = ck.cx.pythonClass(file, module, tree.textOf(nameN))
+                    if c != null and c.kind == ITEM_ADT {
+                        return c
+                    }
+                }
+            }
             let pkg = packageBase(first)
             if pkg < 0 {
                 return null
@@ -7771,8 +7782,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 if isFn(ty(c)) or isCFn(ty(c)) {
                     return callValue(c, args, start, end)
                 }
+                // A value of another language may be callable.
+                if isDyn(ty(c)) {
+                    return self.dynCall(c, "__call__", args, start, end)
+                }
                 error(nameAt, "`$name` is a field, not a function", nameAt + name.byteCount)
                 return errorExpr(start, end)
+            }
+            if m.kind == MEMBER_GETTER and isDyn(program.funcs[m.id].ret) {
+                let c = memberOf(recv, name, nameAt, nameAt, nameAt + name.byteCount)
+                return self.dynCall(c, "__call__", args, start, end)
             }
             let adtName = program.adts[adt].name
             if m.kind == MEMBER_STATIC {

@@ -338,6 +338,14 @@ extend Collector {
             qualifier = pkgs.alias(file, tree.textOf(names[0]))
         }
         if names.count == 2 and qualifier < 0 {
+            // `module.Class`, a class of a stubbed Python module (15.3).
+            let py = pkgs.pythonClass(file, tree.textOf(names[0]), tree.textOf(names[1]))
+            if py != null and py.kind == ADT {
+                if tree.child(node, Kind.TYPE_ARGS) >= 0 {
+                    problem(file, tree, node, "a Python class takes no type arguments")
+                }
+                return typeOfItem(file, tree, node, tree.textOf(names[1]), py, TypeArgs(false, []), selfAdt)
+            }
             // `c.Int` and the other C types.
             if tree.textOf(names[0]) == "c" {
                 let found = cType(self, tree.textOf(names[1]))
