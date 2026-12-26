@@ -2902,7 +2902,7 @@ that compares their dumps.
    prints why each other block does not run, `--play FILE` runs one file).
    26 Dec: the playground passes what the compact interpreter does not read
    to the full engine (`dovy script-worker`), which pilot-serve.yml uploads
-   as `cgi-bin/dovy` (the static `dovy`, denied to the web); 94 of 686 site
+   as `cgi-bin/dovy` (the static `dovy`, denied to the web); 102 of 686 site
    blocks run that way (11 before), every block of tutorials 1 to 8. The
    rest are fragments, declarations that print nothing, or need what a
    sandbox does not give (http, sql, gpu, ui, other languages, projects of
