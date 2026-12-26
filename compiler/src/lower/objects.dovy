@@ -760,7 +760,7 @@ extend FnLower {
     internal fun newInstance(adt: Int, t: Type, fields: List<Int>): Val {
         if adt == l.list {
             // `List<T>()`: empty.
-            return Val.Op(intOp(0, MTy.Ptr))
+            return listLit([], t)
         }
         let layout = l.layout(t)
         if l.hir.adts[adt].kind == AdtKind.Class {
