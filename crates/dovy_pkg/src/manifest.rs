@@ -687,7 +687,9 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         Some(t) => {
             let t = t.as_table().ok_or("[python] must be a table, like `[python]` then `version = \"3.13\"`")?;
             if let Some(k) = t.keys().find(|k| *k != "version" && *k != "allow-source" && *k != "installer") {
-                return Err(format!("[python]: unknown key `{k}`; [python] takes `version`, `installer` and `allow-source`"));
+                return Err(format!(
+                    "[python]: unknown key `{k}`; [python] takes `version`, `installer` and `allow-source`"
+                ));
             }
             let version = match t.get("version") {
                 None => None,
@@ -995,9 +997,13 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
         Ok(v.to_string())
     };
     match value {
-        toml::Value::String(v) => {
-            Ok(PyDep { name: key.to_string(), version: checked(v)?, index: None, targets: Vec::new(), extras: Vec::new() })
-        }
+        toml::Value::String(v) => Ok(PyDep {
+            name: key.to_string(),
+            version: checked(v)?,
+            index: None,
+            targets: Vec::new(),
+            extras: Vec::new(),
+        }),
         toml::Value::Table(t) => {
             if let Some(k) = t.keys().find(|k| !["version", "index", "targets", "extras"].contains(&k.as_str())) {
                 return Err(format!(
@@ -1020,7 +1026,9 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
                 Some(v) => v
                     .as_array()
                     .and_then(|a| {
-                        a.iter().map(|v| v.as_str().filter(|e| named(e)).map(str::to_string)).collect::<Option<Vec<_>>>()
+                        a.iter()
+                            .map(|v| v.as_str().filter(|e| named(e)).map(str::to_string))
+                            .collect::<Option<Vec<_>>>()
                     })
                     .ok_or_else(wrong_extras)?,
             };

@@ -55,4 +55,5 @@ fun main() {
     print(catchFailure({ copy.title }).err()?.message ?? "no failure")
     more()
     buses()
+    wide()
 }

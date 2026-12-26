@@ -20,6 +20,7 @@
 //! the same for the compiler written in Dovy.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -463,7 +464,10 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let shown = unit.files[first].display.clone();
     let wrap = |e: String| format!("{shown}: `import rust`: {e}");
     let triple = crate::targets::current();
-    if crate::targets::msvc(triple) || triple.contains("windows") || triple.contains("wasm") || (triple.contains("apple") && !(cfg!(target_os = "macos") && triple.contains("darwin")))
+    if crate::targets::msvc(triple)
+        || triple.contains("windows")
+        || triple.contains("wasm")
+        || (triple.contains("apple") && !(cfg!(target_os = "macos") && triple.contains("darwin")))
     {
         return Err(wrap(format!(
             "Rust crates are not linked into programs for `{triple}` yet: this release links them for Linux, the BSDs and, on a Mac, macOS (chapter 15.4)"
@@ -598,8 +602,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         }
         // The bindings and the bridge's code.
         let gen_exe = generator(&tc, &gen_dir).map_err(wrap)?;
-        let mut generator = Command::new(&gen_exe);
-        generator.arg("-out").arg(&dir);
+        let mut args: Vec<OsString> = vec!["-out".into(), dir.clone().into()];
         for (t, p) in &wanted {
             let key = &crate_of[t];
             // In Rust code the crate goes by its key in [rust-dependencies].
@@ -607,14 +610,19 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
                 Some((_, rest)) => format!("{}::{rest}", crate_name(key)),
                 None => crate_name(key),
             };
-            generator.arg(format!("{rust_path}={p}={}", docs[key].display()));
+            args.push(format!("{rust_path}={p}={}", docs[key].display()).into());
         }
         for (c, t) in &listed {
-            generator.arg("-instance").arg(format!("{c}={t}"));
+            args.extend(["-instance".into(), format!("{c}={t}").into()]);
         }
-        run(&mut generator, "the Rust bridge generator").map_err(wrap)?;
-        let code = std::fs::read_to_string(dir.join("lib.rs")).map_err(|e| wrap(format!("cannot read lib.rs: {e}")))?;
-        write_if_changed(&lib_rs, &code)?;
+        let generate = |more: &[OsString]| -> Result<String, String> {
+            run(Command::new(&gen_exe).args(&args).args(more), "the Rust bridge generator").map_err(wrap)?;
+            let code =
+                std::fs::read_to_string(dir.join("lib.rs")).map_err(|e| wrap(format!("cannot read lib.rs: {e}")))?;
+            write_if_changed(&lib_rs, &code)?;
+            Ok(code)
+        };
+        let mut code = generate(&[])?;
         // The bridge, as a static library. Without colors, whatever
         // `CARGO_TERM_COLOR` says: a line of the output is read below.
         let mut c = cargo_cmd(&["rustc", "--color", "never", "--locked", "--release", "--lib"]);
@@ -622,7 +630,24 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             c.args(["--target", triple]);
         }
         c.args(["--", "--print", "native-static-libs"]);
-        let out = c.output().map_err(|e| wrap(format!("cannot run cargo: {e}")))?;
+        let mut out = c.output().map_err(|e| wrap(format!("cannot run cargo: {e}")))?;
+        // A function whose call Rust refuses is left out, and listed with
+        // those not bound: one of them never costs the whole crate. The
+        // compiler finds some errors only once others are gone.
+        for _ in 0..8 {
+            if out.status.success() {
+                break;
+            }
+            let errors = dir.join("errors.txt");
+            std::fs::write(&errors, &out.stderr)
+                .map_err(|e| wrap(format!("cannot write {}: {e}", errors.display())))?;
+            let next = generate(&["-refused".into(), errors.into()])?;
+            if next == code {
+                break;
+            }
+            code = next;
+            out = c.output().map_err(|e| wrap(format!("cannot run cargo: {e}")))?;
+        }
         let err = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
             return Err(wrap(format!("building the Rust crates failed:\n{}", err.trim_end())));

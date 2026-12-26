@@ -709,7 +709,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             Err(e) -> return Err("$wrap$e")
             else -> {}
         }
-        let code = match fs.readText(joinPath(dir, "lib.rs")) {
+        var code = match fs.readText(joinPath(dir, "lib.rs")) {
             Ok(c) -> c
             Err(e) -> return Err("${wrap}cannot read lib.rs: ${e.message}")
         }
@@ -722,9 +722,39 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
         }
         buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs"])
         let (prog, all) = tc.command(tc.cargo, buildArgs)
-        let built = match os.run(prog, all, dir = bridge, env = env) {
+        var built = match os.run(prog, all, dir = bridge, env = env) {
             Ok(o) -> o
             Err(e) -> return Err("${wrap}cannot run cargo: ${e.message}")
+        }
+        // A function whose call Rust refuses is left out, and listed with
+        // those not bound: one of them never costs the whole crate. The
+        // compiler finds some errors only once others are gone.
+        for _ in 0..<8 {
+            if built.success {
+                break
+            }
+            let errors = joinPath(dir, "errors.txt")
+            match fs.writeText(errors, built.stderr) {
+                Err(e) -> return Err("${wrap}cannot write $errors: ${e.message}")
+                else -> {}
+            }
+            match rsRun(genExe, rsCat(genArgs, ["-refused", errors]), "", [:], "the Rust bridge generator") {
+                Err(e) -> return Err("$wrap$e")
+                else -> {}
+            }
+            let next = match fs.readText(joinPath(dir, "lib.rs")) {
+                Ok(c) -> c
+                Err(e) -> return Err("${wrap}cannot read lib.rs: ${e.message}")
+            }
+            if next == code {
+                break
+            }
+            code = next
+            rsWriteIfChanged(libRs, code)?
+            built = match os.run(prog, all, dir = bridge, env = env) {
+                Ok(o) -> o
+                Err(e) -> return Err("${wrap}cannot run cargo: ${e.message}")
+            }
         }
         if not built.success {
             return Err("${wrap}building the Rust crates failed:\n${built.stderr.trimEnd()}")

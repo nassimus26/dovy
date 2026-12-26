@@ -86,7 +86,11 @@ pub struct Note {
 
 impl Note {
     pub fn new(title: &str) -> Result<Note, NoteError> {
-        if title.is_empty() { Err(NoteError::Empty) } else { Ok(Note { title: title.into(), stars: 0, tags: vec![] }) }
+        if title.is_empty() {
+            Err(NoteError::Empty)
+        } else {
+            Ok(Note { title: title.into(), stars: 0, tags: vec![] })
+        }
     }
     /// Adds a tag.
     pub fn tag(&mut self, tag: &str) -> &mut Self {
@@ -101,7 +105,11 @@ impl Note {
         &self.tags
     }
     pub fn check(&self) -> Result<usize, NoteError> {
-        if self.tags.len() > MAX_TAGS { Err(NoteError::TooManyTags(self.tags.len())) } else { Ok(self.tags.len()) }
+        if self.tags.len() > MAX_TAGS {
+            Err(NoteError::TooManyTags(self.tags.len()))
+        } else {
+            Ok(self.tags.len())
+        }
     }
     pub fn longest(&self) -> Option<&str> {
         self.tags.iter().map(|s| s.as_str()).max_by_key(|s| s.len())
@@ -290,7 +298,11 @@ pub fn grow(s: Shape) -> Shape {
     }
 }
 pub fn level(n: i32) -> Level {
-    if n > 5 { Level::High } else { Level::Low }
+    if n > 5 {
+        Level::High
+    } else {
+        Level::Low
+    }
 }
 pub fn wide(a: u64, b: i8) -> i128 {
     a as i128 * b as i128
@@ -342,7 +354,11 @@ pub fn read(p: &str) -> Result<String, std::io::Error> {
     std::fs::read_to_string(p)
 }
 pub fn boxed(n: i32) -> Result<i32, Box<dyn std::error::Error>> {
-    if n < 0 { Err("negative".into()) } else { Ok(n) }
+    if n < 0 {
+        Err("negative".into())
+    } else {
+        Ok(n)
+    }
 }
 pub fn kind(e: &std::io::Error) -> String {
     format!("{:?}", e.kind())
@@ -386,3 +402,143 @@ impl Drop for Bus {
         ALIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
+
+/// What a pattern borrows.
+pub struct Pieces<'a>(&'a str);
+
+/// Borrows by its argument only.
+pub struct Later<I> {
+    pieces: I,
+}
+
+impl<'a> Later<Pieces<'a>> {
+    pub fn text(&self) -> String {
+        format!("[{}]", self.pieces.0)
+    }
+}
+
+pub fn pieces(pattern: &str) -> Later<Pieces<'_>> {
+    Later { pieces: Pieces(pattern) }
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for str {}
+    impl Sealed for usize {}
+    impl<T: Sealed + ?Sized> Sealed for &T {}
+}
+
+/// Only this crate implements it.
+pub trait Place: sealed::Sealed {
+    #[doc(hidden)]
+    fn at(&self) -> usize;
+}
+
+impl Place for str {
+    fn at(&self) -> usize {
+        self.len()
+    }
+}
+
+impl Place for usize {
+    fn at(&self) -> usize {
+        *self
+    }
+}
+
+impl<T: Place + ?Sized> Place for &T {
+    fn at(&self) -> usize {
+        (**self).at()
+    }
+}
+
+pub fn place<P: Place>(p: P) -> usize {
+    p.at()
+}
+
+/// Joins what can be read as text.
+pub fn glue<I, S>(all: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    all.into_iter().map(|s| s.as_ref().to_string()).collect::<Vec<_>>().join("+")
+}
+
+/// A map of its own.
+#[derive(Default)]
+pub struct Table<K, V> {
+    all: std::collections::HashMap<K, V>,
+}
+
+pub type Ages = Table<String, i64>;
+
+impl<K: std::hash::Hash + Eq, V> Table<K, V> {
+    pub fn new() -> Self {
+        Table { all: std::collections::HashMap::new() }
+    }
+    pub fn set(&mut self, k: K, v: V) {
+        self.all.insert(k, v);
+    }
+    pub fn get<Q>(&self, k: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        self.all.get(k)
+    }
+}
+
+pub trait Zone {
+    type Offset;
+    fn offset(&self) -> Self::Offset;
+}
+
+#[derive(Clone, Copy)]
+pub struct Utc;
+
+impl Zone for Utc {
+    type Offset = i32;
+    fn offset(&self) -> i32 {
+        0
+    }
+}
+
+pub struct Moment<Z: Zone> {
+    zone: Z,
+}
+
+pub type UtcMoment = Moment<Utc>;
+
+impl<Z: Zone> Moment<Z> {
+    pub fn offset(&self) -> Z::Offset {
+        self.zone.offset()
+    }
+}
+
+pub fn now() -> Moment<Utc> {
+    Moment { zone: Utc }
+}
+
+pub trait Marked {}
+
+/// Rust refuses the bridge's call, which gives an `i64`.
+pub fn marked(n: impl Into<i64> + Marked) -> i64 {
+    n.into()
+}
+
+/// Gives itself inside itself.
+pub trait Reuse {
+    fn by_ref(&mut self) -> By<'_, Self>
+    where
+        Self: Sized,
+    {
+        By(self)
+    }
+}
+
+pub struct By<'a, R: ?Sized>(&'a mut R);
+
+impl<R: Reuse + ?Sized> Reuse for By<'_, R> {}
+
+impl Reuse for Utc {}

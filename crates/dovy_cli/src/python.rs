@@ -494,8 +494,7 @@ pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> 
     let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
     let missing = || format!("`{name}` is not a Python dependency");
     let table = doc.get_mut("python-dependencies").and_then(|t| t.as_table_like_mut()).ok_or_else(missing)?;
-    let key =
-        table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == normalize(name)).ok_or_else(missing)?;
+    let key = table.iter().map(|(k, _)| k.to_string()).find(|k| normalize(k) == normalize(name)).ok_or_else(missing)?;
     table.remove(&key);
     let names = |root: &Path| -> Result<Vec<String>, String> {
         let foreign = dovy_pkg::lock::parse_foreign(&crate::lockfile::read(root).unwrap_or_default())?;
@@ -707,14 +706,22 @@ const UV_ARCHIVES: &[(&str, &str, &str)] = &[
         "uv-aarch64-unknown-linux-musl",
         "b2e6fd5c9810c7a510850c23d53b673c46c38cbdf88c20c20a4e2f2fcc6c699c",
     ),
-    ("linux-x64-musl", "uv-x86_64-unknown-linux-musl", "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08"),
+    (
+        "linux-x64-musl",
+        "uv-x86_64-unknown-linux-musl",
+        "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08",
+    ),
 ];
 
 /// The uv that resolves and installs `wanted`, fetched once into `dovy`'s
 /// cache; none when pip does it: with `installer = "pip"`, on a machine uv
 /// has no `.tar.gz` for (Windows), and, while uv is not in the cache, when
 /// nothing else needs the network (`--offline`, packages of a local index).
-fn uv(config: &dovy_pkg::manifest::PythonConfig, wanted: &[PyDep], opts: &DepOptions) -> Result<Option<PathBuf>, String> {
+fn uv(
+    config: &dovy_pkg::manifest::PythonConfig,
+    wanted: &[PyDep],
+    opts: &DepOptions,
+) -> Result<Option<PathBuf>, String> {
     if config.pip {
         return Ok(None);
     }
@@ -750,7 +757,16 @@ fn uv_command(uv: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(uv);
     cmd.args(["--no-config", "--quiet", "--no-python-downloads", "--cache-dir"]);
     cmd.arg(dovy_pkg::resolve::dovy_home().join("cache").join("uv")).args(args);
-    for k in ["VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "PYTHONHOME", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_DEFAULT_INDEX"] {
+    for k in [
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "UV_INDEX_URL",
+        "UV_EXTRA_INDEX_URL",
+        "UV_INDEX",
+        "UV_DEFAULT_INDEX",
+    ] {
         cmd.env_remove(k);
     }
     cmd
@@ -823,7 +839,8 @@ fn uv_resolve(
         let (from, file) = url.rsplit_once('/').unwrap_or(("", url));
         // A local index is named as the manifest names it.
         let local = wanted.iter().filter_map(|d| d.index.as_deref()).find(|i| {
-            i.strip_prefix("file://").is_some_and(|i| from.trim_start_matches("file://").ends_with(i.trim_end_matches('/')))
+            i.strip_prefix("file://")
+                .is_some_and(|i| from.trim_start_matches("file://").ends_with(i.trim_end_matches('/')))
         });
         let source = match local {
             Some(i) => i.trim_end_matches('/').to_string(),

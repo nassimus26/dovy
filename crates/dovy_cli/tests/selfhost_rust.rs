@@ -28,7 +28,8 @@ fn root() -> PathBuf {
 
 fn have_cargo() -> bool {
     Command::new("cargo").arg("-V").output().is_ok_and(|o| o.status.success())
-        && (cfg!(target_os = "macos") || Command::new("objcopy").arg("--version").output().is_ok_and(|o| o.status.success()))
+        && (cfg!(target_os = "macos")
+            || Command::new("objcopy").arg("--version").output().is_ok_and(|o| o.status.success()))
 }
 
 /// `compiler/` built with this compiler, once per run.
@@ -280,7 +281,11 @@ fn both_compilers_call_rust() {
     assert_eq!(seen[0], seen[1], "the bindings and lock files of dovy, then dovyc");
     let (binding, geo, lock) = &seen[0];
     assert!(binding.contains("/// Adds two numbers.\npub fun add(a: Int, b: Int): Int = unsafe {"), "{binding}");
-    assert!(binding.contains("pub fun parse(s: String): Result<i32, rustbridge.RustError<rustbridge.RustObject>> = unsafe {"), "{binding}");
+    assert!(
+        binding
+            .contains("pub fun parse(s: String): Result<i32, rustbridge.RustError<rustbridge.RustObject>> = unsafe {"),
+        "{binding}"
+    );
     assert!(binding.contains("// Not bound yet:\n// - `raw`: the Rust type `a raw pointer`\n"), "{binding}");
     assert!(geo.contains("/// The area of a rectangle.\npub fun area(w: f64, h: f64): f64 = unsafe {"), "{geo}");
     assert!(
@@ -318,6 +323,7 @@ fn both_compilers_bind_types_traits_and_functions() {
                 ("src/main.dovy", include_str!("rustkit/app/main.dovy")),
                 ("src/more.dovy", include_str!("rustkit/app/more.dovy")),
                 ("src/bus.dovy", include_str!("rustkit/app/bus.dovy")),
+                ("src/wide.dovy", include_str!("rustkit/app/wide.dovy")),
             ],
         );
         for mode in ["dev", "release"] {
@@ -336,11 +342,15 @@ fn both_compilers_bind_types_traits_and_functions() {
     }
     assert_eq!(seen[0], seen[1], "the bindings of dovy, then dovyc");
     let unbound = seen[0].split("// Not bound yet:\n").nth(1).unwrap_or("");
-    assert_eq!(
-        unbound,
-        "// - `Stack`: a generic type (its `T` is not known here)\n\
-         // - `largest`: a generic function: name the types it is used with in [rust-instances] (its `T`)\n"
-    );
+    for line in [
+        "// - `Place`: the trait `Place`, which needs `Sealed`\n",
+        "// - `By_By_Utc.by_ref`: `By` inside itself, again and again\n",
+        "// - `largest`: a generic function: name the types it is used with in [rust-instances] (its `T`)\n",
+        // The one that the Rust compiler refuses costs no other.
+        "// - `marked`: the Rust compiler refuses the call: the trait bound `i64: Marked` is not satisfied\n",
+    ] {
+        assert!(unbound.contains(line), "{line}{unbound}");
+    }
 }
 
 /// What `import rust` refuses: a crate the manifest does not name, and a
@@ -372,10 +382,7 @@ fn both_compilers_refuse_what_rust_cannot_give() {
                     "other/dovy.toml",
                     "[package]\nname = \"other\"\nversion = \"0.1.0\"\n\n[rust-dependencies]\ntextkit = { path = \"../crates/textkit\" }\n",
                 ),
-                (
-                    "other/src/main.dovy",
-                    "import rust \"textkit\"\n\nfun main() {\n    print(textkit.raw(1))\n}\n",
-                ),
+                ("other/src/main.dovy", "import rust \"textkit\"\n\nfun main() {\n    print(textkit.raw(1))\n}\n"),
             ],
         );
         let missing = compiler(side, &dovyc, &runtime, &app, &["build", "."]);
@@ -392,7 +399,9 @@ fn both_compilers_refuse_what_rust_cannot_give() {
     );
     assert!(unbound.contains("`raw`"), "{unbound}");
     assert!(
-        unbound.contains("help: the crate declares it, but it is not bound yet: the Rust type `a raw pointer` (chapter 15.4)"),
+        unbound.contains(
+            "help: the crate declares it, but it is not bound yet: the Rust type `a raw pointer` (chapter 15.4)"
+        ),
         "{unbound}"
     );
 }

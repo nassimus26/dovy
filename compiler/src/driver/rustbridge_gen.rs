@@ -353,7 +353,10 @@ fn subst(t: &Json, env: &BTreeMap<String, Json>) -> Json {
     if let Some(("qualified_path", q)) = t.variant() {
         let of = q.get("self_type").map(show).unwrap_or_default();
         let name = q.get("name").and_then(Json::str).unwrap_or("");
-        return env.get(&format!("{of}::{name}")).cloned().unwrap_or_else(|| t.clone());
+        if let Some(known) = env.get(&format!("{of}::{name}")) {
+            return known.clone();
+        }
+        // `Tz::Offset`, whose `Tz` is known: `project` finds the rest.
     }
     match t {
         Json::Arr(a) => Json::Arr(a.iter().map(|x| subst(x, env)).collect()),
@@ -416,11 +419,10 @@ fn written(text: &str, known: &dyn Fn(&str) -> Option<Json>) -> Result<Json, Str
 
 /// Dovy's keywords, which a Rust name may be: such a name gets a `_`.
 const KEYWORDS: &[&str] = &[
-    "and", "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "do", "else", "enum", "extends", "false",
-    "for", "fun", "get", "if", "impl", "import", "in", "inout", "interface", "internal", "is", "let", "lazy", "match", "mut", "not", "null",
-    "object", "open", "or", "override", "package", "private", "protected", "pub", "return", "seq", "self", "set", "shared", "static",
-    "super", "then", "this", "throw", "trait", "true", "try", "type", "unsafe", "use", "value", "var", "when", "where", "while", "with",
-    "yield",
+    "and", "as", "assert", "async", "await", "break", "class", "const", "continue", "else", "enum", "extend",
+    "false", "for", "fun", "if", "import", "in", "inout", "internal", "is", "let", "match", "mut", "not", "null",
+    "or", "override", "protected", "pub", "return", "self", "static", "super", "then", "trait", "true", "unsafe",
+    "var", "weak", "where", "while",
 ];
 
 fn dovy_name(name: &str) -> String {
@@ -676,6 +678,27 @@ fn bounds_of(bounds: &[Json]) -> (Vec<Bound<'_>>, bool) {
     (out, kept)
 }
 
+/// Whether `t` names the type parameter `name`.
+fn mentions(t: &Json, name: &str) -> bool {
+    match t {
+        Json::Arr(items) => items.iter().any(|x| mentions(x, name)),
+        Json::Obj(fields) => fields.iter().any(|(k, x)| (k == "generic" && x.str() == Some(name)) || mentions(x, name)),
+        _ => false,
+    }
+}
+
+/// How many times the type `id` holds itself in `t`, one in the other.
+fn nested(t: &Json, id: &str) -> usize {
+    match t {
+        Json::Arr(items) => items.iter().map(|x| nested(x, id)).max().unwrap_or(0),
+        Json::Obj(fields) => {
+            let here = t.get("path").is_some() && t.get("id").is_some_and(|i| i.id() == id);
+            usize::from(here) + fields.iter().map(|(_, x)| nested(x, id)).max().unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
 /// Whether a type holds a reference that must never end (`&'static str`).
 /// The `'static` of a function or a trait object only says that Rust may
 /// keep it.
@@ -750,6 +773,8 @@ struct Gen {
     traits: Vec<Trait>,
     rust: String,
     count: usize,
+    /// The bridge functions `rustc` refused, with its words: not bound.
+    refused: BTreeMap<String, String>,
     /// Each package's Dovy text: aliases, functions, types, C functions.
     out: BTreeMap<String, Package>,
     helpers: String,
@@ -1161,6 +1186,11 @@ impl Gen {
         let (_, body) = it.get("inner").and_then(Json::variant).ok_or("not a type")?;
         let env = self.env(body, args)?;
         let name = it.get("name").and_then(Json::str).unwrap_or("").to_string();
+        // `fn by_ref(&mut self) -> ByRef<Self>` gives a type inside itself
+        // for as long as it is asked.
+        if args.iter().any(|a| nested(a, id) > 1) {
+            return Err(format!("`{name}` inside itself, again and again"));
+        }
         let Some(path) = self.docs[d].public.get(id).cloned() else {
             return Err(format!("`{name}`, a type the crate keeps private"));
         };
@@ -1182,8 +1212,8 @@ impl Gen {
             dovy = format!("{parent}_{dovy}");
         }
         taken.push(dovy.clone());
-        let lifetimes =
-            list(body.get("generics").and_then(|g| g.get("params"))).iter().any(|p| p.get("kind").is_some_and(|k| k.get("lifetime").is_some()));
+        // `DelayedFormat<StrftimeItems<'a>>` borrows too, by its argument.
+        let lifetimes = has_lifetimes(body) || args.iter().any(|a| self.borrows(d, a));
         let auto = |g: &Self, n: &str| g.has_impl(d, body, n);
         let (send, sync, copy) = (auto(self, "Send"), auto(self, "Sync"), auto(self, "Copy"));
         let held_arg = args.iter().any(|a| self.local(d, a));
@@ -1281,6 +1311,20 @@ impl Gen {
                 if args.is_empty() { Ok(path) } else { Ok(format!("{path}<{}>", all(args)?)) }
             }
             _ => no(t),
+        }
+    }
+
+    /// Whether a value of the type `t` may hold a reference: to a type
+    /// argument of a class, what it was made from must outlive it.
+    fn borrows(&self, d: usize, t: &Json) -> bool {
+        match t {
+            Json::Arr(a) => a.iter().any(|x| self.borrows(d, x)),
+            Json::Obj(o) => {
+                let named = t.get("path").and(t.get("id")).and_then(|id| self.docs[d].item(&id.id()));
+                let declared = named.and_then(|it| it.get("inner")).and_then(Json::variant).is_some_and(|(_, b)| has_lifetimes(b));
+                declared || o.iter().any(|(k, x)| k == "borrowed_ref" || (k == "lifetime" && x.str().is_some()) || self.borrows(d, x))
+            }
+            _ => false,
         }
     }
 
@@ -1739,7 +1783,25 @@ impl Gen {
     /// an object that implements it.
     fn generic_env(&mut self, d: usize, generics: &Json, env: &mut BTreeMap<String, Json>) -> Result<(), String> {
         let wheres = list(generics.get("where_predicates")).to_vec();
-        for g in list(generics.get("params")) {
+        // `fn new<I, S>(all: I) where I: IntoIterator<Item = S>, S: AsRef<str>`:
+        // `S` first, since `I` names it.
+        let mut params = list(generics.get("params")).to_vec();
+        let mut ordered = Vec::new();
+        while !params.is_empty() {
+            let free = params.iter().position(|g| {
+                let name = g.get("name").and_then(Json::str).unwrap_or("");
+                !params.iter().any(|o| {
+                    let other = o.get("name").and_then(Json::str).unwrap_or("");
+                    other != name
+                        && (mentions(g, other)
+                            || wheres.iter().filter_map(|w| w.get("bound_predicate")).any(|p| {
+                                p.get("type").is_some_and(|t| show(t) == name) && p.get("bounds").is_some_and(|b| mentions(b, other))
+                            }))
+                })
+            });
+            ordered.push(params.remove(free.unwrap_or(0)));
+        }
+        for g in &ordered {
             let Some(t) = g.get("kind").and_then(|k| k.get("type")) else {
                 if g.get("kind").and_then(|k| k.get("const")).is_some() {
                     return Err("a function with a constant parameter".into());
@@ -1757,6 +1819,18 @@ impl Gen {
                 }
             }
             let bounds = subst(&Json::Arr(bounds), env);
+            // `get<Q>(&self, key: &Q) where K: Borrow<Q>`: a key as Dovy
+            // gives it, text for a `String`.
+            let key = wheres.iter().filter_map(|w| w.get("bound_predicate")).find_map(|p| {
+                let (all, _) = bounds_of(list(p.get("bounds")));
+                let borrows = all.iter().any(|b| b.trait_path == "Borrow" && type_args(b.node).first().is_some_and(|t| show(t) == name));
+                borrows.then(|| subst(p.get("type").unwrap_or(&Json::Null), env))
+            });
+            if let Some(k) = key.filter(|k| k.get("generic").is_none()) {
+                let k = if show(&k) == "String" { one("primitive", Json::Str("str".into())) } else { k };
+                env.insert(name, k);
+                continue;
+            }
             match self.bound_type(d, bounds.arr()) {
                 Some(t) => {
                     env.insert(name, t);
@@ -1767,7 +1841,7 @@ impl Gen {
         Ok(())
     }
 
-    fn bound_type(&self, d: usize, bounds: &[Json]) -> Option<Json> {
+    fn bound_type(&mut self, d: usize, bounds: &[Json]) -> Option<Json> {
         let (bounds, kept) = bounds_of(bounds);
         let text = || one("primitive", Json::Str("str".into()));
         for b in &bounds {
@@ -1781,15 +1855,54 @@ impl Gen {
                 ("Into", [x]) => return Some(x.clone()),
                 ("ToString" | "Display", _) => return Some(named("String", vec![])),
                 ("IntoIterator" | "Iterator", _) => return Some(named("Vec", vec![assoc(b.node, "Item")?])),
-                _ if self.docs[d].item(&b.trait_id).is_some() => return Some(one("dovy_dyn", Json::Str(b.trait_id.clone()))),
+                _ if self.docs[d].item(&b.trait_id).is_some() => {
+                    // A trait that Dovy cannot implement is given as the
+                    // text it is implemented for (`Replacer` for `&str`).
+                    let closed = self.trait_of(d, &b.trait_id).is_none_or(|i| self.traits[i].closed.is_some());
+                    if closed && self.text_implements(d, &b.trait_id) {
+                        return Some(borrowed(text()));
+                    }
+                    return Some(one("dovy_dyn", Json::Str(b.trait_id.clone())));
+                }
                 _ => {}
             }
         }
         None
     }
 
+    /// `<Utc as TimeZone>::Offset` becomes what the implementation says.
+    fn project(&self, d: usize, t: &Json) -> Json {
+        if let Some(("qualified_path", q)) = t.variant() {
+            let of = q.get("self_type").and_then(|t| t.get("resolved_path"));
+            let name = q.get("name").and_then(Json::str).unwrap_or("");
+            let found = of.and_then(|rp| {
+                let id = rp.get("id")?.id();
+                let args: Vec<Json> = type_args(rp).into_iter().cloned().collect();
+                let (_, body) = self.docs[d].item(&id)?.get("inner")?.variant()?;
+                let outer = BTreeMap::from([("Self".to_string(), q.get("self_type")?.clone())]);
+                self.impls(d, body).iter().find_map(|(_, i)| self.impl_env(d, i, &outer, &args)?.remove(&format!("Self::{name}")))
+            });
+            return found.unwrap_or_else(|| t.clone());
+        }
+        match t {
+            Json::Arr(a) => Json::Arr(a.iter().map(|x| self.project(d, x)).collect()),
+            Json::Obj(o) => Json::Obj(o.iter().map(|(k, v)| (k.clone(), self.project(d, v))).collect()),
+            t => t.clone(),
+        }
+    }
+
+    /// Whether a trait of the crate is implemented for `&str`.
+    fn text_implements(&self, d: usize, id: &str) -> bool {
+        let Some(t) = self.docs[d].item(id).and_then(|it| it.get("inner")).and_then(|i| i.get("trait")) else { return false };
+        list(t.get("implementations").or_else(|| t.get("implementors")))
+            .iter()
+            .filter_map(|i| self.docs[d].item(&i.id()))
+            .filter_map(|i| i.get("inner")?.get("impl")?.get("for"))
+            .any(|t| ["str", "&str"].contains(&show(t).as_str()))
+    }
+
     /// `impl Trait` parameters become the types `bound_type` gives.
-    fn param_impls(&self, d: usize, t: &Json) -> Json {
+    fn param_impls(&mut self, d: usize, t: &Json) -> Json {
         if let Some(("impl_trait", b)) = t.variant() {
             return self.bound_type(d, b.arr()).unwrap_or_else(|| t.clone());
         }
@@ -1825,7 +1938,9 @@ impl Gen {
             if lives_forever(pt) {
                 return Err(format!("the Rust type `{}`, which must live forever", show(pt)));
             }
-            let t = self.param_impls(d, &subst(pt, &env));
+            let t = subst(pt, &env);
+            let t = self.project(d, &t);
+            let t = self.param_impls(d, &t);
             let t = self.ty(d, &t)?;
             if matches!(t, Ty::Iter(_) | Ty::Result(..) | Ty::Unit) {
                 return Err(format!("the Rust type `{}`", show(pt)));
@@ -1844,7 +1959,7 @@ impl Gen {
             None => Ty::Unit,
             Some(o) => {
                 let same = recv == Recv::Mut && o.get("borrowed_ref").and_then(|r| r.get("type")).is_some_and(|t| show(t) == "Self");
-                let t = subst(o, &env);
+                let t = self.project(d, &subst(o, &env));
                 match self.ty(d, &t)? {
                     Ty::Ref(h, true) if same && matches!(*h, Ty::Handle(_)) => Ty::This,
                     Ty::Fun { .. } | Ty::Dyn(..) => return Err(format!("the Rust type `{}`", show(o))),
@@ -1900,6 +2015,12 @@ impl Gen {
     fn emit(&mut self, f: &Func, owner: Option<usize>, package: &str) -> String {
         let sym = format!("dovyrs_{}_{}", package.trim_start_matches('_'), self.count);
         self.count += 1;
+        if let Some(why) = self.refused.get(&sym) {
+            let shown = owner.map(|k| format!("{}.", self.kinds[k].name)).unwrap_or_default() + &f.name;
+            let why = why.clone();
+            self.out.entry(package.to_string()).or_default().unbound.push((shown, why));
+            return String::new();
+        }
         let ind = if owner.is_some() { "    " } else { "" };
         let self_ty = owner.map(|k| if self.kinds[k].shape == Shape::Handle { Ty::Handle(k) } else { Ty::Value(k) });
         let mut all: Vec<(String, Ty)> = Vec::new();
@@ -2584,7 +2705,8 @@ impl Gen {
                 replaces: false,
             };
             // `&mut` of a handle's field would keep the owner busy: views.
-            let life = if self.kinds[k].lifetimes { "<'_>" } else { "" };
+            // The lifetime can only be left out of a type written whole.
+            let life = if self.kinds[k].lifetimes && !rust.ends_with('>') { "<'_>" } else { "" };
             let get = func(format!("rsGet_{field}"), format!("(|v: &{rust}{life}| dovy_ref(&v.{field}))"), Recv::Ref, vec![], Ty::Ref(Box::new(t.clone()), false));
             out.push_str(&private(&self.emit(&get, Some(k), &package)));
             out.push('\n');
@@ -2660,6 +2782,11 @@ fn names_lifetime(t: &Json) -> bool {
     }
 }
 
+/// Whether a type is declared with lifetimes of its own.
+fn has_lifetimes(body: &Json) -> bool {
+    list(body.get("generics").and_then(|g| g.get("params"))).iter().any(|p| p.get("kind").is_some_and(|k| k.get("lifetime").is_some()))
+}
+
 /// Rust statements writing the plain result `v` at slot `i` of `ret`.
 fn put_slots(v: &str, t: &Ty, i: usize) -> String {
     match t {
@@ -2703,7 +2830,7 @@ fn take_slots(v: &str, t: &Ty, i: usize) -> String {
 /// What every bridge needs: slots, strings, panics caught.
 const PRELUDE: &str = r#"// Generated by the bridge generator of `import rust` (chapter 15.4).
 // Do not edit: it is made again when the crates or their uses change.
-#![allow(unused_unsafe, unused_mut, unused_variables, unused_parens, dead_code, clippy::all, non_snake_case)]
+#![allow(warnings, clippy::all)]
 
 extern "C" {
     fn malloc(n: usize) -> *mut std::ffi::c_void;
@@ -3453,14 +3580,56 @@ fn dovy_async(id: i64, f: impl FnOnce() -> i32) {
 }
 "#;
 
+/// The bridge functions left out: those that `rustc`'s messages in the
+/// file `errors` name, by the lines of the `lib.rs` written last, and those
+/// of the times before, kept in `refused.txt`.
+fn refused(out: &str, errors: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+    let kept = format!("{out}/refused.txt");
+    let Some(errors) = errors else {
+        let _ = std::fs::remove_file(&kept);
+        return Ok(BTreeMap::new());
+    };
+    let read = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("cannot read {p}: {e}"));
+    let before = std::fs::read_to_string(&kept).unwrap_or_default();
+    let mut all: BTreeMap<String, String> =
+        before.lines().filter_map(|l| l.split_once(' ')).map(|(s, w)| (s.to_string(), w.to_string())).collect();
+    let code = read(&format!("{out}/lib.rs"))?;
+    let code: Vec<&str> = code.lines().collect();
+    let mut message: Option<String> = None;
+    for l in read(errors)?.lines() {
+        if l.starts_with("error") {
+            message = l.split_once(": ").map(|(_, m)| m.to_string());
+        } else if l.starts_with("warning") {
+            message = None;
+        } else if let Some(at) = l.trim_start().strip_prefix("--> src/lib.rs:") {
+            let line: usize = at.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            // Up to the function's first line, and not out of it.
+            let start = code[..line.min(code.len())].iter().rev().take_while(|l| **l != "}").find_map(|l| l.strip_prefix("pub extern \"C\" fn "));
+            if let (Some(m), Some(f)) = (message.take(), start) {
+                let sym = f.split('(').next().unwrap_or("").to_string();
+                all.entry(sym).or_insert(format!("the Rust compiler refuses the call: {m}"));
+            }
+        }
+    }
+    let text: String = all.iter().map(|(s, w)| format!("{s} {w}\n")).collect();
+    std::fs::write(&kept, text).map_err(|e| format!("cannot write {kept}: {e}"))?;
+    Ok(all)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = None;
     // Each module to bind: its path, its package and its crate's JSON.
     let mut targets: Vec<(String, String, String)> = Vec::new();
     let mut instances: Vec<(String, String)> = Vec::new();
+    let mut errors = None;
     let mut i = 0;
     while i < args.len() {
+        if args[i] == "-refused" {
+            errors = args.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
         if args[i] == "-out" {
             out = args.get(i + 1).cloned();
             i += 2;
@@ -3489,6 +3658,7 @@ fn run() -> Result<(), String> {
         traits: Vec::new(),
         rust: String::new(),
         count: 0,
+        refused: refused(&out, errors.as_deref())?,
         out: BTreeMap::new(),
         helpers: String::new(),
     };
