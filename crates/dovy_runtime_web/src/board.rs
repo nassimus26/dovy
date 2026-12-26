@@ -283,9 +283,9 @@ pub fn start(fiber: usize) {
     turns().push_back((fiber, true));
 }
 
-pub fn alarm(ms: f64) {
+pub fn alarm(at: Option<u64>) {
     // SAFETY: one thread.
-    unsafe { ALARM = if ms < 0.0 { 0 } else { now() + (ms * 1e6) as u64 } };
+    unsafe { ALARM = at.map_or(0, |at| at.max(1)) };
 }
 
 /// Run what is next, from the stack of `from`, whose pointer is kept in

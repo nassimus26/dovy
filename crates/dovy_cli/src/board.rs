@@ -67,12 +67,12 @@ MEMORY {{
   RAM (rwx) : ORIGIN = {:#x}, LENGTH = {:#x}
 }}
 __dovy_clock = {};
-__ram_start = ORIGIN(RAM);
+__ram_start = {:#x};
+__stack_top = ORIGIN(RAM);
 SECTIONS {{
   .vectors ORIGIN(FLASH) : {{ KEEP(*(.vectors)) }} > FLASH
   .text : {{ *(.text .text.*) }} > FLASH
   .rodata : ALIGN(8) {{ *(.rodata .rodata.*) . = ALIGN(8); }} > FLASH
-  .stack ORIGIN(RAM) (NOLOAD) : {{ . += {stack:#x}; __stack_top = .; }} > RAM
   .data : ALIGN(8) {{ __data_start = .; *(.data .data.*) . = ALIGN(8); __data_end = .; }} > RAM AT > FLASH
   __data_load = LOADADDR(.data);
   .bss (NOLOAD) : ALIGN(8) {{ __bss_start = .; *(.bss .bss.* COMMON) . = ALIGN(8); __bss_end = .; }} > RAM
@@ -81,7 +81,12 @@ SECTIONS {{
   /DISCARD/ : {{ *(.ARM.exidx .ARM.exidx.* .ARM.extab .ARM.extab.*) }}
 }}
 ",
-        chip.flash.0, chip.flash.1, chip.ram.0, chip.ram.1, chip.hertz
+        chip.flash.0,
+        chip.flash.1,
+        chip.ram.0 + stack,
+        chip.ram.1 - stack,
+        chip.hertz,
+        chip.ram.0
     )
 }
 
@@ -113,6 +118,6 @@ mod tests {
         assert!(select("aarch64-apple-darwin", Some("stm32f405")).unwrap_err().contains("no operating system"));
         assert!(select("thumbv7em-none-eabi", None).unwrap_err().contains("`stm32f411`"));
         assert!(select("thumbv7em-none-eabi", Some("z80")).unwrap_err().contains("unknown chip"));
-        assert!(script(&CHIPS[1]).contains("LENGTH = 0x20000"));
+        assert!(script(&CHIPS[1]).contains("ORIGIN = 0x20004000, LENGTH = 0x1c000"));
     }
 }

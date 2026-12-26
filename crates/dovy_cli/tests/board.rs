@@ -106,6 +106,25 @@ fn a_program_runs_on_a_microcontroller() {
     assert!(o.status.success(), "{}", text(&o.stderr));
 }
 
+/// The bytes of the flash the 32-bit ELF file `program` fills.
+fn flash(program: &Path) -> usize {
+    let b = std::fs::read(program).unwrap();
+    let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+    let half = |at: usize| usize::from(u16::from_le_bytes(b[at..at + 2].try_into().unwrap()));
+    (0..half(44)).map(|i| word(28) + i * half(42)).filter(|&h| word(h) == 1).map(|h| word(h + 16)).sum()
+}
+
+#[test]
+fn a_small_program_stays_small() {
+    let Some(dir) = ready("board-size") else { return };
+    let out = dir.join("blink");
+    let o = build(&root().join("tests/board/blink.dovy"), &out, "stm32f405", true);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let bytes = flash(&out);
+    eprintln!("blink: {bytes} bytes");
+    assert!(bytes < 13 << 10, "tests/board/blink.dovy fills {bytes} bytes");
+}
+
 #[test]
 fn a_program_uses_registers_and_interrupts() {
     let Some(dir) = ready("board-registers") else { return };

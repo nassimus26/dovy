@@ -436,20 +436,21 @@ pub fn listening() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_tick() {
     let now = host::now();
-    let mut due = Vec::new();
-    sleepers().retain(|&f| {
-        // SAFETY: a sleeping fiber lives.
-        let over = matches!(unsafe { (*f).parked }, Park::Sleep(at) if at <= now);
-        if over {
-            due.push(f);
+    // The earliest first, and those of one time in the order they came.
+    loop {
+        let mut next: Option<(usize, u64)> = None;
+        for (i, &f) in sleepers().iter().enumerate() {
+            // SAFETY: a sleeping fiber lives.
+            if let Park::Sleep(at) = unsafe { (*f).parked }
+                && at <= now
+                && next.is_none_or(|n| at < n.1)
+            {
+                next = Some((i, at));
+            }
         }
-        !over
-    });
-    due.sort_by_key(|&f| match unsafe { (*f).parked } {
-        Park::Sleep(at) => at,
-        _ => 0,
-    });
-    due.into_iter().for_each(wake);
+        let Some((i, _)) = next else { break };
+        wake(sleepers().remove(i));
+    }
     let mut fired = Vec::new();
     timers().retain(|t| {
         let over = t.1 <= now;
@@ -470,12 +471,7 @@ fn alarm() {
         _ => None,
     });
     let next = asleep.chain(timers().iter().map(|t| t.1)).min();
-    host::alarm(match next {
-        // A little late rather than a little early, which would only ask
-        // again.
-        Some(at) => (at.saturating_sub(host::now()) as f64 / 1e6).max(0.0) + 0.01,
-        None => -1.0,
-    });
+    host::alarm(next);
 }
 
 fn stack(size: usize) -> usize {

@@ -52,7 +52,10 @@ fun main() {
         Volatile<u32>(TIMER).modify { it - 9 }
         print(Volatile<u32>(TIMER).read())
     }
-    // Nothing asks any more: the wait is given up.
+    // The timer may have asked once more before it stopped, and a line keeps
+    // that for the next wait. Then nothing asks: the wait is given up.
+    unsafe { Volatile<u32>(TIMER + 12).write(1) }
+    _ = timeout(10ms) { Interrupt(8).wait() }
     let late = timeout(10ms) {
         Interrupt(8).wait()
         "asked"
