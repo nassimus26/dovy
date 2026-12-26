@@ -868,6 +868,26 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             else -> {}
         }
         rsWriteIfChanged(libsFile, native)?
+        // Rust carries the unwinder a static musl program links; a system
+        // often has none of that name.
+        if native.split(" ").contains("-lunwind") {
+            let (prog, args) = tc.command(tc.rustc, ["--print", "target-libdir", "--target", triple])
+            let libdir = match os.run(prog, args) {
+                Ok(o) -> o.stdout.trim()
+                Err(_) -> ""
+            }
+            let from = joinPath(joinPath(libdir, "self-contained"), RS_UNWINDER)
+            if libdir != "" and fs.exists(from) {
+                let bytes = match fs.readBytes(from) {
+                    Ok(b) -> b
+                    Err(e) -> return Err("${wrap}cannot copy $from: ${e.message}")
+                }
+                match fs.writeBytes(joinPath(dir, RS_UNWINDER), bytes) {
+                    Err(e) -> return Err("${wrap}cannot copy $from: ${e.message}")
+                    else -> {}
+                }
+            }
+        }
         // The crates Cargo resolved, kept in the lock file.
         var lockNow = lock
         if root != "" {
@@ -908,7 +928,9 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     let native = fs.readText(libsFile).ok() ?? ""
     for l in native.split(" ") {
         // The C library and its start files are the linker's own.
-        if l != "" and l != "-lc" {
+        if l.trim() == "-lunwind" and fs.exists(joinPath(dir, RS_UNWINDER)) {
+            unit.cLibs.link.add(joinPath(dir, RS_UNWINDER))
+        } else if l != "" and l != "-lc" {
             unit.cLibs.link.add(l.trim())
         }
     }
@@ -918,6 +940,9 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
 // The generic functions of Rust crates that the program uses, a line
 // `PACKAGE=largest<Int>` each, beside the bridge.
 const RS_USES = "uses.txt"
+
+// Rust's own unwinder, beside the bridge that needs it (musl targets).
+const RS_UNWINDER = "libunwind.a"
 
 // The instances of generic Rust functions that a program uses and the
 // bridge does not have (15.4): added to `uses.txt`, for the bridge to be
