@@ -1005,3 +1005,25 @@ internal fun stubsFromSources(root: String, site: String, python: String, module
 }
 
 fun textOrEmpty(path: String): String = fs.readText(path).ok() ?? ""
+
+// Whether the types of `module` are for the generator to write: it has no
+// stub, or the one of the environment `site` takes names from the files
+// beside it.
+internal fun pyUnread(module: String, dirs: List<String>, site: String): Bool {
+    let file = pyFind(module, dirs) ?? return true
+    if not file.startsWith("$site/") {
+        return false
+    }
+    for line in textOrEmpty(file).split("\n") {
+        if line.startsWith("from ") and not pyOutside(line) {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether an import takes from Python's own modules, which give types.
+fun pyOutside(line: String): Bool {
+    let from = line.drop(5).split(" ")[0].split(".")[0]
+    return ["typing", "typing_extensions", "_typeshed", "collections", "types", "abc", "datetime", "enum"].contains(from)
+}

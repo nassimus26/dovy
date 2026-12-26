@@ -7809,6 +7809,10 @@ impl<'a> BodyCk<'a> {
                         if self.cx.hir.fn_of(ty).is_some() || self.is_c_fn(ty) {
                             return self.call_value(callee, args, range);
                         }
+                        // A value of another language may be callable.
+                        if self.cx.hir.is_dyn(ty) {
+                            return self.dyn_call(callee, "__call__", args, range);
+                        }
                         self.error(name_range, format!("`{name}` is a field, not a function"));
                         self.error_expr(range)
                     }
@@ -7816,7 +7820,11 @@ impl<'a> BodyCk<'a> {
                         self.variant_on_instance(adt, &name, name_range);
                         self.error_expr(range)
                     }
-                    Some(Member::Getter(_)) => {
+                    Some(Member::Getter(g)) => {
+                        if self.cx.hir.is_dyn(self.cx.hir.funcs[g.0 as usize].ret) {
+                            let callee = self.member_of(recv, &name, name_range, name_range);
+                            return self.dyn_call(callee, "__call__", args, range);
+                        }
                         self.error_help(
                             name_range,
                             format!("`{name}` is a property"),

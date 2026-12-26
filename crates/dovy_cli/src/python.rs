@@ -823,6 +823,35 @@ fn uv_platform(target: &str) -> Result<&'static str, String> {
     })
 }
 
+/// How well a wheel fits, from the tags of its name: one for this Python
+/// before the stable ABI and pure Python, then the newest system it asks
+/// for, then one architecture before `universal2`.
+fn wheel_rank(url: &str) -> i64 {
+    let file = url.rsplit('/').next().unwrap_or(url).trim_end_matches(".whl");
+    let parts: Vec<&str> = file.split('-').collect();
+    let [.., python, abi, platform] = parts[..] else { return 0 };
+    let number = |t: &str| t.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().unwrap_or(0);
+    let class = match abi {
+        "none" => 0,
+        "abi3" => 1,
+        _ => 2,
+    };
+    let python = python.split('.').map(number).max().unwrap_or(0);
+    let system = |tag: &str| {
+        let words: Vec<&str> = tag.split('_').collect();
+        let version = match words[0] {
+            "manylinux1" => 2005,
+            "manylinux2010" => 2012,
+            "manylinux2014" => 2017,
+            _ if words.len() > 2 && !matches!(words[0], "linux" | "win") => number(words[1]) * 1000 + number(words[2]),
+            _ => 0,
+        };
+        version * 2 + i64::from(!tag.ends_with("universal2"))
+    };
+    let system = platform.split('.').map(system).max().unwrap_or(0);
+    class * 10_000_000_000 + python * 10_000_000 + system
+}
+
 /// What uv resolves `wanted` to for `target`, read from the `pylock.toml`
 /// it writes: each package's normalized name, version, source and wheel.
 #[allow(clippy::too_many_arguments)]
@@ -862,7 +891,15 @@ fn uv_resolve(
     for p in doc.get("packages").and_then(|p| p.as_array()).into_iter().flatten() {
         let name = normalize(p.get("name").and_then(|n| n.as_str()).unwrap_or_default());
         let ver = p.get("version").and_then(|n| n.as_str()).map(str::to_string);
-        let file = p.get("wheels").and_then(|w| w.as_array()).and_then(|w| w.first()).or_else(|| p.get("sdist"));
+        // uv lists every wheel that fits and installs the best of them.
+        let mut best: Option<(&toml::Value, i64)> = None;
+        for w in p.get("wheels").and_then(|w| w.as_array()).into_iter().flatten() {
+            let rank = wheel_rank(w.get("url").or_else(|| w.get("path")).and_then(|u| u.as_str()).unwrap_or_default());
+            if best.is_none_or(|(_, r)| rank > r) {
+                best = Some((w, rank));
+            }
+        }
+        let file = best.map(|(w, _)| w).or_else(|| p.get("sdist"));
         let file = file.ok_or_else(|| format!("uv found no file of the Python package {name} for {target}"))?;
         let sha256 = file
             .get("hashes")
@@ -1135,9 +1172,11 @@ pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
     let mut dirs = crate::pystubs::dirs(unit.root.as_deref(), site);
     let imported = crate::pystubs::imported(&texts);
     if let (Some(root), Some(site)) = (unit.root.as_deref(), site) {
-        let left: Vec<&String> = imported.iter().filter(|m| crate::pystubs::find(m, &dirs).is_none()).collect();
+        let left: Vec<&String> = imported.iter().filter(|m| crate::pystubs::unread(m, &dirs, site)).collect();
         let python = unit.python_home.as_ref().map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
-        dirs.extend(crate::pystubs::from_sources(root, site, &python, &left));
+        // Before the environment, the last of `dirs`.
+        let made = crate::pystubs::from_sources(root, site, &python, &left);
+        dirs.splice(dirs.len() - 1..dirs.len() - 1, made);
     }
     let stubs: Vec<(String, PathBuf)> =
         imported.into_iter().filter_map(|m| crate::pystubs::find(&m, &dirs).map(|p| (m, p))).collect();
@@ -2048,4 +2087,28 @@ fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<(),
         Ok(())
     }
     walk(from, from, to, skip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wheel_rank;
+
+    #[test]
+    fn the_best_wheel_ranks_first() {
+        for (better, worse) in [
+            ("a-1-cp313-cp313-macosx_26_0_arm64.whl", "a-1-cp313-cp313-macosx_11_0_arm64.whl"),
+            ("a-1-cp313-cp313-macosx_11_0_arm64.whl", "a-1-cp313-cp313-macosx_10_13_universal2.whl"),
+            ("a-1-cp313-cp313-macosx_11_0_arm64.whl", "a-1-cp313-cp313-macosx_11_0_universal2.whl"),
+            (
+                "a-1-cp313-cp313-manylinux_2_28_x86_64.whl",
+                "a-1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+            ),
+            ("a-1-cp313-cp313-manylinux2014_x86_64.whl", "a-1-cp313-cp313-linux_x86_64.whl"),
+            ("a-1-cp313-cp313-win_amd64.whl", "a-1-cp310-abi3-win_amd64.whl"),
+            ("a-1-cp310-abi3-win_amd64.whl", "a-1-cp39-abi3-win_amd64.whl"),
+            ("https://host/x/a-1-cp39-abi3-win_amd64.whl", "a-1-py2.py3-none-any.whl"),
+        ] {
+            assert!(wheel_rank(better) > wheel_rank(worse), "{better} {worse}");
+        }
+    }
 }

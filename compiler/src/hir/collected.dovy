@@ -1010,6 +1010,13 @@ pub class Collected(c: Collector) {
         return (m.target, m.pkg)
     }
 
+    // The typed wrapper of the class `name` of the Python module `file`
+    // imports under `module`, when its stub declares it (15.3).
+    pub fun pythonClass(file: Int, module: String, name: String): ItemRef? {
+        let item = c.pkgs.pythonClass(file, module, name) ?? return null
+        return ItemRef(item.kind, item.id)
+    }
+
     // A top-level declaration of package `pkg`, public or not.
     pub fun packageItem(pkg: Int, name: String): ItemRef? {
         let item = c.pkgs.declared[pkg].items[name] ?? return null

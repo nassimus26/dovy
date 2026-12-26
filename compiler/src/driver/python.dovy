@@ -74,13 +74,14 @@ internal fun addPythonEnvironment(unit: BuildUnit, site: String?) {
     if root != null and site != null {
         var left: List<String> = []
         for m in pyImported(texts) {
-            if pyFind(m, dirs) == null {
+            if pyUnread(m, dirs, site) {
                 left.add(m)
             }
         }
         let made = stubsFromSources(root, site, if pin != null then pin.python() else pyInterpreter(), left)
         if made != null {
-            dirs.add(made)
+            // Before the environment, the last of `dirs`.
+            dirs.insert(dirs.count - 1, made)
         }
     }
     var stubs: List<(String, String)> = []

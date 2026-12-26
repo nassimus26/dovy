@@ -9,7 +9,8 @@ The source is parsed and never run. A package with `py.typed` is trusted
 whole. In another one the types come from annotations, from defaults that are
 a `bool` or a `str`, and from docstrings, and its classes stay `dyn`: what
 the source does not show could be missing from them. A name brought from
-another module of the same package is followed to its definition. A module
+another module of the same package is followed to its definition, also when
+the package has stubs, whose names come from the files beside them. A module
 that is not all in sight (compiled, `import *` from elsewhere, a
 `__getattr__`) gets no stub, and stays `dyn` whole, as do those of the
 packages with `generate-stubs = false` in `[python-dependencies]`.
@@ -34,16 +35,21 @@ class Package:
     def __init__(self, site, top):
         self.site = site
         self.top = top
-        self.typed = os.path.isfile(os.path.join(site, top, "py.typed"))
+        stubs = os.path.join(site, top + "-stubs")
+        self.typed = os.path.isdir(stubs) or any(
+            os.path.isfile(os.path.join(site, top, f)) for f in ("py.typed", "__init__.pyi")
+        )
         self.modules = {}
 
     def path(self, name):
-        base = os.path.join(self.site, *name.split("."))
-        init = os.path.join(base, "__init__.py")
-        if os.path.isfile(init):
-            return init, True
-        if os.path.isfile(base + ".py"):
-            return base + ".py", False
+        first, *rest = name.split(".")
+        for root, end in ((first + "-stubs", ".pyi"), (first, ".pyi"), (first, ".py")):
+            base = os.path.join(self.site, root, *rest)
+            init = os.path.join(base, "__init__" + end)
+            if os.path.isfile(init):
+                return init, True
+            if os.path.isfile(base + end):
+                return base + end, False
         return None, False
 
     def module(self, name):
@@ -53,13 +59,16 @@ class Package:
                 raise Hidden(name)
             with open(path, "rb") as f:
                 tree = ast.parse(f.read(), path)
-            self.modules[name] = Module(name, package, tree)
+            self.modules[name] = Module(name, package, tree, path.endswith(".pyi"))
         return self.modules[name]
 
 
 class Module:
-    def __init__(self, name, package, tree):
+    def __init__(self, name, package, tree, stub=False):
         self.name = name
+        self.stub = stub
+        # What a stub takes for itself: `import a`, not `import a as a`.
+        self.private = set()
         self.package = package
         # Each public name: ("def", node), ("from", module, name), ("module", name)
         self.names = {}
@@ -104,9 +113,13 @@ class Module:
                         self.stars.append(source)
                     else:
                         self.names[a.asname or a.name] = ("from", source, a.name)
+                        if self.stub and a.asname != a.name:
+                            self.private.add(a.asname or a.name)
             elif isinstance(s, ast.Import):
                 for a in s.names:
                     self.names[a.asname or a.name.split(".")[0]] = ("module", a.name)
+                    if self.stub and a.asname != a.name:
+                        self.private.add(a.asname or a.name.split(".")[0])
             elif isinstance(s, ast.If):
                 self.read(s.body)
                 self.read(s.orelse)
@@ -159,7 +172,7 @@ class Writer:
                 raise Hidden(star)
             other = self.package.module(star)
             for n, d in self.everything(other, seen).items():
-                if (n in other.all) if other.all is not None else not n.startswith("_"):
+                if (n in other.all) if other.all is not None else not (n.startswith("_") or n in other.private):
                     names[n] = d
         names.update({n: (m, d) for n, d in m.names.items()})
         return names
@@ -182,6 +195,8 @@ class Writer:
         public = self.module.all
         for name, (m, d) in sorted(names.items()):
             if name.startswith("_") or (public is not None and name not in public and d[0] != "def"):
+                continue
+            if public is None and m is self.module and name in m.private:
                 continue
             # A plain `import os` is not part of what a module offers.
             if public is None and d[0] == "module" and not self.package.typed:
@@ -211,6 +226,9 @@ class Writer:
 
     def klass(self, name, m, node, indent):
         known = self.bases(m, node, 0) if self.package.typed and not indent else None
+        if known is None and m.stub:
+            # A stub's own members are right without those it extends.
+            known = [node]
         if known is None:
             self.out.append(f"{indent}{name}: Any")
             return
@@ -290,6 +308,11 @@ class Writer:
         docs = {} if self.package.typed else docstring(ast.get_docstring(node) or "")
         params = []
         positional = a.posonlyargs + a.args
+        told = [node.returns, docs.get("return")] + [p.annotation or docs.get(p.arg) for p in positional + a.kwonlyargs]
+        if not self.package.typed and not any(told):
+            # Nothing tells its types: it is called as it was, untyped.
+            self.out.append(f"{indent}{name}: Any")
+            return
         without = len(positional) - len(a.defaults)
         for i, p in enumerate(positional):
             params.append(self.param(p, a.defaults[i - without] if i >= without else None, docs))
@@ -385,8 +408,16 @@ def typed(name):
 
 
 def only_stubs(name):
-    """Whether a package holds stubs and nothing that could run: anyone may
-    publish under a name such as `types-requests`."""
+    """Whether a package holds stubs and nothing that could run (anyone may
+    publish under a name such as `types-requests`), written for the major
+    version of the package that is installed."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        if version(name).split(".")[0] != version(name.removeprefix("types-")).split(".")[0]:
+            return False
+    except PackageNotFoundError:
+        return False
     found = files(name)
     about = lambda f: ".dist-info/" in f and not f.endswith("/entry_points.txt")
     data = (".pyi", "/py.typed", "/METADATA.toml", "/partial.pyi")

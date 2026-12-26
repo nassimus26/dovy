@@ -177,6 +177,21 @@ pub fn find(module: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+/// Whether the types of `module` are for the generator to write: it has no
+/// stub, or the one of the environment `site` takes names from the files
+/// beside it.
+pub fn unread(module: &str, dirs: &[PathBuf], site: &Path) -> bool {
+    let Some(file) = find(module, dirs) else { return true };
+    file.starts_with(site)
+        && std::fs::read_to_string(file).is_ok_and(|t| t.lines().any(|l| l.starts_with("from ") && !outside(l)))
+}
+
+/// Whether an import takes from Python's own modules, which give types.
+fn outside(line: &str) -> bool {
+    let from = line[5..].split([' ', '.']).next().unwrap_or("");
+    matches!(from, "typing" | "typing_extensions" | "_typeshed" | "collections" | "types" | "abc" | "datetime" | "enum")
+}
+
 /// The name of the generated class and function for `module`.
 pub fn mangle(module: &str) -> String {
     module.replace('.', "__")

@@ -438,8 +438,15 @@ def scale(x, by=2):
 packages = {
     "shapes": {"shapes/__init__.py": SHAPES, "shapes/parts.py": PARTS, "shapes/py.typed": ""},
     "plain": {"plain/__init__.py": PLAIN},
-    "bare": {"bare/__init__.py": "def twice(n):\n    return n * 2\n"},
-    "types_bare": {"bare-stubs/__init__.pyi": "def twice(n: int) -> int: ...\n", "bare-stubs/METADATA.toml": ""},
+    "bare": {
+        "bare/__init__.py": "from ._impl import twice, Pair\n",
+        "bare/_impl.py": "class Pair:\n    def __init__(self, a):\n        self.a = a\ndef twice(n):\n    return n * 2\n",
+    },
+    "types_bare": {
+        "bare-stubs/__init__.pyi": "import os\nfrom ._impl import twice as twice, Pair as Pair\n",
+        "bare-stubs/_impl.pyi": "class Pair:\n    a: int\n    def __init__(self, a: int) -> None: ...\ndef twice(n: int) -> int: ...\n",
+        "bare-stubs/METADATA.toml": "",
+    },
     "loud": {"loud/__init__.py": "def cry():\n    return 'loud'\n"},
     "types_loud": {"loud-stubs/__init__.pyi": "def cry() -> int: ...\n", "loud_types.pth": "import os\n"},
 }
@@ -473,11 +480,12 @@ fun main(): Result<Unit> {
     print("$a $xs")
     let t: String = plain.shout("hey", loud = true)?
     print(t)
-    print(plain.Thing()?.made)
+    print(plain.Thing().made)
     print(plain.any_of(1, 2, more = 3))
     print(plain.scale(1.5))
     let n: Int = bare.twice(21)?
-    print(n)
+    let pair: bare.Pair = bare.Pair(1)?
+    print(n + pair.a)
     print(loud.cry())
     return Ok(())
 }
@@ -552,7 +560,7 @@ fn both_compilers_type_python_packages_the_same() {
         write(&project.join("src/main.dovy"), TYPED_PROGRAM);
         if name == "rust" {
             let ran = run(&["run", "."]);
-            let expected = "5 <square> square 2\n6 [2, 4]\nHEY\nthing\n3\n3\n42\nloud\n";
+            let expected = "5 <square> square 2\n6 [2, 4]\nHEY\nthing\n3\n3\n43\nloud\n";
             assert_eq!(String::from_utf8_lossy(&ran.stdout), expected, "{}", text(&ran));
         }
         let removed = run(&["remove", "--python", "bare"]);

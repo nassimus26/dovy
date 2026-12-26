@@ -183,6 +183,13 @@ internal class Packages {
 
     internal fun pkgOf(file: Int): Int = filePkg[file]
 
+    // The typed wrapper of the class `name` of the Python module `file`
+    // imports under `module`, when its stub declares it (15.3).
+    internal fun pythonClass(file: Int, module: String, name: String): Item? {
+        let m = pythonModules["$file:$module"] ?? return null
+        return declared[m.pkg].items["__PyStub_${m.target.replace(".", "__")}_$name"]
+    }
+
     // Whether `file` works with Python, whose values are `dyn` by design:
     // it imports a Python module or the `python` package.
     internal fun usesPython(file: Int): Bool {
