@@ -403,6 +403,10 @@ pub struct Fiber {
     /// frames are under C frames on this carrier's stacks, so the fiber
     /// stays on its carrier (chapter 15.8).
     pins: usize,
+    /// Foreign calls of this fiber that have not returned. Dovy code that
+    /// runs meanwhile is a callback's: it is not preempted (see
+    /// `dovy_rt_preempt_poll`).
+    foreign: usize,
     /// When it was last made ready, on `sys::now`'s clock.
     ready_at: u64,
     /// The same while waits are recorded, for the time until it runs; 0
@@ -936,6 +940,7 @@ const fn thread_fiber() -> Fiber {
         off_cpu: false,
         c_strings: null_mut(),
         pins: 0,
+        foreign: 0,
         ready_at: 0,
         woken_at: 0,
         fs_status: 0,
@@ -1950,6 +1955,7 @@ pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
             let here = 0u8;
             (&raw mut (*w).ffi_sp).write_volatile(&raw const here as usize);
         }
+        (*(*w).current).foreign += 1;
         (*w).ffi_depth += 1;
         if (*w).ffi_depth > 1 {
             return None;
@@ -2031,6 +2037,7 @@ pub(crate) fn ffi_leave() {
     if !w.is_null() {
         // SAFETY: this thread's worker.
         unsafe {
+            (*(*w).current).foreign -= 1;
             (*w).ffi_depth -= 1;
             if (*w).ffi_depth == 0 {
                 crate::counters::waited(C::ForeignCalls, C::ForeignTicks, (*w).ffi_since);
@@ -3236,6 +3243,12 @@ fn refresh_preempt() {
 
 /// The slow path of a preemption poll: yield if this carrier is marked.
 /// A fiber that holds locks keeps them while it waits (chapter 11.6).
+///
+/// A callback from foreign code does not yield: the code that called it may
+/// hold a lock of its own (a Rust `Mutex`, C's `pthread_once`), which the
+/// runtime cannot see. The fiber stays on its carrier, so the next fiber to
+/// want that lock there would block the carrier's thread, and with it the
+/// only one that can let the lock go.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_preempt_poll() {
     let w = worker();
@@ -3271,7 +3284,9 @@ pub extern "C" fn dovy_rt_preempt_poll() {
             (*w).preempt = false;
             refresh_preempt();
             let me = (*w).current;
-            if (*w).ready_len > 0 {
+            // In a callback the mark goes and the ticker sets it again at
+            // its next tick, so the polls until then stay fast.
+            if (*w).ready_len > 0 && (*me).foreign == 0 {
                 crate::counters::count(C::Preemptions);
                 make_ready(me);
                 park_locked();
