@@ -2016,7 +2016,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     // `extend` block after what its file has written.
     if !cx.hir.declared.is_empty() {
         for (file, parse) in prelude_first(files) {
-            for decl in parse.tree().decls().filter(|d| d.kind() == EXTEND_DECL && cx.is_generated(file, d)) {
+            let blocks: Vec<SyntaxNode> =
+                parse.tree().decls().filter(|d| d.kind() == EXTEND_DECL && cx.is_generated(file, d)).collect();
+            for decl in blocks {
                 let named = decl.children().find(|n| is_type_node(n.kind())).and_then(|t| child(&t, PATH));
                 let Some(name) = named.and_then(|p| child(&p, NAME_REF)).map(|n| n.text().to_string()) else { continue };
                 let own = adts.iter().find(|a| {

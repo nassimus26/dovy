@@ -148,11 +148,15 @@ pub(crate) fn detect(cx: &mut Cx) {
         };
         let (names, on_values) = (named(&plain), named(&extensions));
         let before = found.len();
-        for (f, node, _, file) in &candidates {
+        for (f, node, own, file) in &candidates {
+            // A method the program finds as it runs is one function for every
+            // type: it stays so when it only calls a reflective one.
+            let stays = owner_of(cx, *f).is_some_and(|adt| of_generic_type(cx, *f) && dispatched(cx, adt, *f));
             if !found.contains(f)
-                && (calls_any(cx, *file, node, &names)
+                && !stays
+                && (calls_any(cx, *file, node, own, &names)
                     || calls_method(cx, *f, node, &methods)
-                    || is_extension(cx, *f) && calls_any(cx, *file, node, &on_values)
+                    || is_extension(cx, *f) && calls_any(cx, *file, node, own, &on_values)
                     || cx.ret_state[f.0 as usize] == RetState::Known && calls_on_value(cx, *file, node, &on_values))
             {
                 found.insert(*f);
@@ -339,13 +343,21 @@ fn static_call_base(n: &SyntaxNode) -> bool {
         && child(&field, NAME_REF).is_some_and(|r| !META_CALLS.contains(&r.text().to_string().as_str()))
 }
 
-fn calls_any(cx: &Cx, file: usize, decl: &SyntaxNode, names: &HashSet<(usize, String)>) -> bool {
+/// Whether a call writes type arguments that name none of `params`, as
+/// `kindOf<f32>()`: what it calls is expanded for types known here.
+fn concrete(call: &SyntaxNode, params: &[String]) -> bool {
+    child(call, TYPE_ARGS).is_some_and(|args| {
+        !args.descendants().any(|n| n.kind() == NAME_REF && params.iter().any(|p| n.text() == p.as_str()))
+    })
+}
+
+fn calls_any(cx: &Cx, file: usize, decl: &SyntaxNode, params: &[String], names: &HashSet<(usize, String)>) -> bool {
     let (own, prelude) = (cx.pkgs.pkg_of(file), cx.pkgs.prelude);
     // A value converted to `dyn` goes through the prelude's `__toDyn`.
     if names.contains(&(prelude, "__toDyn".to_string())) && decl.descendants().any(|n| n.kind() == DYN_TYPE) {
         return true;
     }
-    decl.descendants().filter(|n| n.kind() == CALL_EXPR).any(|c| {
+    decl.descendants().filter(|n| n.kind() == CALL_EXPR && !concrete(n, params)).any(|c| {
         c.children().next().is_some_and(|callee| match callee.kind() {
             PATH_EXPR => {
                 let text = callee.text().to_string();

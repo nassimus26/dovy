@@ -88,7 +88,7 @@ internal const VARIADIC: Int = 3
 // of its values and a `lazy T` a function computing it.
 fun argsTypeOf(s: Shape): String {
     var types: List<String> = []
-    for (i, t) in s.paramTypes.enumerate() {
+    for (i, t) in s.paramTypes.indexed() {
         let m = s.modes[i]
         types.add(if m == VARIADIC then "List<$t>" else if m == LAZY then "(() -> $t)" else t)
     }
@@ -964,7 +964,7 @@ extend Collector {
         let uf = s.file
         let def = program.funcs[f]
         let spot = funcSpots[f] ?? return
-        for (i, m) in mades.enumerate() {
+        for (i, m) in mades.indexed() {
             if def.generics.count > 0 and m.stateFuncs.count > 0 {
                 let sp = w.spots[i]
                 let name = program.annotationDefs[w.uses[i].ann].name
@@ -1005,7 +1005,7 @@ extend Collector {
         var back = ""
         var passed: List<String> = []
         var changed: List<String> = []
-        for (i, n) in names.enumerate() {
+        for (i, n) in names.indexed() {
             let t = s.paramTypes[i]
             let m = s.modes[i]
             let e = if names.count == 1 then "__dovy_a" else "__dovy_a.$i"

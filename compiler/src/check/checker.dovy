@@ -352,9 +352,9 @@ pub class Checker(pub cx: Collected) {
                 }
             }
             let before = reflective.count
-            for c in candidates {
+            for (k, c) in candidates.indexed() {
                 let ext = program.funcs[c].kind == FuncKind.Extension
-                if reflective[c] == null and (callsAny(cx.source(c), shorts) or (ext and callsAny(cx.source(c), onValues)) or (retState[c] == RET_KNOWN and callsOnValue(cx.source(c), onValues)) or program.callsMethod(c, cx.source(c).tree, cx.source(c).node, retState[c] == RET_KNOWN, members)) {
+                if reflective[c] == null and not program.staysOne(c) and (callsAny(cx.source(c), names[k], shorts) or (ext and callsAny(cx.source(c), names[k], onValues)) or (retState[c] == RET_KNOWN and callsOnValue(cx.source(c), onValues)) or program.callsMethod(c, cx.source(c).tree, cx.source(c).node, retState[c] == RET_KNOWN, members)) {
                     reflective[c] = true
                 }
             }
@@ -476,7 +476,7 @@ pub class Checker(pub cx: Collected) {
         return false
     }
 
-    internal fun callsAny(src: FuncSource, shorts: Map<String, Bool>): Bool {
+    internal fun callsAny(src: FuncSource, params: List<String>, shorts: Map<String, Bool>): Bool {
         let tree = src.tree
         let own = "${cx.pkgOf(src.file)}:"
         let prelude = "${cx.preludePkg()}:"
@@ -486,7 +486,7 @@ pub class Checker(pub cx: Collected) {
                 if tree.kinds[at] == Kind.DYN_TYPE and shorts[prelude + "__toDyn"] != null {
                     return true
                 }
-                if tree.kinds[at] == Kind.CALL_EXPR {
+                if tree.kinds[at] == Kind.CALL_EXPR and not program.concreteCall(tree, at, params) {
                     let callee = tree.firstNode(at)
                     if callee >= 0 and tree.kinds[callee] == Kind.PATH_EXPR {
                         let text = tree.textOf(callee)

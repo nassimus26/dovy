@@ -88,9 +88,9 @@ fun compareJson(path: String, general: String, a: JsonValue, b: JsonValue, ignor
         (JsonValue.Array(xs), JsonValue.Array(ys)) -> {
             if anyOrder {
                 var left = ys
-                for (i, x) in xs.enumerate() {
+                for (i, x) in xs.indexed() {
                     var found = -1
-                    for (k, y) in left.enumerate() {
+                    for (k, y) in left.indexed() {
                         var inner: List<String> = []
                         compareJson("$path[$i]", "$general[*]", x, y, ignoring, anyOrder, &inner)
                         if inner.isEmpty {

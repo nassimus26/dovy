@@ -1324,7 +1324,7 @@ pub fun wrappersOf(program: Program, f: Int): List<String> {
     var shown: List<String> = []
     for w in program.wrappers {
         if w.func == f {
-            for (i, text) in w.written.enumerate() {
+            for (i, text) in w.written.indexed() {
                 shown.add("$text${w.from[i]}")
             }
         }

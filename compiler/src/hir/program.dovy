@@ -6,7 +6,7 @@
 // numbered in the order the first pass meets them, as the compiler
 // written in Rust numbers them (crates/dovy_hir/src/lib.rs).
 
-import syntax.Tree
+import syntax.{Tree, Kind}
 import types.{Type, TypeTable, TypeNames, TraitRef, ERROR}
 
 pub enum AdtKind: Int {
@@ -352,6 +352,28 @@ pub class Program {
             }
         }
         return false
+    }
+
+    // Whether a method of a type with type parameters is one function for
+    // every type: it stays so when it only calls a reflective one.
+    pub fun staysOne(f: Int): Bool = isMember(f) and adts[funcs[f].owner].generics.count > 0 and dispatched(f)
+
+    // Whether the call at `call` writes type arguments that name none of
+    // `params`, as `kindOf<f32>()`: what it calls is expanded for types
+    // known there.
+    pub fun concreteCall(tree: Tree, call: Int, params: List<String>): Bool {
+        let args = tree.child(call, Kind.TYPE_ARGS)
+        if args < 0 {
+            return false
+        }
+        var at = args + 1
+        while at < tree.afters[args] {
+            if not tree.isToken(at) and tree.kinds[at] == Kind.NAME_REF and params.contains(tree.textOf(at).trim()) {
+                return false
+            }
+            at += 1
+        }
+        return true
     }
 
     // Whether a call of the method `f` may find its function when the

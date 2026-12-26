@@ -311,7 +311,7 @@ fun makerValue(tree: Tree, x: Int, names: List<String>, vals: List<QVal>): QVal 
         return lit
     }
     let text = tree.textOf(x)
-    for (i, n) in names.enumerate() {
+    for (i, n) in names.indexed() {
         if n == text {
             return vals[i]
         }

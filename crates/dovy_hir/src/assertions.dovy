@@ -618,12 +618,10 @@ extend<T: __ConstrainedTime + Ord> Subject<T> {
         }
         return self
     }
-}
 
-extend<T: __ConstrainedTime + Sub<T, Duration>> Subject<T> {
     /// Fails unless the time is within `within` of `expected`.
     pub fun isCloseTo(expected: T, within: Duration): Subject<T> {
-        let gap = (actual - expected).abs()
+        let gap = actual.__since(expected).abs()
         if gap > within {
             failWith("expected ${actual} to be close to ${expected} within $within (off by $gap)")
         }

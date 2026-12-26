@@ -111,7 +111,7 @@ extend Collector {
             let before = found.count
             for c in candidates {
                 let def = program.funcs[c.func]
-                if not found.contains(c.func) and (self.callsAny(c, named) or (def.kind == FuncKind.Extension and self.callsAny(c, onValues)) or program.callsMethod(c.func, c.tree, c.node, def.known, members) or (def.known and self.callsOnValue(c, onValues))) {
+                if not found.contains(c.func) and not program.staysOne(c.func) and (self.callsAny(c, named) or (def.kind == FuncKind.Extension and self.callsAny(c, onValues)) or program.callsMethod(c.func, c.tree, c.node, def.known, members) or (def.known and self.callsOnValue(c, onValues))) {
                     found.add(c.func)
                 }
             }
@@ -185,7 +185,7 @@ extend Collector {
         }
         var at = c.node
         while at < end {
-            if tree.isToken(at) or tree.kinds[at] != Kind.CALL_EXPR {
+            if tree.isToken(at) or tree.kinds[at] != Kind.CALL_EXPR or program.concreteCall(tree, at, c.names) {
                 at += 1
                 continue
             }
