@@ -112,6 +112,13 @@ that compares their dumps.
    DOVYC` builds the benchmarks with dovyc. The whole suite passes in
    release builds by dovyc (365/366 on the Mac; `os_run` gets SIGPIPE there
    with the Rust compiler too).
+   Intel Macs (26 Dec): dev builds are native too, by `native.dovy` as on
+   Linux (System V), written by `machObjectX64` in `machoout.dovy` (ELF
+   relocations turned into Mach-O's, addends in place, rbp frames in
+   `__compact_unwind`). From an Arm Mac, `dovyc build --target macos-x64`
+   with `DOVY_SYSROOT_MACOS_X64=$(xcrun --show-sdk-path)`, an Intel
+   `libdovy_runtime.a` and a `DOVY_LINKER` that runs `clang -arch x86_64`
+   makes programs Rosetta runs; those with `crypto` need an Intel Mac.
    Done 15 Dec (cloud thread "Finish self-hosting and Arm64 codegen"):
    - Branch relaxation in `a64.dovy` `finish`: a conditional branch past
      1 MiB becomes the inverted condition over a `b`; relocations, labels
