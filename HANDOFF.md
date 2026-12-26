@@ -3693,7 +3693,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 55%): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 85% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
@@ -3701,7 +3701,20 @@ that compares their dumps.
    function) builds the field-by-field comparer (`__recurse`) as a
    closure the subject carries; subjects made by checks compare by text.
    `softly` uses a `ContextKey`. Test `run/assert_that`.
-   Your own annotations (13.9, Phase 7 row, 40% on 21 Dec), both compilers:
+   26 Dec: `__walk` compares two types by field name, `__Comparing` holds
+   the options; a prelude helper that tests `is __SameBy<T>` must read
+   `T.name` so that it is expanded per type (an error in a prelude body is
+   not shown: the check is only false). Checks for files, JSON and tensors
+   are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
+   name. Tests `run/assert_more`, `run/assert_packages`.
+   Your own annotations (13.9, Phase 7 row, 50% on 26 Dec), both compilers:
+   generated nested types and package declarations are source text made
+   before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
+   alone through `Filler` of `quote`), appended after the file as `web`
+   and `diff` do. Reflection reaches extensions and methods of generic
+   types; a call with concrete type arguments does not make its caller
+   reflective, and a method found at run time never becomes so by calling.
+   Since 21 Dec:
    the reflection of 13.5 left undone (`T.methods`, `T.constructor`,
    `T.traits`, `T.supertype`, `x.set`, `x.call`; Rust `Meta::{Trait,
    Method, Param}` in `check/reflect.rs`, dovyc `META_TRAIT/METHOD/PARAM`
@@ -3776,7 +3789,7 @@ that compares their dumps.
    `Checker`, and the call becomes the prelude's
    `__compileAssertion(ok, message)`. Tested by the `compiles` project of
    `selfhost_test` (both compilers, same report).
-   Aspects (13.6, Phase 7 row at 35%): a use of a wrapping annotation
+   Aspects (13.6, Phase 7 row at 90% on 26 Dec): a use of a wrapping annotation
    (declared `on Function`, with a Wrap apply) on a class or value is
    allowed by `read_use`/`readUse`, which takes `only`/`except`/`members`
    off its arguments into `cx.type_wraps[(adt, ann)]` (`typeWraps` keyed
@@ -3785,9 +3798,12 @@ that compares their dumps.
    (`chosen_methods`) before the method's own, so they wrap outside.
    `hir.wrappers`/`program.wrappers` feed `dovy explain wrappers FILE`.
    Tests `run/type_wraps`, `errors/type_wraps`, `explain` in
-   `selfhost_test`. Next: objects and `extend` blocks, composed
-   annotations (`annotation Service = [A, B]` needs grammar), and
-   `call.receiver`/`call.proceedWith`/`target.declaringType`.
+   `selfhost_test`. 26 Dec: `extend` blocks, every
+   function kind, composed annotations (`annotation Service = [A, B]`),
+   `call.receiver`/`call.proceedWith`/`target.declaringType`, and the
+   wrappers in the editor (`run/wrapping_everywhere`,
+   `run/composed_annotations`, `errors/wrapping_refused`). Left: static
+   functions of generic types, some built-in annotations in a composed one.
    Spec examples of syntax designed but not parsed yet (composed
    annotations, object expressions, `for ... where`, validation forms,
    multi-key `with`, `bench` with a parameter) are tagged
