@@ -99,6 +99,8 @@ internal class BuildRequest(pub var path: String) {
     pub var outputs: List<String> = []
     // The cluster manifest of the program checked.
     pub var manifest: String = ""
+    // The files its annotations emitted (chapter 13.9).
+    pub var emitted: List<String> = []
     // Whether the program is built to be run (`dovyc run`).
     pub var forRun = false
     pub var std: String = ""
@@ -247,7 +249,7 @@ fun repositoryHome(): String {
     return "."
 }
 
-fun parentOf(path: String): String {
+internal fun parentOf(path: String): String {
     var i = path.byteCount - 1
     while i > 0 {
         let b = path.__byte(i)
@@ -432,6 +434,12 @@ fun buildRecorded(request: BuildRequest): Result<List<String>, String> {
                 Ok(_)  -> {}
                 Err(e) -> return Err("cannot write the cluster manifest: ${e.message}")
             }
+        }
+    }
+    // The files annotations emitted (13.9).
+    if request.outputs.count > 0 and request.outputs[0] != "" {
+        for e in request.emitted {
+            request.outputs.add(e)
         }
     }
     return Ok(request.outputs)
@@ -708,7 +716,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
         // A program that holds its bill is linked twice, by the build.
-        let again = not embed and not (program_ and request.record and (request.sizeReport or request.clusterManifest)) and linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs, request.debugger) and recordsCurrent(request.output, billed, provenance)
+        let again = not embed and not (program_ and request.record and (request.sizeReport or request.clusterManifest)) and linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs, request.debugger) and recordsCurrent(request.output, billed, provenance) and (tests != null or emittedKept(request, base))
         if again {
             // The warnings of the build that made the objects.
             printErrorText(fs.readText("$stampPath.warnings.stamp").ok() ?? "")
@@ -756,6 +764,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let checker = checked.checker
     if request.clusterManifest and checker != null {
         request.manifest = clusterManifest(checker)
+    }
+    if tests == null and live == null and not request.host and checker != null {
+        writeEmitted(request, base, checker.program.resources)?
     }
     // `DOVY_MIR_TEXT=1` goes through the MIR's text, as the tests compare it.
     var program = checked.program ?? return Err("the program was not lowered")

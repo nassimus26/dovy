@@ -478,24 +478,30 @@ annotation Builder on Type {
 
 - **Generated code follows the rules of 13.6:** it is checked as written and where inserted, names are hygienic, and errors point at the quote with a note naming the annotation and its target.
 - **Never a hidden change:** an annotation cannot add fields, change a constructor or rewrite a body, so a type's layout and its constructor always read from its declaration. A hand-written member with the generated member's name replaces it ([4.8](04-type-members.md#48-generated-members)).
-- **Resources:** `emitResource(path, text)` writes into the build's output folder under the package's name; it is the one effect compile-time code has, it cannot read what it wrote, and the files are listed with the build's outputs.
+- **Resources:** `emitResource(path, text)` writes into the build's output folder under the package's name; it is the one effect compile-time code has, it cannot read what it wrote, and the files are listed with the build's outputs. They are in `<output>.resources/<package>/<path>`, beside the program or the library: `target/dev/shop.resources/shop/routes/index.txt`. The path is relative, with `/` and without `..`. A path emitted twice with the same text is written once; with two texts it is an error. A file that is no longer emitted is removed by the next build, which touches nothing else in that directory.
 
 ### Seeing every use: `finish`
 
 Some annotations need all their uses at once: a router checking that no two routes clash, an injector checking that every dependency has one provider, a generator writing one index file. An annotation may define `finish`, which the compiler runs once per program after every `apply` of that annotation, with every use:
 
-```kotlin dovy design
+```kotlin dovy
 annotation Route(method: String, path: String) on Function {
     comptime fun apply(target: FunctionDecl) { routes.add(RouteEntry(method, path, target.reference)) }
     comptime fun finish(uses: List<Use<Route, FunctionDecl>>) {
-        for (a, b) in uses.pairs() where a.args.path == b.args.path && a.args.method == b.args.method {
-            b.target.error("this route clashes with ${a.target.qualifiedName}")
+        for (a, b) in uses.pairs() {
+            if a.args.path == b.args.path and a.args.method == b.args.method {
+                b.target.error("this route clashes with ${a.target.qualifiedName}")
+            }
         }
+        emitResource("routes.txt", uses.map { u -> "${u.args.method} ${u.args.path}" }.join("\n"))
     }
 }
 ```
 
-- Order: an annotation runs after the annotations it names in `after = [Other]`, then in source order; `finish` runs after every `apply` of the program. A cycle in `after` is a compile error.
+- **A use** has `args`, the annotation's parameters by name with this use's arguments, and `target`, the declaration it is written on: `target.name`, `target.qualifiedName` (with its package and, for a member, its type) and, for a type, what `quote` reads of it (`fields`, `methods`, `constructor`, `kind`). `target.error(message)` and `target.warning(message)` report where the annotation is written.
+- **Its statements** are `let`, `for` over a list, `if` and `else`, the two reports and `emitResource`. Its expressions are those of a `quote`'s splices, with `<`, `<=`, `>`, `>=`, `any` and `all` on lists, `startsWith`, `endsWith` and `contains` on text, and `uses.pairs()`: each two uses once, the earlier first. Every loop goes over a list that is already there, so `finish` always ends.
+- `finish` runs after every `apply` of the program, and not at all when the annotation is not used. An annotation may have `finish` alone.
+- **No order between annotations is needed**: each sees declarations as they are written, never what another annotation generated, so there is nothing to run `after`.
 - In a project built by modules (chapter 3), `finish` runs where the program is linked, and its result is cached by the uses it saw.
 
 ### Testing an annotation
@@ -586,7 +592,7 @@ annotation Table(name: String) on Type {
 
 **Debugging generated methods, as compiled today.** The code of a method made with `quote` has the positions of the quote's own lines, in the file that declares the annotation: each statement is at the line of the quote it is written on, and what a splice puts in is at the splice. So a debugger shows the quote as the method's source: a breakpoint set on a line of the quote stops in the generated method of each type the annotation is written on, stepping goes through the quote's statements one line at a time and back to the caller, and the method's locals are shown with their values (20.2). A panic or a stack trace inside the method names that line too. The method itself is still declared at the annotation's use, where its errors are reported. The members the compiler writes itself for `@Data`, `@Builder`, `@Derive` and `@Soa` have a source too: a build writes their Dovy text in one file beside its output, `generated/NAME.generated.dovy`, and their code has its positions there (20.2). A breakpoint on the line of `@Builder` or `@Data` stops in each member written for it, in that file; stepping goes through its statements one line at a time, with its locals, and back to the caller in the program's own file. `==` and `hash` of `@Data` are made by the compiler without Dovy code: they stop at the annotation and are stepped over as one line. So are wrappers and what the standard annotations generate. Only the Rust compiler does this today; the one written in Dovy keeps these members at the line of the annotation's use.
 
-**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods, static methods, nested types and package declarations (`run/quote_methods`, `run/quote_types`), `assertCompiles`, `assertCompileError`, `assertCompileWarning` and `dovy expand` are done in both compilers. Checks on generic and nested types, `DeclVisitor` and `SyntaxVisitor` (which need object expressions), `emitResource`, `finish` and `after`, `assertExpands`, wrappers and implemented methods in `dovy expand`, and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, *Your own annotations*.
+**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods, static methods, nested types and package declarations (`run/quote_methods`, `run/quote_types`), `finish` over every use (`run/annotation_finish`, `errors/annotation_finish`), `emitResource`, `assertCompiles`, `assertCompileError`, `assertCompileWarning` and `dovy expand` are done in both compilers. Checks on generic and nested types, `DeclVisitor` and `SyntaxVisitor` (which need object expressions), `assertExpands`, wrappers and implemented methods in `dovy expand`, and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, *Your own annotations*.
 
 ---
 

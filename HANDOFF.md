@@ -3705,7 +3705,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 85% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
@@ -3719,7 +3719,14 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 50% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 60% on 26 Dec), both compilers:
+   `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
+   after the wrappers are made, by the `Filler` of `quote` with statements
+   (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
+   finds it. `emitResource` fills `hir.resources` / `program.resources`,
+   which `crates/dovy_cli/src/emitted.rs` / `compiler/src/emitted.dovy`
+   write to `<output>.resources/<package>/` with a list `.dovy-emitted`
+   (test `emitted`).
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`
