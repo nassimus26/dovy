@@ -99,6 +99,27 @@ Three things keep a program from paying for what it does not use, inside a modul
 
 Where one package has optional parts that do not deserve packages of their own, it declares them as `[features]` ([chapter 12.7](../spec/12-modules-and-packages.md#127-features-and-conditional-compilation)) and the program enables the ones it wants, such as the Dovy-DB server's data models (`--features sql,documents`) or Dovy-UI's targets.
 
+## Modules that keep their distance
+
+As a program grows, say which of its own packages may import which, in `dovy.toml`:
+
+```toml
+[modules]
+orders = ["catalog"]
+billing = ["orders"]
+catalog = []
+```
+
+`billing` may now import `orders`, and the compiler refuses an import the other way:
+
+```text
+error: the module `orders` may not import `billing`
+ --> src/orders/orders.dovy:1:17
+help: if it should, say so in [modules] of dovy.toml: `orders = ["catalog", "billing"]`
+```
+
+A module sees the package of another, not the packages inside it: `billing` imports `orders`, never `orders.storage`. The root package, which puts the modules together, and tests import anything. When `billing` must act on something `orders` did, let it handle an [event](11-application-services.md#events) instead of being called.
+
 ---
 
 This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the specification.

@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Feature flags (chapter 24.3). The features are the variants of an enum,
+// so a name that does not exist does not compile; their switches are a map
+// of the program's configuration, so they change with it.
+//
+//     enum Feature { NewCheckout, DarkMode }
+//
+//     value Settings(pub flags: Map<String, Flag> = [:])
+//
+//     let live = config.watch<Settings>()?
+//     let features = flags.of<Feature>({ live.current.flags })
+//     if features.isOn(Feature.NewCheckout, user.id) { ... }
+//
+//     # config/app.toml
+//     [flags]
+//     new-checkout = { on = true, percent = 10, users = ["ada"] }
+//
+// A feature the configuration does not name is off.
+
+import crypto
+
+// How a feature is switched. `on = false` is off for everyone. Otherwise it
+// is on for the `users` listed and for `percent` of the others.
+pub value Flag(
+    pub on: Bool = false,
+    @Range(0..100) pub percent: Int = 100,
+    pub users: List<String> = [],
+)
+
+// The switches of the features `F`, made by `of`.
+pub class Flags<F>(source: shared () -> Map<String, Flag>, nameOf: shared (F) -> String, names: List<String>) {
+    // Whether `feature` is on, for `user` when there is one. The same user
+    // gets the same answer while the flag is the same, and keeps the feature
+    // when its share grows. Without a user, a feature on for a share of the
+    // users only is off.
+    pub fun isOn(feature: F, user: String = ""): Bool {
+        let flag = flagOf(feature)
+        if not flag.on {
+            return false
+        }
+        if flag.percent >= 100 or (user != "" and flag.users.contains(user)) {
+            return true
+        }
+        return user != "" and shareOf(nameOf(feature), user) < flag.percent
+    }
+
+    // How `feature` is switched now.
+    pub fun flagOf(feature: F): Flag {
+        let name = plain(nameOf(feature))
+        let read = source
+        for (key, flag) in read() {
+            if plain(key) == name {
+                return flag
+            }
+        }
+        return Flag()
+    }
+
+    // The names in the configuration that are no feature of `F`: one that
+    // was misspelt, or removed from the program.
+    pub fun unknown(): List<String> {
+        let known = names.map { plain(it) }
+        let read = source
+        var out: List<String> = []
+        for (key, _) in read() {
+            if not known.contains(plain(key)) {
+                out.add(key)
+            }
+        }
+        return out
+    }
+}
+
+// The switches of the features `F`, an enum whose variants have no fields.
+// `source` is asked at each question, so a configuration read again counts
+// at once.
+pub fun of<F>(source: shared () -> Map<String, Flag>): Flags<F> {
+    var names: List<String> = []
+    comptime for v in F.variants {
+        names.add(v.name)
+    }
+    return Flags<F>(source, { feature -> variantName<F>(feature) }, names)
+}
+
+// `new-checkout`, `new_checkout` and `NewCheckout` are one name.
+fun plain(name: String): String = name.replace("-", "").replace("_", "").lower()
+
+// Where a user falls among a hundred shares, its own for each feature.
+fun shareOf(feature: String, user: String): Int {
+    let h = crypto.sha256("${plain(feature)}:$user".bytes())
+    return ((h.readU8(0) << 24) | (h.readU8(1) << 16) | (h.readU8(2) << 8) | h.readU8(3)) % 100
+}
+
+fun variantName<F>(feature: F): String {
+    comptime for v in F.variants {
+        if feature.isVariant(v) {
+            return v.name
+        }
+    }
+    return ""
+}

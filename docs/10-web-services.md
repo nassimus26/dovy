@@ -933,6 +933,46 @@ fun main() {
 true
 ```
 
+## An API gateway
+
+The `gateway` package (`packages/gateway`) gives several services one address, with sign-in, limits and failures handled in one place:
+
+```kotlin dovy preview
+import gateway.{Gateway, Path}
+import http.{Server}
+import security.{Rule, Security, bearer}
+
+let gate = Gateway([
+    Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
+    Path("/catalog/{rest...}", ["http://catalog:8080/api"], rule = Rule.public(), strip = "/catalog"),
+    Path("/orders/{rest...}", ["http://orders-1:8080", "http://orders-2:8080"], limit = 100, per = 1min),
+])
+Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))
+```
+
+The first path that matches takes the request, so put the narrow ones first. A path needs a caller who has signed in unless its `rule` says otherwise. The service reads the caller from `X-User-Id` and `X-User-Roles`, which only the gateway can set, so let nothing but the gateway reach the services. Addresses take turns, and one that keeps failing is left alone for a while (`failures`, `reset`).
+
+Bodies are read whole and WebSockets are not passed on.
+
+## Links in responses
+
+The `hypermedia` package (`packages/hypermedia`) puts links in a response, so that a client follows them instead of building addresses:
+
+```kotlin dovy preview
+import hypermedia
+import hypermedia.{Link}
+
+fun show(order: Order): Response = hypermedia.resource(order, [
+    Link("self", "/orders/${order.id}"),
+    Link("cancel", "/orders/${order.id}/cancel", title = "Cancel it"),
+])
+
+fun page(orders: List<Order>, n: Int, total: Int): Response =
+    hypermedia.collection("orders", orders, hypermedia.pageLinks("/orders", n, 20, total), { o -> [Link("self", "/orders/${o.id}")] })
+```
+
+The body is HAL: the order's own fields, and its links in `_links`. To keep the body as it is, put `hypermedia.linkHeader(links)` in a `Link` header.
+
 ## Pitfalls
 
 - **Blocking calls in handlers.** There are none to worry about: I/O parks the fiber. But CPU-heavy work in a handler holds its core; split it with `parMap` or move it to a worker pool ([Producers and consumers](21-producer-consumer.md#a-pool-of-workers)).

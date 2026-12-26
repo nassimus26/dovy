@@ -58,11 +58,25 @@ pub value ProjectScope(
     // dependencies among them: a condition naming another is an error.
     // Null without a manifest, as for a single file.
     knownFeatures: List<String>? = null,
+    // `[modules]` of its manifest (12.3): each module, by its package's name
+    // in the project, and the packages it may import.
+    modules: List<(String, List<String>)> = [],
 )
 
 // The system and processor this compiler was built for.
 const HOST_OS: String = Target.os()
 const HOST_ARCH: String = Target.arch()
+
+// The innermost of `modules` that package `name` belongs to, or -1.
+fun moduleAt(modules: List<(String, List<String>)>, name: String): Int {
+    var found = -1
+    for (i, m) in modules.indexed() {
+        if (name == m.0 or name.startsWith("${m.0}.")) and (found < 0 or m.0.byteCount > modules[found].0.byteCount) {
+            found = i
+        }
+    }
+    return found
+}
 
 // Where each file of a check belongs: its package and its project. Empty
 // lists put every file in the root package of one project.
@@ -382,6 +396,53 @@ internal class Packages {
     internal fun sameProject(file: Int, pkg: Int): Bool =
         pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))
 
+    // The name of a package in the project whose packages start with
+    // `prefix`; empty for its root package.
+    fun nameIn(prefix: String, pkg: Int): String {
+        let n = names[pkg]
+        return if n == prefix then "" else if prefix != "" and n.startsWith("$prefix.") then n.drop(prefix.byteCount + 1) else n
+    }
+
+    // What `[modules]` (12.3) says against `file` importing `pkg`: the
+    // message and its help. A module imports the packages of the project it
+    // lists, and another module's own package only, never one inside it. The
+    // root package, which puts the modules together, and test code import
+    // what they like.
+    internal fun moduleRefusal(file: Int, pkg: Int): (String, String)? {
+        let s = scopeOfFile(file)
+        if s < 0 or scopes[s].modules.count == 0 or (file < relaxed.count and relaxed[file]) or not sameProject(file, pkg) {
+            return null
+        }
+        let modules = scopes[s].modules
+        let from = nameIn(scopes[s].prefix, pkgOf(file))
+        let to = nameIn(scopes[s].prefix, pkg)
+        if from == "" {
+            return null
+        }
+        let mine = moduleAt(modules, from)
+        let its = moduleAt(modules, to)
+        if mine == its {
+            return null
+        }
+        let may = if mine >= 0 then modules[mine].1 else []
+        if may.contains(to) or (mine < 0 and modules[its].0 == to) {
+            return null
+        }
+        // Of a module it may import, or by code in none, only the inside is
+        // refused.
+        if its >= 0 and modules[its].0 != to and (mine < 0 or may.contains(modules[its].0)) {
+            let m = modules[its].0
+            return ("`$to` is inside the module `$m`", "import what `$m` itself makes `pub`; [modules] in dovy.toml says what the modules are")
+        }
+        let me = modules[mine].0
+        if to == "" {
+            return ("the module `$me` may not import the root package", "the root package puts the modules together: move what they share to a package of its own")
+        }
+        var list = may
+        list.add(to)
+        return ("the module `$me` may not import `$to`", "if it should, say so in [modules] of dovy.toml: `$me = [${list.map({ "\"$it\"" }).join(", ")}]`")
+    }
+
     // A name `file` imports.
     internal fun imported(file: Int, name: String): Item? {
         // Importing a `@Differentiable` function imports the derivatives
@@ -564,6 +625,11 @@ extend Collector {
             let own = pkgs.pkgOf(i.file)
             if i.pkg == own {
                 program.problems.add(Problem(i.file, i.start, i.end, "this imports the file's own package", "the files of a package see each other's declarations without imports"))
+                continue
+            }
+            let refused = pkgs.moduleRefusal(i.file, i.pkg)
+            if refused != null {
+                program.problems.add(Problem(i.file, i.start, i.end, refused.0, refused.1))
                 continue
             }
             if i.kind == IMPORT_NAME and not exportedExtension(i.pkg, i.name) and pkgs.importItem(i.file, i.pkg, i.name) == null and pkgs.importItem(i.file, i.pkg, "@${i.name}") == null {
