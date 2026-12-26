@@ -839,14 +839,14 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
 
     // `--update-snapshots` (19.10): the same files, which then agree.
     let report = sides.same("compiles", &["--update-snapshots"]);
-    assert!(report.contains("4 passed, 3 failed;"), "{report}");
+    assert!(report.contains("5 passed, 3 failed;"), "{report}");
     for name in
         ["user_entity.snap", "main_test.an_entity_s_generated_code.snap", "main_test.an_entity_s_generated_code-2.snap"]
     {
         let read = |side: &Path| std::fs::read_to_string(side.join("compiles/src/__snapshots__").join(name));
         assert_eq!(read(&sides.rust).expect(name), read(&sides.dovy).expect(name), "{name}");
     }
-    assert!(sides.same("compiles", &[]).contains("4 passed, 3 failed;"));
+    assert!(sides.same("compiles", &[]).contains("5 passed, 3 failed;"));
 
     // `expand` (13.9): the file, then the members its annotations generated.
     for side in [&sides.rust, &sides.dovy] {
