@@ -696,4 +696,5 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .hero-title { position: relative; }
 .hero-dove { position: absolute; left: 0; top: 0; height: auto; visibility: hidden; pointer-events: none; mix-blend-mode: screen; -webkit-mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); -webkit-mask-composite: source-in; mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); mask-composite: intersect; }
 .hero-dove.no-arc { -webkit-mask-image: linear-gradient(to bottom, transparent 18%, #000 30%), linear-gradient(to right, transparent 14%, #000 34%); mask-image: linear-gradient(to bottom, transparent 18%, #000 30%), linear-gradient(to right, transparent 14%, #000 34%); }
-:root[data-theme="light"] .hero-dove { display: none; }
+/* On the light theme: the same picture with its light turned into transparency. */
+:root[data-theme="light"] .hero-dove { content: url("img/dovy-book-light.png?v=1"); mix-blend-mode: normal; }
