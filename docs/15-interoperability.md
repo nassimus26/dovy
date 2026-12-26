@@ -608,14 +608,50 @@ Dovy rewrites in Dovy the libraries its users rely on most, and a program gets t
 | `re`, Rust's `regex` | `regex` |
 | H2, SQLite through `sql` | Dovy-DB, embedded |
 
-```
-$ dovy add --python scikit-learn
-  native   learn 0.4 replaces scikit-learn for the names it covers (15.10)
-  use      import py "sklearn"    # the native facade, learn.compat.sklearn
-           import learn           # or Dovy's own API
+scikit-learn is the first served this way. Import it as you would from Python:
+
+```kotlin dovy
+import py "sklearn" as sk
+import tensor.{tensor}
+
+fun main() {
+    let size = tensor([50.0, 60.0, 80.0, 110.0], [4, 1])
+    let price = tensor([210.0, 250.0, 330.0, 450.0], [4])
+    let model = sk.LinearRegression()
+    model.fit(size, price)
+    print(sk.r2_score(price, model.predict(size)))
+}
 ```
 
-Code written against the Python API keeps its names and runs natively; a name the native library does not cover yet is reported with the warning `native-gap` and goes to the Python package, with tensors passed without a copy. A program with no gap ships no interpreter. `native = false` on the dependency keeps the foreign library, and `dovy tree --native` shows what goes where. The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
+`sk` is Dovy's own `learn` under scikit-learn's names, so this program is one executable with no Python beside it. Keyword parameters are camelCase (`max_iter` is `maxIter`), and functions work written either way.
+
+A name `learn` does not have goes to the Python package, and the compiler says so:
+
+```
+warning: Dovy's own `sklearn` has no `SVC`: it comes from the Python package
+```
+
+You decide how far this goes, for each package or for the whole project:
+
+```toml
+[package]
+name = "app"
+prefer-native = true        # false: always use the Python packages
+
+[python-dependencies]
+scikit-learn = { version = ">=1.5", native = "only" }   # a missing name is an error
+```
+
+With `native = false` a package stays in Python. `dovy tree --native` shows what goes where:
+
+```
+$ dovy tree --native
+scikit-learn: `learn`, as learn.compat.sklearn
+    native   KMeans, accuracy_score
+    python   SVC
+```
+
+The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
 
 ## Pitfalls
 
