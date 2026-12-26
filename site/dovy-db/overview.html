@@ -132,12 +132,14 @@
 <tr><td><code>db/sql</code></td><td>A SQL subset over tables, with secondary indexes, joins, aggregates, transaction blocks and savepoints, PostgreSQL's locking clauses and error codes; collections of documents and the other models' table functions in the same statements</td></tr>
 <tr><td><code>db/server</code></td><td>The PostgreSQL wire protocol (simple and extended queries, text and binary formats, pipelines), TLS and SCRAM-SHA-256 passwords</td></tr>
 <tr><td><code>db/documents</code></td><td>JSON documents in collections, with MongoDB-style filters and updates and indexes on paths</td></tr>
+<tr><td><code>db/keyspaces</code></td><td>JSON values under keys, with a time to live and secondary indexes</td></tr>
 <tr><td><code>db/vectors</code></td><td>Vector indexes: exact search and HNSW, with filters</td></tr>
 <tr><td><code>db/search</code></td><td>Full-text search: analyzers for English, French and parts of words, phrases, prefixes and misspelt words, BM25, highlights and facets, with PostgreSQL's text-search types and functions in SQL</td></tr>
 <tr><td><code>db/hybrid</code></td><td>One ranking from a text search and a vector search</td></tr>
 <tr><td><code>db/geo</code></td><td>Points on the Earth (distances, boxes, polygons, nearest), and geometries of every kind with PostGIS's column types and functions, reference systems and a spatial index in SQL</td></tr>
-<tr><td><code>db/graph</code></td><td>Nodes and directed, typed edges, traversals, shortest paths and patterns</td></tr>
+<tr><td><code>db/graph</code></td><td>Nodes and directed, typed edges, declared node and edge types, traversals, shortest paths and patterns</td></tr>
 <tr><td><code>db/timeseries</code></td><td>Compressed time series with aggregation, downsampling and retention</td></tr>
+<tr><td><code>db/migrate</code></td><td>Versioned migrations of the tables and of every model, in one history, written from your types and checked at startup</td></tr>
 <tr><td><code>db/s3</code></td><td>Backups kept in S3 and the object stores that speak its protocol</td></tr>
 </table></div>
 <p>Every model keeps its data as keys of the same ordered key space. That is why one transaction can write rows, documents, vectors and edges together and commit them atomically, why a backup holds all of them, and why the isolation levels of <a href="transactions.html">Transactions</a> apply to all of them the same way.</p>
