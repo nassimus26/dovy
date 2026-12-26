@@ -91,6 +91,8 @@ internal class Manifest(pub name: String) {
     pub var pythonDependencies: List<PyDep> = []
     pub var pythonVersion: String? = null
     pub var allowSource: Bool = false
+    // `installer = "pip"`: the interpreter's own pip instead of uv.
+    pub var pyPip: Bool = false
 }
 
 // The members of a table, or null when `v` is not one.
@@ -769,8 +771,8 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
     if python != null {
         let t = tableOf(python) ?? return Err("[python] must be a table, like `[python]` then `version = \"3.13\"`")
         for k in sortedMembers(t) {
-            if k.key != "version" and k.key != "allow-source" {
-                return Err("[python]: unknown key `${k.key}`; [python] takes `version` and `allow-source`")
+            if k.key != "version" and k.key != "allow-source" and k.key != "installer" {
+                return Err("[python]: unknown key `${k.key}`; [python] takes `version`, `installer` and `allow-source`")
             }
         }
         let v = memberOf(t, "version")
@@ -780,6 +782,14 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                 return Err("[python] version = ${shown(v)}: write a version like \"3.13\", or \"system\"")
             }
             m.pythonVersion = if s == "system" then null else s
+        }
+        let i = memberOf(t, "installer")
+        if i != null {
+            let named = stringOf(i) ?? ""
+            if named != "uv" and named != "pip" {
+                return Err("[python] installer is \"uv\" or \"pip\"")
+            }
+            m.pyPip = named == "pip"
         }
         let a = memberOf(t, "allow-source")
         if a != null {

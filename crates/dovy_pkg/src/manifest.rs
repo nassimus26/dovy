@@ -74,6 +74,8 @@ pub struct PythonConfig {
     /// `"3.13"`, or `None` for `"system"`, the installed one.
     pub version: Option<String>,
     pub allow_source: bool,
+    /// `installer = "pip"`: the interpreter's own pip instead of uv.
+    pub pip: bool,
 }
 
 /// `[lib.java]`: the Maven group and artifact of a Java library, which
@@ -684,8 +686,8 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         None => PythonConfig::default(),
         Some(t) => {
             let t = t.as_table().ok_or("[python] must be a table, like `[python]` then `version = \"3.13\"`")?;
-            if let Some(k) = t.keys().find(|k| *k != "version" && *k != "allow-source") {
-                return Err(format!("[python]: unknown key `{k}`; [python] takes `version` and `allow-source`"));
+            if let Some(k) = t.keys().find(|k| *k != "version" && *k != "allow-source" && *k != "installer") {
+                return Err(format!("[python]: unknown key `{k}`; [python] takes `version`, `installer` and `allow-source`"));
             }
             let version = match t.get("version") {
                 None => None,
@@ -704,7 +706,12 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                 Some(toml::Value::Boolean(b)) => *b,
                 Some(v) => return Err(format!("[python] allow-source = {v}: write true or false")),
             };
-            PythonConfig { version, allow_source }
+            let pip = match t.get("installer").map(|v| v.as_str()) {
+                None | Some(Some("uv")) => false,
+                Some(Some("pip")) => true,
+                Some(_) => return Err("[python] installer is \"uv\" or \"pip\"".into()),
+            };
+            PythonConfig { version, allow_source, pip }
         }
     };
     let python_dependencies = match table.get("python-dependencies") {

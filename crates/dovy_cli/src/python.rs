@@ -195,7 +195,11 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
                 if full { "changed".to_string() } else { format!("is not locked for {target}") }
             ));
         }
-        let tool = tool_python(&python, &root.join("target").join("python").join(format!("pip-{version}")))?;
+        let uv = uv(config, &all, opts)?;
+        let tool = match &uv {
+            Some(_) => PathBuf::new(),
+            None => tool_python(&python, &root.join("target").join("python").join(format!("pip-{version}")))?,
+        };
         let targets: Vec<String> = if full {
             locked.extend([host.clone(), target.clone()]);
             locked.sort();
@@ -210,7 +214,10 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
             if wanted.is_empty() {
                 continue;
             }
-            let found = resolve(&tool, &wanted, t, *t == host, &version, config.allow_source)?;
+            let found = match &uv {
+                Some(uv) => uv_resolve(uv, &python, root, &wanted, t, *t == host, &version, config.allow_source)?,
+                None => resolve(&tool, &wanted, t, *t == host, &version, config.allow_source)?,
+            };
             for (name, ver, source, artifact) in found {
                 let entry = match pins.iter().position(|p| p.name == name && p.version == ver && p.source == source) {
                     Some(i) => &mut pins[i],
@@ -266,7 +273,7 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
             if opts.offline && !local_only(&wanted) {
                 return Err("the Python packages of dovy.lock are not installed, and installing them needs the network; run without --offline".into());
             }
-            install(&python, &env, &wanted, config.allow_source, &chosen)?;
+            install(uv(config, &wanted, opts)?.as_deref(), &python, &env, &wanted, config.allow_source, &chosen)?;
             std::fs::write(&marker, &summary).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
         }
         let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
@@ -282,14 +289,26 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
                 "the Python packages of dovy.lock are not installed for {target}, and installing them needs the network; run without --offline"
             ));
         }
-        let tool = tool_python(&python, &root.join("target").join("python").join(format!("pip-{version}")))?;
+        let uv = uv(config, &wanted, opts)?;
         if site.exists() {
             std::fs::remove_dir_all(&site).map_err(|e| format!("cannot remove {}: {e}", site.display()))?;
         }
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let mut cmd = pip(&tool, Some(&target), &version);
-        cmd.arg("install").args(QUIET).arg("--only-binary=:all:").arg("--target").arg(&site);
-        platform_args(&mut cmd, &target, &version)?;
+        let mut cmd = match &uv {
+            Some(uv) => {
+                let mut c = uv_command(uv, &["pip", "install"]);
+                c.arg("--python").arg(&python).args(["--python-version", &version]);
+                c.args(["--python-platform", uv_platform(&target)?, "--only-binary=:all:", "--target"]).arg(&site);
+                c
+            }
+            None => {
+                let tool = tool_python(&python, &root.join("target").join("python").join(format!("pip-{version}")))?;
+                let mut c = pip(&tool, Some(&target), &version);
+                c.arg("install").args(QUIET).arg("--only-binary=:all:").arg("--target").arg(&site);
+                platform_args(&mut c, &target, &version)?;
+                c
+            }
+        };
         index_args(&mut cmd, &wanted);
         requirements_file(&mut cmd, &dir, &chosen)?;
         run_pip(cmd, std::slice::from_ref(&target), false)?;
@@ -675,10 +694,154 @@ fn requirements_file(cmd: &mut Command, dir: &Path, chosen: &[(String, String, O
     Ok(())
 }
 
-/// Runs pip; a failure names the packages that have no wheel for the
+/// uv, the installer (15.3): one release, whose archives have these
+/// checksums. `DOVY_UV` names another uv.
+const UV: &str = "https://github.com/astral-sh/uv/releases/download/0.14.0";
+const UV_ARCHIVES: &[(&str, &str, &str)] = &[
+    ("macos-arm64", "uv-aarch64-apple-darwin", "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"),
+    ("macos-x64", "uv-x86_64-apple-darwin", "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45"),
+    ("linux-arm64", "uv-aarch64-unknown-linux-gnu", "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"),
+    ("linux-x64", "uv-x86_64-unknown-linux-gnu", "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"),
+    (
+        "linux-arm64-musl",
+        "uv-aarch64-unknown-linux-musl",
+        "b2e6fd5c9810c7a510850c23d53b673c46c38cbdf88c20c20a4e2f2fcc6c699c",
+    ),
+    ("linux-x64-musl", "uv-x86_64-unknown-linux-musl", "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08"),
+];
+
+/// The uv that resolves and installs `wanted`, fetched once into `dovy`'s
+/// cache; none when pip does it: with `installer = "pip"`, on a machine uv
+/// has no `.tar.gz` for (Windows), and, while uv is not in the cache, when
+/// nothing else needs the network (`--offline`, packages of a local index).
+fn uv(config: &dovy_pkg::manifest::PythonConfig, wanted: &[PyDep], opts: &DepOptions) -> Result<Option<PathBuf>, String> {
+    if config.pip {
+        return Ok(None);
+    }
+    if let Some(p) = std::env::var_os("DOVY_UV") {
+        return Ok(Some(PathBuf::from(p)));
+    }
+    let host = crate::targets::host_name();
+    let Some((_, name, sha)) = UV_ARCHIVES.iter().find(|(t, _, _)| *t == host) else { return Ok(None) };
+    let _cache = crate::cachelock::hold();
+    let cache = dovy_pkg::resolve::dovy_home().join("cache");
+    let version = UV.rsplit('/').next().unwrap_or_default();
+    let dir = cache.join("tools").join(format!("{name}-{version}"));
+    let exe = dir.join("uv");
+    if exe.is_file() {
+        return Ok(Some(exe));
+    }
+    if opts.offline || local_only(wanted) {
+        return Ok(None);
+    }
+    let url = format!("{UV}/{name}.tar.gz");
+    let (bytes, sum) = dovy_pkg::archive::fetch(&url, &cache, false)?;
+    if sum != format!("sha256:{sha}") {
+        dovy_pkg::archive::forget(&url, &cache);
+        return Err(format!("{url} has the checksum {sum}, but dovy expects sha256:{sha}"));
+    }
+    dovy_pkg::archive::unpack(&url, &bytes, &dir)?;
+    Ok(Some(exe))
+}
+
+/// uv with a cache of `dovy`'s own, which every project shares, and none of
+/// the machine's settings.
+fn uv_command(uv: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(uv);
+    cmd.args(["--no-config", "--quiet", "--no-python-downloads", "--cache-dir"]);
+    cmd.arg(dovy_pkg::resolve::dovy_home().join("cache").join("uv")).args(args);
+    for k in ["VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "PYTHONHOME", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_DEFAULT_INDEX"] {
+        cmd.env_remove(k);
+    }
+    cmd
+}
+
+/// A target as uv names its platform, with the wheels of `platform_tags`.
+fn uv_platform(target: &str) -> Result<&'static str, String> {
+    Ok(match target {
+        "linux-x64" => "x86_64-manylinux_2_28",
+        "linux-arm64" => "aarch64-manylinux_2_28",
+        "linux-x64-musl" => "x86_64-unknown-linux-musl",
+        "linux-arm64-musl" => "aarch64-unknown-linux-musl",
+        "macos-arm64" => "aarch64-apple-darwin",
+        "macos-x64" => "x86_64-apple-darwin",
+        "windows-x64" | "windows-x64-gnu" => "x86_64-pc-windows-msvc",
+        "windows-arm64" => "aarch64-pc-windows-msvc",
+        "wasm32-wasi" => "wasm32-pyodide2024",
+        _ => return Err(format!("Python packages are not available on {target} (12.11)")),
+    })
+}
+
+/// What uv resolves `wanted` to for `target`, read from the `pylock.toml`
+/// it writes: each package's normalized name, version, source and wheel.
+#[allow(clippy::too_many_arguments)]
+fn uv_resolve(
+    uv: &Path,
+    python: &Path,
+    root: &Path,
+    wanted: &[PyDep],
+    target: &str,
+    host: bool,
+    version: &str,
+    allow_source: bool,
+) -> Result<Vec<Resolved>, String> {
+    let dir = root.join("target").join("python");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let asked = dir.join(format!("dovy-{target}.in"));
+    let text: String = wanted.iter().map(|d| format!("{}\n", d.requirement())).collect();
+    std::fs::write(&asked, text).map_err(|e| format!("cannot write {}: {e}", asked.display()))?;
+    // uv takes the name of a lock file from `pylock.*.toml` only.
+    let lock = dir.join(format!("pylock.{target}.toml"));
+    let _ = std::fs::remove_file(&lock);
+    let mut cmd = uv_command(uv, &["pip", "compile", "--format", "pylock.toml", "--python-version", version]);
+    cmd.arg("--python").arg(python).arg(&asked).arg("-o").arg(&lock);
+    if !host {
+        cmd.args(["--python-platform", uv_platform(target)?]);
+    }
+    if !(host && allow_source) {
+        cmd.arg("--only-binary=:all:");
+    }
+    index_args(&mut cmd, wanted);
+    run_pip(cmd, &[target.to_string()], allow_source)?;
+    let text = std::fs::read_to_string(&lock).map_err(|e| format!("cannot read {}: {e}", lock.display()))?;
+    let _ = std::fs::remove_file(&lock);
+    let _ = std::fs::remove_file(&asked);
+    let doc: toml::Table = text.parse().map_err(|e| format!("{}: {e}", lock.display()))?;
+    let mut out = Vec::new();
+    for p in doc.get("packages").and_then(|p| p.as_array()).into_iter().flatten() {
+        let name = normalize(p.get("name").and_then(|n| n.as_str()).unwrap_or_default());
+        let ver = p.get("version").and_then(|n| n.as_str()).map(str::to_string);
+        let file = p.get("wheels").and_then(|w| w.as_array()).and_then(|w| w.first()).or_else(|| p.get("sdist"));
+        let file = file.ok_or_else(|| format!("uv found no file of the Python package {name} for {target}"))?;
+        let sha256 = file
+            .get("hashes")
+            .and_then(|h| h.get("sha256"))
+            .and_then(|h| h.as_str())
+            .ok_or_else(|| format!("uv gave no sha256 hash for the Python package {name}"))?
+            .to_string();
+        let url = file.get("url").or_else(|| file.get("path")).and_then(|u| u.as_str()).unwrap_or_default();
+        let (from, file) = url.rsplit_once('/').unwrap_or(("", url));
+        // A local index is named as the manifest names it.
+        let local = wanted.iter().filter_map(|d| d.index.as_deref()).find(|i| {
+            i.strip_prefix("file://").is_some_and(|i| from.trim_start_matches("file://").ends_with(i.trim_end_matches('/')))
+        });
+        let source = match local {
+            Some(i) => i.trim_end_matches('/').to_string(),
+            None if url.starts_with("https://files.pythonhosted.org/") => "pypi".to_string(),
+            None => from.to_string(),
+        };
+        let artifact = dovy_pkg::lock::Artifact { target: target.to_string(), file: file.to_string(), sha256 };
+        out.push((name, ver, source, artifact));
+    }
+    Ok(out)
+}
+
+/// Runs pip or uv; a failure names the packages that have no wheel for the
 /// targets, with the two fixes (12.11, *Clear failure*).
 fn run_pip(mut cmd: Command, targets: &[String], allow_source: bool) -> Result<(), String> {
-    let out = cmd.output().map_err(|e| format!("cannot run pip: {e}"))?;
+    let uses_uv = cmd.get_args().next().is_some_and(|a| a == "--no-config");
+    let tool = if uses_uv { "uv" } else { "pip" };
+    let out = cmd.output().map_err(|e| format!("cannot run {tool}: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -698,12 +861,21 @@ fn run_pip(mut cmd: Command, targets: &[String], allow_source: bool) -> Result<(
              or choose another `index`"
         ));
     }
+    if err.contains("No solution found") {
+        return Err(format!(
+            "[python-dependencies] cannot be resolved for {}:\n{}\n\
+             fix: restrict the package with `targets = [...]` in [python-dependencies] and the code that uses it with @When, \
+             or choose another `index`",
+            targets.join(", "),
+            err.trim()
+        ));
+    }
     let hint = if allow_source {
         ""
     } else {
-        "\n(only wheels are installed; `[python] allow-source = true` lets pip build source distributions)"
+        "\n(only wheels are installed; `[python] allow-source = true` lets it build source distributions)"
     };
-    Err(format!("pip could not install [python-dependencies]:\n{}{hint}", err.trim()))
+    Err(format!("{tool} could not install [python-dependencies]:\n{}{hint}", err.trim()))
 }
 
 /// The interpreter of an environment of `dovy`'s own that holds pip, made
@@ -793,6 +965,7 @@ fn resolve(
 /// A new environment at `env` with exactly the pinned packages, checked
 /// against their hashes.
 fn install(
+    uv: Option<&Path>,
     python: &Path,
     env: &Path,
     wanted: &[PyDep],
@@ -801,8 +974,18 @@ fn install(
 ) -> Result<(), String> {
     make_venv(python, env)?;
     let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-    let mut cmd = Command::new(&env_python);
-    cmd.args(["-m", "pip", "install"]).args(QUIET);
+    let mut cmd = match uv {
+        Some(uv) => {
+            let mut c = uv_command(uv, &["pip", "install"]);
+            c.arg("--python").arg(&env_python);
+            c
+        }
+        None => {
+            let mut c = Command::new(&env_python);
+            c.args(["-m", "pip", "install"]).args(QUIET);
+            c
+        }
+    };
     if !allow_source {
         cmd.arg("--only-binary=:all:");
     }

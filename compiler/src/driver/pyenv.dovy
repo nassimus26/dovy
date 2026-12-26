@@ -222,7 +222,8 @@ internal fun pyEnvironment(
                 "[python-dependencies] $what, and resolving it needs the network; run without --offline",
             )
         }
-        let tool = toolPython(python, joinPath(joinPath(joinPath(root, "target"), "python"), "pip-$version"))?
+        let uv = pyUv(top.pyPip, all, offline)?
+        let tool = if uv != null then "" else toolPython(python, joinPath(joinPath(joinPath(root, "target"), "python"), "pip-$version"))?
         var targets: List<String> = []
         if full {
             locked.add(host)
@@ -238,7 +239,7 @@ internal fun pyEnvironment(
             if wanted.isEmpty {
                 continue
             }
-            let found = pyResolve(tool, wanted, t, t == host, version, top.allowSource)?
+            let found = if uv != null then uvResolve(uv, python, root, wanted, t, t == host, version, top.allowSource)? else pyResolve(tool, wanted, t, t == host, version, top.allowSource)?
             for r in found {
                 var entry: Foreign? = null
                 for p in pins {
@@ -312,7 +313,7 @@ internal fun pyEnvironment(
             if offline and not localOnly(wanted) {
                 return Err("the Python packages of dovy.lock are not installed, and installing them needs the network; run without --offline")
             }
-            pyInstall(python, env, wanted, top.allowSource, chosen)?
+            pyInstall(pyUv(top.pyPip, wanted, offline)?, python, env, wanted, top.allowSource, chosen)?
             match fs.writeText(marker, summary) {
                 Err(e) -> return Err("cannot write $marker: ${e.message}")
                 else   -> {}
@@ -328,7 +329,8 @@ internal fun pyEnvironment(
         if offline and not localOnly(wanted) {
             return Err("the Python packages of dovy.lock are not installed for $target, and installing them needs the network; run without --offline")
         }
-        let tool = toolPython(python, joinPath(pythonDir, "pip-$version"))?
+        let uv = pyUv(top.pyPip, wanted, offline)?
+        let tool = if uv != null then "" else toolPython(python, joinPath(pythonDir, "pip-$version"))?
         if fs.exists(site) {
             removeAll(site)
         }
@@ -336,14 +338,18 @@ internal fun pyEnvironment(
             Err(e) -> return Err("cannot create $dir: ${e.message}")
             else   -> {}
         }
-        let cmd = pipCommand(tool, target, version)
+        let cmd = if uv != null then uvCommand(uv, ["pip", "install", "--python", python, "--python-version", version]) else pipCommand(tool, target, version)
         var args = cmd.args
-        args.add("install")
-        addAll(&args, PIP_QUIET)
-        args.add("--only-binary=:all:")
-        args.add("--target")
-        args.add(site)
-        platformArgs(&args, target, version)?
+        if uv != null {
+            addAll(&args, ["--python-platform", uvPlatform(target)?, "--only-binary=:all:", "--target", site])
+        } else {
+            args.add("install")
+            addAll(&args, PIP_QUIET)
+            args.add("--only-binary=:all:")
+            args.add("--target")
+            args.add(site)
+            platformArgs(&args, target, version)?
+        }
         indexArgs(&args, wanted)
         requirementsFile(&args, dir, chosen)?
         cmd.args = args
@@ -560,9 +566,10 @@ fun requirementsFile(args: inout List<String>, dir: String, chosen: List<(String
 // Runs pip; a failure names the packages that have no wheel for the
 // targets, with the two fixes (12.11, *Clear failure*).
 fun runPip(cmd: PyCommand, targets: List<String>, allowSource: Bool): Result<Unit, String> {
+    let tool = if cmd.args.count > 0 and cmd.args[0] == "--no-config" then "uv" else "pip"
     let out = match os.run(cmd.program, cmd.args, env = cmd.env) {
         Ok(o)  -> o
-        Err(e) -> return Err("cannot run pip: ${e.message}")
+        Err(e) -> return Err("cannot run $tool: ${e.message}")
     }
     if out.success {
         return Ok(Unit)
@@ -586,8 +593,11 @@ fun runPip(cmd: PyCommand, targets: List<String>, allowSource: Bool): Result<Uni
         }
         return Err("[python-dependencies] cannot be resolved for every target:\n${table.build()}fix: restrict the package with `targets = [...]` in [python-dependencies] and the code that uses it with @When, or choose another `index`")
     }
-    let hint = if allowSource then "" else "\n(only wheels are installed; `[python] allow-source = true` lets pip build source distributions)"
-    return Err("pip could not install [python-dependencies]:\n${err.trim()}$hint")
+    if err.contains("No solution found") {
+        return Err("[python-dependencies] cannot be resolved for ${targets.join(", ")}:\n${err.trim()}\nfix: restrict the package with `targets = [...]` in [python-dependencies] and the code that uses it with @When, or choose another `index`")
+    }
+    let hint = if allowSource then "" else "\n(only wheels are installed; `[python] allow-source = true` lets it build source distributions)"
+    return Err("$tool could not install [python-dependencies]:\n${err.trim()}$hint")
 }
 
 // The interpreter of an environment of `dovy`'s own that holds pip, made
@@ -709,11 +719,14 @@ fun firstOf(s: String, a: String, b: String): Int {
 
 // A new environment at `env` with exactly the pinned packages, checked
 // against their hashes.
-fun pyInstall(python: String, env: String, wanted: List<PyDep>, allowSource: Bool, chosen: List<(String, String, String?)>): Result<Unit, String> {
+fun pyInstall(uv: String?, python: String, env: String, wanted: List<PyDep>, allowSource: Bool, chosen: List<(String, String, String?)>): Result<Unit, String> {
     makeVenv(python, env)?
-    let cmd = PyCommand(envPython(env))
-    var args = ["-m", "pip", "install"]
-    addAll(&args, PIP_QUIET)
+    let cmd = if uv != null then uvCommand(uv, ["pip", "install", "--python", envPython(env)]) else PyCommand(envPython(env))
+    var args = cmd.args
+    if uv == null {
+        addAll(&args, ["-m", "pip", "install"])
+        addAll(&args, PIP_QUIET)
+    }
     if not allowSource {
         args.add("--only-binary=:all:")
     }

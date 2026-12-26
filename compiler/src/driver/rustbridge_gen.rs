@@ -255,7 +255,7 @@ enum Ty {
     /// it or call it from another thread.
     Fun { params: Vec<(Ty, String)>, ret: Box<Ty>, form: &'static str, kept: bool },
     /// A Dovy object that implements a trait of the crate.
-    Dyn(usize, &'static str),
+    Dyn(usize, &'static str, String),
     /// `impl Iterator<Item = T>` as a result.
     Iter(Box<Ty>),
     /// `&mut Self` given back by a method that takes it: the same object.
@@ -637,15 +637,6 @@ impl Ty {
     fn plain(&self) -> bool {
         matches!(self, Ty::Num { .. } | Ty::Size { .. } | Ty::Bool | Ty::Char | Ty::Str | Ty::Owned)
     }
-    /// The slots a plain result takes.
-    fn slots(&self) -> usize {
-        match self {
-            Ty::Str | Ty::Owned => 2,
-            Ty::Unit => 0,
-            Ty::Option(t) => 1 + t.slots(),
-            _ => 1,
-        }
-    }
     fn plain_result(&self) -> bool {
         match self {
             Ty::Unit => true,
@@ -793,7 +784,7 @@ impl Gen {
                     Some(("dovy_fn", _) | ("dovy_dyn", _)) => {
                         return match self.ty(d, inner)? {
                             Ty::Fun { params, ret, kept, .. } => Ok(Ty::Fun { params, ret, kept, form: if m { "mut" } else { "ref" } }),
-                            Ty::Dyn(i, _) => Ok(Ty::Dyn(i, if m { "mut" } else { "ref" })),
+                            Ty::Dyn(i, _, auto) => Ok(Ty::Dyn(i, if m { "mut" } else { "ref" }, auto)),
                             _ => no(t),
                         };
                     }
@@ -826,7 +817,7 @@ impl Gen {
                 let i = self.trait_of(d, v.str().unwrap_or("")).ok_or_else(|| format!("the Rust type `{}`", show(t)))?;
                 match &self.traits[i].closed {
                     Some(why) => Err(why.clone()),
-                    None => Ok(Ty::Dyn(i, "impl")),
+                    None => Ok(Ty::Dyn(i, "impl", String::new())),
                 }
             }
             _ => no(t),
@@ -850,7 +841,16 @@ impl Gen {
         let i = self.trait_of(d, &b.trait_id).ok_or_else(|| format!("the Rust type `{}`", show(whole)))?;
         match &self.traits[i].closed {
             Some(why) => Err(why.clone()),
-            None => Ok(Ty::Dyn(i, form)),
+            None => {
+                // Named in the type that a list of them has.
+                let auto = traits
+                    .iter()
+                    .filter_map(|t| t.get("trait").and_then(|t| t.get("path").or_else(|| t.get("name"))).and_then(Json::str))
+                    .filter(|p| matches!(last(p), "Send" | "Sync"))
+                    .map(|p| format!(" + {}", last(p)))
+                    .collect();
+                Ok(Ty::Dyn(i, form, auto))
+            }
         }
     }
 
@@ -901,7 +901,7 @@ impl Gen {
         if !["std", "alloc", "core"].contains(&from.as_str()) {
             return Ok(Ty::Any(show(t)));
         }
-        let mut one_of = |s: &mut Self, i: usize| -> Result<Box<Ty>, String> { Ok(Box::new(s.ty(d, &args[i])?)) };
+        let one_of = |s: &mut Self, i: usize| -> Result<Box<Ty>, String> { Ok(Box::new(s.ty(d, &args[i])?)) };
         match (name.as_str(), args.len()) {
             ("String", 0) => Ok(Ty::Owned),
             ("PathBuf", 0) => Ok(Ty::PathBuf),
@@ -1431,7 +1431,7 @@ impl Gen {
                 let ps: Vec<String> = params.iter().map(|(t, _)| self.dovy(t, p)).collect();
                 format!("{}({}) -> {}", if *kept { "shared " } else { "" }, ps.join(", "), self.dovy(ret, p))
             }
-            Ty::Dyn(i, _) => format!("any {}", self.seen(&self.traits[*i].package, &self.traits[*i].name, p)),
+            Ty::Dyn(i, ..) => format!("any {}", self.seen(&self.traits[*i].package, &self.traits[*i].name, p)),
             Ty::Iter(t) => format!("rustbridge.RustIterator<{}>", self.dovy(t, p)),
             Ty::This => "Self".into(),
         }
@@ -1466,10 +1466,10 @@ impl Gen {
                 format!("{{ let ({}) = {e}; {} }}", names.join(", "), puts.join(" "))
             }
             Ty::Value(k) => format!("put_v{k}(w, {amp}{e});"),
-            Ty::Handle(_) if by_ref => format!("w.view({e} as *const _ as *mut _, false);"),
+            Ty::Handle(_) if by_ref => format!("w.view(dovy_ptr({e}), false);"),
             Ty::Handle(_) => format!("w.handle({e});"),
             Ty::Any(_) if by_ref => {
-                format!("{{ let v = {e}; let c = dovy_probe(v).crosses(); w.any_view(v as *const _ as *mut _, false, c); }}")
+                format!("{{ let v = {e}; let c = dovy_probe(v).crosses(); w.any_view(dovy_ptr(v), false, c); }}")
             }
             Ty::Any(_) => format!("{{ let v = {e}; let c = dovy_probe(&v).crosses(); w.any(v, c); }}"),
             Ty::Ref(t, m) => match (&**t, m) {
@@ -1527,8 +1527,8 @@ impl Gen {
             Ty::Handle(k) => self.take_handle(*k, "{ let h = r.int(); h }"),
             Ty::Any(_) => "{ let h = r.int(); r.own_any(h) }".into(),
             Ty::Ref(t, m) => match (&**t, m) {
-                (Ty::Handle(_), false) => "{ let h = r.int(); r.read(h) }".into(),
-                (Ty::Handle(_), true) => "{ let h = r.int(); r.write(h) }".into(),
+                (Ty::Handle(k), false) => format!("{{ let h = r.int(); r.read::<{}>(h) }}", self.kinds[*k].rust),
+                (Ty::Handle(k), true) => format!("{{ let h = r.int(); r.write::<{}>(h) }}", self.kinds[*k].rust),
                 (Ty::Any(_), false) => "{ let h = r.int(); r.read_any(h) }".into(),
                 (Ty::Any(_), true) => "{ let h = r.int(); r.write_any(h) }".into(),
                 (Ty::Slice(_), _) => format!("&{{ let v = {}; r.hold(v) }}[..]", self.take(t)),
@@ -1552,7 +1552,16 @@ impl Gen {
                 );
                 self.formed(form, f)
             }
-            Ty::Dyn(i, form) => self.formed(form, format!("DovyImpl{i}(DovyFn(r.int()))")),
+            Ty::Dyn(i, form, auto) => {
+                let made = self.formed(form, format!("DovyImpl{i}(DovyFn(r.int()))"));
+                let holder = match *form {
+                    "Box" => "Box",
+                    "Rc" => "std::rc::Rc",
+                    "Arc" => "std::sync::Arc",
+                    _ => return made,
+                };
+                format!("{made} as {holder}<dyn {}{auto}>", self.traits[*i].rust)
+            }
             Ty::Iter(_) | Ty::This | Ty::Result(..) => "unreachable!()".into(),
         }
     }
@@ -1611,7 +1620,7 @@ impl Gen {
                 let to = if *kept { "rustbridge.register" } else { "rsCalls.add" };
                 format!("{w}.int({to}({{ rsOp, rsIn, rsOut ->\n{b}}}))")
             }
-            Ty::Dyn(i, _) => {
+            Ty::Dyn(i, ..) => {
                 let mut b = String::from("    match rsOp {\n");
                 for (op, m) in self.traits[*i].methods.iter().enumerate().filter(|(_, m)| !m.provided) {
                     let names: Vec<String> = (0..m.params.len()).map(|i| format!("rsA{depth}x{i}")).collect();
@@ -1914,6 +1923,7 @@ impl Gen {
         for (i, (n, t)) in all.iter().enumerate() {
             let v = format!("a{i}");
             let dn = if n == "self" { "self".to_string() } else { n.clone() };
+            let kept = dn.clone();
             let c = if n == "self" { "rsSelf".to_string() } else { n.clone() };
             if i > 0 && (lends || !storing.is_empty()) {
                 let _ = writeln!(takes, "        r.param = {i};");
@@ -1969,7 +1979,11 @@ impl Gen {
                     if storing.contains(&i) {
                         let _ = writeln!(takes, "        let h{i} = {v};");
                     }
-                    let _ = writeln!(takes, "        let {v} = r.{how}({v});");
+                    let of = match **x {
+                        Ty::Handle(k) => format!("::<{}>", self.kinds[k].rust),
+                        _ => String::new(),
+                    };
+                    let _ = writeln!(takes, "        let {v} = r.{how}{of}({v});");
                 }
                 Ty::Ref(x, false) if matches!(&**x, Ty::Slice(e) if numbers(e)) => {
                     let Ty::Slice(e) = &**x else { unreachable!() };
@@ -1997,7 +2011,7 @@ impl Gen {
             }
             args.push(v);
             if t.held() && n != "self" {
-                let _ = writeln!(after, "rustbridge.alive({dn})");
+                let _ = writeln!(after, "rustbridge.alive({kept})");
             }
         }
 
@@ -2236,7 +2250,7 @@ impl Gen {
                 let t = self.docs[d].item(&trait_id).cloned().unwrap_or(Json::Null);
                 for m in list(t.get("inner").and_then(|i| i.get("trait")).and_then(|t| t.get("items"))) {
                     let Some(m) = self.docs[d].item(&m.id()) else { continue };
-                    if !items.iter().any(|x| x.get("name") == m.get("name")) {
+                    if !items.iter().any(|x| x.get("name").and_then(Json::str) == m.get("name").and_then(Json::str)) {
                         items.push(m.clone());
                     }
                 }
@@ -2285,7 +2299,8 @@ impl Gen {
                     _ => {}
                 }
             }
-            if implements && let Some(t) = self.trait_of(d, &trait_id) && self.traits[t].closed.is_none() {
+            let known = if implements { self.trait_of(d, &trait_id) } else { None };
+            if let Some(t) = known.filter(|t| self.traits[*t].closed.is_none()) {
                 let all = self.traits[t].methods.iter().filter(|m| !m.provided).all(|m| names.contains(&dovy_name(&m.name)));
                 let shown = self.seen(&self.traits[t].package, &self.traits[t].name, &package);
                 if all && !supers.contains(&shown) {
@@ -2555,7 +2570,7 @@ impl Gen {
             };
             // `&mut` of a handle's field would keep the owner busy: views.
             let life = if self.kinds[k].lifetimes { "<'_>" } else { "" };
-            let get = func(format!("rsGet_{field}"), format!("(|v: &{rust}{life}| unsafe {{ &*(&v.{field} as *const _) }})"), Recv::Ref, vec![], Ty::Ref(Box::new(t.clone()), false));
+            let get = func(format!("rsGet_{field}"), format!("(|v: &{rust}{life}| dovy_ref(&v.{field}))"), Recv::Ref, vec![], Ty::Ref(Box::new(t.clone()), false));
             out.push_str(&private(&self.emit(&get, Some(k), &package)));
             out.push('\n');
             doc_comment(f.get("docs").and_then(Json::str), "    ", &mut out);
@@ -3211,6 +3226,15 @@ struct DovyOut {
     alive: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 #[allow(dead_code)]
+fn dovy_ptr<T>(v: &T) -> *mut T {
+    v as *const T as *mut T
+}
+/// A field's place, for as long as the object that a call borrowed.
+#[allow(dead_code)]
+fn dovy_ref<'a, T: ?Sized>(v: &T) -> &'a T {
+    unsafe { &*(v as *const T) }
+}
+#[allow(dead_code)]
 impl DovyOut {
     fn int(&mut self, v: i64) {
         self.words.push(v);
@@ -3537,7 +3561,7 @@ fn run() -> Result<(), String> {
                     }
                 }
                 "trait" => {
-                    if let Some(t) = g.trait_of(d, &id) && let Some(why) = g.traits[t].closed.clone() {
+                    if let Some(why) = g.trait_of(d, &id).and_then(|t| g.traits[t].closed.clone()) {
                         g.out.get_mut(package).unwrap().unbound.push((name.clone(), why));
                     }
                     Ok(())
