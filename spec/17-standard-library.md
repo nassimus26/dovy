@@ -579,7 +579,7 @@ fun compiles(source: String): Result<Bool, IoError> {
 
 | Parameter | Meaning |
 |---|---|
-| `program`, `args` | The program, found on `PATH` when its name holds no path separator, and its arguments. No shell runs in between: each argument arrives as it is, spaces and quotes included, and nothing is expanded |
+| `program`, `args` | The program, found on `PATH` when its name holds no path separator, and its arguments. No shell runs in between: each argument arrives as it is, spaces and quotes included, and nothing is expanded. On Windows such a name is looked for beside the running program, in the system's directory and on `PATH`, never in the current directory; a batch file (`.bat`, `.cmd`), which Windows runs with `cmd.exe`, gets each argument quoted so that nothing in it is a command |
 | `dir` | The working directory; the caller's when empty |
 | `env`, `clearEnv` | Changes to the environment the program starts with, which is the caller's, or empty with `clearEnv`: a value sets a variable, `null` removes it. On Windows names compare without case |
 | `stdin` | Written to the program's standard input, which then ends; the program reads end of input at once when it is empty |
@@ -589,7 +589,7 @@ fun compiles(source: String): Result<Bool, IoError> {
 | `out`, `err` | Where the standard output and the standard error go, each by itself and over `inherit`: `Redirect.Collect` (the default), `Redirect.Inherit`, the caller's own stream, or `Redirect.File(path)`, a file made or emptied when the program starts. What is not collected is empty in the result |
 
 - The result is an `Output`: `status`, `stdout`, `stderr`, `timedOut`, `success` (status 0 and not timed out) and `signal`, the signal that ended the program on Unix, whose `status` is then minus that signal. Output is text: bytes that are not UTF-8 are each replaced by U+FFFD.
-- The error is an `IoError` naming the program: `NotFound` when the program or the directory does not exist, `PermissionDenied` when it may not run, `InvalidData` for a NUL character in an argument, the directory or a variable, or a variable without a name.
+- The error is an `IoError` naming the program: `NotFound` when the program or the directory does not exist, `PermissionDenied` when it may not run, `InvalidData` for a NUL character in an argument, the directory or a variable, or a variable without a name, and on Windows for a line break in an argument of a batch file.
 - A stream sent to a file is written by the program itself, as it runs: another fiber can read the file while the caller waits, which is how a program follows the output of one it started. The file is opened for writing only, with the permissions of a new file, and on Windows others may read and replace it meanwhile. A file that cannot be made is an `IoError` and nothing starts; an empty path is `InvalidData`.
 
 ```kotlin dovy

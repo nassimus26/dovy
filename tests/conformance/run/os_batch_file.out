@@ -1,0 +1,10 @@
+"plain"
+"two words"
+"a&echo injected"
+"x"" & echo injected & rem """
+"%OS%"
+"50%"
+"a|b>c<d^e"
+""
+true
+true
