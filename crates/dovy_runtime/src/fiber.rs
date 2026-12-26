@@ -405,6 +405,9 @@ pub struct Fiber {
     pins: usize,
     /// When it was last made ready, on `sys::now`'s clock.
     ready_at: u64,
+    /// The same while waits are recorded, for the time until it runs; 0
+    /// otherwise. (`ready_at` may be that of the fiber it passed.)
+    woken_at: u64,
     /// The status of its last file operation (see `fs`).
     fs_status: i64,
     /// The bytes the allocator took while this fiber ran: pages for small
@@ -431,6 +434,8 @@ pub struct Fiber {
     listed_prev: *mut Fiber,
     /// Since when it waits for a lock (`sys::now`); 0 when it does not.
     lock_since: AtomicU64,
+    /// Up to when that wait was laid to the fibers that held the lock.
+    held_until: AtomicU64,
     /// The fiber that started this one as a task of its call (chapter
     /// 11.3), or null for a scope's task and a thread's own fiber; the
     /// catch region of the owner it was started in; and its neighbours
@@ -932,6 +937,7 @@ const fn thread_fiber() -> Fiber {
         c_strings: null_mut(),
         pins: 0,
         ready_at: 0,
+        woken_at: 0,
         fs_status: 0,
         taken: 0,
         context: null_mut(),
@@ -942,6 +948,7 @@ const fn thread_fiber() -> Fiber {
         listed_next: null_mut(),
         listed_prev: null_mut(),
         lock_since: AtomicU64::new(0),
+        held_until: AtomicU64::new(0),
         owner: null_mut(),
         owner_region: 0,
         sibling_next: null_mut(),
@@ -2088,6 +2095,9 @@ fn ready_here(f: *mut Fiber, locked: bool) {
         {
             (*f).handed = true;
             (*f).ready_at = (*(*w).ready_head).ready_at;
+            if crate::watch::waits_on() {
+                (*f).woken_at = sys::now();
+            }
             (*f).next = (*w).ready_head;
             (*w).ready_head = f;
             (*w).ready_len += 1;
@@ -2116,6 +2126,9 @@ fn ready(f: *mut Fiber, locked: bool) {
         let w = (*f).worker;
         (*f).next = null_mut();
         (*f).ready_at = sys::now();
+        if crate::watch::waits_on() {
+            (*f).woken_at = (*f).ready_at;
+        }
         qlock(w);
         if (*w).ready_tail.is_null() {
             (*w).ready_head = f;
@@ -2618,6 +2631,8 @@ fn park_locked() {
                 unlock();
                 if next != me {
                     switch_to(w, me, next);
+                } else {
+                    runs_again(me);
                 }
                 return;
             }
@@ -2728,6 +2743,23 @@ unsafe fn switch_to(w: *mut Worker, me: *mut Fiber, next: *mut Fiber) {
         }
         switch(&raw mut (*me).sp, (*next).sp);
         after_switch(worker());
+        runs_again(me);
+    }
+}
+
+/// The running fiber `me` was ready and runs: while waits are recorded,
+/// note how long it waited for a carrier.
+///
+/// # Safety
+/// `me` is the running fiber; no lock of the scheduler is held.
+#[inline]
+unsafe fn runs_again(me: *mut Fiber) {
+    // SAFETY: only the running fiber reads and clears its own field.
+    unsafe {
+        if (*me).woken_at != 0 {
+            let since = core::mem::replace(&mut (*me).woken_at, 0);
+            crate::watch::waited_for_carrier(since);
+        }
     }
 }
 
@@ -2746,6 +2778,9 @@ fn park_free() {
     } else if next != me {
         // SAFETY: this thread's worker and its current fiber.
         unsafe { switch_to(w, me, next) }
+    } else {
+        // SAFETY: the running fiber.
+        unsafe { runs_again(me) }
     }
 }
 
@@ -3251,6 +3286,7 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
     // SAFETY: `f` is the fiber running this.
     unsafe {
         after_switch(worker());
+        runs_again(f);
         ((*f).entry)((*f).arg);
         #[cfg(windows)]
         arch::keep_limit((*f).stack.add(STACK_SIZE));
@@ -4537,12 +4573,39 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
             let woken = take_next(m);
             munlock(at);
             if !woken.is_null() {
+                let since = kept_waiting(woken);
                 ready_here(woken, locked);
-            }
-            if locked {
+                if locked {
+                    unlock();
+                }
+                if since != 0 {
+                    crate::watch::held(since);
+                }
+            } else if locked {
                 unlock();
             }
         }
+    }
+}
+
+/// While waits are recorded, since when the fiber `woken`, the first that
+/// waited for a lock, waited for the one that lets it go now; 0 otherwise.
+/// A fiber that loses the lock again waits for the next one from here on.
+///
+/// # Safety
+/// `woken` was taken out of the lock's queue and is not ready yet.
+unsafe fn kept_waiting(woken: *mut Fiber) -> u64 {
+    if !crate::watch::waits_on() {
+        return 0;
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let since = (*woken).lock_since.load(Ordering::Relaxed);
+        if since == 0 {
+            // It waits to go on after a condition.
+            return 0;
+        }
+        since.max((*woken).held_until.swap(sys::now(), Ordering::Relaxed))
     }
 }
 

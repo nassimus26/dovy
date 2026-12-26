@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy's types for crates that use serde (chapter 15.4). A Rust function
+// over `T: Serialize` or `T: Deserialize` is a Dovy function over any type
+// JSON writes and reads (24.2). The value crosses as its JSON, and beside
+// it the shape of its type, from which the bridge makes what serde asks
+// for: so a format that needs to know each type (a binary one, CSV, TOML)
+// is told a struct, its field names and the width of each number, as for a
+// Rust type that derives serde's traits.
+
+import json
+
+// The types named so far, and the text of each.
+class Shapes {
+    pub var places: Map<String, Int> = [:]
+    pub var texts: List<String> = []
+}
+
+// The shape of `T` as the bridge reads it (`DovyShapes::read`): how many
+// named types it uses, each of them, then `T` itself.
+pub fun shape<T>(): String {
+    let s = Shapes()
+    let root = shapeOf<T>(s)
+    return "${s.texts.count};${s.texts.join("")}$root"
+}
+
+fun named(name: String): String = "${name.byteCount}:$name"
+
+fun full<T>(): String {
+    var out = T.qualifiedName
+    comptime for a in T.typeArgs {
+        out += "<${full<a.type>()}>"
+    }
+    return out
+}
+
+fun shapeOf<T>(s: Shapes): String {
+    comptime if T.name == "JsonValue" {
+        return "*"
+    } else if T.kind == Nullable {
+        return "?${shapeOf<T.inner>(s)}"
+    } else if T.hasCodec(Format.Json) {
+        return "*"
+    } else if T.asText {
+        return "s"
+    } else if T.kind == Primitive {
+        comptime if T.name == "Bool" {
+            return "b"
+        } else if T.name == "Char" {
+            return "c"
+        } else if T.name == "String" {
+            return "s"
+        } else if T.name == "i8" {
+            return "j"
+        } else if T.name == "i16" {
+            return "k"
+        } else if T.name == "i32" {
+            return "l"
+        } else if T.name == "Int" or T.name == "i64" {
+            return "m"
+        } else if T.name == "u8" {
+            return "n"
+        } else if T.name == "u16" {
+            return "o"
+        } else if T.name == "u32" {
+            return "p"
+        } else if T.name == "u64" {
+            return "q"
+        } else if T.name == "f32" {
+            return "f"
+        } else if T.name == "f64" {
+            return "g"
+        } else {
+            return "*"
+        }
+    } else if T.name == "List" or T.name == "Set" or T.name == "Array" {
+        return "[${shapeOf<T.inner>(s)}"
+    } else if T.name == "Map" {
+        return "{${shapeOf<T.inner>(s)}"
+    } else if T.kind == Tuple {
+        var count = 0
+        var items = ""
+        comptime for f in T.fields {
+            count += 1
+            items += shapeOf<f.type>(s)
+        }
+        return "($count;$items"
+    } else if T.kind == Enum {
+        let known = s.places[full<T>()]
+        if known != null {
+            return "D$known;"
+        }
+        let at = s.texts.count
+        s.places[full<T>()] = at
+        s.texts.add("")
+        var count = 0
+        var variants = ""
+        comptime for v in T.variants {
+            count += 1
+            comptime if v.hasFields {
+                var n = 0
+                var fields = ""
+                comptime for f in v.fields {
+                    n += 1
+                    fields += "b${named(f.name)}${shapeOf<f.type>(s)}"
+                }
+                variants += "${named(v.name)}+$n;$fields"
+            } else {
+                variants += "${named(v.name)}-"
+            }
+        }
+        s.texts[at] = "E${named(T.name)}$count;$variants"
+        return "D$at;"
+    } else if T.kind == Value or T.kind == Class {
+        // A value of one field is written as that field.
+        comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
+            comptime for f in T.fields {
+                comptime if f.hasCodec(Format.Json) {
+                    return "*"
+                } else {
+                    return shapeOf<f.type>(s)
+                }
+            }
+            return "*"
+        } else {
+            let known = s.places[full<T>()]
+            if known != null {
+                return "D$known;"
+            }
+            let at = s.texts.count
+            s.places[full<T>()] = at
+            s.texts.add("")
+            var count = 0
+            var fields = ""
+            comptime for f in T.fields {
+                // Written, read, or both.
+                var way = "b"
+                comptime if f.skips(Format.Json, Direction.Decode) {
+                    way = "w"
+                }
+                comptime if f.skips(Format.Json, Direction.Encode) {
+                    way = if way == "w" { "" } else { "r" }
+                }
+                if way != "" {
+                    count += 1
+                    fields += way
+                    fields += named(json.fieldName<T>(f.annotation<Name>()?.name ?? f.name))
+                    comptime if f.hasCodec(Format.Json) {
+                        fields += "*"
+                    } else {
+                        fields += shapeOf<f.type>(s)
+                    }
+                }
+            }
+            let strict = T.annotation<Strict>() != null
+            s.texts[at] = "${if strict { "T" } else { "S" }}${named(T.name)}$count;$fields"
+            return "D$at;"
+        }
+    } else {
+        return "*"
+    }
+}
+
+/// `x` as Rust takes it.
+pub fun encoded<T>(x: T): String = json.encode(x)
+
+/// The number of the function that tells Rust whether a text it read is a
+/// `T`: what is wrong with it, or nothing. serde gives it as the crate's
+/// own error, with the place in the document.
+pub fun reading<T>(): Int = register({ op, r, w ->
+    w.text(match json.decode<T>(r.text()) {
+        Ok(_) -> ""
+        Err(e) -> e.message
+    })
+})
+
+/// The `T` Rust read.
+pub fun decoded<T>(text: String): T = match json.decode<T>(text) {
+    Ok(x) -> x
+    Err(e) -> fail(e.message)
+}

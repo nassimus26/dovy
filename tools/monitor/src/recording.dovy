@@ -137,6 +137,44 @@ pub fun parseWaits(text: String): List<Event> {
     return out
 }
 
+// Looks at every fiber's stack (the answers to `stacks`) as a recording of
+// the CPU profiler: what a fiber that does not run waits for is its
+// innermost frame, `(sleeping)`.
+pub fun wallText(looks: List<String>, nanos: Int): String {
+    var counts: Map<String, Int> = Map()
+    var fibers = 0
+    for look in looks {
+        var state = ""
+        var frames = StringBuilder()
+        // One more line without a stack ends the last.
+        for line in "$look\n.".split("\n") {
+            if line.startsWith("  at ") {
+                let cut = line.lastIndexOf("  ")?.byte ?? line.byteCount
+                frames.append(
+                    "\t${line.__slice(5, max(cut, 5))} ${line.__slice(min(cut + 2, line.byteCount), line.byteCount)}",
+                )
+                continue
+            }
+            if not state.isEmpty {
+                let stack = "${if state == "(running)" { "" } else { "\t$state" }}${frames.build()}"
+                fibers += 1
+                counts[stack] = (counts.get(stack) ?? 0) + 1
+            }
+            let open = line.lastIndexOf(" (")?.byte ?? -1
+            state = if line.endsWith(")") and open > 0 { line.__slice(open + 1, line.byteCount) } else { "" }
+            frames = StringBuilder()
+        }
+    }
+    let out = StringBuilder()
+    out.append("cpu $nanos $fibers 0\n")
+    for (stack, n) in counts {
+        out.append("$n$stack\n")
+    }
+    return out.build()
+}
+
+pub fun isMemory(text: String): Bool = text.startsWith("memory ")
+
 // The allocations and the live blocks of `memory read`. A live block
 // stands for as many of its size as its bytes hold.
 pub fun parseMemory(text: String): (List<Event>, List<Event>) {

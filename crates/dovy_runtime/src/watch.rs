@@ -29,9 +29,15 @@ pub(crate) enum Kind {
     Condition,
     Task,
     Foreign,
+    /// Ready, and no carrier ran it yet.
+    Carrier,
+    /// Not a wait: the fiber that held a lock another waited for, with the
+    /// time it made the first in the queue wait. Its stack is the one where
+    /// it let the lock go.
+    Holder,
 }
 
-const KINDS: [&[u8]; 5] = [b"lock", b"channel", b"condition", b"task", b"foreign"];
+const KINDS: [&[u8]; 7] = [b"lock", b"channel", b"condition", b"task", b"foreign", b"carrier", b"holder"];
 
 /// The shortest wait the profiler records, in nanoseconds; `u64::MAX`
 /// while it does not run.
@@ -47,7 +53,8 @@ static WAITS_FROM: AtomicU64 = AtomicU64::new(0);
 static WAITS_FOR: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the profiler records waits.
-fn waits_on() -> bool {
+#[inline]
+pub(crate) fn waits_on() -> bool {
     LEAST.load(Ordering::Relaxed) != u64::MAX
 }
 
@@ -89,6 +96,31 @@ pub(crate) fn waited(kind: Kind, nanos: u64) {
         return;
     }
     record(&stack[..n], nanos.min(sys::now().saturating_sub(WAITS_FROM.load(Ordering::Relaxed))));
+}
+
+/// The running fiber was ready since `since`.
+#[cold]
+pub(crate) fn waited_for_carrier(since: u64) {
+    profiled(Kind::Carrier, since);
+}
+
+/// The running fiber let a lock go that another waited for since `since`.
+#[cold]
+pub(crate) fn held(since: u64) {
+    profiled(Kind::Holder, since);
+}
+
+/// Record, for the profiler only, `kind` from `since` until now with the
+/// running fiber's stack.
+fn profiled(kind: Kind, since: u64) {
+    let nanos = sys::now().saturating_sub(since.max(WAITS_FROM.load(Ordering::Relaxed)));
+    if !waits_on() || nanos < LEAST.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut stack = [0; DEPTH];
+    stack[0] = kind as usize;
+    let n = fiber::own_frames(&mut stack, 1);
+    record(&stack[..n], nanos);
 }
 
 /// Add a wait of `nanos` to the recording; `stack` starts with its kind.

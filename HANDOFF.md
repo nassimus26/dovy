@@ -3602,11 +3602,13 @@ that compares their dumps.
    lists it. macOS prelinks with `cc -r -exported_symbol`. Test crate and
    program: `crates/dovy_cli/tests/rustkit/`. To try real crates, make a
    project with them and read the `Not bound yet` list at the end of
-   `target/dev/rust/__rust_<crate>.dovy`. Next, in order: serde for
-   Dovy's types; generics at their uses (needs the checker's uses, 21.3)
-   and bridging only the items used; Tokio; the toolchain downloaded into
+   `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
+   to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
+   the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
+   order: generics at their uses (needs the checker's uses, 21.3)
+   and bridging only the items used; the toolchain downloaded into
    `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
-   rust-std per target); build scripts in the 12.11 sandbox; Windows,
+   rust-std per target); Windows,
    WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
    but untested); LTO; `dovy bind
    rust`. The older `import rust "serde"` line of the errors test
@@ -3735,6 +3737,8 @@ that compares their dumps.
      `dovy profile` (and dovyc's) from beside the program, or
      `DOVY_MONITOR`; release archives of macOS and Linux, not the deb/rpm.
      Test `cargo test -p dovy_cli --test monitor`.
+   - `profile wall` is the tool's own (it asks `stacks` again and again);
+     `waits` also records `carrier` (ready to running) and `holder`.
    - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
      takes a `shared` lock again at once starves the one that waits (no
      hand-over after a time).
@@ -4655,8 +4659,10 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   `phone.dovy`. The test `the_validators_package_passes_its_tests` runs it.
 - A composed constraint on a type is kept as the layers of a field numbered
   `WHOLE` (65535), which no type has: `T.layers` gives them to `std/validation`.
-- Left: publishing `validators`
-  in the public index (`dovy publish --index`), which is the owner's to do.
+- `validators` 0.1.0 is published (26 Dec, on the owner's word): tag
+  `packages/validators/v0.1.0`, dovy-index commit 68aa038, `tools/index.py
+  check` ok; `dovy search iban` and `dovy add validators` work from an empty
+  project. Row 7.4 is at 100%.
 
 ### Context values (spec 11.9, done 25 Dec)
 

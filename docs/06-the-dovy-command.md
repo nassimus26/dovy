@@ -174,7 +174,7 @@ The VS Code and IntelliJ extensions start both for you.
 |---|---|
 | `dovy monitor` | The Dovy programs that run on this machine (macOS and Linux) |
 | `dovy monitor PID` | What one of them does, live: processor, memory, fibers, scheduler, waits; `--once`, `--stacks` for the stack of every fiber, `--web` for a page |
-| `dovy profile cpu PID` | Where its time goes, with a flame graph; `locks` for what fibers wait for, `memory` for what allocates and stays live |
+| `dovy profile cpu PID` | Where its time goes, with a flame graph; `wall` for where every fiber is, waiting ones too, `locks` for what fibers wait for and who held the locks, `memory` for what allocates and stays live (two such recordings compare with `dovy profile diff`) |
 | `dovy profile dump PID` | What the flight recorder kept of its last moments |
 | `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof or folded stacks |
 
