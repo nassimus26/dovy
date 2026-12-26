@@ -250,6 +250,19 @@ pub fun collectBill(unit: BuildUnit, used: List<Bool>, exe: String, opts: BillOp
             }
         }
     }
+    // Go modules. Go's own checksums (`h1:`) hash a list of files, not a
+    // file, and stay in the lock file.
+    for l in goModules(unit) {
+        let parts = l.split("\t")
+        let e = BillEntry("library", parts[0])
+        e.version = parts[1]
+        e.source = parts[2]
+        if parts[2] == "go" {
+            e.purl = "pkg:golang/${parts[0]}@${parts[1]}"
+        }
+        e.properties = [("dovy:kind", "go")]
+        bill.entries.add(e)
+    }
     // C libraries found on the system, which the lock file does not pin.
     for flag in unit.cLibs.link {
         if not flag.startsWith("-l") {

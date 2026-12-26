@@ -561,6 +561,7 @@ line 1: key must be a string at line 1 column 2</code></pre></div>
 <p>The generated package, in <code>target/&lt;profile&gt;/rust/</code>, ends with the list of what it leaves out, with the reason for each item; <code>dovy bind rust regex::bytes</code> writes it to <code>bindings/bytes/</code>, to read it or to start a wrapper from.</p>
 <h3 id="the-rust-toolchain">The Rust toolchain</h3>
 <p>Rust does not have to be installed. <code>[rust] version = "1.100"</code> asks for a release: the installed Rust is used when it is that one, else <code>dovy</code> downloads it from Rust's own server, once, into <code>~/.dovy/cache/rust</code>, with the standard library of the target. Every archive is checked, and <code>dovy.lock</code> pins the exact release for every machine. Nothing else on the machine changes. <code>"system"</code> uses the installed Rust, and with no <code>[rust]</code> table the installed one is used when there is one. <code>RUSTUP_DIST_SERVER</code> names a mirror, as for rustup.</p>
+<p><code>dovy build --target linux-x64-musl</code> builds the crates for that target too, and gives the C compiler of the target to the build scripts that compile C.</p>
 <h3 id="rust-dependencies">Rust dependencies</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[rust]
 version = "1.100"            # a pinned toolchain that dovy downloads; "system" uses the installed one

@@ -518,6 +518,8 @@ The generated package, in `target/<profile>/rust/`, ends with the list of what i
 
 Rust does not have to be installed. `[rust] version = "1.100"` asks for a release: the installed Rust is used when it is that one, else `dovy` downloads it from Rust's own server, once, into `~/.dovy/cache/rust`, with the standard library of the target. Every archive is checked, and `dovy.lock` pins the exact release for every machine. Nothing else on the machine changes. `"system"` uses the installed Rust, and with no `[rust]` table the installed one is used when there is one. `RUSTUP_DIST_SERVER` names a mirror, as for rustup.
 
+`dovy build --target linux-x64-musl` builds the crates for that target too, and gives the C compiler of the target to the build scripts that compile C.
+
 ### Rust dependencies
 
 ```toml

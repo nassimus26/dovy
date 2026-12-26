@@ -957,7 +957,15 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
     let targetDir = joinPath(dir, "target")
     let genDir = joinPath(dir, "gen")
     let cross = tc.cross(triple)
-    let env = tc.env(["CARGO_TARGET_DIR": targetDir, "RUSTFLAGS": null])
+    var env = tc.env(["CARGO_TARGET_DIR": targetDir, "RUSTFLAGS": null])
+    // What makes the C code of a crate's build script build for another
+    // machine, as the `cc` and `cmake` crates read it (`target_c_env`).
+    let ctc = toolchainFor(triple)?
+    for (k, v) in ctc.buildEnv() {
+        if k != "LDFLAGS" {
+            env["${k}_${triple.replace("-", "_")}"] = v
+        }
+    }
     let offlineArgs: List<String> = if unit.offline then ["--offline"] else []
 
     let manifestText = rsBridgeManifest(deps)
@@ -1166,7 +1174,7 @@ internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
             }
         }
         let libDir = if cross then joinPath(joinPath(targetDir, triple), "release") else joinPath(targetDir, "release")
-        match rsPrelink(joinPath(libDir, "lib$RS_BRIDGE.a"), object, triple, triple != os.target(), code) {
+        match rsPrelink(joinPath(libDir, "lib$RS_BRIDGE.a"), object, triple, code) {
             Err(e) -> return Err("$wrap$e")
             else -> {}
         }
@@ -1450,7 +1458,7 @@ fun rsExported(code: String): List<String> {
     return names
 }
 
-fun rsPrelink(archive: String, object: String, triple: String, cross: Bool, code: String): Result<Unit, String> {
+fun rsPrelink(archive: String, object: String, triple: String, code: String): Result<Unit, String> {
     if triple.contains("apple") {
         // Apple's linker hides what the list does not name. It also takes
         // the list as what is needed: only the archive's members the bridge
@@ -1472,12 +1480,11 @@ fun rsPrelink(archive: String, object: String, triple: String, cross: Bool, code
         return Ok(Unit)
     }
     let whole = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.whole.o" else "$object.whole.o"
-    if cross {
-        rsRun("clang", ["--target=$triple", "-fuse-ld=lld", "-nostdlib", "-Wl,-r", "-Wl,--whole-archive", archive, "-Wl,--no-whole-archive", "-o", whole], "", [:], "linking the Rust bridge")?
-    } else {
-        rsRun(os.env("DOVY_LD") ?? "ld", ["-r", "--whole-archive", archive, "--no-whole-archive", "-o", whole], "", [:], "linking the Rust bridge")?
-    }
-    let objcopy = os.env("DOVY_OBJCOPY") ?? (if cross then "llvm-objcopy" else "objcopy")
+    // For another machine, LLVM's tools, which read any target's objects.
+    let tc = toolchainFor(triple)?
+    let ld = os.env("DOVY_LD") ?? (if tc.cross then tc.llvm("ld.lld")? else "ld")
+    rsRun(ld, ["-r", "--whole-archive", archive, "--no-whole-archive", "-o", whole], "", [:], "linking the Rust bridge")?
+    let objcopy = os.env("DOVY_OBJCOPY") ?? (if tc.cross then tc.llvm("llvm-objcopy")? else "objcopy")
     rsRun(objcopy, ["-w", "--keep-global-symbol=dovyrs_*", "--redefine-sym", "DW.ref.rust_eh_personality=DW.ref.dovyrs_eh_personality", whole, object], "", [:], "hiding the Rust bridge's standard library")?
     let _ = fs.remove(whole)
     return Ok(Unit)

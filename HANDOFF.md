@@ -3634,9 +3634,15 @@ that compares their dumps.
    beside it. To test on Linux from the Mac: `rust:1-alpine`, offline, with
    the Cargo registry mounted and a writable copy of the sources (no
    `clang` there, so no release builds);
-   Windows,
-   WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
-   but untested); LTO.
+   Windows
+   (COFF has no `ld -r`), WebAssembly; LTO. Linux from macOS works (both
+   compilers, musl and glibc, dev and release): the test
+   `both_compilers_build_rust_for_another_machine` runs where
+   `DOVY_TEST_CROSS=linux-arm64-musl` is set, with a `dovy` built with
+   `DOVY_RUNTIME_TARGETS`, LLVM's `clang`, `ld.lld` and `llvm-objcopy` on
+   the PATH, a Rust that has the target's standard library, and
+   `DOVY_SYSROOT_LINUX_ARM64_MUSL` (its files and Rust's std can be copied
+   out of the `rust:1-alpine` image).
    The older `import rust "serde"` line of the errors test
    `c_import` became an `import java` line, as Rust is now imported.
    State: the second slice is complete and tested (selfhost_rust, on macOS
