@@ -388,7 +388,7 @@ pub class Checker(pub cx: Collected) {
                     }
                     let base = if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR then tree.firstNode(field) else -1
                     let nameN = if base >= 0 then tree.child(field, Kind.NAME_REF) else -1
-                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and not ["annotation", "implements", "construct", "fromText", "derives"].contains(tree.textOf(nameN)) {
+                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and not ["annotation", "implements", "construct", "fromText", "derives", "hasCodec", "writeWith", "readWith", "codecShape"].contains(tree.textOf(nameN)) {
                         skip.add(base)
                     }
                 }

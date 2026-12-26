@@ -331,22 +331,25 @@ let again = encoding.decode<Order>(data, Format.Avro)?
 - **The annotation is the check.** `@Derive(Binary)` on a type that cannot be written in that format (a class with identity, a handle of this machine) is an error at the type, naming the field. The check follows the fields into the types they hold, and leaves out a field that `@Skip` keeps from the format. The functions also accept a type without the annotation and check it at the call, so a type from another package can be written without changing it.
 - **Generated, not reflected.** Encoders and decoders are written per type at compile time and stream. A `value` of fixed-size numbers is written as its bytes.
 - **The field annotations are shared.** `@Skip` and `@Flatten` mean the same in every format, Dovy binary included; the wire form between nodes of 29.3 is the one exception, where every field of a transferable value crosses. `@Name` and `@Naming` apply where names travel (JSON, TOML, YAML, CSV, XML, and Avro's schema).
-- **Fields have numbers where the format needs them.** Protocol Buffers and the wire form of Dovy binary identify a field by number. `@Id(n)` fixes it. Without it, Protocol Buffers numbers the fields in the order they are declared, and the wire form derives the id from the name (29.8). A type sent to programs deployed apart should carry `@Id` on every field, and `dovy check` warns when a `@Derive(Proto)` type exported with `proto.schemaOf` has none.
+- **Fields have numbers where the format needs them.** Protocol Buffers and the wire form of Dovy binary identify a field by number. `@Id(n)` fixes it. Without it, Protocol Buffers numbers the fields in the order they are declared, and the wire form derives the id from the name (29.8). `@Id` is that of `encoding.binary`. A type sent to programs deployed apart should carry it on every field: `dovy check` warns when a `@Derive(Proto)` type exported with `proto.schemaOf` has none. For Protocol Buffers it is on every field or on none, and a number given to two fields is an error at the second.
 - **A schema that changes.** `binary.encode` is the compact form for one build that writes and reads back. `binary.encodeWire`, Avro (the writer's schema resolved against the reader's) and Protocol Buffers accept added and removed fields: a reader skips what it does not know and gives a missing field its default.
 - **Over HTTP.** A controller answers in the format the request's `Accept` header asks for, among those the result type derives, and reads a `@Body` in the format of `Content-Type`: `application/json`, `application/xml`, `application/yaml`, `application/toml`, `text/csv` for a list of rows, `application/x-protobuf`, `avro/binary`, `application/x-dovy-binary`. JSON stays the default, also when `Accept` names nothing the type derives. The highest `q` wins, then the first written, and an answer that depends on `Accept` says so with `Vary`. A body in a format its type does not derive is refused with a 415. `@Produces(Format.Csv)` on a route fixes the format, and one the result does not derive is an error at the annotation. OpenAPI lists every format of a route.
 - **Two ways into Protocol Buffers.** `@Derive(Proto)` starts from a Dovy type, when Dovy owns the schema. `import proto "file.proto"` (24.5) starts from the schema, when another team owns it. Both give the same bytes for the same message.
+- **What a Dovy type is in Protocol Buffers.** A value or a class is a message, and an enum an enum; an enum with fields is a message of one `oneof`, where a variant of one field is that field. `Int` is `int64`, the smaller integers `int32` or `uint32`, `f64` a `double`, a `List`, `Set` or `Array` a `repeated` field, a `Map` a `map`. A value of one field is that field, unless it is `@AsObject`. `Instant` and `Duration` are `google.protobuf.Timestamp` and `google.protobuf.Duration`; other types that are `@EncodedAs(String)` are strings. A nullable field is `optional`, and so is one with a default, which is always written: a missing field is null, its default, or the zero of its type, and a missing list is empty. A list of lists or of nullable values is a list of messages that hold each. Anything but a message, given to `proto.encode` itself, is the field 1 of one.
 
-Status: `binary.encode`, `binary.decode<T>`, `binary.encodeWire` and `binary.decodeWire` (with `@Id` and `UnknownFields`), and `avro.encode`, `avro.decode<T>`, `avro.decodeAs<T>`, `avro.schemaOf<T>()` with the registry framing, are implemented for values, enums, nullable types and collections, with `@Derive(Binary)` and `@Derive(Avro)` checked at the type (`run/compact_formats.dovy`). Integers are held to their type, values nest at most 512 deep, and an `Array` is written with its items. `encoding.encode` and `encoding.decode` with a `Format`, and controllers by `Accept`, `Content-Type` and `@Produces`, are implemented for all of these formats but Protocol Buffers (`run/format_chosen.dovy`). Protocol Buffers is implemented from a schema file (`import proto`). Not yet: `@Derive(Proto)`, `proto.encode`, `proto.decode<T>` and `proto.schemaOf<T>()` from a Dovy type, and the fixed-layout fast path.
+Status: `binary.encode`, `binary.decode<T>`, `binary.encodeWire` and `binary.decodeWire` (with `@Id` and `UnknownFields`), and `avro.encode`, `avro.decode<T>`, `avro.decodeAs<T>`, `avro.schemaOf<T>()` with the registry framing, are implemented for values, enums, nullable types and collections, with `@Derive(Binary)` and `@Derive(Avro)` checked at the type (`run/compact_formats.dovy`). Integers are held to their type, values nest at most 512 deep, and an `Array` is written with its items. `encoding.encode` and `encoding.decode` with a `Format`, and controllers by `Accept`, `Content-Type` and `@Produces`, are implemented for all of these formats (`run/format_chosen.dovy`). Protocol Buffers is implemented both ways: from a schema file (`import proto`), and from a Dovy type, with `proto.encode`, `proto.decode<T>`, `proto.schemaOf<T>()` and `@Derive(Proto)` checked at the type (`run/proto_types.dovy`). Not yet: the fixed-layout fast path.
 
 ### Your own encoding
 
 The generated encoding is the default. A type replaces it when its natural form is not its fields: an amount written as `"12.50 EUR"`, a date in a partner's layout, a colour as `#ff8800`.
 
-```kotlin dovy design
-object MoneyCodec : Codec<Money> {
+```kotlin dovy
+import encoding.codec.{Codec, CodecError, Reader, Writer}
+
+value MoneyCodec() : Codec<Money> {
     fun encode(x: Money, out: Writer) = out.text("${x.amount} ${x.currency}")
 
-    fun decode(input: Reader): Result<Money, DecodeError> {
+    fun decode(input: Reader): Result<Money, CodecError> {
         let text = input.text()?
         let money = Money.parse(text) ?? return Err(input.error("expected an amount and a currency"))
         return Ok(money)
@@ -363,12 +366,12 @@ value Invoice(
 )
 ```
 
-- `Codec<T>` has two functions, the serializer `encode(x, out)` and the deserializer `decode(input)`, which returns a `Result`. They are ordinary Dovy code, called directly by the generated encoder of the enclosing type: no registry, and no lookup while running.
-- `Writer` and `Reader` are the same for every format. They write and read `text`, `int`, `float`, `bool`, `bytes`, `null`, a list (`beginList`, `endList`) and a record (`field(name, id)`), and each format maps these to its own form. One codec so serves JSON, Dovy binary, Avro and Protocol Buffers. `out.format` and `input.format` give the `Format`, for a codec that must differ.
-- `@Codec(C)` on a type applies wherever a value of the type is written. On a field it applies to that field only and wins over the type's, which is how a type from another package gets its own form. `format = ...` limits either to one format; the others keep the generated encoding.
-- A codec declares its shape for the formats that have a schema: `get schema: Shape` (`Shape.Text`, `Shape.Int`, `Shape.Bytes`, `Shape.of<T>()`). `Shape.Text` is the default. Avro's schema, the `.proto` text and OpenAPI (24.5) read it.
+- `Codec<T>` has two functions, the serializer `encode(x, out)` and the deserializer `decode(input)`, which returns a `Result`. They are ordinary Dovy code, called directly by the generated encoder of the enclosing type: no registry, and no lookup while running. A codec is a value: `@Codec(MoneyCodec)` makes it without arguments, and `@Codec(UnitCodec("kg"))` with its settings. An error of `input.error("...")` becomes the format's own, with the path of the field.
+- `Writer` and `Reader` are the same for every format. A writer has `text`, `int`, `float`, `bool`, `bytes`, `nothing` (a null), a list (`beginList`, `endList`) and a record (`beginRecord`, `field(name, id)` before each value, `endRecord`); a reader has `text`, `int`, `float`, `bool`, `bytes`, `isNull`, `items()` and `field(name)`. Each format maps these to its own form: bytes are Base64 where people read, and numbers are read from their text in XML and CSV. One codec so serves JSON, Dovy binary, Avro and Protocol Buffers. `out.format` and `input.format` give the `Format`, for a codec that must differ.
+- `@Codec(C)` on a type applies wherever a value of the type is written. On a field it applies to that field only and wins over the type's, which is how a type from another package gets its own form. `format = ...` limits either to one format; the others keep the generated encoding. A codec is written for the values: a null of a nullable field is written as the format writes one.
+- A codec says what it writes with `override fun shape(): Shape`: `Shape.Text`, the default, `Int`, `Float`, `Bool`, `Bytes`, `List(of)`, `Optional(of)` or `Record(name, fields)`, each field a `ShapeField(name, shape, id)`. Dovy binary, Avro, Protocol Buffers and XML read by it, since their data does not say what a value is, and Avro's schema, the `.proto` text, JSON Schema and OpenAPI (24.5) are written from it. A codec that writes something else stops the program with the two shapes.
 - The constraints of 24.1 are still checked after `decode`, so a codec cannot let in a value that the type refuses.
-- For the common case, a type written as another type, no codec is needed: `@EncodedAs(String)` on a type with `show()` and a public static `parse` writes it as that text.
+- For the common case, a type written as another type, no codec is needed: `@EncodedAs(String)` on a type with `show()` and a public static `parse` writes it as that text. On a field it does so for that field alone, whose type may come from another package.
 
 ```kotlin dovy
 @EncodedAs(String)
@@ -380,7 +383,7 @@ value Money(cents: Int, currency: String) {
 ```
 
 - `parse` gives a `Money?` or a `Result<Money, E>`, whose error is what the `DecodeError` says, with the path. A type without the two functions is an error at the annotation.
-- It holds in the formats a person reads: JSON, TOML, YAML, CSV, XML, configuration, GraphQL (a `String`), JSON Schema and OpenAPI, and a parameter of a route. Dovy binary and Avro keep the fields, which are smaller, so an `Instant` there is still a number.
+- It holds in the formats a person reads: JSON, TOML, YAML, CSV, XML, configuration, GraphQL (a `String`), JSON Schema and OpenAPI, and a parameter of a route. Dovy binary and Avro keep the fields, which are smaller, so an `Instant` there is still a number. Protocol Buffers write the text as a `string`, but for an `Instant` and a `Duration`, which are Google's `Timestamp` and `Duration`.
 - The standard library's `Instant`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `Duration`, `Decimal`, `BigInt` and `Uuid` are written this way. JSON Schema gives them their `format`: `date-time`, `date`, `duration`, `uuid`.
 - Code of your own asks with `comptime if T.asText`, and reads with `T.fromText(text)`, a `Result<T, String>` (`run/encoded_as_text.dovy`).
 
@@ -407,8 +410,8 @@ annotation AsMoneyText = [Codec(MoneyCodec)]
 
 // 2. An annotation that is the codec: it implements Codec<T>, and its parameters are its settings.
 annotation Masked(keep: Int = 4) on Field : Codec<String> {
-    fun encode(x: String, out: Writer) = out.text("*".repeat(max(0, x.count - keep)) + x.takeLast(keep))
-    fun decode(input: Reader): Result<String, DecodeError> = input.text()
+    fun encode(x: String, out: Writer) = out.text("*".repeat(x.byteCount - keep) + x.drop(x.byteCount - keep))
+    fun decode(input: Reader): Result<String, CodecError> = input.text()
 }
 
 value Customer(
@@ -423,8 +426,8 @@ value Customer(
 - An annotation that implements `Codec<T>` is a serialization annotation. The generated encoder of the enclosing type calls its `encode` and `decode` for the field it is written on, or, declared `on Type`, wherever a value of that type is written. It needs no `apply` and no registration.
 - The compiler checks the use: `@Masked` on an `Int` field is an error at the field, because `Masked` is a `Codec<String>`. An `apply` in the annotation can check more and report with `target.error` (13.9).
 - `format = Format.Json` in the annotation's use, or a `formats` parameter the annotation declares, limits it to some formats. The others keep the generated encoding.
-- An annotation that only decides *whether* a field is written implements `FieldRule` instead: `fun include(field: FieldDecl, format: Format, direction: Direction): Bool`, evaluated at compile time. `@Skip` itself is written this way in the standard library, so a program's own rule (`@Since(3)`, `@AdminOnly`) has the same power.
-- When two apply, the nearest wins: an annotation on the field, then on the field's type, then the generated encoding. Two codecs on the same field are an error.
+- An annotation that only decides *whether* a field is written implements `FieldRule` instead: `fun include(format: Format, direction: Direction): Bool`, which the compiler evaluates with the annotation's arguments, so a program's own rule (`@AdminOnly`, `@Internal`) has the power of `@Skip`. A field has one such rule, and one that is not read has a default.
+- When two apply, the nearest wins: an annotation on the field, then on the field's type, then the generated encoding. Two codecs on the same field for the same format are an error, and so is `@Skip` or `@Name` written on a field that a composed annotation already gives it.
 - `dovy expand` shows the generated encoder with every codec and rule in place, and hovering a field lists what applies to it in each format.
 
 **What each direction means.** The formats and the direction are named where the annotation is written, so they are known while compiling (`run/skip_forms.dovy`):
@@ -434,9 +437,10 @@ value Customer(
 - A patch (*Partial updates*, below) keeps the fields that the client does not see. It can set one that JSON reads and does not write, and it can neither `test` nor `copy` it; it cannot set one that JSON does not read. An element of a list keeps them when the patch leaves it as it was.
 - JSON Schema and OpenAPI mark such fields `writeOnly` and `readOnly`. GraphQL shows a field only in the type, or only in the input, that has it.
 - Configuration is not one of the formats: only a `@Skip` without formats applies to it, and `config.explain` masks a setting that is never written.
+- A format of your own reads codecs with `T.hasCodec(Format.Json)`, `T.writeWith(Format.Json, x, out)`, `T.readWith(Format.Json, input)` and `T.codecShape(Format.Json)`, the same on a field of `T.fields`.
 - Code of your own asks with `field.skips(Format.Json, Direction.Encode)` on a field of `T.fields`, or `field.skips(Direction.Encode)` for a format that is not in `Format`.
 
-Status: `@Skip` in all its forms, `@SkipNull`, `@Name` and `@Naming` are implemented and read by JSON, TOML, YAML, CSV, XML, Avro (its schema included) and Dovy binary, and `@EncodedAs(String)` by the formats a person reads. Not yet: `Codec<T>` and `@Codec`; `@EncodedAs` on a field; annotations implementing `Codec<T>` or `FieldRule`.
+Status: `@Skip` in all its forms, `@SkipNull`, `@Name` and `@Naming` are implemented and read by JSON, TOML, YAML, CSV, XML, Avro (its schema included) and Dovy binary, and `@EncodedAs(String)` by the formats a person reads and Protocol Buffers. Implemented in every format too: `Codec<T>` and `@Codec` on types and fields, annotations that are a `Codec<T>` or a `FieldRule`, composed annotations that list `@Codec`, `@EncodedAs`, `@Skip`, `@SkipNull`, `@Name`, `@Naming`, `@Strict` or `@AsObject`, and `@EncodedAs(String)` on a field (`run/codecs.dovy`, `errors/codecs.dovy`). A field of an enum's variant takes the codec of its type.
 
 ### Partial updates
 
@@ -865,7 +869,7 @@ A migration may end with a line `-- down` followed by the statements that undo i
 
 **The commands.** `dovy db new <name>` writes the next numbered file. `dovy db migrate|status|validate|baseline VERSION|repair|undo [n]` work, without a URL, on a development ledger in `target/db/applied` (each applied migration's name and checksum), and with `--url`, or the `[datasource] url` of `config/app.toml` and the active profile's file, on that database (`postgresql://`, `mysql://`, `mariadb://`, `sqlite:`, `dovydb://`): `dovy db` writes a small program in `target/db/runner` that depends on `migrate`, the driver and the project's code migrations, builds it once per content, and runs it with the URL in its environment. `dovyc db` does the same. `dovy db queries` lists every repository method with the SQL it runs. `dovy db diff [name] [--dialect D]` compares the `@Table` types with the schema the migrations build and writes the next migration in the dialect's types (`--dialect`, else `[sql] dialect` of `dovy.toml`, else portable types): a table for a type or `@ManyToMany` link that has none, with a generated identity key in the dialect's form; the columns added; a column renamed when the field says `@Renamed("old")`; a column no longer mapped as a commented `drop column`, since dropping data is written by hand; an index `ix_<table>_<columns>` on each relation's key columns that has none (a `@ManyToMany` link's two columns, a `@BelongsTo` key, a `@HasMany` or `@HasOne` key on the child's table). After a line `-- down` it writes the statements that undo them, newest first.
 
-Status: all of the above is implemented in both compilers and tested on the in-memory driver, SQLite, PostgreSQL 16 (two processes migrating at once, undo, baseline, validate) and MariaDB 10.11. Dovy-DB's documents are versioned by `dovydb_migrate` (below). A `dovydb://` URL goes through the `postgres` driver, whose dialect answers `dovydb` when the server keeps versions; it has not yet been run against a Dovy-DB server.
+Status: all of the above is implemented in both compilers and tested on the in-memory driver, SQLite, PostgreSQL 16 (two processes migrating at once, undo, baseline, validate) and MariaDB 10.11. Dovy-DB's documents, key spaces, vector and geo indexes, graphs and time series are versioned by `dovydb_migrate` (below). A `dovydb://` URL goes through the `postgres` driver, whose dialect answers `dovydb` when the server keeps versions; it has not yet been run against a Dovy-DB server.
 
 **Dovy-DB's documents.** Collections and their indexes live in Dovy-DB's storage layer, which SQL does not reach, so they are versioned by the `dovydb_migrate` package (`db/migrate`), on an embedded database ([decision of 2026-12-23](decisions.md)). `Embedded(db)` wraps a `dovydb.Database` as a `sql.Database` and runs the same `Migrator` on it: tables and documents share one `dovy_migrations` history, one order and one lock. A document step is a file `NNNN_name.dovydb` of one command a line, with a `-- down` section, run in the step's transaction:
 
@@ -880,7 +884,46 @@ drop index on posts (slug)
 drop collection posts
 ```
 
-A `.dovy` code migration reshapes documents with `documents(db)`. Indexes are declared on the type: `@Indexed` (or `@Indexed(unique = true)`) on a field of a `@Document` type, listed with `Collections().add<Post>()`. `embedded.schema(mode, collections = ...)` checks them at startup under `Validate` and `Migrate` (a missing collection or index stops the program, naming it), builds them under `Create` and `CreateDrop`, and `writeDiff(collections, dir, name)` writes the next `.dovydb` migration with its down section; an index that no type declares is written as a comment, never dropped. `versions(dir)` gives each collection's version, that of the last applied step that changed it. A `.dovydb` step against any other database is refused with a message that names `dovydb_migrate`.
+**Dovy-DB's other models** go through the same file, history, order and lock ([decision of 2026-12-26](decisions.md)):
+
+```text
+create key space sessions (ttl = 30min)
+create index on sessions (user)
+set ttl of sessions = 1h
+create vector index posts_embedding (dims = 384, metric = cosine)
+rebuild vector index posts_embedding (dims = 384, metric = cosine, m = 32, ef = 128)
+create geo index shops_at (encrypted = true, precision = 10)
+rebuild geo index shops_at
+create shape index shops_area
+create graph social
+create node type social.Person (name)
+create unique edge type social.KNOWS from Person to Person (since)
+rename node type social.Person to Human
+create series metrics (retention = 90d)
+create rollup on metrics (1h avg) keep 365d
+set retention of metrics = 30d
+keep rollup on metrics (1h avg) for 730d
+drop rollup on metrics (1h avg)
+```
+
+`drop` takes away any of them. Indexes and the `field` commands work on key spaces as on collections. A length of time is a whole number and a unit, and `0s` means for ever.
+
+**What the types declare.** `Models().add<Post>().add<Person>()` lists the types; their annotations are the package's own:
+
+| Annotation | Declares |
+|---|---|
+| `@Document("posts")`, `@KeySpace("sessions", ttl = 30min)` on a type | A collection; a key space and how long its values live. `@Indexed` or `@Indexed(unique = true)` on a field gives it an index |
+| `@Vector(dims = 384, metric = Metric.Cosine, m = 16, efConstruction = 64)` on a field of any stored type, a `@Table` included | The vector index `<store>_<field>` |
+| `@GeoIndexed` on a `GeoPoint` or `Shape` field; `@GeoIndexed(encrypted = true, precision = 10)` | The geo or shape index `<store>_<field>` |
+| `@Node("Person", graph = "social")` on a type | A node type: every node with the label has the type's fields that are not nullable, its `@Id` apart |
+| `@Edge("KNOWS", graph = "social", from = "Person", to = "Person", unique = true)` on a type | An edge type: the labels it joins, the properties each edge has, and whether it joins two nodes once |
+| `@Series("metrics", retention = 90d, rollups = [Rollup(1h, Aggregate.Avg, keep = 365d)])` on a type | A store of time series, how long its points are kept, and what it rolls up |
+
+`embedded.schema(mode, models = types)` checks them at startup under `Validate` and `Migrate` (a difference stops the program, naming each), and builds them under `Create` and `CreateDrop`. `writeDiff(types, dir, name)` writes the next `.dovydb` migration with its down section. What no type declares any more (an index, a node or edge type, a rollup) is written as a comment, never dropped. `versions(dir)` gives each object's version, that of the last applied step that changed it. A `.dovydb` step against any other database is refused with a message that names `dovydb_migrate`.
+
+**When data must change too.** A `.dovy` code migration reaches the models of its step with `models(db)`: `reshape(name) { ... }` rewrites documents or the values of a key space, and `reembed(name, config) { id, payload -> ... }` makes a vector index again with new vectors. A change of dimension needs that, and so does leaving the cosine, whose index keeps its vectors normalized; `writeDiff` then fails with the call to write instead of emptying the index. Going to the cosine is a rebuild that cannot be undone, so its step has no down section. A node type, an edge type or a unique index that the data does not fit fails the step, naming the node, edge or key, and nothing of the step stays.
+
+Not covered: a `gist` or `gin` index is created by SQL, in a `.sql` step (`Embedded(db, extensions = [Gis()])` when the step uses an extension's types), and is not diffed from the types.
 
 **Schema versioning: the plan and its checklist** ([decision of 2026-12-20](decisions.md)). Flyway's model is the base (versioned plain-SQL files applied in order and recorded in a history table); Hibernate's generation from the model only writes files a developer reviews, never `ddl-auto=update` against a live database; Liquibase's rollback, preconditions and contexts are kept, without XML. The engine is the `migrate` package of the `db-drivers` group, not the standard library: a program links it only when it uses it. The toolchain keeps its integration: `dovy db` (and `dovyc db`) call it, the compiler builds the schema from the migrations to check queries, and `dovy db diff` writes migrations from the types.
 
@@ -895,7 +938,7 @@ A `.dovy` code migration reshapes documents with `documents(db)`. Indexes are de
 - [x] 8. Code migrations in Dovy, `migrations/0007_backfill.dovy` with `fun up(db: Database): Result<Unit>`, in the same transaction and ordering.
 - [x] 9. Dialect overrides (`migrations/postgres/`, `migrations/mysql/`...), `dovy db diff` in the target dialect, indexes for relation keys.
 - [x] 10. The `migrate` package in `db-drivers`, each driver's lock and dialect behind its small trait; `db.apply` and `db.migrate` kept in `std/sql`, deprecated, for one release (not forwarders: the standard library cannot depend on a package).
-- [ ] 11. (Documents done, 2026-12-23; key-value, vectors, geo, graphs and time series next.) Every data model under one history and one ordering, each with diff from its annotated types, migration steps (a typed step list or a `.dovy` code migration where SQL cannot say it) and startup validation: SQL tables (row and column storage); documents (`@Document`: collection versions, path indexes, reshaping); key-value (`@KeySpace`: key spaces, secondary indexes); vectors (`@Vector` dimension and metric, index rebuilds, re-embedding); geo indexes; graphs (`@Node`/`@Edge` types, edge constraints); time series (`@Series` retention and downsampling).
+- [x] 11. Every data model under one history and one ordering, each with diff from its annotated types, migration steps (a typed step list or a `.dovy` code migration where SQL cannot say it) and startup validation: SQL tables (row and column storage); documents (`@Document`: collection versions, path indexes, reshaping); key-value (`@KeySpace`: key spaces, secondary indexes); vectors (`@Vector` dimension and metric, index rebuilds, re-embedding); geo indexes; graphs (`@Node`/`@Edge` types, edge constraints); time series (`@Series` retention and downsampling).
 
 ### Repositories
 

@@ -1507,6 +1507,9 @@ pub class Collected(c: Collector) {
 
     // The formats of the `@Skip` on a field, then its direction, by the last
     // name of the path written for each; null where there is none.
+    // The codec of a type or a field in `format`, or null.
+    pub fun codecOf(on: Int, id: Int, index: Int, format: String): CodecUse? = c.codecOf(on, id, index, format)
+
     // Whether `adt` derives the format `name`.
     pub fun derivesNamed(adt: Int, name: String): Bool = c.derivesNamed(adt, name)
 

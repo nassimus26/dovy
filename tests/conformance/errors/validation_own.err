@@ -44,7 +44,7 @@ error: `value` names the value and an argument of the annotation
    |
 32 |     fun isValid(value: Int): Bool = true
    |         ^^^^^^^
-error: an annotation is declared as `Constraint<T>` only, where `T` is what it checks
+error: an annotation is declared as `Constraint<T>`, where `T` is what it checks, `Codec<T>` or `FieldRule`
   --> validation_own.dovy:35:30
    |
 35 | annotation Parent on Field : List<Int> {

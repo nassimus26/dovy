@@ -1,0 +1,193 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a step does to the models: the commands of a `.dovydb` file run in
+// the step's transaction, and `models(db)` for code migrations, which
+// reshape documents and key spaces and embed vectors again.
+
+import json.{JsonValue, JsonMember}
+import sql
+import sql.{DbError, DbErrorKind}
+import dovydb
+import dovydb.{Catalog, CatalogEntry, Tables, Buckets, Kv}
+import dovydb_documents
+import dovydb_documents.{Documents, Collection}
+import dovydb_keyspaces
+import dovydb_keyspaces.{KeySpaces, KeySpace}
+import dovydb_vectors
+import dovydb_vectors.{Vectors, VectorIndex, VectorConfig}
+import dovydb_geo
+import dovydb_geo.{Places, Shapes}
+import dovydb_graph
+import dovydb_graph.{Graphs, Graph}
+import dovydb_timeseries
+import dovydb_timeseries.{TimeSeriesModel, TimeSeries}
+
+// The catalog the commands use: every model they reach.
+internal fun catalog(): Catalog = Catalog([Tables(), Buckets(), Documents(), KeySpaces(), Vectors(), Places(), Shapes(), Graphs(), TimeSeriesModel()])
+
+internal fun lifted<T>(r: Result<T, dovydb.DbError>): Result<T, DbError> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(DbError(if e.sqlState.startsWith("23") then DbErrorKind.Constraint else DbErrorKind.Schema, "${e.message} [${e.sqlState}]"))
+}
+
+// The models of the step a code migration runs in, when its database is an
+// embedded Dovy-DB: `let m = models(db)?`, then
+// `m.reshape("notes") { d -> ... }`.
+pub fun models(db: sql.Database): Result<ModelStep, DbError> {
+    let d = db.primary()
+    if d is EmbeddedDriver {
+        let t = d.session.transaction() ?? return Err(DbError(DbErrorKind.Driver, "documents and other models are changed inside a migration's transaction"))
+        return Ok(ModelStep(t))
+    }
+    return Err(DbError(DbErrorKind.Driver, "this database is not an embedded Dovy-DB: its models cannot be changed by a migration"))
+}
+
+// The same, under the name it had when documents were its only model.
+pub fun documents(db: sql.Database): Result<ModelStep, DbError> = models(db)
+
+// The models of a step's transaction: what `.dovydb` commands and code
+// migrations change.
+pub class ModelStep(pub kv: any Kv) {
+    // The collection, key space, vector index, graph or series store
+    // `name`.
+    pub fun collection(name: String): Result<Collection, DbError> = lifted(dovydb_documents.collection(catalog(), kv, name))
+
+    pub fun keySpace(name: String): Result<KeySpace, DbError> = lifted(dovydb_keyspaces.keySpace(catalog(), kv, name))
+
+    pub fun vectorIndex(name: String): Result<VectorIndex, DbError> = lifted(dovydb_vectors.vectorIndex(catalog(), kv, name))
+
+    pub fun graph(name: String): Result<Graph, DbError> = lifted(dovydb_graph.graph(catalog(), kv, name))
+
+    pub fun series(name: String): Result<TimeSeries, DbError> = lifted(dovydb_timeseries.timeSeries(catalog(), kv, name))
+
+    fun entry(name: String): Result<CatalogEntry, DbError> =
+        Ok(lifted(catalog().find(kv, name))? ?? return Err(DbError(DbErrorKind.Schema, "`$name` does not exist [42P01]")))
+
+    fun isKeySpace(name: String): Result<Bool, DbError> = Ok((entry(name)?).model == "key space")
+
+    // Every document of the collection `name`, or value of the key space,
+    // replaced by what `change` gives (the same one left as it is; `null`
+    // deletes it); how many changed.
+    pub fun reshape(name: String, change: (JsonValue) -> JsonValue?): Result<Int, DbError> {
+        if isKeySpace(name)? {
+            return lifted((keySpace(name)?).reshape(kv) { _, v -> change(v) })
+        }
+        let c = collection(name)?
+        var n = 0
+        for d in lifted(c.find(kv))? {
+            let id = dovydb_documents.idOf(d) ?? continue
+            let next = change(d)
+            if next == null {
+                lifted(c.delete(kv, id))?
+                n += 1
+            } else if next != d {
+                lifted(c.replace(kv, id, next))?
+                n += 1
+            }
+        }
+        return Ok(n)
+    }
+
+    // Make the vector index `name` again with `config` and the vector
+    // `embed` gives for each id and payload (null leaves it out): for
+    // another dimension, or another model; how many it holds.
+    pub fun reembed(name: String, config: VectorConfig, embed: (String, Bytes) -> Result<List<f64>?, DbError>): Result<Int, DbError> {
+        var problem: DbError? = null
+        let made = dovydb_vectors.reembedVectors(catalog(), kv, name, config) { id, payload, _ ->
+            match embed(id, payload) {
+                Ok(v) -> Ok(v)
+                Err(e) -> {
+                    problem = e
+                    Err(dovydb.DbError(dovydb.DbErrorKind.Schema, e.detail, "22000"))
+                }
+            }
+        }
+        let failed = problem
+        if failed != null {
+            return Err(failed)
+        }
+        return lifted((lifted(made)?).count(kv))
+    }
+
+    // Run one command.
+    pub fun run(cmd: Command): Result<Unit, DbError> {
+        match cmd {
+            Command.CreateCollection(name) -> { lifted(dovydb_documents.createCollection(catalog(), kv, name))? }
+            Command.CreateKeySpace(name, ttl) -> { lifted(dovydb_keyspaces.createKeySpace(catalog(), kv, name, ttl))? }
+            Command.SetTtl(name, ttl) -> { lifted((keySpace(name)?).setTtl(catalog(), kv, ttl))? }
+            Command.CreateIndex(c, path, unique) -> {
+                if isKeySpace(c)? {
+                    lifted((keySpace(c)?).createIndex(kv, path, unique))?
+                } else {
+                    lifted((collection(c)?).createIndex(kv, path, unique))?
+                }
+            }
+            Command.DropIndex(c, path) -> {
+                if isKeySpace(c)? {
+                    lifted((keySpace(c)?).dropIndex(kv, path))?
+                } else {
+                    lifted((collection(c)?).dropIndex(kv, path))?
+                }
+            }
+            Command.RenameField(c, path, to) -> { renameField(c, path, to)? }
+            Command.RemoveField(c, path) -> {
+                reshape(c) { d ->
+                    if dovydb_documents.valuesAtPath(d, path).isEmpty {
+                        d
+                    } else {
+                        changed(d, [JsonMember("\$unset", obj([JsonMember(path, JsonValue.Str(""))]))])
+                    }
+                }?
+            }
+            Command.DefaultField(c, path, value) -> {
+                reshape(c) { d ->
+                    if dovydb_documents.valuesAtPath(d, path).isEmpty {
+                        changed(d, [JsonMember("\$set", obj([JsonMember(path, value)]))])
+                    } else {
+                        d
+                    }
+                }?
+            }
+            Command.CreateVectors(name, config) -> { lifted(dovydb_vectors.createVectorIndex(catalog(), kv, name, config))? }
+            Command.RebuildVectors(name, config) -> { lifted(dovydb_vectors.rebuildVectors(catalog(), kv, name, config))? }
+            Command.CreateGeo(name, encrypted, precision) -> { lifted(dovydb_geo.createGeoIndex(catalog(), kv, name, encrypted, precision))? }
+            Command.RebuildGeo(name, encrypted, precision) -> { lifted(dovydb_geo.rebuildGeoIndex(catalog(), kv, name, encrypted, precision))? }
+            Command.CreateShapes(name) -> { lifted(dovydb_geo.createShapeIndex(catalog(), kv, name))? }
+            Command.CreateGraph(name) -> { lifted(dovydb_graph.createGraph(catalog(), kv, name))? }
+            Command.DeclareNode(g, type) -> { lifted((graph(g)?).declareNode(catalog(), kv, type))? }
+            Command.DeclareEdge(g, type) -> { lifted((graph(g)?).declareEdge(catalog(), kv, type))? }
+            Command.ForgetNode(g, label) -> { lifted((graph(g)?).forgetNode(catalog(), kv, label))? }
+            Command.ForgetEdge(g, type) -> { lifted((graph(g)?).forgetEdge(catalog(), kv, type))? }
+            Command.RenameNode(g, label, to) -> { lifted((graph(g)?).renameLabel(catalog(), kv, label, to))? }
+            Command.RenameEdge(g, type, to) -> { lifted((graph(g)?).renameEdgeType(catalog(), kv, type, to))? }
+            Command.CreateSeries(name, retention) -> { lifted(dovydb_timeseries.createTimeSeries(catalog(), kv, name, retention))? }
+            Command.SetRetention(name, retention) -> { lifted((series(name)?).setRetention(catalog(), kv, retention))? }
+            Command.AddRollup(name, rollup) -> { lifted((series(name)?).addRollup(catalog(), kv, rollup))? }
+            Command.KeepRollup(name, rollup) -> { lifted((series(name)?).keepRollup(catalog(), kv, rollup.name, rollup.keep))? }
+            Command.DropRollup(name, rollup) -> { lifted((series(name)?).dropRollup(catalog(), kv, rollup))? }
+            Command.Drop(name, model) -> {
+                let held = (entry(name)?).model
+                if held != model {
+                    return Err(DbError(DbErrorKind.Schema, "`$name` is a $held, not a $model [42809]"))
+                }
+                lifted(catalog().drop(kv, name))?
+            }
+        }
+        return Ok(())
+    }
+
+    fun renameField(c: String, path: String, to: String): Result<Unit, DbError> {
+        let parent = parentOf(path)
+        let target = if parent == "" then to else "$parent.$to"
+        reshape(c) { d ->
+            let found = dovydb_documents.valuesAtPath(d, path)
+            if found.isEmpty {
+                d
+            } else {
+                changed(d, [JsonMember("\$set", obj([JsonMember(target, found[0])])), JsonMember("\$unset", obj([JsonMember(path, JsonValue.Str(""))]))])
+            }
+        }?
+        return Ok(())
+    }
+}

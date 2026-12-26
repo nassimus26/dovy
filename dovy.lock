@@ -37,6 +37,10 @@ name     = "dovydb_hybrid"
 source   = "path+db/hybrid"
 
 [[package]]
+name     = "dovydb_keyspaces"
+source   = "path+db/keyspaces"
+
+[[package]]
 name     = "dovydb_replicate"
 source   = "path+db/replicate"
 

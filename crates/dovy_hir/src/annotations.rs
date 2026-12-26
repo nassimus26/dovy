@@ -44,7 +44,7 @@ pub(crate) struct Composed {
 }
 
 /// The use of a composed annotation that a part of it is read for.
-struct Via<'a> {
+pub(crate) struct Via<'a> {
     file: usize,
     range: dovy_syntax::TextRange,
     name: &'a str,
@@ -264,6 +264,8 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
         targets,
         builtin,
         rules: Vec::new(),
+        codec: None,
+        include: None,
         message: None,
         field: None,
         apply: None,
@@ -292,7 +294,7 @@ fn check_composed(cx: &mut Cx) {
             let part_name = cx.hir.annotation_defs[found.0 as usize].name.clone();
             if found == id || (cx.composed.contains_key(&found) && lists(cx, found, id, 0)) {
                 cx.error(c.file, part.text_range(), format!("`@{name}` lists itself"), None);
-            } else if !cx.hir.is_constraint(found) && !cx.composed.contains_key(&found) {
+            } else if !cx.hir.is_constraint(found) && !cx.composed.contains_key(&found) && !is_serial(cx, found) {
                 cx.not_yet(
                     c.file,
                     part.text_range(),
@@ -301,6 +303,21 @@ fn check_composed(cx: &mut Cx) {
             }
         }
     }
+}
+
+/// Whether an annotation says how a field or a type is encoded (24.2): a
+/// composed one that lists it brings it to what it is written on.
+fn is_serial(cx: &Cx, ann: AnnId) -> bool {
+    let def = &cx.hir.annotation_defs[ann.0 as usize];
+    def.codec.is_some()
+        || def.include.is_some()
+        || def.builtin && ["Skip", "SkipNull", "Name", "Naming", "Strict", "AsObject"].contains(&def.name.as_str())
+}
+
+/// Whether `owner` has the serialization annotation `ann` more than once,
+/// written there or brought by a composed one.
+fn twice(cx: &Cx, owner: Annotated, ann: AnnId) -> bool {
+    is_serial(cx, ann) && cx.hir.annotations_on(owner).filter(|u| u.ann == ann).count() > 1
 }
 
 /// Whether the composed annotation `a` lists `b`, itself or through others.
@@ -359,8 +376,11 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
     let mut seen: Vec<AnnId> = Vec::new();
     for part in &c.parts {
         let Some(found) = part_of(cx, c.file, part) else {
-            // Reports the name.
-            read_use(cx, c.file, part, layer, target, Some(via));
+            // `@Codec` and `@EncodedAs` are read by the compiler, and are for
+            // the field itself; any other name is reported.
+            let path = part.children().find(|n| n.kind() == PATH).map(|p| p.text().to_string()).unwrap_or_default();
+            let own = matches!(path.trim(), "Codec" | "EncodedAs");
+            read_use(cx, c.file, part, if own { owner } else { layer }, target, Some(via));
             continue;
         };
         if seen.contains(&found) {
@@ -379,6 +399,12 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
             compose(cx, found, owner, target, &inner, Some((layer, reported)));
         } else if cx.hir.is_constraint(found) {
             read_use(cx, c.file, part, layer, target, Some(via));
+        } else if is_serial(cx, found) {
+            read_use(cx, c.file, part, owner, target, Some(via));
+            if twice(cx, owner, found) {
+                let name = cx.hir.annotation_defs[found.0 as usize].name.clone();
+                cx.error(via.file, via.range, format!("`@{name}` is written twice here"), None);
+            }
         }
     }
 }
@@ -428,7 +454,7 @@ fn forwarded(
 
 /// `expr`, or the argument it stands for when it names a parameter of the
 /// composed annotation it is written in.
-fn through(via: Option<&Via<'_>>, file: usize, expr: SyntaxNode) -> (usize, SyntaxNode) {
+pub(crate) fn through(via: Option<&Via<'_>>, file: usize, expr: SyntaxNode) -> (usize, SyntaxNode) {
     let given = via.filter(|_| expr.kind() == PATH_EXPR).and_then(|v| {
         let name = expr.text().to_string();
         v.args.iter().find(|(p, _)| *p == name.trim())?.1.clone()
@@ -494,7 +520,7 @@ pub(crate) fn resolve(cx: &mut Cx) {
         let own = p.node.children().filter(|n| n.kind() == ANNOTATION);
         for a in p.uses.clone().unwrap_or_else(|| own.collect()) {
             if let Some(id) = read_use(cx, p.file, &a, p.owner, p.target, None) {
-                if seen.contains(&id) {
+                if seen.contains(&id) || twice(cx, p.owner, id) {
                     let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
                     cx.error(p.file, a.text_range(), format!("`@{name}` is written twice here"), None);
                     let first = cx.hir.annotations.iter().rposition(|u| u.owner == p.owner && u.ann == id);
@@ -555,6 +581,10 @@ fn read_use(
     }
     if names.len() == 1 && name == "EncodedAs" && !matches!(found, Some(Item::Annotation(_))) {
         crate::formats::encoded_as(cx, file, node, owner);
+        return None;
+    }
+    if names.len() == 1 && name == "Codec" && !matches!(found, Some(Item::Annotation(_))) {
+        crate::codecs::written(cx, file, node, owner, via);
         return None;
     }
     if names.len() == 1 && name == "Unwrapped" && !matches!(found, Some(Item::Annotation(_))) {
@@ -903,6 +933,7 @@ fn read_use(
         cx.type_wraps.insert((adt, id), choice);
     }
     cx.hir.annotations.push(AnnotationUse { owner, ann: id, args, span: Span { file, range } });
+    crate::codecs::annotated(cx, file, range, owner, id);
     if composed && let Some(args) = forwarded(cx, file, node, &def, None) {
         compose(cx, id, owner, target, &Via { file, range, name: &name, args }, None);
     }
@@ -991,7 +1022,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
         if found.is_none()
             && matches!(
                 tname.as_str(),
-                "Json" | "Toml" | "Yaml" | "Csv" | "Xml" | "Config" | "Args" | "Binary" | "Avro"
+                "Json" | "Toml" | "Yaml" | "Csv" | "Xml" | "Config" | "Args" | "Binary" | "Avro" | "Proto"
             )
         {
             if cx.hir.derive_formats.iter().any(|(a, n)| *a == adt && *n == tname) {

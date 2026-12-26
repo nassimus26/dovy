@@ -2946,8 +2946,7 @@ that compares their dumps.
        vectors, geo, graphs, time series; each with diff from its annotated
        types, migration steps and startup validation.
    Order: SQL first (1 to 10), then the models in the order of 11.
-   State (23 Dec): items 1 to 10 and 11a (documents) done, 7.2 at 86%;
-   11b to 11f (key-value, vectors, geo, graphs, time series) not started.
+   State (26 Dec): all of it done, 7.2 at 100%.
    What is where: `db-drivers/migrate/src/` (files.dovy: step files,
    sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
    trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
@@ -2971,14 +2970,22 @@ that compares their dumps.
    11a, documents (decision of 2026-12-23): the `dovydb_migrate` package
    in `db/migrate` wraps an embedded Dovy-DB as a `sql.Driver`
    (driver.dovy: `EmbeddedDriver`, `EmbeddedDialect`) so the same
-   `Migrator` runs on it; `.dovydb` step files (`Kind.Model` in
-   migrate/files.dovy) are parsed and run by documents.dovy (`commands`,
-   `DocumentStep`, `@Indexed`, `Collections`, check and diff); lib.dovy
-   has `Embedded` (`schema`, `writeDiff`, `versions`, `command`) and
-   `documents(db)` for code migrations. The `migrate` package refuses a
-   Model step without a `ModelRunner`. Test: `dovy test` in db/migrate
-   (6 tests). Next: 11b key-value, in the same package, the same way
-   (a command file kind and a type-declared index list).
+   `Migrator` runs on it; the `migrate` package refuses a Model step
+   (`.dovydb`) without a `ModelRunner`. 11b to 11f, the other models
+   (decision of 2026-12-26), in the same package: commands.dovy (the
+   lines of a step, `Command`), step.dovy (`ModelStep.run`, `models(db)`
+   for code migrations with `reshape` and `reembed`), models.dovy (the
+   annotations, `Models`, check and diff), lib.dovy (`Embedded`:
+   `schema`, `diff`, `writeDiff`, `versions`, `command`). What the engine
+   gained for it: `db/keyspaces` (a package of its own), declared types in
+   `db/graph`, retention and rollups in `db/timeseries` (`maintain`, which
+   the program's scheduler calls), rebuilds in `db/vectors` and `db/geo`,
+   `Catalog.redefine`. Test: `dovy test` in each of those and in
+   db/migrate (13 tests; its build takes 3 to 8 minutes in a debug
+   compiler). Left out, on purpose: diffing `gist` and `gin` indexes from
+   the types, key spaces encrypted by themselves, and repositories of the
+   kinds `kv`, `vector`, `graph` and `timeseries` (24.6), which are not
+   part of this row.
 18. **Language and library gaps for ML ports** (cloud thread, 19-20 Dec;
    branch `claude/beautiful-brown-g7kurz`). Gaps found while porting a
    Python ML code base, each landed on its own in both compilers with

@@ -9,6 +9,7 @@
 // constraint of the program's own, is told under `x-dovy-constraint`. The
 // OpenAPI documents of `web` are made of the same schemas.
 
+import encoding.codec
 import validation
 
 // The object types a document describes, each once, by name.
@@ -76,6 +77,8 @@ pub fun __schemaIn<T>(all: Schemas): JsonValue {
     } else if T.kind == Nullable {
         let inner = __schemaIn<T.inner>(all)
         return JsonValue.Object([JsonMember("anyOf", JsonValue.Array([inner, typed("null")]))])
+    } else if T.hasCodec(Format.Json) {
+        return shapeSchema(T.codecShape(Format.Json))
     } else if T.asText {
         let format = match T.name {
             "Instant" -> "date-time"
@@ -186,6 +189,28 @@ pub fun __schemaIn<T>(all: Schemas): JsonValue {
     }
 }
 
+// The schema of what a codec writes.
+fun shapeSchema(shape: codec.Shape): JsonValue = match shape {
+    codec.Shape.Text -> typed("string")
+    codec.Shape.Int -> typed("integer", "int64")
+    codec.Shape.Float -> typed("number", "double")
+    codec.Shape.Bool -> typed("boolean")
+    codec.Shape.Bytes -> JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("contentEncoding", JsonValue.Str("base64"))])
+    codec.Shape.List(of) -> JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("items", shapeSchema(of))])
+    codec.Shape.Optional(of) -> JsonValue.Object([JsonMember("anyOf", JsonValue.Array([shapeSchema(of), typed("null")]))])
+    codec.Shape.Record(_, fields) -> {
+        var properties = List<JsonMember>()
+        var required = List<JsonValue>()
+        for f in fields {
+            properties.add(JsonMember(f.name, shapeSchema(f.shape)))
+            if not f.shape.isOptional {
+                required.add(JsonValue.Str(f.name))
+            }
+        }
+        JsonValue.Object([JsonMember("type", JsonValue.Str("object")), JsonMember("properties", JsonValue.Object(properties)), JsonMember("required", JsonValue.Array(required))])
+    }
+}
+
 // The schema of each field of a `T`, in order, with the field's
 // constraints as keywords; null for a `@Skip` field.
 fun fieldSchemas<T>(all: Schemas): List<JsonValue> {
@@ -194,7 +219,7 @@ fun fieldSchemas<T>(all: Schemas): List<JsonValue> {
         comptime if f.skips(Format.Json, Direction.Encode) and f.skips(Format.Json, Direction.Decode) {
             out.add(JsonValue.Null)
         } else {
-            let s = __schemaIn<f.type>(all)
+            let s = comptime if f.hasCodec(Format.Json) { shapeSchema(f.codecShape(Format.Json)) } else { __schemaIn<f.type>(all) }
             let told = comptime if f.hasConstraint { unsaid<T, f.type, f.index, 0>(placedSchema<T, f.type, f.index, 0>(s)) } else { s }
             // Read and never written, or written and never read.
             out.add(comptime if f.skips(Format.Json, Direction.Encode) { withMember(told, "writeOnly", JsonValue.Bool(true)) } else if f.skips(Format.Json, Direction.Decode) { withMember(told, "readOnly", JsonValue.Bool(true)) } else { told })

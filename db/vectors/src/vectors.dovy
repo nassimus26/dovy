@@ -52,7 +52,8 @@ pub shared class Vectors() : DataModel {
 
 internal fun vecError(detail: String, state: String): DbError = DbError(DbErrorKind.Schema, detail, state)
 
-internal fun metricName(m: Metric): String = match m {
+// A metric's name in definitions and migrations: `l2`, `cosine`, `dot`.
+pub fun metricName(m: Metric): String = match m {
     Metric.L2 -> "l2"
     Metric.Cosine -> "cosine"
     Metric.Dot -> "dot"
@@ -82,6 +83,38 @@ pub fun vectorIndex(catalog: Catalog, kv: any Kv, name: String): Result<VectorIn
     }
     let config = VectorConfig(parts[0].toInt() ?? 1, metricNamed(parts[1]), parts[2].toInt() ?? 16, parts[3].toInt() ?? 64)
     return Ok(VectorIndex(entry.name, entry.physical, config))
+}
+
+// Make the index `name` again with `config`, keeping the ids and payloads,
+// with the vector `embed` gives for each (null leaves it out): how the
+// dimension changes, or the model that made the vectors. The new index.
+pub fun reembedVectors(catalog: Catalog, kv: any Kv, name: String, config: VectorConfig, embed: (String, Bytes, List<f64>) -> Result<List<f64>?, DbError>): Result<VectorIndex, DbError> {
+    let old = vectorIndex(catalog, kv, name)?
+    let held = old.entries(kv)?
+    catalog.drop(kv, name)?
+    let made = createVectorIndex(catalog, kv, name, config)?
+    for (id, vector, payload) in held {
+        let v = embed(id, payload, vector)? ?? continue
+        made.add(kv, id, v, payload)?
+    }
+    return Ok(made)
+}
+
+// Make the graph of the index `name` again from the vectors it holds, with
+// another metric, `m` or `efConstruction`; removed vectors leave it for
+// good. An index by cosine keeps its vectors normalized, so another metric
+// needs the vectors anew: `reembedVectors`.
+pub fun rebuildVectors(catalog: Catalog, kv: any Kv, name: String, config: VectorConfig): Result<VectorIndex, DbError> {
+    let old = vectorIndex(catalog, kv, name)?
+    if old.count(kv)? > 0 {
+        if old.config.dims != config.dims {
+            return Err(vecError("the vectors of \"$name\" have ${old.config.dims} dimensions, not ${config.dims}: embed them again (`reembedVectors`)", "0A000"))
+        }
+        if old.config.metric == Metric.Cosine and config.metric != Metric.Cosine {
+            return Err(vecError("\"$name\" keeps its vectors normalized, for the cosine: embed them again (`reembedVectors`) to measure by ${metricName(config.metric)}", "0A000"))
+        }
+    }
+    return reembedVectors(catalog, kv, name, config) { _, _, v -> Ok(v) }
 }
 
 // A search result: the id, its distance to the query, and its payload.
@@ -383,6 +416,20 @@ pub value VectorIndex(pub name: String, pub physical: String, pub config: Vector
         }
         kv.kvPut(nodeKey(id), encodeNode(Node(n.level, true, n.vector, Bytes.empty())))?
         return Ok(true)
+    }
+
+    // Every vector it holds: id, vector (normalized under the cosine) and
+    // payload.
+    pub fun entries(kv: any Kv): Result<List<(String, List<f64>, Bytes)>, DbError> {
+        let low = "V/$physical/v/".bytes()
+        var out = List<(String, List<f64>, Bytes)>()
+        for (key, raw) in kv.kvScan(low, after(low))? {
+            let n = decodeNode(raw, config.dims)
+            if not n.deleted {
+                out.add((key.slice(low.count, key.count).decodeUtf8() ?? "", n.vector, n.payload))
+            }
+        }
+        return Ok(out)
     }
 
     // How many vectors it holds.

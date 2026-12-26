@@ -506,7 +506,7 @@ pub fun valuesAtPath(doc: JsonValue, path: String): List<JsonValue> = valuesAt(d
 
 // The values an index on `path` keeps for `doc`: each scalar, and each
 // element of an array.
-internal fun indexValues(doc: JsonValue, path: String): List<JsonValue> {
+pub fun indexValues(doc: JsonValue, path: String): List<JsonValue> {
     var out = List<JsonValue>()
     var shown = Set<String>()
     for v in valuesAtPath(doc, path) {

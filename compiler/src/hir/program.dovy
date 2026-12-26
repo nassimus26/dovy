@@ -162,6 +162,11 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
     // `message`, `field` and `apply`, or -1: each takes the annotation's
     // arguments first.
     pub var rules: List<Rule> = []
+    // Its functions when it is a `Codec<T>` (24.2).
+    pub var codec: AnnCodec? = null
+    // `include` of a `FieldRule` (24.2), which says whether a field is
+    // written or read, or -1.
+    pub var include: Int = -1
     pub var message: Int = -1
     pub var field: Int = -1
     pub var apply: Int = -1
@@ -214,6 +219,9 @@ pub class Program {
     pub var funcs: List<FuncDef> = []
     pub var annotationDefs: List<AnnotationDef> = []
     pub var annotations: List<AnnotationUse> = []
+    // The codecs of types and fields, `@Codec(C)` and the annotations that
+    // are one (24.2).
+    pub var codecs: List<CodecUse> = []
     // The shared classes other nodes may call, with their remote methods
     // (chapter 29.5).
     pub var remoteClasses: List<RemoteClass> = []

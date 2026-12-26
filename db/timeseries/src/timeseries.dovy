@@ -15,6 +15,12 @@
 // - `T/p/s/<series>`: the series exists.
 // - `T/p/h/<series>/<ts, 8 bytes>`: a head point.
 // - `T/p/c/<series>/<first ts, 8 bytes>`: a chunk.
+// - `T/p/w/<series>/<rollup>`: the time up to which a rollup is made.
+// - `T/p/t/<series>`: the time before which its points were dropped.
+//
+// A store may keep its points for a time (`retention`) and rollups of
+// them, a series each (`cpu@1h.avg`), for another. `maintain` makes the
+// rollups and drops what is past its time: call it from a scheduled job.
 
 import dovydb.*
 
@@ -22,6 +28,30 @@ import dovydb.*
 pub const CHUNK: Int = 1024
 
 pub enum Aggregate { Avg, Min, Max, Sum, Count, First, Last }
+
+// Every series' points aggregated by `by`, one a bucket of `every`, kept
+// for `keep` (for ever when zero).
+pub value Rollup(pub every: Duration, pub by: Aggregate = Aggregate.Avg, pub keep: Duration = 0s) {
+    // What the names of its series end with: `1h.avg`.
+    pub get name: String = "${spanText(every)}.${aggregateName(by)}"
+}
+
+// `avg`, `min`, `max`, `sum`, `count`, `first`, `last`.
+pub fun aggregateName(a: Aggregate): String = match a {
+    Aggregate.Avg -> "avg"
+    Aggregate.Min -> "min"
+    Aggregate.Max -> "max"
+    Aggregate.Sum -> "sum"
+    Aggregate.Count -> "count"
+    Aggregate.First -> "first"
+    Aggregate.Last -> "last"
+}
+
+pub fun aggregateNamed(name: String): Aggregate? =
+    [Aggregate.Avg, Aggregate.Min, Aggregate.Max, Aggregate.Sum, Aggregate.Count, Aggregate.First, Aggregate.Last].find { aggregateName(it) == name }
+
+// What `maintain` did: the points it wrote into rollups, and removed.
+pub value Maintained(pub rolled: Int, pub removed: Int)
 
 // The model, for the catalog.
 pub shared class TimeSeriesModel() : DataModel {
@@ -40,9 +70,43 @@ pub shared class TimeSeriesModel() : DataModel {
 
 internal fun tsError(detail: String, state: String): DbError = DbError(DbErrorKind.Schema, detail, state)
 
-pub fun createTimeSeries(catalog: Catalog, kv: any Kv, name: String): Result<TimeSeries, DbError> {
-    let entry = catalog.create(kv, name, "time series", Bytes.empty())?
-    return Ok(TimeSeries(entry.name, entry.physical))
+// Create the store `name`, whose points are kept for `retention` (for ever
+// when zero), with its rollups.
+pub fun createTimeSeries(catalog: Catalog, kv: any Kv, name: String, retention: Duration = 0s, rollups: List<Rollup> = []): Result<TimeSeries, DbError> {
+    checkPolicy(retention, rollups)?
+    let entry = catalog.create(kv, name, "time series", policy(retention, rollups))?
+    return Ok(TimeSeries(entry.name, entry.physical, retention, rollups))
+}
+
+// A store's definition: `retention<tab>nanos` and, a line each,
+// `rollup<tab>nanos<tab>avg<tab>nanos kept`.
+internal fun policy(retention: Duration, rollups: List<Rollup>): Bytes {
+    var lines = List<String>()
+    if retention.nanos != 0 {
+        lines.add("retention\t${retention.nanos}")
+    }
+    for r in rollups {
+        lines.add("rollup\t${r.every.nanos}\t${aggregateName(r.by)}\t${r.keep.nanos}")
+    }
+    return lines.join("\n").bytes()
+}
+
+internal fun checkPolicy(retention: Duration, rollups: List<Rollup>): Result<Unit, DbError> {
+    if retention.nanos < 0 or rollups.any({ it.keep.nanos < 0 }) {
+        return Err(tsError("points are not kept for less than no time", "22023"))
+    }
+    for (i, r) in rollups.indexed() {
+        if r.every.nanos <= 0 {
+            return Err(tsError("a bucket is longer than zero", "22023"))
+        }
+        if retention.nanos != 0 and retention < r.every {
+            return Err(tsError("points kept for ${spanText(retention)} are gone before a bucket of ${spanText(r.every)} is full", "22023"))
+        }
+        if rollups.take(i).any({ it.name == r.name }) {
+            return Err(tsError("rollup ${r.name} already exists", "42710"))
+        }
+    }
+    return Ok(Unit)
 }
 
 pub fun timeSeries(catalog: Catalog, kv: any Kv, name: String): Result<TimeSeries, DbError> {
@@ -50,7 +114,17 @@ pub fun timeSeries(catalog: Catalog, kv: any Kv, name: String): Result<TimeSerie
     if entry.model != "time series" {
         return Err(tsError("\"$name\" is not a time series store", "42809"))
     }
-    return Ok(TimeSeries(entry.name, entry.physical))
+    var retention = 0s
+    var rollups = List<Rollup>()
+    for line in (entry.definition.decodeUtf8() ?? "").split("\n") {
+        let f = line.split("\t")
+        if f[0] == "retention" and f.count == 2 {
+            retention = Duration(f[1].toInt() ?? 0)
+        } else if f[0] == "rollup" and f.count == 4 {
+            rollups.add(Rollup(Duration(f[1].toInt() ?? 0), aggregateNamed(f[2]) ?? Aggregate.Avg, Duration(f[3].toInt() ?? 0)))
+        }
+    }
+    return Ok(TimeSeries(entry.name, entry.physical, retention, rollups))
 }
 
 // ------------------------------------------------------------ encoding
@@ -182,8 +256,8 @@ internal fun byTime(a: (Int, f64), b: (Int, f64)): Int = if a.0 < b.0 { -1 } els
 // What a series holds, to show and test the compression.
 pub value SeriesStats(pub headPoints: Int, pub chunks: Int, pub chunkBytes: Int, pub points: Int)
 
-// A time-series store.
-pub value TimeSeries(pub name: String, pub physical: String) {
+// A time-series store, with what it kept and rolled up when it was opened.
+pub value TimeSeries(pub name: String, pub physical: String, pub retention: Duration = 0s, pub rollups: List<Rollup> = []) {
     internal fun key(text: String): Bytes = "T/$physical/$text".bytes()
 
     internal fun headKey(series: String, ts: Int): Bytes = key("h/$series/").add(beKey(ts))
@@ -197,6 +271,45 @@ pub value TimeSeries(pub name: String, pub physical: String) {
         if series == "" or series.contains("/") {
             return Err(tsError("a series name is a non-empty string without `/`", "22023"))
         }
+        if isRollup(series) {
+            return Err(tsError("series \"$series\" is a rollup: `maintain` writes it", "22023"))
+        }
+        if not rollups.isEmpty and not points.isEmpty {
+            comeLate(kv, series, points)?
+        }
+        return write(kv, series, points)
+    }
+
+    // Whether `series` is one a rollup keeps.
+    pub fun isRollup(series: String): Bool = rollups.any { series.endsWith("@${it.name}") }
+
+    internal fun markOf(kv: any Kv, text: String): Result<Int, DbError> {
+        let raw = kv.kvGet(key(text))? ?? return Ok(0)
+        return Ok(raw.readI64(0, true))
+    }
+
+    // Points older than what is rolled up have their buckets made again,
+    // while the raw points of the whole bucket are there.
+    internal fun comeLate(kv: any Kv, series: String, points: List<(Int, f64)>): Result<Unit, DbError> {
+        let cut = markOf(kv, "t/$series")?
+        for r in rollups {
+            let every = r.every.nanos
+            let done = markOf(kv, "w/$series/${r.name}")?
+            var from = done
+            for (ts, _) in points {
+                let bucket = ts - ts % every
+                if ts >= 0 and bucket >= cut and bucket < from {
+                    from = bucket
+                }
+            }
+            if from < done {
+                kv.kvPut(key("w/$series/${r.name}"), beKey(from))?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    internal fun write(kv: any Kv, series: String, points: List<(Int, f64)>): Result<Unit, DbError> {
         kv.kvPut(key("s/$series"), Bytes.empty())?
         for (ts, v) in points {
             if ts < 0 {
@@ -343,22 +456,120 @@ pub value TimeSeries(pub name: String, pub physical: String) {
     pub fun dropBefore(kv: any Kv, ts: Int): Result<Int, DbError> {
         var removed = 0
         for s in series(kv)? {
-            for (_, k, data) in chunks(kv, s, 0, ts)? {
-                let points = decodeChunk(data)
-                let kept = points.filter { it.0 >= ts }
-                removed += points.count - kept.count
-                kv.kvDelete(k)?
-                if not kept.isEmpty {
-                    kv.kvPut(chunkKey(s, kept[0].0), encodeChunk(kept))?
-                }
-            }
-            let low = key("h/$s/")
-            for (k, _) in kv.kvScan(low, low.add(beKey(ts)))? {
-                kv.kvDelete(k)?
-                removed += 1
-            }
+            removed += trim(kv, s, ts)?
         }
         return Ok(removed)
+    }
+
+    // Remove the points of one series older than `ts`; how many.
+    internal fun trim(kv: any Kv, s: String, ts: Int): Result<Int, DbError> {
+        if ts <= 0 {
+            return Ok(0)
+        }
+        var removed = 0
+        for (_, k, data) in chunks(kv, s, 0, ts)? {
+            let points = decodeChunk(data)
+            let kept = points.filter { it.0 >= ts }
+            removed += points.count - kept.count
+            kv.kvDelete(k)?
+            if not kept.isEmpty {
+                kv.kvPut(chunkKey(s, kept[0].0), encodeChunk(kept))?
+            }
+        }
+        let low = key("h/$s/")
+        for (k, _) in kv.kvScan(low, low.add(beKey(ts)))? {
+            kv.kvDelete(k)?
+            removed += 1
+        }
+        if not isRollup(s) and markOf(kv, "t/$s")? < ts {
+            kv.kvPut(key("t/$s"), beKey(ts))?
+        }
+        return Ok(removed)
+    }
+
+    // Bring the rollups up to `now` (nanoseconds, as the points' times),
+    // each bucket once it is over, then drop the points past their time. A
+    // point that came late, while its bucket's points are kept, is counted.
+    pub fun maintain(kv: any Kv, now: Int): Result<Maintained, DbError> {
+        var rolled = 0
+        var removed = 0
+        for s in series(kv)? {
+            if isRollup(s) {
+                continue
+            }
+            for r in rollups {
+                let every = r.every.nanos
+                var from = markOf(kv, "w/$s/${r.name}")?
+                if from == 0 {
+                    // From the first bucket whose points are all there.
+                    let cut = markOf(kv, "t/$s")?
+                    from = if cut % every == 0 { cut } else { cut - cut % every + every }
+                }
+                let to = now - now % every
+                if from < to {
+                    let points = aggregate(kv, s, from, to, every, r.by)?
+                    if not points.isEmpty {
+                        write(kv, "$s@${r.name}", points)?
+                    }
+                    rolled += points.count
+                    kv.kvPut(key("w/$s/${r.name}"), beKey(to))?
+                }
+                if r.keep.nanos != 0 {
+                    removed += trim(kv, "$s@${r.name}", now - r.keep.nanos)?
+                }
+            }
+            if retention.nanos != 0 {
+                removed += trim(kv, s, now - retention.nanos)?
+            }
+        }
+        return Ok(Maintained(rolled, removed))
+    }
+
+    // Keep the points for another time, for ever when it is zero: what is
+    // past it goes with the next `maintain`. The store with it.
+    pub fun setRetention(catalog: Catalog, kv: any Kv, retention: Duration): Result<TimeSeries, DbError> = redefined(catalog, kv, retention, rollups)
+
+    // Add a rollup, made by the next `maintain` from the points kept.
+    pub fun addRollup(catalog: Catalog, kv: any Kv, rollup: Rollup): Result<TimeSeries, DbError> {
+        if (series(kv)?).any({ it.endsWith("@${rollup.name}") }) and not rollups.any({ it.name == rollup.name }) {
+            return Err(tsError("\"$name\" has a series whose name ends with @${rollup.name}", "42710"))
+        }
+        var all = rollups
+        all.add(rollup)
+        return redefined(catalog, kv, retention, all)
+    }
+
+    // Keep the points of a rollup for `keep`, for ever when it is zero.
+    pub fun keepRollup(catalog: Catalog, kv: any Kv, rollup: String, keep: Duration): Result<TimeSeries, DbError> {
+        hasRollup(rollup)?
+        return redefined(catalog, kv, retention, rollups.map { if it.name == rollup { it.copy(keep = keep) } else { it } })
+    }
+
+    // Remove a rollup, by its name (`1h.avg`), and its points.
+    pub fun dropRollup(catalog: Catalog, kv: any Kv, rollup: String): Result<TimeSeries, DbError> {
+        hasRollup(rollup)?
+        for s in series(kv)? {
+            if s.endsWith("@$rollup") {
+                for low in [key("h/$s/"), key("c/$s/")] {
+                    for (k, _) in kv.kvScan(low, after(low))? {
+                        kv.kvDelete(k)?
+                    }
+                }
+                kv.kvDelete(key("s/$s"))?
+            } else {
+                kv.kvDelete(key("w/$s/$rollup"))?
+            }
+        }
+        return redefined(catalog, kv, retention, rollups.filter { it.name != rollup })
+    }
+
+    internal fun hasRollup(rollup: String): Result<Unit, DbError> =
+        if rollups.any({ it.name == rollup }) { Ok(Unit) } else { Err(tsError("rollup $rollup of \"$name\" does not exist", "42704")) }
+
+    internal fun redefined(catalog: Catalog, kv: any Kv, retention: Duration, rollups: List<Rollup>): Result<TimeSeries, DbError> {
+        checkPolicy(retention, rollups)?
+        catalog.redefine(kv, name, policy(retention, rollups))?
+        return Ok(TimeSeries(name, physical, retention, rollups))
     }
 
     pub fun stats(kv: any Kv, series: String): Result<SeriesStats, DbError> {
