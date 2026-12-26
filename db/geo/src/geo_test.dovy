@@ -270,3 +270,25 @@ test "a live query of a region gives its places, then each place that enters, mo
 test "a live query of an encrypted geo index names its places" {
     liveOver(true)
 }
+
+test "a geo index is made again encrypted, coarser, and plain" {
+    let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
+    let db = Database.open(".dovy-build/geo-test-rebuild-${__wallNanos()}", Options(encryption = Encryption([master], files = false))).done()
+    let t = db.begin()
+    let plain = createGeoIndex(geoModels(), t, "spots").done()
+    cities(plain, t)
+    let before = sortedIds(plain.places(t).done())
+    assert not plain.encrypted
+    let sealed = rebuildGeoIndex(geoModels(), t, "spots", encrypted = true, precision = 8).done()
+    let opened = geoIndex(geoModels(), t, "spots").done()
+    assert opened.encrypted and opened.precision == 8
+    assert sortedIds(opened.places(t).done()) == before
+    let close = sealed.within(t, GeoPoint(48.8566, 2.3522), 400000.0).done()
+    assert idsOf(close) == ["paris", "brussels", "london", "lyon"]
+    assert (close[0].payload.decodeUtf8() ?? "") == "PARIS"
+    let again = rebuildGeoIndex(geoModels(), t, "spots").done()
+    assert not again.encrypted
+    assert sortedIds(again.places(t).done()) == before
+    t.rollback()
+    db.close()
+}
