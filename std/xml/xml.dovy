@@ -186,9 +186,9 @@ internal class Reader(text: String) {
                 } else if entity == "apos" {
                     "'"
                 } else if entity.startsWith("#x") {
-                    "${Char(hex(entity.drop(2)) ?? return Err(fail("bad character reference `&$entity;`")))}"
+                    "${charOf(hex(entity.drop(2))) ?? return Err(fail("bad character reference `&$entity;`"))}"
                 } else if entity.startsWith("#") {
-                    "${Char(entity.drop(1).toInt() ?? return Err(fail("bad character reference `&$entity;`")))}"
+                    "${charOf(entity.drop(1).toInt()) ?? return Err(fail("bad character reference `&$entity;`"))}"
                 } else {
                     return Err(fail("unknown entity `&$entity;`"))
                 }
@@ -278,8 +278,17 @@ fun hex(s: String): Int? {
         let h = Int(c)
         let d = if h >= 48 and h <= 57 { h - 48 } else if h >= 97 and h <= 102 { h - 87 } else if h >= 65 and h <= 70 { h - 55 } else { return null }
         v = v * 16 + d
+        if v > 0x10FFFF {
+            return null
+        }
     }
     return v
+}
+
+// The character a reference names; null for a number that is none.
+fun charOf(code: Int?): Char? {
+    let c = code ?? return null
+    return if c < 1 or c > 0x10FFFF or (c >= 0xD800 and c <= 0xDFFF) { null } else { Char(c) }
 }
 
 fun escape(s: String, attribute: Bool): String {

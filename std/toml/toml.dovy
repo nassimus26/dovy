@@ -565,6 +565,9 @@ internal class Reader(text: String) {
                         i += 1
                         k += 1
                     }
+                    if v > 0x10FFFF or (v >= 0xD800 and v <= 0xDFFF) {
+                        return Err(fail("an escape `\\u` names no character"))
+                    }
                     out.addText("${Char(v)}")
                 } else if multi and (e == 10 or e == 32 or e == 13 or e == 9) {
                     // A line-ending backslash joins the lines.

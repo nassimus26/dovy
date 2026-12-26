@@ -5337,6 +5337,23 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
 - Replacing the key means every apt and dnf user must fetch the new public
   key, and `site/apt.sh` and the docs must get the new fingerprint.
 
+### Security review lane (26 Dec), roadmap Phase 7 "Stable APIs; security review"
+
+- Method: feed damaged input to each reader (`run/damaged_input`, a few
+  hundred ways each at every run; a longer run in release finds more), then
+  read the code for sizes taken from the input, unchecked calls and state
+  that a peer can grow. Every std function that turns outside bytes into a
+  list must reserve no more than the bytes can give.
+- `List.__appendBytes` and `__appendWords` need room reserved first; the
+  runtime now ends the program (`a list written past its room`) instead of
+  overwriting the next block. `__string` takes bytes nobody checked: use
+  `decodeUtf8` for bytes from outside.
+- Left: `getUnchecked` and `loadUnchecked` in `std/tensor` and `std/ml`, the
+  rest of the runtime's `unsafe` entry points, TLS and QUIC states, a limit
+  on what `gunzip`, `inflate`, `brotli`, FLAC and Parquet runs grow to, an
+  HTTP client that does not read its answer, HTTP/3's body limit and the maps
+  `serveHttp3` never empties, the declaration of the stable APIs.
+
 ### homebrew-core
 
 `dovy` is free in homebrew-core, but Homebrew's audit rejects repositories

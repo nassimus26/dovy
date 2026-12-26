@@ -1,0 +1,6 @@
+a request behind them: HTTP/1.1 200 OK
+silent: disconnected
+silent: disconnected
+half a head: disconnected
+half a body: disconnected
+a long answer: HTTP/1.1 200 OK

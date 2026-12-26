@@ -87,6 +87,10 @@ fun main() {
         print("the archive writes through a link: t/tmp/x.txt; link: true")
     }
     if not WINDOWS {
+        // A link that climbs through another one.
+        print(refused([TarEntry("c/e", TarKind.Directory), TarEntry("c/s", TarKind.Link, linkTarget = "."), TarEntry("c/u", TarKind.Link, linkTarget = "s/../x")], dest))
+        clear(fs.join(dest, "c/e"))
+        fs.remove(fs.join(dest, "c/s")).ok() ?? fail("remove link")
         // A link inside, then a write through it.
         let inside = [TarEntry("d/up", TarKind.Link, linkTarget = ".."), TarEntry("d/up/x.txt", data = "x".bytes())]
         print(refused(inside, dest))
@@ -94,6 +98,7 @@ fun main() {
         fs.remove(fs.join(fs.join(dest, "d"), "up")).ok() ?? fail("remove link")
         fs.removeDir(fs.join(dest, "d")).ok() ?? fail("remove d")
     } else {
+        print("the archive holds a link that leads outside its directory: c/u -> s/../x")
         print("the archive writes through a link: d/up/x.txt")
         print("link kept: ..")
     }

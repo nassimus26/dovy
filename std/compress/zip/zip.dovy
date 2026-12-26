@@ -149,7 +149,7 @@ pub fun unpackZip(bytes: Bytes, dest: String, strip: Int = 0): Result<Int, any E
             entries.add(TarEntry(e.name, TarKind.Directory, mode = mode, modified = e.modified))
         } else if e.isLink {
             let link = zip.read(e)?
-            let target = __string(link.toList())
+            let target = nameOf(link, true)
             entries.add(TarEntry(e.name, TarKind.Link, linkTarget = target, modified = e.modified))
         } else {
             entries.add(TarEntry(e.name, data = zip.read(e)?, mode = mode, modified = e.modified))

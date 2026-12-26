@@ -1515,8 +1515,12 @@ fun hybrid(r: Cursor, end: Int, width: Int, n: Int): Result<List<Int>, ParquetEr
     if width < 0 or width > 32 {
         return Err(ParquetError("a bit width of $width"))
     }
+    if n < 0 or n > 0x7FFFFFFF {
+        return Err(ParquetError("a page of $n values"))
+    }
     var out: List<Int> = []
-    out.reserve(n)
+    // The page says how many, which a damaged one may overstate.
+    out.reserve(min(n, 65536))
     let bytes = (width + 7) / 8
     while out.count < n {
         if r.at >= end {
@@ -1597,12 +1601,15 @@ fun deltas(r: Cursor, n: Int): Result<List<Int>, ParquetError> {
     let miniblocks = r.varint()?
     let total = r.varint()?
     var last = unzigzag(r.varint()?)
+    if total < 0 or total > 0x7FFFFFFF {
+        return Err(ParquetError("a page of $total values"))
+    }
     if miniblocks <= 0 or blockSize <= 0 or blockSize % miniblocks != 0 or (blockSize / miniblocks) % 8 != 0 {
         return Err(ParquetError("a delta block of $blockSize values in $miniblocks miniblocks"))
     }
     let perMini = blockSize / miniblocks
     var out: List<Int> = []
-    out.reserve(total)
+    out.reserve(min(total, 65536))
     if total > 0 {
         out.add(last)
     }

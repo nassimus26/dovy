@@ -48,4 +48,7 @@ tags = []
     print(toml.parse("a = 1\na = 2"))
     print(toml.parse("[t]\n[t]"))
     print(toml.parse("a = \"open"))
+    // Escapes that name no character.
+    print(toml.parse("a = \"\\uD800\""))
+    print(toml.parse("a = \"\\UFFFFFFFF\""))
 }

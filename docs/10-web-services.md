@@ -540,6 +540,8 @@ slow: true
 200 slow
 ```
 
+A client has `Server(requestTimeout = 60s)` to send its request, counted from its connection or from the last answer, with a second more for each KiB of the body that arrives. A slower client is disconnected, so connections that send nothing do not hold the server's workers; `null` removes the limit. Handlers, WebSockets and event streams are not limited by it.
+
 On the server side, wrap a handler's slow parts in `timeout(d) { }`, and use the `resilience` package (`retry`, `Breaker`, `Bulkhead`) around calls to other services ([Application services](11-application-services.md#resilience)).
 
 ## Streamed bodies

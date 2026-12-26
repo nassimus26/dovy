@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Server(requestTimeout = ...)` (chapter 17.5): clients that say nothing,
+// stop inside a request or leave a connection open are disconnected, so
+// they do not keep the others from being served; a handler that takes
+// longer is left alone.
+
+import http.{Server, Router, Response, HttpError}
+import net.{TcpStream, NetError}
+
+// What the server sends before it closes the connection.
+fun left(port: Int, text: String): String {
+    let conn = TcpStream.connect("127.0.0.1", port).ok() ?? return "no connection"
+    if text != "" {
+        _ = conn.writeText(text)
+    }
+    let got = conn.readText().ok() ?? "cut"
+    conn.close()
+    return if got == "" { "disconnected" } else { got.split("\r\n")[0] }
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2, requestTimeout = 300ms).bind()?
+    let port = server.port
+    let router = Router()
+        .get("/") { req -> Response.text("home") }
+        .get("/long") { req ->
+            sleep(900ms)
+            Response.text("done")
+        }
+        .post("/") { req -> Response.text("${req.body.count}") }
+    let serving = async { server.serve(router, connections = 6) }
+    // As many silent clients as workers.
+    let silent = [async { left(port, "") }, async { left(port, "") }]
+    sleep(50ms)
+    print("a request behind them: ${left(port, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")}")
+    for s in silent {
+        print("silent: ${await s}")
+    }
+    print("half a head: ${left(port, "GET / HTTP/1.1\r\nHost:")}")
+    print("half a body: ${left(port, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nabc")}")
+    print("a long answer: ${left(port, "GET /long HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")}")
+    (await serving)?
+    return Ok(Unit)
+}

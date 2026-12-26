@@ -152,6 +152,9 @@ pub fun qpackDecode(block: Bytes): Result<List<Header>, HpackError> {
 // A string literal whose length has an `n`-bit prefix, the Huffman flag
 // the bit above it.
 fun qpackString(block: Bytes, at: Int, n: Int): Result<(String, Int), HpackError> {
+    if at >= block.count {
+        return Err(HpackError("a field section that ends before a string"))
+    }
     let huffman = (Int(block[at]) & (1 << n)) != 0
     let (length, start) = integer(block, at, n)?
     if start + length > block.count {
@@ -324,13 +327,16 @@ fun requestOf(fields: List<Header>, body: Bytes): Result<Request, HttpError> {
             out.add(f)
         }
     }
+    if not wellFormed(fields) {
+        return Err(HttpError(HttpErrorKind.Malformed, "a header with a line break or no name"))
+    }
     if method.isEmpty or target.isEmpty {
         return Err(HttpError(HttpErrorKind.Malformed, "a request without :method or :path"))
     }
     let q = target.__find("?", 0)
     let path = if q < 0 { target } else { target.__slice(0, q) }
     let query = if q < 0 { "" } else { target.__slice(q + 1, target.byteCount) }
-    return Ok(Request(method, path, query, Headers(out), body, version = "HTTP/3"))
+    return Ok(Request(method, percentDecode(path), query, Headers(out), body, version = "HTTP/3"))
 }
 
 // The response's frames, a HEAD response without its body.

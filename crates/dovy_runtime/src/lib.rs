@@ -961,6 +961,15 @@ fn out_of_memory() -> ! {
     sys::exit(FAILURE_STATUS)
 }
 
+/// A list was asked to take more than its block has room for, by library
+/// code that counted wrong. Its neighbours would be overwritten: the
+/// program ends instead.
+#[cold]
+fn no_room() -> ! {
+    sys::write_stderr(b"error: a list written past its room\n");
+    sys::exit(FAILURE_STATUS)
+}
+
 /// `Ptr.prefetch`: fetch the cache line at `p` ahead of its reads, where
 /// the processor has an instruction for it. A hint: it never faults.
 /// Optimized code emits the instruction inline instead of calling this.
@@ -1891,6 +1900,10 @@ pub unsafe extern "C" fn dovy_rt_append_bytes(out: *mut u8, src: *const u8, from
     // SAFETY: guaranteed by the caller: a count at 16, then the bytes.
     unsafe {
         let len = out.add(16) as *mut i64;
+        // Checked all the same: bytes from outside are copied here.
+        if until < from || until - from > *(out.add(24) as *const i64) - *len {
+            no_room();
+        }
         core::ptr::copy_nonoverlapping(src.add(32 + from as usize), out.add(32 + *len as usize), n);
         *len += n as i64;
     }
@@ -1913,6 +1926,9 @@ pub unsafe extern "C" fn dovy_rt_append_words(out: *mut u8, src: *const u8, at: 
     // SAFETY: guaranteed by the caller: a count at 16, then the elements.
     unsafe {
         let len = out.add(16) as *mut i64;
+        if count < 0 || count > *(out.add(24) as *const i64) - *len {
+            no_room();
+        }
         let dst = out.add(32 + 8 * *len as usize);
         let from = src.add(32 + at as usize);
         if cfg!(target_endian = "little") {

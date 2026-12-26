@@ -75,6 +75,9 @@ internal class Wire(stream: Connection, internal limit: Int) {
     var pending = List<u8>()
     var at = 0
     var ended = false
+    // The server's connections, told of what arrives while a body is read.
+    internal var watch: OpenConnections? = null
+    internal var watched = 0
 
     // Whether bytes already read wait to be taken.
     internal get hasBuffered: Bool = pending.count > at
@@ -93,6 +96,7 @@ internal class Wire(stream: Connection, internal limit: Int) {
             ended = true
             return Ok(false)
         }
+        watch?.received(watched, chunk.count)
         let bytes = chunk.toList()
         pending.reserve(bytes.count)
         pending.__appendBytes(bytes, 0, bytes.count)
@@ -219,8 +223,8 @@ internal class Wire(stream: Connection, internal limit: Int) {
                 return Err(HttpError(HttpErrorKind.TooLarge, "more than $MAX_HEADERS headers"))
             }
             let colon = line.__find(":", 0)
-            if colon <= 0 {
-                return Err(HttpError(HttpErrorKind.Malformed, "the header line `$line`"))
+            if not isToken(line, colon) or not isOneLine(line) {
+                return Err(HttpError(HttpErrorKind.Malformed, "the header line `${oneLine(line)}`"))
             }
             out.add(Header(line.__slice(0, colon), line.__slice(colon + 1, line.byteCount).trim()))
         }
@@ -229,19 +233,8 @@ internal class Wire(stream: Connection, internal limit: Int) {
 
     // A body as the headers frame it: chunked, a length, or none.
     internal fun body(headers: Headers, toEnd: Bool): Result<Bytes, HttpError> {
-        let coding = headers.get("Transfer-Encoding")
-        if coding != null and coding.lower().contains("chunked") {
-            return chunked()
-        }
-        let length = headers.get("Content-Length")
-        if length != null {
-            let n = length.trim().toInt()
-            if n == null or n < 0 {
-                return Err(HttpError(HttpErrorKind.Malformed, "the Content-Length `$length`"))
-            }
-            return take(n)
-        }
-        return if toEnd { rest() } else { Ok(Bytes.empty()) }
+        let n = framingOf(headers, if toEnd { -2 } else { 0 })?
+        return if n == -1 { chunked() } else if n == -2 { rest() } else { take(n) }
     }
 
     internal fun chunked(): Result<Bytes, HttpError> {
@@ -272,6 +265,24 @@ internal class Wire(stream: Connection, internal limit: Int) {
         }
         return Ok(Bytes(out))
     }
+}
+
+// Whether the first `end` bytes of `line` are a header's name (RFC 9110,
+// 5.6.2): no space, as before the colon, where another reader may see
+// another header.
+internal fun isToken(line: String, end: Int): Bool {
+    if end <= 0 {
+        return false
+    }
+    for i in 0..<end {
+        let b = line.__byte(i)
+        let letter = (b | 0x20) >= 0x61 and (b | 0x20) <= 0x7A
+        let mark = b == 0x2D or b == 0x2E or b == 0x5F or b == 0x21 or (b >= 0x23 and b <= 0x27) or b == 0x2A or b == 0x2B or b == 0x5E or b == 0x60 or b == 0x7C or b == 0x7E
+        if not letter and not mark and not (b >= 0x30 and b <= 0x39) {
+            return false
+        }
+    }
+    return true
 }
 
 internal fun parseHex(text: String): Int {
@@ -326,6 +337,7 @@ internal fun readHead(wire: Wire): Result<Request?, HttpError> {
         return Err(HttpError(HttpErrorKind.Unsupported, "the version `$version`"))
     }
     let headers = wire.headers()?
+    checkFraming(headers, version)?
     let target = parts[1]
     let q = target.__find("?", 0)
     let path = if q < 0 { target } else { target.__slice(0, q) }
@@ -745,6 +757,11 @@ pub value Server(
     // Serve the program's metrics at `/metrics` in the Prometheus text
     // format, the runtime's own counters included (24.8, 20.10).
     pub metrics: Bool = false,
+    // How long a client may take to send a request, from its connection or
+    // the last answer to the end of the body, where each KiB that arrives
+    // gives a second back: a slower one is disconnected, so clients that
+    // send nothing do not hold the workers. Null for no limit.
+    pub requestTimeout: Duration? = 60s,
 ) {
     // Listen on the address, ready for `serve`; port 0 picks a free one.
     pub fun bind(): Result<Listening, HttpError> {
@@ -757,7 +774,7 @@ pub value Server(
         // Over TLS the server offers HTTP/2 unless the config says otherwise.
         let secure = tls
         let config = if secure != null and secure.alpn.isEmpty { secure.copy(alpn = ["h2", "http/1.1"]) } else { secure }
-        return Ok(Listening(listener, workers, maxBody, config, metrics))
+        return Ok(Listening(listener, workers, maxBody, config, metrics, requestTimeout))
     }
 
     // Listen and serve `app` until the program ends: a `Router`, or a
@@ -815,9 +832,9 @@ pub fun routesOf<A>(app: A): Router {
 }
 
 // A server bound to its address.
-pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int, internal tls: TlsServerConfig? = null, internal metrics: Bool = false) : Closeable {
+pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int, internal tls: TlsServerConfig? = null, internal metrics: Bool = false, internal requestTimeout: Duration? = null) : Closeable {
     // The connections being served, so `close` can end the idle ones.
-    internal let open: OpenConnections = OpenConnections()
+    internal let open: OpenConnections = OpenConnections(requestTimeout?.nanos ?? 0)
 
     // The port it listens on.
     pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
@@ -846,13 +863,32 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
                     }
                     let id = served.add(conn)
                     if id >= 0 {
-                        serveConnection(conn, router, limit, secure, served, id)
+                        // A failure here ends its connection, not the
+                        // server.
+                        let ended = catchFailure { serveConnection(conn, router, limit, secure, served, id) }
+                        match ended {
+                            Ok(_)  -> {}
+                            Err(e) -> {
+                                printError("failure in a connection: ${e.message}\n${e.trace}")
+                                conn.close()
+                            }
+                        }
                         served.remove(id)
                     } else {
                         conn.close()
                     }
                 }
             })
+        }
+        // Disconnects the clients past their time.
+        let patience = requestTimeout?.nanos ?? 0
+        let sweeper = async {
+            while patience > 0 {
+                sleep(Duration(max(1000000, min(patience / 4, 1000000000))))
+                for conn in served.overdue(__monotonicNanos()) {
+                    conn.close()
+                }
+            }
         }
         var accepted = 0
         var failure: HttpError? = null
@@ -876,6 +912,7 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
         for t in tasks {
             await t
         }
+        sweeper.cancel()
         let f = failure
         if f != null {
             return Err(f)
@@ -909,7 +946,10 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
 
 // The connections a server serves, each idle (waiting for a request) or
 // answering one.
-internal shared class OpenConnections() {
+internal shared class OpenConnections(patience: Int = 0) {
+    // When each connection whose client is to send something is given up,
+    // on the clock that only goes forward.
+    var due = Map<Int, Int>()
     var next = 0
     var conns = Map<Int, TcpStream>()
     var busy = Map<Int, Bool>()
@@ -922,12 +962,53 @@ internal shared class OpenConnections() {
         }
         next += 1
         conns[next] = conn
+        awaiting(next)
         return next
+    }
+
+    // The client of connection `id` has its time from now.
+    internal fun awaiting(id: Int) {
+        if patience > 0 {
+            due[id] = __monotonicNanos() + patience
+        }
+    }
+
+    // `n` bytes of what is awaited came: a second for each KiB.
+    internal fun received(id: Int, n: Int) {
+        let at = due[id]
+        if at != null {
+            due[id] = min(at + n * 976562, __monotonicNanos() + patience)
+        }
+    }
+
+    // The connections past their time, no longer watched.
+    internal fun overdue(now: Int): List<TcpStream> {
+        var late = List<Int>()
+        for (id, at) in due.entries {
+            if at <= now {
+                late.add(id)
+            }
+        }
+        var out = List<TcpStream>()
+        for id in late {
+            _ = due.remove(id)
+            let c = conns[id]
+            if c != null {
+                out.add(c)
+            }
+        }
+        return out
+    }
+
+    // Nothing is awaited of the client of `id`.
+    internal fun rest(id: Int) {
+        _ = due.remove(id)
     }
 
     internal fun remove(id: Int) {
         _ = conns.remove(id)
         _ = busy.remove(id)
+        _ = due.remove(id)
     }
 
     internal fun isClosing(): Bool = closing
@@ -935,12 +1016,14 @@ internal shared class OpenConnections() {
     // A request arrived on connection `id`.
     internal fun answering(id: Int) {
         busy[id] = true
+        _ = due.remove(id)
     }
 
     // Connection `id` answered its request; false when the server is
     // closing, so the connection ends rather than wait for another.
     internal fun answered(id: Int): Bool {
         _ = busy.remove(id)
+        awaiting(id)
         return not closing
     }
 
@@ -991,7 +1074,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         match wire.take(PREFACE.byteCount) {
             Ok(p) -> {
                 if p == PREFACE.bytes() {
-                    H2Conn(conn, wire, true, limit).serve(router)
+                    H2Conn(conn, wire, true, limit, served, id).serve(router)
                     return
                 }
             }
@@ -1022,7 +1105,11 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             continue
         }
         let request = if head.version == "HTTP/2.0" { head } else {
-            match wire.body(head.headers, false) {
+            wire.watch = served
+            wire.watched = id
+            let body = wire.body(head.headers, false)
+            wire.watch = null
+            match body {
                 Ok(body) -> head.copy(body = body)
                 Err(e) -> {
                     refuseRequest(conn, e)
@@ -1033,7 +1120,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         // An HTTP/2 connection carries many requests at once: it is not
         // waited for when the server closes.
         if request.version == "HTTP/2.0" {
-            H2Conn(conn, wire, true, limit).serve(router)
+            H2Conn(conn, wire, true, limit, served, id).serve(router)
             return
         }
         served?.answering(id)
