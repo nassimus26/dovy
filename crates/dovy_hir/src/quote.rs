@@ -28,12 +28,37 @@
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, SyntaxToken, TextRange};
 
+use std::rc::Rc;
+
 use crate::collect::{Cx, Source, child, initializer, name_of};
 use crate::{AdtId, AnnotationUse};
 
+/// A type the annotation is written on, as written.
+#[derive(Debug)]
+pub(crate) struct TypeText {
+    pub name: String,
+    pub generics: Vec<String>,
+    pub node: SyntaxNode,
+}
+
+impl TypeText {
+    /// The type `node` declares, called `name`.
+    pub(crate) fn new(name: String, node: &SyntaxNode) -> Rc<TypeText> {
+        let generics = child(node, TYPE_PARAMS)
+            .map(|l| l.children().filter(|p| p.kind() == TYPE_PARAM).filter_map(|p| name_of(&p)).map(|(n, _)| n).collect())
+            .unwrap_or_default();
+        Rc::new(TypeText { name, generics, node: node.clone() })
+    }
+
+    /// The type with its own parameters: `Box<T>`.
+    pub(crate) fn whole(&self) -> String {
+        if self.generics.is_empty() { self.name.clone() } else { format!("{}<{}>", self.name, self.generics.join(", ")) }
+    }
+}
+
 /// A value while a template is filled in.
 #[derive(Debug, Clone)]
-enum Val {
+pub(crate) enum Val {
     /// Code: a quote, an argument that is not a literal. With it, where
     /// each of its bytes is written in the annotation's file: a quote's
     /// own text, or the splice that put the byte in. Empty for code that
@@ -46,33 +71,28 @@ enum Val {
     Bool(bool),
     Int(i64),
     List(Vec<Val>),
-    Type(AdtId),
+    Type(Rc<TypeText>),
     /// `target.constructor`: its `params`, or the list itself.
-    Ctor(AdtId),
+    Ctor(Rc<TypeText>),
     Member(MemberDecl),
 }
 
 /// A field, a parameter or a method of the target, as written.
 #[derive(Debug, Clone)]
-struct MemberDecl {
+pub(crate) struct MemberDecl {
     name: String,
     ty: String,
     default: Option<String>,
     is_var: bool,
 }
 
-struct Filler<'a> {
-    cx: &'a mut Cx,
-    file: usize,
-    at: TextRange,
-    vars: Vec<(String, Val)>,
-    /// The annotation's name.
-    ann: String,
+pub(crate) struct Filler {
+    pub vars: Vec<(String, Val)>,
     /// Why the template could not be filled in, reported once.
-    failed: Option<(TextRange, String)>,
+    pub failed: Option<(TextRange, String)>,
     /// What takes a position of the tree being read to the annotation's
     /// file: zero in the file's own tree, see `splice`.
-    shift: u32,
+    pub shift: u32,
 }
 
 /// Each `target.addMethod(quote { ... })` and `target.addStaticMethod(...)`
@@ -86,51 +106,30 @@ pub(crate) fn generate(
     adt: AdtId,
     u: &AnnotationUse,
 ) {
-    let mut vars: Vec<(String, Val)> = vec![(target.to_string(), Val::Type(adt))];
+    let Some((own, node)) = cx.adt_nodes.get(&adt).cloned() else { return };
+    let on = TypeText::new(cx.hir.adts[adt.0 as usize].name.clone(), &node);
+    let mut vars: Vec<(String, Val)> = vec![(target.to_string(), Val::Type(on))];
     for ((p, _), arg) in params.iter().zip(&u.args) {
         vars.push((p.clone(), argument(cx, *arg)));
     }
-    let ann = cx.hir.annotation_defs[u.ann.0 as usize].name.clone();
-    let mut f = Filler { cx, file, at: u.span.range, vars, ann, failed: None, shift: 0 };
-    let stmts: Vec<SyntaxNode> = block.children().collect();
-    for s in &stmts {
-        match s.kind() {
-            LOCAL_DECL => {
-                let name = s.children().find(|n| n.kind() == BIND_PAT).and_then(|p| name_of(&p)).map(|(n, _)| n);
-                let value = initializer(s).and_then(|e| f.eval(&e));
-                if let (Some(name), Some(v)) = (name, value) {
-                    f.vars.push((name, v));
-                }
-            }
-            EXPR_STMT | CALL_EXPR => {
-                let call = if s.kind() == CALL_EXPR { Some(s.clone()) } else { child(s, CALL_EXPR) };
-                let Some(call) = call else { continue };
-                let Some(callee) = call.children().next().filter(|c| c.kind() == FIELD_EXPR) else { continue };
-                let method = child(&callee, NAME_REF).map(|n| n.text().to_string()).unwrap_or_default();
-                let on = callee.children().next().map(|b| b.text().to_string()).unwrap_or_default();
-                if on != target || !matches!(method.as_str(), "addMethod" | "addStaticMethod") {
-                    continue;
-                }
-                let arg = child(&call, ARG_LIST).and_then(|l| l.children().find(|a| a.kind() == ARG));
-                let code = arg.and_then(|a| a.children().next()).and_then(|e| f.eval(&e));
-                match code {
-                    Some(Val::Code(text, origin)) => {
-                        f.add(adt, &text, &origin, method == "addStaticMethod", call.text_range())
-                    }
-                    Some(_) => f.fail(call.text_range(), "`addMethod` takes code: `quote { ... }`".into()),
-                    None => {}
-                }
-            }
-            _ => {}
-        }
-        if f.failed.is_some() {
-            break;
-        }
+    let mut f = Filler { vars, failed: None, shift: 0 };
+    let made = f.run(block, target, &["addMethod", "addStaticMethod"]);
+    for m in made {
+        add(cx, &mut f, (file, own), adt, u, &m);
     }
     if let Some((range, message)) = f.failed.take() {
-        let ann = &f.cx.hir.annotation_defs[u.ann.0 as usize].name.clone();
-        f.cx.error(file, range, message, Some(format!("in `@{ann}`, for the declaration it is written on")));
+        let ann = cx.hir.annotation_defs[u.ann.0 as usize].name.clone();
+        cx.error(file, range, message, Some(format!("in `@{ann}`, for the declaration it is written on")));
     }
+}
+
+/// Code an annotation gives to `target.method(quote { ... })`: where the
+/// call is, and where each byte of the code is written.
+pub(crate) struct MadeCode {
+    pub method: String,
+    pub text: String,
+    pub origin: Vec<u32>,
+    pub at: TextRange,
 }
 
 /// An annotation's argument: a literal as its value, other code as code.
@@ -148,7 +147,7 @@ fn argument(cx: &Cx, f: crate::FuncId) -> Val {
 
 /// A literal written in code: a string without interpolation, a number, a
 /// boolean.
-fn literal(e: &SyntaxNode) -> Option<Val> {
+pub(crate) fn literal(e: &SyntaxNode) -> Option<Val> {
     match e.kind() {
         STRING_LIT => {
             let tokens: Vec<SyntaxToken> =
@@ -220,20 +219,56 @@ fn parse_expr(text: &str) -> Option<SyntaxNode> {
     body.children().last()
 }
 
-impl Filler<'_> {
+impl Filler {
+    /// Run the statements of the block of an `apply`: its `let`s, and what
+    /// each call of `target.name(quote { ... })`, one of `names`, is given.
+    /// Stops at the first that fails.
+    pub(crate) fn run(&mut self, block: &SyntaxNode, target: &str, names: &[&str]) -> Vec<MadeCode> {
+        let mut out = Vec::new();
+        for s in block.children() {
+            if self.failed.is_some() {
+                break;
+            }
+            match s.kind() {
+                LOCAL_DECL => {
+                    let name = s.children().find(|n| n.kind() == BIND_PAT).and_then(|p| name_of(&p)).map(|(n, _)| n);
+                    let value = initializer(&s).and_then(|e| self.eval(&e));
+                    if let (Some(name), Some(v)) = (name, value) {
+                        self.vars.push((name, v));
+                    }
+                }
+                EXPR_STMT | CALL_EXPR => {
+                    let call = if s.kind() == CALL_EXPR { Some(s.clone()) } else { child(&s, CALL_EXPR) };
+                    let Some(call) = call else { continue };
+                    let Some(callee) = call.children().next().filter(|c| c.kind() == FIELD_EXPR) else { continue };
+                    let method = child(&callee, NAME_REF).map(|n| n.text().to_string()).unwrap_or_default();
+                    let on = callee.children().next().map(|b| b.text().to_string()).unwrap_or_default();
+                    if on != target || !names.contains(&method.as_str()) {
+                        continue;
+                    }
+                    let arg = child(&call, ARG_LIST).and_then(|l| l.children().find(|a| a.kind() == ARG));
+                    match arg.and_then(|a| a.children().next()).and_then(|e| self.eval(&e)) {
+                        Some(Val::Code(text, origin)) => {
+                            out.push(MadeCode { method, text, origin, at: call.text_range() })
+                        }
+                        Some(_) => self.fail(call.text_range(), format!("`{method}` takes code: `quote {{ ... }}`")),
+                        None => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     fn fail(&mut self, range: TextRange, message: String) {
         if self.failed.is_none() {
             self.failed = Some((range, message));
         }
     }
 
-    /// The declaration of `adt` as written: its file and node.
-    fn decl(&self, adt: AdtId) -> Option<(usize, SyntaxNode)> {
-        self.cx.adt_nodes.get(&adt).cloned()
-    }
-
-    fn members_of(&self, adt: AdtId, what: &str) -> Vec<Val> {
-        let Some((_, node)) = self.decl(adt) else { return Vec::new() };
+    fn members_of(&self, on: &TypeText, what: &str) -> Vec<Val> {
+        let node = &on.node;
         let typed = |n: &SyntaxNode| {
             n.children()
                 .find(|c| crate::collect::is_type_node(c.kind()))
@@ -243,8 +278,8 @@ impl Filler<'_> {
         let var =
             |n: &SyntaxNode| n.descendants_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == VAR_KW);
         let header: Vec<SyntaxNode> =
-            child(&node, HEADER).map(|h| h.children().filter(|n| n.kind() == FIELD).collect()).unwrap_or_default();
-        let body: Vec<SyntaxNode> = child(&node, BODY).map(|b| b.children().collect()).unwrap_or_default();
+            child(node, HEADER).map(|h| h.children().filter(|n| n.kind() == FIELD).collect()).unwrap_or_default();
+        let body: Vec<SyntaxNode> = child(node, BODY).map(|b| b.children().collect()).unwrap_or_default();
         let field = |n: &SyntaxNode| {
             name_of(n).map(|(name, _)| {
                 Val::Member(MemberDecl {
@@ -347,30 +382,24 @@ impl Filler<'_> {
 
     fn member(&mut self, base: Val, name: &str, range: TextRange) -> Option<Val> {
         let v = match (&base, name) {
-            (Val::Type(adt), "name") => Val::Raw(self.cx.hir.adts[adt.0 as usize].name.clone()),
-            (Val::Type(adt), "asType") => {
-                let def = &self.cx.hir.adts[adt.0 as usize];
-                let args: Vec<String> =
-                    def.generics.iter().map(|p| self.cx.hir.params[p.0 as usize].name.clone()).collect();
-                let n = def.name.clone();
-                Val::Raw(if args.is_empty() { n } else { format!("{n}<{}>", args.join(", ")) })
-            }
-            (Val::Type(adt), "kind") => Val::Raw(match self.cx.hir.adts[adt.0 as usize].kind {
-                crate::AdtKind::Value => "Value".into(),
-                crate::AdtKind::Class => "Class".into(),
-                crate::AdtKind::Enum => "Enum".into(),
+            (Val::Type(t), "name") => Val::Raw(t.name.clone()),
+            (Val::Type(t), "asType") => Val::Raw(t.whole()),
+            (Val::Type(t), "kind") => Val::Raw(match t.node.kind() {
+                VALUE_DECL => "Value".into(),
+                CLASS_DECL => "Class".into(),
+                _ => "Enum".into(),
             }),
-            (Val::Type(adt), "fields") => Val::List(self.members_of(*adt, "fields")),
-            (Val::Type(adt), "methods") => Val::List(self.members_of(*adt, "methods")),
-            (Val::Type(adt), "constructor") => Val::Ctor(*adt),
-            (Val::Ctor(adt), "params") => Val::List(self.members_of(*adt, "params")),
+            (Val::Type(t), "fields") => Val::List(self.members_of(t, "fields")),
+            (Val::Type(t), "methods") => Val::List(self.members_of(t, "methods")),
+            (Val::Type(t), "constructor") => Val::Ctor(t.clone()),
+            (Val::Ctor(t), "params") => Val::List(self.members_of(t, "params")),
             (Val::Member(m), "name") => Val::Raw(m.name.clone()),
             (Val::Member(m), "type" | "returnType") => Val::Raw(m.ty.clone()),
             (Val::Member(m), "hasDefault") => Val::Bool(m.default.is_some()),
             (Val::Member(m), "default") => Val::Code(m.default.clone().unwrap_or_default(), Vec::new()),
             (Val::Member(m), "isVar") => Val::Bool(m.is_var),
-            (Val::Ctor(adt), "count" | "isEmpty") | (Val::Type(adt), "count" | "isEmpty") => {
-                let n = self.members_of(*adt, "params").len();
+            (Val::Ctor(t) | Val::Type(t), "count" | "isEmpty") => {
+                let n = self.members_of(t, "params").len();
                 if name == "count" { Val::Int(n as i64) } else { Val::Bool(n == 0) }
             }
             (Val::List(xs), "count") => Val::Int(xs.len() as i64),
@@ -395,7 +424,7 @@ impl Filler<'_> {
         let base = self.eval(&callee.children().next()?)?;
         let items = match base {
             Val::List(xs) => xs,
-            Val::Ctor(adt) => self.members_of(adt, "params"),
+            Val::Ctor(t) => self.members_of(&t, "params"),
             _ => {
                 self.fail(range, format!("`{name}` is called on a list while the annotation generates code"));
                 return None;
@@ -481,7 +510,7 @@ impl Filler<'_> {
                 }
                 return Some((text, origin));
             }
-            Val::Type(adt) | Val::Ctor(adt) => self.cx.hir.adts[adt.0 as usize].name.clone(),
+            Val::Type(t) | Val::Ctor(t) => t.name.clone(),
             Val::Member(m) => m.name.clone(),
         };
         let origin = vec![NOWHERE; text.len()];
@@ -495,7 +524,7 @@ impl Filler<'_> {
             Val::Int(i) => i.to_string(),
             Val::Bool(b) => b.to_string(),
             Val::List(xs) => xs.iter().filter_map(|x| self.raw_text(x)).collect::<Vec<_>>().join(", "),
-            Val::Type(adt) | Val::Ctor(adt) => self.cx.hir.adts[adt.0 as usize].name.clone(),
+            Val::Type(t) | Val::Ctor(t) => t.name.clone(),
             Val::Member(m) => m.name.clone(),
         })
     }
@@ -620,42 +649,50 @@ impl Filler<'_> {
         }
         Some((out, origin))
     }
+}
 
-    /// Declare the generated member `text` of `adt`, unless a member of
-    /// its name is written by hand.
-    fn add(&mut self, adt: AdtId, text: &str, origin: &[u32], is_static: bool, range: TextRange) {
-        let parse = dovy_syntax::parse(text);
-        let node = parse.tree().decls().find(|d| d.kind() == FUN_DECL);
-        let (Some(node), true) = (node, parse.errors().is_empty()) else {
-            let first = parse.errors().first().map(|e| e.message.clone()).unwrap_or_default();
-            self.fail(range, format!("the generated code does not parse ({first}):\n{text}"));
-            return;
-        };
-        let Some((name, _)) = name_of(&node) else { return };
-        // A member written by hand replaces the generated one (4.8).
-        if self.cx.members[adt.0 as usize].contains_key(&name) {
-            return;
-        }
-        let Some((file, _)) = self.decl(adt) else { return };
-        self.cx.hir.quoted.push((adt, self.ann.clone(), is_static, text.to_string()));
-        let f = crate::derive::add_member(self.cx, adt, file, self.at, &name, text, is_static);
-        // Its code is written in the annotation's quote: a debugger steps
-        // through those lines (13.9, 20.2).
-        if let (Some(f), Some(first)) = (f, origin.iter().copied().find(|&o| o != NOWHERE)) {
-            // A byte without a place takes the one before it.
-            let mut last = first;
-            let origin = origin
-                .iter()
-                .map(|&o| {
-                    if o != NOWHERE {
-                        last = o;
-                    }
-                    last
-                })
-                .collect();
-            self.cx.quoted_at.insert(f, (self.file, origin));
-        }
+/// Declare the generated member `m` of `adt`, for the use `u` of the
+/// annotation of the file `files.0` on the type of the file `files.1`,
+/// unless a member of its name is written by hand.
+fn add(cx: &mut Cx, f: &mut Filler, files: (usize, usize), adt: AdtId, u: &AnnotationUse, m: &MadeCode) {
+    let parse = dovy_syntax::parse(&m.text);
+    let node = parse.tree().decls().find(|d| d.kind() == FUN_DECL);
+    let (Some(node), true) = (node, parse.errors().is_empty()) else {
+        f.fail(m.at, unparsed(&parse, &m.text));
+        return;
+    };
+    let Some((name, _)) = name_of(&node) else { return };
+    // A member written by hand replaces the generated one (4.8).
+    if cx.members[adt.0 as usize].contains_key(&name) {
+        return;
     }
+    let is_static = m.method == "addStaticMethod";
+    let ann = cx.hir.annotation_defs[u.ann.0 as usize].name.clone();
+    cx.hir.quoted.push((adt, ann, is_static, m.text.clone()));
+    let made = crate::derive::add_member(cx, adt, files.1, u.span.range, &name, &m.text, is_static);
+    // Its code is written in the annotation's quote: a debugger steps
+    // through those lines (13.9, 20.2).
+    if let (Some(made), Some(first)) = (made, m.origin.iter().copied().find(|&o| o != NOWHERE)) {
+        // A byte without a place takes the one before it.
+        let mut last = first;
+        let origin = m
+            .origin
+            .iter()
+            .map(|&o| {
+                if o != NOWHERE {
+                    last = o;
+                }
+                last
+            })
+            .collect();
+        cx.quoted_at.insert(made, (files.0, origin));
+    }
+}
+
+/// What is said of generated code that is not Dovy.
+pub(crate) fn unparsed(parse: &dovy_syntax::Parse, text: &str) -> String {
+    let first = parse.errors().first().map(|e| e.message.clone()).unwrap_or_default();
+    format!("the generated code does not parse ({first}):\n{text}")
 }
 
 /// The text of the tokens from `start` to the one closing `open`, and the

@@ -48,6 +48,7 @@ pub value Instant(pub nanos: Int) : Add<Duration, Instant>, Sub<Duration, Instan
 
     // `@Past` and `@Future` (24.1).
     pub fun __compareToNow(): Int = compare(Instant.now())
+    pub fun __since(other: Instant): Duration = self - other
 
     // The date and time in UTC.
     pub fun toDateTime(): DateTime = DateTime.ofUtcNanos(nanos)

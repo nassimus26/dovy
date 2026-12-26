@@ -1,0 +1,80 @@
+name: Mirror images
+
+# Copies the container images of an existing release from the GitHub
+# Container Registry to Quay.io and Docker Hub, byte for byte (same
+# digests, amd64 and arm64), without rebuilding the release. For a
+# release published before the QUAY_* and DOCKERHUB_* secrets were set;
+# release.yml pushes to the three registries by itself from then on.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an existing release, e.g. v0.5.2
+        required: true
+      latest:
+        description: Also move the latest and alpine tags
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  mirror:
+    name: Copy to Quay.io and Docker Hub
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      LATEST: ${{ inputs.latest }}
+      QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      QUAY_NAMESPACE: ${{ vars.QUAY_NAMESPACE || 'nassimus26' }}
+      DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'nassimus26' }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - name: Sign in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Sign in to Quay.io
+        if: env.QUAY_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_TOKEN }}
+      - name: Sign in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Copy
+        run: |
+          version="${TAG#v}"
+          registries=()
+          [ -n "$QUAY_USERNAME" ] && registries+=("quay.io/$QUAY_NAMESPACE") || echo "No QUAY_USERNAME secret: Quay.io is skipped."
+          [ -n "$DOCKERHUB_USERNAME" ] && registries+=("docker.io/$DOCKERHUB_NAMESPACE") || echo "No DOCKERHUB_USERNAME secret: Docker Hub is skipped."
+          [ ${#registries[@]} -gt 0 ] || { echo "No registry to copy to."; exit 1; }
+          failed=0
+          # NAME SOURCE_TAG [EXTRA_TAG]: copy ghcr.io/nassimus26/NAME:SOURCE_TAG
+          copy() {
+            local name=$1 tag=$2 extra=${3:-}
+            for r in "${registries[@]}"; do
+              local tags=(--tag "$r/$name:$tag")
+              [ "$LATEST" = true ] && [ -n "$extra" ] && tags+=(--tag "$r/$name:$extra")
+              docker buildx imagetools create "${tags[@]}" "ghcr.io/nassimus26/$name:$tag" || { echo "::error::$r/$name:$tag failed"; failed=1; }
+            done
+          }
+          copy dovy "$version" latest
+          copy dovy "$version-alpine" alpine
+          copy dovy-db "$version" latest
+          copy dovy-cache "$version" latest
+          copy dovy-stream "$version" latest
+          for r in "${registries[@]}"; do
+            docker run --rm "$r/dovy:$version" --version || failed=1
+          done
+          exit $failed

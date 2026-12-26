@@ -45,7 +45,7 @@ document.querySelectorAll("pre code").forEach(highlight);
 // Get started, Containers: the registry the image names and commands use.
 {
   const regs = [...document.querySelectorAll(".reg-tabs [data-reg]")];
-  const prefix = { ghcr: "ghcr.io/nassimus26/", quay: "quay.io/nassimus26/", docker: "docker.io/nassimus26/" };
+  const prefix = { ghcr: "ghcr.io/nassimus26/", quay: "quay.io/dovynassim/", docker: "docker.io/nassimus2600/" };
   const pick = (reg, remember) => {
     regs.forEach((b) => b.setAttribute("aria-pressed", b.dataset.reg === reg));
     document.querySelectorAll(".reg-prefix").forEach((p) => { p.textContent = prefix[reg]; });
@@ -355,4 +355,66 @@ if (navToggle) {
   };
   hold(false);
   window.addEventListener("hashchange", () => hold(true));
+}
+
+// Cards in one row have one height. A card whose text runs well past its
+// neighbours' is cut to their number of lines, with "More" to open it.
+function clampCards() {
+  const rowsOf = (cards) => {
+    const rows = new Map();
+    for (const c of cards) {
+      const top = Math.round(c.getBoundingClientRect().top);
+      if (!rows.has(top)) rows.set(top, []);
+      rows.get(top).push(c);
+    }
+    return [...rows.values()];
+  };
+  const reset = (p) => {
+    p.classList.remove("clamped");
+    p.style.removeProperty("--lines");
+    const next = p.nextElementSibling;
+    if (next && next.classList.contains("more")) next.remove();
+  };
+  for (const grid of document.querySelectorAll(".cards, .caps, .libs, .lang-grid, .vs-list")) {
+    const cards = [...grid.children].filter((c) => c.offsetParent !== null);
+    const texts = cards.map((c) => [...c.children].filter((e) => e.tagName === "P" || e.tagName === "SPAN").pop());
+    texts.forEach((p) => p && !p.dataset.open && reset(p));
+    for (const row of rowsOf(cards)) {
+      if (row.length < 2) continue;
+      const lines = row.map((c) => {
+        const p = texts[cards.indexOf(c)];
+        if (!p) return 0;
+        const style = getComputedStyle(p);
+        const lh = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
+        return Math.round(p.getBoundingClientRect().height / lh);
+      });
+      const sorted = [...lines].sort((a, b) => a - b);
+      const limit = Math.max(4, sorted[sorted.length - 2]);
+      row.forEach((c, i) => {
+        const p = texts[cards.indexOf(c)];
+        if (!p || p.dataset.open || lines[i] < limit + 3) return;
+        p.style.setProperty("--lines", String(limit));
+        p.classList.add("clamped");
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "more";
+        more.textContent = "More";
+        more.setAttribute("aria-expanded", "false");
+        more.addEventListener("click", () => {
+          const open = p.classList.toggle("clamped") === false;
+          if (open) p.dataset.open = "1"; else delete p.dataset.open;
+          more.textContent = open ? "Less" : "More";
+          more.setAttribute("aria-expanded", String(open));
+        });
+        p.after(more);
+      });
+    }
+  }
+}
+{
+  let timer = 0;
+  const run = () => { clearTimeout(timer); timer = setTimeout(clampCards, 120); };
+  if (document.readyState === "complete") clampCards(); else window.addEventListener("load", clampCards);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(run);
+  window.addEventListener("resize", run);
 }

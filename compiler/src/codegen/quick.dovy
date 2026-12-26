@@ -68,13 +68,13 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         fast = fast or o
     }
     // The functions the quick code generator compiles itself, on x86-64
-    // Linux and Windows and on Arm64 macOS and Linux (`DOVY_NATIVE=0` leaves every
+    // and Arm64 Linux, macOS and Windows (`DOVY_NATIVE=0` leaves every
     // function to clang).
     let chooseStart = __monotonicNanos()
     // Android is left to clang: its programs are shared libraries loaded by
     // the Java side, built with the NDK's clang.
     let wanted = (os.env("DOVY_NATIVE") ?? "") != "0" and not triple.contains("android")
-    let x64 = triple.startsWith("x86_64") and (triple.contains("-linux") or coff) and wanted
+    let x64 = triple.startsWith("x86_64") and (darwin or triple.contains("-linux") or coff) and wanted
     let a64 = (triple.startsWith("arm64") or triple.startsWith("aarch64")) and (darwin or triple.contains("-linux") or coff) and wanted
     let native = x64 or a64
     var natively: List<Bool> = []
@@ -233,7 +233,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
             Err(e)   -> { failure = e }
         }
     } else if anyNative {
-        match (if a64 then nativeObjectA64(program, natively, nativePrimary, darwin, win = coff) else nativeObject(program, natively, nativePrimary, win = coff)) {
+        match (if a64 then nativeObjectA64(program, natively, nativePrimary, darwin, win = coff) else nativeObject(program, natively, nativePrimary, win = coff, apple = darwin)) {
             Ok(made) -> {
                 let at = fs.join(dir, "native.$suffix")
                 let writeStart = __monotonicNanos()
@@ -352,7 +352,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         let tableObject = fs.join(dir, "tables.$suffix")
         lapNative("trace tables", tablesStart)
         if native {
-            let tableBytes = if a64 and darwin then tablesMachO(sink.data, sink.defined, sink.refs) else if coff then tablesCoff(sink.data, sink.defined, sink.refs, if a64 then IMAGE_FILE_MACHINE_ARM64 else IMAGE_FILE_MACHINE_AMD64) else tablesElf(sink.data, sink.defined, sink.refs, if a64 then EM_AARCH64 else EM_X86_64)
+            let tableBytes = if darwin then tablesMachO(sink.data, sink.defined, sink.refs, x64) else if coff then tablesCoff(sink.data, sink.defined, sink.refs, if a64 then IMAGE_FILE_MACHINE_ARM64 else IMAGE_FILE_MACHINE_AMD64) else tablesElf(sink.data, sink.defined, sink.refs, if a64 then EM_AARCH64 else EM_X86_64)
             match fs.writeBytes(tableObject, tableBytes) {
                 Ok(_)  -> {}
                 Err(e) -> return Err("cannot write $tableObject: ${e.message}")
@@ -503,7 +503,7 @@ fun nativeParts(program: Program, natively: List<Bool>, triple: String, a64: Boo
                 continue
             }
         }
-        let built = if a64 then nativeObjectA64(program, mask, false, darwin, indexBySymbol = true, win = win) else nativeObject(program, mask, false, indexBySymbol = true, win = win)
+        let built = if a64 then nativeObjectA64(program, mask, false, darwin, indexBySymbol = true, win = win) else nativeObject(program, mask, false, indexBySymbol = true, win = win, apple = darwin)
         let (bytes, info) = built?
         let at = fs.join(dir, "native$k.$suffix")
         match fs.writeBytes(at, bytes) {
@@ -522,7 +522,7 @@ fun nativeParts(program: Program, natively: List<Bool>, triple: String, a64: Boo
     for _ in natively {
         none.add(false)
     }
-    let primary = if a64 then nativeObjectA64(program, none, true, darwin, win = win) else nativeObject(program, none, true, win = win)
+    let primary = if a64 then nativeObjectA64(program, none, true, darwin, win = win) else nativeObject(program, none, true, win = win, apple = darwin)
     let (bytes, info) = primary?
     let at = fs.join(dir, "native.$suffix")
     match fs.writeBytes(at, bytes) {

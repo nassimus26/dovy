@@ -1,0 +1,7 @@
+Point(x=1, y=2)
+build Point
+UserRow(name=Ana, age=30)
+users: name, age
+store User
+by hand
+x is required

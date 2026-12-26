@@ -416,6 +416,11 @@ internal class MessageReader(internal exchange: http.Exchange) {
                 buffered = rest
                 return Ok(message)
             }
+            // Not gathered past what the server takes: its length is known
+            // from its first bytes.
+            if buffered.count >= 5 and buffered.toBytes().readU32(1, true) > exchange.maxBody {
+                return Err(GrpcStatus(RESOURCE_EXHAUSTED, "a message of more than ${exchange.maxBody} bytes"))
+            }
             let piece = exchange.receive()
             if piece == null {
                 if buffered.count > 0 {

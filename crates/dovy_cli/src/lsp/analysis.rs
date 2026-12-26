@@ -878,6 +878,12 @@ impl Analysis {
         }
     }
 
+    /// The annotations wrapping `f`, outermost first, as written (13.6).
+    pub fn wrappers(&self, f: FuncId) -> Vec<String> {
+        let file = self.hir.func(f).span.file;
+        self.files.get(file).map(|x| dovy_hir::wrappers_of(&self.hir, f, &x.text)).unwrap_or_default()
+    }
+
     /// What the editor shows inline in `range` of `file`: the inferred
     /// type after a binding written without one (`: Int`), and the name
     /// of the parameter before an argument passed by position (`by:`).
@@ -953,6 +959,23 @@ impl Analysis {
                     out.push((a.span.range.start(), format!("{}:", param.name), false));
                 }
             }
+        }
+        // The wrappers a function has that are not written on it: from its
+        // type, its `extend` block or a composed annotation (13.6).
+        for (f, uses) in &self.hir.wrappers {
+            let at = self.hir.func(*f).span;
+            if at.file != file || !range.contains_range(at.range) || uses.iter().all(|(_, from)| from.is_empty()) {
+                continue;
+            }
+            let Some(decl) = node_at(at.range).and_then(|n| n.ancestors().find(|x| x.kind() == FUN_DECL)) else {
+                continue;
+            };
+            let first = decl
+                .children_with_tokens()
+                .find(|c| !c.kind().is_trivia() && c.kind() != ANNOTATION)
+                .map_or(at.range.start(), |c| c.text_range().start());
+            let shown: Vec<String> = self.wrappers(*f);
+            out.push((first, format!("wrapped by {}", shown.join(", ")), false));
         }
         // The ambient values a function needs from its callers, as the
         // compiler infers them (30.11), after its header.

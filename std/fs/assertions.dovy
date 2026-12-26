@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `assertThat` for a path (19.3): what it names on the disk. A program
+// that does not call these compiles none of them.
+
+extend Subject<String> {
+    /// Fails unless something exists at the path.
+    pub fun exists(): Subject<String> {
+        if not present(actual) {
+            failWith("expected a file at $actual, but there is none")
+        }
+        return self
+    }
+
+    /// Fails if something exists at the path.
+    pub fun doesNotExist(): Subject<String> {
+        if present(actual) {
+            failWith("expected nothing at $actual, but it exists")
+        }
+        return self
+    }
+
+    /// Fails unless the path names a file.
+    pub fun isFile(): Subject<String> {
+        if not present(actual) {
+            failWith("expected a file at $actual, but there is none")
+        } else if directory(actual) {
+            failWith("expected a file at $actual, but it is a directory")
+        }
+        return self
+    }
+
+    /// Fails unless the path names a directory.
+    pub fun isDirectory(): Subject<String> {
+        if not present(actual) {
+            failWith("expected a directory at $actual, but there is none")
+        } else if not directory(actual) {
+            failWith("expected a directory at $actual, but it is a file")
+        }
+        return self
+    }
+
+    /// Fails unless the file at the path holds `text`, and nothing else.
+    pub fun hasContent(text: String): Subject<String> {
+        match readText(actual) {
+            Err(e) -> failWith("expected a file at $actual to read: ${e.message}")
+            Ok(found) -> if found != text {
+                failWith("expected $actual to hold: \"$text\"\n but it holds: \"$found\"")
+            }
+        }
+        return self
+    }
+
+    /// The subject of the text of the file at the path.
+    pub fun content(): Subject<String> = match readText(actual) {
+        Ok(found) -> Subject(found, if description == "" then actual else description)
+        Err(e) -> fail("expected a file at $actual to read: ${e.message}")
+    }
+}
+
+// The package's functions, under names no check of a subject hides.
+fun present(path: String): Bool = exists(path)
+
+fun directory(path: String): Bool = isDirectory(path)

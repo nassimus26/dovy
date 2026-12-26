@@ -140,6 +140,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // Where each function the program writes is declared; the ones the
     // compiler wrote have none.
     internal var funcSpots: Map<Int, Spot> = [:]
+    // The levels of wrapped functions.
+    internal var wrapMade: Map<Int, WrapMade> = [:]
     // Setters (chapter 4.4): where each is declared, the field it guards
     // (-1 for a property's), and each type's by the name they set.
     internal var setterSpots: Map<Int, Spot> = [:]
@@ -854,6 +856,41 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
     }
 
+    // Whether `node` of `file` was written after it by the compiler.
+    fun isGenerated(file: Int, tree: Tree, node: Int): Bool = file < written.count and tree.starts[node] >= written[file]
+
+    // The types annotations generated inside others (13.9), each in an
+    // `extend` block after what its file has written.
+    fun declareGeneratedNested() {
+        if program.declared.count == 0 {
+            return
+        }
+        for file in order() {
+            let tree = files[file]
+            for decl in decls(file) {
+                if tree.kinds[decl] != Kind.EXTEND_DECL or not isGenerated(file, tree, decl) {
+                    continue
+                }
+                let t = typeNode(tree, decl)
+                let path = if t >= 0 then tree.child(t, Kind.PATH) else -1
+                let at = if path >= 0 then tree.child(path, Kind.NAME_REF) else -1
+                if at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                var outer = -1
+                for a in syntax {
+                    if outer < 0 and a.file == file and nestedIn[a.id] == null and program.adts[a.id].name == name {
+                        outer = a.id
+                    }
+                }
+                if outer >= 0 {
+                    self.declareNested(file, tree, decl, outer)
+                }
+            }
+        }
+    }
+
     // A new trait named `name`, with its type parameters and `Self`, and
     // without its members.
     fun pushTrait(file: Int, tree: Tree, decl: Int, name: String): Int {
@@ -1375,6 +1412,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         let header = tree.child(decl, Kind.HEADER)
         let def = AnnotationDef(name, isPrelude(file))
+        let pkg = pkgs.names[pkgs.pkgOf(file)]
+        def.std = pkg.startsWith("std.") or pkg.contains(".std.")
         if header >= 0 {
             for f in tree.nodes(header) {
                 let nameAt = tree.child(f, Kind.NAME)
@@ -1739,6 +1778,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         if written < 0 {
             return
         }
+        self.note(file, tree, decl, ON_EXTEND, tree.starts[decl], file, "Extend")
         let own = typeParams(file, tree, decl)
         let outer = scope
         scope = own
@@ -1774,7 +1814,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             for m in tree.nodes(body) {
                 let mk = tree.kinds[m]
                 if mk != Kind.FUN_DECL and mk != Kind.PROPERTY {
-                    if mk != Kind.ERROR {
+                    if mk != Kind.ERROR and not (isTypeDecl(mk) and isGenerated(file, tree, m)) {
                         problem(file, tree, m, "${describeKind(mk)} in an `extend` block is not compiled yet")
                     }
                     continue
@@ -4156,6 +4196,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.readImports()
         declareTraits()
         declareAdts()
+        self.declareGeneratedNested()
         // The types declared inside a trait (5.2), after every other type.
         for t in traitSyntax {
             self.declareTraitNested(t.file, t.tree, t.node, t.id)
@@ -4342,6 +4383,7 @@ pub fun collectProject(files: List<Tree>, layout: Layout): Program {
     c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
+    c.program.declared = g.declared
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     // The problems found in `@Repository` traits come first.

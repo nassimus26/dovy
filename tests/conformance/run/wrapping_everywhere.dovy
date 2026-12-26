@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Wrapping annotations (chapter 13.6) on every kind of function: methods,
+// static functions, extensions, generic ones, and `inout`, variadic and
+// `lazy` parameters; `call.receiver` and `target.declaringType`.
+
+annotation Logged(tag: String = "log") on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("$tag ${target.name}${target.params}")
+        call.proceed()
+    }
+}
+
+annotation Twice on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        let _ = call.proceed()
+        call.proceed()
+    }
+}
+
+annotation Bumped on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceedWith(call.args + 1) }
+}
+
+annotation Swapped on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceedWith((call.args.1, call.args.0)) }
+}
+
+annotation Where on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("${target.name} of ${target.declaringType.name}")
+        comptime for f in target.declaringType.fields { print("  field ${f.name}") }
+        call.proceed()
+    }
+}
+
+annotation On on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        let on = call.receiver
+        print("${target.name} on ${on}")
+        call.proceed()
+    }
+}
+
+value Shop(pub city: String, pub size: Int) {
+    @On
+    @Where
+    pub fun hello(name: String): String = "$city greets $name"
+
+    @Logged("static")
+    @Bumped
+    pub static fun ofSize(n: Int): Shop = Shop("Paris", n)
+}
+
+class Box<T>(pub item: T) {
+    @Logged("box")
+    pub fun paired<U>(other: U): (T, U) = (item, other)
+}
+
+extend<T> List<T> {
+    @Logged("ext")
+    pub fun second(): T? = if count > 1 then self[1] else null
+}
+
+extend String {
+    @Bumped
+    @On
+    pub fun times(n: Int): String = self.repeat(n)
+}
+
+@Logged("generic")
+fun pick<T: Show>(a: T, b: T, first: Bool): T = if first then a else b
+
+@Logged("empty")
+fun none<T>(): List<T> = []
+
+@Twice
+fun push(xs: inout List<Int>, x: Int): Int {
+    xs.add(x)
+    return xs.count
+}
+
+@Logged("many")
+fun total(start: Int, xs: Int...): Int = xs.fold(start) { a, b -> a + b }
+
+@Logged("lazy")
+fun orElse(ok: Bool, other: lazy String): String = if ok then "ok" else other
+
+@Swapped
+fun minus(a: Int, b: Int): Int = a - b
+
+@Where
+fun plain(): Int = 7
+
+fun costly(): String {
+    print("computed")
+    return "other"
+}
+
+fun through<T: Show>(xs: List<T>): String = "${xs.second()} ${pick(xs[0], xs[0], true)}"
+
+fun main() {
+    print(through(["p", "q"]))
+    print(Shop("Lyon", 2).hello("Ana"))
+    print(Shop.ofSize(4))
+    print(Box(3).paired("x"))
+    print([1, 2, 3].second() ?? 0)
+    print("ab".times(2))
+    print(pick(1, 2, false))
+    let xs: List<Int> = none()
+    print(xs.count)
+    var ys = [1]
+    print(push(&ys, 5))
+    print(ys)
+    print(total(10, 1, 2, 3))
+    print(orElse(true, costly()))
+    print(orElse(false, costly()))
+    print(minus(1, 10))
+    print(plain())
+}
