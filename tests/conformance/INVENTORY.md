@@ -134,7 +134,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | run/cache_invalidate.dovy, run/call_site.dovy, run/wrap_call_site.dovy, errors/cache_invalidate.dovy |
 | 13.3 Declaring an annotation | errors/declaration_mistakes.dovy |
 | 13.4 Compile-time evaluation | run/comptime.dovy, run/inject_conditions.dovy, errors/comptime.dovy |
-| 13.5 Reflection | run/annotation_checks.dovy, run/dyn_generic_methods.dovy, run/reflect_call_block.dovy, run/reflect_defaults.dovy, run/reflect_extensions.dovy, run/reflect_field_info.dovy, run/reflect_generic_members.dovy, run/reflect_members.dovy, run/reflect_run_time.dovy, run/reflect_run_time_classes.dovy, run/reflect_run_time_limits.dovy, run/reflect_run_time_types.dovy, run/reflect_run_time_values.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflect_run_time.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy |
+| 13.5 Reflection | run/annotation_checks.dovy, run/reflect_call_block.dovy, run/reflect_defaults.dovy, run/reflect_extensions.dovy, run/reflect_field_info.dovy, run/reflect_generic_members.dovy, run/reflect_members.dovy, run/reflect_run_time.dovy, run/reflect_run_time_classes.dovy, run/reflect_run_time_limits.dovy, run/reflect_run_time_types.dovy, run/reflect_run_time_values.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflect_run_time.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy |
 | 13.6 Annotations that act | run/composed_annotations.dovy, run/type_wraps.dovy, run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_everywhere.dovy, run/wrapping_methods.dovy, errors/type_wraps.dovy, errors/wrapping.dovy, errors/wrapping_refused.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
@@ -351,4 +351,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 80% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-170 of 344 sections named; 158 programs name no section.
+170 of 344 sections named; 159 programs name no section.
