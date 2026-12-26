@@ -90,7 +90,7 @@ Dev builds accept `--sanitize address`, `--sanitize thread` and `--sanitize leak
 **Status:** in progress, roadmap step 7.3. Done on macOS and Linux, for both compilers, attached to a running dev or release program by its process id (`dovy_cli`'s `monitor` test):
 
 - `dovy profile cpu PID [--for 30s] [--hz 99]`: samples of the running fibers, the inlined functions expanded and the runtime's and C's functions named, as tables of functions and lines, a flame graph and a `.dovyrec` file; `show`, `diff`, and `export` to HTML, folded stacks and pprof.
-- `dovy profile locks PID`: waits for locks, channels, conditions, tasks and calls to C, with their count, time and stack. A wait counts when it ends.
+- `dovy profile locks PID`: waits for locks, channels, conditions, tasks and calls to C, with their count, time and stack. A wait counts when it ends, and a wait for a lock that has not ended counts for the time it has lasted, so a fiber that never gets the lock shows.
 - `dovy profile memory PID [--all]`: allocations by site, one for each 512 KiB or every one, and what of them is still live, by type and by site.
 - The flight recorder, on in every program that waits or has other fibers: stacks at 20 Hz, waits of 1 ms or more (at most 1,000 a second), runs of the cycle collector, live memory and fibers each second, in a ring of 2 MiB. `dovy profile dump PID` reads it, and a program that ran for 10 seconds or more writes it to `/tmp/dovy-UID/PID.dovyrec` when it ends with an uncaught failure, a stack overflow or a memory fault. `DOVY_FLIGHT_RECORDER=off` turns it off. On `channels` with 20 million items, one carrier, its cost was within the noise of the measuring machine (about 1% of processor time).
 

@@ -464,7 +464,7 @@ pub(crate) fn stacks(out: &mut Text) {
             });
         }
     }
-    let more = fiber::each_parked(&mut write);
+    let more = fiber::each_parked(&mut |id, state, stack, _| write(id, state, stack));
     if more > 0 {
         out.push(b"... ");
         out.int(more as u64);

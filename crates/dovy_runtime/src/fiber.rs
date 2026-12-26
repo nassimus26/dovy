@@ -429,6 +429,8 @@ pub struct Fiber {
     id: u64,
     listed_next: *mut Fiber,
     listed_prev: *mut Fiber,
+    /// Since when it waits for a lock (`sys::now`); 0 when it does not.
+    lock_since: AtomicU64,
     /// The fiber that started this one as a task of its call (chapter
     /// 11.3), or null for a scope's task and a thread's own fiber; the
     /// catch region of the owner it was started in; and its neighbours
@@ -936,6 +938,7 @@ const fn thread_fiber() -> Fiber {
         id: 0,
         listed_next: null_mut(),
         listed_prev: null_mut(),
+        lock_since: AtomicU64::new(0),
         owner: null_mut(),
         owner_region: 0,
         sibling_next: null_mut(),
@@ -4481,7 +4484,11 @@ unsafe fn enter_waiting(m: *mut Monitor, me: *mut Fiber) {
         lock();
     }
     // SAFETY: guaranteed by the caller.
-    unsafe { acquire(m, me, 1, locked) };
+    unsafe {
+        (*me).lock_since.store(since, Ordering::Relaxed);
+        acquire(m, me, 1, locked);
+        (*me).lock_since.store(0, Ordering::Relaxed);
+    }
     crate::counters::count(C::LockWaits);
     let waited = sys::now().saturating_sub(since);
     crate::counters::add(C::LockWaitNanos, waited);
@@ -5154,15 +5161,17 @@ unsafe fn bounds(w: *mut Worker, sp: usize, fp: usize) -> (usize, usize, usize, 
 /// The most parked fibers whose stacks are shown.
 const SHOWN: usize = 10_000;
 
-/// Call `f` with the number, the state and the return addresses of each
+/// Call `f` with the number, the state, the return addresses and, for one
+/// that waits for a lock, the start of that wait (0 for the others) of each
 /// fiber that is not running, `main` (number 0) first, up to [`SHOWN`];
 /// how many more there are.
-pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize])) -> usize {
+pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usize {
     use crate::diag::DEPTH;
     struct Seen {
         id: usize,
         state: &'static [u8],
         count: usize,
+        lock_since: u64,
         stack: [usize; DEPTH],
     }
     if !CHECKED || INIT.load(Ordering::Acquire) != 2 {
@@ -5203,12 +5212,14 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize])) -> usize {
             return;
         }
         let to = seen.add(n);
-        to.write(Seen { id: id as usize, state: b"not started", count: 0, stack: [0; DEPTH] });
+        to.write(Seen { id: id as usize, state: b"not started", count: 0, lock_since: 0, stack: [0; DEPTH] });
         n += 1;
         if fresh {
             return;
         }
+        (*to).lock_since = (*p).lock_since.load(Ordering::Relaxed);
         (*to).state = match (&raw const (*p).parked).read_volatile() {
+            Park::None if (*to).lock_since != 0 => b"waiting for a lock",
             Park::None => b"waiting",
             Park::Sleep => b"sleeping",
             Park::Wait(_) => b"waiting for a task",
@@ -5245,7 +5256,7 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize])) -> usize {
     for i in 0..n {
         // SAFETY: the first `n` were written.
         let s = unsafe { &*seen.add(i) };
-        f(s.id, s.state, &s.stack[..s.count]);
+        f(s.id, s.state, &s.stack[..s.count], s.lock_since);
     }
     // SAFETY: from `sys::alloc`, and no longer used.
     unsafe { sys::dealloc(seen.cast()) };

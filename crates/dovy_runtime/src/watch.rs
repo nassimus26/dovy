@@ -88,10 +88,34 @@ pub(crate) fn waited(kind: Kind, nanos: u64) {
     if !profiled {
         return;
     }
+    record(&stack[..n], nanos.min(sys::now().saturating_sub(WAITS_FROM.load(Ordering::Relaxed))));
+}
+
+/// Add a wait of `nanos` to the recording; `stack` starts with its kind.
+fn record(stack: &[usize], nanos: u64) {
     fiber::short_lock(&BUSY);
     // SAFETY: `BUSY` is held.
-    unsafe { (*(&raw mut WAITS)).add(&stack[..n], nanos as usize) };
+    unsafe { (*(&raw mut WAITS)).add(stack, nanos as usize) };
     BUSY.store(false, Ordering::Release);
+}
+
+/// Call `f` on each wait for a lock that has not ended, with how long it
+/// has lasted since the recording started; its stack starts with its kind.
+/// A fiber that never gets a lock would otherwise not be seen at all.
+fn unfinished(f: &mut dyn FnMut(&[usize], u64)) {
+    let (from, now) = (WAITS_FROM.load(Ordering::Relaxed), sys::now());
+    let least = LEAST.load(Ordering::Relaxed);
+    fiber::each_parked(&mut |_, _, frames, since| {
+        let nanos = now.saturating_sub(since.max(from));
+        if since == 0 || nanos < least {
+            return;
+        }
+        let mut stack = [0; DEPTH];
+        stack[0] = Kind::Lock as usize;
+        let n = frames.len().min(DEPTH - 1);
+        stack[1..n + 1].copy_from_slice(&frames[..n]);
+        f(&stack[..n + 1], nanos);
+    });
 }
 
 /// One allocation is recorded for each this many bytes; 0 for none.
@@ -293,6 +317,7 @@ pub(crate) fn request(memory: bool, what: &[u8], number: Option<u64>, out: &mut 
 /// Stop both recordings; what they hold can still be read.
 pub(crate) fn stop() {
     if waits_on() {
+        unfinished(&mut record);
         LEAST.store(u64::MAX, Ordering::Relaxed);
         least();
         WAITS_FOR.store(sys::now() - WAITS_FROM.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -305,22 +330,26 @@ pub(crate) fn stop() {
 /// `waits NANOS`, then a line for each stack: `KIND COUNT NANOS` and its
 /// frames, as in a CPU recording.
 fn read_waits(out: &mut Text) {
+    fn line(out: &mut Text, stack: &[usize], count: usize, nanos: u64) {
+        out.push(KINDS[stack[0]]);
+        out.push(b" ");
+        out.int(count as u64);
+        out.push(b" ");
+        out.int(nanos);
+        crate::sampler::frames_of(&stack[1..], out);
+        out.push(b"\n");
+    }
     let ran =
         if waits_on() { sys::now() - WAITS_FROM.load(Ordering::Relaxed) } else { WAITS_FOR.load(Ordering::Relaxed) };
     out.push(b"waits ");
     out.int(ran);
     out.push(b"\n");
+    if waits_on() {
+        unfinished(&mut |stack, nanos| line(out, stack, 1, nanos));
+    }
     fiber::short_lock(&BUSY);
     // SAFETY: `BUSY` is held.
-    unsafe { &*(&raw const WAITS) }.each(|_, stack, count, nanos| {
-        out.push(KINDS[stack[0]]);
-        out.push(b" ");
-        out.int(count as u64);
-        out.push(b" ");
-        out.int(nanos as u64);
-        crate::sampler::frames_of(&stack[1..], out);
-        out.push(b"\n");
-    });
+    unsafe { &*(&raw const WAITS) }.each(|_, stack, count, nanos| line(out, stack, count, nanos as u64));
     BUSY.store(false, Ordering::Release);
 }
 
