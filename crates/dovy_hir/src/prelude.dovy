@@ -2673,12 +2673,24 @@ pub value Map<K: Hash, V>(
 
     /// Removes the entry for `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
-        let at = find(key)
-        if at < 0 {
+        if slots.count == 0 {
             return null
         }
-        var i = mapStart(mapTag(key.hash()))
-        while slots.__masked(i) >= 0 or (slots.__masked(i) & 4294967295) != at {
+        // The key is hashed and looked for once: the search ends at the
+        // slot to mark.
+        let liveTag = mapTag(key.hash())
+        var i = mapStart(liveTag)
+        var at = 0
+        while true {
+            let slotValue = slots.__masked(i)
+            if slotValue >> 32 == liveTag {
+                at = slotValue & 4294967295
+                if pairs[at].0 == key {
+                    break
+                }
+            } else if slotValue == 0 {
+                return null
+            }
             i = (i + 1) & 4611686018427387903
         }
         slots.__setMasked(i, 1)
@@ -2825,7 +2837,7 @@ pub value MapIterator<K, V>(pairs: List<(K, V)>, entryLive: List<Bool>, at: Int)
 }
 
 /// The cursor of a `Set`: its elements in insertion order.
-pub value SetIterator<T>(entries: MapIterator<T, Bool>) : Iterator<T> {
+pub value SetIterator<T>(entries: MapIterator<T, ()>) : Iterator<T> {
     /// The next element, or `null` at the end.
     pub mut fun next(): T? = entries.next()?.0
 }
@@ -2845,8 +2857,10 @@ fun mapStart(liveTag: Int): Int {
     return (bits >> 11 | bits << 20) & 2147483647
 }
 
+// Its map holds nothing beside each element, so an element takes no more
+// room than in a list.
 /// A hash set that keeps insertion order (chapter 28.3).
-pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildable<T> {
+pub value Set<T: Hash>(map: Map<T, ()> = Map()) : MutableDistinct<T>, Buildable<T> {
     /// A cursor over the elements in insertion order, as they are now.
     pub fun iterator(): SetIterator<T> = SetIterator(map.iterator())
 
@@ -2882,7 +2896,7 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildabl
 
     /// Adds `element`; false when it was already there.
     pub mut fun add(element: T): Bool {
-        return map.put(element, true, false)
+        return map.put(element, (), false)
     }
 
     /// Removes `element`; false when it was not there.
