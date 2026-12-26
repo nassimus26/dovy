@@ -329,7 +329,8 @@ fn a_program_needs_no_heap_and_no_tasks() {
     for release in [false, true] {
         let (got, err, status) = emulate(&bare(&dir, "bare", "mps2-an386", release));
         assert!(got == want && status == Some(70), "release {release}: {status:?}\n{got}{err}");
-        assert!(err.starts_with("failure: division by zero\n  at main"), "release {release}: {err}");
+        let site = err.strip_prefix("failure: division by zero\n  at ").unwrap_or("");
+        assert!(site.contains("main.dovy:"), "release {release}: {err}");
     }
     let bytes = flash(&bare(&dir, "lamp", "stm32f405", true));
     eprintln!("lamp: {bytes} bytes");
