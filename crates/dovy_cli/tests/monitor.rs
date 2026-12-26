@@ -137,11 +137,20 @@ fn a_running_program_is_watched_and_profiled() {
     assert!(std::fs::read_to_string(folded).unwrap().contains("main;hot "));
     let page = tmp.join("watched.html");
     let page = page.to_str().unwrap();
-    ok(&["profile", "locks", &pid, "--for", "1s", "-o", page], &["lock: Box."]);
+    ok(&["profile", "locks", &pid, "--for", "1s", "-o", page], &["lock: Box.", "lock held by", "Box.rest ("]);
+    let wall = tmp.join("wall.dovyrec");
+    let wall = wall.to_str().unwrap();
+    ok(&["profile", "wall", &pid, "--for", "1s", "-o", wall], &["(sleeping)", "hot"]);
+    ok(&["profile", "show", wall], &["(sleeping)"]);
     // Every allocation: on a busy machine the few samples of a second may
     // all fall on the texts.
     ok(&["profile", "memory", &pid, "--for", "1s", "--all", "-o", page], &["build (", "Item"]);
     assert!(std::fs::read_to_string(page).unwrap().contains("build"));
+    let memory = tmp.join("watched.dovyrec");
+    let memory = memory.to_str().unwrap();
+    ok(&["profile", "show", memory], &["still live, by type", "Item"]);
+    ok(&["profile", "diff", memory, memory], &["change", "Item"]);
+    assert!(!run(&["profile", "diff", memory, wall]).0, "a memory recording was compared with another kind");
     ok(&["monitor", &pid, "--once"], &["Processor"]);
     // What the flight recorder kept since the start.
     let flight = tmp.join("flight.dovyrec");

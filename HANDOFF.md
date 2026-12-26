@@ -3735,6 +3735,8 @@ that compares their dumps.
      `dovy profile` (and dovyc's) from beside the program, or
      `DOVY_MONITOR`; release archives of macOS and Linux, not the deb/rpm.
      Test `cargo test -p dovy_cli --test monitor`.
+   - `profile wall` is the tool's own (it asks `stacks` again and again);
+     `waits` also records `carrier` (ready to running) and `holder`.
    - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
      takes a `shared` lock again at once starves the one that waits (no
      hand-over after a time).
