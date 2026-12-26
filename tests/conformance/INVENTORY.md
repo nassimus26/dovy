@@ -26,7 +26,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.11 `Unit` and `Never` | none |
 | 2.12 Type aliases | run/type_aliases.dovy, errors/type_aliases.dovy |
 | 2.13 Generics | run/method_type_arguments.dovy, run/type_param_defaults.dovy, errors/call_mistakes.dovy, errors/declaration_mistakes.dovy, errors/generic_grows_without_end.dovy |
-| 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, errors/primitive_operators.dovy, errors/some_types.dovy |
+| 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, run/trait_extends_show.dovy, errors/primitive_operators.dovy, errors/some_types.dovy, errors/trait_value_not_shown.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_as_trait.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_nullable_elements.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/ml_activations.dovy, run/type_tests.dovy, errors/type_tests.dovy |
 | 2.17 Type inference | errors/report_ranges.dovy |
@@ -50,7 +50,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
 | 5.2 Traits | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Traits with state | run/inherited_fields_shown.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
+| 5.3 Traits with state | run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Class inheritance | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
@@ -106,7 +106,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.12 Owners, the cycle collector and destruction | run/boxed_element.dovy, run/close_failure.dovy, run/context_plain_values.dovy, run/destruction.dovy, run/dying_retain.dovy, run/task_drop_moves.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | errors/must_consume.dovy, errors/must_consume_use.dovy |
-| 11.1 Fibers | run/parallel_loop.dovy, run/preemption.dovy, run/read_line.dovy, run/task_turns.dovy, run/threads.dovy |
+| 11.1 Fibers | run/parallel_loop.dovy, run/preemption.dovy, run/read_line.dovy, run/sleep_beside_work.dovy, run/task_turns.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | run/await_end.dovy, run/par_map_race.dovy |
 | 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, run/task_drop_moves.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/await_end.dovy, run/cancellation.dovy, run/timeout_cancelled_from_outside.dovy, run/wait_cancel.dovy |
@@ -344,11 +344,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.11 Shared hosting: `dovy serve` | none |
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Message broker: Dovy-Stream: 100% | run/inherited_fields_shown.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
+| 5.3 Message broker: Dovy-Stream: 100% | run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
 | 5.4 Deep learning: Dovy-AI: 85% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 93% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 80% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-170 of 344 sections named; 154 programs name no section.
+170 of 344 sections named; 153 programs name no section.
