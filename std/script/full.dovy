@@ -33,9 +33,10 @@ pub enum Engine {
     Auto
 }
 
-// The `dovy` command that runs the full engine: `DOVY_SCRIPT_WORKER`, a
-// `dovy` next to the running program, or one on the `PATH`; "" when there
-// is none.
+// The program that runs the full engine: `DOVY_SCRIPT_WORKER`, then next
+// to the running program `dovy-script-worker` (the engine alone, for a
+// host with little room) or `dovy`, then a `dovy` on the `PATH`; "" when
+// there is none. Both take the same words (`script-worker`).
 internal fun workerProgram(asked: String): String {
     if asked != "" {
         return asked
@@ -53,6 +54,12 @@ internal fun workerProgram(asked: String): String {
         let cut = here.lastIndexOf(sep)
         if cut != null {
             dirs.add(here.__slice(0, cut.byte))
+        }
+    }
+    if not dirs.isEmpty {
+        let alone = "${dirs[0]}${sep}dovy-script-worker${if windows then ".exe" else ""}"
+        if fs.exists(alone) {
+            return alone
         }
     }
     for dir in (os.env("PATH") ?? "").split(if windows then ";" else ":") {

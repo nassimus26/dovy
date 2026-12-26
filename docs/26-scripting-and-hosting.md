@@ -359,7 +359,7 @@ runs_per_minute = 30       # for one visitor address (default 20)
 site_runs_per_minute = 600 # for the whole site (default 300)
 ```
 
-The code runs with nothing granted: no `page` API, no files, network or environment, no tasks, only packages that compute (`math`, `text`, `json`, `time`, `collections`, `sync`, `validation`, `encoding`, `csv`, `toml`, `yaml`, `xml`, `uuid`), and nothing is kept between runs. A program with classes, traits, generics or members of values runs in the full engine, under the same limits: put the `dovy` command beside `dovy-serve` (on CGI hosting, `cgi-bin/dovy`, which the `.htaccess` of `--init-cgi` keeps from being served). `dovy-serve --play file.dovy` runs one file as the playground would. The answer is JSON with `ok`, `output`, `error` and `ms`; past the limits of a minute it is `429`.
+The code runs with nothing granted: no `page` API, no files, network or environment, no tasks, only packages that compute (`math`, `text`, `json`, `time`, `collections`, `sync`, `validation`, `encoding`, `csv`, `toml`, `yaml`, `xml`, `uuid`), and nothing is kept between runs. A program with classes, traits, generics or members of values runs in the full engine, under the same limits: put `dovy-script-worker` (the engine alone, a quarter of the size of `dovy`) or the `dovy` command beside `dovy-serve` (on CGI hosting, in `cgi-bin/`, where the `.htaccess` of `--init-cgi` keeps it from being served). `dovy-serve --play file.dovy` runs one file as the playground would. The answer is JSON with `ok`, `output`, `error` and `ms`; past the limits of a minute it is `429`.
 
 ### Hosting it
 
