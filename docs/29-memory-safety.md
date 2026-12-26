@@ -29,7 +29,7 @@ How Dovy answers each point:
 What the same guidance would have you weigh before choosing Dovy:
 
 - Dovy is not on any agency's list of examples. Those lists are examples, not approvals, and Dovy is newer than all of them.
-- The June 2025 document warns that a language with "only a niche market" or without a strong community "can bring significant challenges, even if that language has certain technical advantages". Dovy is before 1.0, has one implementation and a small community. [Where it stands](https://dovy.cc/roadmap.html) is public.
+- The June 2025 document warns that a language with "only a niche market" or without a strong community "can bring significant challenges, even if that language has certain technical advantages". Dovy is a young language at 0.x, has one implementation and a small community. [Where it stands](https://dovy.cc/roadmap.html) is public.
 - Memory safety is one measure among others. The documents ask for it together with secure development practices; [Security and cryptography](17-security.md) covers Dovy's side of those.
 
 ## One example
