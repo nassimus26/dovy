@@ -1293,7 +1293,7 @@ mail to bob from shop@example.org</div></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># config/app.dev.toml
 [annotations]
 "cache.Cached" = false</code></pre></div>
-<p>The switch is read when the program is compiled: a use that is off leaves nothing in the binary, and <code>dovy explain wrappers src/orders.dovy</code> shows it as off, with the file that did it.</p>
+<p>The switch is read when the program is compiled: a use that is off leaves nothing in the binary, and <code>dovy explain wrappers src/orders.dovy</code> shows it as off, with the file that did it. <code>dovy explain annotations</code> lists every switch of the project with its value in each profile, and the methods an annotation on their class leaves out.</p>
 <p>Written on a whole class, or on an <code>extend</code> block, the same annotation wraps each of its public methods (<code>only</code>, <code>except</code>, and <code>@Unwrapped</code> to opt one out), and a composed annotation bundles several, as Spring's <code>@Service</code> does (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6, *Aspects*</a>):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Service = [Component, Transactional, Timed, Traced]
 

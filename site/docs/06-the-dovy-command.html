@@ -245,6 +245,8 @@ hello, Dana</code></pre></div>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy sbom &lt;program&gt;</code></td><td>Prints the bill of materials of a built program</td></tr>
+<tr><td><code>dovy explain wrappers &lt;file&gt;</code></td><td>Lists every wrapped function of the file with the annotations around it, those switched off included</td></tr>
+<tr><td><code>dovy explain annotations</code></td><td>Lists the annotations that stand for a standard one, the switches of the configuration by profile, and the methods left out of an annotation of their type</td></tr>
 <tr><td><code>dovy explain security &lt;file&gt;</code></td><td>Lists every route of the program and who may call it</td></tr>
 <tr><td><code>dovy security key new</code></td><td>Makes an API key and the record to store</td></tr>
 <tr><td><code>dovy sign</code> / <code>dovy verify</code></td><td>Signs a build with ML-DSA-65 and Ed25519, and checks the signature</td></tr>
