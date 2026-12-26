@@ -2840,7 +2840,7 @@ pub value MapIterator<K, V>(pairs: List<(K, V)>, entryLive: List<Bool>, at: Int)
 }
 
 /// The cursor of a `Set`: its elements in insertion order.
-pub value SetIterator<T>(entries: MapIterator<T, Unit>) : Iterator<T> {
+pub value SetIterator<T>(entries: MapIterator<T, __Member>) : Iterator<T> {
     /// The next element, or `null` at the end.
     pub mut fun next(): T? = entries.next()?.0
 }
@@ -2860,9 +2860,11 @@ fun mapStart(liveTag: Int): Int {
     return (bits >> 11 | bits << 20) & 2147483647
 }
 
+/// What a `Set` keeps beside each element: nothing, so it takes no room.
+pub value __Member()
+
 /// A hash set that keeps insertion order (chapter 28.3).
-// A map to `Unit`, which takes no room beside the element.
-pub value Set<T: Hash>(map: Map<T, Unit> = Map()) : MutableDistinct<T>, Buildable<T> {
+pub value Set<T: Hash>(map: Map<T, __Member> = Map()) : MutableDistinct<T>, Buildable<T> {
     /// A cursor over the elements in insertion order, as they are now.
     pub fun iterator(): SetIterator<T> = SetIterator(map.iterator())
 
@@ -2898,7 +2900,7 @@ pub value Set<T: Hash>(map: Map<T, Unit> = Map()) : MutableDistinct<T>, Buildabl
 
     /// Adds `element`; false when it was already there.
     pub mut fun add(element: T): Bool {
-        return map.put(element, Unit, false)
+        return map.put(element, __Member(), false)
     }
 
     /// Removes `element`; false when it was not there.
