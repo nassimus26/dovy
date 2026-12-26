@@ -586,6 +586,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let Taken { whole, graph, features, off } = taken(graph, &asked, no_default)?;
     dovy_hir::facts::set_features(features[0].clone());
     let board = crate::board::of(&graph, triple)?;
+    dovy_hir::facts::set_runtime(graph.packages[0].manifest.runtime.clone(), !deps.dev);
     let name = package_name(&graph.packages[0].manifest.name);
 
     let src = root.join("src");

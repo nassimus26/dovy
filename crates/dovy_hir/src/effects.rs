@@ -357,6 +357,23 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
             });
         }
     }
+    // A `freestanding` program (23.8) has no other task to give way to.
+    let main = hir.entry.filter(|_| crate::facts::bare_main());
+    if let Some(f) = main.filter(|f| pass.any.contains_key(&Node::Func(*f))) {
+        let def = &hir.funcs[f.0 as usize];
+        diags.push(Diagnostic {
+            file: def.span.file,
+            range: def.span.range,
+            message: format!(
+                "a `freestanding` program has no tasks, but `{}` may park: {}",
+                def.name,
+                pass.park_path(Node::Func(f), false)
+            ),
+            help: Some(
+                "wait with `board.rest()`, or write `runtime = \"embedded\"` under `[profile]` to have tasks".into(),
+            ),
+        });
+    }
     // An `@Interrupt` function (23.8) runs in the middle of any other code,
     // which may hold the lock it asks for.
     for f in hir.interrupts.values() {

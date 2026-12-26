@@ -233,6 +233,11 @@ pub(crate) fn collect(cx: &mut Cx) {
             interrupt(cx, crate::FuncId(i as u32), file, &node);
         }
         let Source::Fun { file, node } = &cx.sources[i] else { continue };
+        if has_annotation(node, "PanicHandler") {
+            let (file, node) = (*file, node.clone());
+            panic_handler(cx, crate::FuncId(i as u32), file, &node);
+        }
+        let Source::Fun { file, node } = &cx.sources[i] else { continue };
         if !is_foreign_decl(node) {
             continue;
         }
@@ -323,6 +328,41 @@ fn interrupt(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) {
         return;
     }
     cx.hir.interrupts.insert(line, f);
+    if crate::facts::os() == "none" {
+        cx.hir.exports.push(f);
+    }
+}
+
+/// Check the `@PanicHandler` function (chapter 23.8), which the runtime of
+/// a microcontroller calls when the program stops by a failure.
+fn panic_handler(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) {
+    let def = &cx.hir.funcs[f.0 as usize];
+    let range = node.children().find(|n| n.kind() == NAME).map_or(def.span.range, |n| n.text_range());
+    let name = def.name.clone();
+    let free = def.kind == FuncKind::Free && def.generics.is_empty() && !is_foreign_decl(node);
+    let other = has_annotation(node, "Export") || has_annotation(node, "Interrupt");
+    if !free || !def.params.is_empty() || def.ret != Ty::Unit || other {
+        let message =
+            "only a top-level function written in Dovy, with no parameter and no result, can be `@PanicHandler`";
+        cx.error(file, range, message, None);
+        return;
+    }
+    if !has_annotation(node, "NoAlloc") || !has_annotation(node, "NoSuspend") {
+        cx.error(
+            file,
+            range,
+            format!("`{name}` is `@PanicHandler`, so it must be `@NoAlloc` and `@NoSuspend`"),
+            Some("it runs when the program can no longer go on: write both, and the compiler proves them".into()),
+        );
+        return;
+    }
+    if let Some(other) = cx.hir.panic_handler {
+        let other = &cx.hir.funcs[other.0 as usize].name;
+        let message = format!("`{other}` is the `@PanicHandler` of the program already");
+        cx.error(file, range, message, None);
+        return;
+    }
+    cx.hir.panic_handler = Some(f);
     if crate::facts::os() == "none" {
         cx.hir.exports.push(f);
     }

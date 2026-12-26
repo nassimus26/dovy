@@ -92,16 +92,18 @@ type Open = HashMap<FuncId, (BTreeSet<usize>, Why)>;
 
 /// The breaches of the program's marked functions, one per function and
 /// effect, in the order of the functions. Instances of one generic
-/// function share its position and are reported once.
-pub fn check(program: &Program) -> Vec<Breach> {
+/// function share its position and are reported once. With `bare`, the
+/// program has no heap (`freestanding`, chapter 23.8): its `main` is held
+/// to `@NoAlloc` too.
+pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     let mut out = Vec::new();
     for effect in [Effect::Alloc, Effect::Fail] {
         let marked: Vec<FuncId> = program
             .functions
             .iter()
             .enumerate()
-            .filter(|(_, f)| match effect {
-                Effect::Alloc => f.no_alloc,
+            .filter(|(i, f)| match effect {
+                Effect::Alloc => f.no_alloc || (bare && program.entry == Some(FuncId(*i as u32))),
                 Effect::Fail => f.no_fail,
             })
             .map(|(i, _)| FuncId(i as u32))
@@ -113,6 +115,19 @@ pub fn check(program: &Program) -> Vec<Breach> {
         for f in marked {
             if why.contains_key(&f) || open.contains_key(&f) {
                 let name = &program.functions[f.0 as usize].name;
+                if effect == Effect::Alloc && !program.functions[f.0 as usize].no_alloc {
+                    out.push(Breach {
+                        func: f,
+                        effect,
+                        message: format!(
+                            "a `freestanding` program has no heap, but `{name}` may allocate: {}",
+                            path(program, &why, &open, f)
+                        ),
+                        help: "move what allocates out of it, or write `runtime = \"embedded\"` under `[profile]` to have a heap"
+                            .to_string(),
+                    });
+                    continue;
+                }
                 out.push(Breach {
                     func: f,
                     effect,

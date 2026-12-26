@@ -204,9 +204,26 @@ class Masked() : Closeable {
 /// meanwhile, so keep it to a few steps. A `body` that waits stops the
 /// program.
 pub fun critical<T>(body: () -> T): T {
-    use masked = Masked()
-    masked.start()
-    return body()
+    comptime if Target.runtime() == "freestanding" {
+        // A failure ends such a program, so nothing is left to do after one.
+        let before = unsafe { mask() }
+        let result = body()
+        unsafe { unmask(before) }
+        return result
+    } else {
+        use masked = Masked()
+        masked.start()
+        return body()
+    }
+}
+
+/// Stop the processor until the next interrupt, a millisecond at most: what
+/// a loop does that waits for an `@Interrupt` function in a `freestanding`
+/// program. Where there are tasks, `Interrupt.wait` and `sleep` let the
+/// others run.
+@NoAlloc @NoSuspend
+pub fun rest(): Unit {
+    unsafe { restNow() }
 }
 
 @When(os == "none")
@@ -227,6 +244,9 @@ unsafe fun write16(address: Int, value: u16)
 @When(os == "none")
 @Foreign("dovy_board_write32")
 unsafe fun write32(address: Int, value: u32)
+@When(os == "none")
+@Foreign("dovy_board_rest")
+unsafe fun restNow()
 @When(os == "none")
 @Foreign("dovy_board_wait")
 unsafe fun waitFor(line: Int): Int
@@ -261,6 +281,8 @@ unsafe fun write8(address: Int, value: u8): Unit = fail(ELSEWHERE)
 unsafe fun write16(address: Int, value: u16): Unit = fail(ELSEWHERE)
 @When(os != "none")
 unsafe fun write32(address: Int, value: u32): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun restNow(): Unit = fail(ELSEWHERE)
 @When(os != "none")
 unsafe fun waitFor(line: Int): Int = fail(ELSEWHERE)
 @When(os != "none")

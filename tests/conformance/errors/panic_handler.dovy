@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@PanicHandler` (23.8) marks one function of a program, with no parameter
+// and no result, proved to neither allocate nor wait.
+
+@PanicHandler
+fun unproved() {}
+
+@PanicHandler @NoAlloc @NoSuspend
+fun told(status: Int) {}
+
+@PanicHandler @NoAlloc @NoSuspend
+fun first() {}
+
+@PanicHandler @NoAlloc @NoSuspend
+fun second() {}
+
+fun main() {}

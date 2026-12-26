@@ -300,3 +300,38 @@ fn the_registers_of_an_svd_file_work() {
         assert!(got == want && status == Some(0), "release {release}: {status:?}\n{got}{err}");
     }
 }
+
+/// A project of `runtime = "freestanding"` whose program is
+/// `tests/board/NAME.dovy`, built for `chip` in `dir`.
+fn bare(dir: &Path, name: &str, chip: &str, release: bool) -> PathBuf {
+    let at = dir.join(name);
+    std::fs::create_dir_all(at.join("src")).unwrap();
+    std::fs::copy(root().join(format!("tests/board/{name}.dovy")), at.join("src/main.dovy")).unwrap();
+    let toml = format!(
+        "[package]\nname = \"bare\"\nversion = \"0.1.0\"\n\n[profile]\nruntime = \"freestanding\"\n\n\
+         [target.thumbv7em-none]\nchip = \"{chip}\"\n"
+    );
+    std::fs::write(at.join("dovy.toml"), toml).unwrap();
+    let out = at.join(if release { "release.elf" } else { "dev.elf" });
+    let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    c.args(["build", "--target", "thumbv7em-none", "-o"]).arg(&out).args(release.then_some("--release")).arg(&at);
+    let o = c.env("NO_COLOR", "1").output().expect("dovy runs");
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    out
+}
+
+/// A program with no heap and no tasks runs, stops at a failure through its
+/// `@PanicHandler`, and is small.
+#[test]
+fn a_program_needs_no_heap_and_no_tasks() {
+    let Some(dir) = ready("board-bare") else { return };
+    let want = std::fs::read_to_string(root().join("tests/board/bare.out")).unwrap();
+    for release in [false, true] {
+        let (got, err, status) = emulate(&bare(&dir, "bare", "mps2-an386", release));
+        assert!(got == want && status == Some(70), "release {release}: {status:?}\n{got}{err}");
+        assert!(err.starts_with("failure: division by zero\n  at main"), "release {release}: {err}");
+    }
+    let bytes = flash(&bare(&dir, "lamp", "stm32f405", true));
+    eprintln!("lamp: {bytes} bytes");
+    assert!(bytes < 4 << 10, "tests/board/lamp.dovy fills {bytes} bytes");
+}

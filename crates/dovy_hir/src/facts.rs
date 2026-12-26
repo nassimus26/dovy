@@ -78,6 +78,28 @@ pub fn release() -> bool {
     *RELEASE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `[profile] runtime` of the project (chapter 23.8), and whether the
+/// program built is the project's own, not its tests.
+static RUNTIME: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
+
+/// Build for `runtime`, as the project says or by default; `program` when
+/// its `main` is what starts.
+pub fn set_runtime(runtime: Option<String>, program: bool) {
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = (runtime, program);
+}
+
+/// `Target.runtime()`: `hosted`, `embedded` or `freestanding`. It is the
+/// project's, whichever target it is built for.
+pub fn runtime() -> String {
+    let said = RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).0.clone();
+    said.unwrap_or_else(|| if os() == "none" { "embedded" } else { "hosted" }.into())
+}
+
+/// Whether `main` starts a program with no heap and no tasks.
+pub fn bare_main() -> bool {
+    RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).1 && runtime() == "freestanding"
+}
+
 /// The features enabled, sorted.
 pub fn features() -> Vec<String> {
     FEATURES.lock().unwrap_or_else(|e| e.into_inner()).clone()

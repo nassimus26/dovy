@@ -121,6 +121,9 @@ impl Lower<'_> {
         if let Some((line, _)) = self.hir.interrupts.iter().find(|(_, g)| **g == f) {
             return format!("dovy_board_irq_{line}");
         }
+        if self.hir.panic_handler == Some(f) {
+            return "dovy_board_panic".into();
+        }
         self.hir
             .builtin_on(hir::Annotated::Func(f), "Export")
             .and_then(|u| self.hir.annotation_str(u, 0))

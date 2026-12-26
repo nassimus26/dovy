@@ -6751,6 +6751,11 @@ pub value Target() {
     /// `x64`, `arm64` or `wasm32`.
     pub static fun arch(): String = intrinsic()
 
+    /// What the program runs on (chapter 23.8): `hosted`, `embedded` or
+    /// `freestanding`, as `[profile] runtime` says; without it, `embedded`
+    /// for a microcontroller and `hosted` otherwise.
+    pub static fun runtime(): String = intrinsic()
+
     /// Whether optimized code may use the instruction-set feature `name`
     /// (`"fma"`, `"avx2"`, `"avx512f"`, `"neon"`, `"sve"`...): those of the
     /// processor `--cpu` names, or of the target's baseline without it
@@ -7302,6 +7307,13 @@ pub annotation NoAlloc on Function
 /// of the `board` package when a task has work to do. On other targets it
 /// is checked, and never runs by itself.
 pub annotation Interrupt(line: Int) on Function
+
+/// The function a microcontroller runs when its program stops by a failure
+/// (chapter 23.8), after the message: to light a lamp, to turn a motor off
+/// or to start again. Interrupts are masked, and the processor stops when
+/// it returns. It is `@NoAlloc` and `@NoSuspend`, which it says, and has no
+/// parameter and no result; a program has one at most.
+pub annotation PanicHandler on Function
 
 /// A function that never fails, through any call it may make: no `fail`,
 /// no check that can fail (overflow, division by zero, an index not

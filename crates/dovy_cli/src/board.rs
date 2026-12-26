@@ -50,14 +50,16 @@ pub fn of(graph: &Graph, triple: &str) -> Result<Board, String> {
     if small && root.runtime.as_deref() == Some("hosted") {
         return Err(format!(
             "`{}` is a program for an operating system (`[profile] runtime = \"hosted\"`), and {name} has none: \
-             write `runtime = \"embedded\"`",
+             write `runtime = \"embedded\"`, or \"freestanding\" for one with no heap and no tasks",
             root.name
         ));
     }
     // A program for a microcontroller may be built for the computer too, to
     // test it: its packages are still those the microcontroller can have.
     let needs: &[&str] = match (small, root.runtime.as_deref()) {
+        (true, Some("freestanding")) => &["freestanding"],
         (true, _) => &["embedded"],
+        (false, Some("freestanding")) => &["freestanding", "hosted"],
         (false, Some("embedded")) => &["embedded", "hosted"],
         (false, _) => &["hosted"],
     };
@@ -122,6 +124,7 @@ MEMORY {{
 }}
 __dovy_clock = {};
 __task_stack = {};
+__dovy_start = {};
 __ram_start = {:#x};
 __stack_top = ORIGIN(RAM);
 SECTIONS {{
@@ -142,9 +145,31 @@ SECTIONS {{
         chip.ram.1 - stack,
         chip.hertz,
         task_stack,
+        if bare() { "dovy_board_bare" } else { "dovy_board_start" },
         chip.ram.0
     )
 }
+
+/// Whether the program has no heap and no tasks.
+fn bare() -> bool {
+    dovy_hir::facts::runtime() == "freestanding"
+}
+
+/// The runtime functions a `freestanding` program calls whose place others
+/// take, called `__wrap_…` in `dovy_runtime_web` (`board.rs`).
+const BARE: [&str; 11] = [
+    "dovy_rt_trap_value",
+    "dovy_rt_fail_value",
+    "dovy_rt_uncaught",
+    "dovy_rt_callback_failed",
+    "dovy_rt_preempt_poll",
+    "dovy_rt_retain",
+    "dovy_rt_release",
+    "dovy_rt_retain_str",
+    "dovy_rt_release_str",
+    "dovy_rt_retain_dyn",
+    "dovy_rt_release_dyn",
+];
 
 pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Result<(), String> {
     let chosen = CHOSEN.get().ok_or("no chip was named with `--chip`")?;
@@ -154,6 +179,11 @@ pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Resu
     cmd.arg("--gc-sections").arg("-T").arg(&layout);
     if release {
         cmd.arg("--strip-debug");
+    }
+    if bare() {
+        // Nothing is ever counted or freed, and a failure stops the
+        // program: the runtime's own versions of these stay out of it.
+        cmd.args(BARE.map(|f| format!("--wrap={f}")));
     }
     cmd.arg(object).arg(runtime).arg("-o").arg(output);
     let shown = format!("{cmd:?}");

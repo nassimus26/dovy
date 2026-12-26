@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The light of a board, on and off, with no heap and no tasks: the smallest
+// useful program, which the tests build to watch its size (23.8).
+
+import board.{Volatile, rest}
+
+const TIMER: Int = 0x4000_0000
+
+@Interrupt(28) @NoAlloc @NoSuspend
+fun blink() {
+    unsafe {
+        Volatile<u32>(TIMER + 16).write(0)
+        Volatile<u32>(0x4002_0014).modify { it ^ 32 }
+    }
+}
+
+fun main() {
+    while true {
+        rest()
+    }
+}

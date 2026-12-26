@@ -18,6 +18,10 @@ unsafe extern "C" {
     /// The processor's clock in hertz, as the address of a symbol.
     static __dovy_clock: u8;
     fn main(argc: i32, argv: usize) -> i32;
+    /// The compiler's `ENTRY_SYMBOL`, which runs `fun main`.
+    fn dovy_entry();
+    /// The function marked `@PanicHandler`, or one that does nothing.
+    fn dovy_board_panic();
 }
 
 // The first word of the table is the stack, the second where the processor
@@ -61,6 +65,14 @@ global_asm!(
     ".thumb_func",
     "dovy_board_unserved:",
     "b dovy_board_line",
+    // The program's `@PanicHandler` takes the place of this one.
+    ".section .text.dovy_board_quiet, \"ax\"",
+    ".type dovy_board_quiet, %function",
+    ".thumb_func",
+    "dovy_board_quiet:",
+    "bx lr",
+    ".weak dovy_board_panic",
+    ".thumb_set dovy_board_panic, dovy_board_quiet",
     ".section .text.dovy_board_reset, \"ax\"",
     ".global dovy_board_reset",
     ".type dovy_board_reset, %function",
@@ -81,7 +93,12 @@ global_asm!(
     "3: str r3, [r0], #4",
     "4: cmp r0, r1",
     "blo 3b",
-    "bl dovy_board_start",
+    // `dovy_board_start`, or `dovy_board_bare` for a program with no heap
+    // and no tasks: the linker's script says which, and leaves the other
+    // out with all it needs.
+    "ldr r0, =__dovy_start",
+    "orr r0, r0, #1",
+    "blx r0",
     "udf #0",
     ".ltorg",
     // With no debugger attached, the breakpoint that asks for the console
@@ -152,8 +169,18 @@ pub fn write(fd: i32, text: &[u8]) {
 }
 
 /// The end of the program: the emulator stops with `status`, a board stays
-/// here.
+/// here. One that failed calls its `@PanicHandler` first, with interrupts
+/// masked, and once: that function may fail too.
 pub fn exit(status: i32) -> ! {
+    static mut FAILED: bool = false;
+    // SAFETY: one thread, and no interrupt once it is set.
+    unsafe {
+        if status == crate::FAILURE_STATUS && !FAILED {
+            asm!("cpsid i", options(nomem, nostack));
+            FAILED = true;
+            dovy_board_panic();
+        }
+    }
     let block = [FINISHED, status as u32];
     // SAFETY: the block is what the operation reads.
     unsafe { dovy_board_ask(EXIT, block.as_ptr()) };
@@ -234,14 +261,87 @@ extern "C" fn dovy_board_start() -> ! {
         crate::dovy_web_init();
         let f = fiber::dovy_web_fiber() as *mut _;
         fiber::dovy_web_enter(f);
-        // The lines the program handles are on from the start.
-        for n in (0..240).filter(|n| served(*n)) {
-            ((LINE_ON + n / 32 * 4) as *mut u32).write_volatile(1 << (n % 32));
-        }
+        lines_on();
         let status = main(0, 0);
         fiber::dovy_web_leave(f);
         exit(status)
     }
+}
+
+/// The lines the program handles are on from the start.
+fn lines_on() {
+    for n in (0..240).filter(|n| served(*n)) {
+        // SAFETY: the registers of the interrupt controller.
+        unsafe { ((LINE_ON + n / 32 * 4) as *mut u32).write_volatile(1 << (n % 32)) };
+    }
+}
+
+/// The start of a `freestanding` program, which the compiler proved to
+/// allocate nothing and to wait for nothing. The clock runs, so that a
+/// `rest` ends within a millisecond.
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_bare() -> ! {
+    // SAFETY: as in `dovy_board_start`.
+    unsafe {
+        TICK_RELOAD.write_volatile(per_tick() - 1);
+        TICK_VALUE.write_volatile(0);
+        TICK_CONTROL.write_volatile(7);
+        lines_on();
+        dovy_entry();
+        exit(crate::EXIT_STATUS)
+    }
+}
+
+// What a `freestanding` program has instead of the runtime's own functions
+// (`dovy_cli`: `BARE` of `board.rs`): a failure is a message and the end,
+// and nothing is counted, since nothing was allocated.
+
+fn stopped(message: &[u8], site: &[u8]) -> ! {
+    for t in [b"failure: ".as_slice(), message, b"\n  at ", site, b"\n"] {
+        write(2, t);
+    }
+    exit(crate::FAILURE_STATUS)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_dovy_rt_trap_value(kind: u32, site: crate::W, len: i64) -> ! {
+    stopped(crate::fail::trap_text(kind), crate::bytes_at(site, len))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_dovy_rt_fail_value(message: crate::W, site: crate::W, len: i64) -> ! {
+    stopped(crate::Str::at(message).bytes(), crate::bytes_at(site, len))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_dovy_rt_uncaught() -> ! {
+    exit(crate::FAILURE_STATUS)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_dovy_rt_callback_failed() -> ! {
+    exit(crate::FAILURE_STATUS)
+}
+
+macro_rules! uncounted {
+    ($($name:ident)*) => {$(
+        #[unsafe(no_mangle)]
+        extern "C" fn $name() {}
+    )*};
+}
+
+uncounted! {
+    __wrap_dovy_rt_retain __wrap_dovy_rt_release
+    __wrap_dovy_rt_retain_str __wrap_dovy_rt_release_str
+    __wrap_dovy_rt_retain_dyn __wrap_dovy_rt_release_dyn
+    // No other task waits for its turn.
+    __wrap_dovy_rt_preempt_poll
+}
+
+/// `board.rest()`.
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_rest() {
+    rest();
 }
 
 #[unsafe(no_mangle)]

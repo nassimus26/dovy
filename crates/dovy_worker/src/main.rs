@@ -224,7 +224,7 @@ fn frontend(path: Option<&Path>, _out: &Path) -> Result<((), dovy_mir::Program),
         return Err(());
     }
     // `@NoAlloc` and `@NoFail` (11.6), proved on the lowered program.
-    let breaches = dovy_mir::effects::check(&program);
+    let breaches = dovy_mir::effects::check(&program, dovy_hir::facts::bare_main());
     if !breaches.is_empty() {
         for b in &breaches {
             let f = &program.functions[b.func.0 as usize];

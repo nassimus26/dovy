@@ -214,14 +214,15 @@ pub struct Board {
     pub task_stack: Option<u32>,
 }
 
-/// What a program may run on: an operating system, or a microcontroller.
-pub const RUNTIMES: [&str; 2] = ["hosted", "embedded"];
+/// What a program may run on: an operating system, or a microcontroller,
+/// with a heap and tasks or without.
+pub const RUNTIMES: [&str; 3] = ["hosted", "embedded", "freestanding"];
 
 fn runtime_named(ctx: &str, v: &toml::Value) -> Result<String, String> {
     match v.as_str() {
         Some(s) if RUNTIMES.contains(&s) => Ok(s.to_string()),
         _ => Err(format!(
-            "{ctx} = {v}: write \"hosted\", for programs on an operating system, or \"embedded\", for microcontrollers"
+            "{ctx} = {v}: write \"hosted\", for programs on an operating system, \"embedded\", for microcontrollers, or \"freestanding\", for those with no heap and no tasks"
         )),
     }
 }

@@ -1611,7 +1611,7 @@ fn check_and_lower(
         }
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
         // program.
-        let breaches = dovy_mir::effects::check(&program);
+        let breaches = dovy_mir::effects::check(&program, dovy_hir::facts::bare_main());
         if breaches.is_empty() {
             return Ok(program);
         }
