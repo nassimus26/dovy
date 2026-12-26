@@ -184,6 +184,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)</code></pre></div>
 <tr><td><code>@Hot</code></td><td>Functions</td><td>Report every remaining check, count and allocation in its loops; <a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">chapter 27</a></td></tr>
 <tr><td><code>@AsWritten</code></td><td>Functions</td><td>Compile the function as written, never as an algorithm the compiler recognises in it; <a href="27-performance.html">27.5</a></td></tr>
 <tr><td><code>@NoSuspend</code>, <code>@NoAlloc</code>, <code>@NoFail</code></td><td>Functions</td><td>Prove that the function never parks, never allocates, never fails, through every call it may make; <a href="11-concurrency.html#116-shared-class">chapter 11</a></td></tr>
+<tr><td><code>@Interrupt(line)</code></td><td>Functions</td><td>The function a microcontroller runs when the interrupt line asks; <a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">chapter 23</a></td></tr>
 </table></div>
 <h2 id="133-declaring-an-annotation">13.3 Declaring an annotation</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Table(name: String) on Type

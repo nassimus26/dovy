@@ -171,6 +171,19 @@ fun ticks(count: Int) {
         unsafe { Volatile&lt;u32&gt;(TIMER + 12).write(1) }
     }
 }</code></pre></div>
+<p>When a task would react too late, mark a function <code>@Interrupt(line)</code>: it runs inside the interrupt. The compiler proves that it neither allocates, waits nor locks. It shares numbers with the tasks through <code>SharedInt</code>, and wakes one when there is more to do:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, SharedInt, Volatile}
+
+const TICKS: SharedInt = SharedInt(0)
+
+@Interrupt(8) @NoAlloc @NoSuspend
+fun tick() {
+    unsafe { Volatile&lt;u32&gt;(TIMER + 12).write(1) }
+    if TICKS.add(1) % 1000 == 0 {
+        Interrupt(8).wake()
+    }
+}</code></pre></div>
+<p><code>critical { }</code> runs a few steps with no interrupt in the middle of them.</p>
 <p>A project says the same in <code>dovy.toml</code>, with the stacks its program needs, and builds with <code>dovy build --target thumbv7em-none</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[profile]
 runtime = "embedded"

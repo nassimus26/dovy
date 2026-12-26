@@ -249,7 +249,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 23.5 WebAssembly | none |
 | 23.6 Build modes per target | none |
 | 23.7 Startup and footprint targets | none |
-| 23.8 Embedded and freestanding programs | run/board_elsewhere.dovy |
+| 23.8 Embedded and freestanding programs | run/board_elsewhere.dovy, errors/interrupt_effects.dovy, errors/interrupt_functions.dovy |
 | 23.9 Libraries, dynamic linking and plugins | none |
 | 23.10 Clusters | none |
 | 24.1 Validation | run/validation.dovy, run/validation_checks.dovy, run/validation_composed.dovy, run/validation_constraints.dovy, run/validation_decoders.dovy, run/validation_elements.dovy, run/validation_enforced.dovy, run/validation_functions.dovy, run/validation_messages.dovy, run/validation_own.dovy, run/validation_own_types.dovy, run/validation_rules.dovy, run/validation_whole.dovy, errors/validation.dovy, errors/validation_arguments.dovy, errors/validation_checks.dovy, errors/validation_constants.dovy, errors/validation_element_constants.dovy, errors/validation_elements.dovy, errors/validation_fields.dovy, errors/validation_function_constants.dovy, errors/validation_function_unknown.dovy, errors/validation_functions.dovy, errors/validation_groups.dovy, errors/validation_messages.dovy, errors/validation_own.dovy, errors/validation_own_values.dovy, errors/validation_rules.dovy |
