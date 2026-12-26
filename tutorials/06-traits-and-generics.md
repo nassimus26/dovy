@@ -84,6 +84,72 @@ A `trait` declares what a type can do. `Animal` asks for a `name` and a `sound()
 
 `fun String.shout()` adds a function to an existing type, called like a method. Inside it, the members of the string are used directly, as in `upper()`.
 
+## The type inside generic code
+
+Generic code is compiled once for each type it is used with, so inside it `T` is a real type, known when the program is compiled. Read it directly: `T.name` is its name, and `comptime for f in T.fields` goes through its fields. `Dao<Customer>` knows it works on `Customer` with nothing stored and nothing passed in.
+
+```kotlin dovy
+value Customer(id: Int, name: String)
+value Invoice(id: Int, total: Int)
+
+class Dao<T>() {
+    pub fun table(): String = T.name.lower() + "s"
+}
+
+fun columns<T>(): List<String> {
+    var names: List<String> = []
+    comptime for f in T.fields {
+        names.add(f.name)
+    }
+    return names
+}
+
+fun typeName<T>(x: T): String = T.name
+
+trait Shape {
+    fun area(): f64
+}
+
+value Circle(r: f64) : Shape {
+    fun area(): f64 = 3.0 * r * r
+}
+
+value Square(side: f64) : Shape {
+    fun area(): f64 = side * side
+}
+
+fun describe(s: any Shape): String {
+    if s is Circle {
+        return "a circle of radius ${s.r}"
+    }
+    return "another shape of area ${s.area()}"
+}
+
+fun main() {
+    print(Dao<Customer>().table())
+    print(Dao<Invoice>().table())
+    print(columns<Customer>())
+    print("${typeName(42)} ${typeName("hi")} ${typeName(Invoice(1, 90))}")
+    let shapes: List<any Shape> = [Circle(2.0), Square(3.0)]
+    for s in shapes {
+        print(describe(s))
+    }
+}
+```
+
+```text
+customers
+invoices
+[id, name]
+Int String Invoice
+a circle of radius 2
+another shape of area 9
+```
+
+Coming from Java: generics there are erased when the program runs, which is why a generic DAO recovers its entity class with `(Class<T>) ((ParameterizedType) getClass().getGenericSuperclass()).getActualTypeArguments()[0]`. Dovy needs no equivalent: there is no cast, no `Class<T>` field to keep, and a wrong type is a compile error.
+
+The other question is the type of a value only known when the program runs, such as an `any Shape` taken from a list. Test it with `is`: inside the `if`, `s` is a `Circle` and its own members can be read.
+
 Previous: [Your own types](05-your-own-types.md) · Next: [Errors and resources](07-errors-and-resources.md).
 
 ---
