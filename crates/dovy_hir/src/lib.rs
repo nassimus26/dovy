@@ -110,6 +110,8 @@ pub struct Derived {
 /// `annotation Name(params) on targets` (chapter 13.3).
 #[derive(Debug, Clone)]
 pub struct AnnotationDef {
+    /// `@Runtime`: run-time reflection tells its uses (13.5).
+    pub runtime: bool,
     pub name: String,
     pub span: Span,
     pub params: Vec<AnnParam>,
@@ -135,6 +137,16 @@ pub struct AnnotationDef {
     pub switch: Option<bool>,
     /// The keys of `[annotations]` that name it, when it has a switch.
     pub switch_names: Vec<String>,
+}
+
+/// The members run-time reflection reaches, chosen by the author of the
+/// type with `@Derive(Reflect(include = ...))` (13.5): each reach has those
+/// of the ones before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    Pub,
+    Internal,
+    All,
 }
 
 /// What a constraint declared as `Constraint<T>` checks: a `T`, or any
@@ -468,6 +480,9 @@ pub struct Hir {
     /// writes it, and reflection there sees every field, as the author
     /// asked (chapter 13.5).
     pub derive_formats: Vec<(AdtId, String)>,
+    /// The types marked `@Derive(Reflect)`, which tell their members while
+    /// the program runs, and which of them (chapter 13.5).
+    pub reflected: Vec<(AdtId, Reach)>,
     /// The Dovy text of each member and type the compiler wrote for a
     /// type's annotations (`@Data`, `@Derive`, `@Builder`, enum members),
     /// in the order written, for the editor to show (chapter 18.5).
@@ -1914,7 +1929,9 @@ pub const PRELUDE: &str = concat!(
     "\n",
     include_str!("seq.dovy"),
     "\n",
-    include_str!("assertions.dovy")
+    include_str!("assertions.dovy"),
+    "\n",
+    include_str!("reflection.dovy")
 );
 
 /// The statements that bring the schema of `migrations` to the `@Table`

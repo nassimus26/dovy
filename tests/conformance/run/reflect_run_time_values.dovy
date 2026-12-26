@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Values met while the program runs (chapter 13.5): a value's fields are set
+// on the handle's copy, enums give their variant, and types of generic
+// types are told with their arguments.
+
+@Derive(Reflect)
+pub value Point(pub x: Int, pub y: Float, pub label: String? = null)
+
+@Derive(Reflect)
+pub enum Shape {
+    Circle(radius: Float)
+    Box(w: Float, h: Float)
+    Empty
+}
+
+@Derive(Reflect)
+pub value Page<T>(pub items: List<T>, pub next: Int?)
+
+@Derive(Reflect)
+pub(read) class Token(pub text: String) {
+    pub static fun make(): Token = Token("t")
+}
+
+fun shown(r: Result<dyn, ReflectError>): String = match r { Ok(v) -> "$v", Err(e) -> "error: ${e.message}" }
+fun done(r: Result<Unit, ReflectError>): String = match r { Ok(_) -> "set", Err(e) -> "error: ${e.message}" }
+
+fun main() {
+    var p = Point(1, 2.5)
+    let r = reflect(p)
+    print(done(r.set("x", 9)))
+    print(done(r.set("label", "here")))
+    print(done(r.set("label", null)))
+    print(done(r.set("x", "nine")))
+    print(done(r.set("z", 1)))
+    print(done(r.set("y", 3)))
+    print("$p ${r.value() as Point}")
+    print(shown(r.type.construct(["x": 1])))
+    print(shown(r.type.construct(["x": 1, "y": 2.0, "q": 1])))
+    print(shown(r.type.construct(["x": 1, "y": 2.0])))
+
+    let s = reflect(Shape.Box(2.0, 3.0))
+    print("${s.variant} ${shown(s.get("h"))} ${shown(s.get("radius"))}")
+    print(shown(s.type.construct([:])))
+    let circle = s.type.variant("Circle")
+    if circle != null { print("${shown(circle.construct(["radius": 1.5]))} ${shown(circle.construct())}") }
+
+    print(shown(reflect(Token.make()).type.construct(["text": "x"])))
+    let pg = reflect(Page([1, 2], null))
+    print("${pg.type} ${shown(pg.get("items"))} ${done(pg.set("items", [3]))} ${pg.value()}")
+}

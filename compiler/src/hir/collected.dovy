@@ -1410,10 +1410,12 @@ pub class Collected(c: Collector) {
     pub fun preludePkg(): Int = c.pkgs.prelude
 
     // The warning for `dyn` in a package not marked as migrated, once per
-    // package (chapter 2.15). Code working with Python is exempt.
+    // package (chapter 2.15). Code working with Python is exempt, and so is
+    // a program that reflects while it runs, whose values cross as `dyn`
+    // (13.5).
     pub fun noteDyn(file: Int, start: Int, end: Int) {
         let pkg = c.pkgs.pkgOf(file)
-        if c.pkgs.usesPython(file) or pkg == c.pkgs.prelude or c.pkgs.migrated(pkg) or c.pkgs.dynWarned.contains(pkg) {
+        if c.pkgs.usesPython(file) or not c.reflected.isEmpty or pkg == c.pkgs.prelude or c.pkgs.migrated(pkg) or c.pkgs.dynWarned.contains(pkg) {
             return
         }
         c.pkgs.dynWarned.add(pkg)
@@ -1441,6 +1443,13 @@ pub class Collected(c: Collector) {
             c.lintTuple(file, start, end, n)
         }
     }
+
+    // The members run-time reflection reaches of `adt`, `REACH_PUB` and the
+    // like, or -1 when it is not marked `@Derive(Reflect)`.
+    pub fun reachOf(adt: Int): Int = c.reflected[adt] ?? -1
+
+    // Whether the packages `a` and `b` are of one project, not the prelude.
+    pub fun oneProject(a: Int, b: Int): Bool = c.pkgs.oneProject(a, b)
 
     // Whether `adt` derives a format, such as `@Json`, which reads every
     // field.

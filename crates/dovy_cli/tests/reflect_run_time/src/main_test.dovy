@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `test.reflect` reaches every member of the types of the project, marked or
+// not (chapters 13.5 and 19.2).
+
+import items.{Item, Plain}
+
+test "every member of a marked type" {
+    let r = test.reflect(Item("a", 3))
+    assert shown(r.get("note")) == "n"
+    assert shown(r.invoke("quiet")) == "n"
+}
+
+test "every member of a type that is not marked" {
+    let r = test.reflect(Plain(3))
+    assert done(r.set("hidden", 4)) == "set"
+    assert shown(r.get("hidden")) == "4"
+    assert r.type.fields.map { it.name } == ["hidden"]
+}
+
+test "reflect reaches what the author chose, in tests too" {
+    let r = reflect(Item("a", 3))
+    assert r.type.fields.map { it.name } == ["sku", "stock"]
+    assert r.get("note").isErr()
+}

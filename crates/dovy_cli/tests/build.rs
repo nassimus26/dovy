@@ -560,6 +560,29 @@ fn dovy_test_gives_each_test_its_fakes() {
     assert!(stderr(&t).contains(passed), "{}", stderr(&t));
 }
 
+/// Run-time reflection (chapter 13.5) across the packages of a project: each
+/// type tells what its author chose, and `test.reflect` tells everything, of
+/// the project's types and only in its tests.
+#[test]
+fn run_time_reflection_reaches_what_authors_chose() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", include_str!("reflect_run_time/dovy.toml")),
+            ("src/main.dovy", include_str!("reflect_run_time/src/main.dovy")),
+            ("src/main_test.dovy", include_str!("reflect_run_time/src/main_test.dovy")),
+            ("src/items/items.dovy", include_str!("reflect_run_time/src/items/items.dovy")),
+        ],
+    );
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), include_str!("reflect_run_time/expected.out"));
+    let t = dovy(root, &["test"]);
+    assert!(stderr(&t).contains("3 passed, 0 failed"), "{}", stderr(&t));
+}
+
 #[test]
 fn dovy_test_runs_tests_with_test_access() {
     let tmp = tempfile::tempdir().unwrap();

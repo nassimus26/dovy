@@ -1,0 +1,34 @@
+nobody
+error: `Account` has no member `secret` that reflection reaches
+0
+error: `used` of `Account` cannot be set
+error: `number` of `Account` cannot be set
+set
+hush Ann
+error: `Account` has no member `hidden` that reflection reaches
+4
+error: `touch` takes 2 arguments, and was given 1
+error: `by` takes `Int`, and was given a
+error: `pick` of `Account` cannot be called by its name: it has type parameters, or an `inout`, `lazy` or variadic parameter, or is `unsafe`
+error: `fill` of `Account` cannot be called by its name: it has type parameters, or an `inout`, `lazy` or variadic parameter, or is `unsafe`
+true
+null
+4
+4
+Column [name: accounts, width: 10]
+Column [name: n, width: 3]
+Column touch
+5
+set
+true
+1
+Animal [name] ...
+error: `Animal` has no member `lives` that reflection reaches
+Animal [name] woof
+error: `Animal` has no member `lives` that reflection reaches
+Cat [name, lives] miaow
+9
+Cat
+true
+Account
+Animal

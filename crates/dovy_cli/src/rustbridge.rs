@@ -743,6 +743,21 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         let lib_dir = if cross { target_dir.join(triple).join("release") } else { target_dir.join("release") };
         prelink(&lib_dir.join(format!("lib{BRIDGE}.a")), &object, triple, &code).map_err(wrap)?;
         write_if_changed(&libs_file, &native)?;
+        // Rust carries the unwinder a static musl program links; a system
+        // often has none of that name.
+        if native.split_whitespace().any(|l| l == "-lunwind") {
+            let carried = tc
+                .rustc()
+                .args(["--print", "target-libdir", "--target", triple])
+                .output()
+                .map(|o| Path::new(String::from_utf8_lossy(&o.stdout).trim()).join("self-contained/libunwind.a"));
+            if let Ok(from) = carried
+                && from.is_file()
+            {
+                std::fs::copy(&from, dir.join(UNWINDER))
+                    .map_err(|e| wrap(format!("cannot copy {}: {e}", from.display())))?;
+            }
+        }
         // The crates Cargo resolved, kept in the lock file.
         if let (Some(r), Ok(now)) = (&root, std::fs::read_to_string(bridge.join("Cargo.lock"))) {
             keep_lock(r, &now).map_err(wrap)?;
@@ -778,7 +793,9 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let native = std::fs::read_to_string(&libs_file).unwrap_or_default();
     for l in native.split_whitespace() {
         // The C library and its start files are the linker's own.
-        if l != "-lc" {
+        if l == "-lunwind" && dir.join(UNWINDER).is_file() {
+            unit.c_libs.link.push(dir.join(UNWINDER).display().to_string());
+        } else if l != "-lc" {
             unit.c_libs.link.push(l.to_string());
         }
     }
@@ -788,6 +805,9 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
 /// The generic functions of Rust crates that the program uses, a line
 /// `PACKAGE=largest<Int>` each, beside the bridge.
 const USES: &str = "uses.txt";
+
+/// Rust's own unwinder, beside the bridge that needs it (musl targets).
+const UNWINDER: &str = "libunwind.a";
 
 /// The instances of generic Rust functions that `program` uses and the
 /// bridge does not have (15.4): added to `uses.txt`, for the bridge to be

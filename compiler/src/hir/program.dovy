@@ -162,7 +162,16 @@ pub value Rule(pub ty: Type, pub traitId: Int, pub isValid: Int)
 // type, by `@Unwrapped`, `only` or `except` (13.6).
 pub value Exempt(pub func: Int, pub ann: Int, pub why: String, pub file: Int)
 
+// The members run-time reflection reaches, chosen by the author of the type
+// with `@Derive(Reflect(include = ...))` (13.5): each reach has those of the
+// ones before it.
+pub const REACH_PUB: Int = 0
+pub const REACH_INTERNAL: Int = 1
+pub const REACH_ALL: Int = 2
+
 pub class AnnotationDef(pub name: String, pub builtin: Bool) {
+    // `@Runtime`: run-time reflection tells its uses (13.5).
+    pub var runtime: Bool = false
     pub var params: List<AnnParam> = []
     pub var limited: Bool = false
     // Declared in the standard library, outside the prelude.
