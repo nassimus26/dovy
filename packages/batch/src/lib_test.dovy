@@ -1,0 +1,253 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Batch jobs on an in-memory database: chunks and their history, a restart
+// from the last chunk with nothing written twice, items skipped at each
+// stage and their limit, errors tried again, steps in order, a run stopped
+// and gone on with, one process at a time, and the readers.
+
+import fs
+import sql
+import sql.{Database, SqlValue}
+
+value Broken(pub what: String, pub passes: Bool = false) : Error {
+    pub get message: String = "cannot do $what"
+    pub override get isTransient: Bool = passes
+}
+
+fun need<T, E: Error>(r: Result<T, E>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun failure<T, E: Error>(r: Result<T, E>): String = match r {
+    Ok(_) -> ""
+    Err(e) -> e.message
+}
+
+fun fresh(): Database {
+    let db = sql.memory()
+    need(db.execute("create table out (n integer not null)"))
+    return db
+}
+
+fun put(db: Database, n: Int): Result<Unit> {
+    db.execute("insert into out (n) values (?)", [SqlValue.Integer(n)])?
+    return Ok(Unit)
+}
+
+fun written(db: Database): List<Int> = need(db.query("select n from out order by n")).rows.map { wholeIn(it[0]) }
+
+fun refusing(n: Int, bad: Int): Result<Int> = if n == bad { Err(Broken("$n")) } else { Ok(n) }
+
+fun upTo(n: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 1..n {
+        out.add(i)
+    }
+    return out
+}
+
+test "chunks are written with how far they got" {
+    let db = fresh()
+    fun job(): Job = Job("tens", db, params = "a").chunks(
+        "copy",
+        read = items(upTo(25)),
+        keep = { n: Int -> n % 5 != 0 },
+        process = { n: Int -> Ok(n * 10) },
+        write = { ns: List<Int> ->
+            for n in ns {
+                put(db, n)?
+            }
+            Ok(Unit)
+        },
+        size = 10,
+    )
+    assert need(job().last()) == null
+    let r = need(job().run())
+    assert r.id.startsWith("1-") and r.status == Status.Done and r.steps == [StepReport("copy", Status.Done, 25, 20, 0, 3)], "$r"
+    assert written(db).count == 20
+    // Done is done, unless asked for; other params are another run.
+    assert failure(job().run()).contains("is done")
+    assert need(job().run(again = true)).id.startsWith("2-")
+    assert written(db).count == 40
+    assert (need(job().last())?.id ?? "").startsWith("2-")
+}
+
+test "a run that failed goes on from its last chunk, and writes nothing twice" {
+    let db = fresh()
+    var broken = true
+    var prepared = 0
+    fun job(): Job = Job("resume", db)
+        .task("prepare") {
+            prepared += 1
+            Ok(Unit)
+        }
+        .chunks(
+            "copy",
+            read = items(upTo(30)),
+            process = { n: Int -> Ok(n) },
+            write = { ns: List<Int> ->
+                for n in ns {
+                    put(db, n)?
+                    if n == 17 and broken {
+                        return Err(Broken("17"))
+                    }
+                }
+                Ok(Unit)
+            },
+            size = 10,
+        )
+    let said = failure(job().run())
+    assert said == "step copy of batch job resume: cannot do 17", said
+    // The second chunk left nothing, not even 11 to 16.
+    assert written(db) == upTo(10)
+    let at = need(job().last()) ?? fail("no run")
+    assert at.status == Status.Failed
+    assert at.steps[1] == StepReport("copy", Status.Running, 10, 10, 0, 1)
+    broken = false
+    let r = need(job().run())
+    assert r.id.startsWith("1-") and r.status == Status.Done
+    assert r.steps[1] == StepReport("copy", Status.Done, 30, 30, 0, 3)
+    assert written(db) == upTo(30)
+    assert prepared == 1
+}
+
+test "items that cannot be done are skipped, up to a limit, and kept" {
+    let db = fresh()
+    fun job(limit: Int): Job = Job("skips", db, params = "$limit").chunks(
+        "copy",
+        read = items(upTo(20)),
+        process = { n: Int -> refusing(n, 3) },
+        write = { ns: List<Int> ->
+            for n in ns {
+                put(db, n)?
+                if n == 14 or n == 15 {
+                    return Err(Broken("$n here"))
+                }
+            }
+            Ok(Unit)
+        },
+        size = 10,
+        skipLimit = limit,
+    )
+    let r = need(job(3).run())
+    assert r.steps == [StepReport("copy", Status.Done, 20, 17, 3, 2)], "$r"
+    assert written(db) == upTo(20).filter { it != 3 and it != 14 and it != 15 }
+    assert need(job(3).skipped()) == [Skipped("copy", "3", "cannot do 3"), Skipped("copy", "14", "cannot do 14 here"), Skipped("copy", "15", "cannot do 15 here")]
+    let said = failure(job(2).run())
+    assert said.contains("more than 2 items cannot be done, the last because: cannot do 15 here"), said
+    // Only the errors `skips` accepts.
+    let strict = Job("strict", db).chunks(
+        "copy",
+        read = items([1]),
+        process = { n: Int -> refusing(n, 1) },
+        write = { _: List<Int> -> Ok(Unit) },
+        skipLimit = 5,
+        skips = { e -> not (e is Broken) },
+    )
+    assert failure(strict.run()).contains("cannot do 1")
+}
+
+test "an error that may pass is tried again" {
+    let db = fresh()
+    var times = 0
+    fun job(): Job = Job("retry", db, params = "$times").chunks(
+        "copy",
+        read = items([1, 2]),
+        process = { n: Int -> Ok(n) },
+        write = { ns: List<Int> ->
+            put(db, ns[0])?
+            times += 1
+            if times < 3 { Err(Broken("it yet", passes = true)) } else { Ok(Unit) }
+        },
+        retries = 2,
+    )
+    assert need(job().run()).status == Status.Done
+    assert times == 3
+    assert written(db) == [1]
+}
+
+test "a run is stopped between chunks, and one process has it at a time" {
+    let db = fresh()
+    var chunks = 0
+    fun job(most: Int, lease: Duration): Job = Job("stop", db, lease = lease, stopWhen = { chunks >= most }).chunks(
+        "copy",
+        read = items(upTo(30)),
+        process = { n: Int -> Ok(n) },
+        write = { ns: List<Int> ->
+            chunks += 1
+            for n in ns {
+                put(db, n)?
+            }
+            Ok(Unit)
+        },
+        size = 10,
+    )
+    let first = need(job(1, 5min).run())
+    assert first.status == Status.Stopped and written(db).count == 10
+    // Another process has it: refused while its lease holds, then taken.
+    need(db.execute("update dovy_batch_runs set status = 'running'"))
+    assert failure(job(9, 5min).run()).contains("is running elsewhere")
+    let r = need(job(9, 0s).run())
+    assert r.status == Status.Done and written(db) == upTo(30)
+    // One that lost it writes nothing more.
+    let late = Job("lost", db).chunks(
+        "copy",
+        read = items([100]),
+        process = { n: Int ->
+            need(db.execute("update dovy_batch_runs set runner = 'other' where job = 'lost'"))
+            Ok(n)
+        },
+        write = { ns: List<Int> -> put(db, ns[0]) },
+    )
+    assert failure(late.run()).contains("was taken over")
+    assert written(db) == upTo(30)
+}
+
+value Person(id: Int, name: String)
+
+test "lines of a file and rows of a query are read page by page" {
+    let path = ".dovy-build/batch-lines-${__wallNanos()}.txt"
+    _ = fs.createDir(".dovy-build", parents = true)
+    fun all(text: String, most: Int): List<List<String>> {
+        need(fs.writeText(path, text))
+        let read = lines(path)
+        var out: List<List<String>> = []
+        var at: String? = null
+        while true {
+            let page = need(read(at, most))
+            out.add(page.items)
+            at = page.next
+            if at == null {
+                return out
+            }
+        }
+    }
+    assert all("a\nbé\r\n\nd", 2) == [["a", "bé"], ["", "d"]]
+    assert all("a\nb\n", 2) == [["a", "b"], []]
+    assert all("", 2) == [[]]
+    var long: List<String> = []
+    for i in 0..<9000 {
+        long.add("line number $i of the file")
+    }
+    var back: List<String> = []
+    for p in all(long.join("\n"), 1000) {
+        back.addAll(p)
+    }
+    assert back == long
+    let db = sql.memory()
+    need(db.execute("create table people (id integer primary key, name text not null)"))
+    for i in 1..5 {
+        need(db.execute("insert into people (id, name) values (?, ?)", [SqlValue.Integer(i * 10), SqlValue.Text("p$i")]))
+    }
+    let read = rows(db, "select id, name from people where id > ? order by id limit ?", { p: Person -> p.id })
+    let first = need(read(null, 2))
+    assert first == Page([Person(10, "p1"), Person(20, "p2")], "20")
+    assert need(read("40", 2)) == Page([Person(50, "p5")], null)
+}
+
+test "a run is known by its job and params, however long and whatever their case" {
+    assert idOf("a", "b c", 1) != idOf("a b", "c", 1) and idOf("a", "b", 1) != idOf("a", "B", 1)
+    assert idOf("a", "x".repeat(5000), 12).byteCount < 80
+}

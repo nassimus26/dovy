@@ -595,6 +595,36 @@ Every value remembers where it came from, so every message, `Config.explain` and
 - **Tools:** `--config-explain`, `dovy config metadata` and `dovy config schema`.
 - **Not yet:** unknown keys reported by `load` at run time, `@Length` and `@Pattern` in files, `ByteSize`, `Url`, `Path`, `Date` and `Instant` settings, injecting `Live<T>` with `wire`, and `sql.DataSourceConfig`.
 
+### Feature flags
+
+The `flags` package switches features with the configuration. The features are the variants of an enum, so one that does not exist does not compile:
+
+```kotlin dovy
+import config
+import flags
+import flags.{Flag}
+
+enum Feature { NewCheckout, DarkMode }
+
+value Settings(pub flags: Map<String, Flag> = [:])
+
+let live = config.watch<Settings>()?
+let features = flags.of<Feature>({ live.current.flags })
+if features.isOn(Feature.NewCheckout, user.id) { ... }
+```
+
+```toml
+[flags]
+new-checkout = { on = true, percent = 10, users = ["ada"] }
+```
+
+- A flag is off unless the configuration turns it on; then it is on for the `users` listed and for `percent` of the others (all of them unless it says less).
+- A user's share depends on the feature and the user only: the answer does not change between requests or processes, and whoever has the feature keeps it as `percent` grows.
+- The switches are read at each question, so a configuration that is read again (`live.follow`, `live.reload()`) counts at once. A file with a mistake leaves the flags as they were.
+- `features.unknown()` lists the names in the configuration that are no feature of the program.
+
+Status: written in Dovy, in `packages/flags`.
+
 ## 24.4 Dependency injection
 
 Components declare what they need in their header. The compiler builds the object graph; there is no container at run time.
@@ -751,6 +781,51 @@ let ada = github.user("ada")?
 Status: a trait marked `@HttpClient` gets a generated class `<Trait>Client(base, headers)` that implements it, so `let github: any GitHub = GitHubClient("https://api.github.com", headers)` stands for `HttpClient.create`. Each method must return a `Result`. A status of 400 or more is an `Err` with the status and body, and a 404 is `null` for a nullable result. Not yet: `HttpClient.create<T>`, `auth`, retries and timeouts.
 
 The implementation is generated at compile time. Clients honour `@Timeout`, `@Retry` and `@CircuitBreaker` (24.7), and propagate trace context.
+
+### An API gateway
+
+The `gateway` package puts one address in front of several services:
+
+```kotlin dovy
+import gateway.{Gateway, Path}
+import security.{Rule, Security, bearer}
+
+let gate = Gateway([
+    Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
+    Path("/catalog/{rest...}", ["http://catalog:8080/api"], rule = Rule.public(), strip = "/catalog"),
+    Path("/orders/{rest...}", ["http://orders-1:8080", "http://orders-2:8080"], limit = 100, per = 1min),
+])
+Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))
+```
+
+- **Routes.** The first path that matches takes the request. The service is asked for the path as the router read it, encoded again, so the path whose rule was checked is the one the service sees; one with `.` or `..` in it is refused.
+- **Sign-in.** A path needs a caller who has signed in unless its `rule` says otherwise (24.12). The service receives the caller in `X-User-Id` and `X-User-Roles`; those headers, `Forwarded` and `X-Forwarded-*` are dropped when they come from the client. A service that trusts them must be reachable from the gateway only.
+- **Limits.** `limit` requests per `per` for each caller, then 429 with `Retry-After`. Callers who have not signed in share one count, unless `caller` tells them apart.
+- **Failures.** Addresses take turns. One that fails `failures` times in a row is left alone for `reset`. A `GET`, `HEAD`, `PUT`, `DELETE` or `OPTIONS` goes on to the next address; another method is sent once only. No answer within `timeout` is a 504, no connection a 502, no address left a 503.
+- **Bodies** pass through as they arrive, both ways, over connections that are kept. A request goes on to the next address only while none of its body has been sent. An upload cut short is never passed on as a whole one, nor is an answer.
+- **WebSockets** are carried to the service after the rule, the limit and the breaker. No other protocol is.
+- **Limits of the package.** The services are spoken to over HTTP/1.1, so gRPC is not carried; a WebSocket must arrive over HTTP/1.1, and over TLS 1.3 when it is encrypted.
+
+Status: written in Dovy, in `packages/gateway`.
+
+### Links in responses
+
+The `hypermedia` package writes what a client can do next into the response, as HAL (`application/hal+json`):
+
+```kotlin dovy
+import hypermedia
+import hypermedia.{Link}
+
+hypermedia.resource(order, [
+    Link("self", "/orders/${order.id}"),
+    Link("cancel", "/orders/${order.id}/cancel"),
+])
+// {"id": 7, "total": 30, "_links": {"self": {"href": "/orders/7"}, "cancel": {...}}}
+```
+
+`collection` writes a list with the links of each item, `pageLinks` makes `self`, `first`, `prev`, `next` and `last` for a page, and `linkHeader` writes links as a `Link` header (RFC 8288) for a response whose body stays as it is.
+
+Status: written in Dovy, in `packages/hypermedia`.
 
 ### What a service speaks
 
@@ -1495,6 +1570,53 @@ fun main() {
 The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row ([Queues, expiry and counters](../db/docs/queues-expiry-counters.md)).
 
 **Status.** The `jobs` package and its Dovy-DB backend work, on one database and on a cluster. The rest is being built, in the order of step 5.6 of the [roadmap](roadmap.md); the guides say what works today.
+
+### Batch jobs
+
+The `batch` package does long work over many items in chunks, each a transaction that also records how far the step got:
+
+```kotlin dovy
+import batch
+
+let report = batch.Job("import-customers", db, params = "2026-12.csv")
+    .chunks("load",
+        read = batch.lines("2026-12.csv"),
+        process = { line -> parseCustomer(line) },
+        write = { customers -> saveAll(customers) },
+        size = 500, skipLimit = 20)
+    .task("totals") { refreshTotals() }
+    .run()?
+```
+
+- **Restart.** A run is known by the job's name and its `params`. One that failed, was stopped (`stopWhen`) or lost its machine goes on from its last chunk at the next `run`; steps that are done are not run again. What a chunk writes to the job's database is written exactly once, since the chunk and its record commit together. A run that is done is refused, unless `again = true`.
+- **Reading.** A reader is a function from where the last page ended to the next page, so a restart does not read from the start again: `lines` of a file, `rows` of a query by a growing key, `items` of a list, or your own. `keep` leaves items out.
+- **Errors.** An error that says it may pass (`isTransient`) is tried again, `retries` times. An item that still fails is skipped, up to `skipLimit` in the step and only for the errors `skips` accepts, and kept with its error (`job.skipped()`). When a chunk cannot be written, each of its items is tried alone and rolled back, to find which to skip.
+- **One process at a time.** The runner renews a lease with each chunk. Another process takes the run over once the lease has passed, and a chunk of the one that lost it is rolled back.
+
+Status: written in Dovy, in `packages/batch`, over any `sql.Database`: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.
+
+### The transactional outbox
+
+A message to another system must be sent if, and only if, the change it speaks of is committed. The `outbox` package saves it in the same transaction, and a relay sends it after:
+
+```kotlin dovy
+import outbox
+
+db.transaction {
+    orders.insert(order)?
+    outbox.add(db, "orders", OrderPlaced(order.id), key = order.id)
+}?
+
+outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).run()
+```
+
+- **At least once.** A relay that stops between sending and recording it sends again, under the same `id`, by which the receiver knows it.
+- **In order for each key.** A message that fails is tried again after a delay that doubles, and holds back the later ones of its topic and key, and no others. With `attempts`, one that keeps failing is given up (`outbox.dead`, `outbox.revive`) and those behind it go on.
+- **One relay at a time** sends, whatever number of processes have one; another takes over when it stops.
+
+Work for the program itself is a background job (above); the outbox is for systems outside it.
+
+Status: written in Dovy, in `packages/outbox`, over any `sql.Database`: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.
 
 ## 24.8 Observability
 

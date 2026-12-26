@@ -40,6 +40,8 @@ pub class Scope(pub prefix: String, pub name: String) {
     pub var knownFeatures: List<String>? = null
     // The keys of its optional dependencies that the build leaves out.
     pub var off: List<String> = []
+    // `[modules]` of its manifest (12.3).
+    pub var modules: List<(String, List<String>)> = []
     // What the bill of materials lists of a package (chapter 18.12): its
     // name as its manifest writes it, its version and license, and its
     // entry of the lock file. `listed` is false for the scopes that are no
@@ -417,6 +419,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         scope.features = features[i]
         scope.knownFeatures = declaredFeatures(p.manifest)
         scope.off = taken.off[i]
+        scope.modules = p.manifest.modules
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }
@@ -434,6 +437,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         unit.scopes.add(scope)
         i += 1
     }
+    moduleNames(top.modules, unit)?
     // The C libraries of the packages of the build; those of an optional
     // dependency left out keep their pins. Python's are resolved for the
     // whole graph together, and the lock file is the same for every
@@ -462,6 +466,27 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     addPythonEnvironment(unit, python)
     unit.pythonEnv = python
     return Ok(unit)
+}
+
+// Each name in `[modules]` (chapter 12.3) is a package of the project, so
+// that a misspelt one is not a rule that never holds.
+fun moduleNames(modules: List<(String, List<String>)>, unit: BuildUnit): Result<Unit, String> {
+    for m in modules {
+        var names = [m.0]
+        names.addAll(m.1)
+        for name in names {
+            var known = false
+            for (i, f) in unit.files.indexed() {
+                if unit.fileScope[i] == 0 and (f.package == name or f.package.startsWith("$name.")) {
+                    known = true
+                }
+            }
+            if name == "" or not known {
+                return Err("[modules] names `$name`, and the project has no such package under src/")
+            }
+        }
+    }
+    return Ok(Unit)
 }
 
 // The dependencies the single file of `unit` declares in the comments at
@@ -520,6 +545,7 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
         // The file itself has the features the command line names.
         scope.knownFeatures = if i > 0 then declaredFeatures(p.manifest) else null
         scope.off = taken.off[i]
+        scope.modules = p.manifest.modules
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }

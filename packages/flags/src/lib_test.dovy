@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Feature flags: off when not named, users, a stable share that only grows,
+// unknown names, and a configuration file switched while the program runs.
+
+import config
+import fs
+
+enum Feature { NewCheckout, DarkMode }
+
+value Settings(pub flags: Map<String, Flag> = [:])
+
+test "a feature is off until the configuration switches it on" {
+    let f = of<Feature>({ ["new-checkout": Flag(on = true), "dark_mode": Flag(percent = 100, users = ["ada"])] })
+    assert f.isOn(Feature.NewCheckout)
+    assert f.isOn(Feature.NewCheckout, "bob")
+    assert not f.isOn(Feature.DarkMode, "ada")
+    assert not of<Feature>({ [:] }).isOn(Feature.NewCheckout)
+    assert f.unknown() == []
+    assert of<Feature>({ ["new-chekout": Flag()] }).unknown() == ["new-chekout"]
+}
+
+test "a share of the users keeps the feature when it grows" {
+    fun on(percent: Int): List<String> {
+        let f = of<Feature>({ ["NewCheckout": Flag(on = true, percent = percent, users = ["ada"])] })
+        assert f.isOn(Feature.NewCheckout, "ada")
+        assert not f.isOn(Feature.NewCheckout)
+        var out: List<String> = []
+        for i in 0..<2000 {
+            if f.isOn(Feature.NewCheckout, "user$i") {
+                out.add("user$i")
+            }
+        }
+        return out
+    }
+    assert on(0) == []
+    let ten = on(10)
+    let thirty = on(30)
+    assert ten.count > 140 and ten.count < 260, "${ten.count}"
+    assert thirty.count > 520 and thirty.count < 680, "${thirty.count}"
+    assert ten.all { thirty.contains(it) }
+    // Another feature falls on other users.
+    let dark = of<Feature>({ ["dark-mode": Flag(on = true, percent = 10)] })
+    assert not ten.all { dark.isOn(Feature.DarkMode, it) }
+}
+
+test "a flag switched in the file counts once it is read again" {
+    let dir = ".dovy-build/flags-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    fun save(text: String) {
+        match fs.writeText(fs.join(dir, "app.toml"), text) {
+            Ok(_) -> {}
+            Err(e) -> fail(e.message)
+        }
+    }
+    save("[flags]\nnew-checkout = { on = false }\n")
+    let live = match config.watch<Settings>(config.Sources(dir = dir, env = [:])) {
+        Ok(l) -> l
+        Err(e) -> fail(e.message)
+    }
+    let f = of<Feature>({ live.current.flags })
+    assert not f.isOn(Feature.NewCheckout, "bob")
+    save("[flags]\nnew-checkout = { on = true, percent = 0, users = [\"ada\"] }\n")
+    assert live.reload().ok() == true
+    assert f.isOn(Feature.NewCheckout, "ada") and not f.isOn(Feature.NewCheckout, "bob")
+    // A mistake in the file keeps the switches as they were.
+    save("[flags]\nnew-checkout = { on = true, percent = 200 }\n")
+    assert live.reload().ok() == null
+    assert f.isOn(Feature.NewCheckout, "ada") and not f.isOn(Feature.NewCheckout, "bob")
+}

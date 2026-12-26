@@ -71,6 +71,9 @@ internal class Manifest(pub name: String) {
     pub var keywords: List<String> = []
     pub var injectProfile: String? = null
     pub var features: List<(String, List<String>)> = []
+    // `[modules]` (12.3): each module, a package of the project with its
+    // sub-packages, and the packages of the project it may import.
+    pub var modules: List<(String, List<String>)> = []
     pub var registries: List<(String, String)> = []
     pub var patches: List<(String, Source)> = []
     pub var releaseDeps: Bool = false
@@ -706,6 +709,21 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                 list.add(stringOf(x) ?? return Err("[features] ${f.key} lists names as strings"))
             }
             m.features.add((f.key, list))
+        }
+    }
+    let modules = memberOf(table, "modules")
+    if modules != null {
+        let t = tableOf(modules) ?? return Err("[modules] must be a table of modules, like `orders = [\"catalog\"]`")
+        for f in sortedMembers(t) {
+            let items = match f.value {
+                JsonValue.Array(items) -> items
+                else -> return Err("[modules] ${f.key} lists the packages it may import, like `${f.key} = []`")
+            }
+            var list: List<String> = []
+            for x in items {
+                list.add(stringOf(x) ?? return Err("[modules] ${f.key} lists names as strings"))
+            }
+            m.modules.add((f.key, list))
         }
     }
     m.dependencies = depsOf(table, "dependencies", dir, m.registries)?

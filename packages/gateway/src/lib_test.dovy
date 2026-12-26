@@ -1,0 +1,222 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The gateway in front of services on this machine: where a request goes and
+// what it carries, rules, limits, an address that is down, one that is slow,
+// and paths that would climb out.
+
+import http
+import http.{Headers, Pool, Request, Response, Router, Server, WebSocket, WsMessage}
+import security.{Principal, Rule, Security, Authenticator, Authentication}
+import time.{Instant}
+
+// A service that says what it was asked, for `body` to call.
+fun serving(app: Router, body: (String) -> Unit) {
+    let server = match Server(host = "127.0.0.1", port = 0, workers = 2).bind() {
+        Ok(s) -> s
+        Err(e) -> fail(e.message)
+    }
+    let running = async { server.serve(app) }
+    // Closed after a failure too, which would otherwise wait for it.
+    let outcome = catchFailure { body("http://127.0.0.1:${server.port}") }
+    server.close()
+    let _ = await running
+    match outcome {
+        Ok(_) -> {}
+        Err(f) -> fail("${f.message}\n${f.trace}")
+    }
+}
+
+fun echo(name: String): Router = Router().route("*", "/{rest...}") { r ->
+    Response.text("$name ${r.method} ${r.path} ${r.query} user=${r.header("x-user-id") ?? "-"} roles=${r.header("x-user-roles") ?? "-"} hop=${r.header("keep-alive") ?? r.header("x-hop") ?? "-"} ${r.bodyText().ok() ?? ""}")
+}
+
+fun ask(app: Router, method: String, path: String, headers: Headers = Headers(), query: String = "", body: String = ""): Response =
+    app.handle(Request(method, path, query, headers, body.bytes()))
+
+fun rolesOf(name: String): Set<String> {
+    var out: Set<String> = Set()
+    if name == "root" {
+        out.add("admin")
+    }
+    return out
+}
+
+// Signs in whoever `Authorization` names.
+fun guarded(gate: Gateway): Router = Security([Authenticator("name", { r ->
+    let name = r.header("Authorization")
+    if name == null { Authentication.Nobody } else { Authentication.Known(Principal(name, roles = rolesOf(name))) }
+})]).protect(gate)
+
+test "a request goes to its service, with who calls" {
+    serving(echo("a")) { a ->
+        let app = guarded(Gateway([
+            Path("/admin/{rest...}", [a], rule = Rule.withRole("admin")),
+            Path("/open/{rest...}", ["$a/api/"], rule = Rule.public(), strip = "/open", methods = ["GET"]),
+            Path("/{rest...}", [a]),
+        ]))
+        let sent = Headers().with("Authorization", "ada").with("X-User-Id", "root").with("X-User-Roles", "admin").with("Connection", "X-Hop").with("X-Hop", "1").with("Keep-Alive", "5")
+        let r = ask(app, "POST", "/orders/a b", sent, "x=1&y=%20", "hello")
+        assert r.status == 200
+        assert r.bodyText().ok() == "a POST /orders/a b x=1&y=%20 user=ada roles=- hop=- hello", r.bodyText().ok() ?? ""
+        assert (ask(app, "GET", "/open/x/1").bodyText().ok() ?? "").startsWith("a GET /api/x/1  user=- ")
+        assert ask(app, "PUT", "/open/x").status == 405
+        assert ask(app, "GET", "/orders").status == 401
+        assert ask(app, "GET", "/admin/x", Headers().with("Authorization", "ada")).status == 403
+        assert (ask(app, "GET", "//admin/x", Headers().with("Authorization", "root")).bodyText().ok() ?? "").contains("/admin/x  user=root roles=admin")
+        assert ask(app, "GET", "/open/../admin/x").status == 400
+    }
+}
+
+test "a path is passed on as it was matched" {
+    assert targetOf("/a//b c/%61", "") == "/a/b%20c/%2561"
+    assert targetOf("/shop/1", "/shop") == "/1" and targetOf("/shopping/1", "/shop") == "/shopping/1"
+    assert targetOf("/a/..", "") == null and targetOf("/a\\..\\b", "") == null
+}
+
+test "each caller has a limit" {
+    serving(echo("a")) { a ->
+        let app = guarded(Gateway([Path("/{rest...}", [a], limit = 2, per = 1h)]))
+        fun by(name: String): Int = ask(app, "GET", "/x", Headers().with("Authorization", name)).status
+        assert by("ada") == 200 and by("ada") == 200 and by("ada") == 429
+        assert by("bob") == 200
+        assert ask(app, "GET", "/x", Headers().with("Authorization", "ada")).header("Retry-After") == "1800"
+    }
+}
+
+test "an address that is down is passed over, then left alone" {
+    serving(echo("up")) { up ->
+        // Nothing listens on port 1.
+        let app = Gateway([Path("/{rest...}", ["http://127.0.0.1:1", up], rule = Rule.public(), failures = 2)]).router()
+        for i in 0..<6 {
+            assert ask(app, "GET", "/x").status == 200
+        }
+        // Its breaker is open now, so a POST never meets it.
+        for i in 0..<4 {
+            assert ask(app, "POST", "/x").status == 200
+        }
+        let none = Gateway([Path("/{rest...}", ["http://127.0.0.1:1"], rule = Rule.public(), failures = 1)]).router()
+        assert ask(none, "POST", "/x").status == 502
+        let r = ask(none, "GET", "/x")
+        assert r.status == 503 and r.header("Retry-After") == "30"
+    }
+}
+
+test "a service that is slow, and one that answers an error" {
+    let app = Router()
+        .get("/slow") { _ ->
+            sleep(2s)
+            Response.text("late")
+        }
+        .get("/broken") { _ -> Response.text("no", 500) }
+    serving(app) { a ->
+        let gate = Gateway([Path("/{rest...}", [a], rule = Rule.public(), timeout = 100ms)]).router()
+        assert ask(gate, "GET", "/slow").status == 504
+        assert ask(gate, "GET", "/broken").status == 500
+        assert ask(gate, "GET", "/missing").status == 404
+    }
+}
+
+test "connections to a service are kept" {
+    serving(echo("a")) { a ->
+        let pool = Pool()
+        let app = Gateway([Path("/{rest...}", [a], rule = Rule.public())], connections = pool).router()
+        for i in 0..<10 {
+            assert ask(app, "POST", "/x", body = "$i").status == 200
+        }
+        assert pool.opened == 1, "${pool.opened}"
+        pool.close()
+    }
+}
+
+test "bodies pass through as they arrive" {
+    let service = Router().stream("POST", "/count") { ex ->
+        var n = 0
+        while true {
+            n += (ex.receive() ?? break).count
+        }
+        // A body cut short is no body.
+        if not ex.isCancelled {
+            ex.respond(200, Headers().with("X-Count", "$n"))
+            ex.send("first".bytes())
+            sleep(300ms)
+            ex.send("second".bytes())
+        }
+    }
+    serving(service) { a ->
+        serving(guarded(Gateway([Path("/{rest...}", [a], rule = Rule.public())]))) { gate ->
+            let pool = Pool()
+            let call = pool.open("POST", "$gate/count", length = -1).ok() ?? fail("not opened")
+            for i in 0..<40 {
+                assert call.send("x".repeat(100_000).bytes()) is Ok
+            }
+            let r = call.response(5s).ok() ?? fail("no response")
+            assert r.header("X-Count") == "4000000"
+            // The first piece is here before the second is sent.
+            let start = Instant.now().nanos
+            assert (call.receive(5s).ok() ?? null)?.decodeUtf8() == "first"
+            assert Instant.now().nanos - start < 200_000_000
+            assert (call.receive(5s).ok() ?? null)?.decodeUtf8() == "second"
+            call.close()
+            pool.close()
+        }
+    }
+}
+
+test "an answer broken off is not given for a whole one" {
+    let service = Router().stream("GET", "/half") { ex ->
+        ex.send("half".bytes())
+        ex.abort()
+    }
+    serving(service) { a ->
+        serving(guarded(Gateway([Path("/{rest...}", [a], rule = Rule.public())]))) { gate ->
+            let pool = Pool()
+            let call = pool.open("GET", "$gate/half").ok() ?? fail("not opened")
+            assert call.response(5s).ok()?.status == 200
+            assert (call.receive(5s).ok() ?? null)?.decodeUtf8() == "half"
+            assert call.receive(5s) is Err
+            call.close()
+            pool.close()
+        }
+    }
+}
+
+test "a WebSocket is carried to its service, by the rules of its path" {
+    let service = Router().websocket("/ws/{room}") { s ->
+        let who = s.request.header("X-User-Id") ?? "-"
+        while true {
+            let m: WsMessage? = s.receive().ok() ?? null
+            match m ?? break {
+                WsMessage.Text(t) -> {
+                    _ = s.send("${s.request.param("room") ?? ""} $who $t")
+                }
+                else -> {}
+            }
+        }
+    }
+    serving(service) { a ->
+        serving(guarded(Gateway([Path("/{rest...}", [a])]))) { gate ->
+            let url = gate.replace("http://", "ws://")
+            let mine = Headers().with("Authorization", "ada").with("X-User-Id", "root")
+            let s = WebSocket.connect("$url/ws/blue", headers = mine).ok() ?? fail("no socket")
+            for i in 0..<3 {
+                _ = s.send("$i")
+                let m: WsMessage? = s.receive().ok() ?? null
+                assert m == WsMessage.Text("blue ada $i"), "$m"
+            }
+            s.close()
+            // Not signed in, and a path the service does not have.
+            assert WebSocket.connect("$url/ws/blue") is Err
+            assert WebSocket.connect("$url/none", headers = mine) is Err
+        }
+    }
+}
+
+test "no protocol but WebSocket passes" {
+    serving(echo("a")) { a ->
+        serving(guarded(Gateway([Path("/{rest...}", [a], rule = Rule.public())]))) { gate ->
+            let r = http.get("$gate/x", Headers().with("Upgrade", "h2c").with("HTTP2-Settings", "AAMAAABkAAQAAP__"), timeout = 5s).ok() ?? fail("no response")
+            assert r.status == 200 and r.header("Upgrade") == null
+        }
+    }
+}

@@ -1,0 +1,785 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Connections that every fiber of a program shares (chapter 17.5), over
+// HTTP/1.1: each is run by a fiber of its own, which takes a request, sends
+// its body as it comes, gives the response as it arrives, and then waits
+// for the next request to the same origin. A `Client` is for one fiber; a
+// `Pool` is for a server whose handlers call other services.
+//
+//     let pool = http.Pool()
+//     let r = pool.send("GET", "http://orders:8080/orders/7", timeout = 2s)?
+//
+// `open` streams both ways: `Call.send` and `finish` for the request's body,
+// `response` and `receive` for the answer. The answer is read once the body
+// has been sent: a service that answers at length while it still reads needs
+// HTTP/2 (`Client.stream`).
+
+import net.{TcpStream}
+import net.tls.{TlsConfig, TlsWriter}
+import time.{Instant}
+
+// The body of a message, read as it arrives: `length` bytes, chunks when it
+// is -1, or all to the end of the stream when it is -2.
+internal class BodyReader(internal wire: Wire, internal length: Int) {
+    var left = length
+    var first = true
+    var ended = false
+    internal var trailers = Headers()
+
+    internal get isEnded: Bool = ended or length == 0
+
+    // The next piece, or null once the body has ended.
+    internal fun next(): Result<Bytes?, HttpError> {
+        if ended or length == 0 {
+            return Ok(null)
+        }
+        if length == -2 {
+            let piece = wire.some(PIECE)?
+            ended = piece == null
+            return Ok(piece)
+        }
+        if length == -1 and (first or left == 0) {
+            if not first and (wire.line()? ?? "x") != "" {
+                return Err(HttpError(HttpErrorKind.Malformed, "no line ending after a chunk"))
+            }
+            first = false
+            let line = wire.line()? ?? return Err(HttpError(HttpErrorKind.Malformed, "the stream ended inside a chunked body"))
+            let semi = line.__find(";", 0)
+            left = parseHex(if semi < 0 { line.trim() } else { line.__slice(0, semi).trim() })
+            if left < 0 {
+                return Err(HttpError(HttpErrorKind.Malformed, "the chunk size `$line`"))
+            }
+            if left == 0 {
+                trailers = wire.headers()?
+                ended = true
+                return Ok(null)
+            }
+        }
+        let piece = wire.some(if left < PIECE { left } else { PIECE })? ?? return Err(HttpError(HttpErrorKind.Malformed, "the stream ended inside a body"))
+        left -= piece.count
+        if left == 0 and length > 0 {
+            ended = true
+        }
+        return Ok(piece)
+    }
+}
+
+// The most bytes of a body given at once.
+internal const PIECE: Int = 65536
+
+// How a message's headers frame its body, as `BodyReader` takes it;
+// `otherwise` when they say nothing.
+internal fun framingOf(headers: Headers, otherwise: Int): Result<Int, HttpError> {
+    let coding = headers.get("Transfer-Encoding")
+    if coding != null and coding.lower().contains("chunked") {
+        return Ok(-1)
+    }
+    let length = headers.get("Content-Length") ?? return Ok(otherwise)
+    let n = length.trim().toInt()
+    if n == null or n < 0 {
+        return Err(HttpError(HttpErrorKind.Malformed, "the Content-Length `$length`"))
+    }
+    return Ok(n)
+}
+
+// The sending side of a connection, for a fiber that does not read it.
+internal value Outlet(tcp: TcpStream, tls: TlsWriter?) {
+    internal fun write(data: Bytes): Result<Unit, HttpError> {
+        let t = tls
+        if t != null {
+            return match t.write(data) {
+                Ok(_) -> Ok(Unit)
+                Err(e) -> Err(tlsFailure(e))
+            }
+        }
+        return match tcp.write(data) {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> Err(netFailure(e))
+        }
+    }
+
+    // Close the connection: the fiber that reads it wakes.
+    internal fun close() {
+        tcp.close()
+    }
+}
+
+// A request for a connection's fiber.
+value Order(method: String, url: Url, headers: Headers, length: Int, body: Channel<Bytes>, replies: Channel<Reply>, ticket: Ticket)
+
+// What a connection's fiber answers, in this order.
+enum Reply {
+    // It is connected and has begun to send.
+    Begun
+    Head(Response)
+    Piece(Bytes)
+    End(Headers)
+    Broken(HttpError)
+}
+
+// What the two fibers of a call know of each other.
+shared class Ticket() {
+    var tcp: TcpStream? = null
+    var dropped = false
+    var refused = false
+    var kept = false
+
+    // The connection it runs on, and whether it had served before. False
+    // when the caller has gone.
+    internal fun bind(to: TcpStream, reused: Bool): Bool {
+        tcp = to
+        kept = reused
+        return not dropped
+    }
+
+    // The service takes no more of the body.
+    internal fun refuse() {
+        refused = true
+    }
+
+    internal get isRefused: Bool = refused
+
+    internal get isDropped: Bool = dropped
+
+    internal get wasKept: Bool = kept
+
+    // The caller goes. It closes what this gives, for the fiber that reads
+    // the connection to wake.
+    internal fun leave(): TcpStream? {
+        dropped = true
+        return tcp
+    }
+}
+
+// The idle connections of a pool, by origin, the last used first.
+shared class Idle(most: Int) {
+    var lines: List<(String, Int, Channel<Order>)> = []
+    var next = 0
+    var opened = 0
+    var closed = false
+
+    internal fun number(): Int {
+        next += 1
+        opened += 1
+        return next
+    }
+
+    internal fun take(origin: String): Channel<Order>? {
+        var i = lines.count - 1
+        while i >= 0 {
+            if lines[i].0 == origin {
+                return lines.removeAt(i).2
+            }
+            i -= 1
+        }
+        return null
+    }
+
+    // False when there are enough of them, or the pool is closed.
+    internal fun give(origin: String, id: Int, line: Channel<Order>): Bool {
+        if closed or lines.count >= most {
+            return false
+        }
+        lines.add((origin, id, line))
+        return true
+    }
+
+    // Whether it was idle still, and is no longer to be taken.
+    internal fun withdraw(id: Int): Bool {
+        for i in 0..<lines.count {
+            if lines[i].1 == id {
+                _ = lines.removeAt(i)
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun shut(): List<Channel<Order>> {
+        closed = true
+        let all = lines.map { it.2 }
+        lines = []
+        return all
+    }
+
+    internal get openedCount: Int = opened
+
+    internal get count: Int = lines.count
+}
+
+pub shared class Pool(
+    pub let tls: TlsConfig = TlsConfig(),
+    // The most idle connections kept, over all origins, and for how long.
+    pub let maxIdle: Int = 64,
+    pub let idleFor: Duration = 30s,
+    pub let proxy: Proxy = Proxy.fromEnvironment(),
+) : Closeable {
+    let idle = Idle(maxIdle)
+    let scope = TaskScope()
+
+    // How many connections it opened, to show that they are reused.
+    pub get opened: Int = idle.openedCount
+
+    // Send a request and read the whole response, at most `maxBody` bytes
+    // of it. With a `timeout`, the whole exchange must end within it. A
+    // request that changes nothing by being sent twice is sent again when a
+    // kept connection had been closed meanwhile.
+    pub fun send(
+        method: String,
+        url: String,
+        body: Bytes = Bytes.empty(),
+        headers: Headers = Headers(),
+        maxBody: Int = 268435456,
+        timeout: Duration? = null,
+    ): Result<Response, HttpError> {
+        let limit = timeout
+        if limit == null {
+            return whole(method, url, body, headers, maxBody)
+        }
+        let start = Instant.now().nanos
+        let call = open(method, url, headers, body.count, limit)?
+        return finished(call, body, maxBody, start + limit.nanos)
+    }
+
+    fun whole(method: String, url: String, body: Bytes, headers: Headers, maxBody: Int): Result<Response, HttpError> =
+        finished(open(method, url, headers, body.count)?, body, maxBody, null)
+
+    // Begin a request whose body, of `length` bytes or -1 when that is not
+    // known, is sent with `Call.send`. It returns once connected, `within`
+    // that time at most: nothing of the body is lost to an address that
+    // cannot be reached.
+    pub fun open(method: String, url: String, headers: Headers = Headers(), length: Int = 0, within: Duration? = null): Result<Call, HttpError> {
+        let u = Url.parse(url)?
+        let faked = fakedResponse(method, url, headers, Bytes.empty())
+        if faked != null {
+            let r = faked?
+            let replies = Channel<Reply>(4)
+            replies.send(Reply.Head(r))
+            replies.send(Reply.Piece(r.body))
+            replies.send(Reply.End(r.trailers))
+            return Ok(Call(self, method, url, headers, length, Channel<Bytes>(1), replies, Ticket(), true))
+        }
+        return begin(method, url, u, headers, length, within, false)
+    }
+
+    internal fun begin(method: String, url: String, u: Url, headers: Headers, length: Int, within: Duration?, fresh: Bool): Result<Call, HttpError> {
+        let origin = originOf(u)
+        let order = Order(method, u, headers, length, Channel<Bytes>(4), Channel<Reply>(4), Ticket())
+        let kept = if fresh { null } else { idle.take(origin) }
+        if kept != null {
+            kept.send(order)
+        } else {
+            let id = idle.number()
+            let (roots, through, free, rest) = (tls, proxy, idle, idleFor)
+            scope.spawn { runConnection(order, origin, id, roots, through, free, rest) }
+        }
+        let answer = if within == null { order.replies.receive() } else {
+            timeout(within) { order.replies.receive() } ?? {
+                order.ticket.leave()?.close()
+                order.body.close()
+                return Err(HttpError(HttpErrorKind.TimedOut, "no connection to $origin within $within"))
+            }
+        }
+        match answer {
+            Reply.Begun -> return Ok(Call(self, method, url, headers, length, order.body, order.replies, order.ticket, false))
+            Reply.Broken(e) -> {
+                order.body.close()
+                return Err(e)
+            }
+            else -> {
+                order.body.close()
+                return Err(HttpError(HttpErrorKind.Network, "no connection to $origin"))
+            }
+        }
+    }
+
+    // Close the idle connections; those at work close after their answer.
+    pub fun close() {
+        for line in idle.shut() {
+            line.close()
+        }
+        scope.close()
+    }
+}
+
+// Send all of `body`, then read the response, by `end` on the clock.
+fun finished(call: Call, body: Bytes, maxBody: Int, end: Int?): Result<Response, HttpError> {
+    use c = call
+    fun left(): Duration? = if end == null { null } else { Duration(max(end - Instant.now().nanos, 1)) }
+    if not body.isEmpty {
+        c.send(body, left())?
+    }
+    c.finish()
+    let head = c.response(left())?
+    let out = ByteBuffer()
+    while true {
+        let piece = c.receive(left())? ?? break
+        if out.count + piece.count > maxBody {
+            return Err(HttpError(HttpErrorKind.TooLarge, "a body of more than $maxBody bytes"))
+        }
+        out.addBytes(piece)
+    }
+    return Ok(Response(head.status, head.headers, out.toBytes(), c.trailers))
+}
+
+// A request under way on a connection of a pool. It belongs to the fiber
+// that opened it; closed before the response has ended, it closes the
+// connection too.
+pub class Call(
+    pool: Pool,
+    method: String,
+    url: String,
+    headers: Headers,
+    length: Int,
+    body: Channel<Bytes>,
+    replies: Channel<Reply>,
+    ticket: Ticket,
+    faked: Bool,
+) : Closeable {
+    var sent = false
+    var bodyEnded = false
+    var over = false
+    var head: Response? = null
+    // The request in its place, when it was sent once more.
+    var instead: Call? = null
+    // The trailers of the response, once it has ended.
+    pub var trailers: Headers = Headers()
+
+    // Send `data` as the next piece of the request's body. What the service
+    // no longer takes, having answered already, is dropped.
+    pub fun send(data: Bytes, within: Duration? = null): Result<Unit, HttpError> {
+        if data.isEmpty or faked or ticket.isRefused {
+            return Ok(Unit)
+        }
+        require(not bodyEnded, "the request's body has already ended")
+        sent = true
+        if within == null {
+            body.send(data)
+            return Ok(Unit)
+        }
+        let line = body
+        let done = timeout(within) {
+            line.send(data)
+            true
+        }
+        return if done == null { Err(late(within)) } else { Ok(Unit) }
+    }
+
+    // End the request's body.
+    pub fun finish() {
+        if not bodyEnded {
+            bodyEnded = true
+            body.close()
+        }
+    }
+
+    // The status and headers of the response, once they have come. It ends
+    // the request's body.
+    pub fun response(within: Duration? = null): Result<Response, HttpError> {
+        let again = instead
+        if again != null {
+            return again.response(within)
+        }
+        let known = head
+        if known != null {
+            return Ok(known)
+        }
+        finish()
+        match next(within) {
+            Ok(r) -> {
+                match r {
+                    Reply.Head(h) -> {
+                        let shown = Response(h.status, h.headers)
+                        head = shown
+                        return Ok(shown)
+                    }
+                    else -> return Err(HttpError(HttpErrorKind.Malformed, "the connection closed before a response"))
+                }
+            }
+            Err(e) -> {
+                // A kept connection that the service had closed.
+                if e.kind == HttpErrorKind.TimedOut or sent or length != 0 or not ticket.wasKept or not isRepeatable(method) {
+                    return Err(e)
+                }
+                let c = pool.begin(method, url, Url.parse(url)?, headers, 0, within, true)?
+                instead = c
+                return c.response(within)
+            }
+        }
+    }
+
+    // The next piece of the response's body, or null once it has ended.
+    pub fun receive(within: Duration? = null): Result<Bytes?, HttpError> {
+        response(within)?
+        let again = instead
+        if again != null {
+            let piece = again.receive(within)?
+            trailers = again.trailers
+            return Ok(piece)
+        }
+        while not over {
+            match next(within)? {
+                Reply.Piece(b) -> {
+                    if not b.isEmpty {
+                        return Ok(b)
+                    }
+                }
+                Reply.End(t) -> {
+                    over = true
+                    trailers = t
+                }
+                else -> {}
+            }
+        }
+        return Ok(null)
+    }
+
+    fun next(within: Duration?): Result<Reply, HttpError> {
+        let line = replies
+        let r = if within == null { line.receive() } else { timeout(within) { line.receive() } ?? return Err(late(within)) }
+        let reply = r ?? return Err(HttpError(HttpErrorKind.Network, "the connection has ended"))
+        match reply {
+            Reply.Broken(e) -> {
+                over = true
+                return Err(e)
+            }
+            else -> return Ok(reply)
+        }
+    }
+
+    fun late(limit: Duration): HttpError = HttpError(HttpErrorKind.TimedOut, "no response to $method $url within $limit")
+
+    pub fun close() {
+        instead?.close()
+        if over or faked {
+            finish()
+            return
+        }
+        ticket.leave()?.close()
+        finish()
+        // Until its fiber has seen it, which waits for room in here.
+        while true {
+            match replies.receive() {
+                Reply.End(_) -> break
+                Reply.Broken(_) -> break
+                null -> break
+                else -> {}
+            }
+        }
+        over = true
+    }
+}
+
+// Methods whose request may be sent twice (RFC 9110, 9.2.2).
+internal fun isRepeatable(method: String): Bool = ["GET", "HEAD", "PUT", "DELETE", "OPTIONS", "TRACE"].contains(method)
+
+// A connection and how requests are written on it.
+class Line(internal conn: Connection, internal tcp: TcpStream, internal wire: Wire, internal absolute: Bool, internal auth: String)
+
+fun connected(u: Url, tls: TlsConfig, proxy: Proxy): Result<Line, HttpError> {
+    let d = dial(u, tls, ["http/1.1"], proxy)?
+    let conn = Connection(d.tcp, d.secure)
+    return Ok(Line(conn, d.tcp, Wire(conn, 268435456), d.absolute, d.auth))
+}
+
+// A connection's fiber: its requests one after the other, until either
+// side closes it or it has been idle for too long.
+fun runConnection(first: Order, origin: String, id: Int, tls: TlsConfig, proxy: Proxy, idle: Idle, idleFor: Duration) {
+    var order = first
+    var line = match connected(order.url, tls, proxy) {
+        Ok(l) -> l
+        Err(e) -> {
+            order.replies.send(Reply.Broken(e))
+            return
+        }
+    }
+    let orders = Channel<Order>(1)
+    var reused = false
+    while true {
+        if not order.ticket.bind(line.tcp, reused) {
+            order.replies.send(Reply.Broken(HttpError(HttpErrorKind.Network, "the request was given up")))
+            break
+        }
+        order.replies.send(Reply.Begun)
+        let end = match carry(order, line) {
+            Ok(done) -> done
+            Err(e) -> {
+                order.replies.send(Reply.Broken(e))
+                break
+            }
+        }
+        // Idle before the answer has ended for its caller, whose next
+        // request then finds it.
+        let keeps = end.keeps and not line.wire.hasBuffered and idle.give(origin, id, orders)
+        order.replies.send(Reply.End(end.trailers))
+        if not keeps {
+            break
+        }
+        let since = Instant.now().nanos
+        var next: Order? = timeout(idleFor) { orders.receive() } ?? null
+        if next == null and not idle.withdraw(id) {
+            // Taken at that moment, or the pool has closed.
+            next = orders.receive()
+        }
+        order = next ?? break
+        reused = true
+        // After a while the service may have closed it: bytes, or their
+        // end, are there to read when it has.
+        let heard = if Instant.now().nanos - since > STALE { timeout(1ms) { line.wire.fill() } } else { null }
+        if heard != null {
+            line.conn.close()
+            line = match connected(order.url, tls, proxy) {
+                Ok(l) -> l
+                Err(e) -> {
+                    order.replies.send(Reply.Broken(e))
+                    return
+                }
+            }
+            reused = false
+        }
+    }
+    line.conn.close()
+}
+
+const STALE: Int = 1_000_000_000
+
+value Carried(keeps: Bool, trailers: Headers)
+
+// Send one request with its body as it comes, and give its response.
+fun carry(order: Order, line: Line): Result<Carried, HttpError> {
+    line.conn.write(requestHead(order.method, order.url, order.headers, order.length, line.absolute, line.auth))?
+    var sent = 0
+    var whole = true
+    while true {
+        let piece = order.body.receive() ?? break
+        if not whole {
+            continue
+        }
+        sent += piece.count
+        if order.length >= 0 and sent > order.length {
+            return Err(HttpError(HttpErrorKind.Malformed, "a body of more than the ${order.length} bytes announced"))
+        }
+        let out = ByteBuffer(piece.count + 16)
+        if order.length < 0 {
+            out.addText("${hexCount(piece.count)}\r\n")
+        }
+        out.addBytes(piece)
+        if order.length < 0 {
+            out.addText("\r\n")
+        }
+        if line.conn.write(out.toBytes()) is Err {
+            // It may have answered already, and want no more.
+            whole = false
+            order.ticket.refuse()
+        }
+    }
+    if order.ticket.isDropped {
+        return Err(HttpError(HttpErrorKind.Network, "the request was given up"))
+    }
+    if whole and order.length >= 0 and sent < order.length {
+        return Err(HttpError(HttpErrorKind.Malformed, "a body of $sent bytes, where ${order.length} were announced"))
+    }
+    if whole and order.length < 0 {
+        line.conn.write("0\r\n\r\n".bytes())?
+    }
+    let (status, headers, version) = responseHead(line.wire)?
+    if status == 101 {
+        return Err(HttpError(HttpErrorKind.Malformed, "the server changed protocols without being asked"))
+    }
+    order.replies.send(Reply.Head(Response(status, headers)))
+    let bodiless = order.method == "HEAD" or status == 204 or status == 304
+    let framing = if bodiless { 0 } else { framingOf(headers, -2)? }
+    let body = BodyReader(line.wire, framing)
+    while true {
+        let piece = body.next()? ?? break
+        if order.ticket.isDropped {
+            return Err(HttpError(HttpErrorKind.Network, "the request was given up"))
+        }
+        order.replies.send(Reply.Piece(piece))
+    }
+    let keeps = whole and framing != -2 and version != "HTTP/1.0" and not (headers.get("Connection") ?? "").lower().contains("close")
+    return Ok(Carried(keeps, body.trailers))
+}
+
+// The status, headers and version of the next final response, past those
+// that come before it (RFC 9110, 15.2).
+internal fun responseHead(wire: Wire): Result<(Int, Headers, String), HttpError> {
+    while true {
+        let line = wire.line()? ?? return Err(HttpError(HttpErrorKind.Malformed, "the connection closed before a response"))
+        let parts = line.split(" ")
+        let code = if parts.count >= 2 { parts[1].toInt() } else { null }
+        if not line.startsWith("HTTP/1.") or code == null {
+            return Err(HttpError(HttpErrorKind.Malformed, "the status line `$line`"))
+        }
+        let headers = wire.headers()?
+        if code >= 200 or code == 101 {
+            return Ok((code, headers, parts[0]))
+        }
+    }
+}
+
+// A request's first line and headers, for a body of `length` bytes, or in
+// chunks when it is -1; `upgrade` names the protocol to change to.
+internal fun requestHead(method: String, u: Url, headers: Headers, length: Int, absolute: Bool, auth: String, upgrade: String = ""): Bytes {
+    let standard = (u.scheme == "http" and u.port == 80) or (u.scheme == "https" and u.port == 443)
+    let host = if standard { u.host } else { "${u.host}:${u.port}" }
+    let out = StringBuilder()
+    out.append("$method ${if absolute { "${u.scheme}://$host${u.target}" } else { u.target }} HTTP/1.1\r\n")
+    if auth != "" {
+        out.append("Proxy-Authorization: $auth\r\n")
+    }
+    if not headers.contains("Host") {
+        out.append("Host: $host\r\n")
+    }
+    for h in headers.entries {
+        if not isFraming(h.name) {
+            out.append("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
+        }
+    }
+    if upgrade != "" {
+        out.append("Connection: Upgrade\r\nUpgrade: ${oneLine(upgrade)}\r\n")
+    } else if length < 0 {
+        out.append("Transfer-Encoding: chunked\r\n")
+    } else if length > 0 or method == "POST" or method == "PUT" or method == "PATCH" {
+        out.append("Content-Length: $length\r\n")
+    }
+    out.append("\r\n")
+    return out.build().bytes()
+}
+
+// A WebSocket passed on to another service (`tunnel`). It belongs to the
+// fiber that made it.
+pub class Tunnel(
+    // What the service answered instead of taking the socket (at most 1 MB
+    // of its body), which the client has not been sent; null when it took it.
+    pub let answer: Response?,
+    exchange: Exchange,
+    wire: Wire,
+    toService: Outlet?,
+    toClient: Outlet,
+    scope: TaskScope,
+) : Closeable {
+    // Carry the bytes of each side to the other, as they are, until one of
+    // them closes.
+    pub fun run() {
+        let to = toService ?? return
+        pour(wire, to)
+        close()
+    }
+
+    pub fun close() {
+        let to = toService
+        if to != null {
+            to.close()
+            toClient.close()
+        }
+        scope.close()
+    }
+}
+
+// Pass a request for a WebSocket on to the service at `url`, asked with
+// `headers`, within that time. When the service takes it, its answer has
+// gone to the client and `Tunnel.run` carries the rest. Only for a
+// WebSocket, over HTTP/1.1: another protocol would carry requests that
+// nothing here has looked at.
+pub fun tunnel(exchange: Exchange, url: String, headers: Headers, tls: TlsConfig = TlsConfig(), within: Duration = 30s): Result<Tunnel, HttpError> {
+    let direct = exchange.direct ?? return Err(HttpError(HttpErrorKind.Unsupported, "a WebSocket is passed on over HTTP/1.1"))
+    if not asksForSocket(exchange.request) {
+        return Err(HttpError(HttpErrorKind.Unsupported, "the request asks for no WebSocket"))
+    }
+    let u = Url.parse(url)?
+    let toClient = direct.conn.outlet()?
+    let extra = exchange.extra
+    let answers = Channel<Result<Joined, HttpError>>(1)
+    let ticket = Ticket()
+    let scope = TaskScope()
+    // That fiber reads the service, and the one that runs the tunnel reads
+    // the client.
+    scope.spawn { joinService(u, headers, tls, ticket, toClient, extra, answers) }
+    let answer: Result<Joined, HttpError>? = timeout(within) { answers.receive() } ?? null
+    if answer == null {
+        ticket.leave()?.close()
+        scope.close()
+        return Err(HttpError(HttpErrorKind.TimedOut, "no response to GET $url within $within"))
+    }
+    match answer {
+        Ok(j) -> {
+            if j.outlet != null {
+                exchange.taken()
+            }
+            return Ok(Tunnel(j.answer, exchange, direct.wire, j.outlet, toClient, scope))
+        }
+        Err(e) -> {
+            scope.close()
+            return Err(e)
+        }
+    }
+}
+
+// Whether a request asks for a WebSocket.
+pub fun asksForSocket(request: Request): Bool =
+    request.method == "GET" and (request.header("Upgrade") ?? "").lower() == "websocket" and request.header("Sec-WebSocket-Key") != null
+
+fun joinService(u: Url, headers: Headers, tls: TlsConfig, ticket: Ticket, toClient: Outlet, extra: Headers, answers: Channel<Result<Joined, HttpError>>) {
+    let line = match joining(u, headers, tls, ticket) {
+        Ok(l) -> l
+        Err(e) -> {
+            answers.send(Err(e))
+            return
+        }
+    }
+    match accepted(line, toClient, extra) {
+        Ok(joined) -> {
+            answers.send(Ok(joined))
+            if joined.outlet != null {
+                pour(line.wire, toClient)
+                toClient.close()
+            }
+        }
+        Err(e) -> answers.send(Err(e))
+    }
+    line.conn.close()
+}
+
+// The service's outlet once it has changed protocols, or its answer.
+value Joined(outlet: Outlet?, answer: Response?)
+
+fun joining(u: Url, headers: Headers, tls: TlsConfig, ticket: Ticket): Result<Line, HttpError> {
+    let d = dial(u, tls, ["http/1.1"], Proxy.fromEnvironment(), tunnel = true)?
+    let conn = Connection(d.tcp, d.secure)
+    if not ticket.bind(d.tcp, false) {
+        conn.close()
+        return Err(HttpError(HttpErrorKind.Network, "the request was given up"))
+    }
+    conn.write(requestHead("GET", u, headers.without("Upgrade"), 0, false, "", "websocket"))?
+    return Ok(Line(conn, d.tcp, Wire(conn, 1048576), false, ""))
+}
+
+fun accepted(line: Line, toClient: Outlet, extra: Headers): Result<Joined, HttpError> {
+    let (status, headers, _) = responseHead(line.wire)?
+    if status != 101 {
+        let body = line.wire.body(headers, status != 204 and status != 304)?
+        return Ok(Joined(null, Response(status, headers, body)))
+    }
+    let outlet = line.conn.outlet()?
+    let out = StringBuilder()
+    out.append("HTTP/1.1 101 Switching Protocols\r\n")
+    for h in withExtra(headers, extra).entries {
+        out.append("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
+    }
+    out.append("\r\n")
+    toClient.write(out.build().bytes())?
+    return Ok(Joined(outlet, null))
+}
+
+// What arrives on `from`, to `to`, until either ends.
+fun pour(from: Wire, to: Outlet) {
+    while true {
+        let got: Bytes? = from.some(PIECE).ok() ?? null
+        let piece = got ?? break
+        if to.write(piece) is Err {
+            break
+        }
+    }
+}
