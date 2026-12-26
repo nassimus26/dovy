@@ -369,7 +369,8 @@ type Headers = Map&lt;String, List&lt;String&gt;&gt;</code></pre></div>
 <ul>
 <li>An alias may take type parameters, <code>type Pair&lt;T&gt; = (T, T)</code>, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an <code>enum</code> or a <code>class</code>).</li>
 <li>Calling an alias of a type made by calling it makes that type: <code>Headers()</code> with <code>type Headers = Map&lt;String, List&lt;String&gt;&gt;</code> is an empty map.</li>
-<li>Status: implemented (<code>run/type_aliases.dovy</code>, <code>errors/type_aliases.dovy</code>).</li>
+<li>A static function is called through an alias, with the type arguments the alias gives: <code>Names.empty()</code> with <code>type Names = Stack&lt;String&gt;</code> is <code>Stack&lt;String&gt;.empty()</code>.</li>
+<li>Status: implemented (<code>run/type_aliases.dovy</code>, <code>run/alias_static.dovy</code>, <code>errors/type_aliases.dovy</code>).</li>
 </ul>
 <h2 id="213-generics">2.13 Generics</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Pair&lt;A, B&gt;(first: A, second: B)
