@@ -216,7 +216,8 @@ fn static_property_base(n: &SyntaxNode, props: &HashSet<String>) -> bool {
 
 /// The calls reflection answers on a type, `T.annotation<A>()`, and
 /// `T.construct(...)`, a call of its constructor.
-const META_CALLS: [&str; 5] = ["annotation", "implements", "construct", "fromText", "derives"];
+const META_CALLS: [&str; 9] =
+    ["annotation", "implements", "construct", "fromText", "derives", "hasCodec", "writeWith", "readWith", "codecShape"];
 
 /// Whether `n` is `T` in a call `T.name(...)` other than a reflection
 /// call: a static function of a bound of `T` (chapter 5.2).

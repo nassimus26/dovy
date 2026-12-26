@@ -1,0 +1,419 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The commands of a `.dovydb` step, one a line (`--` starts a comment, a
+// final `;` is allowed). Between brackets, what may be left out:
+//
+//     create collection notes
+//     create key space sessions [(ttl = 30min)]
+//     set ttl of sessions = 1h
+//     create [unique] index on notes (author.email)
+//     drop index on notes (title)
+//     rename field notes.body to text
+//     remove field notes.legacy
+//     default field notes.pinned = false
+//
+//     create vector index notes_embedding (dims = 384 [, metric = cosine, m = 16, ef = 64])
+//     rebuild vector index notes_embedding (dims = 384, metric = l2)
+//     create geo index shops_at [(encrypted = true, precision = 10)]
+//     rebuild geo index shops_at (encrypted = true)
+//     create shape index zones_area
+//
+//     create graph social
+//     create node type social.Person [(name, email)]
+//     create [unique] edge type social.KNOWS [from Person] [to Person] [(since)]
+//     drop node type social.Person
+//     drop edge type social.KNOWS
+//     rename node type social.Person to Human
+//     rename edge type social.KNOWS to FOLLOWS
+//
+//     create series metrics [(retention = 90d)]
+//     set retention of metrics = 30d
+//     create rollup on metrics (1h avg) [keep 365d]
+//     keep rollup on metrics (1h avg) for 730d
+//     drop rollup on metrics (1h avg)
+//
+//     drop collection | key space | vector index | geo index | shape index | graph | series NAME
+//
+// Indexes and the `field` commands work on collections and key spaces
+// alike. A length of time is a whole number and a unit (`90d`, `36h`,
+// `30min`); `0s` means for ever.
+
+import json
+import json.{JsonValue}
+import sql.{DbError, DbErrorKind}
+import dovydb.{spanIn}
+import dovydb_vectors.{VectorConfig, Metric, metricName}
+import dovydb_timeseries.{Rollup, aggregateNamed}
+import dovydb_graph.{NodeType, EdgeType}
+import migrate.{withoutSuffix, splitFirst}
+
+// One command of a `.dovydb` step.
+pub enum Command {
+    CreateCollection(name: String)
+    CreateKeySpace(name: String, ttl: Duration)
+    SetTtl(name: String, ttl: Duration)
+    CreateIndex(on: String, path: String, unique: Bool)
+    DropIndex(on: String, path: String)
+    RenameField(on: String, path: String, to: String)
+    RemoveField(on: String, path: String)
+    DefaultField(on: String, path: String, value: JsonValue)
+    CreateVectors(name: String, config: VectorConfig)
+    RebuildVectors(name: String, config: VectorConfig)
+    CreateGeo(name: String, encrypted: Bool, precision: Int)
+    RebuildGeo(name: String, encrypted: Bool, precision: Int)
+    CreateShapes(name: String)
+    CreateGraph(name: String)
+    DeclareNode(graph: String, type: NodeType)
+    DeclareEdge(graph: String, type: EdgeType)
+    ForgetNode(graph: String, label: String)
+    ForgetEdge(graph: String, type: String)
+    RenameNode(graph: String, label: String, to: String)
+    RenameEdge(graph: String, type: String, to: String)
+    CreateSeries(name: String, retention: Duration)
+    SetRetention(name: String, retention: Duration)
+    AddRollup(name: String, rollup: Rollup)
+    KeepRollup(name: String, rollup: Rollup)
+    DropRollup(name: String, rollup: String)
+    // `model` as the catalog names it.
+    Drop(name: String, model: String)
+
+    // The collection, key space, index, graph or store the command
+    // changes.
+    pub get target: String = match self {
+        Command.CreateCollection(n) -> n
+        Command.CreateKeySpace(n, _) -> n
+        Command.SetTtl(n, _) -> n
+        Command.CreateIndex(n, _, _) -> n
+        Command.DropIndex(n, _) -> n
+        Command.RenameField(n, _, _) -> n
+        Command.RemoveField(n, _) -> n
+        Command.DefaultField(n, _, _) -> n
+        Command.CreateVectors(n, _) -> n
+        Command.RebuildVectors(n, _) -> n
+        Command.CreateGeo(n, _, _) -> n
+        Command.RebuildGeo(n, _, _) -> n
+        Command.CreateShapes(n) -> n
+        Command.CreateGraph(n) -> n
+        Command.DeclareNode(n, _) -> n
+        Command.DeclareEdge(n, _) -> n
+        Command.ForgetNode(n, _) -> n
+        Command.ForgetEdge(n, _) -> n
+        Command.RenameNode(n, _, _) -> n
+        Command.RenameEdge(n, _, _) -> n
+        Command.CreateSeries(n, _) -> n
+        Command.SetRetention(n, _) -> n
+        Command.AddRollup(n, _) -> n
+        Command.KeepRollup(n, _) -> n
+        Command.DropRollup(n, _) -> n
+        Command.Drop(n, _) -> n
+    }
+}
+
+fun bad(line: String, why: String): DbError = DbError(DbErrorKind.Syntax, "`$line`: $why")
+
+// The commands of a step's text.
+pub fun commands(text: String): Result<List<Command>, DbError> {
+    var out: List<Command> = []
+    for raw in text.split("\n") {
+        var line = raw.trim()
+        let comment = splitFirst(line, "--")
+        if comment != null {
+            line = comment.0.trim()
+        }
+        line = withoutSuffix(line, ";").trim()
+        if line == "" {
+            continue
+        }
+        out.add(command(line)?)
+    }
+    return Ok(out)
+}
+
+// The words of a line, read in turn.
+class Words(line: String, words: List<String>) {
+    var at = 0
+
+    // Whether the next words are `text`'s, which are then passed.
+    internal fun take(text: String): Bool {
+        let wanted = text.split(" ")
+        for (i, w) in wanted.indexed() {
+            if at + i >= words.count or words[at + i].lower() != w {
+                return false
+            }
+        }
+        at += wanted.count
+        return true
+    }
+
+    internal fun next(what: String): Result<String, DbError> {
+        if at >= words.count or ["(", ")", ",", "="].contains(words[at]) {
+            return Err(bad(line, "expected $what${if at < words.count then ", not `${words[at]}`" else " at the end"}"))
+        }
+        at += 1
+        return Ok(words[at - 1])
+    }
+
+    internal fun need(text: String): Result<Unit, DbError> =
+        if take(text) then Ok(()) else Err(bad(line, "expected `$text`${if at < words.count then ", not `${words[at]}`" else " at the end"}"))
+
+    internal fun end<T>(value: T): Result<T, DbError> =
+        if at == words.count then Ok(value) else Err(bad(line, "`${words[at]}` is one word too many"))
+
+    // `graph.name`.
+    internal fun dotted(what: String): Result<(String, String), DbError> {
+        let w = next(what)?
+        return Ok(splitFirst(w, ".") ?? return Err(bad(line, "expected $what, not `$w`")))
+    }
+
+    internal fun time(): Result<Duration, DbError> {
+        let w = next("a length of time (`90d`)")?
+        return Ok(spanIn(w) ?? return Err(bad(line, "`$w` is not a length of time: write `90d`, `36h`, `30min`")))
+    }
+
+    // `(name = value, ...)`, or nothing; each name one of `known`.
+    internal fun options(known: List<String>): Result<Map<String, String>, DbError> {
+        var out: Map<String, String> = Map()
+        if not take("(") {
+            return Ok(out)
+        }
+        while true {
+            let name = (next("an option")?).lower()
+            if not known.contains(name) {
+                return Err(bad(line, "`$name` is not an option here: ${known.join(", ")}"))
+            }
+            need("=")?
+            out[name] = next("the value of `$name`")?
+            if not take(",") {
+                break
+            }
+        }
+        need(")")?
+        return Ok(out)
+    }
+
+    // `(a, b)`, or nothing.
+    internal fun names(): Result<List<String>, DbError> {
+        var out: List<String> = []
+        if not take("(") {
+            return Ok(out)
+        }
+        while true {
+            out.add(next("a property")?)
+            if not take(",") {
+                break
+            }
+        }
+        need(")")?
+        return Ok(out)
+    }
+
+    // `on NAME (1h avg)`.
+    internal fun rollup(): Result<(String, Rollup), DbError> {
+        need("on")?
+        let name = next("the series")?
+        need("(")?
+        let every = time()?
+        let by = next("an aggregate")?
+        need(")")?
+        let fn = aggregateNamed(by.lower()) ?? return Err(bad(line, "`$by` is not an aggregate: avg, min, max, sum, count, first, last"))
+        return Ok((name, Rollup(every, fn)))
+    }
+}
+
+fun whole(line: String, options: Map<String, String>, name: String, otherwise: Int): Result<Int, DbError> {
+    let text = options[name] ?? return Ok(otherwise)
+    return Ok(text.toInt() ?? return Err(bad(line, "`$name` is a whole number, not `$text`")))
+}
+
+fun vectorOptions(line: String, w: Words): Result<VectorConfig, DbError> {
+    let o = w.options(["dims", "metric", "m", "ef"])?
+    if o["dims"] == null {
+        return Err(bad(line, "a vector index needs its `dims`"))
+    }
+    let named = (o["metric"] ?? "cosine").lower()
+    let metric = [Metric.L2, Metric.Cosine, Metric.Dot].find { metricName(it) == named } ?? return Err(bad(line, "`$named` is not a metric: l2, cosine, dot"))
+    return Ok(VectorConfig(whole(line, o, "dims", 0)?, metric, whole(line, o, "m", 16)?, whole(line, o, "ef", 64)?))
+}
+
+fun geoOptions(line: String, w: Words): Result<(Bool, Int), DbError> {
+    let o = w.options(["encrypted", "precision"])?
+    let sealed = (o["encrypted"] ?? "false").lower()
+    if sealed != "true" and sealed != "false" {
+        return Err(bad(line, "`encrypted` is true or false"))
+    }
+    if o["precision"] != null and sealed == "false" {
+        return Err(bad(line, "`precision` is what an encrypted index tells of a place: a plain one keeps it whole"))
+    }
+    return Ok((sealed == "true", whole(line, o, "precision", 10)?))
+}
+
+fun command(line: String): Result<Command, DbError> {
+    // A value is JSON: read before the line is cut in words.
+    if line.lower().startsWith("default ") {
+        let (left, right) = splitFirst(line, "=") ?? return Err(bad(line, "expected `= JSON`"))
+        let w = Words(line, left.split(" ").filter { it != "" })
+        w.need("default field")?
+        let (c, path) = w.dotted("`collection.path`")?
+        let value = match json.parse(right.trim()) {
+            Ok(v) -> v
+            Err(e) -> return Err(bad(line, "the value is not JSON: ${e.message}"))
+        }
+        return w.end(Command.DefaultField(c, path, value))
+    }
+    var spaced = line
+    for mark in ["(", ")", ",", "="] {
+        spaced = spaced.replace(mark, " $mark ")
+    }
+    let w = Words(line, spaced.split(" ").filter { it != "" })
+    if w.take("create") {
+        return creating(line, w)
+    }
+    if w.take("rebuild vector index") {
+        let name = w.next("the index")?
+        return w.end(Command.RebuildVectors(name, vectorOptions(line, w)?))
+    }
+    if w.take("rebuild geo index") {
+        let name = w.next("the index")?
+        let (encrypted, precision) = geoOptions(line, w)?
+        return w.end(Command.RebuildGeo(name, encrypted, precision))
+    }
+    if w.take("drop index on") {
+        let c = w.next("a collection or a key space")?
+        w.need("(")?
+        let path = w.next("a path")?
+        w.need(")")?
+        return w.end(Command.DropIndex(c, path))
+    }
+    if w.take("drop node type") {
+        let (g, label) = w.dotted("`graph.Label`")?
+        return w.end(Command.ForgetNode(g, label))
+    }
+    if w.take("drop edge type") {
+        let (g, type) = w.dotted("`graph.TYPE`")?
+        return w.end(Command.ForgetEdge(g, type))
+    }
+    if w.take("drop rollup") {
+        let (name, r) = w.rollup()?
+        return w.end(Command.DropRollup(name, r.name))
+    }
+    if w.take("keep rollup") {
+        let (name, r) = w.rollup()?
+        w.need("for")?
+        let keep = w.time()?
+        return w.end(Command.KeepRollup(name, r.copy(keep = keep)))
+    }
+    if w.take("drop") {
+        for (words, model) in DROPPED {
+            if w.take(words) {
+                return w.end(Command.Drop(w.next("a name")?, model))
+            }
+        }
+    }
+    if w.take("set ttl of") {
+        let name = w.next("the key space")?
+        w.need("=")?
+        return w.end(Command.SetTtl(name, w.time()?))
+    }
+    if w.take("set retention of") {
+        let name = w.next("the series")?
+        w.need("=")?
+        return w.end(Command.SetRetention(name, w.time()?))
+    }
+    if w.take("rename field") {
+        let (c, path) = w.dotted("`collection.path`")?
+        w.need("to")?
+        let to = w.next("the new name")?
+        if to.contains(".") {
+            return Err(bad(line, "the new name is a name, not a path: the field stays where it is"))
+        }
+        return w.end(Command.RenameField(c, path, to))
+    }
+    if w.take("rename node type") {
+        let (g, label) = w.dotted("`graph.Label`")?
+        w.need("to")?
+        return w.end(Command.RenameNode(g, label, w.next("the new label")?))
+    }
+    if w.take("rename edge type") {
+        let (g, type) = w.dotted("`graph.TYPE`")?
+        w.need("to")?
+        return w.end(Command.RenameEdge(g, type, w.next("the new type")?))
+    }
+    if w.take("remove field") {
+        let (c, path) = w.dotted("`collection.path`")?
+        return w.end(Command.RemoveField(c, path))
+    }
+    return Err(unknown(line))
+}
+
+// The words of `drop`, and the model the catalog names.
+const DROPPED: List<(String, String)> = [
+    ("collection", "collection"),
+    ("key space", "key space"),
+    ("vector index", "vector index"),
+    ("geo index", "geo index"),
+    ("shape index", "shape index"),
+    ("graph", "graph"),
+    ("series", "time series"),
+]
+
+fun unknown(line: String): DbError =
+    bad(line, "not a command of a `.dovydb` step: create, drop, rebuild, rename, remove, default, set or keep, then what (collection, key space, index, field, vector index, geo index, shape index, graph, node type, edge type, series, rollup)")
+
+fun creating(line: String, w: Words): Result<Command, DbError> {
+    let unique = w.take("unique")
+    if w.take("index on") {
+        let c = w.next("a collection or a key space")?
+        w.need("(")?
+        let path = w.next("a path")?
+        w.need(")")?
+        return w.end(Command.CreateIndex(c, path, unique))
+    }
+    if w.take("edge type") {
+        let (g, type) = w.dotted("`graph.TYPE`")?
+        let from = if w.take("from") then w.next("a label")? else ""
+        let to = if w.take("to") then w.next("a label")? else ""
+        return w.end(Command.DeclareEdge(g, EdgeType(type, from, to, w.names()?, unique)))
+    }
+    if unique {
+        return Err(unknown(line))
+    }
+    if w.take("collection") {
+        return w.end(Command.CreateCollection(w.next("a name")?))
+    }
+    if w.take("key space") {
+        let name = w.next("a name")?
+        let ttl = (w.options(["ttl"])?)["ttl"] ?? "0s"
+        return w.end(Command.CreateKeySpace(name, spanIn(ttl) ?? return Err(bad(line, "`$ttl` is not a length of time"))))
+    }
+    if w.take("vector index") {
+        let name = w.next("a name")?
+        return w.end(Command.CreateVectors(name, vectorOptions(line, w)?))
+    }
+    if w.take("geo index") {
+        let name = w.next("a name")?
+        let (encrypted, precision) = geoOptions(line, w)?
+        return w.end(Command.CreateGeo(name, encrypted, precision))
+    }
+    if w.take("shape index") {
+        return w.end(Command.CreateShapes(w.next("a name")?))
+    }
+    if w.take("graph") {
+        return w.end(Command.CreateGraph(w.next("a name")?))
+    }
+    if w.take("node type") {
+        let (g, label) = w.dotted("`graph.Label`")?
+        return w.end(Command.DeclareNode(g, NodeType(label, w.names()?)))
+    }
+    if w.take("series") {
+        let name = w.next("a name")?
+        let kept = (w.options(["retention"])?)["retention"] ?? "0s"
+        return w.end(Command.CreateSeries(name, spanIn(kept) ?? return Err(bad(line, "`$kept` is not a length of time"))))
+    }
+    if w.take("rollup") {
+        let (name, r) = w.rollup()?
+        let keep = if w.take("keep") then w.time()? else 0s
+        return w.end(Command.AddRollup(name, r.copy(keep = keep)))
+    }
+    return Err(unknown(line))
+}

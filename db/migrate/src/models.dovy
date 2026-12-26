@@ -1,0 +1,468 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The models a program's types declare, to build them, to check them at
+// startup and to diff them into the next migration:
+//
+//     Models().add<Note>().add<Session>().add<Person>().add<Knows>().add<Cpu>()
+//
+// - `@Document("notes")`: a collection; `@Indexed` fields have an index.
+// - `@KeySpace("sessions", ttl = 30min)`: a key space; `@Indexed` too.
+// - `@Vector(dims = 384)` on a field of any stored type: the vector index
+//   `<store>_<field>`.
+// - `@GeoIndexed` on a `GeoPoint` or `Shape` field: the geo or shape index
+//   `<store>_<field>`.
+// - `@Node("Person", graph = "social")`: a node type, whose fields that are
+//   not nullable, its `@Id` apart, every node has.
+// - `@Edge("KNOWS", graph = "social", from = "Person", to = "Person")`: an
+//   edge type, the same.
+// - `@Series("metrics", retention = 90d, rollups = [Rollup(1h)])`: a store
+//   of time series.
+
+import sql.{DbError, DbErrorKind}
+import dovydb.{Kv, spanText}
+import dovydb_vectors.{VectorConfig, Metric, metricName}
+import dovydb_geo
+import dovydb_graph.{NodeType, EdgeType}
+import dovydb_timeseries.{Rollup, aggregateName}
+
+// A field of an `@Document` or `@KeySpace` type that has an index on its
+// path.
+pub annotation Indexed(unique: Bool = false) on Field
+
+// The key space a type's values are kept in, and how long they live; zero
+// is for ever.
+pub annotation KeySpace(name: String, ttl: Duration = 0s) on Type
+
+// A field whose vectors are searched by nearness, with an index's settings.
+pub annotation Vector(dims: Int, metric: Metric = Metric.Cosine, m: Int = 16, efConstruction: Int = 64) on Field
+
+// A field that holds a place (`GeoPoint`) or a `Shape` and has an index.
+// `encrypted` and `precision` are `createGeoIndex`'s, for places.
+pub annotation GeoIndexed(encrypted: Bool = false, precision: Int = 10) on Field
+
+// A type of the nodes of `graph`, by its label.
+pub annotation Node(label: String, graph: String) on Type
+
+// A type of the edges of `graph`, which go from nodes labelled `from` to
+// nodes labelled `to` (any when empty), and join two nodes once at most
+// when `unique`.
+pub annotation Edge(type: String, graph: String, from: String = "", to: String = "", unique: Bool = false) on Type
+
+// A store of time series, how long it keeps points (for ever when zero)
+// and what it rolls up.
+pub annotation Series(name: String, retention: Duration = 0s, rollups: List<Rollup> = []) on Type
+
+// One collection a type declares: its name and its indexes (path,
+// unique).
+pub value CollectionDef(pub name: String, pub indexes: List<(String, Bool)>)
+
+pub value KeySpaceDef(pub name: String, pub ttl: Duration, pub indexes: List<(String, Bool)>)
+
+pub value GeoDef(pub name: String, pub encrypted: Bool, pub precision: Int)
+
+pub value GraphDef(pub name: String, pub nodes: List<NodeType>, pub edges: List<EdgeType>)
+
+pub value SeriesDef(pub name: String, pub retention: Duration, pub rollups: List<Rollup>)
+
+// What the types declare: `Models().add<Note>().add<Person>()`.
+pub class Models() {
+    pub var defs: List<CollectionDef> = []
+    pub var keySpaces: List<KeySpaceDef> = []
+    pub var vectors: List<(String, VectorConfig)> = []
+    pub var places: List<GeoDef> = []
+    pub var shapes: List<String> = []
+    pub var graphs: List<GraphDef> = []
+    pub var stores: List<SeriesDef> = []
+
+    pub fun add<T>(): Models {
+        var known = false
+        // What the type's vector and geo indexes are named after.
+        var store = ""
+        var indexes: List<(String, Bool)> = []
+        var required: List<String> = []
+        comptime for f in T.fields {
+            comptime if f.annotation<Indexed>() != null {
+                indexes.add((f.name, f.annotation<Indexed>()?.unique ?? false))
+            }
+            comptime if not f.type.isNullable {
+                comptime if f.annotation<Id>() == null {
+                    required.add(f.name)
+                }
+            }
+        }
+        comptime if T.annotation<Table>() != null {
+            store = T.annotation<Table>()?.name ?? ""
+        }
+        comptime if T.annotation<Document>() != null {
+            store = T.annotation<Document>()?.name ?? ""
+            defs.add(CollectionDef(store, indexes))
+            known = true
+        }
+        comptime if T.annotation<KeySpace>() != null {
+            store = T.annotation<KeySpace>()?.name ?? ""
+            keySpaces.add(KeySpaceDef(store, T.annotation<KeySpace>()?.ttl ?? 0s, indexes))
+            known = true
+        }
+        comptime if T.annotation<Node>() != null {
+            let label = T.annotation<Node>()?.label ?? ""
+            let graph = T.annotation<Node>()?.graph ?? ""
+            store = "${graph}_$label"
+            inGraph(graph) { it.copy(nodes = with(it.nodes, [NodeType(label, required)])) }
+            known = true
+        }
+        comptime if T.annotation<Edge>() != null {
+            let type = T.annotation<Edge>()?.type ?? ""
+            let graph = T.annotation<Edge>()?.graph ?? ""
+            store = "${graph}_$type"
+            let declared = EdgeType(type, T.annotation<Edge>()?.from ?? "", T.annotation<Edge>()?.to ?? "", required, T.annotation<Edge>()?.unique ?? false)
+            inGraph(graph) { it.copy(edges = with(it.edges, [declared])) }
+            known = true
+        }
+        comptime if T.annotation<Series>() != null {
+            store = T.annotation<Series>()?.name ?? ""
+            stores.add(SeriesDef(store, T.annotation<Series>()?.retention ?? 0s, T.annotation<Series>()?.rollups ?? []))
+            known = true
+        }
+        comptime for f in T.fields {
+            comptime if f.annotation<Vector>() != null {
+                vectors.add(("${store}_${f.name}", VectorConfig(
+                    f.annotation<Vector>()?.dims ?? 0,
+                    f.annotation<Vector>()?.metric ?? Metric.Cosine,
+                    f.annotation<Vector>()?.m ?? 16,
+                    f.annotation<Vector>()?.efConstruction ?? 64,
+                )))
+                known = store != ""
+            }
+            comptime if f.annotation<GeoIndexed>() != null {
+                if f.type.name.contains("GeoPoint") {
+                    places.add(GeoDef("${store}_${f.name}", f.annotation<GeoIndexed>()?.encrypted ?? false, f.annotation<GeoIndexed>()?.precision ?? 10))
+                } else if f.type.name.contains("Shape") {
+                    shapes.add("${store}_${f.name}")
+                } else {
+                    fail("Models.add: the field `${f.name}` of ${T.name} is @GeoIndexed and holds neither a GeoPoint nor a Shape")
+                }
+                known = store != ""
+            }
+        }
+        if not known {
+            fail("Models.add: ${T.name} declares no model: it has none of @Document, @KeySpace, @Node, @Edge and @Series, nor a @Vector or @GeoIndexed field in a @Table")
+        }
+        return self
+    }
+
+    fun inGraph(name: String, change: (GraphDef) -> GraphDef) {
+        for (i, g) in graphs.indexed() {
+            if g.name == name {
+                graphs[i] = change(g)
+                return
+            }
+        }
+        graphs.add(change(GraphDef(name, [], [])))
+    }
+
+    // Every object the types declare, with the model the catalog names.
+    pub fun objects(): List<(String, String)> {
+        var out: List<(String, String)> = defs.map { (it.name, "collection") }
+        out = with(out, keySpaces.map { (it.name, "key space") })
+        out = with(out, vectors.map { (it.0, "vector index") })
+        out = with(out, places.map { (it.name, "geo index") })
+        out = with(out, shapes.map { (it, "shape index") })
+        out = with(out, graphs.map { (it.name, "graph") })
+        return with(out, stores.map { (it.name, "time series") })
+    }
+}
+
+fun with<T>(first: List<T>, more: List<T>): List<T> {
+    var out = first
+    out.addAll(more)
+    return out
+}
+
+// The types' models under the name they had when `@Document` was the only
+// one.
+pub fun Collections(): Models = Models()
+
+// One difference between the types and the database: what is wrong, the
+// commands that mend it, and those that undo them, in the order they run.
+// With no `up`, a person decides (`note` says what); `undone` is false when
+// the commands cannot be undone.
+value Change(problem: String, up: List<String>, down: List<String>, note: String = "", undone: Bool = true)
+
+class Compared(step: ModelStep) {
+    internal var changes: List<Change> = []
+
+    internal fun differs(problem: String, up: String, down: String) {
+        changes.add(Change(problem, [up], [down]))
+    }
+
+    internal fun replaced(problem: String, up: List<String>, down: List<String>) {
+        changes.add(Change(problem, up, down))
+    }
+
+    // What no type declares any more: said in the migration, never done,
+    // and nothing a program is stopped for.
+    internal fun undeclared(what: String, command: String) {
+        changes.add(Change("", [], [], "no type declares $what: $command"))
+    }
+
+    // Whether the object is there; another model's under its name fails.
+    internal fun has(name: String, model: String): Result<Bool, DbError> {
+        let entry = lifted(catalog().find(step.kv, name))? ?? return Ok(false)
+        if entry.model != model {
+            return Err(DbError(DbErrorKind.Schema, "`$name` is a ${entry.model}, not a $model"))
+        }
+        return Ok(true)
+    }
+
+    internal fun indexes(name: String, declared: List<(String, Bool)>, live: List<(String, Bool)>) {
+        for (path, unique) in declared {
+            let create = "create ${if unique then "unique " else ""}index on $name ($path)"
+            let drop = "drop index on $name ($path)"
+            let found = live.find { it.0 == path } ?? {
+                differs("index on `$name.$path` is missing", create, drop)
+                continue
+            }
+            if found.1 != unique {
+                let before = "create ${if unique then "" else "unique "}index on $name ($path)"
+                replaced("index on `$name.$path` is ${if unique then "not unique" else "unique"}, and the type says ${if unique then "unique" else "not unique"}", [drop, create], [drop, before])
+            }
+        }
+        for (path, _) in live {
+            if not declared.any({ it.0 == path }) {
+                undeclared("the index on $name ($path)", "drop index on $name ($path)")
+            }
+        }
+    }
+
+    internal fun collection(def: CollectionDef): Result<Unit, DbError> {
+        var live: List<(String, Bool)> = []
+        if has(def.name, "collection")? {
+            live = (lifted((step.collection(def.name)?).indexes(step.kv))?).map { (it.path, it.unique) }
+        } else {
+            differs("collection `${def.name}` is missing", "create collection ${def.name}", "drop collection ${def.name}")
+        }
+        indexes(def.name, def.indexes, live)
+        return Ok(())
+    }
+
+    internal fun keySpace(def: KeySpaceDef): Result<Unit, DbError> {
+        var live: List<(String, Bool)> = []
+        if has(def.name, "key space")? {
+            let s = step.keySpace(def.name)?
+            if s.ttl != def.ttl {
+                differs("the values of key space `${def.name}` live for ${lifetime(s.ttl)}, and the type says ${lifetime(def.ttl)}", "set ttl of ${def.name} = ${spanText(def.ttl)}", "set ttl of ${def.name} = ${spanText(s.ttl)}")
+            }
+            live = (lifted(s.indexes(step.kv))?).map { (it.path, it.unique) }
+        } else {
+            let ttl = if def.ttl.nanos == 0 then "" else " (ttl = ${spanText(def.ttl)})"
+            differs("key space `${def.name}` is missing", "create key space ${def.name}$ttl", "drop key space ${def.name}")
+        }
+        indexes(def.name, def.indexes, live)
+        return Ok(())
+    }
+
+    internal fun vector(name: String, config: VectorConfig): Result<Unit, DbError> {
+        if not has(name, "vector index")? {
+            differs("vector index `$name` is missing", "create vector index $name ${settings(config)}", "drop vector index $name")
+            return Ok(())
+        }
+        let index = step.vectorIndex(name)?
+        let live = index.config
+        if live == config {
+            return Ok(())
+        }
+        let problem = "vector index `$name` is ${settings(live)}, and the type says ${settings(config)}"
+        let up = "rebuild vector index $name ${settings(config)}"
+        let filled = lifted(index.count(step.kv))? > 0
+        if filled and (live.dims != config.dims or (live.metric == Metric.Cosine and config.metric != Metric.Cosine)) {
+            let why = if live.dims != config.dims then "its vectors have ${live.dims} dimensions" else "its vectors are normalized, for the cosine"
+            changes.add(Change(problem, [], [], "vector index $name needs its vectors embedded again ($why): write a code migration with `let m = models(db)?` and m.reembed(\"$name\", ${constructed(config)}) { id, payload -> ... }"))
+        } else if filled and live.metric != config.metric and config.metric == Metric.Cosine {
+            changes.add(Change(problem, [up], [], "the vectors of $name are normalized for the cosine: this cannot be undone", undone = false))
+        } else {
+            differs(problem, up, "rebuild vector index $name ${settings(live)}")
+        }
+        return Ok(())
+    }
+
+    internal fun place(def: GeoDef): Result<Unit, DbError> {
+        if not has(def.name, "geo index")? {
+            differs("geo index `${def.name}` is missing", "create geo index ${def.name}${sealing(def.encrypted, def.precision)}", "drop geo index ${def.name}")
+            return Ok(())
+        }
+        let live = lifted(dovydb_geo.geoIndex(catalog(), step.kv, def.name))?
+        if live.encrypted != def.encrypted or (def.encrypted and live.precision != def.precision) {
+            differs(
+                "geo index `${def.name}` is${sealed(live.encrypted, live.precision)}, and the type says${sealed(def.encrypted, def.precision)}",
+                "rebuild geo index ${def.name}${sealing(def.encrypted, def.precision)}",
+                "rebuild geo index ${def.name}${sealing(live.encrypted, live.precision)}",
+            )
+        }
+        return Ok(())
+    }
+
+    internal fun shape(name: String): Result<Unit, DbError> {
+        if not has(name, "shape index")? {
+            differs("shape index `$name` is missing", "create shape index $name", "drop shape index $name")
+        }
+        return Ok(())
+    }
+
+    internal fun graph(def: GraphDef): Result<Unit, DbError> {
+        var nodes: List<NodeType> = []
+        var edges: List<EdgeType> = []
+        if has(def.name, "graph")? {
+            let g = step.graph(def.name)?
+            nodes = g.nodeTypes
+            edges = g.edgeTypes
+        } else {
+            differs("graph `${def.name}` is missing", "create graph ${def.name}", "drop graph ${def.name}")
+        }
+        for n in def.nodes {
+            let live = nodes.find { it.label == n.label }
+            if live == null {
+                differs("node type `${def.name}.${n.label}` is missing", nodeText(def.name, n), "drop node type ${def.name}.${n.label}")
+            } else if not same(live.required, n.required) {
+                differs("node type `${def.name}.${n.label}` has ${listed(live.required)}, and the type says ${listed(n.required)}", nodeText(def.name, n), nodeText(def.name, live))
+            }
+        }
+        for e in def.edges {
+            let live = edges.find { it.type == e.type }
+            if live == null {
+                differs("edge type `${def.name}.${e.type}` is missing", edgeText(def.name, e), "drop edge type ${def.name}.${e.type}")
+            } else if live.from != e.from or live.to != e.to or live.unique != e.unique or not same(live.required, e.required) {
+                differs("edge type `${def.name}.${e.type}` is `${edgeText(def.name, live)}`, and the type says `${edgeText(def.name, e)}`", edgeText(def.name, e), edgeText(def.name, live))
+            }
+        }
+        for n in nodes {
+            if not def.nodes.any({ it.label == n.label }) {
+                undeclared("the node type ${def.name}.${n.label}", "drop node type ${def.name}.${n.label}")
+            }
+        }
+        for e in edges {
+            if not def.edges.any({ it.type == e.type }) {
+                undeclared("the edge type ${def.name}.${e.type}", "drop edge type ${def.name}.${e.type}")
+            }
+        }
+        return Ok(())
+    }
+
+    internal fun series(def: SeriesDef): Result<Unit, DbError> {
+        var live: List<Rollup> = []
+        if has(def.name, "time series")? {
+            let s = step.series(def.name)?
+            live = s.rollups
+            if s.retention != def.retention {
+                differs("series `${def.name}` keeps its points for ${lifetime(s.retention)}, and the type says ${lifetime(def.retention)}", "set retention of ${def.name} = ${spanText(def.retention)}", "set retention of ${def.name} = ${spanText(s.retention)}")
+            }
+        } else {
+            let kept = if def.retention.nanos == 0 then "" else " (retention = ${spanText(def.retention)})"
+            differs("series `${def.name}` is missing", "create series ${def.name}$kept", "drop series ${def.name}")
+        }
+        for r in def.rollups {
+            let named = "on ${def.name} (${spanText(r.every)} ${aggregateName(r.by)})"
+            let have = live.find { it.name == r.name }
+            if have == null {
+                let keep = if r.keep.nanos == 0 then "" else " keep ${spanText(r.keep)}"
+                differs("rollup ${r.name} of `${def.name}` is missing", "create rollup $named$keep", "drop rollup $named")
+            } else if have.keep != r.keep {
+                differs("rollup ${r.name} of `${def.name}` is kept for ${lifetime(have.keep)}, and the type says ${lifetime(r.keep)}", "keep rollup $named for ${spanText(r.keep)}", "keep rollup $named for ${spanText(have.keep)}")
+            }
+        }
+        for r in live {
+            if not def.rollups.any({ it.name == r.name }) {
+                undeclared("the rollup ${r.name} of ${def.name}", "drop rollup on ${def.name} (${spanText(r.every)} ${aggregateName(r.by)})")
+            }
+        }
+        return Ok(())
+    }
+}
+
+fun lifetime(d: Duration): String = if d.nanos == 0 then "ever" else spanText(d)
+
+fun settings(c: VectorConfig): String = "(dims = ${c.dims}, metric = ${metricName(c.metric)}, m = ${c.m}, ef = ${c.efConstruction})"
+
+fun constructed(c: VectorConfig): String {
+    let metric = match c.metric {
+        Metric.L2 -> "L2"
+        Metric.Cosine -> "Cosine"
+        Metric.Dot -> "Dot"
+    }
+    return "VectorConfig(${c.dims}, Metric.$metric, m = ${c.m}, efConstruction = ${c.efConstruction})"
+}
+
+fun sealing(encrypted: Bool, precision: Int): String = if encrypted then " (encrypted = true, precision = $precision)" else ""
+
+fun sealed(encrypted: Bool, precision: Int): String = if encrypted then " encrypted, to $precision bits" else " not encrypted"
+
+fun listed(names: List<String>): String = if names.isEmpty then "no required properties" else "the required properties ${names.join(", ")}"
+
+fun same(a: List<String>, b: List<String>): Bool = a.count == b.count and a.all({ b.contains(it) })
+
+fun nodeText(graph: String, n: NodeType): String = "create node type $graph.${n.label}${if n.required.isEmpty then "" else " (${n.required.join(", ")})"}"
+
+fun edgeText(graph: String, e: EdgeType): String {
+    let from = if e.from == "" then "" else " from ${e.from}"
+    let to = if e.to == "" then "" else " to ${e.to}"
+    return "create ${if e.unique then "unique " else ""}edge type $graph.${e.type}$from$to${if e.required.isEmpty then "" else " (${e.required.join(", ")})"}"
+}
+
+fun compared(kv: any Kv, types: Models): Result<List<Change>, DbError> {
+    let c = Compared(ModelStep(kv))
+    for d in types.defs {
+        c.collection(d)?
+    }
+    for d in types.keySpaces {
+        c.keySpace(d)?
+    }
+    for (name, config) in types.vectors {
+        c.vector(name, config)?
+    }
+    for d in types.places {
+        c.place(d)?
+    }
+    for name in types.shapes {
+        c.shape(name)?
+    }
+    for d in types.graphs {
+        c.graph(d)?
+    }
+    for d in types.stores {
+        c.series(d)?
+    }
+    return Ok(c.changes)
+}
+
+// The differences between what `types` declare and the database.
+pub fun modelsCheck(kv: any Kv, types: Models): Result<List<String>, DbError> =
+    Ok((compared(kv, types)?).filter({ it.problem != "" }).map { it.problem })
+
+// What a `.dovydb` migration needs to bring the database to `types`.
+pub value ModelDiff(
+    // Its commands, with a comment for what a person decides: an index, a
+    // type or a rollup no type declares any more, vectors to embed again.
+    pub up: List<String>,
+    // Those that undo them, newest first; empty when one cannot be undone.
+    pub down: List<String>,
+    // What only a code migration can do.
+    pub byHand: List<String>,
+)
+
+pub fun modelsDiff(kv: any Kv, types: Models): Result<ModelDiff, DbError> {
+    let changes = compared(kv, types)?
+    var up: List<String> = []
+    var down: List<String> = []
+    var byHand: List<String> = []
+    for c in changes {
+        if c.note != "" {
+            up.add("-- ${c.note}")
+        }
+        if c.up.isEmpty and c.problem != "" {
+            byHand.add(c.note)
+        }
+        up = with(up, c.up)
+        down = with(c.down, down)
+    }
+    return Ok(ModelDiff(up, if changes.all({ it.undone }) then down else [], byHand))
+}

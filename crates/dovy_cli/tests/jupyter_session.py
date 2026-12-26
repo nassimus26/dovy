@@ -18,11 +18,18 @@ import time
 import types
 
 sent = []
+# What to do once the running cell has printed `begun`, if anything. Not
+# after some time: compiling the cell takes seconds on a slow machine.
+once_begun = None
 
 
 class Wire:
     def send(self, stream, kind, content, parent=None, ident=None):
+        global once_begun
         sent.append((kind, content, parent))
+        if once_begun is not None and content.get("text") == "begun\n":
+            act, once_begun = once_begun, None
+            threading.Timer(0.3, act).start()
 
 
 class Kernel:
@@ -59,12 +66,16 @@ def new_kernel():
 kernel = new_kernel()
 
 
-def run(code, interrupt_after=None):
-    """The status of a cell and what it sent."""
+def interrupt():
+    os.kill(os.getpid(), signal.SIGINT)
+
+
+def run(code, begun=None):
+    """The status of a cell and what it sent; `begun` is called while it runs."""
+    global once_begun
     kernel.asked = {"cell": code}
     sent.clear()
-    if interrupt_after is not None:
-        threading.Timer(interrupt_after, lambda: os.kill(os.getpid(), signal.SIGINT)).start()
+    once_begun = begun
     reply = kernel.do_execute(code, False)
     return reply["status"], "".join(c["text"] for k, c, _ in sent if k == "stream")
 
@@ -132,7 +143,7 @@ expect("n = 100\ngrow()", "ok", "110\n")
 expect("import sync.{Atomic}\nlet ticks = Atomic(0)\nTaskScope.root.spawn {\n    while true {\n        ticks.update { t -> t + 1 }\n        sleep(1ms)\n    }\n}", "ok", "")
 expect("let seen = ticks.load()\nsleep(60ms)\nticks.load() > seen", "ok", "true\n")
 expect("TaskScope.root.after(100ms) { print(\"late\") }", "ok", "")
-deadline = time.time() + 10
+deadline = time.time() + 60
 while time.time() < deadline and not any(c.get("text") == "late\n" for _, c, _ in sent):
     time.sleep(0.02)
 assert any(c.get("text") == "late\n" for _, c, _ in sent), sent
@@ -169,25 +180,25 @@ expect("let w = match v {\n    is B -> \"is B\"\n    else -> \"is not\"\n}\n\"$w
 
 # An interrupt stops the cell and leaves the session.
 started = time.time()
-expect("sleep(60s)", "error", ["interrupted"], interrupt_after=1.5)
-assert time.time() - started < 30
+expect("print(\"begun\")\nsleep(600s)", "error", ["interrupted"], begun=interrupt)
+assert time.time() - started < 300
 expect("x", "ok", "41\n")
 
 # A cell that never waits is stopped with the process, which is said.
 module.PATIENCE = 0.5
-expect("var turns = 0\nwhile true {\n    turns += 1\n}", "error", ["its values and declarations are gone"], interrupt_after=1.5)
+endless = "print(\"begun\")\nvar turns = 0\nwhile true {\n    turns += 1\n}"
+expect(endless, "error", ["its values and declarations are gone"], begun=interrupt)
 expect("x", "error", ["cannot find `x`"])
 expect("let x = 1\nx", "ok", "1\n")
 
 # The process ends with its kernel, even in a cell that never waits: a
 # kernel that is killed only leaves a closed input behind.
 proc = kernel.session_process.proc
-late = threading.Timer(30, proc.kill)
+late = threading.Timer(300, proc.kill)
 late.start()
-threading.Timer(1.5, proc.stdin.close).start()
-expect("var turns = 0\nwhile true {\n    turns += 1\n}", "error", ["its values and declarations are gone"])
+expect(endless, "error", ["its values and declarations are gone"], begun=proc.stdin.close)
 late.cancel()
-assert proc.wait(5) == 0, f"the process outlived its kernel: {proc.returncode}"
+assert proc.wait(60) == 0, f"the process outlived its kernel: {proc.returncode}"
 
 # A restarted kernel starts afresh.
 kernel.do_shutdown(True)

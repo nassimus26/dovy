@@ -14,6 +14,16 @@
 // - `R/p/e/<edge>`: the edge's ends, type and properties.
 // - `R/p/o/<from>/<type>/<edge>`: the edge, from its start.
 // - `R/p/i/<to>/<type>/<edge>`: the edge, from its end.
+// - `R/p/u/<from>/<type>/<to>`: the one edge of a unique type there.
+//
+// A graph may declare types: what properties the nodes of a label have,
+// what labels an edge type joins, whether it joins two nodes once. They
+// are checked when a type is declared and on every write; labels and edge
+// types no one declared stay free. The declarations are the graph's
+// definition in the catalog, one a line:
+//
+//     node<tab>Person<tab>name,email
+//     edge<tab>KNOWS<tab>Person<tab>Person<tab>unique<tab>since
 //
 // Traversals: `neighbours` one step, `reachable` breadth first to a
 // depth, `shortestPath`, and `follow`, which follows a pattern of steps
@@ -43,6 +53,15 @@ pub class Step(
 
 // A path: its nodes, and the edges between them.
 pub value GraphPath(pub nodes: List<String>, pub edges: List<String>)
+
+// A declared label: each node with it has the properties `required`, none
+// of them null.
+pub value NodeType(pub label: String, pub required: List<String> = [])
+
+// A declared edge type: its edges start at a node labelled `from` and end
+// at one labelled `to` (any node when empty), have the properties
+// `required`, and join two nodes once at most when `unique`.
+pub value EdgeType(pub type: String, pub from: String = "", pub to: String = "", pub required: List<String> = [], pub unique: Bool = false)
 
 // The model, for the catalog.
 pub shared class Graphs() : DataModel {
@@ -76,8 +95,31 @@ pub fun graph(catalog: Catalog, kv: any Kv, name: String): Result<Graph, DbError
     if entry.model != "graph" {
         return Err(graphError("\"$name\" is not a graph", "42809"))
     }
-    return Ok(Graph(entry.name, entry.physical, EdgeIds()))
+    var nodeTypes = List<NodeType>()
+    var edgeTypes = List<EdgeType>()
+    for line in (entry.definition.decodeUtf8() ?? "").split("\n") {
+        let f = line.split("\t")
+        if f[0] == "node" and f.count == 3 {
+            nodeTypes.add(NodeType(f[1], listed(f[2])))
+        } else if f[0] == "edge" and f.count == 6 {
+            edgeTypes.add(EdgeType(f[1], f[2], f[3], listed(f[5]), f[4] == "unique"))
+        }
+    }
+    return Ok(Graph(entry.name, entry.physical, EdgeIds(), nodeTypes, edgeTypes))
 }
+
+internal fun listed(text: String): List<String> = if text == "" { [] } else { text.split(",") }
+
+internal fun checkName(name: String, what: String): Result<Unit, DbError> {
+    if name == "" or name.contains("/") or name.contains(",") or name.contains("\n") or name.contains("\t") {
+        return Err(graphError("a $what is a non-empty string without `/`, `,`, tabs or line breaks", "22023"))
+    }
+    return Ok(Unit)
+}
+
+// The first of `required` that `properties` has not, or has as null.
+internal fun lacking(required: List<String>, properties: JsonValue): String? =
+    required.find { (properties.get(it) ?? JsonValue.Null) == JsonValue.Null }
 
 // Ids for edges added without one.
 internal shared class EdgeIds() {
@@ -116,9 +158,183 @@ internal fun decodeEdge(id: String, raw: Bytes): GraphEdge {
     return GraphEdge(id, parts[0], parts[1], parts[2], json.parse(props).ok() ?? JsonValue.Null)
 }
 
-// A graph.
-pub value Graph(pub name: String, pub physical: String, internal ids: EdgeIds) {
+// A graph, with the types it declared when it was opened.
+pub value Graph(pub name: String, pub physical: String, internal ids: EdgeIds, pub nodeTypes: List<NodeType> = [], pub edgeTypes: List<EdgeType> = []) {
     internal fun key(text: String): Bytes = "R/$physical/$text".bytes()
+
+    internal fun edgeType(type: String): EdgeType? = edgeTypes.find { it.type == type }
+
+    // Keep these declarations.
+    internal fun declared(catalog: Catalog, kv: any Kv, nodeTypes: List<NodeType>, edgeTypes: List<EdgeType>): Result<Graph, DbError> {
+        var lines = List<String>()
+        for n in nodeTypes {
+            lines.add("node\t${n.label}\t${n.required.join(",")}")
+        }
+        for e in edgeTypes {
+            lines.add("edge\t${e.type}\t${e.from}\t${e.to}\t${if e.unique { "unique" } else { "" }}\t${e.required.join(",")}")
+        }
+        catalog.redefine(kv, name, lines.join("\n").bytes())?
+        return Ok(Graph(name, physical, ids, nodeTypes, edgeTypes))
+    }
+
+    // Every edge of `type`.
+    pub fun edgesOf(kv: any Kv, type: String): Result<List<GraphEdge>, DbError> {
+        let low = key("e/")
+        var out = List<GraphEdge>()
+        for (k, v) in kv.kvScan(low, after(low))? {
+            let e = decodeEdge(k.slice(low.count, k.count).decodeUtf8() ?? "", v)
+            if e.type == type {
+                out.add(e)
+            }
+        }
+        return Ok(out)
+    }
+
+    // Declare the label of `type`, in place of what was declared of it;
+    // fails with 23502, changing nothing, when a node with it lacks a
+    // property. The graph with it: a graph opened before keeps to what it
+    // knew.
+    pub fun declareNode(catalog: Catalog, kv: any Kv, type: NodeType): Result<Graph, DbError> {
+        checkName(type.label, "label")?
+        for p in type.required {
+            checkName(p, "property")?
+        }
+        for id in withLabel(kv, type.label)? {
+            let n = node(kv, id)? ?? continue
+            checkNode(type, n)?
+        }
+        var types = nodeTypes.filter { it.label != type.label }
+        types.add(type)
+        return declared(catalog, kv, types, edgeTypes)
+    }
+
+    // Declare an edge type, in place of what was declared of it; fails,
+    // changing nothing, when an edge of it does not fit: 23514 for the
+    // labels it joins, 23502 for a property, 23505 for a second edge
+    // between two nodes.
+    pub fun declareEdge(catalog: Catalog, kv: any Kv, type: EdgeType): Result<Graph, DbError> {
+        checkName(type.type, "edge type")?
+        for l in [type.from, type.to] {
+            if l != "" {
+                checkName(l, "label")?
+            }
+        }
+        for p in type.required {
+            checkName(p, "property")?
+        }
+        var pairs: Map<String, String> = Map()
+        for e in edgesOf(kv, type.type)? {
+            checkEdge(kv, type, e)?
+            let pair = "${e.from}/${e.type}/${e.to}"
+            if type.unique and pairs.containsKey(pair) {
+                return Err(second(e.from, e.type, e.to))
+            }
+            pairs[pair] = e.id
+        }
+        clearUnique(kv, type.type)?
+        if type.unique {
+            for (pair, id) in pairs {
+                kv.kvPut(key("u/$pair"), id.bytes())?
+            }
+        }
+        var types = edgeTypes.filter { it.type != type.type }
+        types.add(type)
+        return declared(catalog, kv, nodeTypes, types)
+    }
+
+    // Forget what was declared of `label`; its nodes stay.
+    pub fun forgetNode(catalog: Catalog, kv: any Kv, label: String): Result<Graph, DbError> {
+        if nodeTypes.all({ it.label != label }) {
+            return Err(graphError("node type \"$label\" of \"$name\" does not exist", "42704"))
+        }
+        return declared(catalog, kv, nodeTypes.filter { it.label != label }, edgeTypes)
+    }
+
+    // Forget what was declared of an edge type; its edges stay.
+    pub fun forgetEdge(catalog: Catalog, kv: any Kv, type: String): Result<Graph, DbError> {
+        if edgeType(type) == null {
+            return Err(graphError("edge type \"$type\" of \"$name\" does not exist", "42704"))
+        }
+        clearUnique(kv, type)?
+        return declared(catalog, kv, nodeTypes, edgeTypes.filter { it.type != type })
+    }
+
+    // Give the nodes labelled `label`, and what was declared with it, the
+    // label `to`.
+    pub fun renameLabel(catalog: Catalog, kv: any Kv, label: String, to: String): Result<Graph, DbError> {
+        checkName(to, "label")?
+        if nodeTypes.any({ it.label == to }) or not (withLabel(kv, to)?).isEmpty {
+            return Err(graphError("label \"$to\" of \"$name\" already exists", "42710"))
+        }
+        for id in withLabel(kv, label)? {
+            let n = node(kv, id)? ?? continue
+            kv.kvDelete(key("l/$label/$id"))?
+            kv.kvPut(key("l/$to/$id"), Bytes.empty())?
+            kv.kvPut(key("n/$id"), encodeNode(n.labels.map { if it == label { to } else { it } }, n.properties))?
+        }
+        fun named(l: String): String = if l == label { to } else { l }
+        return declared(
+            catalog,
+            kv,
+            nodeTypes.map { it.copy(label = named(it.label)) },
+            edgeTypes.map { it.copy(from = named(it.from), to = named(it.to)) },
+        )
+    }
+
+    // Give the edges of `type`, and what was declared of it, the type `to`.
+    pub fun renameEdgeType(catalog: Catalog, kv: any Kv, type: String, to: String): Result<Graph, DbError> {
+        checkName(to, "edge type")?
+        if edgeType(to) != null or not (edgesOf(kv, to)?).isEmpty {
+            return Err(graphError("edge type \"$to\" of \"$name\" already exists", "42710"))
+        }
+        let unique = edgeType(type)?.unique ?? false
+        clearUnique(kv, type)?
+        for e in edgesOf(kv, type)? {
+            removeEdge(kv, e.id)?
+            writeEdge(kv, e.copy(type = to), unique)?
+        }
+        return declared(catalog, kv, nodeTypes, edgeTypes.map { if it.type == type { it.copy(type = to) } else { it } })
+    }
+
+    internal fun clearUnique(kv: any Kv, type: String): Result<Unit, DbError> {
+        let low = key("u/")
+        for (k, _) in kv.kvScan(low, after(low))? {
+            let parts = (k.decodeUtf8() ?? "").split("/")
+            if parts[parts.count - 2] == type {
+                kv.kvDelete(k)?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    internal fun second(from: String, type: String, to: String): DbError =
+        graphError("$type joins two nodes once, and $from and $to twice", "23505")
+
+    internal fun checkNode(type: NodeType, n: GraphNode): Result<Unit, DbError> {
+        let missing = lacking(type.required, n.properties) ?? return Ok(Unit)
+        return Err(graphError("node ${n.id} is a ${type.label} and has no `$missing`", "23502"))
+    }
+
+    // Whether `e` is what `type` says, its uniqueness apart.
+    internal fun checkEdge(kv: any Kv, type: EdgeType, e: GraphEdge): Result<Unit, DbError> {
+        for (id, label, side) in [(e.from, type.from, "from"), (e.to, type.to, "to")] {
+            if label != "" and not ((node(kv, id)?)?.labels ?? []).contains(label) {
+                return Err(graphError("${type.type} goes $side a $label, and node $id is not one", "23514"))
+            }
+        }
+        let missing = lacking(type.required, e.properties) ?? return Ok(Unit)
+        return Err(graphError("edge ${e.id} is a ${type.type} and has no `$missing`", "23502"))
+    }
+
+    internal fun writeEdge(kv: any Kv, e: GraphEdge, unique: Bool): Result<Unit, DbError> {
+        kv.kvPut(key("e/${e.id}"), "${e.from}\n${e.type}\n${e.to}\n${e.properties.show()}".bytes())?
+        kv.kvPut(key("o/${e.from}/${e.type}/${e.id}"), e.to.bytes())?
+        kv.kvPut(key("i/${e.to}/${e.type}/${e.id}"), e.from.bytes())?
+        if unique {
+            kv.kvPut(key("u/${e.from}/${e.type}/${e.to}"), e.id.bytes())?
+        }
+        return Ok(Unit)
+    }
 
     // Add the node `id`, or replace its labels and properties.
     pub fun addNode(kv: any Kv, id: String, labels: List<String> = [], properties: JsonValue = JsonValue.Object([])): Result<Unit, DbError> {
@@ -128,8 +344,22 @@ pub value Graph(pub name: String, pub physical: String, internal ids: EdgeIds) {
                 return Err(graphError("a label is a non-empty string without `/`, `,` or line breaks", "22023"))
             }
         }
+        for t in nodeTypes {
+            if labels.contains(t.label) {
+                checkNode(t, GraphNode(id, labels, properties))?
+            }
+        }
         let old = node(kv, id)?
         if old != null {
+            // The edges at it may need a label it loses.
+            let lost = old.labels.filter { not labels.contains(it) }
+            if edgeTypes.any({ lost.contains(it.from) or lost.contains(it.to) }) {
+                for e in edges(kv, id, Direction.Both)? {
+                    let t = edgeType(e.type) ?? continue
+                    let needed = if e.from == id and lost.contains(t.from) { t.from } else if e.to == id and lost.contains(t.to) { t.to } else { continue }
+                    return Err(graphError("node $id has a ${e.type} edge, so it stays a $needed", "23514"))
+                }
+            }
             for l in old.labels {
                 kv.kvDelete(key("l/$l/$id"))?
             }
@@ -174,9 +404,15 @@ pub value Graph(pub name: String, pub physical: String, internal ids: EdgeIds) {
         if kv.kvGet(key("e/$edgeId"))? != null {
             return Err(graphError("edge \"$edgeId\" already exists", "23505"))
         }
-        kv.kvPut(key("e/$edgeId"), "$from\n$type\n$to\n${properties.show()}".bytes())?
-        kv.kvPut(key("o/$from/$type/$edgeId"), to.bytes())?
-        kv.kvPut(key("i/$to/$type/$edgeId"), from.bytes())?
+        let e = GraphEdge(edgeId, from, type, to, properties)
+        let t = edgeType(type)
+        if t != null {
+            checkEdge(kv, t, e)?
+            if t.unique and kv.kvGet(key("u/$from/$type/$to"))? != null {
+                return Err(second(from, type, to))
+            }
+        }
+        writeEdge(kv, e, t?.unique ?? false)?
         return Ok(edgeId)
     }
 
@@ -190,6 +426,9 @@ pub value Graph(pub name: String, pub physical: String, internal ids: EdgeIds) {
         kv.kvDelete(key("o/${e.from}/${e.type}/$id"))?
         kv.kvDelete(key("i/${e.to}/${e.type}/$id"))?
         kv.kvDelete(key("e/$id"))?
+        if edgeType(e.type)?.unique ?? false {
+            kv.kvDelete(key("u/${e.from}/${e.type}/${e.to}"))?
+        }
         return Ok(true)
     }
 

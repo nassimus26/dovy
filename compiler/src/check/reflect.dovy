@@ -5,7 +5,7 @@
 
 import syntax.{Kind, Tree}
 import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, sizeType, U64}
-import hir.{lastOfPath, FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace, placeInLayer, layerOf, WHOLE, placeOf}
+import hir.{lastOfPath, formatAt, FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace, placeInLayer, layerOf, WHOLE, placeOf}
 
 // Where an expansion was asked for: what reflection may see from there.
 internal value Site(internal pkg: Int, internal adt: Int, internal test: Bool)
@@ -1167,11 +1167,81 @@ extend BodyCk {
             error(start, "`skips` takes a format and a direction the compiler knows", end, "write `field.skips(Format.Json, Direction.Encode)`")
             return errorExpr(start, end)
         }
-        let used = ck.cx.skipOn(ck.declaring(meta.adt, meta.index), meta.index) ?? return self.boolExpr(false, start, end)
-        let on = used[used.count - 1]
-        let listed = used.take(used.count - 1)
-        let there = listed.count == 0 or format < formats.count and listed.contains(formats[format])
-        return self.boolExpr(there and (on == "null" or format <= formats.count and on == direction), start, end)
+        let owner = ck.declaring(meta.adt, meta.index)
+        let used = ck.cx.skipOn(owner, meta.index)
+        var out = false
+        if used != null {
+            let on = used[used.count - 1]
+            let listed = used.take(used.count - 1)
+            let there = listed.count == 0 or format < formats.count and listed.contains(formats[format])
+            out = there and (on == "null" or format <= formats.count and on == direction)
+        }
+        if out or format >= formats.count {
+            return self.boolExpr(out, start, end)
+        }
+        // The program's own rule of the field, which the compiler runs.
+        for u in program.annotations {
+            let include = program.annotationDefs[u.ann].include
+            if u.on != ON_FIELD or u.id != owner or u.index != meta.index or include < 0 {
+                continue
+            }
+            var given: List<Int> = []
+            for f in u.args {
+                given.add(self.annotationConstant(f, start, end))
+            }
+            for (of, name) in [("Format", formats[format]), ("Direction", direction)] {
+                let adt = ck.cx.preludeAdt(of)
+                let v = alloc(E_VARIANT, adtType(adt), start, end)
+                v.a = adt
+                v.b = self.variantNames(of).indexed().find { (_, v) -> v == name }?.0 ?? 0
+                given.add(body.exprs.count - 1)
+            }
+            let written = self.plainCall(include, given, BOOL, start, end)
+            let n = alloc(E_UNARY, BOOL, start, end)
+            n.a = written
+            n.b = U_NOT
+            return body.exprs.count - 1
+        }
+        return self.boolExpr(false, start, end)
+    }
+
+    // `m.hasCodec(F)`: whether the type or the field has a codec in the
+    // format at the place `F`, and the calls of it: `m.writeWith(F, x,
+    // out)`, `m.readWith(F, input)` and `m.codecShape(F)` (24.2).
+    internal fun reflectCodec(meta: Meta, name: String, args: List<Int>, start: Int, end: Int): Int {
+        let formats = self.variantNames("Format")
+        var given: List<Int> = []
+        for a in args {
+            let e = argExpr(a)
+            if e >= 0 and tree.child(a, Kind.NAME) < 0 {
+                given.add(e)
+            }
+        }
+        let place = if given.count > 0 then self.formatPlace(tree.textOf(given[0]), formats) else -1
+        let count = if name == "writeWith" then 3 else if name == "readWith" then 2 else 1
+        if place < 0 or given.count != count or args.count != count {
+            error(start, "`$name` takes a format the compiler knows, and what the codec writes or reads", end, "write `T.hasCodec(Format.Json)`, `T.writeWith(Format.Json, x, out)` or `T.readWith(Format.Json, input)`")
+            return errorExpr(start, end)
+        }
+        let isType = meta.kind == META_TYPE
+        let adt = if isType then types.adtOf(meta.owner) else ck.declaring(meta.adt, meta.index)
+        let found = if adt < 0 then null else ck.cx.codecOf(if isType then ON_ADT else ON_FIELD, adt, if isType then 0 else meta.index, formatAt(place, formats))
+        if name == "hasCodec" {
+            return self.boolExpr(found != null, start, end)
+        }
+        if found == null {
+            error(start, "`$name` is for what has a codec there", end, "ask first with `hasCodec`")
+            return errorExpr(start, end)
+        }
+        let f = if name == "writeWith" then found.write else if name == "readWith" then found.read else found.shape
+        var out: List<Int> = []
+        for (i, e) in given.drop(1).indexed() {
+            let want = program.funcs[f].params[i].ty
+            let x = expr(e, Expect(X_TY, want))
+            self.coerce(x, want)
+            out.add(x)
+        }
+        return self.plainCall(f, out, program.funcs[f].ret, start, end)
     }
 
     internal fun variantNames(name: String): List<String> {
@@ -1207,6 +1277,9 @@ extend BodyCk {
             }
             if meta.kind == META_TYPE and name == "fromText" {
                 return self.fromText(meta.owner, args, start, end)
+            }
+            if (meta.kind == META_TYPE or meta.kind == META_FIELD) and (name == "hasCodec" or name == "writeWith" or name == "readWith" or name == "codecShape") {
+                return self.reflectCodec(meta, name, args, start, end)
             }
             if name == "annotation" {
                 return self.reflectAnnotation(call, start, end)

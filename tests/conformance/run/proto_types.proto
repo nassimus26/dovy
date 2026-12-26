@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package shop.v1;
+
+message Order {
+  int64 id = 1;
+  int64 customer = 2;
+  repeated Line lines = 3;
+  optional Status status = 4;
+  optional string note = 5;
+  map<string, int64> tags = 6;
+  Payment payment = 7;
+  string price = 8;
+  repeated double weights = 9;
+  optional bool gift = 12;
+}
+
+message Line {
+  string sku = 1;
+  int32 quantity = 2;
+}
+
+enum Status {
+  STATUS_OPEN = 0;
+  STATUS_PAID = 1;
+  STATUS_CLOSED = 2;
+}
+
+message Payment {
+  message Later {}
+  message Card {
+    string number = 1;
+    uint32 month = 2;
+  }
+  oneof value {
+    Later later = 1;
+    int64 cash = 2;
+    Card card = 3;
+  }
+}

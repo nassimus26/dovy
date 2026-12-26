@@ -129,6 +129,8 @@ test "a failed document step leaves nothing behind" {
     t.rollback()
     // A command that is not one.
     write(dir, "0002_unique.dovydb", "create collection\n")
+    assert failure(e.migrator(dir = dir).migrate()).contains("`create collection`: expected a name at the end")
+    write(dir, "0002_unique.dovydb", "make collection notes\n")
     assert failure(e.migrator(dir = dir).migrate()).contains("not a command of a `.dovydb` step")
 }
 
@@ -144,7 +146,8 @@ test "the @Document types are checked at startup and diffed into a migration" {
     assert partly.contains("index on `notes.title` is not unique, and the type says unique"), partly
     assert partly.contains("index on `notes.author` is missing"), partly
     assert partly.contains("collection `tags` is missing"), partly
-    let (up, down) = need(e.diffCollections(types))
+    let d = need(e.diff(types))
+    let (up, down) = (d.up, d.down)
     assert up == [
         "drop index on notes (title)",
         "create unique index on notes (title)",

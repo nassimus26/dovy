@@ -6529,6 +6529,12 @@ pub enum Direction {
 /// that is not read must have a default.
 pub annotation Skip(formats: List<Format> = [], on: Direction? = null) on Field
 
+/// Declares an annotation of the program's own that says whether a field
+/// is written or read (24.2): its body holds `fun include(format: Format,
+/// direction: Direction): Bool`, which the compiler evaluates.
+pub trait FieldRule {
+}
+
 /// A null is left out rather than written as null, where names travel; on
 /// a type, for all its fields.
 pub annotation SkipNull on Field, Type

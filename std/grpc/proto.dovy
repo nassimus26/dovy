@@ -77,14 +77,14 @@ pub class ProtoWriter() {
     }
 
     pub fun float(field: Int, v: f64, always: Bool = false) {
-        if v != 0.0 or always {
+        if __f32Bits(f32(v)) != 0 or always {
             tag(field, FIXED32)
             out.addU32(__f32Bits(f32(v)) & 0xFFFFFFFF)
         }
     }
 
     pub fun double(field: Int, v: f64, always: Bool = false) {
-        if v != 0.0 or always {
+        if __f64Bits(v) != 0 or always {
             tag(field, FIXED64)
             out.addI64(__f64Bits(v))
         }
