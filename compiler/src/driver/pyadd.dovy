@@ -8,6 +8,7 @@
 import fs
 import os
 import toml
+import hir.{nativeKept, nativePackage, Native}
 import json.{JsonValue}
 
 const PY_VERSION: String = "import sys; print('%d.%d' % sys.version_info[:2])"
@@ -111,16 +112,35 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
         Ok(t) -> t
         Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
     }
+    let (name, asked) = pySpecOf(a)?
+    var offered = ""
+    if not a.noNative and a.git == null and a.index == null and a.extras.isEmpty {
+        let graph = resolveGraph(root, false, pyFetching(offline))?
+        let choices = nativeChoices(graph, 0)
+        let own = nativePackage(pyNormalize(name), choices)
+        if own != null and not nativeKept(choices, own) {
+            if not a.typed {
+                return pyAddNative(tomlPath, text, name, asked, own)
+            }
+            // Its typed binding is of the Python package.
+            a.noNative = true
+        }
+        // A package that says so itself is offered, not chosen.
+        for k in graph.packages[0].deps {
+            if offered == "" and graph.packages[k.1].manifest.provides.any({ g -> g.package == pyNormalize(name) }) {
+                offered = "\n  native   `native = \"${k.0}\"` on its line takes ${k.0}, which replaces it"
+            }
+        }
+    }
     let lockBefore = readLockOf(root)
     let said = match pyAddEntry(root, tomlPath, text, a, offline) {
-        Ok(s) -> s
+        Ok(s) -> "$s$offered"
         Err(e) -> {
             pyUndo(root, tomlPath, text, lockBefore)
             return Err(e)
         }
     }
     // The types: its own, else typeshed's when it has some.
-    let (name, _) = pySpecOf(a)?
     let binding = pyTypedBinding(name).ok()
     if a.typed and binding != null {
         return Ok("$said\n  types    $binding, Dovy's typed binding")
@@ -128,6 +148,36 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
     let types = pyTypesOf(root, tomlPath, name, a, offline)?
     let more = if binding == null then "" else "\n           `typed = true` on its line takes $binding, Dovy's typed binding, instead"
     return Ok("$said$types$more")
+}
+
+// The package `name` where a library of Dovy's own replaces it (15.10):
+// the entry that says so, and nothing installed.
+fun pyAddNative(tomlPath: String, text: String, name: String, asked: String, own: Native): Result<String, String> {
+    let taken = pyKeyOf(text, name)?
+    if taken != null {
+        return Err(pyAlready(taken))
+    }
+    var members: List<(String, String)> = []
+    if asked != "" {
+        members.add(("version", tomlString(asked)))
+    }
+    members.add(("native", tomlString(own.library)))
+    let entry = inlineTable(members)
+    let _ = pyEntryOf(name, entry)?
+    pyWrite(tomlPath, pyManifestWith(text, rsTomlKey(name), entry, null)?)?
+    return Ok("Added python $name, served by Dovy's own ${own.library}\n  native   ${own.facade}; the Python package is installed only for a name it lacks\n  use      import py \"${own.module}\"\n           `--no-native` takes the Python package instead")
+}
+
+fun pyAlready(key: String): String = "`$key` is already a Python dependency; remove it first with `dovy remove --python $key`"
+
+// An entry, checked as the manifest parser checks it.
+fun pyEntryOf(name: String, entry: String): Result<PyDep, String> {
+    let parsed = match toml.parse("x = $entry") {
+        Ok(t) -> t
+        Err(e) -> return Err(e.message)
+    }
+    let value = memberOf(tableOf(parsed) ?? return Err(UNREADABLE), "x") ?? return Err(UNREADABLE)
+    return parsePyDep(name, value)
 }
 
 // Where the types of the package `name`, just added, come from; its stubs
@@ -213,7 +263,7 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
     let (name, asked) = pySpecOf(a)?
     let taken = pyKeyOf(text, name)?
     if taken != null {
-        return Err("`$taken` is already a Python dependency; remove it first with `dovy remove --python $taken`")
+        return Err(pyAlready(taken))
     }
     if a.typed {
         let _ = pyTypedBinding(name)?
@@ -251,8 +301,11 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
             if a.typed {
                 members.add(("typed", "true"))
             }
+            if a.noNative {
+                members.add(("native", "false"))
+            }
             inlineTable(members)
-        } else if a.extras.isEmpty and a.index == null and not a.typed {
+        } else if a.extras.isEmpty and a.index == null and not a.typed and not a.noNative {
             tomlString(version)
         } else {
             var members = [("version", tomlString(version))]
@@ -266,17 +319,13 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
             if a.typed {
                 members.add(("typed", "true"))
             }
+            if a.noNative {
+                members.add(("native", "false"))
+            }
             inlineTable(members)
         }
     }
-    // The entry is checked as the manifest parser checks it.
-    let first = entry(if asked == "" then "*" else asked)
-    let parsed = match toml.parse("x = $first") {
-        Ok(t) -> t
-        Err(e) -> return Err(e.message)
-    }
-    let value = memberOf(tableOf(parsed) ?? return Err(UNREADABLE), "x") ?? return Err(UNREADABLE)
-    let dep = parsePyDep(name, value)?
+    let dep = pyEntryOf(name, entry(if asked == "" then "*" else asked))?
     let pinNow = not pyHasVersion(text)
     let newest = upToDots(STANDALONE_VERSIONS[0], 2)
     let edited = { version: String ->
@@ -404,7 +453,8 @@ pub fun removePythonDependency(start: String, name: String, offline: Bool): Resu
     }
     let had = pyLockedNames(root)?
     pyWrite(tomlPath, edited)?
-    let done = pyDropped(root, offline)
+    // With nothing installed, Dovy's own libraries served them all.
+    let done: Result<Unit, String> = if had.isEmpty then Ok(Unit) else pyDropped(root, offline)
     if done is Err {
         let _ = fs.writeText(tomlPath, text)
     }

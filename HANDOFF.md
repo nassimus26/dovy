@@ -3670,7 +3670,8 @@ that compares their dumps.
    `pygit.dovy` (`DOVY_UV=<uv>` runs their test through uv);
    `typed = true` is `typed_module` of `native.rs`. Tests:
    `selfhost_python`. `dovy add --c` is `cadd.rs` and `cadd.dovy`, tested
-   in `selfhost_cbuild`. What is left is in the roadmap row.
+   in `selfhost_cbuild`; the choice of Dovy's own library (15.10) is
+   `add_native` of `python.rs` and `pyAddNative`. What is left is in the roadmap row.
 
 19. **Dovy-AI: data science bindings, then `gpu`** (cloud thread, 20 Dec,
    the Rust lane's thread, branch `claude/upbeat-tesla-kdxfpj`; the

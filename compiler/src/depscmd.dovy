@@ -7,7 +7,7 @@
 import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeCDependency, removeDependency, removeGoDependency, removePythonDependency, removeRustDependency, runProjectPython, searchRegistry, vendorProject, AddRequest, publishProject, publishMaven, releaseProject}
 import fs
 
-const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features] | --python [--git URL] [--extras A,B] [--index URL] [--typed] | --c [--vcpkg | --git URL] [--header H]] [--offline]"
+const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go | --rust [--git URL] [--no-default-features] | --python [--git URL] [--extras A,B] [--index URL] [--typed] [--no-native] | --c [--vcpkg | --git URL] [--header H]] [--offline]"
 
 // Say what a command did on standard error, or why it failed: the exit
 // status.
@@ -57,6 +57,8 @@ internal fun addCommand(args: List<String>): Int {
             a.c = true
         } else if name == "--vcpkg" {
             a.vcpkg = true
+        } else if name == "--no-native" {
+            a.noNative = true
         } else if name == "--typed" {
             a.typed = true
         } else if name == "--no-default-features" {
@@ -127,9 +129,9 @@ internal fun addCommand(args: List<String>): Int {
         return misused("--rust adds a Rust crate; it goes with a crate name, --path or --git, --features and --no-default-features only", ADD_USAGE)
     }
     if a.python and (a.go or a.rust or (picks > 0 and a.git == null) or a.dir != null or a.registry != null or a.path != null or a.dev or a.optional or a.name != null or a.features.count > 0) {
-        return misused("--python adds a Python package; it goes with its name, --git, --extras, --index and --typed only", ADD_USAGE)
+        return misused("--python adds a Python package; it goes with its name, --git, --extras, --index, --typed and --no-native only", ADD_USAGE)
     }
-    if a.c and (a.go or a.rust or a.python or a.path != null or a.dir != null or a.registry != null or a.dev or a.optional or a.name != null or a.features.count > 0 or a.extras.count > 0 or a.index != null or a.typed) {
+    if a.c and (a.go or a.rust or a.python or a.path != null or a.dir != null or a.registry != null or a.dev or a.optional or a.name != null or a.features.count > 0 or a.extras.count > 0 or a.index != null or a.typed or a.noNative) {
         return misused("--c adds a C library; it goes with its name, --vcpkg, --git and --header only", ADD_USAGE)
     }
     if a.vcpkg and a.git != null {

@@ -300,6 +300,8 @@ pub class AddRequest {
     pub var index: String? = null
     // With Dovy's typed binding of it.
     pub var typed: Bool = false
+    // The Python package, even where a library of Dovy's own replaces it.
+    pub var noNative: Bool = false
     // A library of `[c-dependencies]` (15.2), maybe a port of vcpkg, and
     // the header to import when it is not named as the library.
     pub var c: Bool = false
@@ -595,8 +597,8 @@ pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<Strin
     if a.python or (a.repo ?? "").startsWith("py:") {
         return addPythonDependency(start, a, offline)
     }
-    if not a.extras.isEmpty or a.index != null or a.typed {
-        return Err("--extras, --index and --typed describe a Python package; add it with --python")
+    if not a.extras.isEmpty or a.index != null or a.typed or a.noNative {
+        return Err("--extras, --index, --typed and --no-native describe a Python package; add it with --python")
     }
     let root = findRoot(start)?
     let tomlPath = joinPath(root, "dovy.toml")

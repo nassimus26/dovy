@@ -704,6 +704,16 @@ python = { package = "python-slugify", module = "slugify", facade = "compat" }
 
 A project that depends on `slugs` then writes `python-slugify = { version = ">=8", native = "slugs" }`, and its `import py "slugify"` is `slugs.compat`.
 
+`dovy add --python` writes this for you, and installs nothing:
+
+```text
+$ dovy add --python scikit-learn
+Added python scikit-learn, served by Dovy's own learn
+  native   learn.compat.sklearn; the Python package is installed only for a name it lacks
+  use      import py "sklearn"
+           `--no-native` takes the Python package instead
+```
+
 With `native = false` a package stays in Python. `dovy tree --native` shows what goes where:
 
 ```

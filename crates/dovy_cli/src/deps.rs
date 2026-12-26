@@ -81,11 +81,15 @@ pub struct AddArgs {
     /// such as `python.numpy`.
     #[arg(long)]
     pub typed: bool,
+    /// For `--python`: the Python package even where a library of Dovy's
+    /// own replaces it (chapter 15.10): `native = false`.
+    #[arg(long)]
+    pub no_native: bool,
     /// A C library, for `import c` (chapter 15.2): `dovy add --c sqlite3`
     /// (or `dovy add c:sqlite3`) for an installed one, `--vcpkg`, Conan's
     /// `zstd/1.5.6`, or `--git URL` for one that `dovy` builds. It goes
     /// into `[c-dependencies]`.
-    #[arg(long, conflicts_with_all = ["go", "rust", "python", "path", "dir", "registry", "dev", "optional", "name", "features", "extras", "index", "typed"])]
+    #[arg(long, conflicts_with_all = ["go", "rust", "python", "path", "dir", "registry", "dev", "optional", "name", "features", "extras", "index", "typed", "no_native"])]
     pub c: bool,
     /// For `--c`: the vcpkg port of that name.
     #[arg(long, conflicts_with = "git")]
@@ -187,12 +191,13 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
             branch: args.branch.clone(),
             rev: args.rev.clone(),
             typed: args.typed,
+            no_native: args.no_native,
         };
         eprintln!("{}", crate::python::add(&root()?, &a, offline)?);
         return Ok(());
     }
-    if !args.extras.is_empty() || args.index.is_some() || args.typed {
-        return Err("--extras, --index and --typed describe a Python package; add it with --python".into());
+    if !args.extras.is_empty() || args.index.is_some() || args.typed || args.no_native {
+        return Err("--extras, --index, --typed and --no-native describe a Python package; add it with --python".into());
     }
     let root = root()?;
     let mut doc = read_doc(&root)?;

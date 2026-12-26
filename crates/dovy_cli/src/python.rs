@@ -470,7 +470,7 @@ pub fn run(root: &Path, args: &[String], offline: bool) -> Result<i32, String> {
 }
 
 /// What `dovy add --python` is given.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct AddPython {
     /// `pandas`, `pandas@2.2` or `pandas>=2.2,<3`.
     pub spec: String,
@@ -483,6 +483,8 @@ pub struct AddPython {
     pub rev: Option<String>,
     /// With Dovy's typed binding of it.
     pub typed: bool,
+    /// The Python package, even where a library of Dovy's own replaces it.
+    pub no_native: bool,
 }
 
 /// The modules the installed package `name` gives, by the files it
@@ -511,6 +513,30 @@ fn usual_name(module: &str) -> Option<&'static str> {
 pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> {
     let toml_path = root.join("dovy.toml");
     let before = std::fs::read_to_string(&toml_path).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    let (name, asked) = spec_of(&a.spec);
+    let mut offered = String::new();
+    let mut a = a.clone();
+    if !a.no_native && a.git.is_none() && a.index.is_none() && a.extras.is_empty() {
+        let graph = crate::project::graph(root, &DepOptions { offline, ..Default::default() })?;
+        let choices = native_choices(&graph, 0);
+        let own =
+            dovy_hir::native::of_package(&py_name(name), &choices).filter(|n| !dovy_hir::native::kept(&choices, n));
+        match own {
+            // Its typed binding is of the Python package.
+            Some(_) if a.typed => a.no_native = true,
+            Some(own) => return add_native(&toml_path, &before, name, &asked, &own),
+            None => {}
+        }
+        // A package that says so itself is offered, not chosen.
+        let found = graph.packages[0]
+            .deps
+            .iter()
+            .find(|(_, at)| graph.packages[*at].manifest.provides.iter().any(|g| g.package == py_name(name)));
+        if let Some((key, _)) = found {
+            offered = format!("\n  native   `native = \"{key}\"` on its line takes {key}, which replaces it");
+        }
+    }
+    let a = &a;
     let lock_before = crate::lockfile::read(root);
     let undo = |toml: &str, lock: &Option<String>| {
         let _ = std::fs::write(&toml_path, toml);
@@ -527,8 +553,9 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
             return Err(e);
         }
     };
+    said.push_str(&offered);
     // The types: its own, else typeshed's when it has some.
-    let name = a.spec.split(|c: char| "@<>=!~ ".contains(c)).next().unwrap_or("").to_string();
+    let name = name.to_string();
     let binding = typed_binding(&name).ok();
     if let Some((_, own)) = binding.filter(|_| a.typed) {
         said.push_str(&format!("\n  types    {own}, Dovy's typed binding"));
@@ -564,19 +591,59 @@ pub fn add(root: &Path, a: &AddPython, offline: bool) -> Result<String, String> 
     Ok(said)
 }
 
+/// `pandas@2.2` or `pandas>=2`: the name, and the requirement.
+fn spec_of(spec: &str) -> (&str, String) {
+    let at = spec.find(|c: char| "@<>=!~ ".contains(c)).unwrap_or(spec.len());
+    let (name, rest) = spec.split_at(at);
+    (name, rest.strip_prefix('@').unwrap_or(rest).trim().to_string())
+}
+
+/// The package `name` where a library of Dovy's own replaces it (15.10):
+/// the entry that says so, and nothing installed.
+fn add_native(
+    toml_path: &Path,
+    before: &str,
+    name: &str,
+    asked: &str,
+    own: &dovy_hir::native::Native,
+) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
+    let table = doc
+        .entry("python-dependencies")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .ok_or("[python-dependencies] in dovy.toml is not a table")?;
+    if let Some(key) = table.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == py_name(name)) {
+        return Err(already(&key));
+    }
+    let mut t = toml_edit::InlineTable::new();
+    if !asked.is_empty() {
+        t.insert("version", asked.into());
+    }
+    t.insert("native", own.library.into());
+    let check: toml::Table = format!("x = {t}").parse().map_err(|e| format!("{e}"))?;
+    dovy_pkg::manifest::parse_py_dep(name, &check["x"])?;
+    table.insert(name, toml_edit::value(t));
+    std::fs::write(toml_path, doc.to_string()).map_err(|e| format!("cannot write dovy.toml: {e}"))?;
+    Ok(format!(
+        "Added python {name}, served by Dovy's own {}\n  native   {}; the Python package is installed only for a name it lacks\n  use      import py \"{}\"\n           `--no-native` takes the Python package instead",
+        own.library, own.facade, own.module
+    ))
+}
+
+fn already(key: &str) -> String {
+    format!("`{key}` is already a Python dependency; remove it first with `dovy remove --python {key}`")
+}
+
 fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<String, String> {
     let toml_path = root.join("dovy.toml");
     let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
-    let at = a.spec.find(|c: char| "@<>=!~ ".contains(c)).unwrap_or(a.spec.len());
-    let (name, rest) = a.spec.split_at(at);
-    let asked = rest.strip_prefix('@').unwrap_or(rest).trim().to_string();
+    let (name, asked) = spec_of(&a.spec);
     let taken = |t: &toml_edit::Item| {
         t.as_table_like().and_then(|t| t.iter().map(|(k, _)| k.to_string()).find(|k| py_name(k) == py_name(name)))
     };
     if let Some(key) = doc.get("python-dependencies").and_then(taken) {
-        return Err(format!(
-            "`{key}` is already a Python dependency; remove it first with `dovy remove --python {key}`"
-        ));
+        return Err(already(&key));
     }
     if a.typed {
         typed_binding(name)?;
@@ -606,9 +673,12 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
             if a.typed {
                 t.insert("typed", true.into());
             }
+            if a.no_native {
+                t.insert("native", false.into());
+            }
             return toml_edit::value(t);
         }
-        if a.extras.is_empty() && a.index.is_none() && !a.typed {
+        if a.extras.is_empty() && a.index.is_none() && !a.typed && !a.no_native {
             return toml_edit::value(version);
         }
         let mut t = toml_edit::InlineTable::new();
@@ -621,6 +691,9 @@ fn add_entry(root: &Path, before: &str, a: &AddPython, offline: bool) -> Result<
         }
         if a.typed {
             t.insert("typed", true.into());
+        }
+        if a.no_native {
+            t.insert("native", false.into());
         }
         toml_edit::value(t)
     };
@@ -730,6 +803,10 @@ pub fn remove(root: &Path, name: &str, offline: bool) -> Result<String, String> 
     std::fs::write(&toml_path, doc.to_string()).map_err(|e| format!("cannot write dovy.toml: {e}"))?;
     let opts = DepOptions { offline, ..Default::default() };
     let done = crate::project::graph(root, &opts).and_then(|graph| {
+        if had.is_empty() {
+            // Nothing was installed: Dovy's own libraries served them all.
+            return Ok(());
+        }
         if requirements(&graph).is_empty() {
             // Nothing is asked for: the lock file and the environment hold
             // no package any more.

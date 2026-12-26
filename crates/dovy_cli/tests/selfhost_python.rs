@@ -370,6 +370,32 @@ fn both_compilers_add_and_remove_a_python_package() {
         assert!(removed.status.success(), "{name}: {}", text(&removed));
         assert!(!state().1.contains("greet"), "{name}: {}", state().1);
         seen.push((text(&removed), state()));
+        // A package that a library of Dovy's own replaces (15.10): the entry
+        // says so, and nothing is fetched, in or out.
+        let bare = state();
+        for (spec, line) in [
+            ("scikit-learn>=1.5", "scikit-learn = { version = \">=1.5\", native = \"learn\" }"),
+            ("requests", "requests = { native = \"http\" }"),
+        ] {
+            let served = run(&["add", "--python", spec]);
+            assert!(served.status.success(), "{name}: {}", text(&served));
+            assert!(state().0.contains(line), "{name}: {}", state().0);
+            assert_eq!(state().1, bare.1, "{name}");
+            seen.push((text(&served), state()));
+        }
+        assert!(run(&["tree", "--native"]).status.success(), "{name}");
+        assert!(!run(&["add", "--python", "requests"]).status.success(), "{name}");
+        for package in ["scikit-learn", "requests"] {
+            let gone = run(&["remove", "--python", package]);
+            assert!(gone.status.success(), "{name}: {}", text(&gone));
+            seen.push((text(&gone), state()));
+        }
+        assert_eq!(state().1, bare.1, "{name}");
+        // Nor when asked for by itself, with `--no-native`: the package is
+        // looked for, and is not in this index.
+        let python = run(&["add", "--python", "requests", "--no-native", "--index", &index]);
+        assert!(!python.status.success(), "{name}");
+        seen.push((String::new(), state()));
         all.push(seen);
     }
     assert_eq!(all[0], all[1]);
