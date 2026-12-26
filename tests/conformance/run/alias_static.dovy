@@ -1,0 +1,38 @@
+// A static function is called through a type alias, with the type
+// arguments the alias gives (chapter 2.12).
+
+class Stack<T>() {
+    var items: List<T> = []
+
+    pub static fun of(items: List<T>): Stack<T> {
+        let s = Stack<T>()
+        s.items = items
+        return s
+    }
+
+    pub static fun empty(): Stack<T> = Stack<T>()
+
+    pub fun push(x: T): Int {
+        items.add(x)
+        return items.count
+    }
+}
+
+enum Shade {
+    Light
+    Dark
+
+    pub static fun parse(text: String): Shade = if text == "dark" then Shade.Dark else Shade.Light
+}
+
+type Names = Stack<String>
+type Tint = Shade
+
+fun main() {
+    let names = Names.empty()
+    print(names.push("ada"))
+    let same: Stack<String> = names
+    print(same.push("alan"))
+    print(Names.of(["x", "y"]).push("z"))
+    print(Tint.parse("dark") == Shade.Dark)
+}
