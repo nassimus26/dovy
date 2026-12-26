@@ -305,6 +305,272 @@ fn python_dependencies_make_the_same_environment() {
     }
 }
 
+/// `add --python` and `remove --python`, by both compilers from the same
+/// project: what they say, `dovy.toml` and `dovy.lock`; then the project's
+/// own interpreter with `python`.
+#[test]
+fn both_compilers_add_and_remove_a_python_package() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = paths::real(tmp.path());
+    let exe = dovyc(&dir);
+    let made =
+        Command::new(interpreter()).arg("-I").arg("-c").arg(MAKE_WHEEL).arg(dir.join("wheels")).status().unwrap();
+    assert!(made.success());
+    let index = format!("file://{}", dir.join("wheels/greet").display());
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[python]\nversion = \"system\"\n";
+    let mut all = Vec::new();
+    for (name, program) in [("rust", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovy", exe)] {
+        let project = dir.join(name).join("app");
+        write(&project.join("dovy.toml"), manifest);
+        write(&project.join("src/main.dovy"), "fun main() {\n    print(1)\n}\n");
+        write(&project.join("python/own.py"), "WORD = 'mine'\n");
+        let run = |args: &[&str]| {
+            Command::new(&program)
+                .args(args)
+                .current_dir(&project)
+                .env("PWD", &project)
+                .env("DOVY_HOME", dir.join("home"))
+                .env("PYTHONPATH", "/nowhere")
+                .output()
+                .unwrap()
+        };
+        let state = || {
+            let read = |f: &str| std::fs::read_to_string(project.join(f)).unwrap_or_default();
+            (read("dovy.toml"), read("dovy.lock"))
+        };
+        let mut seen = Vec::new();
+        let added = run(&["add", "--python", "Greet", "--index", &index]);
+        assert!(added.status.success(), "{name}: {}", text(&added));
+        assert!(text(&added).contains("use      import py \"greet\""), "{name}: {}", text(&added));
+        assert!(state().0.contains("version = \">=1.0\""), "{name}: {}", state().0);
+        seen.push((text(&added), state()));
+        // The lock file already answers the entry `add` wrote.
+        let code = "import greet, own, sys; print(greet.hello(own.WORD)); print('/nowhere' in sys.path); sys.exit(3)";
+        let ran = run(&["python", "-c", code]);
+        assert_eq!(ran.status.code(), Some(3), "{name}: {}", text(&ran));
+        assert_eq!(text(&ran), "hello mine\nFalse\n", "{name}");
+        assert_eq!(state(), seen[0].1, "{name}");
+        // Twice, a package that is not there, and options of others: the
+        // project stays as it was.
+        for args in [
+            &["add", "--python", "greet"][..],
+            &["add", "py:missing@2.0", "--index", &index],
+            &["add", "json", "--extras", "a"],
+            &["remove", "--python", "missing"],
+        ] {
+            let failed = run(args);
+            assert!(!failed.status.success(), "{name}: {args:?}");
+            assert_eq!(state(), seen[0].1, "{name}: {args:?}");
+            seen.push((message(&failed), state()));
+        }
+        let removed = run(&["remove", "--python", "greet"]);
+        assert!(removed.status.success(), "{name}: {}", text(&removed));
+        assert!(!state().1.contains("greet"), "{name}: {}", state().1);
+        seen.push((text(&removed), state()));
+        all.push(seen);
+    }
+    assert_eq!(all[0], all[1]);
+}
+
+/// Four packages and two of types: `shapes` has `py.typed`, `plain` only
+/// annotations, `bare` nothing but typeshed's stubs, and what is published
+/// as the types of `loud` would run code.
+const MAKE_TYPED: &str = r#"import zipfile, os, hashlib, base64, sys
+root = sys.argv[1]
+os.makedirs(root, exist_ok=True)
+SHAPES = """from .parts import Shape as _Shape, area
+from .parts import *
+from . import parts
+VERSION: str = "2"
+
+class Square(_Shape):
+    side: int
+
+    def __init__(self, side: int, name: str = "square") -> None:
+        super().__init__(name)
+        self.side = side
+
+    def grow(self, by: int = 1) -> int:
+        self.side += by
+        return self.side
+"""
+PARTS = """__all__ = ["area", "double"]
+
+class Shape:
+    def __init__(self, name: str) -> None:
+        self.name: str = name
+
+    @property
+    def label(self) -> str:
+        return "<" + self.name + ">"
+
+def area(w: float, h: float) -> float:
+    return w * h
+
+def double(xs: list[int]) -> list[int]:
+    return [2 * x for x in xs]
+
+def hidden() -> int:
+    return 0
+"""
+PLAIN = """class Thing:
+    def __init__(self):
+        self.made = "thing"
+
+def shout(text: str, loud=False) -> str:
+    return text.upper() if loud else text
+
+def any_of(*args, **kwargs):
+    return len(args) + len(kwargs)
+
+def scale(x, by=2):
+    '''Scales.
+
+    Parameters
+    ----------
+    x : int
+    '''
+    return x * by
+"""
+packages = {
+    "shapes": {"shapes/__init__.py": SHAPES, "shapes/parts.py": PARTS, "shapes/py.typed": ""},
+    "plain": {"plain/__init__.py": PLAIN},
+    "bare": {
+        "bare/__init__.py": "from ._impl import twice, Pair\n",
+        "bare/_impl.py": "class Pair:\n    def __init__(self, a):\n        self.a = a\ndef twice(n):\n    return n * 2\n",
+    },
+    "types_bare": {
+        "bare-stubs/__init__.pyi": "import os\nfrom ._impl import twice as twice, Pair as Pair\n",
+        "bare-stubs/_impl.pyi": "class Pair:\n    a: int\n    def __init__(self, a: int) -> None: ...\ndef twice(n: int) -> int: ...\n",
+        "bare-stubs/METADATA.toml": "",
+    },
+    "loud": {"loud/__init__.py": "def cry():\n    return 'loud'\n"},
+    "types_loud": {"loud-stubs/__init__.pyi": "def cry() -> int: ...\n", "loud_types.pth": "import os\n"},
+}
+for name, files in packages.items():
+    info = f"{name}-1.0.dist-info"
+    files = dict(files)
+    files[f"{info}/METADATA"] = f"Metadata-Version: 2.1\nName: {name.replace('_', '-')}\nVersion: 1.0\n"
+    files[f"{info}/WHEEL"] = "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+    rec = []
+    with zipfile.ZipFile(os.path.join(root, f"{name}-1.0-py3-none-any.whl"), "w") as z:
+        for n, t in files.items():
+            z.writestr(n, t)
+            h = base64.urlsafe_b64encode(hashlib.sha256(t.encode()).digest()).rstrip(b"=").decode()
+            rec.append(f"{n},sha256={h},{len(t)}")
+        rec.append(f"{info}/RECORD,,")
+        z.writestr(f"{info}/RECORD", "\n".join(rec) + "\n")
+"#;
+
+const TYPED_PROGRAM: &str = r#"import py "shapes"
+import py "plain"
+import py "bare"
+import py "loud"
+
+fun main(): Result<Unit> {
+    let s: shapes.Square = shapes.Square(3)?
+    let side: Int = s.grow(by = 2)?
+    let label: String = s.label
+    print("$side $label ${s.name} ${shapes.VERSION}")
+    let a: f64 = shapes.area(1.5, 4.0)?
+    let xs: List<Int> = shapes.double([1, 2])?
+    print("$a $xs")
+    let t: String = plain.shout("hey", loud = true)?
+    print(t)
+    print(plain.Thing().made)
+    print(plain.any_of(1, 2, more = 3))
+    print(plain.scale(1.5))
+    let n: Int = bare.twice(21)?
+    let pair: bare.Pair = bare.Pair(1)?
+    print(n + pair.a)
+    print(loud.cry())
+    return Ok(())
+}
+"#;
+
+/// The types of `import py` (15.3): from the source of a package, from
+/// typeshed's stubs, which `dovy add` takes, and never from a package that
+/// holds more than stubs.
+#[test]
+fn both_compilers_type_python_packages_the_same() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = paths::real(tmp.path());
+    let exe = dovyc(&dir);
+    let made =
+        Command::new(interpreter()).arg("-I").arg("-c").arg(MAKE_TYPED).arg(dir.join("wheels")).status().unwrap();
+    assert!(made.success());
+    let index = format!("file://{}", dir.join("wheels").display());
+    let mut all = Vec::new();
+    for (name, program) in [("rust", PathBuf::from(env!("CARGO_BIN_EXE_dovy"))), ("dovy", exe)] {
+        let project = dir.join(name).join("app");
+        write(
+            &project.join("dovy.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[python]\nversion = \"system\"\n",
+        );
+        write(&project.join("src/main.dovy"), "fun main() {\n    print(1)\n}\n");
+        let run = |args: &[&str]| {
+            Command::new(&program)
+                .args(args)
+                .current_dir(&project)
+                .env("PWD", &project)
+                .env("DOVY_HOME", dir.join("home"))
+                .env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .output()
+                .unwrap()
+        };
+        let mut seen = Vec::new();
+        for (package, types) in [
+            ("shapes", "types    its own"),
+            ("plain", "types    read from its source, where it can be"),
+            ("bare", "types    types-bare, from typeshed"),
+            ("loud", "types    read from its source, where it can be"),
+        ] {
+            let added = run(&["add", "--python", package, "--index", &index]);
+            assert!(added.status.success() && text(&added).contains(types), "{name}: {}", text(&added));
+            seen.push(text(&added));
+        }
+        let read = |f: &str| std::fs::read_to_string(project.join(f)).unwrap_or_default();
+        assert!(read("dovy.toml").contains("types-bare") && !read("dovy.lock").contains("types-loud"), "{name}");
+        write(&project.join("src/main.dovy"), TYPED_PROGRAM);
+        let checked = run(&["check", "."]);
+        assert!(checked.status.success(), "{name}: {}", text(&checked));
+        for module in ["shapes", "plain", "loud"] {
+            seen.push(read(&format!("target/python/stubs/{module}/__init__.pyi")));
+        }
+        assert!(seen[4].contains("class Square:") && !seen[4].contains("hidden"), "{name}: {}", seen[4]);
+        // What the types refuse is refused before the program runs.
+        write(&project.join("src/main.dovy"), &TYPED_PROGRAM.replace("bare.twice(21)", "bare.twice(\"21\")"));
+        let wrong = run(&["check", "."]);
+        assert!(!wrong.status.success() && text(&wrong).contains("expected `Int`"), "{name}: {}", text(&wrong));
+        seen.push(message(&wrong));
+        // `generate-stubs = false` leaves a package untyped.
+        let manifest = read("dovy.toml");
+        let line = manifest.lines().find(|l| l.starts_with("plain")).unwrap();
+        write(&project.join("dovy.toml"), &manifest.replace(line, &line.replace(" }", ", generate-stubs = false }")));
+        run(&["check", "."]);
+        assert!(!project.join("target/python/stubs/plain").exists(), "{name}");
+        write(&project.join("dovy.toml"), &manifest);
+        write(&project.join("src/main.dovy"), TYPED_PROGRAM);
+        if name == "rust" {
+            let ran = run(&["run", "."]);
+            let expected = "5 <square> square 2\n6 [2, 4]\nHEY\nthing\n3\n3\n43\nloud\n";
+            assert_eq!(String::from_utf8_lossy(&ran.stdout), expected, "{}", text(&ran));
+        }
+        let removed = run(&["remove", "--python", "bare"]);
+        assert!(removed.status.success() && !read("dovy.toml").contains("bare"), "{name}: {}", text(&removed));
+        seen.push(text(&removed));
+        all.push(seen);
+    }
+    assert_eq!(all[0], all[1]);
+}
+
 /// A relocatable interpreter's archive, as python-build-standalone names
 /// them, made of links into the installed Python.
 const MAKE_INTERPRETER: &str = r#"import os, sys, sysconfig, tarfile

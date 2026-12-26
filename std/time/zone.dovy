@@ -605,6 +605,7 @@ pub value ZonedDateTime(pub dateTime: DateTime, pub zone: TimeZone, internal off
 
     // `@Past` and `@Future` (24.1).
     pub fun __compareToNow(): Int = toInstant().__compareToNow()
+    pub fun __since(other: ZonedDateTime): Duration = self - other
 
     // ISO 8601 with the offset, and the zone's name in brackets unless the
     // zone is that offset.

@@ -537,7 +537,7 @@ Every value remembers where it came from, so every message, `Config.explain` and
 
 ### Values
 
-- A value is read as the type of its field: `Bool` (`true`, `false`, and in variables and options also `yes`, `no`, `on`, `off`, `1`, `0`), integers and floats, `String`, enums by the name of a variant (relaxed like keys), `Duration` (`90s`, `5min`, `1h30min`, `250ms`, or a number of milliseconds), `ByteSize` (`512KB`, `10MiB`), `Url`, `Path`, `Regex`, `Date` and `Instant`, a list or set (an array in a file; JSON or comma-separated parts in a variable or option), `Map<String, T>` (a table, whose keys are kept as written), a nested value (a table), and any type with a `parse(String)` static function.
+- A value is read as the type of its field: `Bool` (`true`, `false`, and in variables and options also `yes`, `no`, `on`, `off`, `1`, `0`), integers and floats, `String`, enums by the name of a variant (relaxed like keys), `Duration` (`90s`, `5min`, `1h30min`, `250ms`, or a number of milliseconds), `memory.ByteSize` (`512KB`, `10MiB`, `1.5GB`, or a number of bytes; `KB` is 1000 bytes and `KiB` 1024), `Url`, `Path`, `Regex`, `Date` (`2026-12-09`) and `Instant` (`2026-12-09T10:15:30Z`), a list or set (an array in a file; JSON or comma-separated parts in a variable or option), `Map<String, T>` (a table, whose keys are kept as written), a nested value (a table), and any type that is `@EncodedAs(String)` ([24.2](#your-own-encoding)): the program's own `Endpoint` with a `show()` and a static `parse` is a setting written `db:5432`, and a text its `parse` refuses is reported with the source it came from.
 - A nullable field may be left out; a field with neither default nor `?` is required.
 - **Placeholders.** A string may refer to other settings and sources: `${pool.max-size}`, `${name:default}`, `${env:NAME}`, `${env:NAME:default}`, `${file:/run/secrets/db}` (the file's contents, without the final line break), and `${random.uuid}`, `${random.int}`, `${random.int(1,100)}`, computed once per load. `$${` writes `${`. Placeholders are resolved after every source is merged, so a later source changes what an earlier file refers to; a cycle is an error naming its keys.
 
@@ -564,7 +564,7 @@ Every value remembers where it came from, so every message, `Config.explain` and
 - Values are validated as in 24.1. Every problem of every source is reported together, at start-up, each with its source: `pool.maxSize: must be at most 500 (from env APP_POOL_MAX_SIZE)`.
 - `Config.explain<AppConfig>()` prints every setting, its value and where it came from, with `@Hidden` values masked. `dovy run -- --config-explain` prints it and exits, for any program that loads its configuration through `Config.load`.
 - **Reloading.** `Config.watch<T>()` gives a `Live<T>`: `live.current` is the last good configuration, `live.onChange { old, new -> ... }` runs after each change, `live.reload()` reads every source again now, `live.reloadIfChanged()` only when a file's time or size changed or a file appeared or went away, and `live.follow(scope, every = 2s)` does that in a task of the scope. The files and the secrets directory are watched; a new configuration that fails to load or validate is reported and the last good one stays. A field marked `@Fixed` (a port, a pool size) keeps the value it had at start-up, and a change to it is reported as needing a restart.
-- **Injection.** A type with `@Derive(Config)` is provided to `wire` without a `@Provides` function: `Config.load<T>()` builds it, so the wiring returns `Result` and fails with the configuration's problems. A component that takes `Live<T>` receives the watched configuration. `@Component(whenConfig = "search.enabled")` registers a component only when that setting is `true` (Spring Boot's `@ConditionalOnProperty`); since configuration is read at run time, the graph is checked with and without it.
+- **Injection.** A type with `@Derive(Config)` is provided to `wire` without a `@Provides` function: `Config.load<T>()` builds it, so the wiring returns `Result` and fails with the configuration's problems. A `@Provides` function of that type, or a replacement given to `wire`, comes first. A component that takes `Live<T>` receives the watched configuration. `@Component(whenConfig = "search.enabled")` registers a component only when that setting is `true` as the program is wired (Spring Boot's `@ConditionalOnProperty`); a setting no source gives is `false`. Since configuration is read at run time, the graph is checked with and without it: what needs such a component takes it as `T?`, and taking it as `T` is a compile error that names the setting. What the component itself needs is built either way, so the rest of the graph shares it. The setting is one of the program's settings: configuration files that set it are checked and completed like the others, with `--search.enabled` as its option and `APP_SEARCH_ENABLED` as its variable.
 - **The data layer.** `sql.DataSourceConfig` (`url`, `user`, `@Hidden password`, `pool`, `migrate`) is a configuration type with the root `datasource`, and a program that wires a `Pool` without providing one gets it from `[datasource]`, as `spring.datasource` does. The database drivers, Dovy-DB's client, the cache and the broker clients ship configuration types of their own, so their keys are completed and checked like the program's.
 - **Tests.** A configuration type is an ordinary value, so a test builds one directly. `Sources(dir = ..., profile = "test", env = [...], args = [...], overrides = [...])` loads from given sources, and `test.env` (19) sets variables for one test.
 
@@ -588,12 +588,45 @@ Every value remembers where it came from, so every message, `Config.explain` and
 **Status.** The `config` package implements this as `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()`. `dovy run` and `dovy test` build and run in the profile of `--profile`, else `DOVY_PROFILE`, else the manifest's `[inject] profile`, else `dev`, and pass it to the program as `DOVY_PROFILE`; the profile is part of the build's fingerprint, so changing it builds again (`tests/cache.rs`). `dovy build` with no profile chosen builds with none (every `!prod` component), and the built program then defaults to `prod` at run time.
 
 - **Sources:** TOML, YAML, JSON and properties files, `dovy.import`, profiles (`--profile`, `DOVY_PROFILE`, groups and includes), extra files (`DOVY_CONFIG`, `--config`), a secrets directory masked in `explain`, and environment variables with relaxed keys.
-- **Values:** placeholders (`${key:default}`, `${env:...}`, `${file:...}`, `${random.uuid}`...), enums, durations and lists; `@Renamed`, `@ConfigRoot`, `@Prefix` and `@Fixed`.
+- **Values:** placeholders (`${key:default}`, `${env:...}`, `${file:...}`, `${random.uuid}`...), enums, durations and lists; `memory.ByteSize`, `Date`, `Instant`, `Url` and every type that is `@EncodedAs(String)`, from files, variables and options (`run/config_values.dovy`); `@Renamed`, `@ConfigRoot`, `@Prefix` and `@Fixed`.
 - **Live reload:** `Live<T>` with `current`, `reload()`, `follow(scope, every)` and `onChange`; `@Fixed` settings are reported as needing a restart.
-- **Checked at build time:** `dovy check`, `build` and `test` check every file of `config/` against the program's `@Derive(Config)` types: syntax, unknown keys (with the nearest one suggested), types, ranges, secrets in plain text.
+- **Checked at build time:** `dovy check`, `build` and `test` check every file of `config/` against the program's `@Derive(Config)` types: syntax, unknown keys (with the nearest one suggested), types, ranges, secrets in plain text, and the text of a byte size, a date, an instant and a URL.
 - **In the editor:** diagnostics, completion, hover, go to definition, find references, rename and quick fixes in configuration files, in VS Code and IntelliJ.
+- **Injection:** a `@Derive(Config)` type that nothing provides is loaded by `wire`, `Live<T>` is watched, and `@Component(whenConfig = "...")` components are built when their setting is `true` (`config.enabled(key)`), in both compilers (`run/inject_config.dovy`, `errors/inject_config.dovy`). The file that wires them imports `config`. A component under `whenConfig` is built once for the graph (not `Each`, `Request` or `Fiber`), is not held in a `List<any T>` or `Map<String, any T>` yet, and is closed through a `@Destroy` method, not `Closeable`.
+- **The data layer:** `sql.DataSourceConfig` is the `[datasource]` table (`url`, `user`, `@Hidden password`, `pool` from 1 to 10000, `migrate`). The PostgreSQL and MySQL drivers each provide their `Pool` from it, so a program that wires a `postgres.Pool` or a `mysql.Pool` and provides none gets the one the table describes, the table's `user` and `password` coming before the URL's (`db-drivers/postgres/checks/postgres_datasource.dovy`). SQLite has no pool: its database is opened from a path.
+- **Options of several types:** an option that names no setting is a problem for the type whose `@ConfigRoot` it is under (for every type without a root); a type with a root leaves the options of the others alone.
 - **Tools:** `--config-explain`, `dovy config metadata` and `dovy config schema`.
-- **Not yet:** unknown keys reported by `load` at run time, `@Length` and `@Pattern` in files, `ByteSize`, `Url`, `Path`, `Date` and `Instant` settings, injecting `Live<T>` with `wire`, and `sql.DataSourceConfig`.
+- **Not yet:** unknown keys reported by `load` at run time, `@Length` and `@Pattern` in files, `Path` and `Regex` settings (there is no `Path` type yet, and a `Regex` has no text it is read back from), and `datasource.migrate` applying the migrations (the setting is read; the `migrate` package does not act on it yet).
+
+### Feature flags
+
+The `flags` package switches features with the configuration. The features are the variants of an enum, so one that does not exist does not compile:
+
+```kotlin dovy
+import config
+import flags
+import flags.{Flag}
+
+enum Feature { NewCheckout, DarkMode }
+
+value Settings(pub flags: Map<String, Flag> = [:])
+
+let live = config.watch<Settings>()?
+let features = flags.of<Feature>({ live.current.flags })
+if features.isOn(Feature.NewCheckout, user.id) { ... }
+```
+
+```toml
+[flags]
+new-checkout = { on = true, percent = 10, users = ["ada"] }
+```
+
+- A flag is off unless the configuration turns it on; then it is on for the `users` listed and for `percent` of the others (all of them unless it says less).
+- A user's share depends on the feature and the user only: the answer does not change between requests or processes, and whoever has the feature keeps it as `percent` grows.
+- The switches are read at each question, so a configuration that is read again (`live.follow`, `live.reload()`) counts at once. A file with a mistake leaves the flags as they were.
+- `features.unknown()` lists the names in the configuration that are no feature of the program.
+
+Status: written in Dovy, in `packages/flags`.
 
 ## 24.4 Dependency injection
 
@@ -751,6 +784,51 @@ let ada = github.user("ada")?
 Status: a trait marked `@HttpClient` gets a generated class `<Trait>Client(base, headers)` that implements it, so `let github: any GitHub = GitHubClient("https://api.github.com", headers)` stands for `HttpClient.create`. Each method must return a `Result`. A status of 400 or more is an `Err` with the status and body, and a 404 is `null` for a nullable result. Not yet: `HttpClient.create<T>`, `auth`, retries and timeouts.
 
 The implementation is generated at compile time. Clients honour `@Timeout`, `@Retry` and `@CircuitBreaker` (24.7), and propagate trace context.
+
+### An API gateway
+
+The `gateway` package puts one address in front of several services:
+
+```kotlin dovy
+import gateway.{Gateway, Path}
+import security.{Rule, Security, bearer}
+
+let gate = Gateway([
+    Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
+    Path("/catalog/{rest...}", ["http://catalog:8080/api"], rule = Rule.public(), strip = "/catalog"),
+    Path("/orders/{rest...}", ["http://orders-1:8080", "http://orders-2:8080"], limit = 100, per = 1min),
+])
+Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))
+```
+
+- **Routes.** The first path that matches takes the request. The service is asked for the path as the router read it, encoded again, so the path whose rule was checked is the one the service sees; one with `.` or `..` in it is refused.
+- **Sign-in.** A path needs a caller who has signed in unless its `rule` says otherwise (24.12). The service receives the caller in `X-User-Id` and `X-User-Roles`; those headers, `Forwarded` and `X-Forwarded-*` are dropped when they come from the client. A service that trusts them must be reachable from the gateway only.
+- **Limits.** `limit` requests per `per` for each caller, then 429 with `Retry-After`. Callers who have not signed in share one count, unless `caller` tells them apart.
+- **Failures.** Addresses take turns. One that fails `failures` times in a row is left alone for `reset`. A `GET`, `HEAD`, `PUT`, `DELETE` or `OPTIONS` goes on to the next address; another method is sent once only. No answer within `timeout` is a 504, no connection a 502, no address left a 503.
+- **Bodies** pass through as they arrive, both ways, over connections that are kept. A request goes on to the next address only while none of its body has been sent. An upload cut short is never passed on as a whole one, nor is an answer.
+- **WebSockets** are carried to the service after the rule, the limit and the breaker. No other protocol is.
+- **Limits of the package.** The services are spoken to over HTTP/1.1, so gRPC is not carried; a WebSocket must arrive over HTTP/1.1, and over TLS 1.3 when it is encrypted.
+
+Status: written in Dovy, in `packages/gateway`.
+
+### Links in responses
+
+The `hypermedia` package writes what a client can do next into the response, as HAL (`application/hal+json`):
+
+```kotlin dovy
+import hypermedia
+import hypermedia.{Link}
+
+hypermedia.resource(order, [
+    Link("self", "/orders/${order.id}"),
+    Link("cancel", "/orders/${order.id}/cancel"),
+])
+// {"id": 7, "total": 30, "_links": {"self": {"href": "/orders/7"}, "cancel": {...}}}
+```
+
+`collection` writes a list with the links of each item, `pageLinks` makes `self`, `first`, `prev`, `next` and `last` for a page, and `linkHeader` writes links as a `Link` header (RFC 8288) for a response whose body stays as it is.
+
+Status: written in Dovy, in `packages/hypermedia`.
 
 ### What a service speaks
 
@@ -1495,6 +1573,53 @@ fun main() {
 The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row ([Queues, expiry and counters](../db/docs/queues-expiry-counters.md)).
 
 **Status.** The `jobs` package and its Dovy-DB backend work, on one database and on a cluster. The rest is being built, in the order of step 5.6 of the [roadmap](roadmap.md); the guides say what works today.
+
+### Batch jobs
+
+The `batch` package does long work over many items in chunks, each a transaction that also records how far the step got:
+
+```kotlin dovy
+import batch
+
+let report = batch.Job("import-customers", db, params = "2026-12.csv")
+    .chunks("load",
+        read = batch.lines("2026-12.csv"),
+        process = { line -> parseCustomer(line) },
+        write = { customers -> saveAll(customers) },
+        size = 500, skipLimit = 20)
+    .task("totals") { refreshTotals() }
+    .run()?
+```
+
+- **Restart.** A run is known by the job's name and its `params`. One that failed, was stopped (`stopWhen`) or lost its machine goes on from its last chunk at the next `run`; steps that are done are not run again. What a chunk writes to the job's database is written exactly once, since the chunk and its record commit together. A run that is done is refused, unless `again = true`.
+- **Reading.** A reader is a function from where the last page ended to the next page, so a restart does not read from the start again: `lines` of a file, `rows` of a query by a growing key, `items` of a list, or your own. `keep` leaves items out.
+- **Errors.** An error that says it may pass (`isTransient`) is tried again, `retries` times. An item that still fails is skipped, up to `skipLimit` in the step and only for the errors `skips` accepts, and kept with its error (`job.skipped()`). When a chunk cannot be written, each of its items is tried alone and rolled back, to find which to skip.
+- **One process at a time.** The runner renews a lease with each chunk. Another process takes the run over once the lease has passed, and a chunk of the one that lost it is rolled back.
+
+Status: written in Dovy, in `packages/batch`, over any `sql.Database`: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.
+
+### The transactional outbox
+
+A message to another system must be sent if, and only if, the change it speaks of is committed. The `outbox` package saves it in the same transaction, and a relay sends it after:
+
+```kotlin dovy
+import outbox
+
+db.transaction {
+    orders.insert(order)?
+    outbox.add(db, "orders", OrderPlaced(order.id), key = order.id)
+}?
+
+outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).run()
+```
+
+- **At least once.** A relay that stops between sending and recording it sends again, under the same `id`, by which the receiver knows it.
+- **In order for each key.** A message that fails is tried again after a delay that doubles, and holds back the later ones of its topic and key, and no others. With `attempts`, one that keeps failing is given up (`outbox.dead`, `outbox.revive`) and those behind it go on.
+- **One relay at a time** sends, whatever number of processes have one; another takes over when it stops.
+
+Work for the program itself is a background job (above); the outbox is for systems outside it.
+
+Status: written in Dovy, in `packages/outbox`, over any `sql.Database`: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.
 
 ## 24.8 Observability
 

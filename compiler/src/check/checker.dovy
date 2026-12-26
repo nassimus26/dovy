@@ -56,7 +56,7 @@ const VALUE_BUILTINS: List<String> = ["print", "require", "fail", "waitUntil"]
 
 // The functions `builtinCall` knows besides the conversions: any other
 // name it is given is unknown.
-const BUILTIN_CALLS: List<String> = ["compileError", "assertCompiles", "assertCompileError", "assertCompileWarning", "print", "__identity", "__tag", "embed", "embedBytes", "__compare", "__address", "waitUntil", "fail", "require"]
+const BUILTIN_CALLS: List<String> = ["compileError", "assertCompiles", "assertCompileError", "assertCompileWarning", "assertExpands", "print", "__identity", "__tag", "embed", "embedBytes", "__compare", "__address", "waitUntil", "fail", "require"]
 const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
 
 // Something wrong in a body: its file, where it starts, and the message;
@@ -103,6 +103,8 @@ pub class Checker(pub cx: Collected) {
     internal var callSiteParams: Set<Int>? = null
     // The `@FunctionName` parameters (13.2), once found: `func * 4096 + index`.
     internal var functionNameParams: Set<Int>? = null
+    // The `@ArgumentText` parameters (13.2), found with them.
+    internal var argumentTextParams: Set<Int> = []
     pub var errors: List<BodyError> = []
     internal var extensions: Map<String, List<Extension>> = [:]
     // The generic functions that reflect on their type parameters, checked
@@ -162,6 +164,11 @@ pub class Checker(pub cx: Collected) {
                 }
             }
             i += 1
+        }
+        for e in program.wrappedExtensions {
+            var list = extensions[e.name] ?? []
+            list.add(Extension(e.func, e.file, e.isPublic, e.exported))
+            extensions[e.name] = list
         }
         dropDeadExtensions()
         findReflective()
@@ -264,7 +271,16 @@ pub class Checker(pub cx: Collected) {
         var f = 0
         while f < program.funcs.count {
             let src = cx.source(f)
-            if src.kind == SOURCE_FUN {
+            if src.kind == SOURCE_FUN and (program.funcs[f].kind == FuncKind.Extension or program.ofGenericType(f)) {
+                // An extension's type parameters may be its receiver's or
+                // its block's, `extend<T> Box<T> { ... }`, and a method's
+                // its type's.
+                let own = program.extensionParams(f)
+                if own.count > 0 {
+                    candidates.add(f)
+                    names.add(own)
+                }
+            } else if src.kind == SOURCE_FUN {
                 let list = src.tree.child(src.node, Kind.TYPE_PARAMS)
                 if list >= 0 {
                     var own: List<String> = []
@@ -304,6 +320,10 @@ pub class Checker(pub cx: Collected) {
                 }
             }
         }
+        // The generic functions around a wrap, and its levels.
+        for g in program.wrappedGenerics {
+            reflective[g] = true
+        }
         var i = 0
         while i < candidates.count {
             let src = cx.source(candidates[i])
@@ -314,14 +334,29 @@ pub class Checker(pub cx: Collected) {
         }
         while true {
             var shorts: Map<String, Bool> = [:]
+            // An extension is called on a value, `x.name(...)`, or by its
+            // name alone from another extension; a method, from what names
+            // its type.
+            var onValues: Map<String, Bool> = [:]
+            var members: List<Int> = []
             for g in reflective.keys {
+                if program.isMember(g) {
+                    members.add(g)
+                    continue
+                }
                 let src = cx.source(g)
                 let pieces = program.funcs[g].name.split(".")
-                shorts["${cx.pkgOf(src.file)}:" + pieces[pieces.count - 1]] = true
+                let name = "${cx.pkgOf(src.file)}:" + pieces[pieces.count - 1]
+                if program.funcs[g].kind == FuncKind.Extension {
+                    onValues[name] = true
+                } else {
+                    shorts[name] = true
+                }
             }
             let before = reflective.count
-            for c in candidates {
-                if reflective[c] == null and callsAny(cx.source(c), shorts) {
+            for (k, c) in candidates.indexed() {
+                let ext = program.funcs[c].kind == FuncKind.Extension
+                if reflective[c] == null and not program.staysOne(c) and (callsAny(cx.source(c), names[k], shorts) or (ext and callsAny(cx.source(c), names[k], onValues)) or (retState[c] == RET_KNOWN and callsOnValue(cx.source(c), onValues)) or program.callsMethod(c, cx.source(c).tree, cx.source(c).node, retState[c] == RET_KNOWN, members)) {
                     reflective[c] = true
                 }
             }
@@ -329,15 +364,15 @@ pub class Checker(pub cx: Collected) {
                 break
             }
         }
-        // Reflection elsewhere than in a free function or a method of a
-        // type without type parameters is refused by the first pass
-        // (reflect.rs): such a function is checked as any other.
+        // Reflection in a trait's member, or in a method of a generic type
+        // that a call may find when the program runs, is refused by the
+        // first pass (reflect.rs): such a function is checked as any other.
         var refused: List<Int> = []
         for g in reflective.keys {
             let def = program.funcs[g]
             let k = def.kind
-            let plain = def.owner >= 0 and program.adts[def.owner].generics.count == 0
-            let expandable = k == FuncKind.Free or ((k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static) and plain)
+            let plain = def.owner >= 0 and (program.adts[def.owner].generics.count == 0 or not program.dispatched(g))
+            let expandable = k == FuncKind.Free or k == FuncKind.Extension or ((k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static) and plain)
             if expandable and retState[g] == RET_INFER {
                 let src = cx.source(g)
                 error(src.file, src.tree.starts[src.node], "`${def.name}` reflects on its types, so its result type must be written", help = "write it after the parameters: `fun ${def.name}<...>(...): Type = ...`")
@@ -420,7 +455,30 @@ pub class Checker(pub cx: Collected) {
         return false
     }
 
-    internal fun callsAny(src: FuncSource, shorts: Map<String, Bool>): Bool {
+    // Whether `src` calls one of `names`, extensions of its own package or
+    // the prelude, on a value: `x.name(...)`.
+    internal fun callsOnValue(src: FuncSource, names: Map<String, Bool>): Bool {
+        if names.count == 0 {
+            return false
+        }
+        let tree = src.tree
+        var at = src.node + 1
+        while at < tree.afters[src.node] {
+            if not tree.isToken(at) and tree.kinds[at] == Kind.CALL_EXPR {
+                let callee = tree.firstNode(at)
+                if callee >= 0 and tree.kinds[callee] == Kind.FIELD_EXPR {
+                    let n = tree.child(callee, Kind.NAME_REF)
+                    if n >= 0 and (names["${cx.pkgOf(src.file)}:" + tree.textOf(n)] != null or names["${cx.preludePkg()}:" + tree.textOf(n)] != null) {
+                        return true
+                    }
+                }
+            }
+            at += 1
+        }
+        return false
+    }
+
+    internal fun callsAny(src: FuncSource, params: List<String>, shorts: Map<String, Bool>): Bool {
         let tree = src.tree
         let own = "${cx.pkgOf(src.file)}:"
         let prelude = "${cx.preludePkg()}:"
@@ -430,7 +488,7 @@ pub class Checker(pub cx: Collected) {
                 if tree.kinds[at] == Kind.DYN_TYPE and shorts[prelude + "__toDyn"] != null {
                     return true
                 }
-                if tree.kinds[at] == Kind.CALL_EXPR {
+                if tree.kinds[at] == Kind.CALL_EXPR and not program.concreteCall(tree, at, params) {
                     let callee = tree.firstNode(at)
                     if callee >= 0 and tree.kinds[callee] == Kind.PATH_EXPR {
                         let text = tree.textOf(callee)
@@ -1249,6 +1307,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return false
     }
 
+    // The type `adt` the body belongs to: in the expansion of a reflective
+    // function, with its parameters filled in.
+    internal fun ownTy(adt: Int): Type = types.subst(selfTy(adt), bindings)
+
+    // The type of a field of the type the body belongs to, the same way.
+    internal fun ownFieldTy(adt: Int, index: Int): Type? {
+        let t = fieldTy(adt, index) ?? return null
+        return types.subst(t, bindings)
+    }
+
     internal fun selfTy(adt: Int): Type {
         var args: List<Type> = []
         for p in program.adts[adt].generics {
@@ -1349,7 +1417,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if isMethod {
             var me = ERROR
             if selfAdt >= 0 {
-                me = selfTy(selfAdt)
+                me = ownTy(selfAdt)
             } else if selfTrait >= 0 {
                 me = paramType(program.traits[selfTrait].selfParam)
             } else {
@@ -3929,7 +3997,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(start, "`$name` is a field, and a static function has no instance", end)
                 return errorExpr(start, end)
             }
-            let t = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
+            let t = ownFieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
             let base = localExpr(selfLocal, start, end)
             let e = alloc(E_FIELD, t, start, end)
             e.a = base
@@ -3946,7 +4014,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if m.kind == MEMBER_STATIC_GETTER {
             // A trait's static property (5.2), read on the type at hand.
-            let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+            let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then ownTy(selfAdt) else ERROR
             typeTargs = self.staticTargs(m.id, on)
             return finishCall(m.id, -1, [], start, end, INFER)
         }
@@ -6341,7 +6409,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return finishCall(m.id, recv, args, start, end, expect)
                 }
                 if m.kind == MEMBER_STATIC {
-                    let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+                    let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then ownTy(selfAdt) else ERROR
                     typeTargs = self.staticTargs(m.id, on)
                     return finishCall(m.id, -1, args, start, end, expect)
                 }
@@ -6349,7 +6417,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return variantCall(selfAdt, m.id, args, start, end, expect)
                 }
                 if m.kind == MEMBER_FIELD {
-                    let ft = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
+                    let ft = ownFieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
                     if isFn(ft) or isCFn(ft) {
                         let c = memberValue(m, name, nameAt, tree.ends[callee])
                         return callValue(c, args, start, end)
@@ -6608,7 +6676,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return body.exprs.count - 1
             }
         }
-        if name == "assertCompiles" or name == "assertCompileError" or name == "assertCompileWarning" {
+        if name == "assertCompiles" or name == "assertCompileError" or name == "assertCompileWarning" or name == "assertExpands" {
             return self.compileAssertion(name, args, start, end)
         }
         var exprs: List<Int> = []
@@ -6816,6 +6884,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return self.nestedItemPath(outer, nameN)
                 }
             }
+            // `module.Class`, a class of a stubbed Python module (15.3).
+            if fk == Kind.PATH_EXPR {
+                let module = tree.textOf(first)
+                let own = lookupLocal(module) >= 0 or (selfAdt >= 0 and ck.cx.member(selfAdt, module) != null)
+                if not own and ck.cx.lookup(file, module) == null {
+                    let c = ck.cx.pythonClass(file, module, tree.textOf(nameN))
+                    if c != null and c.kind == ITEM_ADT {
+                        return c
+                    }
+                }
+            }
             let pkg = packageBase(first)
             if pkg < 0 {
                 return null
@@ -7006,7 +7085,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_STATIC {
                 checkVis(adt, name, nameAt)
-                typeTargs = self.staticTargs(m.id, selfTy(adt))
+                typeTargs = self.staticTargs(m.id, ownTy(adt))
                 return finishCall(m.id, -1, args, start, end, expect)
             }
             if m.kind == MEMBER_VARIANT {
@@ -7031,7 +7110,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.safeFinish(recv, r, access, start, end)
         }
         let call = methodOf(recv, name, nameAt, args, start, end, expect)
-        return self.appendSlice(call)
+        return self.appendParts(self.appendSlice(call))
     }
 
     // `sb.append(text.slice(from, until))` on a `StringBuilder` becomes
@@ -7076,6 +7155,125 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.more = []
         c.tys = []
         return call
+    }
+
+    // `sb.append("a$n b$s")` on a `StringBuilder`, and `addText` on a
+    // `ByteBuffer`, append each part in its turn, with no string made of
+    // them all (17.4). Every value is worked out before the first part is
+    // appended, as when the string was made first: one may read the
+    // builder, or fail.
+    internal fun appendParts(call: Int): Int {
+        let c = body.exprs[call]
+        if c.kind != E_CALL or c.b < 0 or c.items.count != 1 or c.more.count != 0 {
+            return call
+        }
+        let name = program.funcs[c.a].name
+        if name != "StringBuilder.append" and name != "ByteBuffer.addText" {
+            return call
+        }
+        var values: List<Int> = []
+        var texts: List<String> = []
+        self.textParts(c.items[0], &values, &texts)
+        if values.count < 2 {
+            return call
+        }
+        let func = c.a
+        let recv = c.b
+        let onTy = ty(recv)
+        let on = temp(onTy)
+        var stmts = [Stmt(S_LET, on, recv, -1)]
+        var pieces: List<Int> = []
+        for i in 0..<values.count {
+            if values[i] < 0 {
+                let lit = alloc(E_LIT, STR, c.start, c.end)
+                lit.lit = strLit(texts[i])
+                pieces.add(body.exprs.count - 1)
+                continue
+            }
+            let v = body.exprs[values[i]]
+            var value = values[i]
+            var held = ty(value)
+            // An integer is written as digits in its turn; the text of
+            // another value, which its `show` may make, is made now.
+            if held.kind != TypeKind.Str and held.kind != TypeKind.Int {
+                let shown = alloc(E_INTERP, STR, v.start, v.end)
+                shown.items = [value]
+                shown.texts = [""]
+                value = body.exprs.count - 1
+                held = STR
+            }
+            let x = body.exprs[value]
+            let steady = x.kind == E_LOCAL and not body.locals[x.a].mutable and not body.locals[x.a].boxed and not body.locals[x.a].isInout
+            if not steady {
+                let made = temp(held)
+                stmts.add(Stmt(S_LET, made, value, -1))
+                let read = alloc(E_LOCAL, held, v.start, v.end)
+                read.a = made
+                value = body.exprs.count - 1
+            }
+            if held.kind == TypeKind.Int {
+                let digits = alloc(E_INTERP, STR, v.start, v.end)
+                digits.items = [value]
+                digits.texts = [""]
+                value = body.exprs.count - 1
+            }
+            pieces.add(value)
+        }
+        for piece in pieces {
+            let to = alloc(E_LOCAL, onTy, c.start, c.end)
+            to.a = on
+            let toId = body.exprs.count - 1
+            let one = alloc(E_CALL, c.ty, c.start, c.end)
+            one.a = func
+            one.b = toId
+            one.items = [piece]
+            one.places = [0]
+            stmts.add(exprStmt(body.exprs.count - 1))
+        }
+        let last = alloc(E_LOCAL, onTy, c.start, c.end)
+        last.a = on
+        c.kind = E_BLOCK
+        c.a = body.exprs.count - 1
+        c.b = -1
+        c.items = []
+        c.places = []
+        c.more = []
+        c.tys = []
+        c.stmts = stmts
+        return call
+    }
+
+    // The parts of a text made by interpolation or `+`, in order: a value,
+    // or -1 and its text. Empty ones are left out.
+    internal fun textParts(e: Int, values: inout List<Int>, texts: inout List<String>) {
+        let x = body.exprs[e]
+        if x.kind == E_INTERP {
+            for i in 0..<x.items.count {
+                let part = x.items[i]
+                if part < 0 {
+                    if x.texts[i] != "" {
+                        values.add(-1)
+                        texts.add(x.texts[i])
+                    }
+                } else if ty(part).kind == TypeKind.Str {
+                    self.textParts(part, &values, &texts)
+                } else {
+                    values.add(part)
+                    texts.add("")
+                }
+            }
+        } else if x.kind == E_BINARY and x.c == B_ADD and x.ty.kind == TypeKind.Str {
+            self.textParts(x.a, &values, &texts)
+            self.textParts(x.b, &values, &texts)
+        } else if x.kind == E_LIT and x.lit.kind == L_STR {
+            if x.lit.text != "" {
+                values.add(-1)
+                texts.add(x.lit.text)
+            }
+        } else {
+            values.add(e)
+            texts.add("")
+        }
     }
 
     // `Type<Args>.name(...)`: a static function with the type's
@@ -7584,8 +7782,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 if isFn(ty(c)) or isCFn(ty(c)) {
                     return callValue(c, args, start, end)
                 }
+                // A value of another language may be callable.
+                if isDyn(ty(c)) {
+                    return self.dynCall(c, "__call__", args, start, end)
+                }
                 error(nameAt, "`$name` is a field, not a function", nameAt + name.byteCount)
                 return errorExpr(start, end)
+            }
+            if m.kind == MEMBER_GETTER and isDyn(program.funcs[m.id].ret) {
+                let c = memberOf(recv, name, nameAt, nameAt, nameAt + name.byteCount)
+                return self.dynCall(c, "__call__", args, start, end)
             }
             let adtName = program.adts[adt].name
             if m.kind == MEMBER_STATIC {
@@ -7819,7 +8025,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_STATIC_GETTER {
                 checkVis(adt, name, nameAt)
-                typeTargs = staticTargs(m.id, selfTy(adt))
+                typeTargs = staticTargs(m.id, ownTy(adt))
                 return finishCall(m.id, -1, [], start, end, expect)
             }
             if m.kind == MEMBER_STATIC {
@@ -8044,6 +8250,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 while i < generics.count {
                     own.add(generics[i])
                     i += 1
+                }
+            } else if fd.kind == FuncKind.Extension and explicit.count != generics.count {
+                // The receiver tells its own: `extend<T> Box<T> { fun as<U>() }`
+                // is called `b.as<Int>()`.
+                for p in generics {
+                    if inf.open(types, paramType(p)) {
+                        own.add(p)
+                    }
                 }
             } else {
                 own = generics
@@ -8548,20 +8762,41 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if def.builtin and def.name == "FunctionName" {
                         found.add(u.id * 4096 + u.index)
                     }
+                    if def.builtin and def.name == "ArgumentText" {
+                        ck.argumentTextParams.add(u.id * 4096 + u.index)
+                    }
                 }
             }
             ck.functionNameParams = found
             named = found
         }
         let set = named ?? return written
-        if set.isEmpty {
+        if set.isEmpty and ck.argumentTextParams.isEmpty {
             return written
         }
         var items = written.items
         var places = written.places
         var i = 1
         while i < program.funcs[f].params.count {
-            if places.contains(i) or not set.contains(f * 4096 + i) {
+            let texts = ck.argumentTextParams.contains(f * 4096 + i)
+            if places.contains(i) or not (texts or set.contains(f * 4096 + i)) {
+                i += 1
+                continue
+            }
+            if texts {
+                var said = ""
+                for (k, place) in places.indexed() {
+                    if place == i - 1 {
+                        let x = body.exprs[items[k]]
+                        if x.start >= 0 and x.start <= x.end and x.end <= tree.text.byteCount {
+                            said = argumentText(tree.text.__slice(x.start, x.end))
+                        }
+                    }
+                }
+                let shown = alloc(E_LIT, STR, start, end)
+                shown.lit = strLit(said)
+                items.add(body.exprs.count - 1)
+                places.add(i)
                 i += 1
                 continue
             }
@@ -9912,4 +10147,37 @@ internal fun siteWalk(tree: Tree, node: Int, counts: inout Map<String, Int>, out
         }
         counts = merged
     }
+}
+
+// What an `@ArgumentText` parameter gets for the argument written `text`
+// (13.2), as `argument_text` of crates/dovy_hir/src/check.rs: the text on
+// one line, or nothing when it is `it` or starts with a literal, a list or a
+// block.
+fun argumentText(text: String): String {
+    if text.isEmpty or text == "it" {
+        return ""
+    }
+    var b = Int(text.byteAt(0))
+    if b == 45 and text.byteCount > 1 {
+        b = Int(text.byteAt(1))
+    }
+    if b >= 48 and b <= 57 or b == 34 or b == 39 or b == 91 or b == 123 {
+        return ""
+    }
+    var out = StringBuilder()
+    var gap = false
+    for word in text.split("\n") {
+        for w in word.split(" ") {
+            let part = w.trim()
+            if part.isEmpty {
+                continue
+            }
+            if gap {
+                out.append(" ")
+            }
+            out.append(part)
+            gap = true
+        }
+    }
+    return out.build()
 }

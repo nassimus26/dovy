@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Links in responses (chapter 24.5): what a client can do next, in the JSON
+# of a resource (HAL) or in the `Link` header (RFC 8288).
+[package]
+name = "hypermedia"
+version = "0.1.0"
+description = "Links in HTTP responses: HAL resources and collections, and the Link header of RFC 8288 for pages"
+keywords = ["hypermedia", "hateoas", "hal", "links", "rest"]
+license = "MIT OR Apache-2.0"

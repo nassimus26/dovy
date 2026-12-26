@@ -1,0 +1,67 @@
+import rust "kit"
+
+pub fun more() {
+    let book = kit.Book.new()
+    for t in ["a", "b", "c"] {
+        book.add(kit.Note.new(t).orFail("no note"))
+    }
+    for n in book.pages() {
+        print(n.title)
+    }
+    print(book.all().map { it.title })
+    print(book.take_all().count)
+    let words = kit.Words.new("one two  three")
+    print("${words.count()} ${words.list()}")
+    let local = kit.Local.new()
+    _ = local.bump()
+    print(local.bump())
+    // Collections.
+    print(kit.sum([1.5, 2.5]))
+    var xs = [i32(1), i32(2)]
+    kit.double(&xs)
+    print(xs)
+    print(kit.sorted([3, 1, 2]))
+    var names = ["z"]
+    kit.push_all(&names, 2)
+    print(names)
+    print(kit.join(["a", "b"], "-"))
+    print(kit.words("a b a")["a"] ?? 0)
+    print(kit.invert(["one": i32(1), "two": i32(2)]))
+    print(kit.unique([i32(1), i32(1)]).count)
+    print(kit.min_max([4, 2, 9]))
+    print(kit.rgb([u8(1), u8(2), u8(3)]))
+    print(kit.matrix(2))
+    print(kit.wide(u64(3), i8(-2)))
+    // Generic items.
+    print(kit.largest_i64([4, 8, 1]))
+    let floats = kit.Floats.new()
+    floats.push(1.5)
+    floats.push(2.5)
+    print("${floats.items()} ${floats.pop()}")
+    let stack = kit.Names.new()
+    stack.push("x")
+    print(stack.pop() ?? "none")
+    // Functions and traits.
+    print(kit.apply([i32(1), i32(2)], { x -> x * i32(10) }))
+    var seen: List<String> = []
+    kit.each("p q", { w -> { seen.add(w) } })
+    print(seen)
+    let kept = kit.keep([kit.Note.new("k1").orFail("n"), kit.Note.new("k2").orFail("n")], { n -> n.title == "k2" })
+    print(kept.map { it.title })
+    print(kit.introduce(Loud("ann")))
+    print(kit.chorus([Loud("bob"), kit.Note.new("cy").orFail("n")]))
+    print(catchFailure({ kit.apply([i32(1)], { x -> fail("no $x") }) }).err()?.message ?? "none")
+    print(kit.title_of("t"))
+    print(kit.exists("/"))
+    print(kit.total([i32(1), i32(2)]))
+    print(kit.token(i32(4)).twice())
+    for i in kit.upto(u32(3)) {
+        print(i)
+    }
+    print(kit.later(i32(1)))
+    match kit.read("/no/such/file") {
+        Ok(t) -> print(t)
+        Err(e) -> print("${e.type} ${kit.kind(e.error)}")
+    }
+    print(kit.boxed(i32(-1)))
+}

@@ -49,6 +49,13 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 ## Where progress is recorded
 
+- The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
+  much to promise while nobody outside uses the stack): the units done in
+  Phases 0 to 5 and 7 over 115.2, that is every phase but the migration demo
+  (6) and the stable release (8). When a row's Done changes, update it with
+  the overall figure in `spec/roadmap.md`, the README's "Total to 0.6" row and
+  the `overall` line and the `overall-bar` width (the 0.6 figure) of
+  `site/index.html` and `site/roadmap.html`.
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
   2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
@@ -112,6 +119,13 @@ that compares their dumps.
    DOVYC` builds the benchmarks with dovyc. The whole suite passes in
    release builds by dovyc (365/366 on the Mac; `os_run` gets SIGPIPE there
    with the Rust compiler too).
+   Intel Macs (26 Dec): dev builds are native too, by `native.dovy` as on
+   Linux (System V), written by `machObjectX64` in `machoout.dovy` (ELF
+   relocations turned into Mach-O's, addends in place, rbp frames in
+   `__compact_unwind`). From an Arm Mac, `dovyc build --target macos-x64`
+   with `DOVY_SYSROOT_MACOS_X64=$(xcrun --show-sdk-path)`, an Intel
+   `libdovy_runtime.a` and a `DOVY_LINKER` that runs `clang -arch x86_64`
+   makes programs Rosetta runs; those with `crypto` need an Intel Mac.
    Done 15 Dec (cloud thread "Finish self-hosting and Arm64 codegen"):
    - Branch relaxation in `a64.dovy` `finish`: a conditional branch past
      1 MiB becomes the inverted condition over a `b`; relocations, labels
@@ -2034,7 +2048,10 @@ that compares their dumps.
      runtime function takes its pointers as `W` (u64) in
      `crates/dovy_runtime_web` (its own crate and lock file; `half.rs`
      and `search.rs` are shared by `#[path]`, hence `StrOut`). A size_t
-     argument of a C function is narrowed by the `SIZED` table. Fibers
+     argument of a C function is narrowed by the `SIZED` table. A new
+     runtime function also needs `python3 compiler/tools/components.py`,
+     and `--test web` shows it only in a build with
+     `DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown` (else it is skipped). Fibers
      are JavaScript Promise Integration, `TURN` = 2 ms; without it a
      task runs where it is awaited. `loader.js` runs `host.js`, which the
      program carries (`dovy_page_script`); `page.dovy` is the program's
@@ -2940,6 +2957,18 @@ that compares their dumps.
        types, migration steps and startup validation.
    Order: SQL first (1 to 10), then the models in the order of 11.
    State (26 Dec): all of it done, 7.2 at 100%.
+   Then, same session, the row "What Spring Boot has" (26 Dec, 100%): the
+   packages `batch`, `outbox`, `flags`, `gateway`, `hypermedia` in
+   `packages/`, and `[modules]` of `dovy.toml` (`module_refusal` in
+   crates/dovy_hir/src/packages.rs, `moduleRefusal` in
+   compiler/src/hir/packages.dovy). Tests: `cargo test -p dovy_cli --test
+   build -- modules_import the_service_packages`. `batch` and
+   `outbox` were tried by hand on PostgreSQL 17 and MySQL 8.4 (no test in
+   the repository does it). The gateway streams, keeps connections
+   (`http.Pool`, std/http/pool.dovy) and carries WebSockets
+   (`http.tunnel`). Left: HTTP/2 to the services; two processes fighting
+   over one batch run, tried only in one process; publishing the packages
+   in the index.
    What is where: `db-drivers/migrate/src/` (files.dovy: step files,
    sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
    trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
@@ -3539,7 +3568,7 @@ that compares their dumps.
    the generator `compiler/src/driver/rustbridge_gen.rs` both compilers
    embed and build with `rustc` into `target/<profile>/rust/gen`,
    `std/rustbridge/rustbridge.dovy`, test `crates/dovy_cli/tests/selfhost_rust.rs`).
-   Roadmap: Phase 7 row 15.4 at 10% (its weight 13% also covers JavaScript
+   Roadmap: Phase 7 row 15.4 at 60% (its weight 8% also covers JavaScript
    interop for `wasm32-web`). Done, the same in both compilers:
    `[rust-dependencies]` (Cargo's keys, copied into the bridge crate's
    `Cargo.toml` with paths made absolute) and `[rust] version` (`system`,
@@ -3560,23 +3589,38 @@ that compares their dumps.
    failing the fiber with message and place; a stamp so nothing reruns.
    ABI: `dovyrs_<package>_<n>(params, ret: *mut i64) -> i32`, results in
    8-byte slots, status 0/1 (Err: text at slots 0-1, type at 2-3)/2
-   (panic: message 0-1, place 2-3). Next, in order: structs and enums as
-   handles (a `RustValue`-like class with drop on release, `Copy` structs
-   as values) and methods; slices and `Vec`; maps; generic `RustError<E>`;
-   128-bit numbers; generics instantiated at their uses (needs the
-   checker's uses, 21.3); traits; closures; iterators as `Seq`; `async fn`;
-   bridging only the items used; the toolchain downloaded into `dovy`'s
-   cache (static.rust-lang.org components: rustc, cargo, rust-std per
-   target); build scripts in the 12.11 sandbox; macOS (`ld -r` with
-   `-exported_symbols_list`), Windows, WebAssembly and cross targets
-   (`clang -r` + `llvm-objcopy` is written but untested); LTO; `dovy bind
+   (panic: message 0-1, place 2-3)/3 (a failure of the bridge or of a
+   Dovy callback: message only).
+   Second slice, 26 Dec (branch `claude/eco-security-a9ccbe`): everything
+   else a crate's API holds. Lists, handles and callbacks go through a
+   buffer of words (`Writer`, `Reader` in `std/rustbridge`, `DovyIn`,
+   `DovyOut` in the generator's PRELUDE and RUNTIME); a handle is a
+   `DovyObj` with a borrow flag, its thread, and a lease on what it
+   borrows. `[rust-instances]` names generic instances. When `rustc`
+   refuses a bridge function, the driver runs the generator again with
+   `-refused errors.txt` (at most 8 times), which leaves it out and
+   lists it. macOS prelinks with `cc -r -exported_symbol`. Test crate and
+   program: `crates/dovy_cli/tests/rustkit/`. To try real crates, make a
+   project with them and read the `Not bound yet` list at the end of
+   `target/dev/rust/__rust_<crate>.dovy`. Next, in order: serde for
+   Dovy's types; generics at their uses (needs the checker's uses, 21.3)
+   and bridging only the items used; Tokio; the toolchain downloaded into
+   `dovy`'s cache (static.rust-lang.org components: rustc, cargo,
+   rust-std per target); build scripts in the 12.11 sandbox; Windows,
+   WebAssembly and cross targets (`clang -r` + `llvm-objcopy` is written
+   but untested); LTO; `dovy bind
    rust`. The older `import rust "serde"` line of the errors test
    `c_import` became an `import java` line, as Rust is now imported.
-   State: paused on 20 Dec at this first slice, which is complete and
-   tested (selfhost_rust, the errors suite, the conformance programs that
-   use foreign imports). The lane moved to Dovy-AI (5.4) at the
-   coordinator's request; whoever takes 15.4 up again starts from "Next"
-   above.
+   State: the second slice is complete and tested (selfhost_rust, on macOS
+   and in both build modes); start from "Next" above.
+
+   **Python packages in one step, spec 15.3** (same branch, 26 Dec; Phase 7
+   row at 60%): `crates/dovy_cli/src/python.rs` (`add`, `remove`, `run`,
+   `uv*`) and `pystubs.rs`; `compiler/src/driver/pyadd.dovy`,
+   `pyuv.dovy`, `pyenv.dovy`, `pystubs.dovy`; both run
+   `compiler/src/driver/pystubs_gen.py`, which writes stubs from a
+   package's source and answers `dovy add`'s questions about types. Tests:
+   `selfhost_python`. What is left is in the roadmap row.
 
 19. **Dovy-AI: data science bindings, then `gpu`** (cloud thread, 20 Dec,
    the Rust lane's thread, branch `claude/upbeat-tesla-kdxfpj`; the
@@ -3693,7 +3737,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 55%): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
@@ -3701,7 +3745,30 @@ that compares their dumps.
    function) builds the field-by-field comparer (`__recurse`) as a
    closure the subject carries; subjects made by checks compare by text.
    `softly` uses a `ContextKey`. Test `run/assert_that`.
-   Your own annotations (13.9, Phase 7 row, 40% on 21 Dec), both compilers:
+   26 Dec: `__walk` compares two types by field name, `__Comparing` holds
+   the options; a prelude helper that tests `is __SameBy<T>` must read
+   `T.name` so that it is expanded per type (an error in a prelude body is
+   not shown: the check is only false). Checks for files, JSON and tensors
+   are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
+   name. Tests `run/assert_more`, `run/assert_packages`.
+   Your own annotations (13.9, Phase 7 row, 65% on 26 Dec), both compilers:
+   `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
+   after the wrappers are made, by the `Filler` of `quote` with statements
+   (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
+   finds it. `emitResource` fills `hir.resources` / `program.resources`,
+   which `crates/dovy_cli/src/emitted.rs` / `compiler/src/emitted.dovy`
+   write to `<output>.resources/<package>/` with a list `.dovy-emitted`
+   (test `emitted`). Snapshots (19.10): the runner wraps each test in
+   `__snapshotTest(dir, stem, name)` when a file of the unit names
+   `assertSnapshot` or `assertExpands`; the rest is in `assertions.dovy`,
+   shared by both compilers (test `snapshots`).
+   generated nested types and package declarations are source text made
+   before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
+   alone through `Filler` of `quote`), appended after the file as `web`
+   and `diff` do. Reflection reaches extensions and methods of generic
+   types; a call with concrete type arguments does not make its caller
+   reflective, and a method found at run time never becomes so by calling.
+   Since 21 Dec:
    the reflection of 13.5 left undone (`T.methods`, `T.constructor`,
    `T.traits`, `T.supertype`, `x.set`, `x.call`; Rust `Meta::{Trait,
    Method, Param}` in `check/reflect.rs`, dovyc `META_TRAIT/METHOD/PARAM`
@@ -3776,7 +3843,7 @@ that compares their dumps.
    `Checker`, and the call becomes the prelude's
    `__compileAssertion(ok, message)`. Tested by the `compiles` project of
    `selfhost_test` (both compilers, same report).
-   Aspects (13.6, Phase 7 row at 35%): a use of a wrapping annotation
+   Aspects (13.6, Phase 7 row at 90% on 26 Dec): a use of a wrapping annotation
    (declared `on Function`, with a Wrap apply) on a class or value is
    allowed by `read_use`/`readUse`, which takes `only`/`except`/`members`
    off its arguments into `cx.type_wraps[(adt, ann)]` (`typeWraps` keyed
@@ -3785,9 +3852,12 @@ that compares their dumps.
    (`chosen_methods`) before the method's own, so they wrap outside.
    `hir.wrappers`/`program.wrappers` feed `dovy explain wrappers FILE`.
    Tests `run/type_wraps`, `errors/type_wraps`, `explain` in
-   `selfhost_test`. Next: objects and `extend` blocks, composed
-   annotations (`annotation Service = [A, B]` needs grammar), and
-   `call.receiver`/`call.proceedWith`/`target.declaringType`.
+   `selfhost_test`. 26 Dec: `extend` blocks, every
+   function kind, composed annotations (`annotation Service = [A, B]`),
+   `call.receiver`/`call.proceedWith`/`target.declaringType`, and the
+   wrappers in the editor (`run/wrapping_everywhere`,
+   `run/composed_annotations`, `errors/wrapping_refused`). Left: static
+   functions of generic types, some built-in annotations in a composed one.
    Spec examples of syntax designed but not parsed yet (composed
    annotations, object expressions, `for ... where`, validation forms,
    multi-key `with`, `bench` with a parameter) are tagged
@@ -4613,6 +4683,34 @@ each land on their own.
   which may run under the lock of the class.
 - Checking `compiler/` with a debug `dovy` takes over 5 minutes in the MIR
   verifier; `DOVY_VERIFY_MIR=0` makes it 12 seconds.
+
+### Configuration in depth lane (26 Dec), roadmap Phase 7, spec 24.3
+
+Done on `main`, in both compilers: settings read from their text
+(`memory.ByteSize` in `std/memory/size.dovy`, `Date`, `Instant`,
+`http.Url`, and any type that is `@EncodedAs(String)`), with the build's
+check of `config/` files knowing byte sizes, dates, instants and URLs;
+`wire` loading a `@Derive(Config)` type nothing provides, watching a
+`Live<T>`, and building a `@Component(whenConfig = "...")` only when
+`config.enabled(key)` is true; `sql.DataSourceConfig` (`std/sql/datasource.dovy`),
+from which the PostgreSQL and MySQL drivers provide their `Pool` with a
+`@Provides` function.
+
+Tests: `run/config_values.dovy`, `run/inject_config.dovy` (with
+`.args`), `errors/inject_config*.dovy`, the `tests/settings` fixtures of
+`selfhost_test`, `db-drivers/postgres/checks/postgres_datasource.dovy`.
+
+Left: `Path` and `Regex` settings (no `Path` type; a `Regex` has no text
+form), `datasource.migrate` acted on by the `migrate` package, and
+`whenConfig` components in a `List<any T>` or of a scope other than
+`Shared`. Known and not from this lane: in a development build the Rust
+compiler prints "the MIR verifier stopped after N states" for
+`gatherKeys`, `coerce` and `readProperties` of `std/config`, which
+`dovyc` does not, so `selfhost_test` on the settings fixtures passes only
+with `DOVY_VERIFY_MIR=0`, as CI runs it.
+
+The same lane holds next: "Scripts in a running program" (chapter 31),
+then "Dovy as a Java library" (15.5).
 
 ### GPU lane (22 Dec): tensors and training on a device
 

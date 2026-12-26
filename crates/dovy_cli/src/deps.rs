@@ -64,6 +64,18 @@ pub struct AddArgs {
     /// For `--rust`: without the crate's default features.
     #[arg(long, requires = "rust")]
     pub no_default_features: bool,
+    /// A Python package, for `import py` (chapter 15.3): `dovy add --python
+    /// pandas[@2.2]` (or `dovy add py:pandas`), with `--extras` and
+    /// `--index`. It goes into `[python-dependencies]`, resolved, locked
+    /// and installed at once.
+    #[arg(long, conflicts_with_all = ["go", "rust", "path", "branch", "rev", "tag", "dir", "registry", "dev", "optional", "name", "features"])]
+    pub python: bool,
+    /// For `--python`: the package's optional parts, `--extras sql,excel`.
+    #[arg(long, value_delimiter = ',')]
+    pub extras: Vec<String>,
+    /// For `--python`: an index other than PyPI.
+    #[arg(long)]
+    pub index: Option<String>,
 }
 
 fn root() -> Result<std::path::PathBuf, String> {
@@ -106,6 +118,19 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
         };
         eprintln!("{}", crate::rustbridge::add_rust(&root()?, &a, offline)?);
         return Ok(());
+    }
+    if args.python || args.repo.as_deref().is_some_and(|r| r.starts_with("py:")) {
+        let spec = args.repo.as_deref().ok_or("name a Python package, such as `dovy add --python pandas`")?;
+        let a = crate::python::AddPython {
+            spec: spec.strip_prefix("py:").unwrap_or(spec).to_string(),
+            extras: args.extras.clone(),
+            index: args.index.clone(),
+        };
+        eprintln!("{}", crate::python::add(&root()?, &a, offline)?);
+        return Ok(());
+    }
+    if !args.extras.is_empty() || args.index.is_some() {
+        return Err("--extras and --index describe a Python package; add it with --python".into());
     }
     let root = root()?;
     let mut doc = read_doc(&root)?;
@@ -396,6 +421,17 @@ pub fn remove_go(name: &str) -> Result<(), String> {
 pub fn remove_rust(name: &str) -> Result<(), String> {
     eprintln!("{}", crate::rustbridge::remove_rust(&root()?, name)?);
     Ok(())
+}
+
+/// `dovy remove --python <name>`.
+pub fn remove_python(name: &str, offline: bool) -> Result<(), String> {
+    eprintln!("{}", crate::python::remove(&root()?, name, offline)?);
+    Ok(())
+}
+
+/// `dovy python [arguments]`: its exit status.
+pub fn python(args: &[String], offline: bool) -> Result<i32, String> {
+    crate::python::run(&root()?, args, offline)
 }
 
 /// `dovy remove <name>`.

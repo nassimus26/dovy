@@ -223,6 +223,24 @@ debug = false
 dev = "run --watch"
 seed = ["run", "tools/seed.dovy", "--", "the first shop"]</code></pre></div>
 <p><code>dovy</code> names the versions of the toolchain the project builds with, as a requirement written like a dependency's (<code>"0.1"</code>, <code>"&gt;=0.1.1, &lt;0.3"</code>). A <code>dovy</code> outside it stops with the version the project asks for, and the editor plugins download a release that satisfies it (<a href="18-tooling.html#185-editor-support">18.5</a>). Without it, any version builds the project.</p>
+<h3 id="modules">Modules</h3>
+<p>A large program is easier to change when its parts know little of each other. <code>[modules]</code> names the parts, each a package of the project with its sub-packages, and the packages of the project each may import. The compiler holds the program to it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[modules]
+orders = ["catalog", "billing.api"]
+billing = []
+catalog = []</code></pre></div>
+<ul>
+<li>A module imports the packages it lists, its own, the standard library and the project's dependencies. Any other import is an error that names the line to change in <code>dovy.toml</code> if it should be allowed.</li>
+<li>Of another module, only the module's own package is visible, such as <code>orders</code>; <code>orders.storage</code> is inside it. <code>orders</code> can make an inner name visible with <code>pub import</code>, and a list can name an inner package on purpose (<code>billing.api</code>).</li>
+<li>A package in no module is not limited, but does not see inside the modules either.</li>
+<li>The root package puts the modules together and imports what it likes; so do tests.</li>
+<li>A module inside another (<code>"orders.pricing"</code>) has rules of its own; a package belongs to the innermost module that holds it.</li>
+<li>A name that is no package of the project is an error.</li>
+</ul>
+<p>Modules speak to each other without importing each other through events (24.9): <code>billing</code> handles <code>OrderPlaced</code> with <code>@On</code>, from a package both may import.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: implemented in both compilers.</p>
+</details>
 <h2 id="124-dependencies-versions-and-resolution">12.4 Dependencies, versions and resolution</h2>
 <p>Dovy dependencies come from Git repositories, addressed by URL, with GitHub as the primary host. Libraries in other languages come from their own ecosystems (<a href="#1211-foreign-dependencies">12.11</a>). A registry adds discovery, search and a shorter form on top of the same repositories, with no server: its index is a Git repository too (see *The registry*).</p>
 <h3 id="declaring-a-dependency">Declaring a dependency</h3>
@@ -611,7 +629,7 @@ gomod    = "h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo="    # and of its go.
 <li><code>dovy audit</code> checks foreign packages against their ecosystems' advisory databases as well, and lists every foreign dependency with its source and licence.</li>
 </ul>
 <ul>
-<li>Status of foreign dependencies:<ul><li>C libraries: system ones, and from Git or source archives (CMake, Meson, <code>configure</code>, Make), vcpkg and Conan. They are locked as <code>[[foreign]]</code> entries, moved by <code>dovy update</code>, and built for every native target (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>). <code>targets = [...]</code> limits one to some targets.</li><li>On Windows, CMake, Meson and vcpkg build with MSVC.</li><li>Builds from Git and archives run without network on Linux and macOS.</li><li>Python: <code>[python] version = "3.13"</code> pins a relocatable CPython, downloaded once and locked with its hash per target. A release build ships it next to the executable, so the machine it runs on needs no Python. <code>"system"</code> uses the installed one.</li><li><code>[python-dependencies]</code> installs wheels into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.</li><li>Not yet: <code>dovy audit</code>, Java, Rust and JavaScript dependencies, <code>dovy add --&lt;kind&gt;</code>, uv, and <code>native</code> replacements (15.10).</li></ul></li>
+<li>Status of foreign dependencies:<ul><li>C libraries: system ones, and from Git or source archives (CMake, Meson, <code>configure</code>, Make), vcpkg and Conan. They are locked as <code>[[foreign]]</code> entries, moved by <code>dovy update</code>, and built for every native target (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>). <code>targets = [...]</code> limits one to some targets.</li><li>On Windows, CMake, Meson and vcpkg build with MSVC.</li><li>Builds from Git and archives run without network on Linux and macOS.</li><li>Python: <code>[python] version = "3.13"</code> pins a relocatable CPython, downloaded once and locked with its hash per target. A release build ships it next to the executable, so the machine it runs on needs no Python. <code>"system"</code> uses the installed one.</li><li><code>[python-dependencies]</code> installs wheels with uv into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.</li><li>Not yet: <code>dovy audit</code>, Java, Rust and JavaScript dependencies, <code>dovy add --c</code>, <code>--java</code> and <code>--js</code>, and <code>native</code> replacements (15.10).</li></ul></li>
 </ul>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

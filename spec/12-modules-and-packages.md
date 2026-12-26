@@ -101,6 +101,28 @@ seed = ["run", "tools/seed.dovy", "--", "the first shop"]
 
 `dovy` names the versions of the toolchain the project builds with, as a requirement written like a dependency's (`"0.1"`, `">=0.1.1, <0.3"`). A `dovy` outside it stops with the version the project asks for, and the editor plugins download a release that satisfies it ([18.5](18-tooling.md#185-editor-support)). Without it, any version builds the project.
 
+### Modules
+
+A large program is easier to change when its parts know little of each other. `[modules]` names the parts, each a package of the project with its sub-packages, and the packages of the project each may import. The compiler holds the program to it:
+
+```toml
+[modules]
+orders = ["catalog", "billing.api"]
+billing = []
+catalog = []
+```
+
+- A module imports the packages it lists, its own, the standard library and the project's dependencies. Any other import is an error that names the line to change in `dovy.toml` if it should be allowed.
+- Of another module, only the module's own package is visible, such as `orders`; `orders.storage` is inside it. `orders` can make an inner name visible with `pub import`, and a list can name an inner package on purpose (`billing.api`).
+- A package in no module is not limited, but does not see inside the modules either.
+- The root package puts the modules together and imports what it likes; so do tests.
+- A module inside another (`"orders.pricing"`) has rules of its own; a package belongs to the innermost module that holds it.
+- A name that is no package of the project is an error.
+
+Modules speak to each other without importing each other through events (24.9): `billing` handles `OrderPlaced` with `@On`, from a package both may import.
+
+Status: implemented in both compilers.
+
 ## 12.4 Dependencies, versions and resolution
 
 Dovy dependencies come from Git repositories, addressed by URL, with GitHub as the primary host. Libraries in other languages come from their own ecosystems ([12.11](#1211-foreign-dependencies)). A registry adds discovery, search and a shorter form on top of the same repositories, with no server: its index is a Git repository too (see *The registry*).
@@ -559,8 +581,8 @@ Each foreign dependency is resolved for every target the build asks for, and the
   - On Windows, CMake, Meson and vcpkg build with MSVC.
   - Builds from Git and archives run without network on Linux and macOS.
   - Python: `[python] version = "3.13"` pins a relocatable CPython, downloaded once and locked with its hash per target. A release build ships it next to the executable, so the machine it runs on needs no Python. `"system"` uses the installed one.
-  - `[python-dependencies]` installs wheels into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.
-  - Not yet: `dovy audit`, Java, Rust and JavaScript dependencies, `dovy add --<kind>`, uv, and `native` replacements (15.10).
+  - `[python-dependencies]` installs wheels with uv into a private environment, each locked with its hash, one wheel per target. A package with no wheel for a target stops the build with a clear message.
+  - Not yet: `dovy audit`, Java, Rust and JavaScript dependencies, `dovy add --c`, `--java` and `--js`, and `native` replacements (15.10).
 
 
 ---

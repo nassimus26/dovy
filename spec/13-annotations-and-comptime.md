@@ -37,6 +37,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Hidden` | Fields | Leave the field out of the generated `show()` |
 | `@CallSite` | Parameters | An `Int` parameter with a default that a call leaving it out fills with the call's site: a number telling this call apart from every other call in the calling function, the same at every build. A call inside a loop has one site; user interfaces (30.2) mix it with keys and counts to give each call its identity |
 | `@FunctionName` | Parameters | A `String` parameter with a default that a call leaving it out fills with the qualified name of the function its previous argument names, as a wrapping annotation sees it in `target.qualifiedName` (13.6). That argument must name a top-level function, not a lambda or a variable: `cache.invalidate(exchangeRate)` finds the cache `@Cached` made for `exchangeRate` (24.7) |
+| `@ArgumentText` | Parameters | A `String` parameter with a default that a call leaving it out fills with what the call writes for its previous argument, on one line: `assertThat(order.lines)` names `order.lines` in its failures (19.3). It is empty when that argument is `it`, or starts with a number, a text, a list or a block, whose value already says it |
 | `@Key` | Fields | The only fields used by derived `Eq` and `Hash`; [chapter 4](04-type-members.md#equality-and-hashing-for-identity-classes) |
 | Validation, serialization, configuration, injection, HTTP, database, caching, scheduling, resilience, observability and event annotations | Various | [Chapter 24](24-conveniences.md) |
 | `@Deprecated("message")` | Any declaration | Warn at every use |
@@ -280,13 +281,13 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - `registry.add(entry)` collects entries at compile time, such as `@On`'s event subscriptions. `registry.all()` lists them in source order.
   - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
   - Errors point into the block and say for which types it failed.
-  - Not yet: static functions, methods of generic types, generic functions, `inout`, `lazy` and variadic parameters, `quote`, `implement` and facts.
+  - Not yet: static functions of generic types, `quote`, `implement` and facts.
 
 ### Aspects: wrapping a whole type, and composed annotations
 
 Spring AOP applies advice to methods chosen by a pointcut expression. Dovy keeps its rule that what a function does is visible from its declaration and its annotations. So instead of pointcuts, the same reach comes from three things: wrapping annotations written on a type, composed annotations, and an editor that shows every wrapper applied.
 
-**On a type.** A wrapping annotation declared `on Function` may also be written on a class, a value, an object, an `extend` block or a trait implementation. It then wraps each method declared in that body:
+**On a type.** A wrapping annotation declared `on Function` may also be written on a class, a value, or an `extend` block, one that implements a trait included. It then wraps each method declared in that body:
 
 ```kotlin dovy
 @Transactional
@@ -299,10 +300,10 @@ class OrderService(repo: OrderRepository, payments: Payments) {
 }
 ```
 
-- **Which methods:** the `pub` methods declared in the body; `members = Members.All` includes the others. Inherited methods, constructors and field guards are never wrapped from a type, since they are declared elsewhere.
+- **Which methods:** the `pub` methods declared in the body (every method, in an `extend` block that implements a trait); `members = Members.All` includes the others. Inherited methods, constructors and field guards are never wrapped from a type, since they are declared elsewhere.
 - **Choosing methods:** `only = ["find*", "save"]` and `except = [...]` take names or `*` patterns. `@Unwrapped(A, B)` on a method opts it out of those annotations.
 - **Precedence:** an annotation written on a method replaces the same annotation from its type, with the method's arguments. A type's annotations wrap outside the method's own, in the order written.
-- **What advice sees:** the `apply` block runs once per method, as for one written on the method. It can read `target.declaringType` (its name, annotations and fields through reflection, 13.5) and, inside the wrapper, `call.receiver`, the object the method was called on.
+- **What advice sees:** the `apply` block runs once per method, as for one written on the method. It can read `target.declaringType` (its name, annotations and fields through reflection, 13.5) and, inside the wrapper, `call.receiver`, the object the method was called on. For an extension they are the type it extends and the value it was called on; for a static function, `call.receiver` is `Unit`, and for a function of a package both are.
 
 **Composed annotations.** An annotation can stand for several others, the way Spring's `@Service` or `@RestController` carry other annotations:
 
@@ -316,7 +317,7 @@ class OrderService(...) { ... }
 - Writing `@Service` is the same as writing each annotation it lists, in that order, on the same declaration. Arguments can be forwarded: `annotation Repository(name: String) = [Component(name = name), Traced]`.
 - A team's conventions become one annotation: every class marked `@Service` gets its transactions, metrics and traces, as a pointcut over a service package would give them, while each class still says what it is.
 
-**Seeing what applies.** Hovering a function in the editor lists every wrapper that runs around it: from the function, its type and composed annotations, outermost first. The language server shows them as an inlay hint above the function, and the debugger steps into each (20.2, *Generated code*). `dovy explain wrappers <file>` prints the same list for every function of a file.
+**Seeing what applies.** Hovering a function in the editor lists every wrapper that runs around it: from the function, its type and composed annotations, outermost first. The language server shows those not written on the function itself as an inlay hint before its declaration, and the debugger steps into each (20.2, *Generated code*). `dovy explain wrappers <file>` prints the same list for every function of a file.
 
 **The wrapper's API.** In AOP terms:
 
@@ -332,7 +333,9 @@ class OrderService(...) { ... }
 | `@DeclareParents` (introductions) | Not by an aspect: a trait, implemented by the type or in an `extend` block |
 | Self-invocation bypassing the proxy | No proxies: a method calling another method of its own object goes through that method's wrappers |
 
-**Status:** wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence, and `dovy explain wrappers <file>`. Composed annotations are compiled when they list constraints (24.1). Wrapping from objects and `extend` blocks, composed annotations that list others, `call.receiver`, `call.proceedWith` and `target.declaringType`, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
+**What is wrapped, and how arguments are seen.** A wrapping annotation applies to a function of a package, a method, a static function, an extension, and to a generic one or a method of a generic type, whose wrapper is made for each set of types it is called with. In `call.args`, a `T...` parameter is the `List<T>` of its values, and a `lazy T` a function that computes it, so a wrapper that never calls it never computes it. An `inout` parameter is the value it had when the function was called: each `proceed()` starts from it, and what the last one left is what the caller gets. An annotation that keeps a value with `lazy let` (a cache, a rate limiter) keeps one for each function, so it is not written on a generic function.
+
+**Status:** done in both compilers: wrapping from a class, a value or an `extend` block, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence; every kind of function above; `call.receiver`, `call.proceedWith(args)` and `target.declaringType`; composed annotations that list wrapping annotations, those the program declares, constraints, serialization annotations, `@Component`, `@Controller`, `@Transactional`, `@Deprecated` and the ones about effects and inlining, with their arguments forwarded; `dovy explain wrappers <file>`, and the same list in the editor's hover and hints (`run/type_wraps.dovy`, `run/wrapping_everywhere.dovy`, `run/composed_annotations.dovy`). Not yet: composed annotations that list the other built-in annotations, which the compiler reads where they are written (`@Repository`, `@Get`, `@Derive`), or on a parameter one that is not a constraint; a static function of a generic type; the forms listed under *Not yet* above.
 
 ### Changing what an annotation does
 
@@ -368,7 +371,7 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }
 - **Nothing is hidden.** `dovy explain annotations` lists every shadowed annotation with the files that import it, every switch with its value in each profile, and every exemption. `dovy explain wrappers <file>` and the editor's hover show a wrapper that is switched off as off, with the setting that did it.
 - **Not offered:** disabling an annotation for a package or for the whole program from outside its declaration, changing the arguments of someone else's use, and a dependency changing an annotation for the code that depends on it.
 
-Status: `@Unwrapped`, `only` and `except` are implemented (above), and composed annotations that list constraints (24.1). Not yet: the note and hover for a shadowing annotation, `@Switchable` and `[annotations]`, `replacing` and `disabling` in tests, and `dovy explain annotations`.
+Status: `@Unwrapped`, `only`, `except` and composed annotations are implemented (above). Not yet: the note and hover for a shadowing annotation, `@Switchable` and `[annotations]`, `replacing` and `disabling` in tests, and `dovy explain annotations`.
 
 ## 13.7 `@Derive`
 
@@ -475,24 +478,30 @@ annotation Builder on Type {
 
 - **Generated code follows the rules of 13.6:** it is checked as written and where inserted, names are hygienic, and errors point at the quote with a note naming the annotation and its target.
 - **Never a hidden change:** an annotation cannot add fields, change a constructor or rewrite a body, so a type's layout and its constructor always read from its declaration. A hand-written member with the generated member's name replaces it ([4.8](04-type-members.md#48-generated-members)).
-- **Resources:** `emitResource(path, text)` writes into the build's output folder under the package's name; it is the one effect compile-time code has, it cannot read what it wrote, and the files are listed with the build's outputs.
+- **Resources:** `emitResource(path, text)` writes into the build's output folder under the package's name; it is the one effect compile-time code has, it cannot read what it wrote, and the files are listed with the build's outputs. They are in `<output>.resources/<package>/<path>`, beside the program or the library: `target/dev/shop.resources/shop/routes/index.txt`. The path is relative, with `/` and without `..`. A path emitted twice with the same text is written once; with two texts it is an error. A file that is no longer emitted is removed by the next build, which touches nothing else in that directory.
 
 ### Seeing every use: `finish`
 
 Some annotations need all their uses at once: a router checking that no two routes clash, an injector checking that every dependency has one provider, a generator writing one index file. An annotation may define `finish`, which the compiler runs once per program after every `apply` of that annotation, with every use:
 
-```kotlin dovy design
+```kotlin dovy
 annotation Route(method: String, path: String) on Function {
     comptime fun apply(target: FunctionDecl) { routes.add(RouteEntry(method, path, target.reference)) }
     comptime fun finish(uses: List<Use<Route, FunctionDecl>>) {
-        for (a, b) in uses.pairs() where a.args.path == b.args.path && a.args.method == b.args.method {
-            b.target.error("this route clashes with ${a.target.qualifiedName}")
+        for (a, b) in uses.pairs() {
+            if a.args.path == b.args.path and a.args.method == b.args.method {
+                b.target.error("this route clashes with ${a.target.qualifiedName}")
+            }
         }
+        emitResource("routes.txt", uses.map { u -> "${u.args.method} ${u.args.path}" }.join("\n"))
     }
 }
 ```
 
-- Order: an annotation runs after the annotations it names in `after = [Other]`, then in source order; `finish` runs after every `apply` of the program. A cycle in `after` is a compile error.
+- **A use** has `args`, the annotation's parameters by name with this use's arguments, and `target`, the declaration it is written on: `target.name`, `target.qualifiedName` (with its package and, for a member, its type) and, for a type, what `quote` reads of it (`fields`, `methods`, `constructor`, `kind`). `target.error(message)` and `target.warning(message)` report where the annotation is written.
+- **Its statements** are `let`, `for` over a list, `if` and `else`, the two reports and `emitResource`. Its expressions are those of a `quote`'s splices, with `<`, `<=`, `>`, `>=`, `any` and `all` on lists, `startsWith`, `endsWith` and `contains` on text, and `uses.pairs()`: each two uses once, the earlier first. Every loop goes over a list that is already there, so `finish` always ends.
+- `finish` runs after every `apply` of the program, and not at all when the annotation is not used. An annotation may have `finish` alone.
+- **No order between annotations is needed**: each sees declarations as they are written, never what another annotation generated, so there is nothing to run `after`.
 - In a project built by modules (chapter 3), `finish` runs where the program is linked, and its result is cached by the uses it saw.
 
 ### Testing an annotation
@@ -517,7 +526,7 @@ test "Builder generates build()" {
 ```
 
 - `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning` compile a snippet with the package's annotations in scope.
-- `assertExpands(source, snapshot)` compares the generated code with a stored snapshot (19.10).
+- `assertExpands(source, snapshot)` compares the code generated for the types of the snippet, as `dovy expand` prints it, with a stored snapshot ([19.10](19-testing.md#1910-snapshot-tests)). It fails when the snippet does not compile, or generates nothing.
 
 ### Seeing generated code
 
@@ -565,11 +574,25 @@ annotation Describe(prefix: String = "a") on Type {
 }
 ```
 
-**Testing and seeing it, as compiled today.** `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning(source, contains, at)` compile the snippet, a string the compiler knows, while the test is checked, with the declarations of the test's package in scope (its imports of other packages not yet). `dovy expand <file>` prints the file followed by the members its annotations generated with `quote`, one `extend` block per type and annotation, marked `// Generated by @Name`.
+**Generated types and declarations, as compiled today.** `target.addNestedType(quote { ... })` adds a class, a value or an enum inside the type, named `Point.Builder` outside it and `Builder` in its own members, and `target.addDeclaration(quote { ... })` adds declarations to the target's package: types, functions, constants. Both are made before any signature is read, so the program names them like declarations written by hand, and they are seen from the file of the type, with its imports. One of the same name written by hand in that file (inside the type, for a nested one) replaces the generated one. A composed annotation brings what its parts generate.
+
+```kotlin
+annotation Table(name: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.addDeclaration(quote {
+            pub value ${target.name}Row($(target.fields.map { f -> quote { pub ${f.name}: ${f.type} } })) {
+                pub fun table(): String = "$name"
+            }
+        })
+    }
+}
+```
+
+**Testing and seeing it, as compiled today.** `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning(source, contains, at)` compile the snippet, a string the compiler knows, while the test is checked, with the declarations of the test's package in scope (its imports of other packages not yet). `dovy expand <file>` prints the file followed by the types, declarations and members its annotations generated with `quote`, marked `// Generated by @Name`: nested types in an `extend` block each, members in one block per type and annotation. The functions of the file that annotations wrap follow in comments, each with its annotations, the outermost first: a wrapper has no text of its own.
 
 **Debugging generated methods, as compiled today.** The code of a method made with `quote` has the positions of the quote's own lines, in the file that declares the annotation: each statement is at the line of the quote it is written on, and what a splice puts in is at the splice. So a debugger shows the quote as the method's source: a breakpoint set on a line of the quote stops in the generated method of each type the annotation is written on, stepping goes through the quote's statements one line at a time and back to the caller, and the method's locals are shown with their values (20.2). A panic or a stack trace inside the method names that line too. The method itself is still declared at the annotation's use, where its errors are reported. The members the compiler writes itself for `@Data`, `@Builder`, `@Derive` and `@Soa` have a source too: a build writes their Dovy text in one file beside its output, `generated/NAME.generated.dovy`, and their code has its positions there (20.2). A breakpoint on the line of `@Builder` or `@Data` stops in each member written for it, in that file; stepping goes through its statements one line at a time, with its locals, and back to the caller in the program's own file. `==` and `hash` of `@Data` are made by the compiler without Dovy code: they stop at the annotation and are stepped over as one line. So are wrappers and what the standard annotations generate. Only the Rust compiler does this today; the one written in Dovy keeps these members at the line of the annotation's use.
 
-**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods and static methods, `assertCompiles`, `assertCompileError`, `assertCompileWarning` and `dovy expand` are done in both compilers. Checks on generic and nested types, `DeclVisitor` and `SyntaxVisitor` (which need object expressions), generated nested types and package declarations, `emitResource`, `finish` and `after`, `assertExpands`, wrappers and implemented methods in `dovy expand`, and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, *Your own annotations*.
+**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods, static methods, nested types and package declarations (`run/quote_methods`, `run/quote_types`), `finish` over every use (`run/annotation_finish`, `errors/annotation_finish`), `emitResource`, `assertCompiles`, `assertCompileError`, `assertCompileWarning`, `assertExpands` and `dovy expand` are done in both compilers. Checks on generic and nested types, `DeclVisitor` and `SyntaxVisitor` (which need object expressions), and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, *Your own annotations*.
 
 ---
 

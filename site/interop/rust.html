@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Calling Rust crates from Dovy</title>
-<meta name="description" content="Rust crates added by name, built by Cargo and bound from rustdoc, with no extern "C" layer. Planned.">
+<meta name="description" content="Rust crates added by name, built by Cargo and bound from rustdoc, with no extern &quot;C&quot; layer.">
 <meta property="og:title" content="Calling Rust crates from Dovy">
-<meta property="og:description" content="Rust crates added by name, built by Cargo and bound from rustdoc, with no extern "C" layer. Planned.">
+<meta property="og:description" content="Rust crates added by name, built by Cargo and bound from rustdoc, with no extern &quot;C&quot; layer.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:url" content="https://dovy.cc/interop/rust.html">
@@ -24,7 +24,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="../style.css?v=20261220docsr">
+<link rel="stylesheet" href="../style.css?v=20261226tabs">
 <link rel="stylesheet" href="../ecosystem.css?v=20261218d6">
 <link rel="stylesheet" href="../interop.css?v=20261215e">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
@@ -59,38 +59,51 @@
   <section class="ix-sec" id="rust">
     <div class="wrap">
       <span class="kicker">Calling Rust</span>
-      <h2>Rust crates, added by name <span class="tag plan">Planned</span></h2>
-      <p class="pitch">The design is in <a href="../spec/15-interop.html#154-rust">chapter 15.4 of the specification</a> and the work is scheduled in Phase 7. <code>dovy</code> pins a Rust toolchain, Cargo builds the crates into one static library, and the bridge is generated from rustdoc for exactly the items your program uses. Nobody writes <code>extern "C"</code> or a header.</p>
+      <h2>Rust crates, added by name <span class="tag done">Works</span></h2>
+      <p class="pitch">Cargo builds the crates into one static library linked into the executable, and the bridge is written from the API that rustdoc reads. Nobody writes <code>extern "C"</code> or a header. On macOS, Linux and the BSDs; the details are in <a href="../spec/15-interop.html#154-rust">chapter 15.4 of the specification</a>.</p>
       <div class="split">
         <div class="code-card">
-          <div class="code-head"><span></span><span></span><span></span><em>terminal (planned)</em></div>
-<pre><code class="sh">$ dovy add --rust serde_json
-  rust     1.100.0 (pinned toolchain; none was set)
-  resolve  serde_json 1.0.133, serde 1.0.215, itoa 1.0.14, memchr 2.7.4, ryu 1.0.18
-  use      import rust "serde_json" as json</code></pre>
+          <div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div>
+<pre><code class="sh">[rust-dependencies]
+regex = "1"
+serde_json = "1"
+
+[rust-instances]
+serde_json = ["parseJson = from_str&lt;Value&gt;"]</code></pre>
         </div>
         <div class="code-card">
-          <div class="code-head"><span></span><span></span><span></span><em>point.dovy (planned)</em></div>
-<pre><code class="dovy">import rust "serde_json" as json
-
-@Derive(Json)
-value Point(x: f64, y: f64)
+          <div class="code-head"><span></span><span></span><span></span><em>main.dovy</em></div>
+<pre><code class="dovy">import rust "regex"
+import rust "serde_json" as json
 
 fun main(): Result&lt;Unit&gt; {
-    // Dovy types that derive a format are serde types in Rust.
-    let text = json.to_string(Point(1.5, -2.0))?
-    let back = json.from_str&lt;Point&gt;(text)?
-    println(back.x + back.y)
+    // A Rust struct is a class: its methods, its borrows, its errors.
+    let link = regex.Regex.new("(\\w+)://([^/ ]+)")?
+    let text = "See https://dovy.cc/docs and http://localhost."
+    print(link.find(text)?.as_str() ?? "none")
+    print(link.replace_all(text, "&lt;\$2&gt;"))
+
+    // `from_str&lt;Value&gt;`, listed in [rust-instances].
+    let doc = json.parseJson("{\"name\": \"dovy\", \"stars\": [1, 2, 3]}")?
+    print(doc.get("name")?.as_str() ?? "none")
+    print(doc.get("stars")?.as_array()?.count ?? 0)
+
+    match json.parseJson("{oops}") {
+        Ok(v) -&gt; print(v)
+        Err(e) -&gt; print("line ${e.error.line()}: ${e.message}")
+    }
     return Ok(())
 }</code></pre>
         </div>
       </div>
       <ul class="caps">
-        <li class="plan"><strong>Types as Rust programmers expect</strong><span><code>&amp;str</code> borrowed without a copy, <code>Vec</code> as <code>List</code>, <code>Option</code> as <code>T?</code>, <code>Result</code> as <code>Result</code>, iterators as <code>Seq</code>, <code>async fn</code> parking the fiber.</span></li>
-        <li class="plan"><strong>Safe by default</strong><span>A safe Rust function needs no <code>unsafe</code> in Dovy. A panic fails the calling fiber with Rust's backtrace; <code>!Send</code> types stay on their fiber.</span></li>
-        <li class="plan"><strong>Optimized across the boundary</strong><span>Release builds inline across languages, since Rust and Dovy's release backend share LLVM. Build scripts and macros run sandboxed.</span></li>
+        <li class="done"><strong>Types as Rust programmers expect</strong><span><code>&amp;str</code> as <code>String</code>, <code>Vec</code> as <code>List</code>, <code>Option</code> as <code>T?</code>, plain structs as values, the others as classes with their methods, <code>&amp;mut</code> as <code>inout</code>, <code>async fn</code> parking the fiber.</span></li>
+        <li class="done"><strong>Closures and traits, both ways</strong><span>A Dovy function is given where Rust takes a closure, and a Dovy class may implement a Rust trait. Rust may keep them and call them from its own threads.</span></li>
+        <li class="done"><strong>Safe by default</strong><span>A safe Rust function needs no <code>unsafe</code> in Dovy. Errors are a <code>Result</code> with the typed error, a panic fails only the calling fiber, and borrows are checked as the program runs.</span></li>
+        <li class="done"><strong>Tried on well-known crates</strong><span>regex, serde_json, chrono, url, uuid, semver and base64 run together in one Dovy program: about 1,250 functions bound.</span></li>
+        <li class="done"><strong>Both compilers</strong><span>The Rust compiler and the compiler written in Dovy share the bridge generator and write the same bindings, checked by the same test.</span></li>
+        <li class="plan"><strong>Next</strong><span>Dovy types that derive a format as serde types, a Tokio runtime, inlining across the boundary, Windows and cross targets.</span></li>
       </ul>
-      <p class="note"><strong>Works today:</strong> a crate that exports an <code>extern "C"</code> API is called with <code>@Foreign</code>, as any C library is, and Rust can call Dovy through the C ABI (see <a href="../interop.html#export">Export</a>).</p>
     </div>
   </section>
 
@@ -126,6 +139,6 @@ fun main(): Result&lt;Unit&gt; {
     </div>
   </div>
 </footer>
-<script src="../common.js?v=20261224bench2" defer></script>
+<script src="../common.js?v=20261226dove17" defer></script>
 </body>
 </html>

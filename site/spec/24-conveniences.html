@@ -626,7 +626,7 @@ idle-timeout = "90s"</code></pre></div>
 </ul>
 <h3 id="values">Values</h3>
 <ul>
-<li>A value is read as the type of its field: <code>Bool</code> (<code>true</code>, <code>false</code>, and in variables and options also <code>yes</code>, <code>no</code>, <code>on</code>, <code>off</code>, <code>1</code>, <code>0</code>), integers and floats, <code>String</code>, enums by the name of a variant (relaxed like keys), <code>Duration</code> (<code>90s</code>, <code>5min</code>, <code>1h30min</code>, <code>250ms</code>, or a number of milliseconds), <code>ByteSize</code> (<code>512KB</code>, <code>10MiB</code>), <code>Url</code>, <code>Path</code>, <code>Regex</code>, <code>Date</code> and <code>Instant</code>, a list or set (an array in a file; JSON or comma-separated parts in a variable or option), <code>Map&lt;String, T&gt;</code> (a table, whose keys are kept as written), a nested value (a table), and any type with a <code>parse(String)</code> static function.</li>
+<li>A value is read as the type of its field: <code>Bool</code> (<code>true</code>, <code>false</code>, and in variables and options also <code>yes</code>, <code>no</code>, <code>on</code>, <code>off</code>, <code>1</code>, <code>0</code>), integers and floats, <code>String</code>, enums by the name of a variant (relaxed like keys), <code>Duration</code> (<code>90s</code>, <code>5min</code>, <code>1h30min</code>, <code>250ms</code>, or a number of milliseconds), <code>memory.ByteSize</code> (<code>512KB</code>, <code>10MiB</code>, <code>1.5GB</code>, or a number of bytes; <code>KB</code> is 1000 bytes and <code>KiB</code> 1024), <code>Url</code>, <code>Path</code>, <code>Regex</code>, <code>Date</code> (<code>2026-12-09</code>) and <code>Instant</code> (<code>2026-12-09T10:15:30Z</code>), a list or set (an array in a file; JSON or comma-separated parts in a variable or option), <code>Map&lt;String, T&gt;</code> (a table, whose keys are kept as written), a nested value (a table), and any type that is <code>@EncodedAs(String)</code> (<a href="#your-own-encoding">24.2</a>): the program's own <code>Endpoint</code> with a <code>show()</code> and a static <code>parse</code> is a setting written <code>db:5432</code>, and a text its <code>parse</code> refuses is reported with the source it came from.</li>
 <li>A nullable field may be left out; a field with neither default nor <code>?</code> is required.</li>
 <li><strong>Placeholders.</strong> A string may refer to other settings and sources: <code>${pool.max-size}</code>, <code>${name:default}</code>, <code>${env:NAME}</code>, <code>${env:NAME:default}</code>, <code>${file:/run/secrets/db}</code> (the file's contents, without the final line break), and <code>${random.uuid}</code>, <code>${random.int}</code>, <code>${random.int(1,100)}</code>, computed once per load. <code>$${</code> writes <code>${</code>. Placeholders are resolved after every source is merged, so a later source changes what an earlier file refers to; a cycle is an error naming its keys.</li>
 </ul>
@@ -655,7 +655,7 @@ idle-timeout = "90s"</code></pre></div>
 </ul>
 <details class="deep"><summary>More details</summary>
 <ul>
-<li><strong>Injection.</strong> A type with <code>@Derive(Config)</code> is provided to <code>wire</code> without a <code>@Provides</code> function: <code>Config.load&lt;T&gt;()</code> builds it, so the wiring returns <code>Result</code> and fails with the configuration's problems. A component that takes <code>Live&lt;T&gt;</code> receives the watched configuration. <code>@Component(whenConfig = "search.enabled")</code> registers a component only when that setting is <code>true</code> (Spring Boot's <code>@ConditionalOnProperty</code>); since configuration is read at run time, the graph is checked with and without it.</li>
+<li><strong>Injection.</strong> A type with <code>@Derive(Config)</code> is provided to <code>wire</code> without a <code>@Provides</code> function: <code>Config.load&lt;T&gt;()</code> builds it, so the wiring returns <code>Result</code> and fails with the configuration's problems. A <code>@Provides</code> function of that type, or a replacement given to <code>wire</code>, comes first. A component that takes <code>Live&lt;T&gt;</code> receives the watched configuration. <code>@Component(whenConfig = "search.enabled")</code> registers a component only when that setting is <code>true</code> as the program is wired (Spring Boot's <code>@ConditionalOnProperty</code>); a setting no source gives is <code>false</code>. Since configuration is read at run time, the graph is checked with and without it: what needs such a component takes it as <code>T?</code>, and taking it as <code>T</code> is a compile error that names the setting. What the component itself needs is built either way, so the rest of the graph shares it. The setting is one of the program's settings: configuration files that set it are checked and completed like the others, with <code>--search.enabled</code> as its option and <code>APP_SEARCH_ENABLED</code> as its variable.</li>
 <li><strong>The data layer.</strong> <code>sql.DataSourceConfig</code> (<code>url</code>, <code>user</code>, <code>@Hidden password</code>, <code>pool</code>, <code>migrate</code>) is a configuration type with the root <code>datasource</code>, and a program that wires a <code>Pool</code> without providing one gets it from <code>[datasource]</code>, as <code>spring.datasource</code> does. The database drivers, Dovy-DB's client, the cache and the broker clients ship configuration types of their own, so their keys are completed and checked like the program's.</li>
 <li><strong>Tests.</strong> A configuration type is an ordinary value, so a test builds one directly. <code>Sources(dir = ..., profile = "test", env = [...], args = [...], overrides = [...])</code> loads from given sources, and <code>test.env</code> (19) sets variables for one test.</li>
 </ul>
@@ -680,13 +680,40 @@ idle-timeout = "90s"</code></pre></div>
 <p><strong>Status.</strong> The <code>config</code> package implements this as <code>config.load&lt;T&gt;()</code>, <code>config.explain&lt;T&gt;()</code>, <code>config.profiles()</code> and <code>config.watch&lt;T&gt;()</code>. <code>dovy run</code> and <code>dovy test</code> build and run in the profile of <code>--profile</code>, else <code>DOVY_PROFILE</code>, else the manifest's <code>[inject] profile</code>, else <code>dev</code>, and pass it to the program as <code>DOVY_PROFILE</code>; the profile is part of the build's fingerprint, so changing it builds again (<code>tests/cache.rs</code>). <code>dovy build</code> with no profile chosen builds with none (every <code>!prod</code> component), and the built program then defaults to <code>prod</code> at run time.</p>
 <ul>
 <li><strong>Sources:</strong> TOML, YAML, JSON and properties files, <code>dovy.import</code>, profiles (<code>--profile</code>, <code>DOVY_PROFILE</code>, groups and includes), extra files (<code>DOVY_CONFIG</code>, <code>--config</code>), a secrets directory masked in <code>explain</code>, and environment variables with relaxed keys.</li>
-<li><strong>Values:</strong> placeholders (<code>${key:default}</code>, <code>${env:...}</code>, <code>${file:...}</code>, <code>${random.uuid}</code>...), enums, durations and lists; <code>@Renamed</code>, <code>@ConfigRoot</code>, <code>@Prefix</code> and <code>@Fixed</code>.</li>
+<li><strong>Values:</strong> placeholders (<code>${key:default}</code>, <code>${env:...}</code>, <code>${file:...}</code>, <code>${random.uuid}</code>...), enums, durations and lists; <code>memory.ByteSize</code>, <code>Date</code>, <code>Instant</code>, <code>Url</code> and every type that is <code>@EncodedAs(String)</code>, from files, variables and options (<code>run/config_values.dovy</code>); <code>@Renamed</code>, <code>@ConfigRoot</code>, <code>@Prefix</code> and <code>@Fixed</code>.</li>
 <li><strong>Live reload:</strong> <code>Live&lt;T&gt;</code> with <code>current</code>, <code>reload()</code>, <code>follow(scope, every)</code> and <code>onChange</code>; <code>@Fixed</code> settings are reported as needing a restart.</li>
-<li><strong>Checked at build time:</strong> <code>dovy check</code>, <code>build</code> and <code>test</code> check every file of <code>config/</code> against the program's <code>@Derive(Config)</code> types: syntax, unknown keys (with the nearest one suggested), types, ranges, secrets in plain text.</li>
+<li><strong>Checked at build time:</strong> <code>dovy check</code>, <code>build</code> and <code>test</code> check every file of <code>config/</code> against the program's <code>@Derive(Config)</code> types: syntax, unknown keys (with the nearest one suggested), types, ranges, secrets in plain text, and the text of a byte size, a date, an instant and a URL.</li>
 <li><strong>In the editor:</strong> diagnostics, completion, hover, go to definition, find references, rename and quick fixes in configuration files, in VS Code and IntelliJ.</li>
+<li><strong>Injection:</strong> a <code>@Derive(Config)</code> type that nothing provides is loaded by <code>wire</code>, <code>Live&lt;T&gt;</code> is watched, and <code>@Component(whenConfig = "...")</code> components are built when their setting is <code>true</code> (<code>config.enabled(key)</code>), in both compilers (<code>run/inject_config.dovy</code>, <code>errors/inject_config.dovy</code>). The file that wires them imports <code>config</code>. A component under <code>whenConfig</code> is built once for the graph (not <code>Each</code>, <code>Request</code> or <code>Fiber</code>), is not held in a <code>List&lt;any T&gt;</code> or <code>Map&lt;String, any T&gt;</code> yet, and is closed through a <code>@Destroy</code> method, not <code>Closeable</code>.</li>
+<li><strong>The data layer:</strong> <code>sql.DataSourceConfig</code> is the <code>[datasource]</code> table (<code>url</code>, <code>user</code>, <code>@Hidden password</code>, <code>pool</code> from 1 to 10000, <code>migrate</code>). The PostgreSQL and MySQL drivers each provide their <code>Pool</code> from it, so a program that wires a <code>postgres.Pool</code> or a <code>mysql.Pool</code> and provides none gets the one the table describes, the table's <code>user</code> and <code>password</code> coming before the URL's (<code>db-drivers/postgres/checks/postgres_datasource.dovy</code>). SQLite has no pool: its database is opened from a path.</li>
+<li><strong>Options of several types:</strong> an option that names no setting is a problem for the type whose <code>@ConfigRoot</code> it is under (for every type without a root); a type with a root leaves the options of the others alone.</li>
 <li><strong>Tools:</strong> <code>--config-explain</code>, <code>dovy config metadata</code> and <code>dovy config schema</code>.</li>
-<li><strong>Not yet:</strong> unknown keys reported by <code>load</code> at run time, <code>@Length</code> and <code>@Pattern</code> in files, <code>ByteSize</code>, <code>Url</code>, <code>Path</code>, <code>Date</code> and <code>Instant</code> settings, injecting <code>Live&lt;T&gt;</code> with <code>wire</code>, and <code>sql.DataSourceConfig</code>.</li>
+<li><strong>Not yet:</strong> unknown keys reported by <code>load</code> at run time, <code>@Length</code> and <code>@Pattern</code> in files, <code>Path</code> and <code>Regex</code> settings (there is no <code>Path</code> type yet, and a <code>Regex</code> has no text it is read back from), and <code>datasource.migrate</code> applying the migrations (the setting is read; the <code>migrate</code> package does not act on it yet).</li>
 </ul>
+</details>
+<h3 id="feature-flags">Feature flags</h3>
+<p>The <code>flags</code> package switches features with the configuration. The features are the variants of an enum, so one that does not exist does not compile:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
+import flags
+import flags.{Flag}
+
+enum Feature { NewCheckout, DarkMode }
+
+value Settings(pub flags: Map&lt;String, Flag&gt; = [:])
+
+let live = config.watch&lt;Settings&gt;()?
+let features = flags.of&lt;Feature&gt;({ live.current.flags })
+if features.isOn(Feature.NewCheckout, user.id) { ... }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[flags]
+new-checkout = { on = true, percent = 10, users = ["ada"] }</code></pre></div>
+<ul>
+<li>A flag is off unless the configuration turns it on; then it is on for the <code>users</code> listed and for <code>percent</code> of the others (all of them unless it says less).</li>
+<li>A user's share depends on the feature and the user only: the answer does not change between requests or processes, and whoever has the feature keeps it as <code>percent</code> grows.</li>
+<li>The switches are read at each question, so a configuration that is read again (<code>live.follow</code>, <code>live.reload()</code>) counts at once. A file with a mistake leaves the flags as they were.</li>
+<li><code>features.unknown()</code> lists the names in the configuration that are no feature of the program.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/flags</code>.</p>
 </details>
 <h2 id="244-dependency-injection">24.4 Dependency injection</h2>
 <p>Components declare what they need in their header. The compiler builds the object graph; there is no container at run time.</p>
@@ -836,6 +863,43 @@ let ada = github.user("ada")?</code></pre></div>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: a trait marked <code>@HttpClient</code> gets a generated class <code>&lt;Trait&gt;Client(base, headers)</code> that implements it, so <code>let github: any GitHub = GitHubClient("https://api.github.com", headers)</code> stands for <code>HttpClient.create</code>. Each method must return a <code>Result</code>. A status of 400 or more is an <code>Err</code> with the status and body, and a 404 is <code>null</code> for a nullable result. Not yet: <code>HttpClient.create&lt;T&gt;</code>, <code>auth</code>, retries and timeouts.</p>
 <p>The implementation is generated at compile time. Clients honour <code>@Timeout</code>, <code>@Retry</code> and <code>@CircuitBreaker</code> (24.7), and propagate trace context.</p>
+</details>
+<h3 id="an-api-gateway">An API gateway</h3>
+<p>The <code>gateway</code> package puts one address in front of several services:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gateway.{Gateway, Path}
+import security.{Rule, Security, bearer}
+
+let gate = Gateway([
+    Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
+    Path("/catalog/{rest...}", ["http://catalog:8080/api"], rule = Rule.public(), strip = "/catalog"),
+    Path("/orders/{rest...}", ["http://orders-1:8080", "http://orders-2:8080"], limit = 100, per = 1min),
+])
+Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))</code></pre></div>
+<ul>
+<li><strong>Routes.</strong> The first path that matches takes the request. The service is asked for the path as the router read it, encoded again, so the path whose rule was checked is the one the service sees; one with <code>.</code> or <code>..</code> in it is refused.</li>
+<li><strong>Sign-in.</strong> A path needs a caller who has signed in unless its <code>rule</code> says otherwise (24.12). The service receives the caller in <code>X-User-Id</code> and <code>X-User-Roles</code>; those headers, <code>Forwarded</code> and <code>X-Forwarded-*</code> are dropped when they come from the client. A service that trusts them must be reachable from the gateway only.</li>
+<li><strong>Limits.</strong> <code>limit</code> requests per <code>per</code> for each caller, then 429 with <code>Retry-After</code>. Callers who have not signed in share one count, unless <code>caller</code> tells them apart.</li>
+<li><strong>Failures.</strong> Addresses take turns. One that fails <code>failures</code> times in a row is left alone for <code>reset</code>. A <code>GET</code>, <code>HEAD</code>, <code>PUT</code>, <code>DELETE</code> or <code>OPTIONS</code> goes on to the next address; another method is sent once only. No answer within <code>timeout</code> is a 504, no connection a 502, no address left a 503.</li>
+<li><strong>Bodies</strong> pass through as they arrive, both ways, over connections that are kept. A request goes on to the next address only while none of its body has been sent. An upload cut short is never passed on as a whole one, nor is an answer.</li>
+<li><strong>WebSockets</strong> are carried to the service after the rule, the limit and the breaker. No other protocol is.</li>
+<li><strong>Limits of the package.</strong> The services are spoken to over HTTP/1.1, so gRPC is not carried; a WebSocket must arrive over HTTP/1.1, and over TLS 1.3 when it is encrypted.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/gateway</code>.</p>
+</details>
+<h3 id="links-in-responses">Links in responses</h3>
+<p>The <code>hypermedia</code> package writes what a client can do next into the response, as HAL (<code>application/hal+json</code>):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import hypermedia
+import hypermedia.{Link}
+
+hypermedia.resource(order, [
+    Link("self", "/orders/${order.id}"),
+    Link("cancel", "/orders/${order.id}/cancel"),
+])
+// {"id": 7, "total": 30, "_links": {"self": {"href": "/orders/7"}, "cancel": {...}}}</code></pre></div>
+<p><code>collection</code> writes a list with the links of each item, <code>pageLinks</code> makes <code>self</code>, <code>first</code>, <code>prev</code>, <code>next</code> and <code>last</code> for a page, and <code>linkHeader</code> writes links as a <code>Link</code> header (RFC 8288) for a response whose body stays as it is.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/hypermedia</code>.</p>
 </details>
 <h3 id="what-a-service-speaks">What a service speaks</h3>
 <div class="table"><table>
@@ -1498,6 +1562,46 @@ fun main() {
 <p><strong>Status:</strong> written in Dovy, in <code>packages/jobs</code>, with its backends <code>db/jobs</code> (one database and a cluster) and <code>cache/jobs</code> (Dovy-Cache, one node and a cluster).</p>
 <p>The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row (<a href="../dovy-db/queues-expiry-counters.html">Queues, expiry and counters</a>).</p>
 <p><strong>Status.</strong> The <code>jobs</code> package and its Dovy-DB backend work, on one database and on a cluster. The rest is being built, in the order of step 5.6 of the <a href="roadmap.html">roadmap</a>; the guides say what works today.</p>
+</details>
+<h3 id="batch-jobs">Batch jobs</h3>
+<p>The <code>batch</code> package does long work over many items in chunks, each a transaction that also records how far the step got:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import batch
+
+let report = batch.Job("import-customers", db, params = "2026-12.csv")
+    .chunks("load",
+        read = batch.lines("2026-12.csv"),
+        process = { line -&gt; parseCustomer(line) },
+        write = { customers -&gt; saveAll(customers) },
+        size = 500, skipLimit = 20)
+    .task("totals") { refreshTotals() }
+    .run()?</code></pre></div>
+<ul>
+<li><strong>Restart.</strong> A run is known by the job's name and its <code>params</code>. One that failed, was stopped (<code>stopWhen</code>) or lost its machine goes on from its last chunk at the next <code>run</code>; steps that are done are not run again. What a chunk writes to the job's database is written exactly once, since the chunk and its record commit together. A run that is done is refused, unless <code>again = true</code>.</li>
+<li><strong>Reading.</strong> A reader is a function from where the last page ended to the next page, so a restart does not read from the start again: <code>lines</code> of a file, <code>rows</code> of a query by a growing key, <code>items</code> of a list, or your own. <code>keep</code> leaves items out.</li>
+<li><strong>Errors.</strong> An error that says it may pass (<code>isTransient</code>) is tried again, <code>retries</code> times. An item that still fails is skipped, up to <code>skipLimit</code> in the step and only for the errors <code>skips</code> accepts, and kept with its error (<code>job.skipped()</code>). When a chunk cannot be written, each of its items is tried alone and rolled back, to find which to skip.</li>
+<li><strong>One process at a time.</strong> The runner renews a lease with each chunk. Another process takes the run over once the lease has passed, and a chunk of the one that lost it is rolled back.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/batch</code>, over any <code>sql.Database</code>: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.</p>
+</details>
+<h3 id="the-transactional-outbox">The transactional outbox</h3>
+<p>A message to another system must be sent if, and only if, the change it speaks of is committed. The <code>outbox</code> package saves it in the same transaction, and a relay sends it after:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import outbox
+
+db.transaction {
+    orders.insert(order)?
+    outbox.add(db, "orders", OrderPlaced(order.id), key = order.id)
+}?
+
+outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) }).run()</code></pre></div>
+<ul>
+<li><strong>At least once.</strong> A relay that stops between sending and recording it sends again, under the same <code>id</code>, by which the receiver knows it.</li>
+<li><strong>In order for each key.</strong> A message that fails is tried again after a delay that doubles, and holds back the later ones of its topic and key, and no others. With <code>attempts</code>, one that keeps failing is given up (<code>outbox.dead</code>, <code>outbox.revive</code>) and those behind it go on.</li>
+<li><strong>One relay at a time</strong> sends, whatever number of processes have one; another takes over when it stops.</li>
+</ul>
+<p>Work for the program itself is a background job (above); the outbox is for systems outside it.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/outbox</code>, over any <code>sql.Database</code>: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.</p>
 </details>
 <h2 id="248-observability">24.8 Observability</h2>
 <div class="table"><table>

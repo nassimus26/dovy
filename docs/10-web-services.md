@@ -544,7 +544,9 @@ On the server side, wrap a handler's slow parts in `timeout(d) { }`, and use the
 
 ## Streamed bodies
 
-`.stream(method, path) { exchange -> ... }` serves a request whose body is read as it arrives and whose response is sent piece by piece. Over HTTP/2 the handler starts as soon as the request's headers are in: `exchange.receive()` gives the next piece of the body (null at its end), `exchange.send(bytes)` sends a piece of the response at once, and `exchange.finish(trailers)` ends it. `client.stream(method, url)` is the other side, on an HTTP/2 connection of the client. Over HTTP/1.1 the same route gets its body whole and its response is sent when it returns. gRPC's streaming calls run on them.
+`.stream(method, path) { exchange -> ... }` serves a request whose body is read as it arrives and whose response is sent piece by piece. The handler starts as soon as the request's headers are in: `exchange.receive()` gives the next piece of the body (null at its end), `exchange.send(bytes)` sends a piece of the response at once, and `exchange.finish(trailers)` ends it. A client that leaves half-way ends the body early: check `exchange.isCancelled` before you take what arrived for the whole. `exchange.abort()` breaks a response off, so that the client does not take half of it for all. The server's `maxBody` does not apply to a streamed body, so count the bytes yourself when they come from outside.
+
+`client.stream(method, url)` is the other side, on an HTTP/2 connection of the client; `http.Pool` streams over HTTP/1.1 (below). gRPC's streaming calls run on streamed routes.
 
 ```kotlin dovy
 import http
@@ -577,7 +579,7 @@ fun main(): Result<Unit, http.HttpError> {
     }
     print(s.trailers().get("x-done") ?? "none")
     s.close()
-    // The same route answered whole over HTTP/1.1.
+    // The same route over HTTP/1.1.
     let whole = http.send("POST", "http://127.0.0.1:${server.port}/echo", "xyz".bytes())?
     print("${whole.status} ${whole.bodyText()?}")
     client.close()
@@ -585,6 +587,34 @@ fun main(): Result<Unit, http.HttpError> {
     return Ok(())
 }
 ```
+
+## Calling services from a server
+
+An `http.Client` belongs to one fiber. In a server, where each request runs on a fiber of its own, share one `http.Pool`: it keeps connections open between calls, whoever makes them.
+
+```kotlin dovy
+import http
+import http.{Pool, Response, Router, Server}
+
+fun main(): Result<Unit, http.HttpError> {
+    let orders = Server(host = "127.0.0.1", port = 0, workers = 4).bind()?
+    let serving = async { orders.serve(Router().get("/orders/{id}") { r -> Response.text("order ${r.param("id") ?? ""}") }) }
+    let pool = Pool()
+    for id in 1..3 {
+        let r = pool.send("GET", "http://127.0.0.1:${orders.port}/orders/$id", timeout = 2s)?
+        print(r.bodyText()?)
+    }
+    print("${pool.opened} connection")
+    pool.close()
+    orders.close()
+    let _ = await serving
+    return Ok(())
+}
+```
+
+For long bodies, `pool.open(method, url, length = -1)` gives a `Call`: `send` and `finish` for the request, `response` and `receive` for the answer, and `close` to give up. The answer is read once the request's body has been sent. A pool speaks HTTP/1.1.
+
+`http.tunnel(exchange, url, headers)` passes a WebSocket on to another server, from a streamed `GET` route.
 
 ## Server-sent events and WebSockets
 
@@ -932,6 +962,48 @@ fun main() {
 200 application/json true
 true
 ```
+
+## An API gateway
+
+The `gateway` package (`packages/gateway`) gives several services one address, with sign-in, limits and failures handled in one place:
+
+```kotlin dovy preview
+import gateway.{Gateway, Path}
+import http.{Server}
+import security.{Rule, Security, bearer}
+
+let gate = Gateway([
+    Path("/admin/{rest...}", ["http://admin:8080"], rule = Rule.withRole("admin")),
+    Path("/catalog/{rest...}", ["http://catalog:8080/api"], rule = Rule.public(), strip = "/catalog"),
+    Path("/orders/{rest...}", ["http://orders-1:8080", "http://orders-2:8080"], limit = 100, per = 1min),
+])
+Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))
+```
+
+The first path that matches takes the request, so put the narrow ones first. A path needs a caller who has signed in unless its `rule` says otherwise. The service reads the caller from `X-User-Id` and `X-User-Roles`, which only the gateway can set, so let nothing but the gateway reach the services. Addresses take turns, and one that keeps failing is left alone for a while (`failures`, `reset`).
+
+Bodies pass through as they arrive, both ways, so a large upload or a long answer takes no memory. WebSockets are carried to their service, after the same sign-in and limits. `timeout` is the longest wait for the answer to begin and for each piece of it, not for the whole.
+
+The gateway speaks HTTP/1.1 to the services, so it does not carry gRPC. A client's WebSocket must come over HTTP/1.1, as browsers open them, and over TLS 1.3 when it is encrypted.
+
+## Links in responses
+
+The `hypermedia` package (`packages/hypermedia`) puts links in a response, so that a client follows them instead of building addresses:
+
+```kotlin dovy preview
+import hypermedia
+import hypermedia.{Link}
+
+fun show(order: Order): Response = hypermedia.resource(order, [
+    Link("self", "/orders/${order.id}"),
+    Link("cancel", "/orders/${order.id}/cancel", title = "Cancel it"),
+])
+
+fun page(orders: List<Order>, n: Int, total: Int): Response =
+    hypermedia.collection("orders", orders, hypermedia.pageLinks("/orders", n, 20, total), { o -> [Link("self", "/orders/${o.id}")] })
+```
+
+The body is HAL: the order's own fields, and its links in `_links`. To keep the body as it is, put `hypermedia.linkHeader(links)` in a `Link` header.
 
 ## Pitfalls
 

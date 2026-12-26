@@ -23,6 +23,7 @@ mod deps;
 mod diag;
 mod doc;
 mod docexamples;
+mod emitted;
 mod fingerprint;
 mod fix;
 mod fmt;
@@ -200,6 +201,15 @@ enum Command {
         go: bool,
         #[arg(long, conflicts_with = "go")]
         rust: bool,
+        /// A package of `[python-dependencies]`.
+        #[arg(long, conflicts_with_all = ["go", "rust"])]
+        python: bool,
+    },
+    /// Run the project's Python in its own environment: a prompt, a script
+    /// or a module, as `dovy python -m pip list` (chapter 15.3).
+    Python {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Move dependencies to the newest versions their requirements allow,
     /// and follow branches; only the named ones when given.
@@ -666,7 +676,13 @@ fn command(cli: Cli) -> ExitCode {
         Command::Search { words, registry } => done(publish::search(&words, registry.as_deref(), cli.offline)),
         Command::Release(args) => done(publish::release(&args)),
         Command::Publish(args) => done(publish::publish(&args, cli.offline)),
-        Command::Remove { name, go, rust } => done(if go {
+        Command::Python { args } => match deps::python(&args, cli.offline) {
+            Ok(status) => Ok(ExitCode::from(status.clamp(0, 255) as u8)),
+            Err(e) => done(Err(e)),
+        },
+        Command::Remove { name, go, rust, python } => done(if python {
+            deps::remove_python(&name, cli.offline)
+        } else if go {
             deps::remove_go(&name)
         } else if rust {
             deps::remove_rust(&name)
@@ -1083,7 +1099,8 @@ fn native_avx512() -> bool {
 /// The files of a project's unit laid out for the compiler written in
 /// Dovy (`dovy unit`): `files/N.dovy`, `layout.txt` with a `library` line,
 /// a `scope` line per project (prefix, name, migrated, Python module and
-/// its dependencies as `key=prefix`, separated by tabs) and a `file` line
+/// its dependencies as `key=prefix`, its features and modules, separated by
+/// tabs) and a `file` line
 /// per file (its project, its package, how messages name it and whether
 /// it may be a script), and `signatures.txt`.
 fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
@@ -1098,7 +1115,7 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     for s in &unit.scopes {
         let deps: Vec<String> = s.deps.iter().map(|(k, v)| format!("{k}={v}")).collect();
         layout.push_str(&format!(
-            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             s.prefix,
             s.name,
             u8::from(s.migrated),
@@ -1108,7 +1125,9 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
             s.features.join(","),
             s.off.join(","),
             // `=a,b`: what the manifest declares; empty without one.
-            s.known_features.as_ref().map(|k| format!("={}", k.join(","))).unwrap_or_default()
+            s.known_features.as_ref().map(|k| format!("={}", k.join(","))).unwrap_or_default(),
+            // `a=b,c;d=`: its modules and what each may import.
+            s.modules.iter().map(|(k, v)| format!("{k}={}", v.join(","))).collect::<Vec<_>>().join(";")
         ));
     }
     for (i, f) in unit.files.iter().enumerate() {
@@ -1271,7 +1290,12 @@ fn expand(file: &Path) -> Result<ExitCode, Failure> {
         .filter(|(adt, ..)| hir.funcs[hir.adts[adt.0 as usize].ctor.0 as usize].span.file == at)
         .cloned()
         .collect();
-    print!("{}", dovy_hir::expansion(&f.text, &mine, &hir.adts));
+    let mut out = dovy_hir::expansion(&f.text, &hir, at, &mine);
+    let wrapped = dovy_hir::expanded_wrappers(&hir, at, &f.text);
+    if !wrapped.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    print!("{out}{wrapped}");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1333,6 +1357,7 @@ fn check_and_lower(
     }
     if diags.is_empty() {
         MANIFEST.with(|m| *m.borrow_mut() = dovy_hir::manifest::cluster_manifest(&hir));
+        emitted::checked(&hir.resources);
         for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
             // An import that only the file's documentation examples use
             // is used (18.6).
@@ -1820,7 +1845,7 @@ fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
 /// One build, with `--cluster-manifest` the manifest of the program just
 /// checked beside each output: each member of a workspace gets its own.
 fn build_recorded(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
-    let outputs = build(args, false)?;
+    let mut outputs = build(args, false)?;
     if args.cluster_manifest {
         for out in &outputs {
             let mut path = out.clone().into_os_string();
@@ -1828,6 +1853,10 @@ fn build_recorded(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
             std::fs::write(&path, MANIFEST.with(|m| m.borrow().clone()))
                 .map_err(|e| Failure::Message(format!("cannot write the cluster manifest: {e}")))?;
         }
+    }
+    // The files annotations emitted (13.9).
+    if !outputs.is_empty() {
+        outputs.extend(emitted::written());
     }
     Ok(outputs)
 }
@@ -1907,6 +1936,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     let stamp = fingerprint::of(args, &unit, &planned);
     if let Some(stamp) = &stamp
         && stamp.fresh(&planned)
+        && emitted::kept(&planned)
     {
         return Ok(vec![planned]);
     }
@@ -1920,6 +1950,11 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         return Ok(vec![kept.exe.clone()]);
     }
     let program = check_and_lower(&unit, None, None)?;
+    emitted::write(&match (&args.output, unit.library) {
+        (Some(out), true) => out.join(&unit.name),
+        (None, true) => unit.out_dir.join(&unit.name),
+        _ => planned.clone(),
+    })?;
     if args.cpu.as_deref() == Some("native") && targets::cross() {
         return Err("`--cpu native` is this machine's processor; name one for another target".to_string().into());
     }

@@ -1,0 +1,33 @@
+1
+1
+expected an error of type NotFound, but it was: denied
+[a] expected the values to be equal field by field, but 4 fields differ:
+  n: expected 2 but was 1
+  kids[0].x: expected 4 but was 3
+  secret: the values differ (hidden)
+  more: expected true but was no such field
+equal
+[a] expected the values to be equal field by field, but 1 field differs:
+  the value: expected a B but was a A
+equal
+[a] expected the values to be equal field by field, but 1 field differs:
+  name: expected "A" but was "a"
+equal
+expected the values to be equal field by field, but 1 field differs:
+  kids[0].f: expected 1.4 but was 1
+[P(1, P2("a", 3))] expected the values to be equal field by field, but 1 field differs:
+  inner.name: expected "b" but was "a"
+equal
+[order.lines] expected an empty list but was [1, 2]
+[order.total(2) + 1] expected: 4
+ but was: 5
+[the lines] expected an empty list but was [1, 2]
+[order.lines] expected: 3
+ but was: 1
+expected: 4
+ but was: 5
+expected: 4
+ but was: -5
+expected an empty list but was [1]
+<order.total(scale = 3)>
+<given>

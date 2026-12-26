@@ -28,6 +28,13 @@ older = 3
 region = "eu"
 cache = 1
 
+[store]
+max-body = "10 parsecs"
+cache = 1.5
+since = "2026-02-30"
+opened = "yesterday"
+home = "ftp://files"
+
 [limits]
 a = 1
 b = "two"

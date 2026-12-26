@@ -1813,3 +1813,81 @@ fn the_validators_package_passes_its_tests() {
     assert!(said.contains("@PostalCode does not know the country \"ZZ\""), "{said}");
     assert!(said.contains("this breaks a constraint of `Client`: account: must be an IBAN"), "{said}");
 }
+
+/// Batch jobs, the outbox, feature flags, the gateway and links in responses
+/// (chapter 24): each package's own tests.
+#[test]
+fn the_service_packages_pass_their_tests() {
+    let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages").canonicalize().unwrap();
+    for name in ["batch", "outbox", "flags", "gateway", "hypermedia"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let read = |f: &str| std::fs::read_to_string(packages.join(name).join(f)).unwrap();
+        write_tree(
+            tmp.path(),
+            &[
+                ("dovy.toml", &read("dovy.toml")),
+                ("src/lib.dovy", &read("src/lib.dovy")),
+                ("src/lib_test.dovy", &read("src/lib_test.dovy")),
+            ],
+        );
+        let t = dovy(tmp.path(), &["test"]);
+        assert!(t.status.success(), "{name}: {}{}", String::from_utf8_lossy(&t.stdout), stderr(&t));
+    }
+}
+
+/// `[modules]` (chapter 12.3): a module imports the modules it lists, and
+/// only their own package; the root package and tests import anything.
+#[test]
+fn modules_import_only_what_the_manifest_allows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest = |modules: &str| format!("[package]\nname = \"shop\"\n\n[modules]\n{modules}");
+    let files = [
+        (
+            "src/main.dovy",
+            "import billing.{bill}\nimport orders.storage.{rows}\n\nfun main() {\n    print(bill() + rows())\n}\n",
+        ),
+        ("src/orders/orders.dovy", "import orders.storage.{rows}\n\npub fun placed(): Int = rows()\n"),
+        ("src/orders/storage/rows.dovy", "pub fun rows(): Int = 1\n"),
+        ("src/billing/billing.dovy", "import orders.{placed}\n\npub fun bill(): Int = placed()\n"),
+        (
+            "src/billing/billing_test.dovy",
+            "import orders.storage.{rows}\n\ntest \"rows\" {\n    assert rows() == bill()\n}\n",
+        ),
+        ("src/report/report.dovy", "import billing.{bill}\n\npub fun report(): Int = bill()\n"),
+    ];
+    write_tree(tmp.path(), &files);
+    let check = |modules: &str| {
+        write_tree(tmp.path(), &[("dovy.toml", &manifest(modules))]);
+        let o = dovy(tmp.path(), &["check"]);
+        (o.status.success(), stderr(&o))
+    };
+    let (ok, said) = check("orders = []\nbilling = [\"orders\"]\n");
+    assert!(ok, "{said}");
+    let t = dovy(tmp.path(), &["test"]);
+    assert!(t.status.success(), "{}{}", stdout(&t), stderr(&t));
+
+    let (ok, said) = check("orders = []\nbilling = [\"report\"]\n");
+    assert!(!ok);
+    assert!(
+        said.contains("error: the module `billing` may not import `orders`\n --> src/billing/billing.dovy:1:16"),
+        "{said}"
+    );
+    assert!(said.contains("say so in [modules] of dovy.toml: `billing = [\"report\", \"orders\"]`"), "{said}");
+    assert_eq!(said.matches("error: ").count(), 2, "{said}");
+
+    // What is inside a module is its own, for the modules that may import it
+    // and for the code in none.
+    write_tree(
+        tmp.path(),
+        &[("src/report/report.dovy", "import orders.storage.{rows}\n\npub fun report(): Int = rows()\n")],
+    );
+    let (ok, said) = check("orders = []\nbilling = [\"orders\"]\n");
+    assert!(!ok && said.contains("`orders.storage` is inside the module `orders`"), "{said}");
+    let (ok, said) = check("orders = []\nbilling = [\"orders\"]\nreport = [\"orders.storage\"]\n");
+    assert!(ok, "{said}");
+
+    let (ok, said) = check("ordres = []\n");
+    assert!(!ok && said.contains("[modules] names `ordres`, and the project has no such package under src/"), "{said}");
+    let (ok, said) = check("orders = 1\n");
+    assert!(!ok && said.contains("[modules] orders lists the packages it may import, like `orders = []`"), "{said}");
+}

@@ -45,7 +45,7 @@ document.querySelectorAll("pre code").forEach(highlight);
 // Get started, Containers: the registry the image names and commands use.
 {
   const regs = [...document.querySelectorAll(".reg-tabs [data-reg]")];
-  const prefix = { ghcr: "ghcr.io/nassimus26/", quay: "quay.io/nassimus26/", docker: "docker.io/nassimus26/" };
+  const prefix = { ghcr: "ghcr.io/nassimus26/", quay: "quay.io/dovynassim/", docker: "docker.io/nassimus2600/" };
   const pick = (reg, remember) => {
     regs.forEach((b) => b.setAttribute("aria-pressed", b.dataset.reg === reg));
     document.querySelectorAll(".reg-prefix").forEach((p) => { p.textContent = prefix[reg]; });
@@ -355,4 +355,123 @@ if (navToggle) {
   };
   hold(false);
   window.addEventListener("hashchange", () => hold(true));
+}
+
+// Cards in one row have one height. A card whose text runs well past its
+// neighbours' is cut to their number of lines, with "More" to open it.
+function clampCards() {
+  const rowsOf = (cards) => {
+    const rows = new Map();
+    for (const c of cards) {
+      const top = Math.round(c.getBoundingClientRect().top);
+      if (!rows.has(top)) rows.set(top, []);
+      rows.get(top).push(c);
+    }
+    return [...rows.values()];
+  };
+  const reset = (p) => {
+    p.classList.remove("clamped");
+    p.style.removeProperty("--lines");
+    const next = p.nextElementSibling;
+    if (next && next.classList.contains("more")) next.remove();
+  };
+  for (const grid of document.querySelectorAll(".cards, .caps, .libs, .lang-grid, .vs-list")) {
+    const cards = [...grid.children].filter((c) => c.offsetParent !== null);
+    const texts = cards.map((c) => [...c.children].filter((e) => e.tagName === "P" || e.tagName === "SPAN").pop());
+    texts.forEach((p) => p && !p.dataset.open && reset(p));
+    for (const row of rowsOf(cards)) {
+      if (row.length < 2) continue;
+      const lines = row.map((c) => {
+        const p = texts[cards.indexOf(c)];
+        if (!p) return 0;
+        const style = getComputedStyle(p);
+        const lh = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
+        return Math.round(p.getBoundingClientRect().height / lh);
+      });
+      const sorted = [...lines].sort((a, b) => a - b);
+      const limit = Math.max(4, sorted[sorted.length - 2]);
+      row.forEach((c, i) => {
+        const p = texts[cards.indexOf(c)];
+        if (!p || p.dataset.open || lines[i] < limit + 3) return;
+        p.style.setProperty("--lines", String(limit));
+        p.classList.add("clamped");
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "more";
+        more.textContent = "More";
+        more.setAttribute("aria-expanded", "false");
+        more.addEventListener("click", () => {
+          const open = p.classList.toggle("clamped") === false;
+          if (open) p.dataset.open = "1"; else delete p.dataset.open;
+          more.textContent = open ? "Less" : "More";
+          more.setAttribute("aria-expanded", String(open));
+        });
+        p.after(more);
+      });
+    }
+  }
+}
+{
+  let timer = 0;
+  const run = () => { clearTimeout(timer); timer = setTimeout(clampCards, 120); };
+  if (document.readyState === "complete") clampCards(); else window.addEventListener("load", clampCards);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(run);
+  window.addEventListener("resize", run);
+}
+
+// The dove beside the home page's headline: it takes the room at the right of
+// the two shorter lines, never closer than GAP pixels to any text, and hides
+// where that room is too small or the headline wraps.
+{
+  const GAP = 10, MIN = 48;
+  // Where the bird itself sits in the picture; around it is only its soft light.
+  const BOX = { x0: 0.30, y0: 0.24, x1: 0.92, y1: 0.87 }, ARC = 0.80;
+  const textBox = el => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
+  const placeDove = () => {
+    const title = document.querySelector(".hero-title"), dove = title && title.querySelector(".hero-dove");
+    if (!dove) return;
+    dove.style.visibility = "hidden";
+    const lines = [...title.querySelectorAll("h1 .line")];
+    if (lines.length !== 3 || lines.some(l => l.getClientRects().length !== 1)) return;
+    const [l1, l2, l3] = lines.map(textBox), box = title.getBoundingClientRect();
+    const grid = title.closest(".hero-grid"), next = title.parentElement.nextElementSibling;
+    const side = next && grid && next.getBoundingClientRect().top < box.bottom ? next.getBoundingClientRect().left : document.documentElement.clientWidth;
+    const left = Math.max(l2.right, l3.right) + GAP, right = side - GAP;
+    const top = Math.max(l1.bottom, l2.top) + GAP;
+    let bottom = l3.bottom;
+    for (let el = title.nextElementSibling; el; el = el.nextElementSibling) {
+      const r = el.getBoundingClientRect();
+      if (r.width && r.height) { bottom = textBox(el).right + GAP > left ? r.top - GAP : Math.max(bottom, Math.min(r.bottom, bottom + (r.top - bottom) + GAP)); break; }
+    }
+    const ratio = dove.naturalWidth / dove.naturalHeight || 760 / 507;
+    const bw = BOX.x1 - BOX.x0, bh = BOX.y1 - BOX.y0;
+    let h = bottom - top, w = h * ratio * bw / bh;
+    if (w > right - left) { w = right - left; h = w * bh / (ratio * bw); }
+    if (h < MIN) return;
+    const full = w / bw, tall = full / ratio;
+    dove.style.width = full + "px";
+    // The thin arc above the bird's head rises beside the first line: it starts
+    // ARC of the way across the picture and must clear that line's end too.
+    let x = left - BOX.x0 * full;
+    if (x + ARC * full < l1.right + GAP) x = Math.min(l1.right + GAP - ARC * full, right - BOX.x1 * full);
+    if (x + ARC * full < l1.right + GAP) dove.classList.add("no-arc"); else dove.classList.remove("no-arc");
+    dove.style.left = x - box.left + "px";
+    dove.style.top = top - box.top + (bottom - top - h) / 2 - BOX.y0 * tall + "px";
+    dove.style.visibility = "visible";
+  };
+  let timer = 0;
+  const run = () => { clearTimeout(timer); timer = setTimeout(placeDove, 60); };
+  // The headline's width changes when its web font arrives or the window
+  // changes size, so the dove is placed again each time.
+  const watched = document.querySelector(".hero-title");
+  if (watched && window.ResizeObserver) {
+    const seen = new ResizeObserver(run);
+    seen.observe(watched);
+    for (const line of watched.querySelectorAll("h1, h1 .line")) seen.observe(line);
+  }
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener("loadingdone", run);
+  for (const wait of [300, 1000, 2500]) setTimeout(placeDove, wait);
+  if (document.readyState === "complete") placeDove(); else window.addEventListener("load", placeDove);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(placeDove);
+  window.addEventListener("resize", run);
 }

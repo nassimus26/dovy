@@ -134,11 +134,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | run/cache_invalidate.dovy, run/call_site.dovy, run/wrap_call_site.dovy, errors/cache_invalidate.dovy |
 | 13.3 Declaring an annotation | errors/declaration_mistakes.dovy |
 | 13.4 Compile-time evaluation | run/comptime.dovy, run/inject_conditions.dovy, errors/comptime.dovy |
-| 13.5 Reflection | run/annotation_checks.dovy, run/reflect_members.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy |
-| 13.6 Annotations that act | run/type_wraps.dovy, run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_methods.dovy, errors/type_wraps.dovy, errors/wrapping.dovy |
+| 13.5 Reflection | run/annotation_checks.dovy, run/reflect_extensions.dovy, run/reflect_members.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy |
+| 13.6 Annotations that act | run/composed_annotations.dovy, run/type_wraps.dovy, run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_everywhere.dovy, run/wrapping_methods.dovy, errors/type_wraps.dovy, errors/wrapping.dovy, errors/wrapping_refused.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
-| 13.9 Writing your own annotations | run/annotation_checks.dovy, run/quote_enum.dovy, run/quote_methods.dovy, errors/annotation_checks.dovy |
+| 13.9 Writing your own annotations | run/annotation_checks.dovy, run/annotation_finish.dovy, run/quote_enum.dovy, run/quote_methods.dovy, run/quote_types.dovy, errors/annotation_checks.dovy, errors/annotation_finish.dovy |
 | 14.1 Goals | none |
 | 14.2 Operator overloading | run/matmul_operator.dovy |
 | 14.3 Indexing and slicing | none |
@@ -177,7 +177,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.2 Modules | run/avro.dovy, run/avro_registry.dovy, run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/fs_rename_open.dovy, run/learn_models.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/priority_order.dovy, run/sort_radix.dovy, run/sum_floats.dovy |
 | 17.4 Strings | run/char_unicode.dovy, run/chars_cursor.dovy, run/collection_conversions.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_lookaround.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/string_search.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
-| 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_handler_failure.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_middleware_streams.dovy, run/http_proxy.dovy, run/http_server.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
+| 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_handler_failure.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_middleware_streams.dovy, run/http_proxy.dovy, run/http_server.dovy, run/http_shared_pool_tls.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/report_ranges.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
 | 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/crypto_bcrypt.dovy, run/https.dovy, run/quic.dovy, run/quic_keys.dovy, run/tls.dovy |
@@ -201,7 +201,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 18.12 Bill of materials and provenance | none |
 | 19.1 Tests | none |
 | 19.2 Test access: every member, whatever its visibility | none |
-| 19.3 Assertions | run/assert_fails.dovy, run/assert_that.dovy, run/assert_values.dovy, errors/assert_message.dovy |
+| 19.3 Assertions | run/assert_fails.dovy, run/assert_more.dovy, run/assert_packages.dovy, run/assert_that.dovy, run/assert_values.dovy, errors/assert_message.dovy |
 | 19.4 Fallible tests | none |
 | 19.5 Parameterized and table tests | none |
 | 19.6 Fixtures, setup and cleanup | none |
@@ -254,8 +254,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 23.10 Clusters | none |
 | 24.1 Validation | run/validation.dovy, run/validation_checks.dovy, run/validation_composed.dovy, run/validation_constraints.dovy, run/validation_decoders.dovy, run/validation_elements.dovy, run/validation_enforced.dovy, run/validation_functions.dovy, run/validation_messages.dovy, run/validation_own.dovy, run/validation_own_types.dovy, run/validation_rules.dovy, run/validation_whole.dovy, errors/validation.dovy, errors/validation_arguments.dovy, errors/validation_checks.dovy, errors/validation_constants.dovy, errors/validation_element_constants.dovy, errors/validation_elements.dovy, errors/validation_fields.dovy, errors/validation_function_constants.dovy, errors/validation_function_unknown.dovy, errors/validation_functions.dovy, errors/validation_groups.dovy, errors/validation_messages.dovy, errors/validation_own.dovy, errors/validation_own_values.dovy, errors/validation_rules.dovy |
 | 24.2 Serialization | run/avro.dovy, run/binary_skip.dovy, run/codecs.dovy, run/compact_formats.dovy, run/csv.dovy, run/encoded_as_text.dovy, run/format_chosen.dovy, run/json.dovy, run/json_patch.dovy, run/json_typed.dovy, run/json_variants.dovy, run/patch_routes.dovy, run/proto_types.dovy, run/skip_forms.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy, errors/codecs.dovy, errors/derive_compact.dovy, errors/derive_proto.dovy, errors/encoded_as.dovy, errors/produces.dovy, errors/skip_forms.dovy |
-| 24.3 Configuration | run/config.dovy, run/config_live.dovy, run/config_sources.dovy |
-| 24.4 Dependency injection | run/inject.dovy, run/inject_conditions.dovy, run/inject_profiles.dovy, run/inject_scopes.dovy, run/mappers_wire.dovy, errors/inject.dovy, errors/inject_conditions.dovy, errors/inject_profiles.dovy, errors/inject_scopes.dovy |
+| 24.3 Configuration | run/config.dovy, run/config_live.dovy, run/config_sources.dovy, run/config_values.dovy, run/inject_config.dovy, errors/inject_config.dovy, errors/inject_config_import.dovy |
+| 24.4 Dependency injection | run/inject.dovy, run/inject_conditions.dovy, run/inject_config.dovy, run/inject_profiles.dovy, run/inject_scopes.dovy, run/mappers_wire.dovy, errors/inject.dovy, errors/inject_conditions.dovy, errors/inject_config.dovy, errors/inject_profiles.dovy, errors/inject_scopes.dovy |
 | 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/graphql.dovy, run/graphql_client.dovy, run/grpc_unary.dovy, run/http_clients.dovy, run/openapi.dovy, run/patch_routes.dovy, run/proto_messages.dovy, run/web_unexpected_errors.dovy, errors/controllers.dovy, errors/graphql_client.dovy |
 | 24.6 Databases | run/context_transaction.dovy, run/events_phases.dovy, run/object_mapping.dovy, run/orm_cache.dovy, run/orm_composite_key.dovy, run/orm_composite_relations.dovy, run/orm_features.dovy, run/orm_filters.dovy, run/orm_group.dovy, run/orm_history.dovy, run/orm_natural_id.dovy, run/orm_scroll.dovy, run/orm_soft_relations.dovy, run/orm_storage.dovy, run/orm_tenants.dovy, run/owned_aggregates.dovy, run/paging.dovy, run/patch_routes.dovy, run/relations.dovy, run/replicated_types.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, run/transactional_after.dovy, run/transactional_events.dovy, run/transactional_failure.dovy, run/transactional_retry.dovy, run/typed_queries.dovy, errors/loaded_relations.dovy, errors/object_mapping.dovy, errors/orm_features.dovy, errors/owned_relations.dovy, errors/paging.dovy, errors/relations.dovy, errors/replicated_types.dovy, errors/repositories.dovy, errors/transactional.dovy, errors/typed_queries.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/cache_invalidate.dovy, run/cache_store.dovy, run/resilience.dovy, run/retry_on.dovy, run/schedule.dovy, run/wrapping.dovy, errors/cache_invalidate.dovy |
@@ -351,4 +351,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 31% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-169 of 344 sections named; 146 programs name no section.
+169 of 344 sections named; 147 programs name no section.

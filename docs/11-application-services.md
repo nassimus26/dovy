@@ -1210,7 +1210,8 @@ The files may be TOML, YAML (`app.yaml`), JSON or Java properties, so a Spring B
 - **Keys** are relaxed (`max-size`, `maxSize`, `MAX_SIZE`), `@Renamed("pool.max-idle")` keeps reading an old key with a warning, and `dovy.import = ["shared.toml", "?local.toml"]` reads more files.
 - **Placeholders** in strings: `"postgres://${host:localhost}/shop"`, `${env:NAME}`, `${file:/run/secrets/db}`; a cycle is reported with its keys.
 - **Secrets.** `Sources(secrets = "/run/secrets")` reads one file per setting, as Kubernetes and Docker mount them, and masks them in `explain`.
-- **Values** are read as their field's type: enum variants by name (`read-only` for `ReadOnly`), durations as `90s` or `1h30min`, lists as arrays, `APP_HOSTS_0` and `APP_HOSTS_1`, or comma-separated.
+- **Values** are read as their field's type: enum variants by name (`read-only` for `ReadOnly`), durations as `90s` or `1h30min`, lists as arrays, `APP_HOSTS_0` and `APP_HOSTS_1`, or comma-separated. A size is a `memory.ByteSize` (`512KB`, `10MiB`, or a bare number of bytes; `KB` is 1000 bytes and `KiB` 1024), and `Date`, `Instant`, `Url` and any type of your own marked `@EncodedAs(String)` are read from their text.
+- **In the wiring.** A component that takes a `@Derive(Config)` type gets it from `wire` with no `@Provides` function: the wiring loads it, so `wire` returns a `Result` that carries the configuration's problems. Take `Live<T>` to get the watched one. `@Component(whenConfig = "search.enabled")` builds a component only when that setting is `true`; what uses it takes it as `Index?`, and taking it as `Index` is a compile error that names the setting. The database is the same: with the PostgreSQL or MySQL driver, a component that takes its `Pool` gets the one the `[datasource]` table describes (`url`, `user`, `password`, `pool`).
 - **Reloading.** `config.watch<T>()` gives a `Live<T>`: `reload()` reads every source again, keeps the last good configuration when the new one fails, runs the `onChange` handlers, and leaves `@Fixed` settings at their start-up value, listing them in `needsRestart`.
 
 ### Checked in the editor and at build time
@@ -1240,6 +1241,37 @@ help: did you mean `max-size`?
 ```
 
 `dovy config metadata` prints every setting with its type, default, documentation, environment variable and option, and `dovy config schema` writes a JSON Schema for editors without the Dovy plugin.
+
+### Feature flags
+
+The `flags` package (`packages/flags`) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:
+
+```kotlin dovy preview
+import config
+import flags
+import flags.{Flag}
+
+enum Feature { NewCheckout, DarkMode }
+
+value Settings(pub flags: Map<String, Flag> = [:])
+
+let live = config.watch<Settings>()?
+let features = flags.of<Feature>({ live.current.flags })
+
+if features.isOn(Feature.NewCheckout, user.id) {
+    newCheckout()
+}
+```
+
+```toml
+# config/app.toml
+[flags]
+new-checkout = { on = true, percent = 10, users = ["ada"] }
+```
+
+`ada` has the new checkout, and so does one user in ten of the others, always the same ones. Raise `percent` to 30 and those who had it keep it. A feature the file does not name is off. With `live.follow(scope)` the file is read again when it changes, and the flags follow; a file with a mistake in it changes nothing.
+
+In a test, give the flags directly: `flags.of<Feature>({ ["new-checkout": Flag(on = true)] })`.
 
 ## Dependency injection
 
@@ -1341,7 +1373,9 @@ annotation Audited on Function {
 
 `@Transactional`, `@Cached`, `@Retry`, `@Timed` and `@Traced` are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.
 
-Planned ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)): the same annotation written on a whole class wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does:
+The block also reads `call.args`, calls the original with others (`call.proceedWith(args)`), and knows the object it is called on (`call.receiver`) and its type (`target.declaringType`). It wraps methods, static functions, extensions and generic functions alike.
+
+Written on a whole class, or on an `extend` block, the same annotation wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)):
 
 ```kotlin
 annotation Service = [Component, Transactional, Timed, Traced]
@@ -1862,6 +1896,53 @@ slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 [ERROR schedule: job failed job=flaky error="odd run", ERROR schedule: job failed job=flaky error="odd run"]
 5 0 true
 ```
+
+### Batch jobs
+
+The `batch` package (`packages/batch`) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.
+
+```kotlin dovy preview
+import batch
+
+let job = batch.Job("import-customers", db, params = "2026-12.csv")
+    .chunks("load",
+        read = batch.lines("2026-12.csv"),
+        process = { line -> parseCustomer(line) },
+        write = { customers -> saveAll(customers) },
+        size = 500,
+        skipLimit = 20)
+    .task("totals") { refreshTotals() }
+
+let report = job.run()?
+print("${report.steps[0].written} written, ${report.steps[0].skipped} skipped")
+for s in job.skipped()? {
+    print("${s.item}: ${s.error}")
+}
+```
+
+If the program stops half-way, run it again: it goes on after the last chunk, and nothing is written twice in the job's database. A line that cannot be parsed or saved is skipped and kept with its error, until there are more than `skipLimit`. The same job with other `params` is another run, and a run that is done is not done again unless you ask, with `run(again = true)`.
+
+`read` can be `batch.lines` (a file), `batch.rows` (a query, by a key that grows), `batch.items` (a list), or your own function. What `write` does outside the database, such as calling a service, may happen again after a crash, so make it safe to repeat.
+
+### The outbox: messages sent with a change
+
+Saving an order and telling another system about it are two steps, and a crash between them loses one. The `outbox` package (`packages/outbox`) saves the message in the same transaction, and a relay sends it after:
+
+```kotlin dovy preview
+import outbox
+
+outbox.prepare(db)?                       // once, at start-up
+
+db.transaction {
+    orders.insert(order)?
+    outbox.add(db, "orders", OrderPlaced(order.id, order.total), key = "${order.id}")
+}?
+
+// On a connection of its own, in this program or another:
+outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).run()
+```
+
+A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../db/docs/jobs.md) instead.
 
 ## Events
 

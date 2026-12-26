@@ -1,0 +1,17 @@
+import rust "kit"
+
+pub fun wide() {
+    // The pattern lives as long as what borrows it.
+    let later = kit.pieces("%d/" + "%m")
+    var noise: List<String> = []
+    for i in 0..<100 {
+        noise.add("noise $i")
+    }
+    print(later.text())
+    print(kit.place("four"))
+    print(kit.glue(["a", "b", "c"]))
+    let ages = kit.Ages.new()
+    ages.set("ann", 30)
+    print("${ages.get("ann") ?? 0} ${ages.get("bob") ?? 0}")
+    print(kit.now().offset())
+}

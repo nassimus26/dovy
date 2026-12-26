@@ -8,7 +8,7 @@
 //! processor run on one module at a time; here the compiler sees the
 //! whole program, its dependencies included.
 
-use dovy_hir::{AdtId, AdtKind, Hir, Ty};
+use dovy_hir::{AdtId, AdtKind, Annotated, Hir, Ty};
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{NodeOrToken, SyntaxNode, TextRange};
 use serde_json::{Value, json};
@@ -26,6 +26,12 @@ pub enum Kind {
     Float,
     Str,
     Duration,
+    /// A size in bytes with its unit, `memory.ByteSize`.
+    ByteSize,
+    /// `time.Date`, `time.Instant` and `http.Url`, each written as its text.
+    Date,
+    Instant,
+    Url,
     /// An enum, by the names of its variants.
     Enum(Vec<String>),
     List(Box<Kind>),
@@ -42,6 +48,10 @@ impl Kind {
             Kind::Float => "a number".into(),
             Kind::Str => "a string".into(),
             Kind::Duration => "a duration (`90s`, `5min`, `1h30min`, `250ms`)".into(),
+            Kind::ByteSize => "a size in bytes (`512KB`, `10MiB`, `4096`)".into(),
+            Kind::Date => "a date (`2026-12-09`)".into(),
+            Kind::Instant => "an instant (`2026-12-09T10:15:30Z`)".into(),
+            Kind::Url => "a URL (`https://host/path`)".into(),
             Kind::Enum(v) => format!("one of {}", v.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")),
             Kind::List(k) => format!("a list of {}", k.short()),
             Kind::Map(k) => format!("a table of {}", k.short()),
@@ -56,6 +66,10 @@ impl Kind {
             Kind::Float => "numbers".into(),
             Kind::Str => "strings".into(),
             Kind::Duration => "durations".into(),
+            Kind::ByteSize => "sizes in bytes".into(),
+            Kind::Date => "dates".into(),
+            Kind::Instant => "instants".into(),
+            Kind::Url => "URLs".into(),
             Kind::Enum(_) => "names".into(),
             Kind::List(_) => "lists".into(),
             Kind::Map(_) => "tables".into(),
@@ -311,6 +325,12 @@ impl Meta {
                 Kind::Duration => {
                     json!({ "type": ["string", "integer"], "pattern": "^\\s*(\\d+(\\.\\d+)?\\s*(ns|us|µs|ms|s|min|h|d))+\\s*$" })
                 }
+                Kind::ByteSize => {
+                    json!({ "type": ["string", "integer"], "pattern": "^\\s*[0-9_]+(\\.[0-9]+)?\\s*([kKmMgGtTpP][iI]?)?[bB]?\\s*$" })
+                }
+                Kind::Date => json!({ "type": "string", "format": "date" }),
+                Kind::Instant => json!({ "type": "string", "format": "date-time" }),
+                Kind::Url => json!({ "type": "string", "format": "uri" }),
                 Kind::Enum(v) => json!({ "enum": v }),
                 Kind::List(e) => json!({ "type": "array", "items": kind_schema(e) }),
                 Kind::Map(e) => json!({ "type": "object", "additionalProperties": kind_schema(e) }),
@@ -487,7 +507,15 @@ impl Collect<'_> {
                     let name = crate::lsp::short_type_name(&def.name);
                     match (name, args) {
                         ("Duration", _) => Kind::Duration,
-                        _ if hir.text_forms.contains_key(&adt) => Kind::Str,
+                        // The standard types written as text, whose values a
+                        // file is checked for; another such type is a string.
+                        _ if hir.text_forms.contains_key(&adt) => match name {
+                            "ByteSize" => Kind::ByteSize,
+                            "Date" => Kind::Date,
+                            "Instant" => Kind::Instant,
+                            "Url" => Kind::Url,
+                            _ => Kind::Str,
+                        },
                         ("List" | "Set", [t]) => Kind::List(Box::new(self.kind_of(*t).0)),
                         ("Map", [_, t]) => Kind::Map(Box::new(self.kind_of(*t).0)),
                         _ if def.kind == AdtKind::Enum => {
@@ -666,6 +694,48 @@ pub fn collect(hir: &Hir, files: &[Source]) -> Meta {
             });
         }
         c.walk(a, prefix, &env, 0);
+    }
+    // `@Component(whenConfig = "search.enabled")`: an on/off setting the
+    // wiring reads, which no configuration type declares.
+    for a in 0..hir.adts.len() {
+        let adt = AdtId(a as u32);
+        if hir.builtin_on(Annotated::Adt(adt), "Component").is_none() {
+            continue;
+        }
+        let Some((_, node)) = c.decl(adt) else { continue };
+        let anns = annotations(&node);
+        let Some(component) = anns.iter().find(|x| x.name == "Component") else { continue };
+        let named = component.args.iter().find(|(n, _)| n.as_deref() == Some("whenConfig"));
+        let fourth = component.args.get(3).filter(|(n, _)| n.is_none());
+        let Some(key) = named.or(fourth).and_then(|(_, n)| string_of(n)) else { continue };
+        let path: Vec<String> = key.split('.').filter(|s| !s.is_empty()).map(str::to_string).collect();
+        if path.is_empty() || c.meta.prop(&path).is_some() {
+            continue;
+        }
+        let owner = crate::lsp::short_type_name(&hir.adt(adt).name).to_string();
+        let env = format!(
+            "APP_{}",
+            path.iter().map(|k| rename(k, "ScreamingSnake").replace('-', "_")).collect::<Vec<_>>().join("_")
+        );
+        c.meta.props.push(Prop {
+            path,
+            kind: Kind::Bool,
+            ty: "Bool".into(),
+            default: Some("false".into()),
+            doc: Some(format!("Whether the component `{owner}` exists.")),
+            hidden: false,
+            required: false,
+            min: None,
+            max: None,
+            renamed: Vec::new(),
+            deprecated: None,
+            fixed: false,
+            env,
+            owner,
+            def: None,
+            field: None,
+            follows_name: false,
+        });
     }
     c.meta
 }
