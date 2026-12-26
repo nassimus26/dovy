@@ -440,10 +440,15 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
         } else if cx.hir.is_constraint(found) {
             read_use(cx, c.file, part, layer, target, Some(via));
         } else if is_serial(cx, found) || is_brought(cx, found) {
-            let parameters = matches!(owner, Annotated::Field(adt, _) if cx.hir.adts[adt.0 as usize].name.starts_with("__"));
+            let parameters =
+                matches!(owner, Annotated::Field(adt, _) if cx.hir.adts[adt.0 as usize].name.starts_with("__"));
             if parameters && !is_serial(cx, found) {
                 let name = cx.hir.annotation_defs[found.0 as usize].name.clone();
-                cx.not_yet(via.file, via.range, &format!("a composed annotation that lists `@{name}`, on a parameter,"));
+                cx.not_yet(
+                    via.file,
+                    via.range,
+                    &format!("a composed annotation that lists `@{name}`, on a parameter,"),
+                );
                 continue;
             }
             read_use(cx, c.file, part, owner, target, Some(via));

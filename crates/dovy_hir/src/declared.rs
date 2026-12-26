@@ -206,9 +206,8 @@ fn uses<'a>(
     // One of the file itself first: two packages may use the same name.
     let named: Vec<&Maker> = makers.iter().filter(|m| m.name == name).collect();
     let Some(m) = named.iter().find(|m| m.file == file).or(named.first()).copied() else { return };
-    let given: Vec<SyntaxNode> = child(written, ARG_LIST)
-        .map(|l| l.children().filter(|a| a.kind() == ARG).collect())
-        .unwrap_or_default();
+    let given: Vec<SyntaxNode> =
+        child(written, ARG_LIST).map(|l| l.children().filter(|a| a.kind() == ARG).collect()).unwrap_or_default();
     let value = |e: &SyntaxNode| {
         literal(e).unwrap_or_else(|| {
             let text = e.text().to_string();
