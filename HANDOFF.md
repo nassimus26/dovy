@@ -4659,8 +4659,10 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   `phone.dovy`. The test `the_validators_package_passes_its_tests` runs it.
 - A composed constraint on a type is kept as the layers of a field numbered
   `WHOLE` (65535), which no type has: `T.layers` gives them to `std/validation`.
-- Left: publishing `validators`
-  in the public index (`dovy publish --index`), which is the owner's to do.
+- `validators` 0.1.0 is published (26 Dec, on the owner's word): tag
+  `packages/validators/v0.1.0`, dovy-index commit 68aa038, `tools/index.py
+  check` ok; `dovy search iban` and `dovy add validators` work from an empty
+  project. Row 7.4 is at 100%.
 
 ### Context values (spec 11.9, done 25 Dec)
 
