@@ -59,6 +59,23 @@ shared class Pool() {
     }
 }
 
+shared class Names() {
+    var byName = Map<String, (Line, Tag)>()
+
+    // What the map holds is read, and still held by the map.
+    pub fun tag(name: String): Tag? {
+        let (line, tag) = byName[name] ?? return null
+        return if line.n == 0 { null } else { tag }
+    }
+
+    @ParksLocked
+    pub fun put(name: String, line: Line, tag: Tag) {
+        byName[name] = (line, tag)
+    }
+}
+
+shared class Tag(pub let text: String) {}
+
 @NoSuspend
 fun number(s: Line): Int {
     let same = s
@@ -90,4 +107,7 @@ fun main() {
     pool.offer(Line(5))
     let all = pool.drain()
     print("${number(all[1])} ${largest(all)}")
+    let names = Names()
+    names.put("a", Line(6), Tag("first"))
+    print("${names.tag("a")?.text ?? "-"} ${names.tag("b")?.text ?? "-"}")
 }
