@@ -25,7 +25,7 @@ internal const COMPATIBLE = 3
 // surface names it (`json/Parser.parse`), what changed, and what it means
 // for who uses the package.
 internal value Change(internal verdict: Int, internal name: String, internal what: String, internal effect: String = "") {
-    fun word(): String = ["breaking", "not decided", "note", "compatible"][verdict]
+    internal fun word(): String = ["breaking", "not decided", "note", "compatible"][verdict]
 
     // As the report shows it.
     internal fun line(): String {

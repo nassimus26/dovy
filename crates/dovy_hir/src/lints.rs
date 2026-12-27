@@ -536,10 +536,10 @@ impl Checker<'_, '_, '_> {
                 self.whole(*x)
             }
             ExprKind::Return(Some(v)) => self.gives(*v),
-            ExprKind::Lambda { body: inner, .. } => {
-                if self.hir().fn_of(body.expr(e).ty).is_some_and(|(_, r)| r != Ty::Unit) {
-                    self.gives(*inner);
-                }
+            ExprKind::Lambda { body: inner, .. }
+                if self.hir().fn_of(body.expr(e).ty).is_some_and(|(_, r)| r != Ty::Unit) =>
+            {
+                self.gives(*inner);
             }
             _ => {}
         }
