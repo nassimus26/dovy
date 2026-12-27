@@ -60,6 +60,9 @@ pub struct Action {
     pub preferred: bool,
     /// A quick fix's class; refactorings have none.
     pub class: Option<FixClass>,
+    /// The problems it removes the useless tests of: such an edit is tried
+    /// before it is offered (`trial.rs`).
+    pub tests: Vec<usize>,
 }
 
 /// Every problem of the program's files: the checker's, then the lints.
@@ -504,7 +507,16 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
         }
         let mut add = |title: String, edits: Vec<Edit>, preferred: bool, class: FixClass| {
             if !edits.is_empty() {
-                out.push(Action { title, kind: "quickfix", problem: Some(i), edits, preferred, class: Some(class) });
+                let tests = if p.code == Some("known-condition") { vec![i] } else { Vec::new() };
+                out.push(Action {
+                    title,
+                    kind: "quickfix",
+                    problem: Some(i),
+                    edits,
+                    preferred,
+                    class: Some(class),
+                    tests,
+                });
             }
         };
         let help = p.help.as_deref().unwrap_or("");
@@ -574,12 +586,14 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
         }
     }
     // All of them, where the cursor is on one, and for the whole file.
-    let tests = || problems.iter().filter(|p| p.file == file && p.severity == 2 && p.code == Some("known-condition"));
+    let of_file = |p: &&Problem| p.file == file && p.severity == 2 && p.code == Some("known-condition");
+    let tests = || problems.iter().filter(of_file);
     if tests().next().is_some()
         && let Some((edits, _)) = known::without(a, file, tests())
     {
+        let all: Vec<usize> = (0..problems.len()).filter(|&i| of_file(&&problems[i])).collect();
         let title = "Remove every useless test of this file".to_string();
-        let action = |kind| Action { title, kind, problem: None, edits, preferred: false, class: None };
+        let action = |kind| Action { title, kind, problem: None, edits, preferred: false, class: None, tests: all };
         if on_known && tests().nth(1).is_some() {
             out.push(action.clone()("quickfix"));
         }
@@ -770,6 +784,7 @@ fn add_type(a: &Analysis, file: usize, range: TextRange) -> Option<Action> {
         edits: vec![(file, TextRange::empty(at), label)],
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -821,6 +836,7 @@ fn extract_variable(a: &Analysis, file: usize, range: TextRange) -> Option<Actio
         ],
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -881,6 +897,7 @@ fn inline_variable(a: &Analysis, file: usize, range: TextRange) -> Option<Action
         edits,
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -1003,6 +1020,7 @@ fn extract_function(a: &Analysis, file: usize, range: TextRange) -> Option<Actio
         edits: vec![(file, range, call), (file, TextRange::empty(decl.text_range().end()), new_fun)],
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -1172,6 +1190,7 @@ fn inline_function(a: &Analysis, file: usize, range: TextRange) -> Option<Action
         edits: vec![(file, call.text_range(), text)],
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -1240,6 +1259,7 @@ fn change_signature(a: &Analysis, file: usize, range: TextRange) -> Vec<Action> 
                 edits,
                 preferred: false,
                 class: None,
+                tests: Vec::new(),
             });
         }
     }
@@ -1265,6 +1285,7 @@ fn change_signature(a: &Analysis, file: usize, range: TextRange) -> Vec<Action> 
             edits,
             preferred: false,
             class: None,
+            tests: Vec::new(),
         });
     }
     out

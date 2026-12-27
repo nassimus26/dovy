@@ -1136,6 +1136,50 @@ fun main() {
 }
 "#;
 
+// Without the test that is known on line 9, `digit(y)` surely fails and the
+// program is refused, so that test stays.
+const KEPT_TEST: &str = r#"type Digit = Int where it >= 0 and it <= 9
+
+fun digit(d: Digit): Int = d
+
+fun last(n: Int): Int {
+    var y = 3
+    if n > 5 {
+        if n > 1 { print("one") }
+        if n > 2 { y = 20 }
+        if n > 3 { print("three") }
+        return digit(y)
+    }
+    return y
+}
+
+fun main() {
+    print(last(1))
+}
+"#;
+
+#[test]
+fn a_test_that_hides_an_error_is_kept() {
+    let (_dir, root) = project(KEPT_TEST);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "kept tests");
+    c.initialize(&root, json!({}));
+    c.open(&doc, KEPT_TEST);
+    c.diagnostics("tests of which one hides an error", &doc);
+    actions(&mut c, "the test that hides an error", &doc, pos(8, 12), pos(8, 12));
+    actions(&mut c, "a test beside it", &doc, pos(7, 12), pos(7, 12));
+    c.request(
+        "every test but the one that hides an error",
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": doc },
+            "range": { "start": pos(0, 0), "end": pos(0, 0) },
+            "context": { "diagnostics": [], "only": ["source"] },
+        }),
+    );
+    c.finish();
+}
+
 #[test]
 fn a_test_whose_answer_is_known_is_shown() {
     let (_dir, root) = project(KNOWN_TESTS);
