@@ -539,7 +539,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
             var owns = false
             if not x.isSelf and not x.isInout and not x.boxed and managed(t) {
                 let refs = refsOf(t)
-                owns = not refs.isEmpty and refs.all { r -> r.guards.isEmpty and r.kind != RcKind.Weak }
+                owns = not refs.isEmpty and refs.all { r -> r.kind != RcKind.Weak }
             }
             out.add(owns)
         }

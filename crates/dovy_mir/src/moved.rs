@@ -10,13 +10,15 @@
 //! copied to a new owner, on any path, the copy takes the reference with
 //! it. The variable is emptied instead of its reference being counted
 //! again, so whatever path releases it later releases nothing. A variable
-//! that holds several references, such as a `Map`, moves them together.
+//! that holds several references, such as a `Map`, moves them together,
+//! and so does one whose value says which it holds, such as a `Result`:
+//! the tests that count them go with them.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    Base, Block, BlockId, Callee, Const, Function, Loc, LocalId, MTy, Operand, Place, Program, RuntimeFn, Rvalue,
-    Statement, Stmt, Terminator,
+    Base, BinOp, Block, BlockId, Callee, Const, Function, Loc, LocalId, MTy, Operand, Place, Program, RcKind,
+    RuntimeFn, Rvalue, Statement, Stmt, Terminator,
 };
 
 pub fn last_uses(program: &Program, func: &mut Function) {
@@ -27,43 +29,152 @@ pub fn last_uses(program: &Program, func: &mut Function) {
     let seen = Seen::of(func);
     for b in 0..func.blocks.len() {
         let mut i = 0;
-        while i < func.blocks[b].stmts.len() {
-            if let Some(place) = retained(&func.blocks[b].stmts[i].kind)
-                && let Base::Local(l) = place.base
-                && !seen.addressed.contains(&l)
-                && (!func.params.contains(&l) || func.given.contains(&l))
-                && func.ret_local != Some(l)
-                && func.exn != Some(l)
-                && let held = held(program, func, l)
-                && counts_all(&func.blocks[b].stmts[i..], &held)
-                && held.iter().all(|p| seen.owns.contains(p))
-                && let Some(k) = copied(&func.blocks[b], i + held.len() - 1, l, place)
-                && !again(func, &seen, (b, k + 1), l, &held)
-                && !aliases(func, l, (b, k)).into_iter().any(|a| read_after(func, &seen, (b, k + 1), a, None).is_some())
-            {
-                let loc = func.blocks[b].stmts[k].loc;
-                let empty = |p| Stmt::Assign(p, Rvalue::Use(Operand::Const(Const::Int(0, MTy::Ptr))));
-                let mut emptied = Vec::new();
-                for (p, s) in held.iter().zip(&func.blocks[b].stmts[i..]) {
-                    emptied.push(Statement { kind: empty(*p), loc, unwind: None });
-                    // A trait value with no table holds nothing.
-                    if let Some(table) = table(&s.kind) {
-                        emptied.push(Statement { kind: empty(table), loc, unwind: None });
-                    }
-                }
-                func.blocks[b].stmts.splice(k + 1..k + 1, emptied);
-                func.blocks[b].stmts.drain(i..i + held.len());
-                continue;
+        while i <= func.blocks[b].stmts.len() {
+            if !moved(program, func, &seen, (b, i)) {
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Whether what is counted from `at` on, if anything is, became a move.
+fn moved(program: &Program, func: &mut Function, seen: &Seen, at: (usize, usize)) -> bool {
+    let Some(l) = first(&func.blocks[at.0], at.1) else { return false };
+    if seen.addressed.contains(&l)
+        || (func.params.contains(&l) && !func.given.contains(&l))
+        || func.ret_local == Some(l)
+        || func.exn == Some(l)
+    {
+        return false;
+    }
+    let held = held(program, func, l);
+    if held.is_empty() || !held.iter().all(|h| seen.owns.contains(&h.at)) {
+        return false;
+    }
+    let Some(group) = group(func, &held, at, false) else { return false };
+    let (to, from) = group.end;
+    let Some(k) = copied(&func.blocks[to], from, l, &held) else { return false };
+    if again(func, seen, (to, k + 1), l, &held)
+        || aliases(func, l, (to, k)).into_iter().any(|a| read_after(func, seen, (to, k + 1), a, &[]).is_some())
+    {
+        return false;
+    }
+    let loc = func.blocks[to].stmts[k].loc;
+    let mut emptied: Vec<Place> = Vec::new();
+    for h in &held {
+        // A trait value with no table holds nothing.
+        for p in [Some(h.at), h.table].into_iter().flatten() {
+            if !emptied.contains(&p) {
+                emptied.push(p);
+            }
+        }
+    }
+    let empty = emptied.into_iter().map(|p| {
+        let kind = Stmt::Assign(p, Rvalue::Use(Operand::Const(Const::Int(0, MTy::Ptr))));
+        Statement { kind, loc, unwind: None }
+    });
+    func.blocks[to].stmts.splice(k + 1..k + 1, empty);
+    if to == at.0 {
+        func.blocks[to].stmts.drain(at.1..from);
+        return true;
+    }
+    func.blocks[to].stmts.drain(..from);
+    func.blocks[at.0].stmts.truncate(at.1);
+    func.blocks[at.0].term = Terminator::Goto(BlockId(to as u32));
+    for b in group.inside {
+        func.blocks[b].stmts.clear();
+        func.blocks[b].term = Terminator::Unreachable;
+    }
+    true
+}
+
+/// The local whose references may be counted from statement `i` on: the
+/// one it retains, or tests to know which it holds.
+fn first(block: &Block, i: usize) -> Option<LocalId> {
+    let place = match block.stmts.get(i) {
+        Some(s) => retained(&s.kind).or_else(|| tested(block, i).map(|(p, _)| p)),
+        None => tested(block, i).map(|(p, _)| p),
+    }?;
+    match place.base {
+        Base::Local(l) => Some(l),
+        Base::Deref(_) => None,
+    }
+}
+
+/// What the end of a block tests from statement `i` on, when it does
+/// nothing else, and where it goes: the flag of a `T?`, or the tag of an
+/// enum compared with the number of a variant.
+fn tested(block: &Block, i: usize) -> Option<(Place, (BlockId, BlockId))> {
+    let Terminator::Branch { cond: Operand::Copy(cond), then, els } = &block.term else { return None };
+    let place = match &block.stmts[i..] {
+        [] => *cond,
+        [
+            Statement {
+                kind: Stmt::Assign(d, Rvalue::Bin(BinOp::Eq, _, Operand::Copy(p), Operand::Const(_), _)), ..
+            },
+        ] if d == cond => *p,
+        _ => return None,
+    };
+    Some((place, (*then, *els)))
+}
+
+/// Statements that count what a local holds, or let go of it.
+struct Group {
+    /// The first statement after them.
+    end: (usize, usize),
+    /// The blocks that hold nothing else.
+    inside: Vec<usize>,
+}
+
+/// The statements from `at` on that retain, or release, each of `held`.
+fn group(func: &Function, held: &[Held], at: (usize, usize), release: bool) -> Option<Group> {
+    let l = base(&held.first()?.at);
+    let (mut b, mut i) = at;
+    let mut left = held.iter();
+    let mut inside = Vec::new();
+    // Where each test that holds joins the path on which it does not.
+    let mut joins: Vec<usize> = Vec::new();
+    loop {
+        if joins.is_empty() && left.len() == 0 {
+            return Some(Group { end: (b, i), inside });
+        }
+        let block = &func.blocks[b];
+        if let Some(s) = block.stmts.get(i)
+            && let Some(p) = if release { released(&s.kind) } else { retained(&s.kind) }
+        {
+            if left.next()?.at != p {
+                return None;
             }
             i += 1;
+            continue;
+        }
+        let next = if i == block.stmts.len()
+            && let Terminator::Goto(t) = block.term
+            && joins.last() == Some(&(t.0 as usize))
+        {
+            joins.pop()?
+        } else {
+            let (p, (then, els)) = tested(block, i)?;
+            if p.base != Base::Local(l) {
+                return None;
+            }
+            joins.push(els.0 as usize);
+            then.0 as usize
+        };
+        if b != at.0 {
+            inside.push(b);
+        }
+        (b, i) = (next, 0);
+        if b == at.0 || inside.contains(&b) {
+            return None;
         }
     }
 }
 
 /// Whether `l` is read again after `at`, noting where for the error of
 /// `@NoCount`.
-fn again(func: &mut Function, seen: &Seen, at: (usize, usize), l: LocalId, held: &[Place]) -> bool {
-    let read = read_after(func, seen, at, l, Some(held));
+fn again(func: &mut Function, seen: &Seen, at: (usize, usize), l: LocalId, held: &[Held]) -> bool {
+    let read = read_after(func, seen, at, l, held);
     if let Some(kept) = func.marks.kept.get_mut(&l) {
         kept.again = read;
     }
@@ -88,17 +199,6 @@ fn retained(s: &Stmt) -> Option<Place> {
 fn data(args: &[Operand]) -> Option<Place> {
     match args {
         [Operand::Copy(p), Operand::Copy(_)] => Some(*p),
-        _ => None,
-    }
-}
-
-/// The method table of the trait value a statement retains.
-fn table(s: &Stmt) -> Option<Place> {
-    match s {
-        Stmt::Call { callee: Callee::Runtime(RuntimeFn::RetainDyn), args, .. } => match args.as_slice() {
-            [_, Operand::Copy(t)] => Some(*t),
-            _ => None,
-        },
         _ => None,
     }
 }
@@ -211,36 +311,43 @@ fn reads(s: &Stmt, f: &mut impl FnMut(LocalId)) {
     }
 }
 
-/// The places of the references the local `l` holds; none when one of them
-/// is there only for some values, as in a variant of an enum.
-fn held(program: &Program, func: &Function, l: LocalId) -> Vec<Place> {
+/// A place of a local that holds a reference, always or for some values,
+/// and that of its method table when it is a trait value.
+struct Held {
+    at: Place,
+    table: Option<Place>,
+}
+
+/// The references the local `l` may hold, in the order they are counted.
+fn held(program: &Program, func: &Function, l: LocalId) -> Vec<Held> {
     match func.locals[l.0 as usize] {
-        MTy::Ptr => vec![Place::local(l, MTy::Ptr)],
+        MTy::Ptr => vec![Held { at: Place::local(l, MTy::Ptr), table: None }],
         MTy::Agg(layout) => {
-            let refs = &program.layout(layout).refs;
-            if refs.iter().any(|r| !r.guards.is_empty()) {
-                return Vec::new();
-            }
-            refs.iter().map(|r| Place { base: Base::Local(l), offset: r.offset, ty: MTy::Ptr }).collect()
+            let place = |offset| Place { base: Base::Local(l), offset, ty: MTy::Ptr };
+            let refs = program.layout(layout).refs.iter();
+            refs.map(|r| Held {
+                at: place(r.offset),
+                table: (r.kind == RcKind::Dyn).then(|| place(r.offset + program.ptr_bytes)),
+            })
+            .collect()
         }
         _ => Vec::new(),
     }
 }
 
-/// Whether the first statements retain `held`, one after the other.
-fn counts_all(stmts: &[Statement], held: &[Place]) -> bool {
-    !held.is_empty() && held.len() <= stmts.len() && held.iter().zip(stmts).all(|(p, s)| retained(&s.kind) == Some(*p))
-}
-
-/// The statement of the block that copies what `l` holds, retained at `i`,
-/// to its new owner, when nothing before it can fail or touches `l`.
-fn copied(block: &Block, i: usize, l: LocalId, place: Place) -> Option<usize> {
-    for (k, s) in block.stmts.iter().enumerate().skip(i + 1) {
+/// The statement of the block that copies what `l` holds, retained just
+/// before `i`, to its new owner, when nothing before it can fail or
+/// touches `l`.
+fn copied(block: &Block, i: usize, l: LocalId, held: &[Held]) -> Option<usize> {
+    for (k, s) in block.stmts.iter().enumerate().skip(i) {
         if s.unwind.is_some() {
             return None;
         }
         let whole = |dst: &Place, src: &Place| {
-            src.base == Base::Local(l) && base(dst) != l && src.offset == 0 && (src.ty.is_agg() || *src == place)
+            src.base == Base::Local(l)
+                && base(dst) != l
+                && src.offset == 0
+                && (src.ty.is_agg() || matches!(held, [h] if h.at == *src))
         };
         match &s.kind {
             Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) if whole(dst, src) => return Some(k),
@@ -304,9 +411,9 @@ fn aliases(func: &Function, l: LocalId, but: (usize, usize)) -> HashSet<LocalId>
 }
 
 /// Where `l` may be read from statement `at` on before it is set again.
-/// With `own`, letting go of what is there does not count, nor does moving
-/// it to a local that only does that: both do nothing once it is empty.
-fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own: Option<&[Place]>) -> Option<Loc> {
+/// Letting go of `own`, which it holds, does not count, nor does moving it
+/// to a local that only does that: both do nothing once it is empty.
+fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own: &[Held]) -> Option<Loc> {
     let whole = func.locals[l.0 as usize];
     let mut queue = vec![at];
     let mut entered: HashSet<usize> = HashSet::new();
@@ -319,17 +426,20 @@ fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own:
     };
     'paths: while let Some((b, from)) = queue.pop() {
         let block = &func.blocks[b];
-        for s in &block.stmts[from..] {
-            let empty = own.is_some_and(|held| {
-                released(&s.kind).is_some_and(|p| held.contains(&p))
+        for (i, s) in block.stmts.iter().enumerate().skip(from) {
+            if let Some(end) = lets_go(func, own, (b, i)) {
+                queue.push(end);
+                continue 'paths;
+            }
+            let empty = !own.is_empty()
+                && (released(&s.kind).is_some_and(|p| own.iter().any(|h| h.at == p))
                     || match &s.kind {
                         Stmt::Assign(Place { base: Base::Local(t), .. }, Rvalue::Use(Operand::Copy(src)))
                         | Stmt::Copy { dst: Place { base: Base::Local(t), .. }, src } => {
                             src.base == Base::Local(l) && seen.dying.contains(t)
                         }
                         _ => false,
-                    }
-            });
+                    });
             if !empty {
                 let mut read = false;
                 reads(&s.kind, &mut |x| read |= x == l);
@@ -347,6 +457,10 @@ fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own:
             }
         }
         go(block.unwind, &mut queue, &mut entered);
+        if let Some(end) = lets_go(func, own, (b, block.stmts.len())) {
+            queue.push(end);
+            continue;
+        }
         match &block.term {
             Terminator::Goto(t) => go(Some(*t), &mut queue, &mut entered),
             Terminator::Branch { cond, then, els } => {
@@ -362,4 +476,12 @@ fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own:
         }
     }
     None
+}
+
+/// The end of the statements from `at` on that test which of `own` is held
+/// and let go of it, when they do.
+fn lets_go(func: &Function, own: &[Held], at: (usize, usize)) -> Option<(usize, usize)> {
+    let l = base(&own.first()?.at);
+    let (place, _) = tested(&func.blocks[at.0], at.1)?;
+    (place.base == Base::Local(l)).then(|| group(func, own, at, true))?.map(|g| g.end)
 }

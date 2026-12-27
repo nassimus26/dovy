@@ -86,6 +86,47 @@ fun drawn(k: Int): Drawn {
     return Drawn(s, f, two)
 }
 
+class Named(pub let name: String?, pub let by: Result<T, String>) {
+    init { require(name != "") }
+}
+
+// What a value holds may depend on it: moved whole, whichever it is.
+@NoCount
+fun named(k: Int): Named {
+    let name: String? = "n$k"
+    let by: Result<T, String> = if k > 1 then Ok(T(k)) else Err("none$k")
+    return Named(name, by)
+}
+
+@NoCount
+fun found(k: Int): Result<T, String> {
+    let r: Result<T, String> = if k > 1 then Ok(T(k)) else Err("none$k")
+    return r
+}
+
+fun text(r: Result<T, String>): String = match r {
+    Ok(t)  -> "ok ${t.v}"
+    Err(e) -> e
+}
+
+// Kept twice: one of the two is counted.
+fun twice(k: Int): List<Result<T, String>> {
+    let r = found(k)
+    return [r, r]
+}
+
+// Moved in a loop, set again on each turn.
+fun turns(): List<String?> {
+    var all: List<String?> = []
+    var last: String? = null
+    for i in 0..<3 {
+        all.add(last)
+        last = if i % 2 == 0 then "t$i" else null
+    }
+    all.add(last)
+    return all
+}
+
 // Moved on one path only, and read again on the other.
 fun either(keep: Bool): Int {
     var kept: List<Two> = []
@@ -126,4 +167,12 @@ fun main() {
     print(either(true))
     print(either(false))
     print(failing())
+    for k in 1..2 {
+        let n = named(k)
+        print("${n.name ?? "-"} ${text(n.by)} ${text(found(k + 10))}")
+        for r in twice(k) {
+            print(text(r))
+        }
+    }
+    print(turns())
 }

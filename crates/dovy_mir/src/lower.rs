@@ -548,7 +548,7 @@ impl<'a> Lower<'a> {
             let ty = self.tys.subst(l.ty, &subst);
             let owns = !l.is_self && !l.inout && !l.boxed && self.managed(ty) && {
                 let refs = self.refs_of(ty);
-                !refs.is_empty() && refs.iter().all(|r| r.guards.is_empty() && r.kind != crate::RcKind::Weak)
+                !refs.is_empty() && refs.iter().all(|r| r.kind != crate::RcKind::Weak)
             };
             out.push(owns);
         }
