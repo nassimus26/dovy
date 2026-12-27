@@ -5473,7 +5473,17 @@ weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
 the processor, and `cfg(cortex)` of `dovy_runtime_web/build.rs` tells the
 Cortex-M apart. `dovy run` and `dovy test`
 start a chip's program with `board::runner`; `probe-rs` was never tried. Next:
-the ESP32-C3, a real board.
+a real board.
+
+The ESP32-C3 is `riscv32imc-none`: `esp32c3.rs` has its system timer and its
+interrupt matrix, `sifive.rs` those of the other RISC-V, and `riscv.rs` what
+they share; `target_feature = "a"` chooses. Its flash is laid out apart in
+`script` of `crates/dovy_cli/src/board.rs`: the two words that make the ROM
+start it, the code at `0x4200_0000`, the constants read at `0x3c00_0000`, and
+the addresses of the flash itself from 0. `a_program_runs_on_an_esp32c3` builds
+it, and runs it when `DOVY_ESP_QEMU` names Espressif's `qemu-system-riscv32`
+(github.com/espressif/qemu, releases), with
+`DOVY_RUNTIME_TARGETS=riscv32imc-unknown-none-elf` among the others.
 
 ### Replacement carriers (27 Dec), spec 11.11, 15.8
 

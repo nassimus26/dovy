@@ -28,7 +28,7 @@ const K: u32 = 1024;
 /// `qemu-virt` are boards QEMU emulates for
 /// tests. The clock of tasks needs the processor's SysTick timer, which the
 /// chip of a real micro:bit leaves out.
-const CHIPS: [Chip; 17] = [
+const CHIPS: [Chip; 18] = [
     chip("stm32f072", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 16), 8_000_000, 32),
     chip("stm32g071", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 36), 16_000_000, 32),
     chip("stm32g0b1", "thumbv6m-none", (0x0800_0000, 512), (0x2000_0000, 144), 16_000_000, 32),
@@ -46,7 +46,18 @@ const CHIPS: [Chip; 17] = [
     chip("mps2-an505", "thumbv8m-none", (0x1000_0000, 4096), (0x3800_0000, 4096), 20_000_000, 240),
     chip("fe310", "riscv32imac-none", (0x2001_0000, 4032), (0x8000_0000, 16), 32_768, 128),
     chip("qemu-virt", "riscv32imac-none", (0x8000_0000, 4096), (0x8040_0000, 4096), 10_000_000, 128),
+    // The last 64 KB of its memory are those of the program in ROM that starts this one.
+    chip("esp32c3", "riscv32imc-none", (0x4200_0000, 4096), (0x3fc8_0000, 320), 16_000_000, 64),
 ];
+
+/// Where an ESP32-C3 reads as data what is in its flash, whose first byte
+/// is also at `Chip::flash` for the instructions. The addresses of the
+/// flash itself, for what writes it, start at 0.
+const FLASH_AS_DATA: u32 = 0x3c00_0000;
+
+/// The two words at the start of the flash that make the ESP32-C3's ROM
+/// run what follows them, with no other program to load it.
+const STARTS_DIRECTLY: &str = "LONG(0xaedb041d) LONG(0xaedb041d)";
 
 /// The sizes are in KB.
 const fn chip(
@@ -168,6 +179,11 @@ pub fn runner() -> Option<Vec<String>> {
     let machine = match chip.name {
         "qemu-virt" => "virt",
         n if n.starts_with("mps2") || n == "microbit" => n,
+        // The program is the whole flash: no loader goes before it.
+        "esp32c3" => {
+            let words = ["probe-rs", "run", "--chip", "esp32c3", "--binary-format", "elf"];
+            return Some(words.map(String::from).to_vec());
+        }
         n => return Some(["probe-rs", "run", "--chip", n].map(String::from).to_vec()),
     };
     let (qemu, more) = match chip.target.starts_with("riscv32") {
@@ -203,6 +219,29 @@ fn script(chosen: &Chosen) -> String {
     let vectors: String = (0..lines / 16).map(|n| format!("KEEP(*(.vectors.{n})) ")).collect();
     // What `dovy_runtime_web` (`blocks.rs`) reads: sizes and counts, then zeros.
     let table: String = pools.iter().map(|(size, count)| format!("LONG({size}) LONG({count}) ")).collect();
+    // Where each part is in the flash, and where the data is read from.
+    let (start, text, rodata, data, load) = match chip.name {
+        "esp32c3" => {
+            let flash = chip.flash.0;
+            (
+                format!("ORIGIN(FLASH) : AT(0) {{ {STARTS_DIRECTLY}"),
+                format!(": AT(ADDR(.text) - {flash:#x})"),
+                format!(
+                    "(ALIGN(ADDR(.text) + SIZEOF(.text), 8) - {flash:#x} + {FLASH_AS_DATA:#x}) : AT(ADDR(.rodata) - \
+                     {FLASH_AS_DATA:#x})"
+                ),
+                format!("ORIGIN(RAM) : AT(ADDR(.rodata) + SIZEOF(.rodata) - {FLASH_AS_DATA:#x})"),
+                "ADDR(.rodata) + SIZEOF(.rodata)",
+            )
+        }
+        _ => ("ORIGIN(FLASH) : {".into(), ":".into(), ": ALIGN(8)".into(), ": ALIGN(8)".into(), "LOADADDR(.data)"),
+    };
+    // The parts of the ESP32-C3's flash are named one by one, or the linker
+    // adds one of its own for the file's headers.
+    let (parts, in_flash, in_data, from_flash) = match chip.name {
+        "esp32c3" => ("PHDRS { code PT_LOAD; read PT_LOAD; data PT_LOAD; }\n", " :code", " :read", " :data"),
+        _ => ("", " > FLASH", " > FLASH", " AT > FLASH"),
+    };
     let pooled: u64 = pools.iter().map(|(size, count)| u64::from(*size) * u64::from(*count)).sum();
     format!(
         "ENTRY(dovy_board_reset)
@@ -211,7 +250,7 @@ MEMORY {{
   FLASH (rx) : ORIGIN = {:#x}, LENGTH = {:#x}
   RAM (rwx) : ORIGIN = {:#x}, LENGTH = {:#x}
 }}
-__dovy_clock = {};
+{parts}__dovy_clock = {};
 __task_stack = {};
 __dovy_start = {};
 __ram_start = {:#x};
@@ -219,12 +258,12 @@ __flash_start = ORIGIN(FLASH);
 __flash_end = ORIGIN(FLASH) + LENGTH(FLASH);
 __stack_top = ORIGIN(RAM);
 SECTIONS {{
-  .vectors ORIGIN(FLASH) : {{ KEEP(*(.vectors)) {vectors}}} > FLASH
+  .vectors {start} KEEP(*(.vectors)) {vectors}}}{in_flash}
   __dovy_lines = {lines};
-  .text : {{ *(.text .text.*) }} > FLASH
-  .rodata : ALIGN(8) {{ *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(8); __pools = .; {table}LONG(0) LONG(0) }} > FLASH
-  .data : ALIGN(8) {{ __data_start = .; *(.data .data.* .sdata .sdata.*) . = ALIGN(8); __data_end = .; }} > RAM AT > FLASH
-  __data_load = LOADADDR(.data);
+  .text {text} {{ *(.text .text.*) }}{in_flash}
+  .rodata {rodata} {{ *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(8); __pools = .; {table}LONG(0) LONG(0) }}{in_data}
+  .data {data} {{ __data_start = .; *(.data .data.* .sdata .sdata.*) . = ALIGN(8); __data_end = .; }} > RAM{from_flash}
+  __data_load = {load};
   .bss (NOLOAD) : ALIGN(8) {{ __bss_start = .; *(.sbss .sbss.* .bss .bss.* COMMON) . = ALIGN(8); __bss_end = .; }} > RAM
   __pools_base = ALIGN(16);
   __heap_base = __pools_base + {pooled};
