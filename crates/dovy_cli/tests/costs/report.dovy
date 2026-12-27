@@ -135,3 +135,12 @@ fun right(): String = bottom()
 fun diamond() {
     print(left() + right())
 }
+
+fun keyed() {
+    var m = ["a": 1, "b": 2]
+    var names = m.keys
+    names.add("c")
+    m["d"] = names.count
+    let none: Map<String, Int> = [:]
+    print("$m $none")
+}
