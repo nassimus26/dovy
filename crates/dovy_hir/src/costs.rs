@@ -48,6 +48,8 @@ pub(crate) enum Fresh {
     Fields(Vec<(usize, Fresh)>),
     /// Those that every one of these leaves so.
     Both(Vec<Fresh>),
+    /// Those this place has held once: a local whose block ended with it.
+    Moved(Place),
 }
 
 /// What an expression gives.
@@ -536,16 +538,20 @@ impl<'a> Costs<'a> {
         under(p, out)
     }
 
-    fn is_fresh(&self, fresh: &Fresh, leaf: &[usize]) -> bool {
+    fn is_fresh(&self, s: &States, fresh: &Fresh, leaf: &[usize]) -> bool {
         match fresh {
             Fresh::No => false,
             Fresh::All => true,
             Fresh::If(fs) => fs.iter().all(|f| self.fresh.contains(f)),
             Fresh::Fields(fields) => match leaf.split_first() {
-                Some((i, rest)) => fields.iter().any(|(k, f)| k == i && self.is_fresh(f, rest)),
+                Some((i, rest)) => fields.iter().any(|(k, f)| k == i && self.is_fresh(s, f, rest)),
                 None => false,
             },
-            Fresh::Both(all) => all.iter().all(|f| self.is_fresh(f, leaf)),
+            Fresh::Both(all) => all.iter().all(|f| self.is_fresh(s, f, leaf)),
+            Fresh::Moved(p) => {
+                let q = Place { local: p.local, path: p.path.iter().chain(leaf).copied().collect() };
+                self.lookup(s, &q) == Some(State::Once)
+            }
         }
     }
 
@@ -684,7 +690,7 @@ impl<'a> Costs<'a> {
                     if self.sealed(s, &q) {
                         continue;
                     }
-                    let now = self.is_fresh(fresh, &q.path[p.path.len()..]);
+                    let now = self.is_fresh(s, fresh, &q.path[p.path.len()..]);
                     s.insert(q, if now { State::Once } else { State::Maybe(n) });
                 }
             }
@@ -839,7 +845,7 @@ impl<'a> Costs<'a> {
                     if own && self.once(s, &given.direct, given.ty) {
                         continue;
                     }
-                    fresh = leaves.as_ref().unwrap().iter().all(|l| self.is_fresh(&given.fresh, l));
+                    fresh = leaves.as_ref().unwrap().iter().all(|l| self.is_fresh(s, &given.fresh, l));
                 }
                 if fresh && ask {
                     changed |= self.fresh.insert(*f);
@@ -980,7 +986,9 @@ impl<'a> Costs<'a> {
             return "a `for` goes over it".into();
         }
         let (body, _) = body_of(self.hir, f).unwrap();
-        let n = match self.state(s, p, ty).flatten() {
+        let state = self.state(s, p, ty).flatten();
+        let sure = matches!(state, Some(State::Shared(_)));
+        let n = match state {
             None | Some(State::Once) => {
                 let l = body.local(p.local);
                 return if body.params.contains(&p.local) || l.is_self {
@@ -993,7 +1001,8 @@ impl<'a> Costs<'a> {
         };
         match &graph.nodes[n].step {
             Step::Hold(_, Holder::Local(l)) => {
-                format!("`{}` holds it (line {})", body.local(*l).name, self.files.line(graph.nodes[n].span))
+                let holds = if sure { "holds" } else { "may hold" };
+                format!("`{}` {holds} it (line {})", body.local(*l).name, self.files.line(graph.nodes[n].span))
             }
             Step::Hold(_, Holder::Param(to, k)) => {
                 let g = to.iter().find(|g| self.may_keep(&[**g], *k)).unwrap_or(&to[0]);
@@ -1056,6 +1065,8 @@ struct Build<'a, 'b> {
     over: Vec<Place>,
     /// The `let`s that are a lambda.
     lambdas: BTreeSet<LocalId>,
+    /// The locals whose block ended with their value: it is moved.
+    moved: BTreeSet<LocalId>,
     calls: Vec<FuncId>,
 }
 
@@ -1073,6 +1084,7 @@ impl<'a> Build<'a, '_> {
             in_lambda: false,
             over: Vec::new(),
             lambdas: BTreeSet::new(),
+            moved: BTreeSet::new(),
             calls: Vec::new(),
         };
         b.enter(root);
@@ -1126,7 +1138,9 @@ impl<'a> Build<'a, '_> {
                 Holder::Param(to, k) => self.graph.given.push((p.local, to.clone(), *k)),
                 Holder::Other(_) => self.graph.kept.push(p.local),
             }
-            self.push(Step::Hold(p.clone(), holder.clone()), span);
+            if !self.moved.contains(&p.local) {
+                self.push(Step::Hold(p.clone(), holder.clone()), span);
+            }
         }
     }
 
@@ -1300,13 +1314,20 @@ impl<'a> Build<'a, '_> {
                 Given::new(if *op == BinOp::Add { Fresh::All } else { Fresh::No })
             }
             ExprKind::Interp(parts) => {
+                let mut one = None;
                 for p in parts {
                     if let InterpPart::Expr(x) = p {
-                        self.expr(*x);
+                        let v = self.expr(*x);
                         self.shown(self.body.expr(*x).ty, span);
+                        one = Some((v, self.body.expr(*x).ty));
                     }
                 }
-                Given::new(Fresh::All)
+                match one {
+                    // `"$s"` may be `s` itself, or what `show()` gave.
+                    Some((v, Ty::Str)) if parts.len() == 1 => Given { direct: None, fresh: Fresh::No, ..v },
+                    Some((_, ty)) if parts.len() == 1 && (self.holds(ty) || self.hir.adt_of(ty).is_some()) => none(),
+                    _ => Given::new(Fresh::All),
+                }
             }
             ExprKind::ListLit(items) => {
                 for i in items {
@@ -1421,7 +1442,16 @@ impl<'a> Build<'a, '_> {
                 for s in stmts {
                     self.stmt(s);
                 }
-                tail.map(|t| self.expr(t)).unwrap_or_else(none)
+                let Some(t) = *tail else { return none() };
+                let mut v = self.expr(t);
+                // `[:]` is one: a variable filled, then given.
+                if let ExprKind::Local(l) = self.body.expr(t).kind
+                    && stmts.iter().any(|s| matches!(s, Stmt::Let { local, .. } if *local == l))
+                {
+                    v.fresh = Fresh::Moved(Place { local: l, path: Vec::new() });
+                    self.moved.insert(l);
+                }
+                v
             }
             ExprKind::If { cond, then, els } => {
                 self.expr(*cond);
@@ -1556,7 +1586,6 @@ impl<'a> Build<'a, '_> {
         for t in args {
             self.shows(t, seen, out);
         }
-        let def = &self.hir.adts[adt.0 as usize];
         if self.hir.adt_packages[adt.0 as usize] == "std" {
             return;
         }
@@ -1643,7 +1672,7 @@ impl<'a> Build<'a, '_> {
 
     /// Where a value that is not fresh came from, in words.
     fn source(&self, v: &Given) -> String {
-        if let Some(p) = v.carry.first() {
+        if let Some(p) = v.carry.iter().find(|p| !self.moved.contains(&p.local)) {
             return format!("it was taken from `{}`", self.body.local(p.local).name);
         }
         match &v.fresh {

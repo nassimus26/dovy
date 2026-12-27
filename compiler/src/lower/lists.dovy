@@ -230,6 +230,28 @@ extend FnLower {
         push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.ListReserve)), [slot, intOp(size, MTy.Ptr), extra, retainOp, infoOp]))
     }
 
+    // Copies each list of the value at `place` that something else holds
+    // too: those that are always there, in it or in fields of values
+    // (chapter 33.1). `CostPass.entry` names the same ones.
+    internal fun holdOnce(place: Place, t: Type) {
+        if l.isList(t) {
+            reserve(Operand.Addr(place), t, 0)
+            return
+        }
+        let adt = l.adtOf(t)
+        if adt < 0 or l.hir.adts[adt].kind != AdtKind.Value {
+            return
+        }
+        var i = 0
+        while i < l.hir.adts[adt].fields.count {
+            let at = l.field(t, i)
+            if at != null {
+                holdOnce(place.field(at.offset, at.ty), l.fieldTy(t, i))
+            }
+            i += 1
+        }
+    }
+
     internal fun bumpLen(len: Place, n: Operand, by: Int) {
         let s = l.noSite()
         assign(len, Rvalue.Bin(BinOp.Add, Num.Int(64, false), n, intOp(by, MTy.I64), s))

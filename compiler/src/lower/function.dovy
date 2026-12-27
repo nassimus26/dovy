@@ -1872,8 +1872,14 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         // lists on the way to it.
         var path: List<Step> = []
         var indices: List<Operand> = []
+        // A `@NoCopy` function is given collections held once (33.1).
+        let ready = l.noCopy.contains(f)
+        var held: List<(Int, Type)> = []
         if receiver >= 0 {
             if recvByRef {
+                if ready {
+                    held.add((0, ty(receiver)))
+                }
                 path = self.elementPath(receiver)
                 if path.count > 0 {
                     indices = self.pathIndices(path)
@@ -1995,6 +2001,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         while i < def.params.count {
             let addr = places[i]
             if addr != null {
+                if ready {
+                    held.add((operands.count, l.tys.subst(def.params[i].ty, calleeSubst)))
+                }
                 operands.add(addr)
             } else {
                 let m = l.mty(l.tys.subst(def.params[i].ty, calleeSubst))
@@ -2036,6 +2045,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if isQuiet {
             push(Stmt.Call(dest, Callee.Func(l.quietId(f, targs)), operands))
             return Val.None
+        }
+        for (at, t) in held {
+            match operands[at] {
+                Operand.Addr(p) -> self.holdOnce(p, t)
+                else -> {}
+            }
         }
         let slot = indirect
         if slot != null {

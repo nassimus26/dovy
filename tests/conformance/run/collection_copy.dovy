@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `copy()` of a list, a map and a set (33.1): the same contents in buffers
+// nothing else holds, so a change after it copies nothing.
+
+import perf.{assertNoAllocation}
+
+value Pair(pub left: List<Int>, pub right: List<Int>)
+
+fun main() {
+    print([1, 2, 3].copy())
+    let empty: List<Int> = []
+    print(empty.copy())
+
+    let xs = [3, 1, 2]
+    var ys = xs.copy()
+    assertNoAllocation {
+        ys[0] = 9
+        ys.swap(0, 2)
+    }
+    print("$xs $ys")
+
+    let words = ["a": [1], "b": [2]]
+    var more = words.copy()
+    more["c"] = [3]
+    _ = more.remove("a")
+    print("$words $more")
+
+    let set: Set<Int> = [1, 2]
+    var other = set.copy()
+    _ = other.add(3)
+    print("$set $other")
+
+    // The generated `copy` of a value still names the fields it changes.
+    let p = Pair([1], [2])
+    print(p.copy(right = [5].copy()))
+}
