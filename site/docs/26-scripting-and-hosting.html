@@ -218,6 +218,16 @@ shared class CrmForScripts() : Crm {
 let host = ScriptHost(api = crmScriptApi(CrmForScripts()))</code></pre></div>
 <p>An <code>Err</code> of a method reaches the script as an <code>Err</code> holding its text. Enums whose cases carry fields cross too (<code>enumType("Shape", ["Dot", "Circle(r: f64)"])</code> when written by hand); a method with type parameters or a receiver is not offered to scripts.</p>
 <p>The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (<code>// script: crm 1</code>). Arguments and results are checked against the declared types when they cross. <code>api.declarations()</code> gives the API as Dovy declarations, to publish for script writers, and <code>api.writeDovyi("rules", Allow(packages = ["text"]))</code> writes them to <code>rules/crm-v2.dovyi</code> with a <code>script.toml</code> that names the file and the allowed packages. Script writers then check their folder without the application: <code>dovy check rules</code> checks every script in it against the API, with the compiler's own messages.</p>
+<h3 id="keeping-scripts-written-for-an-earlier-version">Keeping scripts written for an earlier version</h3>
+<p>When the API changes in a way old scripts would not survive, give it a new version and keep the old one beside it. The old version is an API of its own, whose functions you write over what the application has today:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let v1 = ScriptApi("crm", version = 1)
+    .function("amount", ["id: String"], result = "Int") { call -&gt; Ok(ScriptValue.int(cents(call.string(0)?) / 100)) }
+let v2 = ScriptApi("crm", version = 2)
+    .record("Money", ["cents: Int", "currency: String"])
+    .function("amount", ["id: String"], result = "Money") { call -&gt; Ok(money(call.string(0)?)) }
+
+let host = ScriptHost(api = v2.serving(v1))</code></pre></div>
+<p>A script that starts with <code>// script: crm 1</code> is checked against version 1 and calls its functions; a script that names version 2, or no version, gets version 2. <code>host.check</code> and <code>host.complete</code> follow the same line, so an editor inside the application shows each script the API it was written for. A script that names a version the host does not serve is refused when it is loaded, with the versions the host does serve.</p>
 <h3 id="typed-calls-and-scripts-as-plugins">Typed calls and scripts as plugins</h3>
 <p><code>script.function&lt;F&gt;(name)</code> takes a function with the signature the host expects, checked when it is taken, and calls it with the host's own values: <code>call1(deal)</code> gives the type the call is expected to give, so no <code>ScriptValue</code> is built by hand.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let big = rules.function&lt;(Deal) -&gt; Bool&gt;("isBig")?     // Err(ScriptError) if the script declares otherwise

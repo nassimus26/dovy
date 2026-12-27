@@ -224,6 +224,17 @@ extend Subject<f32> {
     }
 }
 
+extend Subject<Duration> {
+    /// Fails unless the duration is within `within` of `expected`.
+    pub fun isCloseTo(expected: Duration, within: Duration): Subject<Duration> {
+        let gap = if actual > expected { actual - expected } else { expected - actual }
+        if gap > within {
+            failWith("expected $actual to be within $within of $expected")
+        }
+        return self
+    }
+}
+
 extend Subject<Bool> {
     pub fun isTrue(): Subject<Bool> {
         if not actual {
@@ -312,6 +323,14 @@ extend Subject<String> {
     pub fun matchesPattern(pattern: Regex): Subject<String> {
         if not pattern.matches(actual) {
             failWith("expected \"$actual\" to match /${pattern.pattern}/")
+        }
+        return self
+    }
+
+    /// Fails unless some part of the text matches `pattern`.
+    pub fun containsMatch(pattern: Regex): Subject<String> {
+        if pattern.find(actual) == null {
+            failWith("expected \"$actual\" to contain a match of /${pattern.pattern}/")
         }
         return self
     }

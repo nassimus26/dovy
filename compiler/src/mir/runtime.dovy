@@ -29,6 +29,7 @@ pub enum RuntimeFn {
     DedicatedLeave
     SimEnter
     SimLeave
+    ClockGroup
     CRelease
     CallbackEnter
     RunForeign
@@ -185,6 +186,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.DedicatedLeave -> "dovy_rt_dedicated_leave"
     RuntimeFn.SimEnter -> "dovy_rt_sim_enter"
     RuntimeFn.SimLeave -> "dovy_rt_sim_leave"
+    RuntimeFn.ClockGroup -> "dovy_rt_clock_group"
     RuntimeFn.CRelease -> "dovy_rt_c_release"
     RuntimeFn.CallbackEnter -> "dovy_rt_callback_enter"
     RuntimeFn.RunForeign -> "dovy_rt_run_foreign"
@@ -339,6 +341,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_dedicated_leave"] = RuntimeFn.DedicatedLeave
     out["dovy_rt_sim_enter"] = RuntimeFn.SimEnter
     out["dovy_rt_sim_leave"] = RuntimeFn.SimLeave
+    out["dovy_rt_clock_group"] = RuntimeFn.ClockGroup
     out["dovy_rt_c_release"] = RuntimeFn.CRelease
     out["dovy_rt_callback_enter"] = RuntimeFn.CallbackEnter
     out["dovy_rt_run_foreign"] = RuntimeFn.RunForeign
@@ -502,6 +505,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_dedicated_leave"] = signature(none, null)
     out["dovy_rt_sim_enter"] = signature([MTy.I64, MTy.I64], MTy.I8)
     out["dovy_rt_sim_leave"] = signature(none, null)
+    out["dovy_rt_clock_group"] = signature([MTy.I64, MTy.I64], MTy.I64)
     out["dovy_rt_c_release"] = signature([MTy.I64], null)
     out["dovy_rt_callback_enter"] = signature(none, MTy.I8)
     out["dovy_rt_run_foreign"] = signature([MTy.Ptr, MTy.Ptr], null)

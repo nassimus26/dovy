@@ -446,7 +446,7 @@ fun ownArguments(it: Interp): List<BodyError> {
 // by the name of the prelude's function that does it; "" when nothing.
 fun impureName(name: String): String = match name {
     "nowNanos" | "__clockWallNanos" | "__wallNanos" | "__cpuNanos" -> "reads the clock"
-    "__sleepFor" -> "waits"
+    "__sleepFor" | "__clockSettle" -> "waits"
     "__cancelTask" -> "cancels a task"
     "readLine" -> "reads the input"
     "__printError" -> "prints"
@@ -456,7 +456,7 @@ fun impureName(name: String): String = match name {
     "__contextGet" -> "reads the context"
     "__contextSwap" -> "changes the context"
     "__atomicLoad" -> "reads shared state"
-    "__atomicAdd" | "__atomicCas" | "__atomicStore" | "__atomicSwap" -> "changes shared state"
+    "__atomicAdd" | "__atomicCas" | "__atomicStore" | "__atomicSwap" | "__clockGroup" -> "changes shared state"
     else -> ""
 }
 

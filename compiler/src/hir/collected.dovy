@@ -1146,6 +1146,13 @@ pub class Collected(c: Collector) {
     // program's.
     pub var inGeneratedCode = false
 
+    // The name the running program knows the annotation `node` names by,
+    // or null when it names none (13.6).
+    pub fun swapName(file: Int, tree: Tree, node: Int): String? {
+        let ann = c.swapNamed(file, tree, node)
+        return if ann >= 0 then c.swapKey(ann) else null
+    }
+
     // Whether the body being checked is a `test` block.
     pub var inTestBody = false
 

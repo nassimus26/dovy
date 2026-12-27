@@ -1,0 +1,22 @@
+[start] expected 1970-01-01T00:00:00Z to be after 1970-01-01T00:00:01Z
+expected PT1S to be within PT0.005S of PT2S
+[set] expected [1, 2, 3] to contain only [1, 2, 4], but it has 3
+expected "order-42" to match /[0-9]+/
+expected "order" to contain a match of /[0-9]/
+[a] expected the values to be equal field by field, but 1 field differs:
+  password: the values differ (hidden)
+[a] expected the values to be equal field by field, but 4 fields differ:
+  id: expected 2 but was 1
+  address.city: expected "Lyon" but was "Paris"
+  sizeCache: expected no such field but was 1
+  extra: expected 0 but was no such field
+[dto] expected the values to be equal field by field, but 1 field differs:
+  email: expected "x" but was "ada@x.org"
+[a] expected the values to be equal field by field, but 1 field differs:
+  email: expected "x" but was "ada@x.org"
+2 checks failed:
+1) [n] expected: 2
+    but was: 3
+2) [n + 1] expected 4 to be greater than 5
+[the size] expected: 3
+ but was: 4
