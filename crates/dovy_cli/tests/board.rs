@@ -382,15 +382,14 @@ fn every_cortex_runs_the_same_program() {
                 wrong.push(format!("{machine}, release {release}: {status:?}\n{got}{err}"));
             }
         }
-        // The Cortex-M0 has nothing that watches the stack of a task.
-        if target != "thumbv6m-none" {
-            let out = dir.join(format!("{machine}-deep"));
-            let o = build_for(target, &deep, &out, machine, false);
-            assert!(o.status.success(), "{}", text(&o.stderr));
-            let (_, err, status) = emulate_on(machine, &out);
-            if !err.contains("stack overflow") || status != Some(70) {
-                wrong.push(format!("{machine}, a stack that overflows: {status:?}\n{err}"));
-            }
+        // The Cortex-M0 has nothing that watches the stack of a task, which
+        // stops where the memory does.
+        let out = dir.join(format!("{machine}-deep"));
+        let o = build_for(target, &deep, &out, machine, false);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let (_, err, status) = emulate_on(machine, &out);
+        if !err.contains("stack overflow") || status != Some(70) {
+            wrong.push(format!("{machine}, a stack that overflows: {status:?}\n{err}"));
         }
         let bytes = flash(&bare_for(target, &dir, "lamp", sold, true));
         eprintln!("lamp on {sold}: {bytes} bytes");
@@ -413,9 +412,9 @@ fn a_program_runs_on_a_riscv() {
     let mut wrong = Vec::new();
     for (source, chip, machine, says, ends) in [
         (board.join("riscv.dovy"), "qemu-virt", "virt", "division by zero", 70),
-        (board.join("fe310.dovy"), "fe310", "sifive_e,revb=on", "", 0),
+        (board.join("fe310.dovy"), "sifive-e", "sifive_e,revb=on", "", 0),
         (main.clone(), "qemu-virt", "virt", "stack overflow", 70),
-        (main, "fe310", "sifive_e,revb=on", "stack overflow", 70),
+        (main, "sifive-e", "sifive_e,revb=on", "stack overflow", 70),
         (task, "qemu-virt", "virt", "stack overflow", 70),
     ] {
         let name = source.file_stem().unwrap().to_str().unwrap();

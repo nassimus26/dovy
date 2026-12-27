@@ -22,11 +22,11 @@ struct Chip {
 const K: u32 = 1024;
 
 /// The chips `dovy` knows, with the clock each starts on, or that of
-/// a RISC-V's timer. `microbit`, `mps2-an385`, `mps2-an386`, `mps2-an505` and
-/// `qemu-virt` are boards QEMU emulates for
+/// a RISC-V's timer. `microbit`, `mps2-an385`, `mps2-an386`, `mps2-an505`,
+/// `qemu-virt` and `sifive-e` (an `fe310` whose timer is faster) are boards QEMU emulates for
 /// tests. The clock of tasks needs the processor's SysTick timer, which the
 /// chip of a real micro:bit leaves out.
-const CHIPS: [Chip; 17] = [
+const CHIPS: [Chip; 18] = [
     chip("stm32f072", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 16), 8_000_000),
     chip("stm32g071", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 36), 16_000_000),
     chip("stm32g0b1", "thumbv6m-none", (0x0800_0000, 512), (0x2000_0000, 144), 16_000_000),
@@ -43,6 +43,7 @@ const CHIPS: [Chip; 17] = [
     chip("stm32h563", "thumbv8m-none", (0x0800_0000, 2048), (0x2000_0000, 640), 32_000_000),
     chip("mps2-an505", "thumbv8m-none", (0x1000_0000, 4096), (0x3800_0000, 4096), 20_000_000),
     chip("fe310", "riscv32imac-none", (0x2001_0000, 4032), (0x8000_0000, 16), 32_768),
+    chip("sifive-e", "riscv32imac-none", (0x2001_0000, 4032), (0x8000_0000, 16), 10_000_000),
     chip("qemu-virt", "riscv32imac-none", (0x8000_0000, 4096), (0x8040_0000, 4096), 10_000_000),
 ];
 

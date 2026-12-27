@@ -60,11 +60,13 @@ pub fn write(fd: i32, text: &[u8]) {
     }
 }
 
+/// Whether the program failed, which calls its `@PanicHandler` once.
+static mut FAILED: bool = false;
+
 /// The end of the program: the emulator stops with `status`, a board stays
 /// here. One that failed calls its `@PanicHandler` first, with interrupts
 /// masked, and once: that function may fail too.
 pub fn exit(status: i32) -> ! {
-    static mut FAILED: bool = false;
     // SAFETY: one thread, and no interrupt once it is set.
     unsafe {
         if status == crate::FAILURE_STATUS && !FAILED {
@@ -180,6 +182,12 @@ extern "C" fn dovy_board_rest() {
 
 #[unsafe(no_mangle)]
 extern "C" fn dovy_board_fault() -> ! {
+    // A stack that overflowed may have written over them.
+    // SAFETY: one thread, and nothing runs after this.
+    unsafe {
+        CONSOLE = [0; 2];
+        FAILED = false;
+    }
     write(2, b"failure: the processor stopped the program: an address that does not exist, or a stack overflow\n");
     exit(crate::FAILURE_STATUS)
 }

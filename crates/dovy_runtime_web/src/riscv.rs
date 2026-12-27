@@ -99,6 +99,9 @@ global_asm!(
     "la t0, dovy_board_limit",
     "lw t0, 0(t0)",
     "bltu sp, t0, 1f",
+    // The limit itself may have been written over.
+    "la t0, __ram_start + 160",
+    "bltu sp, t0, 1f",
     "csrr t0, mscratch",
     "addi sp, sp, -80",
     "sw ra, 0(sp)",
