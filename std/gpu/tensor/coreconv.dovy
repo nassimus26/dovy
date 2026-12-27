@@ -185,6 +185,8 @@ fun coreCodes(head: String, tail: String, low: Bool): CoreCodes = CoreCodes(
 
 lazy let FULL_CODES: CoreCodes = coreCodes(FULL, "", false)
 lazy let MIXED_CODES: CoreCodes = coreCodes(MIXED, "Mixed", true)
+// The kernel that copies `f32` into `bf16`, for the products too.
+internal fun lowerCode(): KernelCode = MIXED_CODES.lower
 lazy let WEIGHTS_OUT_CODE: KernelCode = KernelCode("dtConvWeightsOut", "", COMMON + PLANES + CORE_WEIGHTS_OUT)
 
 // The kernels for `on`: those of mixed precision where it is asked for and
@@ -213,7 +215,7 @@ fun planes(s: Windows, batch: Int, filters: Int, biased: Bool = false, act: Int 
         i32((s.rows - 1) * s.stride + s.size), i32(min(s.stride, s.size)))
 }
 
-fun upTo(n: Int, by: Int): Int = (n + by - 1) / by
+internal fun upTo(n: Int, by: Int): Int = (n + by - 1) / by
 
 // The elements of the copy in lines.
 fun linesOf(p: Planes): Int = Int(p.batch) * Int(p.down) * Int(p.channels) * Int(p.starts) * Int(p.reach)
@@ -408,6 +410,6 @@ pub fun mixedRefusal(on: Device): String {
 
 // Holds `x` to here: what it was let go of before a kernel that reads it
 // was queued could be another's.
-fun heldTo(x: DeviceTensor) {
+internal fun heldTo(x: DeviceTensor) {
     _ = x.count
 }

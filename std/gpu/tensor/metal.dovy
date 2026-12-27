@@ -308,7 +308,7 @@ fun sharing(s: Product, blocks: Int): (Int, Int) {
 
 // `tensors` chooses the kernel of the tensor operations; `low` reads `a`
 // and `b` through copies in `bf16` (mixed precision), for them alone.
-fun launchSimd(tensors: Bool, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device, low: Bool = false): Result<Unit, GpuError> {
+internal fun launchSimd(tensors: Bool, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device, low: Bool = false): Result<Unit, GpuError> {
     let lowA = if low then lowered(a, on)? else null
     let lowB = if low then lowered(b, on)? else null
     let args = Args()
@@ -340,7 +340,7 @@ fun lowered(x: GpuSlice<f32>, on: Device): Result<DeviceTensor, GpuError> {
     let put = Args()
     put.slice(x)
     put.slice(to.slice)
-    on.run(MIXED_CODES.lower, x.count, 0, put)?
+    on.run(lowerCode(), x.count, 0, put)?
     return Ok(to)
 }
 
