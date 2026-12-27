@@ -233,11 +233,18 @@ pub(crate) type Froms = BTreeSet<From>;
 type Open = HashMap<FuncId, BTreeMap<(FuncId, usize), Why>>;
 
 /// What was found for one effect.
-struct Found {
+pub(crate) struct Found {
     why: HashMap<FuncId, Why>,
     open: Open,
     /// The type of each of those parameters, for [`Effect::Park`].
     types: HashMap<(FuncId, usize), u32>,
+}
+
+impl Found {
+    /// Whether `f` may call its parameter `k`.
+    pub(crate) fn calls(&self, f: FuncId, k: usize) -> bool {
+        self.open.get(&f).is_some_and(|o| o.contains_key(&(f, k)))
+    }
 }
 
 /// The breaches of the program's marked functions, one per function and
@@ -1239,7 +1246,7 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found) -> Vec<Breach> {
         }
         out.push(Breach { func: me, effect: Effect::Park, message: what, help, at: Some(at) });
     }
-    out.extend(crate::lockorder::cycles(program, &steps, &lambdas));
+    out.extend(crate::lockorder::cycles(program, &steps, any, &lambdas));
     out
 }
 

@@ -8,7 +8,8 @@
 //! locked, one of another class is. This one adds what the lowered program
 //! calls besides, and refuses a cycle that goes through it.
 //!
-//! As there, a function given to a call runs where it is given. Two objects
+//! A function given to a call runs where it is given, unless what is called
+//! never calls it: one that is only kept runs later, elsewhere. Two objects
 //! of one class are not told apart here, so a class that takes its own lock
 //! again adds nothing.
 //!
@@ -16,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-use crate::effects::{Breach, Effect, From, Froms, Step, Steps};
+use crate::effects::{Breach, Effect, Found, From, Froms, Step, Steps};
 use crate::{FuncId, Loc, Program};
 
 /// How a function comes to take a lock.
@@ -41,14 +42,22 @@ fn functions(froms: &Froms) -> impl Iterator<Item = FuncId> {
     froms.iter().filter_map(|f| if let From::Func(g) = f { Some(*g) } else { None })
 }
 
+/// The functions given to `g` that it may call.
+fn given(program: &Program, any: &Found, g: FuncId, args: &[Froms]) -> Vec<FuncId> {
+    // What a `@NoSuspend` function calls is not followed.
+    let all = program.functions[g.0 as usize].marks.no_suspend.is_some();
+    let calls = |k: usize| all || any.calls(g, k);
+    args.iter().enumerate().filter(|(k, _)| calls(*k)).flat_map(|(_, a)| functions(a)).collect()
+}
+
 /// What a step may run.
-fn runs(s: &Step, lambdas: &HashMap<u32, Vec<FuncId>>) -> Vec<FuncId> {
+fn runs(program: &Program, any: &Found, s: &Step, lambdas: &HashMap<u32, Vec<FuncId>>) -> Vec<FuncId> {
     let mut out = Vec::new();
     match s {
         Step::LetGo(g) => out.push(*g),
         Step::Call(g, args) => {
             out.push(*g);
-            out.extend(args.iter().flat_map(functions));
+            out.extend(given(program, any, *g, args));
         }
         Step::Value(what, args, _, ty) => {
             out.extend(functions(what));
@@ -114,13 +123,18 @@ fn path(program: &Program, takes: &Takes, f: FuncId, class: u32) -> String {
 }
 
 /// The errors of the cycles that go through a call that is not written.
-pub(crate) fn cycles(program: &Program, steps: &Steps, lambdas: &HashMap<u32, Vec<FuncId>>) -> Vec<Breach> {
+pub(crate) fn cycles(
+    program: &Program,
+    steps: &Steps,
+    any: &Found,
+    lambdas: &HashMap<u32, Vec<FuncId>>,
+) -> Vec<Breach> {
     let locks = &program.locks;
     if locks.names.len() < 2 {
         return Vec::new();
     }
     let runs: Vec<Vec<Vec<FuncId>>> =
-        steps.iter().map(|mine| mine.iter().map(|(s, _)| runs(s, lambdas)).collect()).collect();
+        steps.iter().map(|mine| mine.iter().map(|(s, _)| runs(program, any, s, lambdas)).collect()).collect();
     let takes = takes(program, &runs);
     let mut edges: Vec<Edge> = Vec::new();
     let mut seen: BTreeSet<(u32, u32)> = locks.edges.keys().copied().collect();
@@ -149,7 +163,7 @@ pub(crate) fn cycles(program: &Program, steps: &Steps, lambdas: &HashMap<u32, Ve
             if let Step::Call(g, args) = s
                 && let Some(from) = held(*g)
             {
-                args.iter().flat_map(functions).for_each(|l| add(from, l));
+                given(program, any, *g, args).into_iter().for_each(|l| add(from, l));
             }
         }
     }

@@ -378,6 +378,22 @@ test result: ok. 5 passed, 0 failed
 
 - **`dovy test --schedule <seed>`** replays exactly the interleaving that failed, as many times as debugging takes. In code, `deterministic(seed, explore = true) { }` does the same for one block ([concurrency guide](09-concurrency.md#testing-concurrent-code)).
 
+## A failure that shows once: record it
+
+Record the run of a program, then run it again exactly the same way, as often as you need:
+
+```text
+dovy run --record                 # writes dice.dovytrace, for a project named dice
+dovy replay dice.dovytrace        # the same run again
+dovy replay dice.dovytrace --until 120
+```
+
+The replay gives the program the same random numbers, times, files and answers from the network, and the same order between its tasks. It writes no file and opens no connection. `--until N` stops at step N: choose one just before the failure to look at the program there.
+
+If the program does something that cannot be recorded, the replay stops there and says so. A recording can hold passwords or other private data that the program read: keep it to yourself, or encrypt it with `--record-key my.key`.
+
+Read more: [recorded runs](../spec/33-costs-states-compatibility.md#334-recorded-runs).
+
 ## Services, databases and clusters
 
 | To test | Use |

@@ -6373,11 +6373,17 @@ pub(crate) fn each_sample(mut f: impl FnMut(&crate::sampler::Sample)) {
 }
 
 /// Interrupt every carrier that runs something, for a look at its stack;
-/// how many there were. With `foreign`, those that run C too.
+/// how many looks there are to come. With `foreign`, those that run C too.
 pub(crate) fn interrupt_carriers(foreign: bool) -> usize {
     let mut n = 0;
     each_worker_free(|w| {
         let thread = w.thread.load(Ordering::Acquire);
+        // Interrupted before, by the flight recorder, and not answered yet:
+        // on a busy machine the system may not have run it since.
+        if thread != 0 && w.sample.asked() {
+            n += 1;
+            return;
+        }
         // A racy read, as a hint: an idle carrier has nothing to show.
         // SAFETY: a `bool` in place.
         if thread == 0 || unsafe { (&raw const w.idle).read_volatile() } || !w.sample.ask() {

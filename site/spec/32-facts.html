@@ -135,7 +135,7 @@
 <h1>32. Facts about values</h1>
 <p class="hero-lead">After <code>if name != null</code>, the compiler knows that <code>name</code> is not null. That is a <strong>fact</strong>. Dovy already uses facts about null and about types.</p>
 </header>
-<p>This chapter extends them to numbers and lists, for example "this port is between 1 and 65535". This extension is designed, and not built yet.</p>
+<p>The same works for numbers, text and lists, for example "this port is between 1 and 65535". The <a href="../docs/08-language-guide.html#conditions-the-compiler-checks">language guide</a> shows it with programs you can run.</p>
 <details class="deep"><summary>Read more</summary>
 <p>A fact is something the compiler knows to hold for a value at a point of the program: that a name is not null, that it is a <code>Circle</code>, that an index is below a count, that a port lies between 1 and 65535.</p>
 <p>Dovy has always had the first two, as narrowing (<a href="02-types.html#29-nullable-types-locked">2.9</a>, <a href="02-types.html#216-type-tests-and-casts">2.16</a>). This chapter makes every such piece of knowledge one system with one set of rules: where a fact comes from, how far it is carried, when it is lost, and what it is used for.</p>
@@ -827,8 +827,8 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 </details>
 <h2 id="3216-what-is-built">32.16 What is built</h2>
 <ul>
-<li><strong>Works today:</strong> facts about null and about types, for <code>let</code> and parameters.</li>
-<li><strong>Not built yet:</strong> <code>where</code> on types, <code>requires</code>, <code>ensures</code> and <code>dovy check --facts</code>.</li>
+<li><strong>Works today:</strong> <code>where</code> on types, <code>requires</code> and <code>ensures</code>, conditions that call your own function, named facts, <code>dovy check --facts</code>, and the warning about a test whose answer is known.</li>
+<li><strong>Not yet:</strong> in a <code>requires</code> or an <code>ensures</code>, the fields of the object a method is called on.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <p>Read from the code of both compilers on 2026-12-27 (Rust: <code>crates/</code>; Dovy: <code>compiler/src/</code>).</p>

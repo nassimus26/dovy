@@ -69,6 +69,11 @@ impl Sample {
         self.state.compare_exchange(FREE, ASKED, Ordering::AcqRel, Ordering::Relaxed).is_ok()
     }
 
+    /// Whether the carrier was interrupted, and its stack not read yet.
+    pub(crate) fn asked(&self) -> bool {
+        self.state.load(Ordering::Acquire) != FREE
+    }
+
     /// The signal could not be sent.
     pub(crate) fn unask(&self) {
         self.state.store(FREE, Ordering::Release);
