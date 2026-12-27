@@ -670,10 +670,7 @@ fun expect(wire: Int, wanted: Int, n: Int): Result<Unit, ProtoError> {
 pub fun decode<T>(data: Bytes): Result<T, ProtoError> {
     let fields = Fields(data, 0)
     fields.scan(0, data.count)?
-    let (out, found) = validation.decoded<T, ProtoError> { takeWhole(fields) }?
-    if found.count > 0 {
-        return Err(ProtoError(ValidationErrors(found).message))
-    }
+    let out = validation.decode<T, ProtoError>({ found -> ProtoError(ValidationErrors(found).message) }) { takeWhole(fields) }?
     return Ok(out)
 }
 

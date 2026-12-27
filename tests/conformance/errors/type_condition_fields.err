@@ -1,0 +1,148 @@
+error: this is never a `NonEmpty`: its count is 0
+  --> type_condition_fields.dovy:11:60
+   |
+11 | class Server(pub var port: Port, pub var names: NonEmpty = []) {
+   |                                                            ^^
+   |
+help: a `NonEmpty` meets `it.count > 0`
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:12:23
+   |
+12 |     var other: Port = 0
+   |                       ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_fields.dovy:21:19
+   |
+21 | value Noted(port: Port)
+   |                   ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field of a value or a class that no annotation builds or changes (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_fields.dovy:22:23
+   |
+22 | enum Where { At(port: Port), Nowhere }
+   |                       ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field of a value or a class that no annotation builds or changes (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_fields.dovy:23:17
+   |
+23 | trait Has(port: Port) {}
+   |                 ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field of a value or a class that no annotation builds or changes (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_fields.dovy:24:30
+   |
+24 | class Lazy2 { lazy let port: Port = 0 }
+   |                              ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field of a value or a class that no annotation builds or changes (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_fields.dovy:25:30
+   |
+25 | class Ann(@Range(1..5) port: Port) {}
+   |                              ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field of a value or a class that no annotation builds or changes (32.16)
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:28:21
+   |
+28 |     var a = Address(0, [])
+   |                     ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `NonEmpty`: its count is 0
+  --> type_condition_fields.dovy:28:24
+   |
+28 |     var a = Address(0, [])
+   |                        ^^
+   |
+help: a `NonEmpty` meets `it.count > 0`
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:29:14
+   |
+29 |     a.port = 0
+   |              ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `zero` could leave in `a.port` what is not a `Port`
+  --> type_condition_fields.dovy:30:5
+   |
+30 |     zero(&a.port)
+   |     ^^^^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: `removeLast` could leave in `a.names` what is not a `NonEmpty`
+  --> type_condition_fields.dovy:31:5
+   |
+31 |     a.names.removeLast()
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: `clear` could leave in `a.names` what is not a `NonEmpty`
+  --> type_condition_fields.dovy:32:5
+   |
+32 |     a.names.clear()
+   |     ^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: `sort` could leave in `a.names` what is not a `NonEmpty`
+  --> type_condition_fields.dovy:33:5
+   |
+33 |     a.names.sort()
+   |     ^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: change a copy and assign it back
+error: this is never a `Port`: it is 70000
+  --> type_condition_fields.dovy:34:20
+   |
+34 |     let s = Server(70000)
+   |                    ^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `zero` could leave what is not a `Port`
+  --> type_condition_fields.dovy:35:5
+   |
+35 |     zero(&s.port)
+   |     ^^^^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: `removeLast` could leave in `s.names` what is not a `NonEmpty`
+  --> type_condition_fields.dovy:36:5
+   |
+36 |     s.names.removeLast()
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: `removeLast` could leave in `s.names` what is not a `NonEmpty`
+  --> type_condition_fields.dovy:38:5
+   |
+38 |     s.names.removeLast()
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:39:14
+   |
+39 |     s.port = 0
+   |              ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: the parameter is an `inout` of a `Port`, and this is not declared a `Port`
+  --> type_condition_fields.dovy:41:11
+   |
+41 |     next(&p.port)
+   |           ^^^^^^
+   |
+help: declare the variable with the type `Port`, so that it meets the condition before and after
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:42:27
+   |
+42 |     let b = a.copy(port = 0)
+   |                           ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: could not compile `type_condition_fields`: 21 errors

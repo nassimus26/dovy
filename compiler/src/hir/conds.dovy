@@ -244,7 +244,34 @@ pub const NOT_BOUNDS: String =
     "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)"
 
 // What a type with a condition is told where this stage does not check it.
-pub const UNCHECKED: String = "for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` or `var` that is given its value (32.16)"
+// The annotations that change nothing of the fields of the type, or of the
+// field, that they are on.
+const SAYING: List<String> = [
+    "AsObject",
+    "Data",
+    "Deprecated",
+    "Derive",
+    "Experimental",
+    "Hidden",
+    "Id",
+    "Key",
+    "MustUse",
+    "Name",
+    "Positional",
+    "Skip",
+    "Strict",
+    "Suppress",
+    "When",
+]
+
+// Whether an annotation on the declaration may have the compiler make or
+// change the values of its fields.
+internal fun madeByAnnotation(tree: Tree, decl: Int): Bool =
+    tree.nodes(decl).any { a -> tree.kinds[a] == Kind.ANNOTATION and not SAYING.contains(textIn(tree, tree.child(a, Kind.PATH))) }
+
+fun textIn(tree: Tree, node: Int): String = if node < 0 then "" else tree.textOf(node)
+
+pub const UNCHECKED: String = "for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field of a value or a class that no annotation builds or changes (32.16)"
 
 // The least and greatest numbers of an integer type, held inside the
 // ends of a set.

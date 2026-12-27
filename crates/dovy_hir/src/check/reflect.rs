@@ -968,6 +968,13 @@ impl BodyCk<'_> {
                 let has = adt.is_some_and(|a| super::enforce::has_checks(self.cx, a));
                 self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
             }
+            // Whether making one may break the condition of a field, of its
+            // own or of what its constructor makes (32.2): a type of the
+            // program has such a field.
+            (Meta::Type(_), "hasConditions") => {
+                let has = self.cx.hir.field_conds;
+                self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
+            }
             (Meta::Type(t), "asText") => {
                 let yes = self.text_form(t).is_some();
                 self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
@@ -1455,6 +1462,7 @@ impl BodyCk<'_> {
                 }
                 (Meta::Type(t), "fromText") => self.read_text(t, args, range),
                 (_, "annotation") => return self.reflect_annotation(call),
+                (Meta::Field { adt, index, .. }, "__told") => self.reflect_told(adt, index, args, range),
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
                 (Meta::Rule { at }, _) => self.own_rule(at, &name_node, args, range),
                 (m, "error" | "warning") if !matches!(m, Meta::Type(t) if self.cx.hir.adt_of(t).is_none()) => {
@@ -1654,6 +1662,7 @@ impl BodyCk<'_> {
         if !ok {
             return self.error_expr(range);
         }
+        self.hold_assigned(target, value);
         self.alloc(ExprKind::Block { stmts: vec![Stmt::Assign { target, value }], tail: None }, Ty::Unit, range)
     }
 
@@ -1932,8 +1941,44 @@ impl BodyCk<'_> {
             self.metas.pop();
             call_args.push((k, e));
         }
+        // Every value is computed before any is checked, so that a decoder
+        // tells all that is broken (32.2).
+        let mut stmts = Vec::new();
+        if self.asks_parts(def.ctor) && super::enforce::function(self.cx, "__unmet").is_some() {
+            let mut held = Vec::new();
+            for (k, e) in &mut call_args {
+                let ty = self.ty(*e);
+                let local = self.temp(ty);
+                stmts.push(Stmt::Let { local, init: Some(*e) });
+                held.push((*k, local, ty));
+                *e = self.alloc(ExprKind::Local(local), ty, range);
+            }
+            stmts.extend(self.settle_parts(def.ctor, t, &held, range));
+        }
         let call = ExprKind::Call { func: def.ctor, receiver: None, args: call_args, defaults: Vec::new(), targs };
-        Some(self.alloc(call, t, range))
+        let call = self.alloc(call, t, range);
+        self.hold_constructed(call);
+        if stmts.is_empty() {
+            return Some(call);
+        }
+        Some(self.alloc(ExprKind::Block { stmts, tail: Some(call) }, t, range))
+    }
+
+    /// `f.__told(v)`: tells the decoder whether `v` breaks the condition
+    /// of the type of the field `f` (32.2).
+    fn reflect_told(&mut self, adt: AdtId, index: usize, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let field = self.cx.hir.adts[adt.0 as usize].fields[index].clone();
+        let Some(value) = args.first().and_then(|a| a.expr()) else { return self.error_expr(range) };
+        let value = self.expr(&value, Expect::Infer);
+        let ty = self.ty(value);
+        let local = self.temp(ty);
+        let mut stmts = vec![Stmt::Let { local, init: Some(value) }];
+        if let Some(c) = field.cond.filter(|_| ty != Ty::Error) {
+            let cond = self.cx.hir.conds[c as usize].clone();
+            let test = self.test_of(local, ty, &cond, range);
+            stmts.extend(self.note_unmet(&field.name, test, &cond, range));
+        }
+        self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)
     }
 
     /// Whether `t` implements the trait that the type argument of

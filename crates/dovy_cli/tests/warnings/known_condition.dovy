@@ -103,9 +103,9 @@ fun results(n: Int) {
 }
 
 fun arms(port: Port): String = match port {
-    0        -> "none" // warned
-    1..1023  -> "system"
-    else     -> "user"
+    0       -> "none" // warned
+    1..1023 -> "system"
+    else    -> "user"
 }
 
 fun loops(n: Int, xs: List<Int>) {
@@ -253,6 +253,20 @@ fun measured(s: Share, x: f64, name: Name, other: String, p: Part) {
     }
 }
 
+// A field meets the condition of its type.
+value Address(port: Port, names: Names, share: Share)
+
+class Listener(pub let first: Port, pub var now: Port)
+
+fun conditioned(a: Address, l: Listener) {
+    if a.port > 0 { print("a port") } // warned
+    if a.port > 80 { print("above 80") }
+    if a.names.isEmpty { print("no name") } // warned
+    if a.share <= 1.0 { print("a share") } // warned
+    if l.first < 1 { print("never") } // warned
+    if l.first == 80 { print("80") }
+}
+
 class Server(@Range(1..65535) port: Int, let name: String) {
     fun low(): Bool = port < 1024
     pub fun check() {
@@ -275,6 +289,7 @@ fun main() {
     stated(4, [1], ["Ada": 36])
     told(3)
     measured(0.5, 2.0, "a", "b", Part(3.0, "x"))
+    conditioned(Address(80, ["a"], 0.5), Listener(1, 2))
     fields(Line(Point(1, 2, u8(3)), [4]), Box(2, 3))
     Server(8080, "a").check()
 }

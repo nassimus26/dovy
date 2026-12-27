@@ -119,6 +119,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("http.compat.httpx", "http/compat/httpx.dovy", include_str!("../../../std/http/compat/httpx.dovy")),
     ("http.compat.requests", "http/compat/requests.dovy", include_str!("../../../std/http/compat/requests.dovy")),
     ("json", "json/json.dovy", include_str!("../../../std/json/json.dovy")),
+    ("json", "json/broken.dovy", include_str!("../../../std/json/broken.dovy")),
     ("json", "json/patch.dovy", include_str!("../../../std/json/patch.dovy")),
     ("json", "json/assertions.dovy", include_str!("../../../std/json/assertions.dovy")),
     ("json", "json/schema.dovy", include_str!("../../../std/json/schema.dovy")),
@@ -372,6 +373,8 @@ pub(crate) fn constrains(text: &str) -> bool {
     }) || (text.contains("init {") && text.contains("check("))
         // A composed constraint names those it lists without an `@`.
         || (text.contains("annotation ") && text.contains("= ["))
+        // A type with a condition gives `T.checked` to what holds it (32.2).
+        || (text.contains(" where ") && text.contains(".checked("))
 }
 
 /// What `text`, of a project that chooses `choices` and hides the modules

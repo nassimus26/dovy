@@ -17,6 +17,7 @@ use crate::Failure;
 use crate::diag::line_col;
 use crate::lsp::actions::{self, Action, Edit, FixClass, Problem};
 use crate::lsp::analysis::Analysis;
+use crate::lsp::trial::edited;
 
 #[derive(clap::Args)]
 pub struct FixArgs {
@@ -63,16 +64,34 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
     let mut files_changed = BTreeMap::new();
     let mut left: Vec<String> = Vec::new();
     for round in 0..ROUNDS {
-        let (a, problems) = crate::lsp::analyze(&key).map_err(Failure::from)?;
+        let wanted =
+            |a: &Analysis, problems: &[Problem], i: usize| chosen(&fixes_of(a, problems, i), args.compiles).is_some();
+        let (a, problems, tests) = crate::lsp::analyze_without_tests(&key, wanted).map_err(Failure::from)?;
         // Edits by file, in the order found; one problem's edits go in
         // whole or not at all, and never over another's.
         let mut edits: BTreeMap<usize, Vec<Edit>> = BTreeMap::new();
         let mut taken: Vec<Edit> = Vec::new();
         left.clear();
         let mut planned = 0;
+        // The useless tests of a file go together, as they were tried.
+        for (_, list) in &tests {
+            for e in list {
+                taken.push(e.clone());
+                edits.entry(e.0).or_default().push(e.clone());
+            }
+        }
         for i in 0..problems.len() {
             let fixes = fixes_of(&a, &problems, i);
             let p = &problems[i];
+            let is_test = p.code == Some("known-condition") && chosen(&fixes, args.compiles).is_some();
+            if is_test && !tests.iter().any(|(kept, _)| kept.contains(&i)) {
+                left.push(format!(
+                    "{}: {}\n  kept: without this test, the compiler finds an error in the code after it",
+                    location(&a, p.file, p.range.start().into()),
+                    p.message
+                ));
+                continue;
+            }
             let Some(fix) = chosen(&fixes, args.compiles) else {
                 for f in &fixes {
                     left.push(format!(
@@ -89,7 +108,7 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
             let clashes = fix.edits.iter().any(|(f, r, _)| {
                 taken.iter().any(|(g, s, _)| f == g && (r.intersect(*s).is_some_and(|x| !x.is_empty()) || r == s))
             });
-            if !writable || clashes {
+            if !is_test && (!writable || clashes) {
                 continue;
             }
             println!(
@@ -100,7 +119,7 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
                 p.message
             );
             planned += 1;
-            for e in &fix.edits {
+            for e in fix.edits.iter().filter(|_| !is_test) {
                 taken.push(e.clone());
                 edits.entry(e.0).or_default().push(e.clone());
             }
@@ -109,13 +128,10 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
             applied += planned;
             break;
         }
-        for (file, mut list) in edits {
+        for (file, list) in edits {
             let f = &a.files[file];
             let mut text = f.text.clone();
-            list.sort_by_key(|(_, r, _)| std::cmp::Reverse(r.start()));
-            for (_, r, new) in list {
-                text.replace_range(std::ops::Range::<usize>::from(r), &new);
-            }
+            edited(&mut text, list);
             let path = f.path.clone().expect("only files on disk are fixed");
             std::fs::write(&path, text).map_err(|e| Failure::from(format!("cannot write {}: {e}", path.display())))?;
             files_changed.insert(path, ());

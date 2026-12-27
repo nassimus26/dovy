@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A clause that calls a predicate is known at the call or is an error, the
+// fields it compares included (chapters 32.6 and 32.7).
+
+value Span(lo: Int, hi: Int, cells: List<Int>)
+
+fun isOrdered(xs: List<Int>): Bool = xs.count < 2 or xs[0] <= xs[1]
+
+pub fun width(xs: List<Int>, s: Span): Int
+    requires isOrdered(xs) and s.lo <= s.hi
+{
+    return s.hi - s.lo + xs.count
+}
+
+// A predicate is called on a parameter, not on a field of one.
+pub fun first(s: Span): Int
+    requires isOrdered(s.cells)
+{
+    return s.lo
+}
+
+pub fun one(xs: List<Int>, s: Span): Int {
+    if isOrdered(xs) {
+        return width(xs, s)
+    }
+    return 0
+}
+
+pub fun other(xs: List<Int>, s: Span): Int {
+    if s.lo <= s.hi {
+        return width(xs, s)
+    }
+    return 0
+}
+
+pub fun both(xs: List<Int>, s: Span): Int {
+    if s.lo <= s.hi and isOrdered(xs) {
+        return width(xs, s)
+    }
+    return 0
+}
+
+fun main() {
+    print(both([1, 2], Span(1, 2, [])))
+}

@@ -161,17 +161,91 @@ impl BodyCk<'_> {
 
     fn ask(&mut self, value: ExprId, cond: u32, written: bool) {
         let ty = self.ty(value);
-        if !matches!(ty, Ty::Error | Ty::Never) {
+        let asked = self.asks.iter().any(|a| a.value == value && a.cond == cond);
+        if !asked && !matches!(ty, Ty::Error | Ty::Never) {
             let tmp = self.temp(ty);
             self.asks.push(Ask { value, cond, tmp, written });
         }
     }
 
-    /// The condition of the variable `target`, which is assigned.
+    /// The condition the place `target` meets at every moment: a variable
+    /// that can change, or a field.
     pub(super) fn assigned_cond(&self, target: ExprId) -> Option<u32> {
         match *self.kind(target) {
             ExprKind::Local(l) => self.kept_cond(l),
+            ExprKind::Field { base, index } if self.cx.hir.field_conds => {
+                let (adt, _) = self.cx.hir.adt_of(self.ty(base))?;
+                self.cx.hir.adts[adt.0 as usize].fields.get(index)?.cond
+            }
             _ => None,
+        }
+    }
+
+    /// Whether `value` meets the condition `c` by how it is written: a
+    /// variable or a field of this type, a call that ensures it.
+    pub(super) fn meets_already(&self, value: ExprId, c: u32) -> bool {
+        match self.kind(value) {
+            ExprKind::Local(l) => self.met.contains(&(*l, c)),
+            ExprKind::Call { func, .. } => self.cx.hir.ret_conds.get(func) == Some(&c),
+            _ => self.assigned_cond(value) == Some(c),
+        }
+    }
+
+    /// The parts of a value made here that have a condition, with it: the
+    /// arguments of a call, and the fields of a new instance.
+    pub(super) fn asked_parts(&self, kind: &ExprKind) -> Vec<(ExprId, u32)> {
+        let hir = &self.cx.hir;
+        let parts: Vec<(ExprId, u32)> = match kind {
+            ExprKind::Call { func, args, .. } if !hir.param_conds.is_empty() => args
+                .iter()
+                .filter(|(i, _)| !hir.funcs[func.0 as usize].params[*i].inout)
+                .filter_map(|&(i, a)| Some((a, *hir.param_conds.get(&(*func, i))?)))
+                .collect(),
+            ExprKind::New { adt, fields } if hir.field_conds => {
+                let of = &hir.adts[adt.0 as usize].fields;
+                of.iter().zip(fields).filter_map(|(f, &e)| Some((e, f.cond?))).collect()
+            }
+            _ => return Vec::new(),
+        };
+        parts.into_iter().filter(|&(e, c)| !self.settled.contains(&e) && !self.meets_already(e, c)).collect()
+    }
+
+    /// `e` is made by the compiler: its parts meet their conditions.
+    pub(super) fn hold_parts(&mut self, e: ExprId) {
+        self.ask_parts(e, false);
+    }
+
+    /// The same for `T.construct`, which a decoder makes a value with: a
+    /// predicate runs there (32.2).
+    pub(super) fn hold_constructed(&mut self, e: ExprId) {
+        self.ask_parts(e, true);
+    }
+
+    fn ask_parts(&mut self, e: ExprId, written: bool) {
+        let asked = self.asked_parts(self.kind(e));
+        if !asked.is_empty() {
+            self.name_parts(e);
+        }
+        for (part, c) in asked {
+            self.ask(part, c, written);
+        }
+    }
+
+    /// The place `e` as a message names it: nothing for a copy the compiler
+    /// made.
+    fn place_name(&self, e: ExprId) -> String {
+        match *self.kind(e) {
+            ExprKind::Local(l) => {
+                let name = &self.body.locals[l.0 as usize].name;
+                if name.starts_with('<') { String::new() } else { name.clone() }
+            }
+            ExprKind::Field { base, index } => {
+                let adt = self.cx.hir.adt_of(self.ty(base)).map(|(a, _)| a);
+                let field = adt.and_then(|a| self.cx.hir.adts[a.0 as usize].fields.get(index));
+                let (of, name) = (self.place_name(base), field.map_or("", |f| f.name.as_str()));
+                if of.is_empty() { name.to_string() } else { format!("{of}.{name}") }
+            }
+            _ => String::new(),
         }
     }
 
@@ -188,16 +262,17 @@ impl BodyCk<'_> {
         }
     }
 
-    /// A change of `l` in place could break its condition `c` (32.2).
+    /// A change of `place` in place could break its condition `c` (32.2).
     /// `tested`: a test before it could prove that it does not.
-    pub(super) fn may_break(&mut self, call: ExprId, func: FuncId, l: LocalId, c: u32, tested: bool) {
+    pub(super) fn may_break(&mut self, call: ExprId, func: FuncId, place: ExprId, c: u32, tested: bool) {
         let cond = self.cx.hir.conds[c as usize].clone();
         let name = self.cx.hir.funcs[func.0 as usize].name.clone();
-        let (by, of) = (name.rsplit('.').next().unwrap_or(&name), self.body.locals[l.0 as usize].name.clone());
+        let (by, of) = (name.rsplit('.').next().unwrap_or(&name), self.place_name(place));
+        let of = if of.is_empty() { of } else { format!(" in `{of}`") };
         let a = article(&cond.name);
         self.error_help(
             self.range(call),
-            format!("`{by}` could leave in `{of}` what is not {a} `{}`", cond.name),
+            format!("`{by}` could leave{of} what is not {a} `{}`", cond.name),
             format!(
                 "{a} `{}` meets `{}`: {}change a copy and assign it back",
                 cond.name,
@@ -286,10 +361,29 @@ impl BodyCk<'_> {
         );
     }
 
+    /// Whether what is proved and what is not is listed, or what is not is
+    /// reported (32.8).
+    pub(super) fn reports(&self) -> bool {
+        self.cx.unproved_lint.is_some() || crate::facts_report::asked()
+    }
+
+    /// Adds `entry` to the listing, and to what is not proved.
+    pub(super) fn tell(&mut self, entry: crate::facts_report::Entry) -> crate::facts_report::Listed {
+        let mut at = crate::facts_report::Listed::default();
+        if self.cx.unproved_lint.is_some() && !entry.proved {
+            at.unproved = Some(self.cx.unproved.len());
+            self.cx.unproved.push((self.func, entry.clone()));
+        }
+        at.report = crate::facts_report::record(entry);
+        at
+    }
+
     /// A line of the listing of `dovy check --facts`: the code at `range`,
-    /// with the type `name` it must be, if it is one.
+    /// with the type `name` it must be, if it is one. `kind` is that of
+    /// [`crate::facts_report::Entry`].
     pub(super) fn entry(
         &self,
+        kind: &'static str,
         range: TextRange,
         name: &str,
         needs: String,
@@ -303,14 +397,14 @@ impl BodyCk<'_> {
         crate::facts_report::Entry {
             file: if written { self.file } else { usize::MAX },
             func,
+            kind,
             range,
             name: name.into(),
             label: String::new(),
             needs,
             proved,
-            facts,
-            kind: if name.is_empty() { "index" } else { "type" },
             limit: "",
+            facts,
             given: None,
         }
     }
@@ -321,12 +415,18 @@ impl BodyCk<'_> {
         let Ask { value, cond, tmp, .. } = ask;
         let (ty, range) = (self.ty(value), self.range(value));
         let cond = self.cx.hir.conds[cond as usize].clone();
+        // A decoder that makes the value is told, then nothing is made.
+        let noted = self.parts.remove(&value).and_then(|field| {
+            let test = self.test_of(tmp, ty, &cond, range);
+            let test = self.told_only(test, &cond, range)?;
+            self.note_unmet(&field, test, &cond, range)
+        });
+        let test = self.test_of(tmp, ty, &cond, range);
         let what = match cond.subject {
             Subject::It | Subject::Float => "it",
             Subject::Count => "its count",
             Subject::Bytes => "its byteCount",
         };
-        let test = self.test_of(tmp, ty, &cond, range);
         let text = format!("this is not {} `{}`, which meets `{}`", article(&cond.name), cond.name, cond.text);
         let parts = if cond.numeric() {
             let read = self.read_subject(tmp, ty, cond.subject, range);
@@ -338,7 +438,9 @@ impl BodyCk<'_> {
         let check = self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range);
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
         let moved = ExprId(self.body.exprs.len() as u32);
-        let stmts = vec![Stmt::Let { local: tmp, init: Some(moved) }, Stmt::Expr(check)];
+        let mut stmts = vec![Stmt::Let { local: tmp, init: Some(moved) }];
+        stmts.extend(noted);
+        stmts.push(Stmt::Expr(check));
         let whole = Expr { kind: ExprKind::Block { stmts, tail: Some(tail) }, ty, span: self.body.expr(value).span };
         let old = std::mem::replace(&mut self.body.exprs[value.0 as usize], whole);
         self.body.exprs.push(old);
@@ -356,10 +458,10 @@ impl BodyCk<'_> {
     }
 
     /// Whether `tmp` meets `cond`: its numbers first, then its predicates.
-    fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
+    pub(super) fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
         let mut test = cond.numeric().then(|| self.numbers_test(tmp, ty, cond, range));
         for c in &cond.opaque {
-            let reads: Vec<_> = c.named.iter().map(|n| (tmp, n.count)).collect();
+            let reads: Vec<_> = c.named.iter().map(|_| (tmp, false)).collect();
             let Some(one) = self.clause_test(c, &reads, &|_| Some(tmp), range) else { continue };
             test = Some(match test {
                 Some(t) => self.alloc(ExprKind::Logic(Logic::And, t, one), Ty::Bool, range),
@@ -430,10 +532,15 @@ impl BodyCk<'_> {
         if self.cx.hir.param_conds.is_empty() {
             return;
         }
+        let ctor = matches!(self.cx.hir.funcs[func.0 as usize].kind, crate::FuncKind::Ctor { .. });
         for &(i, arg) in written {
             // A variable passed `inout` keeps its own condition.
             let inout = self.cx.hir.funcs[func.0 as usize].params[i].inout;
             if let Some(&c) = self.cx.hir.param_conds.get(&(func, i)).filter(|_| !inout) {
+                if ctor {
+                    let name = self.cx.hir.funcs[func.0 as usize].params[i].name.clone();
+                    self.part_of(arg, name);
+                }
                 self.hold(arg, c);
             }
         }

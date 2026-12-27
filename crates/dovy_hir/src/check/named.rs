@@ -634,9 +634,8 @@ impl BodyCk<'_> {
             let package = self.cx.pkgs.names[self.cx.hir.named_facts[f.fact as usize].pkg].clone();
             let at = self.given_at(e, &f);
             let facts = at.map(|at| (crate::facts_report::given_by(&package), at)).into_iter().collect();
-            let mut entry = self.entry(self.range(e), "", shown.clone(), true, facts);
+            let mut entry = self.entry("requires", self.range(e), "", shown.clone(), true, facts);
             entry.label = format!("requires {shown}");
-            entry.kind = "requires";
             entry.given = Some(package);
             crate::facts_report::record(entry);
         }

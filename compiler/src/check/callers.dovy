@@ -18,9 +18,13 @@ const MOST_ASKED: Int = 16
 
 // The check `check` of `func`, which is left out where every call proves
 // `goal`, in which the place `i` is the parameter `i`, and for the rank from
-// below of a float (measured.dovy) as many more as there are parameters. It
-// stands at `listed` in the listing of the conditions, or -1.
-internal value OpenCheck(func: Int, check: Int, goal: Form, listed: Int)
+// below of a float (measured.dovy) as many more as there are parameters, and
+// where it is listed.
+internal value OpenCheck(func: Int, check: Int, goal: Form, listed: Listed)
+
+// Where a condition stands in the listing, and among those the lint
+// `unproved-condition` reports, or -1.
+internal value Listed(report: Int = -1, unproved: Int = -1)
 
 // What is known at the call at `start..end` of the function `from`, once its
 // arguments are computed: `args` holds, by parameter, those that are given
@@ -29,12 +33,12 @@ internal value KnownCall(from: Int, file: Int, start: Int, end: Int, facts: Know
 
 // What a check still needs, or null when that is not said by the parameters
 // alone, and where it is listed.
-internal value WaitingCheck(left: List<Form>?, listed: Int)
+internal value WaitingCheck(left: List<Form>?, listed: Listed)
 
 extend Checker {
     // Whether the calls of `f` can prove its checks.
     internal fun asksCallers(f: Int): Bool {
-        if (cx.onlyChecked and cx.factsOf == null) or incr != null or not self.isPrivateFun(f) {
+        if (cx.onlyChecked and cx.factsOf == null and cx.unproved == "allow") or incr != null or not self.isPrivateFun(f) {
             return false
         }
         let clauses = program.contracts[f] ?? return true
@@ -169,16 +173,21 @@ extend Checker {
             }
             let body = bodies[o.func] ?? continue
             body.proved.add(o.check)
-            if o.listed >= 0 {
-                let e = factsListed[o.listed]
-                var at: Set<Int> = Set()
+            let at = o.listed.unproved
+            if at >= 0 {
+                unproved[at] = (unproved[at].0, unproved[at].1.copy(proved = true))
+            }
+            let line = o.listed.report
+            if line >= 0 {
+                let e = factsListed[line]
+                var places: Set<Int> = Set()
                 for c in all {
                     if c.file == e.file {
-                        at.add(c.start)
+                        places.add(c.start)
                     }
                 }
-                let facts = at.toList().sorted().map { a -> ("the call", a) }
-                factsListed[o.listed] = e.copy(proved = true, facts = facts, limit = "")
+                let facts = places.toList().sorted().map { a -> ("the call", a) }
+                factsListed[line] = e.copy(proved = true, facts = facts, limit = "")
             }
         }
     }

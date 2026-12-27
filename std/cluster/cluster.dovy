@@ -1157,7 +1157,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         if not state.close() {
             return
         }
-        joinedNode.forget(node.id)
+        let _ = joinedNode.forget(node.id)
         if announce {
             let leaving = encodeMember(Member(node, MemberState.Lost, state.current() + 1, 0)).bytes()
             for m in members.values {

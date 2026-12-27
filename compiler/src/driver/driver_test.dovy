@@ -293,6 +293,27 @@ test "MSVC's linker and libraries are found without a Visual Studio prompt" {
     assert newestVersion(["10.0.9.0", "10.0.10.0", "latest"], { _ -> true }) == "10.0.10.0"
 }
 
+test "the lint of unproved conditions is read as manifest.rs reads it" {
+    let head = "[package]\nname = \"a\"\n"
+    assert parseManifest(head, "/p").orFail("a manifest").unproved == "allow"
+    for level in ["allow", "warn", "deny"] {
+        let given = parseManifest(head + "[lints]\nunproved-condition = \"$level\"\n", "/p").orFail("a manifest")
+        assert given.unproved == level
+    }
+    let refused = [
+        ("unproved-condition = true", "write \"allow\", \"warn\" or \"deny\""),
+        ("other = \"warn\"", "unknown lint `other`"),
+    ]
+    for (bad, says) in refused {
+        match parseManifest(head + "[lints]\n" + bad + "\n", "/p") {
+            Ok(_)  -> fail("`$bad` is read as a lint")
+            Err(e) -> {
+                assert e.contains(says)
+            }
+        }
+    }
+}
+
 test "the time limits of tests are read as manifest.rs reads them" {
     let head = "[package]\nname = \"a\"\n"
     let given = parseManifest(head + "[test]\ntimeout = \"2min\"\ngrace = \"500ms\"\n", "/p").orFail("a manifest")

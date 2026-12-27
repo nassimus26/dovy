@@ -1,0 +1,2 @@
+failure: this is not a `Share`, which meets `0.0 <= it and it <= 1.0`: it is NaN
+  at main  type_condition_field_floats.dovy:55

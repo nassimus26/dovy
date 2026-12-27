@@ -38,10 +38,7 @@ pub fun encode<T>(x: T): Bytes {
 // The value of type `T` that `data` holds, all of it.
 pub fun decode<T>(data: Bytes): Result<T, BinaryError> {
     let r = BinaryReader(data)
-    let (out, found) = validation.decoded<T, BinaryError> { take(r) }?
-    if found.count > 0 {
-        return Err(BinaryError(ValidationErrors(found).message))
-    }
+    let out = validation.decode<T, BinaryError>({ found -> BinaryError(ValidationErrors(found).message) }) { take(r) }?
     if r.at != data.count {
         return Err(BinaryError("${data.count - r.at} bytes left after the value"))
     }
@@ -538,10 +535,7 @@ pub fun encodeWire<T>(x: T): Bytes {
 // The value of type `T` that `data` holds in the wire format, all of it.
 pub fun decodeWire<T>(data: Bytes): Result<T, BinaryError> {
     let r = BinaryReader(data)
-    let (out, found) = validation.decoded<T, BinaryError> { takeWire(r) }?
-    if found.count > 0 {
-        return Err(BinaryError(ValidationErrors(found).message))
-    }
+    let out = validation.decode<T, BinaryError>({ found -> BinaryError(ValidationErrors(found).message) }) { takeWire(r) }?
     if r.at != data.count {
         return Err(BinaryError("${data.count - r.at} bytes left after the value"))
     }

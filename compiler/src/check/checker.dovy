@@ -117,6 +117,9 @@ pub class Checker(pub cx: Collected) {
     pub var costsReport: List<CostPart>? = null
     // What `dovy check --facts` lists.
     pub var factsListed: List<FactEntry> = []
+    // What is not proved, with the function it is in, when the project's
+    // manifest asks for it (32.8).
+    pub var unproved: List<(Int, FactEntry)> = []
     // Where the program names a Python module, for `dovy check
     // --python-types` (15.3): the file, the offset and the module.
     pub var pythonUsed: List<(Int, Int, String)> = []
@@ -1070,6 +1073,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The values that must meet a type's condition, and the locals that
     // do (32.8): `flow.dovy` settles them once the body is checked.
     internal var asks: List<Ask> = []
+    // The field that a part of a value being made is for, by the part, and
+    // the arguments that `T.checked` tests before it makes the value.
+    internal var parts: Map<Int, String> = [:]
+    internal var settled: Set<Int> = Set()
     internal var met: List<Met> = []
     // The statements that check what a callee requires, and the values
     // that must meet what the function ensures (32.6), each with the
@@ -1083,7 +1090,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var gives: Set<Int> = Set()
     // What the checks of an `ensures` read of an `inout` parameter on
     // entry.
-    internal var olds: List<OldRead> = []
+    internal var olds: List<HeldName> = []
     // The expressions given another number, in order: from, to.
     internal var moves: List<(Int, Int)> = []
     // The calls whose clauses are checked: the function, and where.
@@ -1532,6 +1539,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             target.b = source.node
             let targetId = body.exprs.count - 1
             let value = localExpr(v, 0, 0)
+            self.holdAssigned(targetId, value)
             let blk = alloc(E_BLOCK, UNIT, 0, 0)
             blk.stmts = [Stmt(S_ASSIGN, targetId, value, -1)]
             blk.a = -1
@@ -1839,7 +1847,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let mutable = field >= 0 and adef.fields[field].mutable
             let l = addLocal(p.name, p.ty, mutable, false)
+            let given = program.paramConds[func * 4096 + body.params.count]
             body.params.add(l)
+            if given != null {
+                self.meets(l, given)
+            }
             if p.name.startsWith(CHECKS) {
                 // The hidden fields of a controller come after all others.
                 hidden.add(l)
@@ -1883,8 +1895,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                     let t = if typed then declared else if init >= 0 then ty(init) else ERROR
                     let old = program.adts[adt].fields[next]
-                    program.adts[adt].fields[next] = FieldDef(old.name, t, old.mutable, old.isWeak)
+                    program.adts[adt].fields[next] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond)
                     let l = addLocal(name, t, old.mutable, false)
+                    if old.cond >= 0 {
+                        self.meets(l, old.cond)
+                        if init >= 0 {
+                            self.partOf(init, old.name)
+                            self.hold(init, old.cond)
+                        }
+                    }
                     stmts.add(Stmt(S_LET, l, init, -1))
                     fieldLocals.add(l)
                     next += 1
@@ -1908,6 +1927,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         nw.a = target
         nw.items = fields
         let newId = body.exprs.count - 1
+        self.holdParts(newId)
         let guards: List<(Int, Int)> = if parts then [] else self.guards(st)
         var checked = false
         if not parts {
@@ -2230,7 +2250,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if t.kind != TypeKind.Error and list >= 0 {
                 slot = types.app(list, [t])
                 let old = program.adts[adt].fields[index]
-                program.adts[adt].fields[index] = FieldDef(old.name, slot, old.mutable, old.isWeak)
+                program.adts[adt].fields[index] = FieldDef(old.name, slot, old.mutable, old.isWeak, old.cond)
             }
         }
         alloc(E_LIST_LIT, slot, start, end)
@@ -2258,7 +2278,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let slot = types.app(list, [t])
         let old = program.adts[selfAdt].fields[field]
-        program.adts[selfAdt].fields[field] = FieldDef(old.name, slot, old.mutable, old.isWeak)
+        program.adts[selfAdt].fields[field] = FieldDef(old.name, slot, old.mutable, old.isWeak, old.cond)
         let isEmpty = ck.cx.member(list, "isEmpty") ?? return
         let get = ck.cx.member(list, "get") ?? return
         if isEmpty.kind != MEMBER_GETTER or get.kind != MEMBER_METHOD {
@@ -2365,6 +2385,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let private = vis != null and vis == Vis.Private
             let named = not private and lookupLocal(field.name) < 0
             let l = addLocal(if named then field.name else "<inherited>", t, named and field.mutable, false)
+            if field.cond >= 0 {
+                self.meets(l, field.cond)
+            }
             stmts.add(Stmt(S_LET, l, vId, -1))
             out.add(l)
             i += 1
@@ -4222,7 +4245,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 let t = types.subst(raw, binds)
                 let old = program.adts[adt].fields[index]
-                program.adts[adt].fields[index] = FieldDef(old.name, t, old.mutable, old.isWeak)
+                program.adts[adt].fields[index] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond)
                 return t
             }
         }
@@ -4666,47 +4689,47 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun binOpOf(k: Kind): Int = match k {
-        Kind.PLUS -> B_ADD
-        Kind.MINUS -> B_SUB
-        Kind.STAR -> B_MUL
-        Kind.SLASH -> B_DIV
+        Kind.PLUS    -> B_ADD
+        Kind.MINUS   -> B_SUB
+        Kind.STAR    -> B_MUL
+        Kind.SLASH   -> B_DIV
         Kind.PERCENT -> B_REM
-        Kind.AT -> B_MAT_MUL
-        Kind.STAR2 -> B_POW
-        Kind.AMP -> B_BIT_AND
-        Kind.PIPE -> B_BIT_OR
-        Kind.CARET -> B_BIT_XOR
-        Kind.SHL -> B_SHL
-        Kind.SHR -> B_SHR
-        Kind.EQ2 -> B_EQ
-        Kind.NEQ -> B_NE
-        Kind.LT -> B_LT
-        Kind.LTEQ -> B_LE
-        Kind.GT -> B_GT
-        Kind.GTEQ -> B_GE
-        Kind.EQ3 -> B_IDENTICAL
-        Kind.NEQ2 -> B_NOT_IDENTICAL
-        _ -> -1
+        Kind.AT      -> B_MAT_MUL
+        Kind.STAR2   -> B_POW
+        Kind.AMP     -> B_BIT_AND
+        Kind.PIPE    -> B_BIT_OR
+        Kind.CARET   -> B_BIT_XOR
+        Kind.SHL     -> B_SHL
+        Kind.SHR     -> B_SHR
+        Kind.EQ2     -> B_EQ
+        Kind.NEQ     -> B_NE
+        Kind.LT      -> B_LT
+        Kind.LTEQ    -> B_LE
+        Kind.GT      -> B_GT
+        Kind.GTEQ    -> B_GE
+        Kind.EQ3     -> B_IDENTICAL
+        Kind.NEQ2    -> B_NOT_IDENTICAL
+        _            -> -1
     }
 
     // The operator trait of a binary operator, or null.
     internal fun operatorTrait(op: Int): String? = match op {
-        0 -> "Add"
-        1 -> "Sub"
-        2 -> "Mul"
-        3 -> "Div"
-        4 -> "Rem"
-        5 -> "Pow"
-        6 -> "BitAnd"
-        7 -> "BitOr"
-        8 -> "BitXor"
-        9 -> "Shl"
-        10 -> "Shr"
-        11 -> "MatMul"
-        14 -> "Compare"
-        15 -> "Compare"
-        16 -> "Compare"
-        17 -> "Compare"
+        0    -> "Add"
+        1    -> "Sub"
+        2    -> "Mul"
+        3    -> "Div"
+        4    -> "Rem"
+        5    -> "Pow"
+        6    -> "BitAnd"
+        7    -> "BitOr"
+        8    -> "BitXor"
+        9    -> "Shl"
+        10   -> "Shr"
+        11   -> "MatMul"
+        14   -> "Compare"
+        15   -> "Compare"
+        16   -> "Compare"
+        17   -> "Compare"
         else -> null
     }
 
@@ -5254,7 +5277,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         return made
     }
-
 
     // ------------------------------------------------- enum variants
 
@@ -5841,7 +5863,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(x.start, "`?` returns the error, ${articled(show(et))}, and this $what's errors are `${show(f)}`", x.end, "handle the error with `match`, or make the error types the same")
         }
     }
-
 
     // `l` is used here: each enclosing lambda it is outside of captures it.
     internal fun capture(l: Int, at: Int) {
@@ -8838,6 +8859,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let readId = body.exprs.count - 1
         let local = temp(fty)
         body.locals[local].mutable = true
+        // The copy keeps the condition of the field.
+        let kept = self.assignedCond(field)
+        if kept >= 0 {
+            self.meets(local, kept)
+        }
         inoutPre.add(Stmt(S_LET, held, obj, -1))
         inoutPre.add(Stmt(S_LET, local, readId, -1))
         let writeObj = localExpr(held, fs, fe)
@@ -9376,8 +9402,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         // (30.2), just before it.
         while shownCount > 0 and params[shownCount - 1].fallback >= 0
             and program.funcs[params[shownCount - 1].fallback].name.startsWith("__noView") {
-            shownCount -= 1
-        }
+                shownCount -= 1
+            }
         if extra >= 0 and variadic < 0 and not cVar and shownCount > 1 {
             let last = shownCount - 1
             var writtenPositional = 0
@@ -9826,26 +9852,26 @@ fun floatOverflows(id: Int, text: String): Bool {
 
 // What an expression of kind `k` is, for "... is not compiled yet".
 fun describeExpr(k: Kind): String = match k {
-    Kind.LAMBDA -> "a lambda"
-    Kind.MATCH_EXPR -> "`match`"
-    Kind.LIST_EXPR -> "a list"
-    Kind.MAP_EXPR -> "a map"
-    Kind.TUPLE_EXPR -> "a tuple"
-    Kind.INDEX_EXPR -> "indexing"
-    Kind.RANGE_EXPR -> "a range used as a value"
-    Kind.CAST_EXPR -> "`as`"
-    Kind.IS_EXPR -> "`is`"
-    Kind.TRY_EXPR -> "`?`"
-    Kind.ASYNC_EXPR -> "`async`"
-    Kind.AWAIT_EXPR -> "`await`"
-    Kind.SELECT_EXPR -> "`select`"
-    Kind.UNSAFE_EXPR -> "`unsafe`"
+    Kind.LAMBDA        -> "a lambda"
+    Kind.MATCH_EXPR    -> "`match`"
+    Kind.LIST_EXPR     -> "a list"
+    Kind.MAP_EXPR      -> "a map"
+    Kind.TUPLE_EXPR    -> "a tuple"
+    Kind.INDEX_EXPR    -> "indexing"
+    Kind.RANGE_EXPR    -> "a range used as a value"
+    Kind.CAST_EXPR     -> "`as`"
+    Kind.IS_EXPR       -> "`is`"
+    Kind.TRY_EXPR      -> "`?`"
+    Kind.ASYNC_EXPR    -> "`async`"
+    Kind.AWAIT_EXPR    -> "`await`"
+    Kind.SELECT_EXPR   -> "`select`"
+    Kind.UNSAFE_EXPR   -> "`unsafe`"
     Kind.COMPTIME_EXPR -> "`comptime`"
-    Kind.SEQ_EXPR -> "`seq`"
+    Kind.SEQ_EXPR      -> "`seq`"
     Kind.BLOCKING_EXPR -> "`blocking`"
-    Kind.SUPER_EXPR -> "`super`"
-    Kind.GENERIC_EXPR -> "type arguments"
-    _ -> "this expression"
+    Kind.SUPER_EXPR    -> "`super`"
+    Kind.GENERIC_EXPR  -> "type arguments"
+    _                  -> "this expression"
 }
 
 extend BodyCk {
