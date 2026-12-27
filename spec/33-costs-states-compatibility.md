@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), whose first stage and part of the second are. It holds five additions proposed on 27 December 2026 after the review of [chapter 32](32-facts.md), each judged by the [design rules](../SPEC.md#design-rules). The design was frozen the same day, after three passes by Opus 5.6 and four reviews by GPT; the 24 cases those reviews settled are the conformance programs each part must pass in both compilers when it is built. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), whose first stage and part of the second are. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
 
 | Section | What it adds | Kind |
 |---|---|---|

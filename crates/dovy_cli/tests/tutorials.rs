@@ -219,7 +219,7 @@ fn href(target: &str, dir: &str) -> String {
         Some((p, a)) => (p, format!("#{a}")),
         None => (target, String::new()),
     };
-    if !path.contains('/') && path.ends_with(".md") {
+    if !path.contains('/') && path.ends_with(".md") && !(dir.ends_with("spec") && work_page(path)) {
         return format!("{}.html{anchor}", path.trim_end_matches(".md"));
     }
     let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
@@ -233,6 +233,13 @@ fn href(target: &str, dir: &str) -> String {
         }
     }
     let joined = parts.join("/");
+    // The site has its own short roadmap; the decision log is on GitHub.
+    if joined == "spec/roadmap.md" {
+        return "../roadmap.html".to_string();
+    }
+    if joined == "spec/decisions.md" {
+        return format!("{GITHUB}{joined}{anchor}");
+    }
     // A file of the website (a chart, a picture) is served from it.
     if let Some(rest) = joined.strip_prefix("site/") {
         return format!("../{rest}{anchor}");
@@ -942,6 +949,12 @@ fn ld(section: &str, title: &str, seo: &Seo) -> String {
     )
 }
 
+/// The pages of the specification for the people who build Dovy: they stay
+/// in the repository, and the website, made for readers, leaves them out.
+fn work_page(file: &str) -> bool {
+    matches!(file.trim_end_matches(".md"), "decisions" | "roadmap")
+}
+
 /// The pages of a directory of Markdown, in file order.
 fn pages(dir: &str) -> Vec<Page> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(repo().join(dir))
@@ -950,6 +963,9 @@ fn pages(dir: &str) -> Vec<Page> {
         .filter(|p| p.extension().is_some_and(|e| e == "md") && !p.ends_with("README.md"))
         .collect();
     files.sort();
+    if dir == "spec" {
+        files.retain(|f| !work_page(&f.file_name().unwrap().to_string_lossy()));
+    }
     files
         .iter()
         .map(|f| {
@@ -1070,7 +1086,7 @@ const SPEC_GROUPS: &[(&str, &[&str])] = &[
             "33-costs-states-compatibility",
         ],
     ),
-    ("Design and status", &["decisions", "design-foundations", "roadmap"]),
+    ("Design", &["design-foundations"]),
 ];
 
 fn group_of(file: &str) -> (usize, usize) {
@@ -1752,14 +1768,14 @@ fn generated() -> Vec<(String, String)> {
     for (name, text) in docs {
         out.push((format!("site/docs/{name}"), text));
     }
-    // The specification, from the tour to the grammar, the decisions and
-    // the roadmap, on the site as well as on GitHub.
+    // The specification, from the tour to the grammar, on the site as well
+    // as on GitHub.
     for (name, text) in site(
         "spec",
         "spec",
         "Specification",
         "The Dovy language specification: the tour, then every chapter from lexical structure and types to concurrency, \
-         distributed execution and user interfaces, the grammar and the semantics, with the design decisions and the roadmap. \
+         distributed execution and user interfaces, the grammar and the semantics. \
          It is the authority on the language; the <a href=\"../docs/index.html\">documentation</a> teaches it.",
     ) {
         out.push((format!("site/spec/{name}"), text));
@@ -1863,10 +1879,14 @@ fn normalized(path: &str) -> String {
 /// anything else is on GitHub.
 fn served(path: &str) -> String {
     let (file, anchor) = path.split_once('#').map_or((path, ""), |(f, a)| (f, a));
+    if file == "spec/roadmap.md" {
+        return format!("{SITE}roadmap.html");
+    }
     let on_site = file == "SPEC.md"
         || file == "LICENSE-DOCS"
         || file == "COMMERCIAL-LICENSE.md"
-        || ["docs/", "tutorials/", "spec/"].iter().any(|d| file.starts_with(d) && file.ends_with(".md"));
+        || ["docs/", "tutorials/", "spec/"].iter().any(|d| file.starts_with(d) && file.ends_with(".md"))
+            && file != "spec/decisions.md";
     let anchor = if anchor.is_empty() { String::new() } else { format!("#{anchor}") };
     for p in PRODUCTS {
         if let Some(rest) = file.strip_prefix(&format!("{}/", p.dir))
@@ -2007,7 +2027,7 @@ fn llms_txt() -> String {
     let mut optional = String::new();
     for (title, file, covers) in spec_chapters() {
         let line = format!("- [{title}]({SITE}{file}): {covers}\n");
-        if file.ends_with("decisions.md") || file.ends_with("roadmap.md") || file.ends_with("design-foundations.md") {
+        if file.ends_with("design-foundations.md") {
             optional.push_str(&line);
         } else {
             out.push_str(&line);

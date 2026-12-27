@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -236,7 +234,7 @@
 <h3 id="a-formal-model">A formal model</h3>
 <p>The ownership rules of 10.11 and 10.12, the transfer of a task's result, trial deletion and the destruction order are written as a formal model, kept in the repository and model-checked on every change to it. The model is the reference: the runtime's stress tests replay the interleavings the model explores, and a disagreement is a bug in one of them.</p>
 <h2 id="215-generics">21.5 Generics</h2>
-<p>Generic code is specialized: each instance is compiled for its type arguments, so a <code>List&lt;f64&gt;</code> loop runs as fast as one written for <code>f64</code> (<a href="decisions.html#q10">Q10</a>). Specialization is controlled so that it cannot grow without bound:</p>
+<p>Generic code is specialized: each instance is compiled for its type arguments, so a <code>List&lt;f64&gt;</code> loop runs as fast as one written for <code>f64</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q10">Q10</a>). Specialization is controlled so that it cannot grow without bound:</p>
 <ul>
 <li><strong>Instances are shared by representation.</strong> Two instances whose bodies would compile to the same code share one body: type arguments that are both class references, or values of the same layout used only through their layout, give one instance. Drops and trait calls that differ go through the type's descriptor, so sharing never changes behaviour. This is decided on MIR, after the body is checked, and costs nothing at run time where the code was identical anyway.</li>
 <li><strong>A bound on depth.</strong> An instance whose type arguments nest more than 64 levels deep, which only polymorphic recursion can produce, is a compile error that shows the chain of instances. Such code is written with <code>any Trait</code> instead.</li>
@@ -264,7 +262,7 @@
 <h2 id="217-runtime">21.7 Runtime</h2>
 <ul>
 <li><strong>Scheduler.</strong> Work-stealing, with one carrier thread per core and one run queue per thread.</li>
-<li><strong>Fiber stacks.</strong> Each fiber gets a reserved virtual stack; physical memory is committed as it is used (<a href="decisions.html#q8">Q8</a>). On Linux and macOS compiled code tests the stack at the start of each function and stacks need no guard page (<a href="09-errors.html">9.6</a>, <a href="11-concurrency.html">11.1</a>); on Windows each has one.</li>
+<li><strong>Fiber stacks.</strong> Each fiber gets a reserved virtual stack; physical memory is committed as it is used (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q8">Q8</a>). On Linux and macOS compiled code tests the stack at the start of each function and stacks need no guard page (<a href="09-errors.html">9.6</a>, <a href="11-concurrency.html">11.1</a>); on Windows each has one.</li>
 <li><strong>I/O.</strong> <code>io_uring</code> on Linux, for sockets and files (with registered buffers, and direct I/O when a file is opened with it), with <code>epoll</code> and the I/O thread pool as the fallback for older kernels, <code>kqueue</code> on macOS, IOCP on Windows. Buffers are reference-counted <code>Bytes</code> slices, so data is not copied between the kernel, the parser and the handler (<a href="27-performance.html#2710-web-and-io">27.10</a>).</li>
 </ul>
 <details class="deep"><summary>More details</summary>

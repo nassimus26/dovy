@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -244,7 +242,7 @@ dovy build --release --target all            # every target listed in dovy.toml<
 <tr><td>Code generation</td><td>LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization</td></tr>
 <tr><td>Memory</td><td>Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used</td></tr>
 <tr><td>Integers</td><td><code>Int</code> remains 64-bit. An address is 32-bit for the engine and for C, but a stored reference, a string and a list keep the layout of the 64-bit targets, 8 bytes a reference, so that a program is lowered once and shares its hashes, tables and inline strings with them</td></tr>
-<tr><td>Fibers</td><td>Fiber progress must follow chapter 11 on every conforming engine. <strong>Current deviation (25.10).</strong> Where the engine provides stack switching, the runtime uses it.<details class="more"><summary>Details</summary><ul><li>Elsewhere a fiber that has to wait runs the tasks that have not started on its own stack until what it waits for is there, so tasks that take turns waiting for each other fail with a message that says so, and a task that never ends keeps the one below it from going on; transforming the functions that can park into state machines (<a href="decisions.html#q22">Q22</a>) is not done</li></ul></details></td></tr>
+<tr><td>Fibers</td><td>Fiber progress must follow chapter 11 on every conforming engine. <strong>Current deviation (25.10).</strong> Where the engine provides stack switching, the runtime uses it.<details class="more"><summary>Details</summary><ul><li>Elsewhere a fiber that has to wait runs the tasks that have not started on its own stack until what it waits for is there, so tasks that take turns waiting for each other fail with a message that says so, and a task that never ends keeps the one below it from going on; transforming the functions that can park into state machines (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q22">Q22</a>) is not done</li></ul></details></td></tr>
 <tr><td>Parallelism</td><td>One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers</td></tr>
 <tr><td>Blocking calls</td><td><code>fetch</code>, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no <code>await</code> on promises</td></tr>
 <tr><td>Failures</td><td>Unwind with the exception-handling extension where available, otherwise by explicit return paths</td></tr>
@@ -404,7 +402,7 @@ fun showUser(id: Int) {
 <li><code>Target.runtime()</code> is the profile at compile time, <code>hosted</code>, <code>embedded</code> or <code>freestanding</code>, whichever target the project is built for. The tests of a <code>freestanding</code> project may allocate and wait, on the computer and on the chip.</li>
 <li>In a release, an empty program takes 4 KB of flash on an <code>stm32f405</code>, a blinking light 8.6 KB, one that is <code>freestanding</code> 1.3 KB, a program with tasks, the clock and a serial log 15.8 KB, and one with lists, maps and floats 37 KB. A release is built for size: references are counted by calls rather than in place, and large copies between addresses aligned differently go byte by byte. The table of interrupts has as many lines as the chip, in sixteens. <code>sleep</code> and the clocks read the real clock alone: the test clocks (19.7) and the simulated ones are left out of a microcontroller's program.</li>
 <li>There is no source of random numbers: a request for one is an error, and hashes are the same at each start.</li>
-<li>The rest of this section is a Phase 7 item of the <a href="roadmap.html">roadmap</a>: tests on real boards.</li>
+<li>The rest of this section is a Phase 7 item of the <a href="../roadmap.html">roadmap</a>: tests on real boards.</li>
 </ul>
 </details>
 <h2 id="239-libraries-dynamic-linking-and-plugins">23.9 Libraries, dynamic linking and plugins</h2>

@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -149,7 +147,7 @@ let label = if score &gt; 90 then "A" else "B"      // one-line form
 if name == null then return</code></pre></div>
 <ul>
 <li>The condition is a <code>Bool</code>. There are no parentheses around it.</li>
-<li>The body is a block, or <code>then</code> followed by a single expression (<a href="decisions.html#q1">Q1</a>).</li>
+<li>The body is a block, or <code>then</code> followed by a single expression (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q1">Q1</a>).</li>
 <li>Used as an expression, <code>if</code> needs an <code>else</code>.</li>
 <li>Its type joins the types of the two branches. An empty <code>[]</code> or <code>[:]</code> in one branch takes the type of the other, so <code>if done then [] else pending</code> needs no written type (<code>run/empty_branch_literals.dovy</code>).</li>
 </ul>
