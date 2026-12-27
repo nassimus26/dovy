@@ -297,6 +297,51 @@ fn a_project_describes_its_microcontroller() {
     assert!(text(&o.stderr).contains("package `files` does not run on"), "{}", text(&o.stderr));
 }
 
+/// A program gives its own memory, or takes it from pools of blocks.
+#[test]
+fn a_program_chooses_where_its_memory_comes_from() {
+    let Some(dir) = ready("board-memory") else { return };
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let make = |source: &str, keys: &str, release: bool| {
+        let toml = format!(
+            "[package]\nname = \"memory\"\nversion = \"0.1.0\"\n\n[profile]\nruntime = \"embedded\"\n\n\
+             [target.thumbv7em-none]\nchip = \"mps2-an386\"\n{keys}"
+        );
+        std::fs::write(dir.join("dovy.toml"), toml).unwrap();
+        std::fs::write(dir.join("src/main.dovy"), source).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        c.args(["build", "--target", "thumbv7em-none", "-o"]).arg(dir.join("memory"));
+        if release {
+            c.arg("--release");
+        }
+        c.arg(&dir).env("NO_COLOR", "1").output().expect("dovy runs")
+    };
+    let own = std::fs::read_to_string(root().join("tests/board/allocator.dovy")).unwrap();
+    let want = std::fs::read_to_string(root().join("tests/board/allocator.out")).unwrap();
+    for release in [false, true] {
+        let o = make(&own, "heap = \"64 KB\"\n", release);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let (got, err, status) = emulate(&dir.join("memory"));
+        // It ends when it has no block left to give.
+        assert!(got == want && err.contains("out of memory") && status == Some(70), "{status:?}\n{got}{err}");
+    }
+    let o = make(&own, "", false);
+    assert!(text(&o.stderr).contains("write `heap` in dovy.toml"), "{}", text(&o.stderr));
+    // Lists of a hundred thousand numbers in all, one after the other, in a
+    // heap that has room for the task's stack alone.
+    let source = "fun main() {\n    var total = 0\n    for i in 0..<1000 {\n        let xs = (0..<100).toList()\n        \
+                  total += xs.sum() + (await async { \"the number $i\".byteCount })\n    }\n    print(total)\n}\n";
+    let pooled = "heap = \"24 KB\"\npools = { 32 = 32, 64 = 16, 256 = 8, 2048 = 4 }\n";
+    for release in [false, true] {
+        let o = make(source, pooled, release);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let (got, err, status) = emulate(&dir.join("memory"));
+        assert!(got == "4963890\n" && status == Some(0), "{status:?}\n{got}{err}");
+    }
+    let o = make(source, "pools = { 32768 = 200 }\n", false);
+    assert!(text(&o.stderr).contains("the `pools` do not fit in the 4096 KB"), "{}", text(&o.stderr));
+}
+
 /// The registers `dovy bind svd` makes of an SVD file reach the devices.
 #[test]
 fn the_registers_of_an_svd_file_work() {

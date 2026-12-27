@@ -450,8 +450,9 @@ pub struct Hir {
     pub exports: Vec<FuncId>,
     /// `@Interrupt(line)` functions, by line (chapter 23.8).
     pub interrupts: std::collections::BTreeMap<u32, FuncId>,
-    /// The `@PanicHandler` function (chapter 23.8).
-    pub panic_handler: Option<FuncId>,
+    /// The functions a microcontroller's runtime calls, `@PanicHandler`,
+    /// `@Allocate` and `@Deallocate`, by their annotation (chapter 23.8).
+    pub runtime_calls: std::collections::BTreeMap<&'static str, FuncId>,
     /// `@Layout` and `@Align` of value types (chapter 10.5).
     pub reprs: std::collections::HashMap<AdtId, Repr>,
     /// Enums with a backing value, `enum Level: Int` (chapter 2.6).

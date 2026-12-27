@@ -61,6 +61,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@NoSuspend`, `@NoAlloc`, `@NoFail` | Functions | Prove that the function never parks, never allocates, never fails, through every call it may make; [chapter 11](11-concurrency.md#116-shared-class) |
 | `@Interrupt(line)` | Functions | The function a microcontroller runs when the interrupt line asks; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
 | `@PanicHandler` | Functions | The function a microcontroller runs when its program stops by a failure; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
+| `@Allocate`, `@Deallocate` | Functions | The functions a microcontroller's program gives its own memory with, in place of the heap; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
 
 ## 13.3 Declaring an annotation
 

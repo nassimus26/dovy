@@ -5,7 +5,7 @@
 //! as in the native runtime (`dovy_runtime`: `lib.rs`, `cycles.rs`), for
 //! one thread: no count needs an atomic step.
 
-use crate::{W, fiber, heap, host};
+use crate::{W, blocks, fiber, host};
 use alloc::vec::Vec;
 
 pub const STRONG: u64 = 0xFFFF_FFFF;
@@ -82,7 +82,7 @@ pub extern "C" fn dovy_rt_retain(b: W) {
 fn gone(b: W) {
     // SAFETY: one thread.
     unsafe { LIVE -= 1 };
-    heap::free(b as usize);
+    blocks::free(b as usize);
 }
 
 /// Destroy a block whose last strong reference went. A cascade is a work

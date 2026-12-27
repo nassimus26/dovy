@@ -213,7 +213,12 @@ pub struct Board {
     pub stack: Option<u32>,
     pub task_stack: Option<u32>,
     pub heap: Option<u32>,
+    /// The size of the blocks of each pool, smallest first, and how many.
+    pub pools: Vec<(u32, u32)>,
 }
+
+/// The most pools a program may have, which `dovy_runtime_web` has room for.
+const POOLS: usize = 8;
 
 /// What a program may run on: an operating system, or a microcontroller,
 /// with a heap and tasks or without.
@@ -241,6 +246,28 @@ fn stack_size(name: &str, key: &str, t: &toml::Table, step: u32, most: u32) -> R
             most >> 10
         )),
     }
+}
+
+/// `pools` of `[target.NAME]`: how many blocks there are of each size.
+fn pools(name: &str, t: &toml::Table) -> Result<Vec<(u32, u32)>, String> {
+    let Some(v) = t.get("pools") else { return Ok(Vec::new()) };
+    let wrong = || {
+        format!(
+            "[target.{name}] pools: write how many blocks there are of each size, a multiple of 16 bytes up to 32768, \
+             like `pools = {{ 32 = 64, 128 = 8 }}`, {POOLS} sizes at most"
+        )
+    };
+    let mut out = Vec::new();
+    for (size, count) in v.as_table().ok_or_else(wrong)? {
+        let size = size.parse::<u32>().ok().filter(|n| (16..=32768).contains(n) && n % 16 == 0);
+        let count = count.as_integer().and_then(|n| u32::try_from(n).ok()).filter(|n| (1..=65535).contains(n));
+        out.push(size.zip(count).ok_or_else(wrong)?);
+    }
+    out.sort_unstable();
+    if out.len() > POOLS || out.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(wrong());
+    }
+    Ok(out)
 }
 
 impl Manifest {
@@ -1031,11 +1058,12 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             let t = v.as_table().ok_or_else(|| {
                 format!("[target] {name} must be a table, like `[target.{name}]` then `runner = \"...\"`")
             })?;
-            if let Some(k) = t.keys().find(|k| !["runner", "chip", "stack", "task-stack", "heap"].contains(&k.as_str()))
+            if let Some(k) =
+                t.keys().find(|k| !["runner", "chip", "stack", "task-stack", "heap", "pools"].contains(&k.as_str()))
             {
                 return Err(format!(
                     "[target.{name}]: unknown key `{k}`; [target.{name}] takes `runner`, and for a microcontroller \
-                     `chip`, `stack`, `task-stack` and `heap`"
+                     `chip`, `stack`, `task-stack`, `heap` and `pools`"
                 ));
             }
             let chip = match t.get("chip") {
@@ -1050,6 +1078,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                 stack: stack_size(name, "stack", t, 1 << 10, 1 << 20)?,
                 task_stack: stack_size(name, "task-stack", t, 2 << 10, 64 << 10)?,
                 heap: stack_size(name, "heap", t, 1 << 10, 16 << 20)?,
+                pools: pools(name, t)?,
             };
             if board != Board::default() {
                 boards.push((name.clone(), board));
@@ -1673,12 +1702,18 @@ mod tests {
     fn a_microcontroller_program_is_described() {
         let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p"));
         let all = "runtime = [\"embedded\", \"hosted\"]\n[profile]\nruntime = \"embedded\"\n[target.thumbv7em-none]\n\
-                   chip = \"stm32f405\"\nstack = \"4 KB\"\ntask-stack = \"2 KB\"\nheap = \"32 KB\"";
+                   chip = \"stm32f405\"\nstack = \"4 KB\"\ntask-stack = \"2 KB\"\nheap = \"32 KB\"\n\
+                   pools = { 128 = 8, 32 = 64 }";
         let got = m(all).unwrap();
         assert_eq!(got.runtime.as_deref(), Some("embedded"));
         assert_eq!(got.runtimes, Some(vec!["embedded".to_string(), "hosted".to_string()]));
-        let board =
-            Board { chip: Some("stm32f405".into()), stack: Some(4096), task_stack: Some(2048), heap: Some(32768) };
+        let board = Board {
+            chip: Some("stm32f405".into()),
+            stack: Some(4096),
+            task_stack: Some(2048),
+            heap: Some(32768),
+            pools: vec![(32, 64), (128, 8)],
+        };
         assert_eq!(got.boards, vec![("thumbv7em-none".to_string(), board)]);
         assert!(got.runners.is_empty());
         let plain = m("").unwrap();
@@ -1692,6 +1727,9 @@ mod tests {
             ("[target.thumbv7em-none]\ntask-stack = \"3 KB\"", "a multiple of 2 KB up to 64 KB"),
             ("[target.thumbv7em-none]\nheap = \"0 KB\"", "a multiple of 1 KB up to 16384 KB"),
             ("[target.thumbv7em-none]\ntask-stack = 4096", "a multiple of 2 KB up to 64 KB"),
+            ("[target.thumbv7em-none]\npools = 4", "how many blocks there are of each size"),
+            ("[target.thumbv7em-none]\npools = { 20 = 4 }", "a multiple of 16 bytes"),
+            ("[target.thumbv7em-none]\npools = { 32 = 0 }", "how many blocks there are of each size"),
         ] {
             let e = m(bad).unwrap_err();
             assert!(e.contains(says), "{bad}: {e}");

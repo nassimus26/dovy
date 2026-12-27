@@ -88,11 +88,17 @@ global_asm!(
     // The program's `@PanicHandler` takes the place of this one.
     ".section .text.dovy_board_quiet, \"ax\"",
     ".type dovy_board_quiet, %function",
+    ".global dovy_board_quiet",
     ".thumb_func",
     "dovy_board_quiet:",
     "bx lr",
     ".weak dovy_board_panic",
     ".thumb_set dovy_board_panic, dovy_board_quiet",
+    // As do its `@Allocate` and its `@Deallocate`.
+    ".weak dovy_board_allocate",
+    ".thumb_set dovy_board_allocate, dovy_board_quiet",
+    ".weak dovy_board_deallocate",
+    ".thumb_set dovy_board_deallocate, dovy_board_quiet",
     ".section .text.dovy_board_reset, \"ax\"",
     ".global dovy_board_reset",
     ".type dovy_board_reset, %function",
