@@ -1,0 +1,361 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Locals that only read what is already kept alive (spec chapter 10.15).
+//!
+//! A parameter that nothing reassigns is kept alive by the caller until the
+//! function returns, and a `let` field never changes once its object is
+//! built. So everything reached from such a parameter through `let` fields
+//! lives as long as the call, and a local that is only ever given such
+//! references borrows them: it counts none, and there is nothing to release
+//! when it ends or takes another. That holds for a `let` as for the `var`
+//! that walks a list or a tree. A `var` field is as good as a `let` one
+//! where neither the function nor any it calls assigns it, except in a
+//! `shared class`, whose fields other fibers assign too.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use dovy_hir as hir;
+use dovy_hir::{ExprId, ExprKind, Ty};
+
+use super::{FnLower, Lower, Val};
+use crate::{MTy, Terminator};
+
+/// The `var` fields a function may assign, each by the topmost class of its
+/// line and its index; `None` when it may be any.
+pub(super) type Written = Option<Rc<HashSet<(hir::AdtId, usize)>>>;
+
+/// Above this many functions reached, a function may assign any field.
+const REACHED: usize = 256;
+
+/// What the body of a function assigns and calls itself.
+#[derive(Default)]
+pub(super) struct Changes {
+    fields: HashSet<(hir::AdtId, usize)>,
+    calls: Vec<(hir::FuncId, Vec<Ty>)>,
+    /// It runs code that is not known here.
+    unknown: bool,
+}
+
+impl Lower<'_> {
+    /// The topmost class of the line of `adt`: a field has the same index
+    /// in all of them.
+    fn top_of(&self, mut adt: hir::AdtId) -> hir::AdtId {
+        while let Some((up, _)) = self.hir.adt(adt).parent.and_then(|p| self.tys.adt_of(p)) {
+            adt = up;
+        }
+        adt
+    }
+
+    /// What `body`, with the type arguments `subst`, assigns and calls.
+    fn changes_in(&mut self, body: &hir::Body, subst: &[(hir::ParamId, Ty)]) -> Changes {
+        let mut out = Changes::default();
+        let mut targets: Vec<ExprId> = Vec::new();
+        for x in &body.exprs {
+            match &x.kind {
+                ExprKind::Block { stmts, .. } => {
+                    for s in stmts {
+                        if let hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } = s {
+                            targets.push(*target);
+                        }
+                    }
+                }
+                ExprKind::Call { func, receiver, args, defaults, targs } => {
+                    let def = self.hir.func(*func);
+                    let mutates = match def.kind {
+                        hir::FuncKind::Method { mutates, .. } => mutates,
+                        hir::FuncKind::Trait { trait_, index } => {
+                            self.hir.trait_def(trait_).members.get(index).is_some_and(|m| m.mutates)
+                        }
+                        _ => false,
+                    };
+                    if let Some(r) = receiver {
+                        out.unknown |= matches!(body.expr(*r).ty, Ty::Dyn(_));
+                        if mutates {
+                            targets.push(*r);
+                        }
+                    }
+                    let inout = |i: usize| def.params.get(i).is_none_or(|p| p.inout);
+                    targets.extend(args.iter().filter(|(i, _)| inout(*i)).map(|(_, a)| *a));
+                    let defaults = defaults.iter().filter_map(|i| def.params.get(*i)?.default);
+                    out.calls.extend(defaults.map(|f| (f, Vec::new())));
+                    let targs = targs.iter().map(|t| self.tys.subst(*t, subst)).collect();
+                    out.calls.push((*func, targs));
+                }
+                // Another fiber may run meanwhile.
+                ExprKind::CallValue { .. } | ExprKind::CallC { .. } | ExprKind::Async(_) | ExprKind::Await(_) => {
+                    out.unknown = true;
+                }
+                _ => {}
+            }
+        }
+        while let Some(t) = targets.pop() {
+            match body.expr(t).kind {
+                ExprKind::Field { base, index } => {
+                    let ty = self.tys.subst(body.expr(base).ty, subst);
+                    match self.tys.adt_of(ty) {
+                        Some((adt, _)) => {
+                            out.fields.insert((self.top_of(adt), index));
+                        }
+                        None => out.unknown = true,
+                    }
+                    targets.push(base);
+                }
+                ExprKind::NonNull(x) | ExprKind::Upcast(x) | ExprKind::Downcast(x) | ExprKind::Lift(x) => {
+                    targets.push(x);
+                }
+                // `rows[i][j] = x` changes what holds `rows`.
+                ExprKind::Call { receiver: Some(r), .. } => targets.push(r),
+                ExprKind::SafeAccess { base, access, .. } => targets.extend([base, access]),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// What the instance of `f` with `targs` assigns and calls itself.
+    fn changes_of(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> Rc<Changes> {
+        let (member, targs) = self.resolve(f, targs);
+        let (f, targs) = self.expanded(member, targs);
+        let key = (f, targs);
+        if let Some(c) = self.changes.get(&key) {
+            return c.clone();
+        }
+        let hir = self.hir;
+        let def = hir.func(f);
+        let mut out = match &def.body {
+            Some(body) if body.root.is_some_and(|r| super::is_intrinsic(body, r)) => {
+                // Written by the compiler: it runs only what it is given.
+                Changes { unknown: def.params.iter().any(|p| matches!(p.ty, Ty::Fn(_) | Ty::Dyn(_))), ..Changes::default() }
+            }
+            Some(body) => {
+                let subst: Vec<(hir::ParamId, Ty)> =
+                    def.generics.iter().copied().zip(key.1.iter().copied()).collect();
+                self.changes_in(body, &subst)
+            }
+            // A built-in operator has no body, nor has foreign code.
+            None => Changes { unknown: !self.closed(f, &key.1), ..Changes::default() },
+        };
+        out.unknown |= hir.dispatch.keys().any(|(_, g)| *g == member);
+        let out = Rc::new(out);
+        self.changes.insert(key, out.clone());
+        out
+    }
+
+    /// The `var` fields that code which does `first`, and all it calls,
+    /// may assign.
+    fn written_by(&mut self, first: Changes) -> Written {
+        let mut fields = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut queue = vec![Rc::new(first)];
+        while let Some(c) = queue.pop() {
+            if c.unknown || seen.len() > REACHED {
+                return None;
+            }
+            fields.extend(c.fields.iter().copied());
+            for call in &c.calls {
+                if seen.insert(call.clone()) {
+                    queue.push(self.changes_of(call.0, call.1.clone()));
+                }
+            }
+        }
+        Some(Rc::new(fields))
+    }
+}
+
+impl FnLower<'_, '_> {
+    /// Finds the locals that borrow: those of which every value does, the
+    /// largest such set.
+    pub(super) fn find_borrowers(&mut self) {
+        let mut given: Vec<Vec<ExprId>> = vec![Vec::new(); self.body.locals.len()];
+        let mut out: Vec<bool> = vec![false; self.body.locals.len()];
+        let mut lost: Vec<hir::LocalId> = Vec::new();
+        let body = self.body;
+        for x in &body.exprs {
+            match &x.kind {
+                ExprKind::Block { stmts, .. } => {
+                    for s in stmts {
+                        match s {
+                            hir::Stmt::Let { local, init } => {
+                                out[local.0 as usize] = true;
+                                given[local.0 as usize].extend(init.iter().copied());
+                            }
+                            hir::Stmt::Assign { target, value } => {
+                                if let ExprKind::Local(l) = body.expr(*target).kind {
+                                    given[l.0 as usize].push(*value);
+                                }
+                            }
+                            hir::Stmt::CompoundAssign { target, .. } => {
+                                if let ExprKind::Local(l) = body.expr(*target).kind {
+                                    lost.push(l);
+                                }
+                            }
+                            hir::Stmt::Use { local, .. } => lost.push(*local),
+                            hir::Stmt::Expr(_) => {}
+                        }
+                    }
+                }
+                ExprKind::Call { func, args, .. } => {
+                    let params = &self.l.hir.func(*func).params;
+                    for (i, a) in args {
+                        if let ExprKind::Local(l) = body.expr(*a).kind
+                            && params.get(*i).is_none_or(|p| p.inout)
+                        {
+                            lost.push(l);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for l in lost {
+            out[l.0 as usize] = false;
+        }
+        for (i, ok) in out.iter_mut().enumerate() {
+            let def = &body.locals[i];
+            let ty = self.local_tys[i];
+            // A `var` of another type could be changed in place.
+            *ok = *ok
+                && !def.boxed
+                && !def.inout
+                && !self.cells[i]
+                && !self.params.contains(&hir::LocalId(i as u32))
+                && self.l.managed(ty)
+                && (!def.mutable || self.instance(ty));
+        }
+        loop {
+            let mut changed = false;
+            for i in 0..out.len() {
+                if !out[i] {
+                    continue;
+                }
+                let element = matches!(given[i][..], [e] if !body.locals[i].mutable && self.element(e, &out));
+                let null = self.instance(self.local_tys[i]);
+                if !element && !given[i].iter().all(|e| self.lends(*e, null, &out)) {
+                    out[i] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.borrowed = (0..out.len()).filter(|i| out[*i]).map(|i| hir::LocalId(i as u32)).collect();
+    }
+
+    /// Whether `ty` is a class, or one that may be null: one pointer.
+    fn instance(&mut self, ty: Ty) -> bool {
+        self.l.is_class(ty) || self.l.tys.inner(ty).is_some_and(|t| self.l.is_class(t) && self.l.niche(ty))
+    }
+
+    /// Whether `e` gives a reference that lives until the function returns,
+    /// when the locals of `ok` hold such ones; `null` when it may be null.
+    fn lends(&mut self, e: ExprId, null: bool, ok: &[bool]) -> bool {
+        let body = self.body;
+        match body.expr(e).kind {
+            ExprKind::Lit(_) => null && self.ty(e) == Ty::Null,
+            ExprKind::Lift(x) => self.l.niche(self.ty(e)) && self.lends(x, null, ok),
+            ExprKind::Elvis { value, default } => {
+                let ty = self.ty(value);
+                self.ty(default) == Ty::Never
+                    && self.l.niche(ty)
+                    && self.l.tys.inner(ty) == Some(self.ty(e))
+                    && self.lends(value, null, ok)
+            }
+            _ => self.path(e, ok),
+        }
+    }
+
+    /// Whether `e` is `xs[i]` with `xs` such a list, which keeps its
+    /// elements: no one changes in place what it does not hold alone.
+    fn element(&self, e: ExprId, ok: &[bool]) -> bool {
+        let Some((r, _)) = self.list_get(e) else { return false };
+        matches!(self.body.expr(r).kind, ExprKind::Local(l) if self.unassigned(l) && self.lasts(l, ok))
+    }
+
+    /// Whether `e` reads a local that holds such a reference, or `let`
+    /// fields from one.
+    fn path(&mut self, e: ExprId, ok: &[bool]) -> bool {
+        match self.body.expr(e).kind {
+            ExprKind::Local(l) => self.lasts(l, ok),
+            ExprKind::NonNull(x) | ExprKind::Upcast(x) => self.instance(self.ty(x)) && self.path(x, ok),
+            ExprKind::Field { base, index } => {
+                let ty = self.ty(base);
+                let Some((adt, _)) = self.l.tys.adt_of(ty) else { return false };
+                self.l.is_class(ty) && self.path(base, ok) && self.keeps_field(adt, index)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether field `index` of the class `adt` holds the same reference
+    /// until the function returns.
+    fn keeps_field(&mut self, adt: hir::AdtId, index: usize) -> bool {
+        let def = self.l.hir.adt(adt);
+        let Some(field) = def.fields.get(index) else { return false };
+        if field.weak || (field.mutable && def.shared) {
+            return false;
+        }
+        if !field.mutable {
+            return true;
+        }
+        let written = match &self.written {
+            Some(w) => w.clone(),
+            None => {
+                let subst = self.subst.clone();
+                let body = self.body;
+                let own = self.l.changes_in(body, &subst);
+                let w = self.l.written_by(own);
+                self.written = Some(w.clone());
+                w
+            }
+        };
+        written.is_some_and(|w| !w.contains(&(self.l.top_of(adt), index)))
+    }
+
+    fn lasts(&self, l: hir::LocalId, ok: &[bool]) -> bool {
+        ok[l.0 as usize] || (self.unassigned(l) && self.params.contains(&l) && !self.by_ref(l))
+    }
+
+    /// Whether nothing reassigns `l` while it is in scope.
+    fn unassigned(&self, l: hir::LocalId) -> bool {
+        let d = self.body.local(l);
+        !d.mutable && !d.boxed && !d.inout && !self.cells[l.0 as usize]
+    }
+
+    /// Whether `e`, an argument, needs no reference of its own for the
+    /// call: what it reads lives until this function returns.
+    pub(super) fn lent_path(&mut self, e: ExprId) -> bool {
+        let mut ok = vec![false; self.body.locals.len()];
+        for l in &self.borrowed {
+            ok[l.0 as usize] = true;
+        }
+        let e = match self.body.expr(e).kind {
+            ExprKind::Lift(x) if self.l.niche(self.ty(e)) => x,
+            _ => e,
+        };
+        self.path(e, &ok)
+    }
+
+    /// The value `e` of a local that borrows it ([`Self::lends`]).
+    pub(super) fn borrow_value(&mut self, e: ExprId) -> Val {
+        match self.body.expr(e).kind {
+            ExprKind::Lift(x) => self.borrow_value(x),
+            ExprKind::Lit(_) => Val::Op(self.int(0, MTy::Ptr)),
+            ExprKind::Elvis { value, default } => {
+                let ty = self.ty(value);
+                let v = self.borrow_value(value);
+                let some = self.some_flag(v, ty);
+                let (yes, no) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, no);
+                self.open_temps();
+                self.expr(default);
+                self.close_temps();
+                self.term_to(Terminator::Goto(yes), yes);
+                self.payload(v, ty)
+            }
+            _ => self.expr(e),
+        }
+    }
+}

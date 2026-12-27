@@ -314,6 +314,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             params: params.clone(),
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             borrowed: Vec::new(),
+            written: None,
             lent: Vec::new(),
             reading: false,
             cell_locals: HashSet::new(),

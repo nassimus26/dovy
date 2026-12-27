@@ -149,6 +149,7 @@ impl<'a> Lower<'a> {
             params: Vec::new(),
             cells: Vec::new(),
             borrowed: Vec::new(),
+            written: None,
             lent: Vec::new(),
             reading: false,
             cell_locals: Default::default(),

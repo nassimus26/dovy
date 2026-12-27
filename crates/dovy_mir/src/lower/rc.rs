@@ -1174,6 +1174,7 @@ impl FnLower<'_, '_> {
     /// Zero the variables that will own references, and take a reference
     /// to each `var` parameter, which the body may replace.
     pub(super) fn start_ownership(&mut self) {
+        self.find_borrowers();
         for (i, def) in self.body.locals.iter().enumerate() {
             let Some(l) = self.locals[i] else { continue };
             if self.cells[i] {

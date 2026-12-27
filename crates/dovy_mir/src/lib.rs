@@ -16,6 +16,7 @@
 
 pub mod effects;
 pub mod lower;
+pub mod moved;
 pub mod opt;
 pub mod reach;
 pub mod vector;
