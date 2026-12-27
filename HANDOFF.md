@@ -85,6 +85,10 @@ the design of the language": facts about values (chapter 32, lane
 `claude/lang-facts-9788cb`), effects in function types, `@NoCount` (planned as `@Owned`, 10.15; built in both compilers: `lower/borrow` and `mir/moved` make the loans and the moves, `mir/effects` proves), a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
+Named facts (13.6: `fact`, `T[f]`, `@Gives`) are in `named.rs` and `check/named.rs` of
+`dovy_hir`, `hir/named.dovy` and `check/named.dovy` of the other compiler: a tree `Tags`
+beside each type, found when asked for, checked once the body is whole. Left:
+`dovy audit`.
 What chapter 32 holds to: no contract is trusted in release builds, a value of a
 type with a condition meets it at every moment (changes in place proved
 or refused), the compiler adds no pass over a collection, function
@@ -94,6 +98,14 @@ checked (no facts on thread-safe collections, on classes, or from the
 annotations of 24.1; changes in place only through callees that cannot
 fail or park). The decision log has one row for each. Further changes to the chapter should come from
 implementation problems, counterexamples or measured costs.
+The lint `known-condition` (32.13: `tested.rs` and `check/flow/tested.rs` of
+`dovy_hir`, `check/tested.dovy`) reports tests whose answer the facts give,
+in builds and in editors. It asks the same proof as the conditions do, so a new
+kind of fact reaches it with no more work. `check/flow/near.rs` and
+`check/near.dovy` choose the names worth following when a body has nothing else
+to prove; a new source of facts about a name says so there too. The quick fix, the
+clean-up of a whole file and `dovy fix` remove such tests (`lsp/known.rs` of
+`dovy_cli`, `lsp_known.dovy`).
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`
@@ -159,6 +171,11 @@ leaves the proofs of arithmetic out (`facts_report::only_check`) unless a progra
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
+A float is known by its *rank*, its bits as a signed ordinal, and is two places, one for
+`<` and `<=` and the next for `>` and `>=` (32.9, rule 11; `check/flow/measured.rs`,
+`check/measured.dovy`): NaN is above every rank in the first and below every one in the
+second, so no test that is false for NaN proves anything of it. They are kept only in a
+program that has a condition or a clause on a float. A string is known by its `byteCount`.
 A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
 Recorded runs, where things are: the format and the replay in

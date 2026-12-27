@@ -2,17 +2,25 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Conditions on types (chapter 32.2): `type Port = Int where 1 <= it and
-//! it <= 65535`. The first stage reads a condition that compares `it`, an
-//! integer, or `it.count`, of a list, with integer constants. Such a
-//! condition is a set of integers, kept as intervals: what is known about
-//! a value is a set too, so a condition is proved when the known set lies
-//! inside it, and disproved when the two do not meet.
+//! it <= 65535`. A condition compares `it`, a number, `it.count`, of a list,
+//! or `it.byteCount`, of a string, with constants. Such a condition is a set
+//! of integers, kept as intervals: what is known about a value is a set
+//! too, so a condition is proved when the known set lies inside it, and
+//! disproved when the two do not meet.
+//!
+//! A float is an integer here as well, its rank (`rank`): the floats in
+//! order, 0 for both zeros. NaN has none, and meets no bound, so what is
+//! known of a float is held by two places (32.9): its rank from above,
+//! which `<` and `<=` speak of, and its rank from below, which `>` and `>=`
+//! speak of. They are equal for a number. For NaN the first is above every
+//! rank and the second below every one.
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 use smallvec::smallvec;
 
 use crate::check::prove::{Exact, Form, Ineq};
+use crate::{BinOp, FloatTy, Ty};
 
 /// The ends of a set that has none: every number a condition names lies
 /// strictly between them, so `LEAST` reads as "however small" and `MOST`
@@ -104,6 +112,41 @@ pub enum Subject {
     It,
     /// `it.count`, of a list.
     Count,
+    /// `it.byteCount`, of a string.
+    Bytes,
+    /// `it`, a float: the numbers are ranks.
+    Float,
+}
+
+/// The type a condition is about, as far as reading it depends on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Base {
+    List,
+    Str,
+    Float(FloatTy),
+    Other,
+}
+
+/// The rank of `x`, which is not NaN: a float is below another when its
+/// rank is, and the next float has the next rank.
+pub(crate) fn rank(x: f64) -> i128 {
+    let size = i128::from(x.to_bits() & (u64::MAX >> 1));
+    if x.is_sign_negative() { -size } else { size }
+}
+
+/// The float of the rank `n`, if there is one.
+pub(crate) fn of_rank(n: i128) -> Option<f64> {
+    let size = u64::try_from(n.unsigned_abs()).ok().filter(|s| *s <= f64::INFINITY.to_bits())?;
+    let x = f64::from_bits(size);
+    Some(if n < 0 { -x } else { x })
+}
+
+/// A condition on a float as it is tested: `it` on the left.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Bounds {
+    One(BinOp, f64),
+    All(Vec<Bounds>),
+    Any(Vec<Bounds>),
 }
 
 /// The condition of a type alias.
@@ -116,108 +159,231 @@ pub struct Cond {
     pub subject: Subject,
     pub set: Set,
     /// The condition as the proof procedure takes it (32.9), in the order
-    /// written; place 0 is the subject.
+    /// written; place 0 is the subject, and of a float the rank from above,
+    /// with place 1 the rank from below.
     pub(crate) form: Form,
+    /// The condition on a float as it is tested.
+    pub(crate) bounds: Option<Bounds>,
+}
+
+/// What a written condition says.
+pub(crate) struct Read {
+    pub subject: Subject,
+    pub set: Set,
+    pub form: Form,
+    pub bounds: Option<Bounds>,
 }
 
 /// What a condition that this stage does not read is told.
-pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, an integer, or `it.count`, of a collection, \
-     with integer constants, joined by `and`, `or` and `not` (32.16)";
+pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, a number, `it.count`, of a collection, or \
+     `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)";
+
+/// What a condition on a float that is not made of bounds is told (32.1).
+pub(crate) const NOT_BOUNDS: &str = "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: \
+     each is false for NaN, so NaN never meets it (32.1)";
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
      top-level function, or of a `let` or `var` that is given its value (32.16)";
 
-/// The set a written condition describes, its form, and what it speaks of.
-pub(crate) fn read(node: &SyntaxNode) -> Result<(Subject, Set, Form), TextRange> {
+/// What the condition `node`, on a type `base`, says.
+pub(crate) fn read(node: &SyntaxNode, base: Base) -> Result<Read, TextRange> {
+    if let Base::Float(ty) = base {
+        let (set, form, bounds) = bounds_of(node, ty)?;
+        return Ok(Read { subject: Subject::Float, set, form, bounds: Some(bounds) });
+    }
     let mut subject = None;
-    let (set, form) = set_of(node, &mut subject)?;
-    Ok((subject.ok_or(node.text_range())?, set, form))
+    let (set, form) = set_of(node, base, &mut subject)?;
+    Ok(Read { subject: subject.ok_or(node.text_range())?, set, form, bounds: None })
 }
 
-/// `place 0 <= n`, and `n <= place 0`.
-fn at_most(n: i128) -> Form {
-    Form::One(Ineq { terms: smallvec![(0, 1)], k: Exact::new(n) })
+/// `c * place <= n`.
+fn line(place: usize, c: i64, n: i128) -> Form {
+    Form::One(Ineq { terms: smallvec![(place, c)], k: Exact::new(n) })
 }
 
-fn at_least(n: i128) -> Form {
-    Form::One(Ineq { terms: smallvec![(0, -1)], k: Exact::new(-n) })
+/// `place <= n`, and `n <= place`.
+pub(crate) fn at_most(place: usize, n: i128) -> Form {
+    line(place, 1, n)
 }
 
-/// The same for a condition given as text, or `None` when this stage does
-/// not read it.
-pub fn written(text: &str) -> Option<(Subject, Set)> {
+pub(crate) fn at_least(place: usize, n: i128) -> Form {
+    line(place, -1, -n)
+}
+
+/// A condition given as text, on the type `base` as it is written, or
+/// `None` when this stage does not read it.
+pub fn written(text: &str, base: &str) -> Option<(Subject, Set)> {
     let tree = dovy_syntax::parse(&format!("type T = Int where {text}\n")).syntax();
     let clause = tree.descendants().find(|n| n.kind() == WHERE_CLAUSE)?;
-    read(&clause.children().next()?).ok().map(|(subject, set, _)| (subject, set))
+    let base = match base {
+        "String" => Base::Str,
+        "f64" => Base::Float(FloatTy::F64),
+        "f32" => Base::Float(FloatTy::F32),
+        _ if ["List <", "Map <", "Set <"].iter().any(|t| base.starts_with(t)) => Base::List,
+        _ => Base::Other,
+    };
+    read(&clause.children().next()?, base).ok().map(|r| (r.subject, r.set))
 }
 
-fn set_of(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<(Set, Form), TextRange> {
+/// Every rank, those of the infinities too.
+pub fn ranks() -> Set {
+    let most = rank(f64::INFINITY);
+    Set(vec![(-most, most)])
+}
+
+/// The type a condition on `t` is read for; `list` is whether it is a list.
+pub(crate) fn base_of(t: Ty, list: bool) -> Base {
+    match t {
+        Ty::Str => Base::Str,
+        Ty::Float(f) => Base::Float(f),
+        _ if list => Base::List,
+        _ => Base::Other,
+    }
+}
+
+/// The operator and the sides of a `BIN_EXPR`: the last token is the
+/// operator, and `not in` has `not` before it.
+fn parts(node: &SyntaxNode) -> Option<(SyntaxNode, dovy_syntax::SyntaxKind, SyntaxNode, bool)> {
+    let ops: Vec<_> = node
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !t.kind().is_trivia())
+        .map(|t| t.kind())
+        .collect();
+    let mut sides = node.children();
+    Some((sides.next()?, *ops.last()?, sides.next()?, ops.contains(&NOT_KW)))
+}
+
+/// `5 > it` as `it < 5`.
+pub(crate) fn turned(op: dovy_syntax::SyntaxKind) -> dovy_syntax::SyntaxKind {
+    match op {
+        LT => GT,
+        LTEQ => GTEQ,
+        GT => LT,
+        GTEQ => LTEQ,
+        other => other,
+    }
+}
+
+/// A condition on a float: the ranks that meet it, its form over the rank
+/// from above and the rank from below, and the test. It has no `not`, no
+/// `==` and no `!=`, which NaN could meet.
+fn bounds_of(node: &SyntaxNode, ty: FloatTy) -> Result<(Set, Form, Bounds), TextRange> {
+    let fail = Err(node.text_range());
+    match node.kind() {
+        PAREN_EXPR => node.children().next().map_or(fail, |inner| bounds_of(&inner, ty)),
+        BIN_EXPR => {
+            let Some((l, op, r, _)) = parts(node) else { return fail };
+            if matches!(op, AND_KW | OR_KW) {
+                let ((a, f, x), (b, g, y)) = (bounds_of(&l, ty)?, bounds_of(&r, ty)?);
+                return Ok(match op {
+                    AND_KW => (a.intersect(&b), Form::All(vec![f, g]), Bounds::All(vec![x, y])),
+                    _ => (a.union(&b), Form::Any(vec![f, g]), Bounds::Any(vec![x, y])),
+                });
+            }
+            let (n, op, it) = match (float(&l, ty), float(&r, ty)) {
+                (None, Some(n)) => (n, op, l),
+                (Some(n), None) => (n, turned(op), r),
+                _ => return fail,
+            };
+            if !is_it(&it) {
+                return Err(it.text_range());
+            }
+            let (k, most) = (rank(n), rank(f64::INFINITY));
+            let up_to = |k: i128| (Set(vec![(-most, k)]), at_most(0, k));
+            let from = |k: i128| (Set(vec![(k, most)]), at_least(1, k));
+            let ((set, form), op) = match op {
+                LT => (up_to(k - 1), BinOp::Lt),
+                LTEQ => (up_to(k), BinOp::Le),
+                GT => (from(k + 1), BinOp::Gt),
+                GTEQ => (from(k), BinOp::Ge),
+                _ => return fail,
+            };
+            Ok((set, form, Bounds::One(op, n)))
+        }
+        _ => fail,
+    }
+}
+
+/// `it`, in parentheses or not.
+fn is_it(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        PATH_EXPR => node.text() == "it",
+        PAREN_EXPR => node.children().next().is_some_and(|n| is_it(&n)),
+        _ => false,
+    }
+}
+
+/// A float constant of the type `ty`: a literal, with its sign, as the
+/// program computes it.
+pub(crate) fn float(e: &SyntaxNode, ty: FloatTy) -> Option<f64> {
+    let (neg, lit) = signed(e)?;
+    let v = match lit.first_token().filter(|t| t.kind() == FLOAT_NUMBER) {
+        Some(tok) => tok.text().replace('_', "").parse::<f64>().ok()?,
+        None => i64::try_from(whole(&lit)?).ok()? as f64,
+    };
+    let v = ty.round(if neg { -v } else { v });
+    v.is_finite().then_some(v)
+}
+
+fn set_of(node: &SyntaxNode, base: Base, subject: &mut Option<Subject>) -> Result<(Set, Form), TextRange> {
     let fail = Err(node.text_range());
     match node.kind() {
         PAREN_EXPR => match node.children().next() {
-            Some(inner) => set_of(&inner, subject),
+            Some(inner) => set_of(&inner, base, subject),
             None => fail,
         },
         PREFIX_EXPR if node.first_token().is_some_and(|t| t.kind() == NOT_KW) => match node.children().next() {
             Some(inner) => {
-                let (set, form) = set_of(&inner, subject)?;
+                let (set, form) = set_of(&inner, base, subject)?;
                 Ok((set.complement(), form.contrary()))
             }
             None => fail,
         },
+        // `it.isEmpty` is `it.count == 0`, or `it.byteCount == 0`.
+        FIELD_EXPR if matches!(member(node).as_str(), "isEmpty" | "isNotEmpty") => {
+            names(node, base, subject)?;
+            let none = (Set::between(0, 0), Form::All(vec![at_most(0, 0), at_least(0, 0)]));
+            Ok(if member(node) == "isEmpty" { none } else { (Set::between(1, MOST), at_least(0, 1)) })
+        }
         BIN_EXPR => {
-            let ops: Vec<_> = node
-                .children_with_tokens()
-                .filter_map(|e| e.into_token())
-                .filter(|t| !t.kind().is_trivia())
-                .map(|t| t.kind())
-                .collect();
-            let mut sides = node.children();
-            let (Some(l), Some(r)) = (sides.next(), sides.next()) else { return fail };
-            let Some(&op) = ops.last() else { return fail };
+            let Some((l, op, r, negated)) = parts(node) else { return fail };
             match op {
                 AND_KW => {
-                    let ((a, f), (b, g)) = (set_of(&l, subject)?, set_of(&r, subject)?);
+                    let ((a, f), (b, g)) = (set_of(&l, base, subject)?, set_of(&r, base, subject)?);
                     Ok((a.intersect(&b), Form::All(vec![f, g])))
                 }
                 OR_KW => {
-                    let ((a, f), (b, g)) = (set_of(&l, subject)?, set_of(&r, subject)?);
+                    let ((a, f), (b, g)) = (set_of(&l, base, subject)?, set_of(&r, base, subject)?);
                     Ok((a.union(&b), Form::Any(vec![f, g])))
                 }
                 IN_KW => {
-                    names(&l, subject)?;
+                    names(&l, base, subject)?;
                     let (lo, hi) = in_range(&r).ok_or(r.text_range())?;
-                    let (set, form) = (Set::between(lo, hi), Form::All(vec![at_least(lo), at_most(hi)]));
-                    Ok(if ops.contains(&NOT_KW) { (set.complement(), form.contrary()) } else { (set, form) })
+                    let (set, form) = (Set::between(lo, hi), Form::All(vec![at_least(0, lo), at_most(0, hi)]));
+                    Ok(if negated { (set.complement(), form.contrary()) } else { (set, form) })
                 }
                 LT | LTEQ | GT | GTEQ | EQ2 | NEQ => {
                     // `it < 5`, or `5 > it` turned around.
                     let (n, op) = match (number(&l), number(&r)) {
                         (None, Some(n)) => {
-                            names(&l, subject)?;
+                            names(&l, base, subject)?;
                             (n, op)
                         }
                         (Some(n), None) => {
-                            names(&r, subject)?;
-                            let turned = match op {
-                                LT => GT,
-                                LTEQ => GTEQ,
-                                GT => LT,
-                                GTEQ => LTEQ,
-                                other => other,
-                            };
-                            (n, turned)
+                            names(&r, base, subject)?;
+                            (n, turned(op))
                         }
                         _ => return fail,
                     };
                     Ok(match op {
-                        LT => (Set::between(LEAST, n - 1), at_most(n - 1)),
-                        LTEQ => (Set::between(LEAST, n), at_most(n)),
-                        GT => (Set::between(n + 1, MOST), at_least(n + 1)),
-                        GTEQ => (Set::between(n, MOST), at_least(n)),
-                        EQ2 => (Set::between(n, n), Form::All(vec![at_most(n), at_least(n)])),
-                        _ => (Set::between(n, n).complement(), Form::Any(vec![at_most(n - 1), at_least(n + 1)])),
+                        LT => (Set::between(LEAST, n - 1), at_most(0, n - 1)),
+                        LTEQ => (Set::between(LEAST, n), at_most(0, n)),
+                        GT => (Set::between(n + 1, MOST), at_least(0, n + 1)),
+                        GTEQ => (Set::between(n, MOST), at_least(0, n)),
+                        EQ2 => (Set::between(n, n), Form::All(vec![at_most(0, n), at_least(0, n)])),
+                        _ => (Set::between(n, n).complement(), Form::Any(vec![at_most(0, n - 1), at_least(0, n + 1)])),
                     })
                 }
                 _ => fail,
@@ -238,18 +404,20 @@ fn in_range(node: &SyntaxNode) -> Option<(i128, i128)> {
     Some((lo, if open { hi - 1 } else { hi }))
 }
 
-/// `it` or `it.count`: every part of a condition names the same one.
-fn names(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<(), TextRange> {
-    let it = |n: &SyntaxNode| n.kind() == PATH_EXPR && n.text() == "it";
+/// `it`, or its count: every part of a condition names the same one.
+fn names(node: &SyntaxNode, base: Base, subject: &mut Option<Subject>) -> Result<(), TextRange> {
     let found = match node.kind() {
-        PATH_EXPR if it(node) => Subject::It,
-        FIELD_EXPR
-            if node.children().next().is_some_and(|b| it(&b))
-                && node.children().nth(1).is_some_and(|n| n.kind() == NAME_REF && n.text() == "count") =>
-        {
-            Subject::Count
+        PAREN_EXPR => {
+            return node.children().next().map_or(Err(node.text_range()), |n| names(&n, base, subject));
         }
-        PAREN_EXPR => return node.children().next().map_or(Err(node.text_range()), |n| names(&n, subject)),
+        PATH_EXPR if is_it(node) => Subject::It,
+        FIELD_EXPR if node.children().next().is_some_and(|b| b.kind() == PATH_EXPR && is_it(&b)) => {
+            match (member(node).as_str(), base) {
+                ("count", _) | ("isEmpty" | "isNotEmpty", Base::List) => Subject::Count,
+                ("byteCount", _) | ("isEmpty" | "isNotEmpty", Base::Str) => Subject::Bytes,
+                _ => return Err(node.text_range()),
+            }
+        }
         _ => return Err(node.text_range()),
     };
     match *subject {
@@ -261,16 +429,25 @@ fn names(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<(), TextRan
     }
 }
 
-/// An integer constant: a literal, with its sign.
-pub(crate) fn number(e: &SyntaxNode) -> Option<i128> {
-    let (neg, lit) = match e.kind() {
-        LITERAL => (false, e.clone()),
+/// The member a `FIELD_EXPR` reads.
+fn member(node: &SyntaxNode) -> String {
+    node.children().nth(1).filter(|n| n.kind() == NAME_REF).map(|n| n.text().to_string()).unwrap_or_default()
+}
+
+/// The literal `e` is, and whether it is negated.
+fn signed(e: &SyntaxNode) -> Option<(bool, SyntaxNode)> {
+    match e.kind() {
+        LITERAL => Some((false, e.clone())),
         PREFIX_EXPR if e.first_token().is_some_and(|t| t.kind() == MINUS) => {
-            (true, e.children().find(|n| n.kind() == LITERAL)?)
+            Some((true, e.children().find(|n| n.kind() == LITERAL)?))
         }
-        PAREN_EXPR => return number(&e.children().next()?),
-        _ => return None,
-    };
+        PAREN_EXPR => signed(&e.children().next()?),
+        _ => None,
+    }
+}
+
+/// The number an integer literal writes.
+fn whole(lit: &SyntaxNode) -> Option<i128> {
     let tok = lit.first_token().filter(|t| t.kind() == INT_NUMBER)?;
     let text = tok.text().replace('_', "");
     let v = match text.get(..2) {
@@ -278,9 +455,14 @@ pub(crate) fn number(e: &SyntaxNode) -> Option<i128> {
         Some("0b") => u128::from_str_radix(&text[2..], 2),
         Some("0o") => u128::from_str_radix(&text[2..], 8),
         _ => text.parse::<u128>(),
-    }
-    .ok()?;
-    let v = i128::try_from(v).ok()?;
+    };
+    i128::try_from(v.ok()?).ok()
+}
+
+/// An integer constant: a literal, with its sign.
+pub(crate) fn number(e: &SyntaxNode) -> Option<i128> {
+    let (neg, lit) = signed(e)?;
+    let v = whole(&lit)?;
     Some(if neg { -v } else { v }).filter(|n| named(*n))
 }
 
@@ -292,6 +474,39 @@ pub(crate) fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranks_are_in_the_order_of_floats() {
+        let all = [f64::NEG_INFINITY, -1.5, -5e-324, 0.0, 5e-324, 0.1, 0.1f64.next_up(), 2.0, f64::MAX, f64::INFINITY];
+        assert!(all.windows(2).all(|w| rank(w[0]) < rank(w[1])));
+        assert_eq!((rank(-0.0), rank(0.0)), (0, 0));
+        assert_eq!(rank(0.1f64.next_up()), rank(0.1) + 1);
+        assert_eq!(rank(-(0.1f64.next_up())), rank(-0.1) - 1);
+        assert!(all.iter().all(|x| of_rank(rank(*x)) == Some(*x)));
+        assert_eq!(of_rank(rank(f64::INFINITY) + 1), None);
+    }
+
+    #[test]
+    fn a_condition_on_a_float_is_made_of_bounds() {
+        let read = |text: &str| written(text, "f64").map(|(_, set)| set.0);
+        let most = rank(f64::INFINITY);
+        assert_eq!(read("0 <= it and it < 1.0"), Some(vec![(0, rank(1.0) - 1)]));
+        assert_eq!(read("-2.5 > it or (it) > 1"), Some(vec![(-most, rank(-2.5) - 1), (rank(1.0) + 1, most)]));
+        for refused in
+            ["not (it > 1.0)", "it == 1.0", "it != 0.0", "it in 0.0..1.0", "it < it", "it * 2.0 < 1.0", "it < 1e999"]
+        {
+            assert_eq!(read(refused), None, "{refused}");
+        }
+        assert_eq!(written("it <= 0.1", "f32").unwrap().1.0, vec![(-most, rank(f64::from(0.1f32)))]);
+    }
+
+    #[test]
+    fn a_condition_on_a_string_speaks_of_its_bytes() {
+        assert_eq!(written("it.byteCount in 1..9", "String"), Some((Subject::Bytes, Set::between(1, 9))));
+        assert_eq!(written("not it.isEmpty", "String").map(|r| r.0), Some(Subject::Bytes));
+        assert_eq!(written("it.isNotEmpty", "List <Int>"), Some((Subject::Count, Set::between(1, MOST))));
+        assert_eq!(written("it.isEmpty", "Name"), None);
+    }
 
     #[test]
     fn sets_join_meet_and_turn_over() {

@@ -1451,7 +1451,9 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     saved.layout.costsOf = asked.costsOf
     saved.layout.costsDeep = asked.deep
     saved.layout.factsOf = asked.factsOf
-    saved.layout.onlyChecked = not lower
+    // Nothing is made to run: what cannot fail is found only for what tells
+    // it, `@NoFail` and the listings of effects and costs.
+    saved.layout.onlyChecked = asked.effectsOf == "" and asked.costsOf == "" and not texts.any { it.contains("NoFail") }
     saved.layout.costsCounts = asked.counts
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, lower)
     // `--effects NAME`: what the lock proofs found, when they ran.

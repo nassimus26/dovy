@@ -28,7 +28,10 @@
 pub enum Effect { Alloc, Fail, Count, Park }
 
 // `at` is where, when that is not the function's name.
-pub class Breach(pub func: Int, pub effect: Effect, pub message: String, pub help: String, pub at: Loc? = null)
+// `through` is the functions on the path.
+pub class Breach(pub func: Int, pub effect: Effect, pub message: String, pub help: String, pub at: Loc? = null) {
+    internal var through: List<Int> = []
+}
 
 fun annotationOf(effect: Effect): String = match effect {
     Effect.Alloc -> "NoAlloc"
@@ -58,20 +61,67 @@ fun heldTo(f: Function, effect: Effect): Held? = match effect {
     Effect.Park  -> f.noSuspend
 }
 
-// Whether `effectBreaches` has something to prove: the references of the
-// program are then to be moved first.
-pub fun effectsToProve(program: Program, bare: Bool): Bool = bare or program.functions.any { f -> f.lockOf != "" or f.noAlloc != null or f.noFail != null or f.noCount or f.noSuspend != null }
+// Whether `effectBreaches` has something to prove.
+fun effectsToProve(program: Program, bare: Bool): Bool = bare or program.functions.any { f -> f.lockOf != "" or f.noAlloc != null or f.noFail != null or f.noCount or f.noSuspend != null }
 
 // With `bare`, the program has no heap (`freestanding`, chapter 23.8): its
 // `main` is held to `@NoAlloc` too, and has no task to give way to.
+//
+// Few programs break a rule, and moving the references and finding which
+// releases end nothing cost more than the proof. A first look at the
+// program as it was lowered takes every release to end an object, which
+// can only find more. Each look after it reads again, closely, the
+// functions on the paths found. A path that was all looked at closely is a
+// breach: the last look then reads all that could be on it, for the path
+// to show.
 pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
-    var out: List<Breach> = []
     if not effectsToProve(program, bare) {
-        return out
+        return []
     }
-    let locks = program.functions.any { it.lockOf != "" }
-    let ends = letGoOf(program)
+    if program.functions.any({ it.noCount }) {
+        moveReferences(program)
+        var none: Map<Int, EffectsFound> = [:]
+        return breachesWith(program, letGoOf(program, bare), &none, [])
+    }
+    let every = LetGo(program)
+    every.bare = bare
+    var looks: Map<Int, EffectsFound> = [:]
+    var found = breachesWith(program, every, &looks, [])
+    var close = List.generate(program.functions.count) { _ -> false }
+    let ends = LetGo(program)
     ends.bare = bare
+    var last = false
+    while not found.isEmpty and not last {
+        var again = List.generate(program.functions.count) { _ -> false }
+        last = true
+        for b in found {
+            for f in b.through {
+                if not close[f] {
+                    last = false
+                    close[f] = true
+                    again[f] = true
+                }
+            }
+        }
+        if last {
+            for b in found {
+                let look = looks[effectRank(b.effect)] ?? continue
+                look.leadsTo(b.func, &again)
+            }
+        }
+        ends.solve(again)
+        found = breachesWith(program, ends, &looks, again)
+    }
+    return found
+}
+
+// The breaches found, and in `looks` what was found of each effect. With
+// `again`, `looks` has what the first look found, and only those functions
+// are read again.
+fun breachesWith(program: Program, ends: LetGo, looks: inout Map<Int, EffectsFound>, again: List<Bool>): List<Breach> {
+    var out: List<Breach> = []
+    let bare = ends.bare
+    let locks = program.functions.any { it.lockOf != "" }
     for effect in [Effect.Alloc, Effect.Fail, Effect.Count, Effect.Park] {
         var marked: List<Int> = []
         var i = 0
@@ -91,6 +141,12 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
             once.solve()
         }
         let all = EffectsFound(program, ends, effect, true, once, null)
+        let before = looks[effectRank(effect)]
+        if before != null {
+            all.like = before
+            all.again = again
+        }
+        looks[effectRank(effect)] = all
         all.solve()
         if effect == Effect.Park and locks {
             out.addAll(underLocks(program, ends, all))
@@ -99,6 +155,7 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
             let found = if program.functions[f].noCopy then once ?? all else all
             let b = effectBreach(program, found, effect, f)
             if b != null {
+                b.through = found.way(f)
                 out.add(b)
             }
         }
@@ -180,7 +237,7 @@ pub fun effectsSaid(program: Program, asked: List<Int>, paths: Bool): List<List<
     if asked.isEmpty {
         return out
     }
-    let ends = letGoOf(program)
+    let ends = letGoOf(program, false)
     for effect in [Effect.Park, Effect.Alloc, Effect.Fail] {
         let found = EffectsFound(program, ends, effect, true, null, null)
         found.solve()
@@ -273,6 +330,31 @@ fun withFrom(froms: List<Int>, from: Int): List<Int> {
     return out
 }
 
+// The functions the steps of one name.
+fun neededBy(mine: List<EffectStep>): List<Int> {
+    var out: Set<Int> = Set()
+    for s in mine {
+        if s.to >= 0 {
+            out.add(s.to)
+        }
+        for from in s.froms {
+            if fromKind(from) == FROM_FUNC {
+                out.add(fromFunc(from))
+            }
+        }
+        for froms in s.args {
+            for from in froms {
+                if fromKind(from) == FROM_FUNC {
+                    out.add(fromFunc(from))
+                }
+            }
+        }
+    }
+    return out.toList()
+}
+
+fun capturesIn(s: EffectStep): Bool = s.froms.any { fromKind(it) == FROM_CAPTURE } or s.args.any { froms -> froms.any { fromKind(it) == FROM_CAPTURE } }
+
 fun knownAt(f: Function, p: Place): Known? {
     for k in f.known {
         if k.deref == p.deref and k.local == p.local and k.offset == p.offset {
@@ -324,6 +406,18 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
     internal var types: Map<Int, Int> = [:]
     // What each function does, in the order it is written.
     internal var steps: List<List<EffectStep>> = []
+    // The same before what lambdas captured is known, what each function
+    // puts in the lambdas it makes, and what it does by itself.
+    var read: List<List<EffectStep>> = []
+    var caught: List<List<(Int, List<Int>)>> = []
+    var own: List<EffectWhy?> = []
+    // The functions that what each one does is read from.
+    var needs: List<List<Int>> = []
+    // What the function looked at does depends on the lambdas of a type.
+    var asksType: Bool = false
+    // What has read the functions already, but for those of `again`.
+    internal var like: EffectsFound? = null
+    internal var again: List<Bool> = []
     // The lambdas a function value of each type may be, for `Effect.Park`.
     var lambdas: Map<Int, List<Int>> = [:]
     // What the calls of one function make it do, while it is looked at.
@@ -384,6 +478,33 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
         return parts.join(" → ")
     }
 
+    // The functions `path` goes through.
+    internal fun way(f: Int): List<Int> {
+        var out: List<Int> = []
+        var at = f
+        var given = why[f] == null
+        var seen: Set<Int> = Set()
+        while seen.add(at * 2 + (if given then 1 else 0)) {
+            if not out.contains(at) {
+                out.add(at)
+            }
+            var w = why[at]
+            if given {
+                let o = open[at] ?? break
+                w = o[o.keys.sorted().first ?? break]
+            }
+            let next = w ?? break
+            if next.here != "" {
+                break
+            }
+            at = next.via
+            if next.open {
+                given = true
+            }
+        }
+        return out
+    }
+
     // Every function that may have the effect, with why, to a fixed point
     // over the calls.
     internal fun solve() {
@@ -399,6 +520,7 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
         var me = 0
         for f in program.functions {
             let known = if f.noCopy then once else null
+            let before = like
             if known != null {
                 let w = known.why[me]
                 if w != null {
@@ -408,34 +530,33 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
                 if o != null {
                     open[me] = o
                 }
-                steps.add([])
-                me += 1
-                continue
+                read.add([])
+                caught.add([])
+                own.add(null)
+            } else if before != null and not again[me] {
+                read.add(before.read[me])
+                caught.add(before.caught[me])
+                own.add(before.own[me])
+            } else {
+                let held = heldFroms(program, f, me, effect)
+                caught.add(caughtBy(f, me, held))
+                own.add(null)
+                read.add(stepsOf(f, me, held))
             }
-            let held = heldFroms(program, f, me, effect)
-            for (lambda, env) in closuresOf(f) {
-                for block in f.blocks {
-                    for s in block.stmts {
-                        match s.kind {
-                            Stmt.Copy(dst, src) -> {
-                                if dst.deref and dst.local == env {
-                                    let key = lambda * FROM_AT + dst.offset
-                                    var all = captured[key] ?? []
-                                    for from in fromsAt(held, f, me, src, effect) {
-                                        all = withFrom(all, from)
-                                    }
-                                    captured[key] = all
-                                }
-                            }
-                            else                -> {}
-                        }
-                    }
+            let w = own[me]
+            if w != null {
+                why[me] = w
+            }
+            for (key, froms) in caught[me] {
+                var all = captured[key] ?? []
+                for from in froms {
+                    all = withFrom(all, from)
                 }
+                captured[key] = all
             }
-            steps.add(stepsOf(f, me, held))
             me += 1
         }
-        steps = steps.map { mine -> mine.map { s -> EffectStep(s.to, uncaptured(captured, s.froms), s.args.map { uncaptured(captured, it) }, s.text, s.ty, s.letGo, s.at) } }
+        steps = read.map { mine -> if mine.any(capturesIn) then mine.map { s -> EffectStep(s.to, uncaptured(captured, s.froms), s.args.map { uncaptured(captured, it) }, s.text, s.ty, s.letGo, s.at) } else mine }
         for mine in steps {
             for s in mine {
                 for from in s.froms {
@@ -458,17 +579,79 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
         }
     }
 
+    // What `f` puts in the lambdas it makes: the place, and where it comes
+    // from.
+    fun caughtBy(f: Function, me: Int, held: Map<Int, List<Int>>): List<(Int, List<Int>)> {
+        var out: List<(Int, List<Int>)> = []
+        for (lambda, env) in closuresOf(f) {
+            for block in f.blocks {
+                for s in block.stmts {
+                    match s.kind {
+                        Stmt.Copy(dst, src) -> {
+                            if dst.deref and dst.local == env {
+                                out.add((lambda * FROM_AT + dst.offset, fromsAt(held, f, me, src, effect)))
+                            }
+                        }
+                        else                -> {}
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // Adds to `out` the functions that what `f` was found to do goes
+    // through: those it leads to that may have the effect, or call what
+    // they are given.
+    internal fun leadsTo(f: Int, out: inout List<Bool>) {
+        var todo = [f]
+        while true {
+            let g = todo.removeLast() ?? break
+            if out[g] or (g != f and why[g] == null and open[g] == null) {
+                continue
+            }
+            out[g] = true
+            for s in steps[g] {
+                if s.to >= 0 {
+                    todo.add(s.to)
+                }
+                var given = s.args
+                given.add(s.froms)
+                for froms in given {
+                    for from in froms {
+                        if fromKind(from) == FROM_FUNC {
+                            todo.add(fromFunc(from))
+                        }
+                    }
+                }
+                todo.addAll(lambdas[s.ty] ?? [])
+            }
+            for key in (open[g] ?? [:]).keys {
+                todo.addAll(lambdas[types[key] ?? -1] ?? [])
+            }
+        }
+    }
+
     // What the steps make each function do, to a fixed point.
     fun settle() {
+        needs = steps.map(neededBy)
+        // A function none of whose calls changed does what it did.
+        var changed: Set<Int> = Set()
+        var wide = steps.map { _ -> true }
         while true {
             var opened: List<(Int, Int, EffectWhy)> = []
             var may: List<(Int, EffectWhy)> = []
             var me = 0
             for mine in steps {
+                if not wide[me] and not needs[me].any({ changed.contains(it) }) {
+                    me += 1
+                    continue
+                }
                 startRun(me)
                 for s in mine {
                     runStep(s)
                 }
+                wide[me] = asksType
                 let have = open[me] ?? [:]
                 var news: Set<Int> = Set()
                 for (key, w) in runOpens {
@@ -485,12 +668,15 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
             if opened.isEmpty and may.isEmpty {
                 return
             }
+            changed = Set()
             for (f, key, w) in opened {
+                changed.add(f)
                 var mine = open[f] ?? [:]
                 mine[key] = w
                 open[f] = mine
             }
             for (f, w) in may {
+                changed.add(f)
                 why[f] = w
             }
         }
@@ -506,6 +692,7 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
         runMe = me
         runOpens = []
         runWhy = null
+        asksType = false
     }
 
     // What `s`, a step of the function `me`, does by itself, or null.
@@ -540,6 +727,7 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
             runMay(w)
             return
         }
+        asksType = true
         for l in lambdas[ty] ?? [] {
             if tableOf(l).why[l] != null and heldTo(program.functions[l], effect) == null {
                 runMay(whyVia(l))
@@ -596,7 +784,7 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
         var here = ""
         // What parks by itself is known by its name, not by what it does.
         if effect == Effect.Park and f.parks != "" {
-            why[me] = whyHere("`${f.parks}`")
+            own[me] = whyHere("`${f.parks}`")
             return mine
         }
         let counted: Set<String> = if effect == Effect.Fail then countedSteps(f) else Set()
@@ -680,7 +868,7 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
             b += 1
         }
         if here != "" {
-            why[me] = whyHere(here)
+            own[me] = whyHere(here)
         }
         return mine
     }
@@ -721,10 +909,24 @@ fun parkingText(symbol: String, ownWaits: Bool): String = match runtimeNamed(sym
     else                                            -> ""
 }
 
+// Whether `f` has a `waitUntil` of its own.
+fun waitsItself(f: Function): Bool = f.blocks.any { block ->
+    block.stmts.any { s ->
+        match s.kind {
+            Stmt.Call(_, Callee.Runtime(symbol), _) -> WAITING.contains(symbol)
+            else                                    -> false
+        }
+    }
+}
+
+lazy let WAITING: Set<String> = [runtimeSymbol(RuntimeFn.MonitorWait), runtimeSymbol(RuntimeFn.MonitorRewait)]
+
 // The errors of what may park while it holds the lock of an object
 // (chapter 11.6), in calls that are not written: one for each function.
 fun underLocks(program: Program, ends: LetGo, any: EffectsFound): List<Breach> {
     let strict = EffectsFound(program, ends, Effect.Park, true, null, any)
+    strict.like = any
+    strict.again = program.functions.map { f -> f.object >= 0 and waitsItself(f) }
     strict.solve()
     let pair = runtimeSymbol(RuntimeFn.MonitorEnterPair)
     let pairs = program.functions.map { f ->
@@ -757,11 +959,13 @@ fun underLock(program: Program, strict: EffectsFound, any: EffectsFound, pairs: 
     let own = f.lockOf != "" and not f.parksLocked
     var who = ""
     var path = ""
+    var through = [me]
     if own {
         let w = strict.ranStep(me, s)
         if w != null and w.here == "" and not w.open {
             who = "`${textOf(f.name)}` holds the lock of `${f.lockOf}`"
             path = strict.tableOf(w.via).path(w.via) ?? return null
+            through.addAll(strict.tableOf(w.via).way(w.via))
         }
     }
     let letGo = who != "" and s.letGo
@@ -780,11 +984,14 @@ fun underLock(program: Program, strict: EffectsFound, any: EffectsFound, pairs: 
         }
         let l = parkingLambda(any, s) ?? return null
         path = any.path(l) ?? return null
+        through.addAll(any.way(l))
     }
     let first = path.split(" → ")[0]
     let what = if not path.contains(" → ") then "$who and ${if letGo then "letting go of an object, " else ""}$path parks" else if letGo then "$who and `$first`, which letting go of an object runs, may park ($path)" else "$who and `$first` may park ($path)"
     let help = "do the slow work outside the lock and call a short locked method to store the result"
-    return Breach(me, Effect.Park, what, if own then "$help; or mark the method `@ParksLocked` if waiting under the lock is intended" else help, s.at)
+    let b = Breach(me, Effect.Park, what, if own then "$help; or mark the method `@ParksLocked` if waiting under the lock is intended" else help, s.at)
+    b.through = through
+    return b
 }
 
 // The first lambda given to what `s` calls, which calls it, that may park.

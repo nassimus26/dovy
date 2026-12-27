@@ -263,6 +263,19 @@ pub class Program {
     pub var retConds: Map<Int, Int> = [:]
     // The `requires` and `ensures` of functions (32.6), in the order written.
     pub var contracts: Map<Int, List<Clause>> = [:]
+    // The facts that packages declare (13.6), those the parameters and
+    // results of functions name (`func * 4096 + position`, and by
+    // function), the functions marked `@Gives`, and `sql.Loaded` or -1.
+    pub var namedFacts: List<FactDef> = []
+    pub var paramFacts: Map<Int, Tags> = [:]
+    pub var retFacts: Map<Int, Tags> = [:]
+    pub var givers: Set<Int> = Set()
+    // The facts that an annotation of their package gives the result of a
+    // function, with `target.gives(...)`.
+    pub var vouched: Map<Int, List<Int>> = [:]
+    pub var loadedFact: Int = -1
+    // The prelude's `List`, `Map`, `Set` and `Array`.
+    pub var collections: List<Int> = []
     pub var params: List<GenericParam> = []
     pub var lateShared: List<LateShared> = []
     pub var traits: List<TraitDef> = []
@@ -314,6 +327,8 @@ pub class Program {
     pub var problems: List<Problem> = []
     // What is allowed but likely a mistake, in the order found.
     pub var warnings: List<Problem> = []
+    // What only an editor shows: true, and maybe wanted as it is.
+    pub var hints: List<Problem> = []
     // The declarations the compiler wrote itself, parsed.
     pub var generated: List<Tree> = []
     // The `@Kernel` function (27.7) whose code each `__kernelPtx_name`
@@ -673,5 +688,75 @@ pub class Program {
         }
         return null
     }
+
+    // `Loaded("orders")`; `params` names what a parameter gives.
+    pub fun showFact(f: NamedFact, params: List<String>): String {
+        let name = namedFacts[f.fact].name
+        if f.args.isEmpty {
+            return name
+        }
+        var args: List<String> = []
+        for a in f.args {
+            args.add(
+                if a.kind == GIVEN_TEXT {
+                    "\"${a.text}\""
+                } else if a.kind == GIVEN_NUMBER {
+                    "${a.number}"
+                } else if a.kind == GIVEN_FLAG {
+                    if a.number != 0 { "true" } else { "false" }
+                } else {
+                    if a.number < params.count { params[a.number] } else { "..." }
+                },
+            )
+        }
+        return "$name(${args.join(", ")})"
+    }
+
+    // `ty` with the facts `tags` of its value, as the programmer writes it:
+    // `List<Order[Paid]>`. `show` writes a type.
+    pub fun showWithFacts(ty: Type, tags: Tags, params: List<String>, show: (Type) -> String): String {
+        if tags.never or tags.all().isEmpty {
+            return show(ty)
+        }
+        let inner = types.inner(ty)
+        if inner != null {
+            return "${self.showWithFacts(inner, tags, params, show)}?"
+        }
+        let adt = types.adtOf(ty)
+        let args = types.argsOf(ty)
+        var out = show(ty)
+        if adt >= 0 and args.count > 0 and args.count == tags.args.count {
+            var each: List<String> = []
+            for (i, a) in args.indexed() {
+                each.add(self.showWithFacts(a, tags.args[i], params, show))
+            }
+            let all = each.join(", ")
+            out = if tuples.contains(adt) then "($all)" else "${adts[adt].name}<$all>"
+        }
+        if tags.own.isEmpty {
+            return out
+        }
+        return "$out[${tags.own.map { f -> self.showFact(f, params) }.join(", ")}]"
+    }
+
+    // `own`, the facts of a row, on the rows that a `ty` holds: the
+    // elements of the list in a `Result<List<Customer>>`.
+    pub fun onRows(ty: Type, own: Tags): Tags {
+        let inner = types.inner(ty)
+        if inner != null {
+            return self.onRows(inner, own)
+        }
+        let args = types.argsOf(ty)
+        if args.isEmpty {
+            return own
+        }
+        var below: List<Tags> = []
+        for a in args {
+            below.add(self.onRows(a, own))
+        }
+        return Tags(false, KNOWN_NO, [], below)
+    }
+
+    pub fun parameterNames(f: Int): List<String> = funcs[f].params.map { p -> p.name }
 }
 

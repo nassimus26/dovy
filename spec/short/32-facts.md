@@ -76,6 +76,8 @@ The error says what was needed, what is known, and where to add a test:
 
 {example}
 
+A test whose answer is already known gets a warning, in the build and in the editor: it can be removed.
+
 ## 32.14
 
 A complete example: a sort that promises a sorted list, with the same elements as before.

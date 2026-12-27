@@ -22,6 +22,7 @@
 //! In debug builds, a test edits the conformance programs at random and
 //! compares every incremental result with a check from scratch.
 
+use crate::check::flow::callers::Left;
 use crate::check::prove::Form;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -48,6 +49,9 @@ pub(crate) struct Cached {
     /// functions it calls said to it.
     pub word: Option<Form>,
     pub words: Vec<(FuncId, Option<Form>)>,
+    /// The checks it leaves to the calls of its function, and what is known
+    /// at those it makes (32.6).
+    pub left: Option<Left>,
     pub diags: Vec<Diagnostic>,
     /// The functions whose exports it read, and what they were.
     pub reads: Vec<(FuncId, Vec<Ty>)>,
@@ -888,6 +892,9 @@ pub(crate) fn shift(body: &mut Body, diags: &mut [Diagnostic], delta: i64) {
     }
     for l in &mut body.locals {
         l.def = l.def.map(mv);
+    }
+    for t in &mut body.tested {
+        t.shift(delta);
     }
     for d in diags {
         d.range = mv(d.range);

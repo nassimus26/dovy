@@ -100,8 +100,10 @@ fn call_body(body: &hir::Body, root: ExprId, target: hir::FuncId) -> hir::Body {
         comptime_conds: Vec::new(),
         direct: Vec::new(),
         live_lanes: Vec::new(),
+        tested: Vec::new(),
         proved: Vec::new(),
         may_break: Vec::new(),
+        facts: Vec::new(),
     }
 }
 

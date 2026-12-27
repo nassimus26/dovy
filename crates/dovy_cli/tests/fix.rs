@@ -79,3 +79,21 @@ fn fix_applies_proven_fixes_and_lists_the_others() {
     let run = dovy(dir.path(), &["run", "main.dovy"]);
     assert_eq!(String::from_utf8_lossy(&run.stdout), "6\n4\n");
 }
+
+/// A test whose answer is known goes with the code it never lets run; one
+/// that calls a function, or that lets a name of its block out, stays. The
+/// program prints the same after it.
+#[test]
+fn fix_removes_the_tests_whose_answer_is_known() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(from.join("known.dovy"), dir.path().join("main.dovy")).unwrap();
+    let before = dovy(dir.path(), &["run", "main.dovy"]);
+    assert!(before.status.success(), "{}", String::from_utf8_lossy(&before.stderr));
+    let out = dovy(dir.path(), &["fix", "main.dovy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let fixed = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+    assert_eq!(fixed, std::fs::read_to_string(from.join("known.fixed.dovy")).unwrap());
+    let after = dovy(dir.path(), &["run", "main.dovy"]);
+    assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
+}

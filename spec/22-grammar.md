@@ -38,7 +38,7 @@ EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Me
 ExtendDecl    = "extend" [ TypeParams ] Type [ Parents ] [ Where ] Body ;
 TypeAlias     = "type" Ident [ TypeParams ] "=" Type [ "where" Expr ] ;   (* 32.2; `it` names the value *)
 AnnotationDecl= "annotation" Ident [ Header ] [ "on" Ident { "," Ident } ] [ Body ] ;
-FactDecl      = "fact" Ident [ Header ] "on" Type ;          (* 13.6; `fact` is a soft keyword *)
+FactDecl      = "fact" Ident [ Header ] [ "on" Type ] [ "depends" Ident { "," Ident } ] ;   (* 13.6 *)
 
 Header        = "(" [ Field { "," Field } [ "," ] ] ")" ;
 Field         = { Annotation } [ Visibility ] [ "var" ] Ident ":" Type [ "=" Expr ] ;
@@ -85,13 +85,14 @@ Type parameters always follow the function's name, in an extension function too:
 
 ```ebnf
 Type          = TypeAtom { "?" } ;
-TypeAtom      = Path [ "<" TypeArg { "," TypeArg } ">" ]
+TypeAtom      = Path [ "<" TypeArg { "," TypeArg } ">" ] [ "[" Fact { "," Fact } "]" ]
               | "(" [ Type { "," Type } ] ")" [ "->" Type ]
               | Annotation { Annotation } [ "shared" ] "(" [ Type { "," Type } ] ")" "->" Type
                                        (* @Convention(C) (A) -> R, @NoSuspend (A) -> R *)
               | ( "any" | "some" ) Path [ "<" TypeArg { "," TypeArg } ">" ]
               | "dyn" | "Self" ;
 TypeArg       = Type | Expr ;
+Fact          = Path [ "(" [ Args ] ")" ] ;                  (* Order[Paid], 13.6 *)
 ```
 
 `(A, B)` is a tuple type; followed by `->` it is a function type. Parentheses around one type only group it, as in `((Int) -> Int)?`. An annotation may precede a function type, and only a function type. `any R` is a boxed value of some type implementing the trait `R`; `some R` is allowed only in a parameter type and stands for an anonymous type parameter bounded by `R` ([2.14](02-types.md#214-traits)). `any R?` is `(any R)?`. An expression is allowed as a type argument only where a compile-time integer or shape is expected.

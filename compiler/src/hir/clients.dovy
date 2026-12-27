@@ -15,7 +15,7 @@ const VERB_NAMES: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
 const VERB_METHODS: List<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 // The annotation `@name` written directly on `node`, or -1.
-internal fun annotationNamed(tree: Tree, node: Int, name: String): Int {
+pub fun annotationNamed(tree: Tree, node: Int, name: String): Int {
     for a in tree.nodes(node) {
         if tree.kinds[a] != Kind.ANNOTATION {
             continue

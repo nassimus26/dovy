@@ -43,6 +43,10 @@ class LetGoBody {
     internal var given: Map<Int, List<Given>> = [:]
     // The locals whose object the fiber was given to hold.
     internal var held: Set<Int> = Set()
+    // The locals null is written to, as a `T?` made from `null`, and those
+    // whose address is given away: something else may write to them.
+    internal var emptied: Set<Int> = Set()
+    internal var shown: Set<Int> = Set()
     // The parameters whose references the caller keeps.
     internal var lent: Set<Int> = Set()
 
@@ -53,6 +57,20 @@ class LetGoBody {
         var all = given[to.local] ?? []
         all.add(Given(to.offset, whole, kind, slot))
         given[to.local] = all
+    }
+
+    // Notes the locals whose address is among `all`.
+    internal fun showAll(all: List<Operand>) {
+        for o in all {
+            match o {
+                Operand.Addr(p) -> {
+                    if not p.deref {
+                        shown.add(p.local)
+                    }
+                }
+                else            -> {}
+            }
+        }
     }
 
     // The local `l` is a copy of, or `l`.
@@ -109,7 +127,9 @@ lazy let QUIET: Set<String> = [runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(Ru
 lazy let RETAINS: Set<String> = [runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainDyn)]
 
 internal class LetGo(program: Program) {
-    var bodies: List<LetGoBody> = []
+    // The functions looked at, their references moved first.
+    var bodies: List<LetGoBody?> = []
+    var keeps: List<Bool> = []
     // The functions whose result is borrowed.
     var gives: List<Bool> = []
     // The program has no heap (`freestanding`).
@@ -117,10 +137,36 @@ internal class LetGo(program: Program) {
     // Those asked about already, while a local is looked at.
     var seen: Set<Int> = Set()
 
-    internal fun solve() {
-        // The prelude's `__contextSwap` and `__fiberScopeSwap`.
-        let keeps = program.functions.map { swapsAround(it) }
-        bodies = program.functions.map { letGoBody(it, keeps) }
+    // Looks also at the functions `of`, and at those that give them something.
+    internal fun solve(of: List<Bool>) {
+        if bodies.isEmpty {
+            // The prelude's `__contextSwap` and `__fiberScopeSwap`.
+            keeps = program.functions.map { swapsAround(it) }
+            bodies = program.functions.map { _ -> null }
+        }
+        var todo: List<Int> = []
+        for i in 0..<of.count {
+            if of[i] {
+                todo.add(i)
+            }
+        }
+        while true {
+            let i = todo.removeLast() ?? break
+            if bodies[i] != null {
+                continue
+            }
+            let f = program.functions[i]
+            moveIn(program, f)
+            let body = letGoBody(f, keeps)
+            bodies[i] = body
+            for (_, all) in body.given {
+                for g in all {
+                    if g.kind == GIVEN_CALL {
+                        todo.add(g.slot)
+                    }
+                }
+            }
+        }
         // Taken to be so until one of what it returns is not.
         gives = program.functions.map { _ -> true }
         var changed = true
@@ -129,7 +175,7 @@ internal class LetGo(program: Program) {
             var i = 0
             for f in program.functions {
                 let ret = f.retLocal
-                if ret != null and gives[i] {
+                if ret != null and gives[i] and bodies[i] != null {
                     for r in f.retRefs {
                         if not borrowed(i, ret, r.offset) {
                             gives[i] = false
@@ -143,10 +189,13 @@ internal class LetGo(program: Program) {
         }
     }
 
-    // Whether the release of what is at `p`, statement `k` of the block `b`
+    // Whether, as far as was looked at, the release of what is at `p`, statement `k` of the block `b`
     // of the function `f`, may end an object.
     internal fun mayEnd(f: Int, b: Int, k: Int, p: Place): Bool {
-        let body = bodies[f]
+        if bodies.isEmpty {
+            return true
+        }
+        let body = bodies[f] ?? return true
         if body.failing[b] {
             return false
         }
@@ -167,7 +216,7 @@ internal class LetGo(program: Program) {
     // always borrowed.
     fun borrowed(f: Int, l: Int, offset: Int): Bool {
         seen = Set()
-        return isLent(bodies[f], l, offset)
+        return isLent(bodies[f] ?? return false, l, offset)
     }
 
     fun isLent(body: LetGoBody, l: Int, offset: Int): Bool {
@@ -196,13 +245,15 @@ internal class LetGo(program: Program) {
                 }
             }
         }
-        return any
+        // Nothing but null was ever written there.
+        return any or (body.emptied.contains(l) and not body.shown.contains(l))
     }
 }
 
-internal fun letGoOf(program: Program): LetGo {
+internal fun letGoOf(program: Program, bare: Bool): LetGo {
     let out = LetGo(program)
-    out.solve()
+    out.bare = bare
+    out.solve(program.functions.map { _ -> true })
     return out
 }
 
@@ -248,12 +299,20 @@ fun letGoBody(f: Function, keeps: List<Bool>): LetGoBody {
             match s.kind {
                 Stmt.Assign(to, rv)           -> match rv {
                     // Null holds nothing.
-                    Rvalue.Use(Operand.Const(Const.Int(0, _))) -> {}
+                    Rvalue.Use(Operand.Const(Const.Int(0, _))) -> {
+                        if not to.deref {
+                            out.emptied.add(to.local)
+                        }
+                    }
                     Rvalue.Use(Operand.Copy(from))             -> out.put(to, true, GIVEN_PLACE, slotAt(from))
-                    else                                       -> out.put(to, true, GIVEN_NEW, 0)
+                    else                                       -> {
+                        out.put(to, true, GIVEN_NEW, 0)
+                        out.showAll(operandsOf(rv))
+                    }
                 }
                 Stmt.Copy(dst, src)           -> out.put(dst, false, GIVEN_PLACE, slotAt(src))
                 Stmt.Call(dest, callee, args) -> {
+                    out.showAll(args)
                     let first = if args.isEmpty then null else copiedPlace(args[0])
                     var kind = GIVEN_NEW
                     var slot = 0
@@ -371,7 +430,7 @@ fun cameFrom(f: Function, failing: List<Bool>): List<List<Int>> {
 // Whether `slot` holds null at statement `at` of the block `block`: on
 // every path there it was written null, or its reference was moved.
 fun isEmptyAt(f: Function, from: List<List<Int>>, block: Int, at: Int, slot: Int): Bool {
-    var seen: Set<Int> = Set()
+    var seen: Set<(Int, Int)> = Set()
     // Each a block, the statements of it that come first, and the slot.
     var todo = [(block, at, slot)]
     while true {
@@ -398,7 +457,7 @@ fun isEmptyAt(f: Function, from: List<List<Int>>, block: Int, at: Int, slot: Int
             return false
         }
         for p in from[b] {
-            if seen.add(want * f.blocks.count + p) {
+            if seen.add((want, p)) {
                 todo.add((p, f.blocks[p].stmts.count, want))
             }
         }

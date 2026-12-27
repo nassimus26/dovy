@@ -32,7 +32,7 @@ error: `old(n, m)` is a call, which a clause cannot make
 19 | fun two(n: inout Int, m: inout Int) ensures n > old(n, m) {
    |                                                 ^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers and of the counts of its collections, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: a function with an `ensures` has no parameter named `old`
   --> contract_old.dovy:23:26
    |

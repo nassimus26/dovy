@@ -1,0 +1,35 @@
+$ dovy check callers.dovy --facts
+callers.dovy
+  at
+    16  proved   xs[i]       the call (line 76), the call (line 82)
+  before
+    20  proved   xs[i - 1]   the call (line 84), the call (line 85)
+    20  proved   i - 1       1 <= i (line 20)
+  loose
+    23  checked  xs[i]       needs 0 <= i and i < xs.count
+  twice
+    26  checked  n * 2       needs -9223372036854775808 <= 2 * n and 2 * n <= 9223372036854775807
+  half
+    29  checked  n / by      needs by != 0 and 0 <= by or by <= -2 or -9223372036854775807 <= n
+  wire
+    32  proved   n: Port     the call (line 90)
+  opened
+    34  proved   open(port)  the call (line 91)
+  moved
+    38  checked  i           needs i <= 9223372036854775806
+    39  checked  xs[i]       needs 0 <= i and i < xs.count; known: -9223372036854775807 <= i (line 38)
+  sum
+    47  checked  xs[i]       needs 0 <= i and i < xs.count; known: i < n (line 44)
+    47  proved   i + 1       0 <= i (line 47), i < xs.count (line 47)
+  down
+    51  proved   xs[i]       the call (line 52), the call (line 95)
+    52  proved   i - 1       0 <= i (line 51)
+  never
+    55  checked  10 / n      needs n != 0
+  clause
+    58  checked  100 / n     needs n != 0; known: 0 <= n (line 58)
+  Row.cell
+    61  proved   60 / k      the call (line 66)
+  main
+    96  proved   clause(7)   known while compiling
+1 file: 18 conditions, 10 proved, 8 checked

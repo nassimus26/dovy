@@ -283,19 +283,20 @@ fn editing_a_body_checks_that_body_alone() {
 
 #[test]
 fn a_changed_signature_checks_only_the_bodies_that_name_it() {
-    let before = "fun scale(x: Int): Int = x * 3\n\nfun other(x: Int): Int = x + 1\n\nfun user(): Int = scale(2)\n\nfun main() {\n    print(user() + other(1))\n}\n";
+    let before = "fun scale(x: Int): Int = x * 3\n\nfun other(x: Int): Int = x + 1\n\nfun user(): Bool = scale(2) == [6].count\n\nfun main() {\n    print(user())\n    print(other(1))\n}\n";
     let mut s = Session::new();
     let (_, diags) = s.check(&[before]);
     assert!(diags.is_empty(), "{diags:?}");
     // `scale` takes and gives a `Float` now: `scale` and `user`, which
-    // names it, are checked again; `other` and `main` are reused.
+    // names it, are checked again; `other` and `main` are reused, as
+    // nothing is known of the `Bool` that `user` gives.
     let changed = before.replace("fun scale(x: Int): Int = x * 3", "fun scale(x: Float): Float = x * 3.0");
     let (_, diags) = s.check(&[&changed]);
     let st = s.stats();
     assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
     assert_eq!(st.checked, 2 + afresh(), "{st:?}");
     assert!(st.reused >= 2, "{st:?}");
-    assert!(!diags.is_empty(), "`scale(2)` gives a Float to an Int");
+    assert!(!diags.is_empty(), "`scale(2)` is a Float, compared with an Int");
     let (_, scratch) = s.check_from_scratch(&[&changed]);
     assert_eq!(diags.len(), scratch.len());
     // A nullable type changes the shape of the free function's header:
@@ -450,9 +451,10 @@ fn editing_a_body_that_keeps_its_effects_solves_nothing_again() {
     let first = s.stats();
     assert!(first.lock_order_solved && first.effects > 3 && first.walked > 3, "{first:?}");
 
-    // A new body for `report`, moved down a line: the same facts, so the
-    // solution is reused, and only `report` is collected and walked.
-    let same = LOCKS.replace("n * 2", "n * 2 + 1").replace("fun report", "\nfun report");
+    // A new body for `report`, moved down a line, whose result is the same
+    // number: the same facts, so the solution is reused, and only `report`
+    // is collected and walked.
+    let same = LOCKS.replace("n * 2", "2 * n").replace("fun report", "\nfun report");
     let (_, diags) = s.check(&[&same]);
     assert!(diags.is_empty(), "{diags:?}");
     let st = s.stats();
@@ -463,7 +465,7 @@ fn editing_a_body_that_keeps_its_effects_solves_nothing_again() {
     // `report` now sleeps, and `post` calls it holding the lock of
     // `Ledger`: the facts change, so the program is solved again, and the
     // error is found where `post` calls it.
-    let parks = same.replace("return n * 2 + 1", "sleep(1ms)\n    return n");
+    let parks = same.replace("return 2 * n", "sleep(1ms)\n    return n");
     let parks = parks.replace("a.deposit(n)", "a.deposit(report(n))");
     let (_, diags) = s.check(&[&parks]);
     assert!(s.stats().lock_order_solved, "{:?}", s.stats());
@@ -565,4 +567,36 @@ fn what_a_body_says_of_its_result_checks_its_callers_again() {
         let (hir, diags) = s.check_from_scratch(&[text]);
         assert_eq!(got, summary(&hir, &diags), "step {n}");
     }
+}
+
+/// Whether every check of `add`'s body is left out, once `files` was
+/// checked from the check before, which gives what one from scratch does.
+fn proved_in_add(s: &mut Session, text: &str) -> bool {
+    let (hir, diags) = s.check(&[text]);
+    assert!(diags.is_empty(), "{diags:?}");
+    let (scratch, _) = s.check_from_scratch(&[text]);
+    assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
+    let add = hir.funcs.iter().find(|f| f.name == "add").unwrap();
+    !add.body.as_ref().unwrap().proved.is_empty()
+}
+
+#[test]
+fn a_changed_call_decides_again_what_every_call_proves() {
+    let text = "fun add(a: Int, b: Int): Int {\n    return a + b\n}\n\nfun one(): Int {\n    return add(1, 2)\n}\n\n\
+                pub fun two(n: Int): Int {\n    return add(3, 4)\n}\n\nfun main() {\n    print(one() + two(5))\n}\n";
+    let mut s = Session::new();
+    assert!(proved_in_add(&mut s, text));
+    // `add` is taken from the check before each time: only a call changed.
+    let open = text.replace("add(3, 4)", "add(n, 4)");
+    assert!(!proved_in_add(&mut s, &open), "a proof of a call that is gone was kept");
+    assert!(s.stats().reused > 0 && !s.stats().items_changed);
+    assert!(proved_in_add(&mut s, text));
+    // Moved, and with other ids.
+    let moved = format!("// First.\nfun before(): Int = 1\n\n{text}");
+    assert!(proved_in_add(&mut s, &moved));
+    assert!(!proved_in_add(&mut s, &moved.replace("add(3, 4)", "add(3, n)")));
+    // One call more, and the last ones gone.
+    let more = moved.replace("print(one()", "print(add(args(), 1) + one()") + "\npub fun args(): Int = 7\n";
+    assert!(!proved_in_add(&mut s, &more));
+    assert!(!proved_in_add(&mut s, &text.replace("add(1, 2)", "1").replace("add(3, 4)", "2")));
 }

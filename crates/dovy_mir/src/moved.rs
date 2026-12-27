@@ -478,7 +478,7 @@ impl Seen {
     }
 }
 
-fn operands(rv: &Rvalue) -> Vec<&Operand> {
+pub(crate) fn operands(rv: &Rvalue) -> Vec<&Operand> {
     match rv {
         Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => vec![o],
         Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => vec![a, b],
