@@ -980,7 +980,7 @@ fun main() {
 
 ## 26. `dovyc` marks too much code in the error of a call that parks under a lock
 
-**How serious:** Low. The message and the line are right; an editor underlines more than the call. **Commit:** `566bebc37` and `eeb364108`. **Compilers:** `dovyc` only.
+**How serious:** Low. The message and the line are right; an editor underlines more than the call. **Commit:** `566bebc37`. **Compilers:** `dovyc` only.
 
 [bughunt/park_error_place.dovy](bughunt/park_error_place.dovy):
 
@@ -1013,7 +1013,7 @@ fun main() {
 
 ## Seen on the way, outside the 0.6 features
 
-- `debugAssert`, in the tables of 9.6 and 12 and in 32.3, does not exist in either compiler: `cannot find `debugAssert` ``.
+- `debugAssert`, in the tables of 9.6 and 12 and in 32.3, does not exist in either compiler: "cannot find `debugAssert`".
 - A parameter `f: ((Int) -> Int)?` that `if f == null { return 0 }` has narrowed cannot be called: `` `f` is not a function ``. `let g = f ?? return 0` works.
 
 ## Tried, with no bug found
