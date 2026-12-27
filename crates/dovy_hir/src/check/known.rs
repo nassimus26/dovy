@@ -180,6 +180,20 @@ impl BodyCk<'_> {
         );
     }
 
+    /// `ask` in the listing of `dovy check --facts`.
+    pub(super) fn entry(&self, ask: Ask, proved: bool, facts: Vec<(String, u32)>) -> crate::facts_report::Entry {
+        let cond = &self.cx.hir.conds[ask.cond as usize];
+        crate::facts_report::Entry {
+            file: self.file,
+            func: self.cx.hir.funcs[self.func.0 as usize].name.clone(),
+            range: self.range(ask.value),
+            name: cond.name.clone(),
+            needs: cond.text.clone(),
+            proved,
+            facts,
+        }
+    }
+
     /// Checks the condition where the value is computed, keeping its id:
     /// `let tmp = value; require(test, "..."); tmp`.
     pub(super) fn check_here(&mut self, ask: Ask) {

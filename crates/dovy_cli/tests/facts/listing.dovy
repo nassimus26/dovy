@@ -1,0 +1,37 @@
+// What `dovy check --facts` lists: see listing.txt.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+type Index = Int where it in 0..9
+type NonEmpty = List<Int> where it.count > 0
+
+fun wire(port: Port): Int = port
+fun at(i: Index): Int = i
+fun head(xs: NonEmpty): Int = xs[0]
+
+fun bind(port: Port, other: Int): Int {
+    if other == port or other in 1..9 then return wire(other)
+    return wire(port) + wire(other)
+}
+
+fun sort(xs: List<Int>, target: Int): Int {
+    var lo = 0
+    var hi = 10
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if at(mid) == target then return mid
+        if mid < target { lo = mid + 1 } else { hi = mid }
+    }
+    for i in 1..<4 {
+        print(at(i * 3))
+    }
+    return if xs.isEmpty then 0 else head(xs)
+}
+
+fun main() {
+    print(bind(80, 8080))
+    print(sort([4], 3))
+    let given = "8080".toInt() ?? 0
+    let low = given as Low
+    print(wire(low))
+}

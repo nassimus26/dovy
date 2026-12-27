@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `dovy check --facts` (chapter 32.12): what it says of the functions of
+//! facts/listing.dovy, in facts/listing.txt (`DOVY_BLESS=1` writes it).
+
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn facts_are_listed_with_their_lines() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
+    let mut actual = String::new();
+    for args in [&[][..], &["sort"], &["nope"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["check", "listing.dovy", "--facts"])
+            .args(args)
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        actual += &format!("$ {}\n", [&["dovy check listing.dovy --facts"], args].concat().join(" "));
+        actual += &String::from_utf8_lossy(&out.stdout);
+    }
+    let file = dir.join("listing.txt");
+    if std::env::var_os("DOVY_BLESS").is_some() {
+        std::fs::write(&file, &actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+    assert!(actual == expected, "it says:\n{actual}\nnot:\n{expected}");
+}

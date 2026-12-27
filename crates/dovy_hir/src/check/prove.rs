@@ -377,7 +377,7 @@ fn places_of(lines: &[&Ineq], known: &[usize]) -> Vec<usize> {
 /// its goal: those that name a place of it, then those that name a place
 /// of these, and so on. The first that passes a limit is left out with all
 /// after it. An error is the limit the contrary passes on its own.
-fn collect(against: &Form, facts: &[Rc<Form>]) -> Result<Vec<usize>, &'static str> {
+fn collect(against: &Form, facts: &[Rc<Fact>]) -> Result<Vec<usize>, &'static str> {
     let own = against.lines();
     let mut cases = against.cases();
     let mut places = places_of(&own, &[]);
@@ -419,27 +419,48 @@ fn collect(against: &Form, facts: &[Rc<Form>]) -> Result<Vec<usize>, &'static st
     }
 }
 
+/// A fact, and where in the file it was established.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Fact {
+    pub form: Form,
+    pub at: u32,
+}
+
+/// Where a fact stands that a place's integer type gives.
+pub(crate) const BY_TYPE: u32 = u32::MAX;
+
+impl std::ops::Deref for Fact {
+    type Target = Form;
+
+    fn deref(&self) -> &Form {
+        &self.form
+    }
+}
+
 /// The integer facts in force, in the order they were established. An
 /// inequality with the left side of an earlier one takes its position,
 /// with the smaller constant.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
-    pub list: Vec<Rc<Form>>,
+    pub list: Vec<Rc<Fact>>,
+    /// Where the facts recorded next are established.
+    pub now: u32,
 }
 
 impl Facts {
     /// Records `f`; each part of an `and` is a fact of its own.
     pub(crate) fn add(&mut self, f: &Form) {
+        let at = self.now;
         match f.normal(true) {
-            Form::All(parts) => parts.into_iter().for_each(|p| self.add_one(Rc::new(p))),
-            other => self.add_one(Rc::new(other)),
+            Form::All(parts) => parts.into_iter().for_each(|form| self.add_one(Rc::new(Fact { form, at }))),
+            form => self.add_one(Rc::new(Fact { form, at })),
         }
     }
 
     /// Records `f`, one inequality or one choice in normal form.
-    pub(crate) fn add_one(&mut self, f: Rc<Form>) {
+    pub(crate) fn add_one(&mut self, f: Rc<Fact>) {
         for old in &mut self.list {
-            match (&*f, &**old) {
+            match (&f.form, &old.form) {
                 (Form::One(i), Form::One(o)) if o.terms == i.terms => {
                     if i.k < o.k {
                         *old = f;
@@ -447,7 +468,7 @@ impl Facts {
                     return;
                 }
                 // The same choice twice would only double the cases.
-                (Form::Any(_), Form::Any(_)) if **old == *f => return,
+                (Form::Any(_), Form::Any(_)) if old.form == f.form => return,
                 _ => {}
             }
         }
@@ -458,13 +479,14 @@ impl Facts {
     /// value: each fact that names it is rewritten where it stands, or
     /// dropped.
     pub(crate) fn change(&mut self, place: usize, by: Option<i128>) {
+        let at = self.now;
         self.list.retain_mut(|f| {
             if !f.names(place) {
                 return true;
             }
             match by.and_then(|by| f.shifted(place, by)) {
-                Some(new) => {
-                    *f = Rc::new(new);
+                Some(form) => {
+                    *f = Rc::new(Fact { form, at });
                     true
                 }
                 None => false,
@@ -476,10 +498,10 @@ impl Facts {
     /// other proves, the first's and then the second's.
     pub(crate) fn meet(&self, other: &Facts) -> Facts {
         let same = self.list.iter().zip(&other.list).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
-        let mut out = Facts { list: self.list[..same].to_vec() };
+        let mut out = Facts { list: self.list[..same].to_vec(), now: self.now };
         for (mine, theirs) in [(self, other), (other, self)] {
             for f in &mine.list[same..] {
-                if theirs.list.iter().any(|g| Rc::ptr_eq(f, g)) || theirs.prove(f).proved {
+                if theirs.list.iter().any(|g| Rc::ptr_eq(f, g)) || theirs.prove(&f.form).proved {
                     out.add_one(f.clone());
                 }
             }
@@ -490,7 +512,7 @@ impl Facts {
     /// Whether `goal`, one inequality or one choice in normal form, is
     /// recorded, or a smaller bound of the same sum: the position.
     fn stated(&self, g: &Form) -> Option<usize> {
-        self.list.iter().position(|f| match (&**f, g) {
+        self.list.iter().position(|f| match (&f.form, g) {
             (Form::One(f), Form::One(g)) => f.terms == g.terms && f.k <= g.k,
             (f, _) => f == g,
         })
@@ -539,7 +561,7 @@ impl Facts {
         // The last is taken first: the contrary, then the facts in the
         // order they were collected.
         let mut todo: Vec<(&Form, u64)> =
-            taken.iter().enumerate().map(|(n, &k)| (&*self.list[k], 1 << n)).rev().collect();
+            taken.iter().enumerate().map(|(n, &k)| (&self.list[k].form, 1 << n)).rev().collect();
         todo.push((&against, 0));
         let mut search = Search::default();
         if !search.closed(todo, Vec::new()) {

@@ -35,6 +35,7 @@ pub mod effects;
 pub mod embed;
 mod exhaust;
 pub mod facts;
+pub mod facts_report;
 pub mod foreign;
 mod formats;
 pub mod fused;
