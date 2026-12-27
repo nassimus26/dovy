@@ -135,7 +135,8 @@ pub(crate) fn cycles(program: &Program, steps: &Steps, lambdas: &HashMap<u32, Ve
                 for class in takes[g.0 as usize].keys() {
                     if *class != from && seen.insert((from, *class)) {
                         let path = path(program, &takes, g, *class);
-                        let how = if matches!(s, Step::LetGo(_)) { "lets go of an object, which calls" } else { "calls" };
+                        let how =
+                            if matches!(s, Step::LetGo(_)) { "lets go of an object, which calls" } else { "calls" };
                         let text = format!("{} holds {} and {how} {path}", f.name, locks.names[&from]);
                         edges.push(Edge { from, to: *class, func: me, at: *at, text });
                     }
@@ -167,8 +168,7 @@ pub(crate) fn cycles(program: &Program, steps: &Steps, lambdas: &HashMap<u32, Ve
             continue;
         }
         let next = |i: usize| cycle[(i + 1) % cycle.len()];
-        let names: Vec<String> =
-            cycle.iter().chain([&e.from]).map(|a| format!("`{}`", locks.names[a])).collect();
+        let names: Vec<String> = cycle.iter().chain([&e.from]).map(|a| format!("`{}`", locks.names[a])).collect();
         let lines: Vec<&str> = (0..cycle.len())
             .filter_map(|i| {
                 let pair = (cycle[i], next(i));
