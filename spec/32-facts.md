@@ -544,7 +544,7 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | `requires` and `ensures` (32.6) | Clauses after a signature, proved or checked at each call and at each `return`, and facts on the other side | Built (`contracts.rs`, `check/contract.rs`, `check/flow.rs`) for top-level functions with a body and no annotation. A clause compares sums of the integer parameters, of the counts of lists and of `result`, with `+`, `-` and a constant factor, joined by `and`, `or`, `not` and `in`. Not built: `old(...)`, `inout` parameters in a clause, `/` and `%`, methods and traits, the checked entry of a function used as a value (an error names the lambda to write), what is inferred for private functions, and the clauses of the standard library | The same (`hir/contracts.dovy`, `check/contract.dovy`, `check/flow.dovy`) |
 | The rest of this chapter: the other conditions of 32.1, facts about fields and strings, opaque conditions, the removal of proved checks, `unproved-condition` | This chapter | Not built | Not built |
 
-**Status:** conditions on a type alias, the `requires` and `ensures` of top-level functions and the facts that prove them are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
+**Status:** conditions on a type alias and their tests, the `requires` and `ensures` of top-level functions, the facts that prove them and their listing are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
 
 ## 32.17 What it costs to compile
 
