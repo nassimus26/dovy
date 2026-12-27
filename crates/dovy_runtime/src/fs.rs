@@ -247,6 +247,17 @@ fn missing_tail(bytes: &[u8]) -> usize {
     0
 }
 
+/// What a sequence cut at the end of a text read may add to it.
+const TAIL: usize = 3;
+
+/// How many bytes in all a text read that has the bytes `got`, of `most`
+/// asked for, goes on to: those of the sequence cut at its end too, within
+/// the `TAIL` bytes there is room for. Bytes that are no text can each
+/// look like the start of a sequence, and would ask for more without end.
+fn text_end(got: &[u8], most: usize) -> usize {
+    (got.len() + missing_tail(got)).min(most + TAIL)
+}
+
 /// A NUL-terminated copy of a string's bytes.
 fn c_copy(bytes: &[u8]) -> *mut u8 {
     let p = sys::alloc(bytes.len() + 1);
@@ -687,6 +698,10 @@ mod imp {
         (raw, ((raw as usize + DIRECT_ALIGN - 1) & !(DIRECT_ALIGN - 1)) as *mut u8)
     }
 
+    /// The error of a file larger than the system can have.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+    const EFBIG: c_int = 27;
+
     /// Reserve the bytes `offset..offset + length` of the file, growing it
     /// to their end; false with `errno` set if the system cannot.
     unsafe fn allocate(fd: c_int, offset: i64, length: i64) -> bool {
@@ -708,7 +723,10 @@ mod imp {
             {
                 // `F_PREALLOCATE` reserves past the end without growing the
                 // file; `ftruncate` then grows it.
-                let end = offset + length;
+                let Some(end) = offset.checked_add(length) else {
+                    *errno_location() = EFBIG;
+                    return false;
+                };
                 let size = lseek(fd, 0, 2);
                 if size < 0 {
                     return false;
@@ -744,8 +762,12 @@ mod imp {
                 target_os = "ios"
             )))]
             {
+                let Some(end) = offset.checked_add(length) else {
+                    *errno_location() = EFBIG;
+                    return false;
+                };
                 let size = lseek(fd, 0, 2);
-                size >= 0 && (offset + length <= size || ftruncate(fd, offset + length) == 0)
+                size >= 0 && (end <= size || ftruncate(fd, end) == 0)
             }
         }
     }
@@ -1201,7 +1223,8 @@ mod imp {
                         sys::dealloc(raw);
                         return;
                     }
-                    job.reserve(want + 3);
+                    let most = want;
+                    job.reserve(most + TAIL);
                     let mut got = 0;
                     while got < want {
                         let p = job.out.add(got).cast();
@@ -1228,11 +1251,7 @@ mod imp {
                         }
                         if !job.binary && (got == want || job.op == READ_FD) {
                             // Finish a UTF-8 sequence cut at the end.
-                            let more = missing_tail(core::slice::from_raw_parts(job.out, got));
-                            if more == 0 {
-                                break;
-                            }
-                            want = got + more;
+                            want = text_end(core::slice::from_raw_parts(job.out, got), most);
                         }
                     }
                     job.len = got;
@@ -1252,7 +1271,7 @@ mod imp {
                         let n = if job.op == WRITE_FD {
                             write(fd, p, job.b_len - at)
                         } else {
-                            pwrite(fd, p, job.b_len - at, x + at as i64)
+                            pwrite(fd, p, job.b_len - at, x.saturating_add(at as i64))
                         };
                         if n < 0 {
                             if errno() == EINTR {
@@ -1733,7 +1752,7 @@ mod imp {
         while at < len {
             let chunk = (len - at).min(1 << 30) as u32;
             let mut n = 0u32;
-            let mut o = Overlapped::at(offset + at as i64);
+            let mut o = Overlapped::at(offset.saturating_add(at as i64));
             let ov: *mut c_void = if offset < 0 { core::ptr::null_mut() } else { (&raw mut o).cast() };
             // SAFETY: `bytes` holds `len` bytes; `h` is open.
             if unsafe { WriteFile(h, bytes.add(at), chunk, &mut n, ov) } == 0 {
@@ -2248,7 +2267,8 @@ mod imp {
                         sys::dealloc(raw);
                         return;
                     }
-                    job.reserve(want + 3);
+                    let most = want;
+                    job.reserve(most + TAIL);
                     let mut got = 0;
                     while got < want {
                         let Some(n) = read_some(h, job.out.add(got), want - got, offset) else {
@@ -2268,11 +2288,7 @@ mod imp {
                         }
                         if !job.binary && (got == want || job.op == READ_FD) {
                             // Finish a UTF-8 sequence cut at the end.
-                            let more = missing_tail(core::slice::from_raw_parts(job.out, got));
-                            if more == 0 {
-                                break;
-                            }
-                            want = got + more;
+                            want = text_end(core::slice::from_raw_parts(job.out, got), most);
                         }
                     }
                     job.len = got;
@@ -2296,16 +2312,16 @@ mod imp {
                     // Grow the file to the end of the range; Windows fills
                     // what it adds with zeros, on the disk.
                     let [length] = numbers::<1>(job.b);
-                    if x < 0 || length < 0 {
+                    let end = if x < 0 || length < 0 { None } else { x.checked_add(length) };
+                    let Some(end) = end else {
                         job.status = OTHER * 10000 + 87;
                         return;
-                    }
+                    };
                     let mut size = 0i64;
                     if GetFileSizeEx(h, &mut size) == 0 {
                         job.status = failed();
                         return;
                     }
-                    let end = x + length;
                     if end > size {
                         let mut here = 0i64;
                         let ok = SetFilePointerEx(h, 0, &mut here, 1) != 0

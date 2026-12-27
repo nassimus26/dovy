@@ -571,9 +571,11 @@ mod children {
             Err(status) => job.status = status,
         }
         if !job.binary && got > 0 {
-            // A character cut at the end is read to its end.
+            // A character cut at the end is read to its end, which is at
+            // most three bytes, whatever they look like the start of.
+            let most = got + 3;
             loop {
-                let more = cut_tail(&buf[..got]);
+                let more = cut_tail(&buf[..got]).min(most - got);
                 if more == 0 {
                     break;
                 }

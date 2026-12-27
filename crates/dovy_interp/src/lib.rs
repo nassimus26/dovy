@@ -2925,6 +2925,8 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                     if binary {
                         return Ok(buf);
                     }
+                    // At most the three bytes that end a character.
+                    let most = buf.len() + 3;
                     loop {
                         let mut more = 0;
                         for k in 1..=buf.len().min(3) {
@@ -2944,6 +2946,7 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                             more = w - k.min(w);
                             break;
                         }
+                        more = more.min(most - buf.len());
                         if more == 0 {
                             return Ok(buf);
                         }
@@ -2997,7 +3000,7 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                     17 => f.sync_data().map(|()| Vec::new()),
                     19 => f.metadata().map(|m| m.len().to_string().into_bytes()),
                     22 => {
-                        let end = (x + b_nums[0]).max(0) as u64;
+                        let end = x.saturating_add(b_nums[0]).max(0) as u64;
                         f.metadata()
                             .and_then(|m| if m.len() < end { f.set_len(end) } else { Ok(()) })
                             .map(|()| Vec::new())

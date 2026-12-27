@@ -5355,7 +5355,12 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   for a stranger. `run/quic_hostile` forges such packets.
 - A server's writes go through `Connection.write`, which times each 64 KiB: a
   new way to answer must use it.
-- Left: the runtime's `sys.rs` and `fiber.rs`. `fs.rs` and `process.rs` were
+- 27 December: a text read (`File.read`, `readLine`, `readAt`, the standard
+  input) of bytes that each look like the start of a character wrote past its
+  buffer, as far as the file went. A first reading of `fs.rs` had missed it.
+  `text_end` now ends every such loop within three bytes; the same loop of
+  `process.rs` ended the program. Releases before this one have the fault.
+- Left: the runtime's `fiber.rs`; `sys.rs` was read. `fs.rs` and `process.rs` were
   read, Windows included: a new way to start a program there goes through
   `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
   Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`

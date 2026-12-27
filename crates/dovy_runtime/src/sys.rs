@@ -335,8 +335,14 @@ mod imp {
         if p as isize == -1 {
             return core::ptr::null_mut();
         }
-        // SAFETY: the first page belongs to the mapping just made.
-        unsafe { mprotect(p, GUARD, PROT_NONE) };
+        // SAFETY: the first page belongs to the mapping just made. A stack
+        // with no guard (the system has a limit of mappings) is no stack.
+        unsafe {
+            if mprotect(p, GUARD, PROT_NONE) != 0 {
+                munmap(p, size);
+                return core::ptr::null_mut();
+            }
+        }
         p.cast()
     }
 
@@ -1567,8 +1573,14 @@ mod imp {
         let p = unsafe { VirtualAlloc(core::ptr::null_mut(), size, MEM_COMMIT_RESERVE, PAGE_READWRITE) };
         if !p.is_null() {
             let mut old = 0;
-            // SAFETY: the first page belongs to the allocation just made.
-            unsafe { VirtualProtect(p, GUARD, PAGE_NOACCESS, &mut old) };
+            // SAFETY: the first page belongs to the allocation just made. A
+            // stack with no guard is no stack.
+            unsafe {
+                if VirtualProtect(p, GUARD, PAGE_NOACCESS, &mut old) == 0 {
+                    VirtualFree(p, 0, MEM_RELEASE);
+                    return core::ptr::null_mut();
+                }
+            }
         }
         p.cast()
     }
