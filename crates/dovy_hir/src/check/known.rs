@@ -43,20 +43,21 @@ impl BodyCk<'_> {
             ExprKind::Unary(UnOp::Not, a) => self.sets_of(a, !positive),
             ExprKind::Binary(op, a, b) => {
                 // `x < 5`, or `5 > x` turned around.
-                let (place, n, op) = match (self.counted_place(a), self.constant(b), self.constant(a), self.counted_place(b)) {
-                    (Some(p), Some(n), _, _) => (p, n, op),
-                    (_, _, Some(n), Some(p)) => {
-                        let turned = match op {
-                            BinOp::Lt => BinOp::Gt,
-                            BinOp::Le => BinOp::Ge,
-                            BinOp::Gt => BinOp::Lt,
-                            BinOp::Ge => BinOp::Le,
-                            other => other,
-                        };
-                        (p, n, turned)
-                    }
-                    _ => return Vec::new(),
-                };
+                let (place, n, op) =
+                    match (self.counted_place(a), self.constant(b), self.constant(a), self.counted_place(b)) {
+                        (Some(p), Some(n), _, _) => (p, n, op),
+                        (_, _, Some(n), Some(p)) => {
+                            let turned = match op {
+                                BinOp::Lt => BinOp::Gt,
+                                BinOp::Le => BinOp::Ge,
+                                BinOp::Gt => BinOp::Lt,
+                                BinOp::Ge => BinOp::Le,
+                                other => other,
+                            };
+                            (p, n, turned)
+                        }
+                        _ => return Vec::new(),
+                    };
                 let set = match op {
                     BinOp::Lt => Set::between(LEAST, n - 1),
                     BinOp::Le => Set::between(LEAST, n),
@@ -191,8 +192,10 @@ impl BodyCk<'_> {
         let tmp = self.temp(ty);
         let test = self.test_of(tmp, ty, &cond.set, cond.subject, range);
         let read = self.read_subject(tmp, ty, cond.subject, range);
-        let text = format!("this is not {} `{}`, which meets `{}`: {what} is ", article(&cond.name), cond.name, cond.text);
-        let message = self.alloc(ExprKind::Interp(vec![InterpPart::Text(text), InterpPart::Expr(read)]), Ty::Str, range);
+        let text =
+            format!("this is not {} `{}`, which meets `{}`: {what} is ", article(&cond.name), cond.name, cond.text);
+        let message =
+            self.alloc(ExprKind::Interp(vec![InterpPart::Text(text), InterpPart::Expr(read)]), Ty::Str, range);
         let check = self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range);
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
         let stmts = vec![Stmt::Let { local: tmp, init: Some(value) }, Stmt::Expr(check)];

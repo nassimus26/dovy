@@ -6014,8 +6014,10 @@ impl<'a> BodyCk<'a> {
                     .find(|i| self.cx.hir.param_conds.contains_key(&(f, *i)))
                 {
                     let c = self.cx.hir.param_conds[&(f, i)];
-                    let (pname, cname) =
-                        (self.cx.hir.funcs[f.0 as usize].params[i].name.clone(), self.cx.hir.conds[c as usize].name.clone());
+                    let (pname, cname) = (
+                        self.cx.hir.funcs[f.0 as usize].params[i].name.clone(),
+                        self.cx.hir.conds[c as usize].name.clone(),
+                    );
                     self.error_help(
                         range,
                         format!(

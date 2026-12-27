@@ -908,7 +908,12 @@ impl Cx {
         let (subject, set) = match read(&expr) {
             Ok(found) => found,
             Err(range) => {
-                self.error(file, range, format!("this part of the condition of `{name}` is not read yet"), Some(UNREAD.into()));
+                self.error(
+                    file,
+                    range,
+                    format!("this part of the condition of `{name}` is not read yet"),
+                    Some(UNREAD.into()),
+                );
                 return inherited;
             }
         };
@@ -2217,7 +2222,15 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             }
             let generics = type_params(&mut cx, file, &decl);
             let id = cx.aliases.len();
-            cx.aliases.push(Alias { name: name.clone(), file, node: decl.clone(), generics, ty: None, busy: false, cond: None });
+            cx.aliases.push(Alias {
+                name: name.clone(),
+                file,
+                node: decl.clone(),
+                generics,
+                ty: None,
+                busy: false,
+                cond: None,
+            });
             cx.insert_item(file, name, Item::Alias(id));
         }
     }
