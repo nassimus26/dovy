@@ -83,6 +83,9 @@ internal class Manifest(pub name: String) {
     // `[modules]` (12.3): each module, a package of the project with its
     // sub-packages, and the packages of the project it may import.
     pub var modules: List<(String, List<String>)> = []
+    // `[lints] unproved-condition` (chapter 32.8): what is made of a
+    // condition that is checked at run time, "allow", "warn" or "deny".
+    pub var unproved: String = "allow"
     // `[test.recursive-comparison]` (19.3): what every
     // `usingRecursiveComparison()` of the project's tests starts with, as
     // the arguments of the prelude's `__comparedAs`; empty without one.
@@ -951,6 +954,20 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                 list.add(stringOf(x) ?? return Err("[modules] ${f.key} lists names as strings"))
             }
             m.modules.add((f.key, list))
+        }
+    }
+    let lints = memberOf(table, "lints")
+    if lints != null {
+        let t = tableOf(lints) ?? return Err("[lints] must be a table of lints, like `unproved-condition = \"deny\"`")
+        for f in sortedMembers(t) {
+            if f.key != "unproved-condition" {
+                return Err("[lints]: unknown lint `${f.key}`; [lints] takes `unproved-condition`")
+            }
+            let level = stringOf(f.value) ?? ""
+            if not ["allow", "warn", "deny"].contains(level) {
+                return Err("[lints] unproved-condition = ${shown(f.value)}: write \"allow\", \"warn\" or \"deny\"")
+            }
+            m.unproved = level
         }
     }
     m.dependencies = depsOf(table, "dependencies", dir, m.registries)?

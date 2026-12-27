@@ -655,6 +655,10 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             known_features: Some(dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
             modules: p.manifest.modules.clone(),
+            unproved: match p.manifest.unproved {
+                dovy_pkg::manifest::Lint::Allow => None,
+                lint => Some(lint == dovy_pkg::manifest::Lint::Deny),
+            },
             native: crate::python::native_choices(&graph, i),
         });
     }
@@ -829,6 +833,8 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             known_features: (i > 0).then(|| dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
             modules: p.manifest.modules.clone(),
+            // Nor does a single file have a manifest that sets lints.
+            unproved: None,
             native: crate::python::native_choices(&graph, i),
         });
     }

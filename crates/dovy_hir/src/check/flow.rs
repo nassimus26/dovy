@@ -27,7 +27,7 @@ use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
 use crate::contracts::{Clause, Named};
-use crate::facts_report;
+use crate::facts_report::{self, Listed};
 use crate::{
     AdtKind, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind,
     Stmt, Ty, UnOp,
@@ -210,7 +210,7 @@ pub(super) struct Flow<'c, 'a> {
     asks_callers: bool,
     waiting: callers::Waiting,
     /// Where the last clause stands in the listing.
-    listed: Option<usize>,
+    listed: Listed,
 }
 
 /// Settles every value of the body that must meet a condition.
@@ -223,7 +223,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let mut tests = tested::Tests::of(ck);
     let asked = !asks.is_empty()
         || contracts
-        || facts_report::asked()
+        || ck.reports()
         || !turns.is_empty()
         || (facts_report::of_checks() && can_fail(ck));
     // With nothing else to prove, only what a test could be settled by is
@@ -268,7 +268,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         turns,
         asks_callers,
         waiting: callers::Waiting::new(),
-        listed: None,
+        listed: Listed::default(),
     };
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
@@ -294,9 +294,9 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let mut left = flow.asks;
     for value in order {
         for a in left.remove(&value).unwrap_or_default() {
-            if facts_report::asked() {
+            if ck.reports() {
                 let cond = &ck.cx.hir.conds[a.cond as usize];
-                facts_report::record(ck.entry(ck.range(a.value), &cond.name, cond.text.clone(), false, Vec::new()));
+                ck.tell(ck.entry("type", ck.range(a.value), &cond.name, cond.text.clone(), false, Vec::new()));
             }
             if !a.written && !ck.cx.hir.conds[a.cond as usize].opaque.is_empty() {
                 ck.not_met(a.value, a.cond);
@@ -307,8 +307,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
     }
     // So is a change in place, which cannot be checked once it is made.
     for (e, c) in unread {
-        if let Some((l, func)) = receiver_of(ck, e) {
-            ck.may_break(e, func, l, c, true);
+        if let Some((r, func)) = receiver_of(ck, e) {
+            ck.may_break(e, func, r, c, true);
         }
     }
     ck.check_the_rest();
@@ -350,24 +350,22 @@ const COUNTED: [&str; 8] = [
     "List.clear",
 ];
 
-/// The variable a call is made on, and the function called.
-fn receiver_of(ck: &BodyCk, e: ExprId) -> Option<(LocalId, FuncId)> {
+/// What a call is made on, and the function called.
+fn receiver_of(ck: &BodyCk, e: ExprId) -> Option<(ExprId, FuncId)> {
     match *ck.kind(e) {
-        ExprKind::Call { func, receiver: Some(r), .. } => match *ck.kind(r) {
-            ExprKind::Local(l) => Some((l, func)),
-            _ => None,
-        },
+        ExprKind::Call { func, receiver: Some(r), .. } => Some((r, func)),
         _ => None,
     }
 }
 
-/// The changes in place of the variables whose types have a condition
+/// The changes in place of the variables and fields whose types have a condition
 /// (32.2). An `inout` parameter of the same type checks each write itself.
 /// An operation of a list is to be proved, and is given back. Every other
 /// one is an error.
 fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
     let mut turns = HashMap::new();
-    if ck.cx.hir.param_conds.is_empty() && !ck.met.iter().any(|m| ck.body.locals[m.0.0 as usize].mutable) {
+    let none = ck.cx.hir.param_conds.is_empty() && !ck.cx.hir.field_conds;
+    if none && !ck.met.iter().any(|m| ck.body.locals[m.0.0 as usize].mutable) {
         return turns;
     }
     let (mut broken, mut unasked) = (Vec::new(), Vec::new());
@@ -381,26 +379,21 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                         continue;
                     }
                     let asked = ck.cx.hir.param_conds.get(&(func, i)).copied();
-                    let root = root_of(ck, a);
-                    let held = root.and_then(|l| ck.kept_cond(l));
-                    let whole = matches!(ck.kind(a), ExprKind::Local(_));
-                    if (asked, held) != (None, None) && !(whole && asked == held) {
-                        broken.push((e, func, a, root, held, asked));
+                    let held = ck.assigned_cond(a);
+                    if asked != held {
+                        broken.push((e, func, a, held, asked));
                     }
                 }
                 if let &Some(r) = receiver
-                    && let Some(l) = root_of(ck, r)
-                    && let Some(c) = ck.kept_cond(l)
+                    && let Some(c) = ck.assigned_cond(r)
                     && changes_receiver(ck, func)
                 {
-                    let whole = matches!(ck.kind(r), ExprKind::Local(_));
-                    if whole
-                        && ck.cx.hir.conds[c as usize].opaque.is_empty()
+                    if ck.cx.hir.conds[c as usize].opaque.is_empty()
                         && COUNTED.contains(&ck.cx.hir.funcs[func.0 as usize].name.as_str())
                     {
                         turns.insert(e, c);
                     } else {
-                        broken.push((e, func, r, Some(l), Some(c), None));
+                        broken.push((e, func, r, Some(c), None));
                     }
                 }
             }
@@ -411,9 +404,10 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                         Stmt::CompoundAssign { target, .. } => (*target, None),
                         _ => continue,
                     };
-                    if let Some(c) = root_of(ck, target).and_then(|l| ck.kept_cond(l)) {
+                    if let Some(c) = ck.assigned_cond(target) {
                         let held = |a: &super::known::Ask| Some(a.value) == value && a.cond == c;
                         let never = value.is_some_and(|v| matches!(ck.ty(v), Ty::Error | Ty::Never));
+                        let never = never || value.is_some_and(|v| ck.meets_already(v, c));
                         if !never && !ck.asks.iter().any(held) {
                             unasked.push((target, c));
                         }
@@ -422,14 +416,20 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
             }
             _ => {}
         }
+        for (part, c) in ck.asked_parts(ck.kind(e)) {
+            let never = matches!(ck.ty(part), Ty::Error | Ty::Never);
+            if !never && !ck.asks.iter().any(|a| a.value == part && a.cond == c) {
+                unasked.push((part, c));
+            }
+        }
     }
     for (target, c) in unasked {
         ck.not_checked(target, c);
     }
-    for (e, func, a, root, held, asked) in broken {
-        match (root, held, asked) {
-            (Some(l), Some(c), _) => ck.may_break(e, func, l, c, false),
-            (_, _, Some(c)) => ck.not_declared(a, c),
+    for (e, func, a, held, asked) in broken {
+        match (held, asked) {
+            (Some(c), _) => ck.may_break(e, func, a, c, false),
+            (_, Some(c)) => ck.not_declared(a, c),
             _ => {}
         }
     }
@@ -597,6 +597,11 @@ impl Flow<'_, '_> {
     /// The number of the place `key`, a new one with what its type says
     /// when it was not seen before.
     fn place(&mut self, key: Key, least: i128, most: i128) -> usize {
+        self.place_with(key, least, most, None)
+    }
+
+    /// The place `key`; `cond` is the condition of the type of a field.
+    fn place_with(&mut self, key: Key, least: i128, most: i128, cond: Option<u32>) -> usize {
         if !matches!(key, Key::Value(_) | Key::Old(..))
             && let Some(at) = self.places.iter().position(|p| p.key == key)
         {
@@ -604,7 +609,7 @@ impl Flow<'_, '_> {
         }
         // For the tests alone, the ends of a whole `Int` settle nothing.
         let settles = self.tests.near.is_none() || least != i128::from(i64::MIN);
-        self.add_place(key, None, |at| {
+        self.add_place(key, None, cond, |at| {
             if !settles {
                 return Vec::new();
             }
@@ -616,7 +621,13 @@ impl Flow<'_, '_> {
     }
 
     /// A new place, with what its type says of it.
-    fn add_place(&mut self, key: Key, float: Option<FloatTy>, by_type: impl Fn(&Linear) -> Vec<Form>) -> usize {
+    fn add_place(
+        &mut self,
+        key: Key,
+        float: Option<FloatTy>,
+        cond: Option<u32>,
+        by_type: impl Fn(&Linear) -> Vec<Form>,
+    ) -> usize {
         let mutable = |l: &LocalId| self.ck.body.locals[l.0 as usize].mutable;
         let fixed = match &key {
             Key::Null(l) | Key::Flag(l) => !mutable(l),
@@ -633,8 +644,11 @@ impl Flow<'_, '_> {
         let held = match &key {
             Key::Local(l) => self.ck.kept_cond(*l).map(|c| (c, [Subject::It; 2], at.clone())),
             Key::Count(l) => self.ck.kept_cond(*l).map(|c| (c, [Subject::Count, Subject::Bytes], at.clone())),
-            Key::Low(l, path) if path.is_empty() => {
-                self.ck.kept_cond(*l).map(|c| (c, [Subject::Float; 2], Linear::place(self.places.len() - 1)))
+            Key::Field(..) => cond.map(|c| (c, [Subject::It; 2], at.clone())),
+            Key::FieldCount(..) => cond.map(|c| (c, [Subject::Count, Subject::Bytes], at.clone())),
+            Key::Low(l, path) => {
+                let c = if path.is_empty() { self.ck.kept_cond(*l) } else { cond };
+                c.map(|c| (c, [Subject::Float; 2], Linear::place(self.places.len() - 1)))
             }
             _ => None,
         };
@@ -654,13 +668,19 @@ impl Flow<'_, '_> {
     }
 
     fn place_typed(&mut self, key: Key, ty: Ty) -> usize {
+        self.place_held(key, ty, None)
+    }
+
+    /// The same of a field whose type has the condition `cond`, if it has
+    /// one.
+    fn place_held(&mut self, key: Key, ty: Ty, cond: Option<u32>) -> usize {
         if let Some(t) = self.float(ty) {
-            return self.float_place(key, t).terms[0].0;
+            return self.float_place(key, t, cond).terms[0].0;
         }
         match ty {
-            Ty::Int(t) => self.place(key, t.min(), t.max()),
+            Ty::Int(t) => self.place_with(key, t.min(), t.max(), cond),
             // A count is an `Int`.
-            _ => self.place(key, 0, i64::MAX.into()),
+            _ => self.place_with(key, 0, i64::MAX.into(), cond),
         }
     }
 
@@ -723,11 +743,9 @@ impl Flow<'_, '_> {
         if !self.tests.follows(l) || !self.is_place(l) {
             return None;
         }
-        let p = if count {
-            self.place(Key::FieldCount(l, path), 0, i64::MAX.into())
-        } else {
-            self.place_typed(Key::Field(l, path), ty)
-        };
+        let cond = self.ck.assigned_cond(e);
+        let key = if count { Key::FieldCount(l, path) } else { Key::Field(l, path) };
+        let p = self.place_held(key, ty, cond);
         self.places[p].seen.get_or_insert(e);
         Some(Linear::place(p))
     }
@@ -1022,8 +1040,12 @@ impl Flow<'_, '_> {
         self.opaque.given.remove(&e);
         let mut v = self.computed(e);
         self.note_value(e);
-        if let ExprKind::Call { func, .. } = self.ck.kind(e)
-            && let Some(&c) = self.ck.cx.hir.ret_conds.get(func)
+        let held = match self.ck.kind(e) {
+            ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
+            ExprKind::Field { .. } => self.ck.assigned_cond(e),
+            _ => None,
+        };
+        if let Some(c) = held
             && !self.ck.cx.hir.conds[c as usize].opaque.is_empty()
         {
             let ty = self.ck.ty(e);
@@ -1118,6 +1140,9 @@ impl Flow<'_, '_> {
                 let ensures = self.ck.has_clause(func, true);
                 let given = if ensures { self.fields_given(func, &args) } else { Vec::new() };
                 let mut v = self.values(&parts);
+                if on_list && v[0].is_none() && matches!(self.member(func), "get" | "set" | "count") {
+                    v[0] = self.count_at(parts[0]);
+                }
                 self.constructed(e, func, &args, &v[parts.len() - args.len()..]);
                 if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
                     self.index(e, v[0].clone(), v[1].clone());
@@ -1399,8 +1424,8 @@ impl Flow<'_, '_> {
         // Read more than once, it is proved where every reading is.
         *self.proofs.entry(e).or_insert(true) &= proved;
         // What needs no fact, as `n / 2`, is not listed.
-        if facts_report::asked() && proof.is_none_or(|p| !p.used.is_empty()) {
-            let (_, facts) = self.reasons(goal.as_ref());
+        if self.ck.reports() && proof.is_none_or(|p| !p.used.is_empty()) {
+            let (_, facts, limit) = self.reasons(goal.as_ref());
             let needs = match &goal {
                 None => words.into(),
                 // The half that is missing, not both ends of a type.
@@ -1410,10 +1435,8 @@ impl Flow<'_, '_> {
                 }
                 Some(f) => self.shown(f),
             };
-            let mut entry = self.ck.entry(self.ck.range(e), "", needs, proved, facts);
-            entry.kind = kind;
-            entry.limit = self.limit_of(goal.as_ref());
-            self.listed = facts_report::record(entry);
+            let entry = self.ck.entry(kind, self.ck.range(e), "", needs, proved, facts);
+            self.listed = self.ck.tell(facts_report::Entry { limit, ..entry });
         }
         if !proved {
             let left = self.left_to_callers(goal.as_ref());
@@ -1780,7 +1803,7 @@ impl Flow<'_, '_> {
         let said = if opaque { self.opaque_asked(ask.cond, given, what.as_ref()) } else { Vec::new() };
         let known = !self.st.live || said.iter().all(|g| g.as_ref().is_some_and(|g| self.st.knows(g)));
         let proved = decided && known;
-        if self.trying == 0 && facts_report::asked() {
+        if self.trying == 0 && self.ck.reports() {
             self.listed = self.list(ask, goal.as_ref().filter(|_| numeric), &said, proved);
         }
         let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g));
@@ -1807,9 +1830,16 @@ impl Flow<'_, '_> {
         (what.filter(|_| !never), !never)
     }
 
+    /// The count of the list `e` as it is now, or a place of its own for a
+    /// `var` field of a class: what its type says, and nothing more.
+    fn count_at(&mut self, e: ExprId) -> Option<Linear> {
+        let at = self.count_of(e);
+        at.or_else(|| self.ck.assigned_cond(e).map(|_| self.unnamed(e, self.ck.ty(e))))
+    }
+
     /// Whether the list `e` is known to have an element.
     fn has_one(&mut self, e: ExprId) -> bool {
-        let at = self.count_of(e);
+        let at = self.count_at(e);
         at.and_then(|at| Linear::constant(1).at_most(&at, 0)).is_some_and(|f| self.st.facts.prove(&f).proved)
     }
 
@@ -1827,24 +1857,22 @@ impl Flow<'_, '_> {
     /// count moves by `moved` or becomes 0: it still meets it, or this is
     /// an error, since a check would come after the change.
     fn keeps(&mut self, e: ExprId, c: u32, moved: Option<i128>, cleared: bool) {
-        let Some((l, func)) = receiver_of(self.ck, e) else { return };
-        let ty = self.ck.body.locals[l.0 as usize].ty;
+        let Some((r, func)) = receiver_of(self.ck, e) else { return };
         let after = match moved {
             _ if cleared => Some(Linear::constant(0)),
-            Some(by) => self.read(l, ty).and_then(|at| at.plus(&Linear::constant(by))),
+            Some(by) => self.count_at(r).and_then(|at| at.plus(&Linear::constant(by))),
             None => None,
         };
         let goal = after.and_then(|a| self.asked(c, &a));
         let proved = !self.st.live || goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
-        if facts_report::asked() {
-            let (_, facts) = self.reasons(goal.as_ref());
+        if self.ck.reports() {
+            let (_, facts, limit) = self.reasons(goal.as_ref());
             let cond = &self.ck.cx.hir.conds[c as usize];
-            let mut entry = self.ck.entry(self.ck.range(e), &cond.name, cond.text.clone(), proved, facts);
-            entry.limit = self.limit_of(goal.as_ref());
-            facts_report::record(entry);
+            let entry = self.ck.entry("type", self.ck.range(e), &cond.name, cond.text.clone(), proved, facts);
+            self.ck.tell(facts_report::Entry { limit, ..entry });
         }
         if !proved {
-            self.ck.may_break(e, func, l, c, true);
+            self.ck.may_break(e, func, r, c, true);
         }
     }
 
@@ -1855,8 +1883,7 @@ impl Flow<'_, '_> {
         let at = Linear::place(self.place_typed(Key::Value(Unnamed::At(e)), ty));
         let held = match self.ck.kind(e) {
             ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
-            ExprKind::Local(l) => self.ck.kept_cond(*l),
-            _ => None,
+            _ => self.ck.assigned_cond(e),
         };
         if let Some(c) = held
             && matches!(self.ck.cx.hir.conds[c as usize].subject, Subject::Count | Subject::Bytes) == count
@@ -2122,16 +2149,14 @@ impl Flow<'_, '_> {
     ) -> bool {
         let opaque = goal.as_ref().filter(|g| is_opaque(g));
         let proved = goal.as_ref().is_some_and(|g| self.st.knows(g));
-        if self.trying == 0 && facts_report::asked() {
-            let (proved, facts) = match opaque {
-                Some(g) => (proved, self.said_of(g)),
+        if self.trying == 0 && self.ck.reports() {
+            let (proved, facts, limit) = match opaque {
+                Some(g) => (proved, self.said_of(g), ""),
                 None => self.reasons(goal.as_ref()),
             };
-            let mut entry = self.ck.entry(range, "", c.text.clone(), proved, facts);
-            entry.label = label.to_string();
-            entry.kind = if label.is_empty() { "requires" } else { "ensures" };
-            entry.limit = self.limit_of(goal.as_ref());
-            self.listed = facts_report::record(entry);
+            let kind = if label.is_empty() { "requires" } else { "ensures" };
+            let entry = self.ck.entry(kind, range, "", c.text.clone(), proved, facts);
+            self.listed = self.ck.tell(facts_report::Entry { label: label.to_string(), limit, ..entry });
         }
         if proved {
             return true;
@@ -2229,25 +2254,22 @@ impl Flow<'_, '_> {
     // ------------------------------------------------------------- listing
 
     /// The entry of `ask` in `dovy check --facts` (32.12).
-    fn list(&self, ask: Ask, goal: Option<&Form>, said: &[Option<Form>], proved: bool) -> Option<usize> {
-        let mut facts = goal.map_or(Vec::new(), |g| self.reasons(Some(g)).1);
+    fn list(&mut self, ask: Ask, goal: Option<&Form>, said: &[Option<Form>], proved: bool) -> Listed {
+        let (_, mut facts, limit) = self.reasons(goal);
         facts.extend(said.iter().flatten().flat_map(|g| self.said_of(g)));
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
-        let mut entry = self.ck.entry(self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
-        entry.limit = self.limit_of(goal);
-        facts_report::record(entry)
-    }
-
-    /// The limit that stopped the proof of `goal`, or empty.
-    fn limit_of(&self, goal: Option<&Form>) -> &'static str {
-        goal.map_or("", |g| self.st.facts.prove(g).limit)
+        let entry = self.ck.entry("type", self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
+        self.ck.tell(facts_report::Entry { limit, ..entry })
     }
 
     /// Whether `goal` is proved, with the facts of the proof, or those
-    /// that are known where there is none, and where each was learned.
-    fn reasons(&self, goal: Option<&Form>) -> (bool, Vec<(String, u32)>) {
+    /// that are known where there is none, and where each was learned; then
+    /// the limit that stopped the proof, empty when none did.
+    fn reasons(&self, goal: Option<&Form>) -> (bool, Vec<(String, u32)>, &'static str) {
         let facts = &self.st.facts;
-        let proof = goal.map(|g| facts.prove(g)).filter(|p| p.proved);
+        let proof = goal.map(|g| facts.prove(g));
+        let limit = proof.as_ref().map_or("", |p| p.limit);
+        let proof = proof.filter(|p| p.proved);
         let shown: Vec<&Rc<Fact>> = match (&proof, goal) {
             (Some(p), _) => p.used.iter().map(|&n| &facts.list[n]).collect(),
             (None, Some(g)) => {
@@ -2275,7 +2297,7 @@ impl Flow<'_, '_> {
                 said.push(line);
             }
         }
-        (proof.is_some(), said)
+        (proof.is_some(), said, limit)
     }
 
     pub(super) fn shown(&self, f: &Form) -> String {
@@ -2397,7 +2419,10 @@ impl Flow<'_, '_> {
             Key::Value(Unnamed::Start) => "the start".into(),
             Key::Value(Unnamed::End) => "the end".into(),
             Key::Value(Unnamed::At(_)) if !self.places[p].named.is_empty() => self.places[p].named.clone(),
-            Key::Value(Unnamed::At(e)) => facts_report::text_at(self.ck.range(*e)),
+            Key::Value(Unnamed::At(e)) => {
+                let text = facts_report::text_at(self.ck.range(*e));
+                if self.is_list(self.ck.ty(*e)) { format!("{text}.count") } else { text }
+            }
         }
     }
 

@@ -6,7 +6,7 @@
 // (whether a callee is closed, which function a trait member is for a
 // type).
 
-import check.{Checker, Body, Expr, afterBodies, expandLate, remoteDispatch, finishWarnings, lintOpen}
+import check.{Checker, Body, Expr, afterBodies, expandLate, remoteDispatch, finishWarnings, lintOpen, unprovedConditions}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
@@ -824,7 +824,7 @@ fun settle(hir: Hir, id: Int) {
         let old = hir.adts[id].fields[j]
         if old.ty == ERROR {
             let t = hir.types.subst(hir.adts[padt].fields[j].ty, subst)
-            hir.adts[id].fields[j] = FieldDef(old.name, t, old.mutable, old.isWeak)
+            hir.adts[id].fields[j] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond)
         }
         j += 1
     }
@@ -951,6 +951,16 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         computed = known == 0 and found.count == 0
         report.errors = inOrder(report.errors)
         report.warnings = finishWarnings(ck, report.errors.count)
+        if report.errors.isEmpty {
+            let unproved = unprovedConditions(ck, texts)
+            if cx.unproved == "deny" {
+                report.errors = unproved
+            } else {
+                for p in unproved {
+                    report.warnings.add(p)
+                }
+            }
+        }
         report.hints = cx.program.hints
         if session != null and session.refuses(report.errors) {
             return report

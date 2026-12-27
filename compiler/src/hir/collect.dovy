@@ -2750,7 +2750,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var fields: List<FieldDef> = []
         for f in t.fields {
             let fty = if f.ty.kind == TypeKind.Error then f.ty else program.types.subst(f.ty, binds)
-            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak))
+            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak, f.cond))
         }
         traitStates[id] = foundAt
         traitStateRefs[id] = tr
@@ -2904,7 +2904,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var fields: List<FieldDef> = []
         for f in pdef.fields {
             let fty = if f.ty.kind == TypeKind.Error then f.ty else program.types.subst(f.ty, binds)
-            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak))
+            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak, f.cond))
         }
         def.fields = fields
         def.parent = ty
@@ -2980,7 +2980,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 stateFields.add(f.name)
                 names[f.name] = Member(FIELD, fields.count)
-                fields.add(FieldDef(f.name, f.ty, f.mutable or kind == AdtKind.Value, f.isWeak))
+                fields.add(FieldDef(f.name, f.ty, f.mutable or kind == AdtKind.Value, f.isWeak, f.cond))
             }
         }
         // The constructor takes the header's fields.
@@ -2992,6 +2992,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // The members marked `open`.
         var opened: List<String> = []
         var openedAt: List<Int> = []
+        let plain = not madeByAnnotation(tree, node)
+        var fieldParams: List<Int> = []
         let header = tree.child(node, Kind.HEADER)
         if header >= 0 {
             for f in tree.nodes(header) {
@@ -3009,7 +3011,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 let written = writtenType(tree, f)
                 var ty = ERROR
-                if written >= 0 {
+                var cond = -1
+                if written >= 0 and plain and not madeByAnnotation(tree, f) {
+                    ty = self.resolveWithCond(file, tree, written, id)
+                    cond = condFound
+                } else if written >= 0 {
                     ty = self.resolveType(file, tree, written, id)
                 } else {
                     problem(file, tree, at, "the field `$name` needs a type: `$name: Type`")
@@ -3022,6 +3028,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if initializer(tree, f) >= 0 {
                     fallback = addFunc(FuncDef("${def.name}.$name\$default", FuncKind.Free, [], ty, scope))
                     argExprs[fallback] = Spot(file, tree, initializer(tree, f))
+                }
+                if cond >= 0 {
+                    fieldParams.add(params.count)
+                    fieldParams.add(cond)
+                    // A default gives a value that meets the condition.
+                    if fallback >= 0 {
+                        program.retConds[fallback] = cond
+                    }
                 }
                 params.add(Param(name, ty, fallback, false, false, false))
                 // Named like an inherited field: passed on to the
@@ -3045,7 +3059,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 self.note(file, tree, f, ON_FIELD, id, fields.count, "Field")
                 names[name] = Member(FIELD, fields.count)
-                fields.add(FieldDef(name, ty, kind == AdtKind.Value or tree.token(f, Kind.VAR_KW) >= 0, false))
+                fields.add(FieldDef(name, ty, kind == AdtKind.Value or tree.token(f, Kind.VAR_KW) >= 0, false, cond))
+                program.fieldConds = program.fieldConds or cond >= 0
             }
         }
         var variants: List<VariantDef> = []
@@ -3277,8 +3292,17 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     let written = writtenType(tree, m)
                     // Without a written type, it is found when the
                     // constructor is checked.
-                    let ty = if written >= 0 then self.resolveType(file, tree, written, id) else ERROR
                     let isWeak = mods >= 0 and tree.token(mods, Kind.WEAK_KW) >= 0
+                    let conditioned = plain and not isWeak and not madeByAnnotation(tree, m)
+                    var ty = ERROR
+                    var cond = -1
+                    if written >= 0 and conditioned {
+                        ty = self.resolveWithCond(file, tree, written, id)
+                        cond = condFound
+                        program.fieldConds = program.fieldConds or cond >= 0
+                    } else if written >= 0 {
+                        ty = self.resolveType(file, tree, written, id)
+                    }
                     let mutable = tree.token(m, Kind.VAR_KW) >= 0
                     if isWeak and not weakFieldOk(ty, mutable) {
                         problem(file, tree, at, "a `weak` field is a `var` holding a class reference that may be null", "declare it `weak var $name: Type?`, with a class for `Type`")
@@ -3286,7 +3310,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     restrict(&vis, name, tree, m)
                     self.note(file, tree, m, ON_FIELD, id, fields.count, "Field")
                     names[name] = Member(FIELD, fields.count)
-                    fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak))
+                    fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak, cond))
                 }
             }
         }
@@ -3357,6 +3381,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let ctor = FuncDef(def.name, FuncKind.Ctor, params, selfOf(id), scope)
             ctor.owner = id
             def.ctor = addFunc(ctor)
+            for k in 0..<fieldParams.count / 2 {
+                program.paramConds[def.ctor * 4096 + fieldParams[2 * k]] = fieldParams[2 * k + 1]
+            }
         }
         scope = []
     }
@@ -4297,7 +4324,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             // subclass and gives its fields.
             let init = FuncDef(def.name, FuncKind.Ctor, program.funcs[def.ctor].params, selfOf(state), def.generics)
             init.owner = p
-            addFunc(init)
+            let made = addFunc(init)
+            // It asks of its arguments what the constructor does (32.2).
+            for i in 0..<init.params.count {
+                let c = program.paramConds[def.ctor * 4096 + i]
+                if c != null {
+                    program.paramConds[made * 4096 + i] = c
+                }
+            }
         }
     }
 
@@ -4799,7 +4833,7 @@ internal fun Collector.inlineAdt(ty: Type): Int {
 // `f`, with the error type when its type is a declared type or nullable.
 fun brokenField(f: FieldDef): FieldDef {
     if f.ty.kind == TypeKind.Adt or f.ty.kind == TypeKind.Nullable {
-        return FieldDef(f.name, ERROR, f.mutable, f.isWeak)
+        return FieldDef(f.name, ERROR, f.mutable, f.isWeak, f.cond)
     }
     return f
 }

@@ -132,6 +132,8 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>, sq
                 layout.targetOs = parts[0]
                 layout.targetArch = parts[1]
             }
+        } else if line.startsWith("unproved ") {
+            layout.unproved = line.drop(9)
         } else if line.startsWith("runtime ") {
             layout.runtime = line.drop(8)
         } else if line.startsWith("file ") {

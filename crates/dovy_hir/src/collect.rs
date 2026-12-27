@@ -189,6 +189,10 @@ pub(crate) enum Progress {
 pub(crate) struct Cx {
     pub hir: Hir,
     pub diags: Vec<Diagnostic>,
+    /// [`crate::ProjectScope::unproved`] of the project checked, and what
+    /// was not proved, with the function it is in, when it is asked for.
+    pub unproved_lint: Option<bool>,
+    pub unproved: Vec<(FuncId, crate::facts_report::Entry)>,
     /// The packages, their top-level names and each file's imports.
     pub pkgs: crate::packages::Packages,
     pub members: Vec<HashMap<String, Member>>,
@@ -2053,6 +2057,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     let mut cx = Cx {
         hir: Hir { tys, declared, ..Hir::default() },
         incr: Default::default(),
+        unproved_lint: None,
+        unproved: Vec::new(),
         callers: Default::default(),
         unread_clauses: Vec::new(),
         fields_known: false,
@@ -2879,7 +2885,7 @@ fn builtin_result(cx: &mut Cx) {
     }
     let variant = |name: &str, field: &str, p: ParamId| VariantDef {
         name: name.into(),
-        fields: vec![FieldDef { name: field.into(), ty: Ty::Param(p), mutable: true, weak: false }],
+        fields: vec![FieldDef { name: field.into(), ty: Ty::Param(p), mutable: true, weak: false, cond: None }],
         named: true,
     };
     cx.hir.adts.push(AdtDef {
@@ -4483,6 +4489,16 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
             fields.push(FieldDef { mutable: f.mutable || kind == AdtKind::Value, ..f });
         }
     }
+    let conditioned = |f: &SyntaxNode| !crate::conds::made(node) && !crate::conds::made(f);
+    let mut param_conds: Vec<(usize, u32)> = Vec::new();
+    // A default gives a value that meets the condition (32.2).
+    let keep = |cx: &mut Cx, i: usize, cond: Option<u32>, default: Option<FuncId>, to: &mut Vec<(usize, u32)>| {
+        let Some(c) = cond else { return };
+        to.push((i, c));
+        if let Some(d) = default {
+            cx.hir.ret_conds.insert(d, c);
+        }
+    };
     if let Some(header) = child(node, HEADER) {
         for f in header.children().filter(|n| n.kind() == FIELD) {
             let Some((fname, frange)) = name_of(&f) else { continue };
@@ -4495,11 +4511,12 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     Some("they are mutable exactly when the binding holding the value is `var`".into()),
                 );
             }
-            let ty = match written_type(&f) {
-                Some(t) => cx.resolve_type(file, &t, Some(id)),
+            let (ty, cond) = match written_type(&f) {
+                Some(t) if !conditioned(&f) => (cx.resolve_type(file, &t, Some(id)), None),
+                Some(t) => cx.resolve_with_cond(file, &t, Some(id)),
                 None => {
                     cx.error(file, frange, format!("the field `{fname}` needs a type: `{fname}: Type`"), None);
-                    Ty::Error
+                    (Ty::Error, None)
                 }
             };
             if names.contains_key(&fname) && !state_fields.contains(&fname) {
@@ -4523,11 +4540,14 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     );
                 }
                 let default = initializer(&f).map(|expr| add_default(cx, file, &adt_name, &fname, ty, expr));
+                keep(cx, params.len(), cond, default, &mut param_conds);
                 params.push(Param { name: fname, ty, default, inout: false, lazy: false, variadic: false });
                 continue;
             }
             field_ranges.insert(fname.clone(), frange);
             let default = initializer(&f).map(|expr| add_default(cx, file, &adt_name, &fname, ty, expr));
+            keep(cx, params.len(), cond, default, &mut param_conds);
+            cx.hir.field_conds |= cond.is_some();
             if kind == AdtKind::Class {
                 restrict(&mut vis, &fname, &f);
             }
@@ -4538,6 +4558,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 ty,
                 mutable: kind == AdtKind::Value || var.is_some(),
                 weak: false,
+                cond,
             });
             params.push(Param { name: fname, ty, default, inout: false, lazy: false, variadic: false });
         }
@@ -4578,7 +4599,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                                 Some(t) => cx.resolve_type(file, &t, Some(id)),
                                 None => Ty::Error,
                             };
-                            vfields.push(FieldDef { name: fname, ty, mutable: true, weak: false });
+                            vfields.push(FieldDef { name: fname, ty, mutable: true, weak: false, cond: None });
                         }
                         annotations::note(cx, file, &v, Annotated::Variant(id, variants.len()), Target::Variant);
                         names.insert(vname.clone(), Member::Variant(variants.len()));
@@ -4768,11 +4789,13 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     if initializer(&m).is_none() {
                         cx.error(file, frange, format!("the field `{fname}` needs an initial value"), None);
                     }
-                    let ty = match written_type(&m) {
-                        Some(t) => cx.resolve_type(file, &t, Some(id)),
+                    let (ty, cond) = match written_type(&m) {
+                        Some(t) if weak || !conditioned(&m) => (cx.resolve_type(file, &t, Some(id)), None),
+                        Some(t) => cx.resolve_with_cond(file, &t, Some(id)),
                         // Found when the constructor is checked.
-                        None => Ty::Error,
+                        None => (Ty::Error, None),
                     };
+                    cx.hir.field_conds |= cond.is_some();
                     let mutable = token(&m, VAR_KW).is_some();
                     if weak && !weak_field_ok(cx, ty, mutable) {
                         cx.error(
@@ -4785,7 +4808,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     restrict(&mut vis, &fname, &m);
                     annotations::note(cx, file, &m, Annotated::Field(id, fields.len()), Target::Field);
                     names.insert(fname.clone(), Member::Field(fields.len()));
-                    fields.push(FieldDef { name: fname, ty, mutable, weak });
+                    fields.push(FieldDef { name: fname, ty, mutable, weak, cond });
                 }
                 INIT_BLOCK | SETTER => {}
                 // Declared with the types (4.6).
@@ -4857,6 +4880,9 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
         generics: cx.scope.clone(),
     };
     let ctor = cx.add_func(ctor, Source::Ctor { file, node: node.clone() }, RetState::Known);
+    for (i, c) in param_conds {
+        cx.hir.param_conds.insert((ctor, i), c);
+    }
     cx.hir.adts[id.0 as usize].ctor = ctor;
     cx.members[id.0 as usize] = names;
     cx.scope.clear();
@@ -4907,7 +4933,7 @@ fn lazy_field(
         (t, Some(list)) => cx.hir.app(list, vec![t]),
     };
     let field = fields.len();
-    fields.push(FieldDef { name: format!("{fname}$lazy"), ty: slot, mutable: true, weak: false });
+    fields.push(FieldDef { name: format!("{fname}$lazy"), ty: slot, mutable: true, weak: false, cond: None });
     let def = FuncDef {
         name: format!("{adt_name}.{fname}"),
         kind: FuncKind::Method { adt: id, mutates: false },
@@ -5476,7 +5502,13 @@ fn trait_header(
         }
         let default = initializer(&f).map(|expr| add_default(cx, file, &tname, &fname, ty, expr));
         cx.trait_field_vis.insert((id, fname.clone()), vis_of(&f));
-        fields.push(FieldDef { name: fname.clone(), ty, mutable: token(&f, VAR_KW).is_some(), weak: false });
+        fields.push(FieldDef {
+            name: fname.clone(),
+            ty,
+            mutable: token(&f, VAR_KW).is_some(),
+            weak: false,
+            cond: None,
+        });
         params.push(Param { name: fname, ty, default, inout: false, lazy: false, variadic: false });
         nodes.push(f);
     }

@@ -161,17 +161,77 @@ impl BodyCk<'_> {
 
     fn ask(&mut self, value: ExprId, cond: u32, written: bool) {
         let ty = self.ty(value);
-        if !matches!(ty, Ty::Error | Ty::Never) {
+        let asked = self.asks.iter().any(|a| a.value == value && a.cond == cond);
+        if !asked && !matches!(ty, Ty::Error | Ty::Never) {
             let tmp = self.temp(ty);
             self.asks.push(Ask { value, cond, tmp, written });
         }
     }
 
-    /// The condition of the variable `target`, which is assigned.
+    /// The condition the place `target` meets at every moment: a variable
+    /// that can change, or a field.
     pub(super) fn assigned_cond(&self, target: ExprId) -> Option<u32> {
         match *self.kind(target) {
             ExprKind::Local(l) => self.kept_cond(l),
+            ExprKind::Field { base, index } if self.cx.hir.field_conds => {
+                let (adt, _) = self.cx.hir.adt_of(self.ty(base))?;
+                self.cx.hir.adts[adt.0 as usize].fields.get(index)?.cond
+            }
             _ => None,
+        }
+    }
+
+    /// Whether `value` meets the condition `c` by how it is written: a
+    /// variable or a field of this type, a call that ensures it.
+    pub(super) fn meets_already(&self, value: ExprId, c: u32) -> bool {
+        match self.kind(value) {
+            ExprKind::Local(l) => self.met.contains(&(*l, c)),
+            ExprKind::Call { func, .. } => self.cx.hir.ret_conds.get(func) == Some(&c),
+            _ => self.assigned_cond(value) == Some(c),
+        }
+    }
+
+    /// The parts of a value made here that have a condition, with it: the
+    /// arguments of a call, and the fields of a new instance.
+    pub(super) fn asked_parts(&self, kind: &ExprKind) -> Vec<(ExprId, u32)> {
+        let hir = &self.cx.hir;
+        let parts: Vec<(ExprId, u32)> = match kind {
+            ExprKind::Call { func, args, .. } if !hir.param_conds.is_empty() => args
+                .iter()
+                .filter(|(i, _)| !hir.funcs[func.0 as usize].params[*i].inout)
+                .filter_map(|&(i, a)| Some((a, *hir.param_conds.get(&(*func, i))?)))
+                .collect(),
+            ExprKind::New { adt, fields } if hir.field_conds => {
+                let of = &hir.adts[adt.0 as usize].fields;
+                of.iter().zip(fields).filter_map(|(f, &e)| Some((e, f.cond?))).collect()
+            }
+            _ => return Vec::new(),
+        };
+        parts.into_iter().filter(|&(e, c)| !self.meets_already(e, c)).collect()
+    }
+
+    /// `e` is made by the compiler: its parts meet their conditions.
+    pub(super) fn hold_parts(&mut self, e: ExprId) {
+        for (part, c) in self.asked_parts(self.kind(e)) {
+            self.hold(part, c);
+        }
+    }
+
+    /// The place `e` as a message names it: nothing for a copy the compiler
+    /// made.
+    fn place_name(&self, e: ExprId) -> String {
+        match *self.kind(e) {
+            ExprKind::Local(l) => {
+                let name = &self.body.locals[l.0 as usize].name;
+                if name.starts_with('<') { String::new() } else { name.clone() }
+            }
+            ExprKind::Field { base, index } => {
+                let adt = self.cx.hir.adt_of(self.ty(base)).map(|(a, _)| a);
+                let field = adt.and_then(|a| self.cx.hir.adts[a.0 as usize].fields.get(index));
+                let (of, name) = (self.place_name(base), field.map_or("", |f| f.name.as_str()));
+                if of.is_empty() { name.to_string() } else { format!("{of}.{name}") }
+            }
+            _ => String::new(),
         }
     }
 
@@ -188,16 +248,17 @@ impl BodyCk<'_> {
         }
     }
 
-    /// A change of `l` in place could break its condition `c` (32.2).
+    /// A change of `place` in place could break its condition `c` (32.2).
     /// `tested`: a test before it could prove that it does not.
-    pub(super) fn may_break(&mut self, call: ExprId, func: FuncId, l: LocalId, c: u32, tested: bool) {
+    pub(super) fn may_break(&mut self, call: ExprId, func: FuncId, place: ExprId, c: u32, tested: bool) {
         let cond = self.cx.hir.conds[c as usize].clone();
         let name = self.cx.hir.funcs[func.0 as usize].name.clone();
-        let (by, of) = (name.rsplit('.').next().unwrap_or(&name), self.body.locals[l.0 as usize].name.clone());
+        let (by, of) = (name.rsplit('.').next().unwrap_or(&name), self.place_name(place));
+        let of = if of.is_empty() { of } else { format!(" in `{of}`") };
         let a = article(&cond.name);
         self.error_help(
             self.range(call),
-            format!("`{by}` could leave in `{of}` what is not {a} `{}`", cond.name),
+            format!("`{by}` could leave{of} what is not {a} `{}`", cond.name),
             format!(
                 "{a} `{}` meets `{}`: {}change a copy and assign it back",
                 cond.name,
@@ -286,10 +347,29 @@ impl BodyCk<'_> {
         );
     }
 
+    /// Whether what is proved and what is not is listed, or what is not is
+    /// reported (32.8).
+    pub(super) fn reports(&self) -> bool {
+        self.cx.unproved_lint.is_some() || crate::facts_report::asked()
+    }
+
+    /// Adds `entry` to the listing, and to what is not proved.
+    pub(super) fn tell(&mut self, entry: crate::facts_report::Entry) -> crate::facts_report::Listed {
+        let mut at = crate::facts_report::Listed::default();
+        if self.cx.unproved_lint.is_some() && !entry.proved {
+            at.unproved = Some(self.cx.unproved.len());
+            self.cx.unproved.push((self.func, entry.clone()));
+        }
+        at.report = crate::facts_report::record(entry);
+        at
+    }
+
     /// A line of the listing of `dovy check --facts`: the code at `range`,
-    /// with the type `name` it must be, if it is one.
+    /// with the type `name` it must be, if it is one. `kind` is that of
+    /// [`crate::facts_report::Entry`].
     pub(super) fn entry(
         &self,
+        kind: &'static str,
         range: TextRange,
         name: &str,
         needs: String,
@@ -303,14 +383,14 @@ impl BodyCk<'_> {
         crate::facts_report::Entry {
             file: if written { self.file } else { usize::MAX },
             func,
+            kind,
             range,
             name: name.into(),
             label: String::new(),
             needs,
             proved,
-            facts,
-            kind: if name.is_empty() { "index" } else { "type" },
             limit: "",
+            facts,
             given: None,
         }
     }

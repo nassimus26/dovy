@@ -147,10 +147,11 @@ impl Flow<'_, '_> {
         if !self.is_place(l) || is_temp(self.ck, l) {
             return None;
         }
+        let cond = self.cond_at(self.ck.body.locals[l.0 as usize].ty, &a.path);
         let p = if a.count {
-            self.place(Key::FieldCount(l, a.path.clone()), 0, i64::MAX.into())
+            self.place_held(Key::FieldCount(l, a.path.clone()), Ty::Unit, cond)
         } else {
-            self.place_typed(Key::Field(l, a.path.clone()), a.ty)
+            self.place_held(Key::Field(l, a.path.clone()), a.ty, cond)
         };
         if self.places[p].seen.is_none() && self.places[p].named.is_empty() {
             let local = &self.ck.body.locals[l.0 as usize];
@@ -187,7 +188,8 @@ impl Flow<'_, '_> {
     /// The part `n` names of the value of `e`, at `path`, as a place no
     /// other names.
     fn new_part(&mut self, e: ExprId, path: &[usize], n: &Named) -> Linear {
-        let p = self.place_typed(Key::Value(Unnamed::At(e)), if n.count { Ty::Unit } else { n.ty });
+        let cond = self.cond_at(self.ck.ty(e), path);
+        let p = self.place_held(Key::Value(Unnamed::At(e)), if n.count { Ty::Unit } else { n.ty }, cond);
         if !path.is_empty() || n.count {
             let text = facts_report::text_at(self.ck.range(e));
             self.places[p].named = self.part_text(text, self.ck.ty(e), path, n.count);
@@ -203,6 +205,25 @@ impl Flow<'_, '_> {
         let all = self.parts.made.entry(e).or_default();
         all.retain(|k| k.path != path || k.count != count);
         all.push(Known { path, count, value, stamps });
+    }
+
+    /// The condition of the field at `path` of a value of the type `ty`.
+    fn cond_at(&mut self, ty: Ty, path: &[usize]) -> Option<u32> {
+        let hir = &mut self.ck.cx.hir;
+        let (mut ty, mut cond) = (ty, None);
+        if !hir.field_conds {
+            return None;
+        }
+        for &i in path {
+            let (adt, args) = hir.adt_of(ty)?;
+            let args = args.to_vec();
+            let def = hir.adt(adt);
+            let f = def.fields.get(i)?;
+            let known: Vec<_> = def.generics.iter().copied().zip(args).collect();
+            (cond, ty) = (f.cond, f.ty);
+            ty = hir.subst(ty, &known);
+        }
+        cond
     }
 
     /// `base`, of the type `ty`, then the fields of `path`, or its count.

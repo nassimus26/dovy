@@ -49,7 +49,8 @@ fun joinedPath(a: List<Int>, b: List<Int>): List<Int> {
 }
 
 // What `n` reads of a parameter given the part at `path` of a variable.
-fun partBelow(path: List<Int>, n: ClauseName): AskedPart = AskedPart(joinedPath(path, n.path), n.count, n.ty)
+fun partBelow(path: List<Int>, n: ClauseName): AskedPart =
+    AskedPart(joinedPath(path, n.path), n.count, n.ty)
 
 // Whether an `init` of these words may change the field `name`: it assigns
 // it or a part of it, gives it with `&`, or calls a method on it.
@@ -151,7 +152,10 @@ extend BodyCk {
             path.add(x.b)
             at = x.a
         }
-        return if body.exprs[at].kind == E_LOCAL then PlacePath(body.exprs[at].a, path.reversed()) else null
+        return if body.exprs[at].kind == E_LOCAL then PlacePath(
+            body.exprs[at].a,
+            path.reversed(),
+        ) else null
     }
 
     // The words of each `init` of the constructor `f`.
@@ -200,11 +204,12 @@ extend FactFlow {
         if not isPlace(l) or isTemp(l) {
             return null
         }
-        let p = if a.count then place(
-            PlaceKey(K_COUNT, l, path = a.path),
-            exact(0),
-            exact(9223372036854775807),
-        ) else placeTyped(PlaceKey(K_LOCAL, l, path = a.path), a.ty)
+        let kind = if a.count then K_COUNT else K_LOCAL
+        let p = placeTyped(
+            PlaceKey(kind, l, path = a.path),
+            if a.count then UNIT else a.ty,
+            condAt(body.locals[l].ty, a.path),
+        )
         if places[p].seen < 0 and places[p].named == "" {
             places[p].named = partText(body.locals[l].name, body.locals[l].ty, a.path, a.count)
         }
@@ -218,7 +223,11 @@ extend FactFlow {
             return part(of.local, of.path, n)
         }
         let x = body.exprs[e]
-        return if x.kind == E_BLOCK and x.a >= 0 then partIn(x.a, n) else knownPart(e, n.path, n.count)
+        return if x.kind == E_BLOCK and x.a >= 0 then partIn(x.a, n) else knownPart(
+            e,
+            n.path,
+            n.count,
+        )
     }
 
     // The same, or a place of its own when nothing is known of it.
@@ -237,7 +246,11 @@ extend FactFlow {
     // The part `n` names of the value of `e`, at `path`, as a place no
     // other names.
     fun newPart(e: Int, path: List<Int>, n: ClauseName): Linear {
-        let p = placeTyped(PlaceKey(K_VALUE, e), if n.count then UNIT else n.ty)
+        let p = placeTyped(
+            PlaceKey(K_VALUE, e),
+            if n.count then UNIT else n.ty,
+            condAt(body.exprs[e].ty, path),
+        )
         if not path.isEmpty or n.count {
             let x = body.exprs[e]
             places[p].named = partText(textBetween(x.start, x.end), x.ty, path, n.count)
@@ -252,6 +265,26 @@ extend FactFlow {
         var all = (parts.made[e] ?? []).filter { k -> k.path != path or k.count != count }
         all.add(KnownPart(path, count, stamped(sum)))
         parts.made[e] = all
+    }
+
+    // The condition of the field at `path` of a value of the type `t`, or
+    // -1.
+    fun condAt(t: Type, path: List<Int>): Int {
+        if not ck.program.fieldConds {
+            return -1
+        }
+        var ty = t
+        var cond = -1
+        for i in path {
+            let adt = ck.types.adtOf(ty)
+            if adt < 0 or i >= ck.program.adts[adt].fields.count {
+                return -1
+            }
+            let f = ck.program.adts[adt].fields[i]
+            cond = f.cond
+            ty = ck.types.subst(f.ty, ck.ck.substOf(ty))
+        }
+        return cond
     }
 
     // `base`, of the type `t`, then the fields of `path`, or its
@@ -363,7 +396,9 @@ extend FactFlow {
                     at = i
                 }
             }
-            if at < adt.inherited or (adt.kind != AdtKind.Value and adt.fields[at].mutable) or inits.any({ w -> setsField(w, name) }) {
+            if at < adt.inherited or (
+                adt.kind != AdtKind.Value and adt.fields[at].mutable
+            ) or inits.any({ w -> setsField(w, name) }) {
                 continue
             }
             let a = x.items[k]

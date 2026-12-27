@@ -126,6 +126,8 @@ pub class BuildUnit(pub name: String) {
     pub var embedSbom: Bool = false
     // `[profile.release] size-budget`, in bytes (chapter 23.7).
     pub var sizeBudget: Int? = null
+    // `[lints] unproved-condition` of the project (32.8).
+    pub var unproved: String = "allow"
     // `[profile] runtime` (chapter 23.8), or "" when it does not say.
     pub var runtime: String = ""
     // `--offline`: Go modules come from Go's module cache only (15.11).
@@ -426,6 +428,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.testGrace = top.testGrace
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
+    unit.unproved = top.unproved
     unit.runtime = top.runtime ?? ""
     unit.recorder = top.recorder
     runsOnTarget(graph)?
