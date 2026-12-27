@@ -177,10 +177,10 @@ extend Collector {
         }
         let count = reader.subject == 1
         let adt = program.types.adtOf(t)
-        let fits = if count then adt >= 0 and adt == preludeAdt("List") else t.kind == TypeKind.Int
+        let fits = if count then adt >= 0 and countedTypes().contains(adt) else t.kind == TypeKind.Int
         if not fits {
             let what = if count then "`it.count`" else "`it`"
-            let needs = if count then "a `List`" else "an integer type"
+            let needs = if count then "a `List`, a `Map` or a `Set`" else "an integer type"
             let shown = program.types.show(t, program.names())
             problem(a.file, a.tree, expr, "the condition of `${a.name}` compares $what with numbers, and `$shown` is not $needs", UNREAD)
             return inherited
@@ -213,7 +213,7 @@ extend Collector {
         }
         let types = program.types
         let it = Param("it", t, -1, false, false, false)
-        let reader = ClauseReader(a.tree, [it], preludeAdt("List"), { u: Type -> types.adtOf(u) })
+        let reader = ClauseReader(a.tree, [it], countedTypes(), { u: Type -> types.adtOf(u) })
         let clause = reader.readCondition(expr) ?? {
             problem(a.file, a.tree, reader.at, "this part of the condition of `${a.name}` is not read yet", UNREAD)
             return inherited

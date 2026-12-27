@@ -248,7 +248,7 @@ extend FactFlow {
             return
         }
         if ck.isListed() {
-            ck.listedAt(p.start, p.end, "", c.text, known, if goal == null then [] else saidOfCalls(goal), "")
+            ck.listedAt(p.start, p.end, "", c.text, known, if goal == null then [] else saidOfCalls(goal), "", "requires", "")
         }
         // A predicate that was not found is reported where it is written.
         if not known and c.calls.all({ d -> d.func >= 0 }) {

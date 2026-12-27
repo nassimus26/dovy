@@ -260,7 +260,9 @@ impl Flow<'_, '_> {
         }
         if crate::facts_report::asked() {
             let facts = goal.as_ref().map_or(Vec::new(), |g| self.said_of(g));
-            crate::facts_report::record(self.ck.entry(pledge.call, "", c.text.clone(), known, facts));
+            let mut entry = self.ck.entry(pledge.call, "", c.text.clone(), known, facts);
+            entry.kind = "requires";
+            crate::facts_report::record(entry);
         }
         // A predicate that was not found is reported where it is written.
         if !known && c.calls.iter().all(|c| c.func.is_some()) {

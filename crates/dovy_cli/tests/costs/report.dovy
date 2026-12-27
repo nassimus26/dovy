@@ -144,3 +144,12 @@ fun keyed() {
     let none: Map<String, Int> = [:]
     print("$m $none")
 }
+
+value Spot(x: Int, y: Int)
+
+fun spots() {
+    let s = Spot(1, 2)
+    print(s)
+    print(s.show())
+    print([s])
+}

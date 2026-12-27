@@ -26,7 +26,7 @@ use crate::{AdtId, BinOp, FuncId, Hir, Param, Ty};
 /// check adds two halves of 32 bits in an `Int` each.
 const COEFF_END: i128 = 1 << 30;
 
-const HELP: &str = "for now a clause compares sums of the function's integers and of the counts of its lists, \
+const HELP: &str = "for now a clause compares sums of the function's integers and of the counts of its collections, \
                     joined by `and`, `or` and `not` (32.16)";
 
 const CALL_HELP: &str = "a predicate is a function that returns a `Bool`, called on parameters, `result` and integers: \
@@ -93,12 +93,15 @@ pub(crate) struct Clause {
     pub form: Form,
 }
 
+/// The types of the prelude whose count a condition can name.
+pub(crate) const COUNTED: [&str; 3] = ["List", "Map", "Set"];
+
 /// Why a clause is refused, and where: the message, then its help.
 type Refused = (TextRange, String, String);
 
 struct Reader<'a> {
     hir: &'a Hir,
-    list: Option<AdtId>,
+    counted: &'a [Option<AdtId>],
     params: &'a [Param],
     /// The type of the result, in an `ensures`.
     result: Option<Ty>,
@@ -112,16 +115,16 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(hir: &'a Hir, list: Option<AdtId>, params: &'a [Param], result: Option<Ty>, ensures: bool) -> Self {
-        Reader { hir, list, params, result, ensures, old: false, entry: false, named: Vec::new(), calls: Vec::new() }
+    fn new(hir: &'a Hir, counted: &'a [Option<AdtId>], params: &'a [Param], result: Option<Ty>, ensures: bool) -> Self {
+        Reader { hir, counted, params, result, ensures, old: false, entry: false, named: Vec::new(), calls: Vec::new() }
     }
 }
 
 /// The clause `node` of a function with these parameters. `ret` is its
-/// result type, when it is written, and `list` the type of lists.
+/// result type, when it is written, and `counted` the types of [`COUNTED`].
 pub(crate) fn read(
     hir: &Hir,
-    list: Option<AdtId>,
+    counted: &[Option<AdtId>],
     node: &SyntaxNode,
     params: &[Param],
     ret: Option<Ty>,
@@ -141,19 +144,19 @@ pub(crate) fn read(
         (true, ret) => ret,
         (false, _) => None,
     };
-    read_condition(hir, list, &cond, params, result, ensures)
+    read_condition(hir, counted, &cond, params, result, ensures)
 }
 
 /// The condition `cond` over these parameters, as a clause.
 pub(crate) fn read_condition(
     hir: &Hir,
-    list: Option<AdtId>,
+    counted: &[Option<AdtId>],
     cond: &SyntaxNode,
     params: &[Param],
     result: Option<Ty>,
     ensures: bool,
 ) -> Result<Clause, Refused> {
-    let mut r = Reader::new(hir, list, params, result, ensures);
+    let mut r = Reader::new(hir, counted, params, result, ensures);
     let said = r.condition(cond)?;
     if r.named.len() > MOST_PLACES {
         return Err((cond.text_range(), format!("a clause names at most {MOST_PLACES} places"), HELP.into()));
@@ -474,13 +477,16 @@ impl Reader<'_> {
                 return refuse(what, HELP);
             }
         };
-        let list = self.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.list);
+        let kind = self.hir.adt_of(ty).and_then(|(a, _)| self.counted.iter().position(|c| *c == Some(a)));
         match ty {
             Ty::Error => {}
             Ty::Int(_) if !count => {}
-            _ if count && list => {}
-            _ if count => return refuse(format!("`{name}` is not a list"), HELP),
-            _ if list => return refuse(format!("`{name}` is a list"), "compare its count: `xs.count`"),
+            _ if count && kind.is_some() => {}
+            _ if count => return refuse(format!("`{name}` is not a list, a map or a set"), HELP),
+            _ if let Some(k) = kind => {
+                let what = format!("`{name}` is a {}", COUNTED[k].to_lowercase());
+                return refuse(what, &format!("compare its count: `{name}.count`"));
+            }
             _ => return refuse(format!("`{name}` is not an integer"), HELP),
         }
         let name = if count { format!("{name}.count") } else { name };

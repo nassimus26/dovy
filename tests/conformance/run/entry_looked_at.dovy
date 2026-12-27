@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One field read through an entry of a map, or the entry compared with
+// null, counts nothing when the key is a number or text (10.15). A key of
+// the program's own type is looked for by its code: counted.
+
+class Node(pub let v: Int) : Closeable {
+    pub let name: String = "n$v"
+
+    fun close() {
+        print("close $v")
+    }
+}
+
+@Derive(Eq, Hash)
+value Key(a: Int)
+
+class Holder {
+    pub var all: Map<String, Node> = [:]
+}
+
+@NoCount
+fun ofInt(m: Map<Int, Node>, k: Int): Int = m[k]?.v ?? -1
+
+@NoCount
+fun ofText(m: Map<String, Node>, k: String): Int = m[k]?.v ?? -1
+
+@NoCount
+fun ofField(h: Holder, k: String): Int = h.all[k]?.v ?? -1
+
+@NoCount
+fun has(m: Map<Int, Node>, k: Int): Bool = m[k] != null
+
+fun ofKey(m: Map<Key, Node>, k: Int): Int = m[Key(k)]?.v ?? -1
+
+fun nameOf(m: Map<Int, Node>, k: Int): String = m[k]?.name ?? "none"
+
+fun generic<K: Hash>(m: Map<K, Node>, k: K): Int = m[k]?.v ?? -1
+
+fun main() {
+    var m = [1: Node(10), 2: Node(20)]
+    print("${ofInt(m, 1)} ${ofInt(m, 2)} ${ofInt(m, 3)} ${has(m, 2)} ${has(m, 3)}")
+    _ = m.remove(1)
+    print("${ofInt(m, 1)} ${ofInt(m, 2)} ${nameOf(m, 2)} ${nameOf(m, 1)}")
+    let h = Holder()
+    print(ofField(h, "a"))
+    h.all["a"] = Node(30)
+    print("${ofField(h, "a")} ${ofText(h.all, "a")} ${ofText(h.all, "b")}")
+    let keyed = [Key(1): Node(40)]
+    print("${ofKey(keyed, 1)} ${ofKey(keyed, 2)}")
+    print("${generic(m, 2)} ${generic(keyed, Key(1))} ${generic(h.all, "a")}")
+}

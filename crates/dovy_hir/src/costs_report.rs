@@ -333,6 +333,7 @@ impl Report<'_> {
             loops: Vec::new(),
             items: Vec::new(),
             made: BTreeSet::new(),
+            written: body.expr(root).span.file != file,
         };
         out.walk(root);
         let states = self.c.states(f, mode);
@@ -460,6 +461,8 @@ struct Collect<'a> {
     items: Vec<Item>,
     /// The literals already counted, by the local each is made in.
     made: BTreeSet<LocalId>,
+    /// Whether the compiler wrote the function, for a type.
+    written: bool,
 }
 
 impl Collect<'_> {
@@ -472,6 +475,9 @@ impl Collect<'_> {
     }
 
     fn item(&mut self, span: Span, kind: usize, always: bool, text: String, calls: Vec<FuncId>) {
+        let def = self.hir.funcs[self.f.0 as usize].span;
+        // What the compiler wrote for a type costs where the type is.
+        let span = if self.written { def } else { span };
         // What an annotation or a default brings is not in the text here.
         if span.file != self.file {
             return;
