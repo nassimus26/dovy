@@ -412,9 +412,9 @@ fn a_program_runs_on_a_riscv() {
     let mut wrong = Vec::new();
     for (source, chip, machine, says, ends) in [
         (board.join("riscv.dovy"), "qemu-virt", "virt", "division by zero", 70),
-        (board.join("fe310.dovy"), "sifive-e", "sifive_e,revb=on", "", 0),
+        (board.join("fe310.dovy"), "fe310", "sifive_e,revb=on", "", 0),
         (main.clone(), "qemu-virt", "virt", "stack overflow", 70),
-        (main, "sifive-e", "sifive_e,revb=on", "stack overflow", 70),
+        (main, "fe310", "sifive_e,revb=on", "stack overflow", 70),
         (task, "qemu-virt", "virt", "stack overflow", 70),
     ] {
         let name = source.file_stem().unwrap().to_str().unwrap();

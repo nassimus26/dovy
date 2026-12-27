@@ -371,7 +371,6 @@ pub(super) fn line_on(n: usize) {
     // SAFETY: the registers of the interrupt controller, whose handler does
     // not come in between.
     critical(|| unsafe {
-        RANK.add(n).write_volatile(1);
         let on = LINE_ON.add(n / 32);
         on.write_volatile(on.read_volatile() | 1 << (n % 32));
         let owed = (&raw mut OWED).cast::<u32>().add(n / 32);
@@ -379,6 +378,9 @@ pub(super) fn line_on(n: usize) {
             owed.write_volatile(owed.read_volatile() & !(1 << (n % 32)));
             TURN.write_volatile(n as u32);
         }
+        // Last: for QEMU, a line that already asked is seen at this write,
+        // not when it is put on.
+        RANK.add(n).write_volatile(1);
     });
 }
 
