@@ -490,7 +490,7 @@ fun main() {
 <details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Handler = (Request) -&gt; Response
 type Headers = Map&lt;String, List&lt;String&gt;&gt;</code></pre></div>
-<p>An alias is another name for the same type. For a distinct type, use a one-field <code>value</code>. An alias may add a condition its values satisfy, <code>type Port = Int where 1 &lt;= it and it &lt;= 65535</code> (<a href="32-facts.html#322-types-with-a-condition">32.2</a>, a design, not built yet).</p>
+<p>An alias is another name for the same type. For a distinct type, use a one-field <code>value</code>. An alias may add a condition its values satisfy, <code>type Port = Int where 1 &lt;= it and it &lt;= 65535</code> (<a href="32-facts.html#322-types-with-a-condition">32.2</a>).</p>
 <ul>
 <li>An alias may take type parameters, <code>type Pair&lt;T&gt; = (T, T)</code>, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an <code>enum</code> or a <code>class</code>).</li>
 <li>Calling an alias of a type made by calling it makes that type: <code>Headers()</code> with <code>type Headers = Map&lt;String, List&lt;String&gt;&gt;</code> is an empty map.</li>
@@ -696,7 +696,7 @@ if x is String then print(x.upper())        // narrowed to String</code></pre></
 <li>A test names a type the program can tell at run time: a subclass of a class, a type that implements the trait of an <code>any</code> value, or the <code>T</code> of a <code>T?</code>.<details class="more"><summary>Read more</summary>
 <p>A test that can never hold, or that names a type parameter, is a compile error; one that always holds is a warning. <code>x as? T</code> gives <code>null</code> where <code>x as T</code> fails with the message <code>the value is not a T</code>.</p>
 </details></li>
-<li><code>x is Port</code>, <code>x as? Port</code> and <code>x as Port</code>, for a type with a condition (<a href="32-facts.html#322-types-with-a-condition">32.2</a>), test the condition *(a design, with chapter 32)*.</li>
+<li><code>x is Port</code>, <code>x as? Port</code> and <code>x as Port</code>, for a type with a condition (<a href="32-facts.html#322-types-with-a-condition">32.2</a>), test the condition.</li>
 <li>After <code>x is T</code> in a condition, a <code>let</code> local or a parameter <code>x</code> is a <code>T</code> where the test holds, as after a null check; in a <code>match</code>, an <code>is T</code> arm narrows the subject the same way.</li>
 </ul>
 <details class="deep status"><summary>Implementation status</summary>

@@ -365,8 +365,15 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
 
     internal fun nameOf(f: Int): String = program.funcs[f].name
 
-    // The line of a place in the file of `f`, from 1.
-    internal fun lineIn(f: Int, start: Int): Int = lineAt(cx.source(f).tree.text, start)
+    // The text the lines of `f` are those of.
+    internal fun textAt(f: Int): String = if cx.writtenFor(f) >= 0 then cx.fileText(cx.source(f).file) else cx.source(f).tree.text
+
+    // The line of a place in the file of `f`, from 1. What the compiler
+    // wrote for a type costs where the type is.
+    internal fun lineIn(f: Int, start: Int): Int {
+        let made = cx.writtenFor(f)
+        return lineAt(textAt(f), if made >= 0 then made else start)
+    }
 
     // A member is marked only where a call through the trait knows it.
     internal fun unmarked(out: inout List<BodyError>) {

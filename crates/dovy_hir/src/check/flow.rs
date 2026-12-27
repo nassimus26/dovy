@@ -927,7 +927,9 @@ impl Flow<'_, '_> {
         if self.trying == 0 && facts_report::asked() {
             let (proved, facts) = self.reasons(within.as_ref());
             let needs = within.as_ref().map_or("an index of the list".into(), |f| self.shown(f));
-            facts_report::record(self.ck.entry(self.ck.range(e), "", needs, proved, facts));
+            let mut entry = self.ck.entry(self.ck.range(e), "", needs, proved, facts);
+            entry.limit = self.limit_of(within.as_ref());
+            facts_report::record(entry);
         }
         if let Some(f) = within {
             self.st.facts.add(&f);
@@ -1492,6 +1494,8 @@ impl Flow<'_, '_> {
             let (proved, facts) = self.reasons(goal.as_ref());
             let mut entry = self.ck.entry(range, "", c.text.clone(), proved, facts);
             entry.label = label.to_string();
+            entry.kind = if label.is_empty() { "requires" } else { "ensures" };
+            entry.limit = self.limit_of(goal.as_ref());
             facts_report::record(entry);
         }
         if proved {
@@ -1581,8 +1585,14 @@ impl Flow<'_, '_> {
     fn list(&self, ask: Ask, goal: Option<&Form>) {
         let (proved, facts) = self.reasons(goal);
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
-        let entry = self.ck.entry(self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
+        let mut entry = self.ck.entry(self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
+        entry.limit = self.limit_of(goal);
         facts_report::record(entry);
+    }
+
+    /// The limit that stopped the proof of `goal`, or empty.
+    fn limit_of(&self, goal: Option<&Form>) -> &'static str {
+        goal.map_or("", |g| self.st.facts.prove(g).limit)
     }
 
     /// Whether `goal` is proved, with the facts of the proof, or those

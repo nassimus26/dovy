@@ -9,7 +9,8 @@
 // the type is `name`, empty for an index or a call, and `needs` is what is
 // needed. `label` is shown in place of the value: `ensures result >= 0`.
 // `facts` are those of the proof, or those known of the value, with where
-// each was established.
+// each was established. `kind` is `index`, `type`, `requires` or `ensures`,
+// and `limit` the limit of the proof that was reached (32.9), or empty.
 pub value FactEntry(
     pub file: Int,
     pub function: String,
@@ -20,6 +21,8 @@ pub value FactEntry(
     pub proved: Bool,
     pub facts: List<(String, Int)>,
     pub label: String = "",
+    pub kind: String = "",
+    pub limit: String = "",
 )
 
 // How much of a value is shown.
@@ -33,7 +36,7 @@ internal fun textBetween(start: Int, end: Int): String = "\u{1}$start-$end\u{1}"
 internal fun listsFunction(asked: String, name: String): Bool =
     asked == "" or name == asked or name.endsWith(".$asked")
 
-fun shortened(text: String): String {
+fun onOneLine(text: String): String {
     var words: List<String> = []
     var word = StringBuilder()
     for c in text.chars() {
@@ -49,7 +52,11 @@ fun shortened(text: String): String {
     if word.byteCount > 0 {
         words.add(word.build())
     }
-    let line = words.join(" ")
+    return words.join(" ")
+}
+
+fun shortened(text: String): String {
+    let line = onOneLine(text)
     if line.charCount() <= VALUE_WIDTH {
         return line
     }
@@ -61,13 +68,19 @@ fun shortened(text: String): String {
 }
 
 // `text` with the program's own text where `textBetween` stands.
-fun withSources(text: String, source: String): String {
+fun withSources(text: String, source: String): String = withTexts(text, source, { t -> shortened(t) })
+
+// The same with those texts whole.
+pub fun withFullSources(text: String, source: String): String =
+    withTexts(text, source, { t -> onOneLine(t) })
+
+fun withTexts(text: String, source: String, show: (String) -> String): String {
     var out = StringBuilder()
     var i = 0
     for piece in text.split("\u{1}") {
         let ends = piece.split("-")
         if i % 2 == 1 and ends.count == 2 {
-            out.append(shortened(source.__slice(ends[0].toInt() ?? 0, ends[1].toInt() ?? 0)))
+            out.append(show(source.__slice(ends[0].toInt() ?? 0, ends[1].toInt() ?? 0)))
         } else {
             out.append(piece)
         }
@@ -107,12 +120,17 @@ fun inOrder(all: List<FactEntry>): List<FactEntry> {
     return out
 }
 
+// The program's own conditions among `all`, in order and each once.
+pub fun factsFound(all: List<FactEntry>, displays: List<String>, texts: List<String>): List<FactEntry> {
+    // The standard library is not the program's, and the code of a member an
+    // annotation makes stands after the text of the file.
+    return inOrder(all.filter { e -> e.file < displays.count and not displays[e.file].startsWith("<") and e.end <= texts[e.file].byteCount })
+}
+
 // The report as printed. `displays` and `texts` are the names and the texts
 // of the program's files; `name` is what was asked for.
 pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<String>, name: String): String {
-    // The standard library is not the program's, and the code of a member an
-    // annotation makes stands after the text of the file.
-    let found = inOrder(all.filter { e -> e.file < displays.count and not displays[e.file].startsWith("<") and e.end <= texts[e.file].byteCount })
+    let found = factsFound(all, displays, texts)
     if found.isEmpty {
         if name == "" {
             return "nothing to prove: no index, no clause of a function, and no value of a type with a condition\n"

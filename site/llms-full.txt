@@ -1714,7 +1714,7 @@ There are no semicolons. A line break ends a statement unless one of these holds
 - the line ends with a binary operator, a comma, `=`, `->` or an opening bracket;
 - the next line starts with `.`, `?.`, a closing bracket, or a binary operator that cannot also begin an expression or a pattern (so not `-`, `..`, `..<` or `is`);
 - the break is inside `()` or `[]`;
-- the next line starts with `requires` or `ensures` after a function's signature or another such clause, or with the `{` or `=` of the body after the last clause ([32.6](https://dovy.cc/spec/32-facts.md#326-across-functions-requires-and-ensures); a design, not built).
+- the next line starts with `requires` or `ensures` after a function's signature or another such clause, or with the `{` or `=` of the body after the last clause ([32.6](https://dovy.cc/spec/32-facts.md#326-across-functions-requires-and-ensures)).
 
 ```kotlin dovy
 let names = users
@@ -2008,7 +2008,7 @@ type Handler = (Request) -> Response
 type Headers = Map<String, List<String>>
 ```
 
-An alias is another name for the same type. For a distinct type, use a one-field `value`. An alias may add a condition its values satisfy, `type Port = Int where 1 <= it and it <= 65535` ([32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition), a design, not built yet).
+An alias is another name for the same type. For a distinct type, use a one-field `value`. An alias may add a condition its values satisfy, `type Port = Int where 1 <= it and it <= 65535` ([32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition)).
 
 - An alias may take type parameters, `type Pair<T> = (T, T)`, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an `enum` or a `class`).
 - Calling an alias of a type made by calling it makes that type: `Headers()` with `type Headers = Map<String, List<String>>` is an empty map.
@@ -2155,7 +2155,7 @@ if x is String then print(x.upper())        // narrowed to String
 These apply to class hierarchies, trait objects and `dyn`. Numeric conversion uses the type name, not `as`.
 
 - A test names a type the program can tell at run time: a subclass of a class, a type that implements the trait of an `any` value, or the `T` of a `T?`. A test that can never hold, or that names a type parameter, is a compile error; one that always holds is a warning. `x as? T` gives `null` where `x as T` fails with the message `the value is not a T`.
-- `x is Port`, `x as? Port` and `x as Port`, for a type with a condition ([32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition)), test the condition *(a design, with chapter 32)*.
+- `x is Port`, `x as? Port` and `x as Port`, for a type with a condition ([32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition)), test the condition.
 - After `x is T` in a condition, a `let` local or a parameter `x` is a `T` where the test holds, as after a null check; in a `match`, an `is T` arm narrows the subject the same way.
 - Status: implemented for class hierarchies, `any` values, nullable values and `dyn` values.
 

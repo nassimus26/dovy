@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use dovy_syntax::SyntaxKind::*;
 
-use super::{Named, Reader, Said, form_of};
+use super::{COUNTED, Named, Reader, Said, form_of};
 use crate::check::known::Linear;
 use crate::check::prove::{BY_TYPE, Exact, Fact, Facts, Form, Ineq};
 use crate::ty::IntTy;
@@ -26,7 +26,7 @@ const MOST_TRIED: usize = 4096;
 #[derive(Debug, Clone, Default)]
 pub struct Whole {
     pub name: String,
-    /// `Int`, another integer type, or `List`; anything else is a type no
+    /// `Int`, another integer type, or one of [`COUNTED`]; anything else is a type no
     /// clause compares.
     pub base: String,
     /// The conditions of its type, as written.
@@ -74,10 +74,14 @@ fn int_of(base: &str) -> Option<(IntTy, i128, i128)> {
     }
 }
 
-const LIST: AdtId = AdtId(0);
+/// `List`, `Map` and `Set`, as [`COUNTED`] numbers them.
+const TYPES: [Option<AdtId>; 3] = [Some(AdtId(0)), Some(AdtId(1)), Some(AdtId(2))];
 
 fn type_of(base: &str) -> Option<Ty> {
-    if base == "List" { Some(Ty::Adt(LIST)) } else { int_of(base).map(|(t, ..)| Ty::Int(t)) }
+    match COUNTED.iter().position(|c| *c == base) {
+        Some(i) => TYPES[i].map(Ty::Adt),
+        None => int_of(base).map(|(t, ..)| Ty::Int(t)),
+    }
 }
 
 /// Reads one clause given as text.
@@ -132,7 +136,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
         q.params.iter().filter_map(|w| Some((w, Param { inout: w.inout, ..param(&w.name, &w.base)? }))).collect();
     let params: Vec<Param> = known.iter().map(|k| k.1.clone()).collect();
     let result = q.result.as_ref().and_then(|w| type_of(&w.base));
-    let mut r = Reader::new(&hir, Some(LIST), &params, result, q.ensures);
+    let mut r = Reader::new(&hir, &TYPES, &params, result, q.ensures);
     let all = |r: &mut Reader, texts: &[String]| texts.iter().map(|t| read(r, t)).collect::<Option<Vec<Said>>>();
     // The places are numbered in this order, whichever way is asked.
     let (old, new) = (all(&mut r, &q.old)?, all(&mut r, &q.new)?);
@@ -151,7 +155,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     for (param_at, w) in wholes {
         for text in &w.conds {
             let it = [param("it", &w.base)?];
-            let mut r = Reader::new(&hir, Some(LIST), &it, None, false);
+            let mut r = Reader::new(&hir, &TYPES, &it, None, false);
             let said = read(&mut r, text)?;
             let [of] = r.named.as_slice() else { return None };
             // A place that changes meets it on entry and at the end.
