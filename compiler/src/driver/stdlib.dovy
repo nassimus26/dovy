@@ -390,7 +390,11 @@ internal fun constrains(text: String): Bool {
         return true
     }
     // A composed constraint names those it lists without an `@`.
-    return text.contains("annotation ") and text.contains("= [")
+    if text.contains("annotation ") and text.contains("= [") {
+        return true
+    }
+    // A type with a condition gives `T.checked` to what holds it (32.2).
+    return text.contains(" where ") and text.contains(".checked(")
 }
 
 fun isNameByte(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)

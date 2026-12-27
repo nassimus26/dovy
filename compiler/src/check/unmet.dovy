@@ -1,0 +1,239 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A value made for a decoder or for `T.checked` with a field that breaks
+// the condition of its type (chapter 32.2). The value is not built: what it
+// breaks is noted, the constructor's call ends as a failure does, and
+// `std/validation` gives what was noted. It follows
+// crates/dovy_hir/src/check/unmet.rs of the compiler written in Rust.
+
+import types.{Type, TypeKind, UNIT, BOOL}
+import hir.{FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT}
+
+// An argument of a constructor held in a temporary: its position, the
+// local, and its type.
+internal value HeldArg(internal place: Int, internal local: Int, internal ty: Type)
+
+// What a decoder says of a value that does not meet `cond`, in the words
+// of the constraints of 24.1.
+fun must(cond: TypeCond): String {
+    let other = "must meet `${cond.text}`"
+    if cond.bounds != null or cond.set.spans.count != 1 {
+        return other
+    }
+    let what = match cond.subject {
+        OF_COUNT -> "count "
+        OF_BYTES -> "byteCount "
+        else     -> ""
+    }
+    let lo = cond.set.spans[0].lo
+    let hi = cond.set.spans[0].hi
+    if lo == 1 and what != "" and hi >= MOST {
+        return "must not be empty"
+    }
+    if lo == hi {
+        return "${what}must be $lo"
+    }
+    if lo > LEAST and hi < MOST and (what == "" or lo > 0) {
+        return "${what}must be between $lo and $hi"
+    }
+    if hi >= MOST and lo > LEAST {
+        return "${what}must be at least $lo"
+    }
+    return if hi < MOST then "${what}must be at most $hi" else other
+}
+
+extend BodyCk {
+    // The field that `target`, an argument of a constructor or a part of a
+    // new instance, is for: its check tells a decoder.
+    internal fun partOf(target: Int, field: String) {
+        if ck.validationFunc("__unmet") >= 0 {
+            parts[target] = field
+        }
+    }
+
+    // The names of the parts of `e`, a constructor's call or a new
+    // instance.
+    internal fun nameParts(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_CALL and program.funcs[x.a].kind == FuncKind.Ctor {
+            for k in 0..<x.items.count {
+                self.partOf(x.items[k], program.funcs[x.a].params[x.places[k]].name)
+            }
+        } else if x.kind == E_NEW {
+            let of = program.adts[x.a].fields
+            for k in 0..<x.items.count {
+                if k < of.count {
+                    self.partOf(x.items[k], of[k].name)
+                }
+            }
+        }
+    }
+
+    // `if test {} else { __unmet(field, "must be ...", "Port") }`.
+    internal fun noteUnmet(field: String, test: Int, cond: TypeCond, start: Int, end: Int): Stmt? {
+        let f = ck.validationFunc("__unmet")
+        if f < 0 {
+            return null
+        }
+        let args = [self.strExpr(field, start, end), self.strExpr(must(cond), start, end), self.strExpr(cond.name, start, end)]
+        let told = self.plainCall(f, args, UNIT, start, end)
+        let nothing = alloc(E_BLOCK, UNIT, start, end)
+        nothing.a = -1
+        let thenId = body.exprs.count - 1
+        let note = alloc(E_BLOCK, UNIT, start, end)
+        note.stmts = [exprStmt(told)]
+        note.a = -1
+        let elseId = body.exprs.count - 1
+        let choice = alloc(E_IF, UNIT, start, end)
+        choice.a = test
+        choice.b = thenId
+        choice.c = elseId
+        return exprStmt(body.exprs.count - 1)
+    }
+
+    // Before the constructor of `owner` is called with `held`, for a
+    // decoder: when one of them breaks the condition of its field, all they
+    // break is noted, and the value is not made.
+    internal fun settleParts(ctor: Int, owner: Type, held: List<HeldArg>, start: Int, end: Int): Stmt? {
+        let collects = ck.validationFunc("__collects")
+        let unmade = ck.validationFunc("__unmade")
+        if collects < 0 or unmade < 0 {
+            return null
+        }
+        var whole = -1
+        var notes: List<Stmt> = []
+        for h in held {
+            let c = program.paramConds[ctor * 4096 + h.place] ?? -1
+            if c < 0 {
+                continue
+            }
+            if h.ty.kind == TypeKind.Error {
+                return null
+            }
+            let cond = program.conds[c]
+            let test = self.testOf(h.local, h.ty, cond, start, end)
+            if whole >= 0 {
+                let both = alloc(E_LOGIC, BOOL, start, end)
+                both.c = 0
+                both.a = whole
+                both.b = test
+                whole = body.exprs.count - 1
+            } else {
+                whole = test
+            }
+            let again = self.testOf(h.local, h.ty, cond, start, end)
+            notes.add(self.noteUnmet(program.funcs[ctor].params[h.place].name, again, cond, start, end) ?? return null)
+        }
+        if whole < 0 {
+            return null
+        }
+        let ruled = self.partsCheck(owner, held, start, end)
+        if ruled != null {
+            notes.add(ruled)
+        }
+        let name = self.strExpr(show(owner), start, end)
+        notes.add(exprStmt(self.plainCall(unmade, [name], UNIT, start, end)))
+        let no = alloc(E_UNARY, BOOL, start, end)
+        no.a = whole
+        no.b = U_NOT
+        let broken = body.exprs.count - 1
+        let told = self.plainCall(collects, [], BOOL, start, end)
+        let both = alloc(E_LOGIC, BOOL, start, end)
+        both.c = 0
+        both.a = broken
+        both.b = told
+        let bothId = body.exprs.count - 1
+        let notedAll = alloc(E_BLOCK, UNIT, start, end)
+        notedAll.stmts = notes
+        notedAll.a = -1
+        let thenId = body.exprs.count - 1
+        let choice = alloc(E_IF, UNIT, start, end)
+        choice.a = bothId
+        choice.b = thenId
+        choice.c = -1
+        return exprStmt(body.exprs.count - 1)
+    }
+
+    // What the arguments `held` of the constructor of `owner` break of the
+    // constraints of their fields, noted for a decoder.
+    fun partsCheck(owner: Type, held: List<HeldArg>, start: Int, end: Int): Stmt? {
+        let none = ck.validationFunc("__none")
+        let refuse = ck.validationFunc("__refuse")
+        let adt = types.adtOf(owner)
+        if none < 0 or refuse < 0 or adt < 0 {
+            return null
+        }
+        let params = program.funcs[program.adts[adt].ctor].params
+        var found = -1
+        for h in held {
+            let index = self.fieldAt(adt, params[h.place].name)
+            if index < 0 {
+                continue
+            }
+            let at = self.constrainedField(owner, index) ?? continue
+            if at.ty != h.ty {
+                continue
+            }
+            let soFar = if found >= 0 then found else self.plainCall(none, [], program.funcs[none].ret, start, end)
+            let value = self.localExpr(h.local, start, end)
+            found = self.fieldCheck("__ruled", at, index, [value, soFar], start, end)
+            if found < 0 {
+                return null
+            }
+        }
+        if found < 0 {
+            return null
+        }
+        let name = self.strExpr(program.adts[adt].name, start, end)
+        return exprStmt(self.plainCall(refuse, [name, found], UNIT, start, end))
+    }
+
+    fun fieldAt(adt: Int, name: String): Int {
+        for k in 0..<program.adts[adt].fields.count {
+            if program.adts[adt].fields[k].name == name {
+                return k
+            }
+        }
+        return -1
+    }
+
+    // Whether a constructor asks a condition of one of its arguments.
+    internal fun asksParts(ctor: Int): Bool {
+        if program.paramConds.count == 0 {
+            return false
+        }
+        for k in 0..<program.funcs[ctor].params.count {
+            if program.paramConds[ctor * 4096 + k] != null {
+                return true
+            }
+        }
+        return false
+    }
+
+    // `f.__told(v)`: tells the decoder whether `v` breaks the condition of
+    // the type of the field `f` (32.2).
+    internal fun reflectTold(adt: Int, index: Int, args: List<Int>, start: Int, end: Int): Int {
+        let written = if args.count > 0 then argExpr(args[0]) else -1
+        if written < 0 {
+            return errorExpr(start, end)
+        }
+        let target = self.expr(written, INFER)
+        let t = ty(target)
+        let local = temp(t)
+        var stmts = [Stmt(S_LET, local, target, -1)]
+        let field = program.adts[adt].fields[index]
+        if field.cond >= 0 and t.kind != TypeKind.Error {
+            let cond = program.conds[field.cond]
+            let test = self.testOf(local, t, cond, start, end)
+            let note = self.noteUnmet(field.name, test, cond, start, end)
+            if note != null {
+                stmts.add(note)
+            }
+        }
+        let whole = alloc(E_BLOCK, UNIT, start, end)
+        whole.stmts = stmts
+        whole.a = -1
+        return body.exprs.count - 1
+    }
+}

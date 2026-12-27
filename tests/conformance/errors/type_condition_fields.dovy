@@ -17,7 +17,7 @@ fun next(p: inout Port) { p += 1 }
 
 class Plain(pub var port: Int)
 
-@Derive(Json)
+@Marked
 value Noted(port: Port)
 enum Where { At(port: Port), Nowhere }
 trait Has(port: Port) {}
@@ -42,3 +42,6 @@ fun main() {
     let b = a.copy(port = 0)
     print(b)
 }
+
+// An annotation of the program, which may change the fields.
+annotation Marked on Type

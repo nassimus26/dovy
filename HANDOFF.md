@@ -168,7 +168,11 @@ tests of a value, `dovy check --facts` with `--json`, and the checks a proof rem
 leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
 `@NoFail`. Not built: the messages of 32.13, conditions on the fields of variants, traits
 and types an annotation builds, and changes in place of maps and sets with a condition,
-which are refused. Of the third stage, `requires` and
+which are refused. A broken condition of a field in a decoder or in `T.checked` is noted
+by `__unmet` (`check/unmet.rs`, `check/unmet.dovy`) and the constructor ends by
+`__unmade`; `made` in `std/validation` catches it, and `std/json/broken.dovy` reads the
+document again for the other violations. Not built: forms (`ui/core/src/form.dovy`), which
+hold a value that may be wrong. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and

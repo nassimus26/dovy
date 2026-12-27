@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A field whose type has a condition is validated by `T.checked` and by the
+// decoders (32.2): what breaks a condition is reported with every other
+// violation, and the value is never built.
+import avro
+import cli
+import csv
+import encoding.binary
+import json
+import parquet
+import sql
+import sql.{Rows, SqlValue}
+import toml
+import validation
+import validation.{ValidationErrors}
+import xml
+
+type Port = Int where 1 <= it and it <= 65535
+type Names = List<String> where it.count > 0
+type Tag = String where it.byteCount in 1..5
+type Share = f64 where 0.0 <= it and it <= 1.0
+type Level = Int where it <= 9
+type Even = Int where it == 2 or it == 4
+
+value Server(@NotBlank host: String, port: Port, @Range(3..9) tries: Int = 4, tag: Tag = "a")
+
+value Group(names: Names, share: Share, main: Server, all: List<Server>, by: Map<String, Server>, spare: Server? = null)
+
+enum Target {
+    None
+    One(server: Server)
+}
+
+// The same shapes with nothing asked, to write what the others refuse.
+value LooseServer(host: String, port: Int, tries: Int = 4, tag: String = "a")
+
+value Pick(even: Even, level: Level)
+
+class Counter(let port: Port) {
+    // Never runs with a port out of the range.
+    let share: Int = 65535 / port
+
+    init { print("made with $port") }
+}
+
+// The constructor makes a value with a condition for itself.
+class Inner(start: Int) {
+    let low: Port = start
+}
+
+value Own(a: Int) {
+    init { let _ = Inner(a) }
+}
+
+value Halved(a: Int, port: Port) {
+    init { print(10 / a) }
+}
+
+value Point(x: Port)
+
+fun counter(n: Int): String = match Counter.checked(n) {
+    Ok(_)  -> "ok"
+    Err(e) -> e.message
+}
+
+fun main() {
+    let zero = "0".toInt() ?? 1
+    print(Server.checked("a", 80))
+    print(Server.checked("", zero, 1))
+    print(Server.checked("a", 0, tag = "abcdef"))
+    print(Pick.checked(3, 12))
+    print(counter(5))
+    print(counter(zero))
+
+    print(json.decode<Server>("{\"host\":\"h\",\"port\":80}"))
+    print(json.decode<Server>("{\"host\":\" \",\"port\":0,\"tries\":1}"))
+    let whole = "{\"names\":[],\"share\":2.0,\"main\":{\"host\":\"\",\"port\":0},\"all\":[{\"host\":\"h\",\"port\":1},{\"host\":\"h\",\"port\":0}],\"by\":{\"k\":{\"host\":\"h\",\"port\":0}},\"spare\":{\"host\":\"\",\"port\":3}}"
+    match json.decode<Group>(whole) {
+        Ok(_)  -> print("read")
+        Err(e) -> {
+            for part in e.message.split("; ") {
+                print(part)
+            }
+        }
+    }
+    print(json.decode<Target>("{\"One\":{\"server\":{\"host\":\"h\",\"port\":0}}}"))
+    print(json.decode<Point>("0"))
+    print(json.decode<Point>("{\"x\":0}"))
+    print(json.decode<Own>("{\"a\":0}"))
+    // What cannot be read at all is said first.
+    print(json.decode<Server>("{\"host\":3,\"port\":0}"))
+    print(toml.decode<Server>("host = \"h\"\nport = 0\n"))
+    print(xml.decode<Server>("<s><host>h</host><port>0</port></s>"))
+    print(csv.decode<Server>("host,port\nh,1\ng,70000\n"))
+
+    for x in [LooseServer("h", 7), LooseServer("h", 0, 1)] {
+        print(binary.decode<Server>(binary.encode(x)))
+        print(binary.decodeWire<Server>(binary.encodeWire(x)))
+        print(avro.decode<Server>(avro.encode(x)))
+        print(parquet.decode<Server>(parquet.encode([x])))
+    }
+    let rows = Rows(["host", "port", "tries", "tag"], [[SqlValue.Text("h"), SqlValue.Integer(0), SqlValue.Integer(4), SqlValue.Text("a")]])
+    print(sql.decodeRow<Server>(rows, 0))
+    print(cli.parse<Server>(["--host", "h", "--port", "0"]))
+
+    let read = validation.decode<Server, String>({ found -> ValidationErrors(found).message }) { Ok(Server("h", zero)) }
+    print(read)
+    // A failure of another kind goes on, with the place it comes from.
+    print(json.decode<Halved>("{\"a\":0,\"port\":1}"))
+}
