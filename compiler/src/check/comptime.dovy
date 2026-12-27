@@ -1023,7 +1023,7 @@ internal class Interp(internal ck: Checker) {
             why = "it depends on the clock or on fibers"
         } else if short == "readLine" {
             why = "it reads input"
-        } else if short == "__fs" or short == "__fsStatus" {
+        } else if short == "__fs" or short == "__fsNow" or short == "__fsStatus" {
             why = "it uses files"
         } else if short == "runCaught" or short == "raise" or short == "message" or short == "trace" {
             why = "failures cannot be caught at compile time yet"

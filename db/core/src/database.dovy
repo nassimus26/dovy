@@ -1553,6 +1553,8 @@ pub shared class CountersHome() {
 
     pub fun taken(): Counters? = made
 
+    // It may wait for the tasks of counters it lets go of.
+    @ParksLocked
     pub fun keep(c: Counters): Counters {
         let first = made ?? c
         made = first

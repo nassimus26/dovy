@@ -139,11 +139,17 @@ extend Lower {
         }
         if k == TypeKind.Dyn {
             let p = placeOf(v) ?? fail("lowering: a trait value is in memory")
+            if release {
+                self.knowRelease(b.func, p.field(0, MTy.Ptr), ty, false)
+            }
             b.call(if release then RuntimeFn.ReleaseDyn else RuntimeFn.RetainDyn, [Operand.Copy(p.field(0, MTy.Ptr)), Operand.Copy(p.field(word, MTy.Ptr))])
             return
         }
         if k == TypeKind.Fn {
             let p = placeOf(v) ?? fail("lowering: a function value is in memory")
+            if release {
+                self.knowRelease(b.func, p.field(word, MTy.Ptr), ty, false)
+            }
             b.call(if release then RuntimeFn.Release else RuntimeFn.Retain, [Operand.Copy(p.field(word, MTy.Ptr))])
             return
         }
@@ -160,7 +166,7 @@ extend Lower {
             return
         }
         if k == TypeKind.Nullable or isClass(ty) or isList(ty) {
-            rcPtr(b, v, release)
+            rcPtr(b, v, ty, release)
             return
         }
         let p = placeOf(v) ?? fail("lowering: a value type is in memory")
@@ -213,7 +219,7 @@ extend Lower {
         }
     }
 
-    fun rcPtr(b: Builder, v: Val, release: Bool) {
+    fun rcPtr(b: Builder, v: Val, ty: Type, release: Bool) {
         match v {
             Val.Op(o) -> {
                 match o {
@@ -224,6 +230,11 @@ extend Lower {
                             }
                         }
                         else            -> {}
+                    }
+                    Operand.Copy(p)  -> {
+                        if release {
+                            self.knowRelease(b.func, p, ty, false)
+                        }
                     }
                     else             -> {}
                 }
@@ -912,6 +923,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         let failing = tasksFailing(t)
         if cellLocals[local] ?? false {
+            l.knowRelease(func, p, t, true)
             push(Stmt.Call(null, rt(RuntimeFn.Release), [Operand.Copy(p)]))
         } else {
             release(at(p), t)

@@ -141,6 +141,8 @@ internal shared class ClockWatches() {
         return if on.isClosed { null } else { w }
     }
 
+    // It may wait for a node it replaces to close.
+    @ParksLocked
     internal fun put(id: String, on: Cluster, w: ClockWatch) {
         byNode[id] = (on, w)
     }

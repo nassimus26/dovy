@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: a `compare` or a `hash` that waits is ordinary code where
+// no lock is held, and says nothing of the same generic function used with
+// another type.
+value Key(pub let n: Int) : Ord, Hash {
+    override fun compare(other: Key): Int {
+        sleep(1ms)
+        return n - other.n
+    }
+
+    override fun hash(): Int {
+        sleep(1ms)
+        return n
+    }
+}
+
+shared class Counts {
+    var numbers: Map<Int, Int> = [:]
+
+    pub fun add(n: Int): Int {
+        let now = (numbers[n] ?? 0) + 1
+        numbers[n] = now
+        return now
+    }
+}
+
+fun larger<T: Ord>(a: T, b: T): T = if a > b then a else b
+
+@NoSuspend
+fun int(a: Int, b: Int): Int = larger(a, b)
+
+fun main() {
+    print(Key(1) < Key(2))
+    print(larger(Key(1), Key(2)).n)
+    print([Key(3), Key(1), Key(2)].sorted().map { it.n })
+    var names: Map<Key, String> = [:]
+    names[Key(1)] = "one"
+    print(names[Key(1)] ?? "none")
+    let keys: Set<Key> = [Key(1), Key(2), Key(1)]
+    print(keys.count)
+    let c = Counts()
+    _ = c.add(1)
+    print(c.add(1))
+    print(int(1, 2))
+}

@@ -75,6 +75,8 @@ internal shared class LinkCell() {
 
     internal fun get(): CacheLink? = link
 
+    // It may wait for the tasks of a link it replaces.
+    @ParksLocked
     internal fun set(l: CacheLink) {
         link = l
     }
