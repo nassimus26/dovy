@@ -198,6 +198,9 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
     pub var switchNames: List<String> = []
     // The file it is declared in, and those with a use of it.
     pub var file: Int = -1
+    // Where its name is, in that file.
+    pub var start: Int = 0
+    pub var end: Int = 0
     pub var usedIn: List<Int> = []
 
     pub fun position(name: String): Int {
@@ -211,6 +214,9 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
         return -1
     }
 }
+
+// The bytes `start` to `end` of a file name the annotation `ann`.
+pub value AnnotationName(pub file: Int, pub start: Int, pub end: Int, pub ann: Int)
 
 // One annotation written on a declaration: what it is on (a kind, a
 // number, and the place of a field, variant or parameter), and the
@@ -258,6 +264,9 @@ pub class Program {
     pub var adts: List<AdtDef> = []
     pub var funcs: List<FuncDef> = []
     pub var annotationDefs: List<AnnotationDef> = []
+    // Where the name of an annotation is written, and the one it names:
+    // what an editor follows. A place read twice is listed twice.
+    pub var annotationNames: List<AnnotationName> = []
     pub var annotations: List<AnnotationUse> = []
     // The codecs of types and fields, `@Codec(C)` and the annotations that
     // are one (24.2).

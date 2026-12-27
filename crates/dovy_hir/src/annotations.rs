@@ -297,6 +297,14 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     }
 }
 
+/// Keep that `node`, `Name` or `package.Name`, names `ann`, for editors.
+pub(crate) fn named_at(cx: &mut Cx, file: usize, node: &SyntaxNode, ann: AnnId) {
+    let last = node.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == IDENT).last();
+    if let Some(t) = last {
+        cx.hir.annotation_names.push((Span { file, range: t.text_range() }, ann));
+    }
+}
+
 /// The parts of each composed annotation are those it can bring, or others
 /// composed of them.
 fn check_composed(cx: &mut Cx) {
@@ -306,6 +314,9 @@ fn check_composed(cx: &mut Cx) {
         let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
         for part in &c.parts {
             let Some(found) = part_of(cx, c.file, part) else { continue };
+            if let Some(path) = part.children().find(|n| n.kind() == PATH) {
+                named_at(cx, c.file, &path, found);
+            }
             let part_name = cx.hir.annotation_defs[found.0 as usize].name.clone();
             if found == id || (cx.composed.contains_key(&found) && lists(cx, found, id, 0)) {
                 cx.error(c.file, part.text_range(), format!("`@{name}` lists itself"), None);
@@ -340,6 +351,18 @@ const BROUGHT: &[&str] = &[
     "Primary",
     "Init",
     "Destroy",
+    "Provides",
+    "Get",
+    "Post",
+    "Put",
+    "Patch",
+    "Delete",
+    "Produces",
+    "GraphQL",
+    "Mutation",
+    "Subscription",
+    "Field",
+    "Batch",
     "Transactional",
     "Deprecated",
     "Experimental",
@@ -465,6 +488,16 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
                     via.range,
                     &format!("a composed annotation that lists `@{name}`, on a parameter,"),
                 );
+                continue;
+            }
+            // The class of an `@HttpClient` trait is written from what its
+            // members say, before any annotation is read.
+            let member = matches!(owner, Annotated::Func(f)
+                if matches!(cx.hir.funcs[f.0 as usize].kind, crate::FuncKind::Trait { .. }));
+            let verb = cx.hir.annotation_defs[found.0 as usize].name.clone();
+            if member && cx.hir.annotation_defs[found.0 as usize].builtin && crate::web::is_verb(&verb) {
+                let message = format!("`@{}` brings `@{verb}`, which a member of a trait says itself", via.name);
+                cx.error(via.file, via.range, message, None);
                 continue;
             }
             read_use(cx, c.file, part, owner, target, Some(via));
@@ -703,6 +736,7 @@ fn read_use(
         }
         None => return None,
     };
+    named_at(cx, file, last, id);
     let def = cx.hir.annotation_defs[id.0 as usize].clone();
     // A wrapping annotation on a type wraps the type's methods (13.6).
     let type_wrap = matches!(owner, Annotated::Adt(_) | Annotated::Extend(..))
@@ -1049,7 +1083,10 @@ fn unwrapped(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
             }
             let name = expr.text().to_string();
             match cx.item(file, &format!("@{name}"), expr.text_range()) {
-                Some(Item::Annotation(id)) => names.push(id),
+                Some(Item::Annotation(id)) => {
+                    named_at(cx, file, &expr, id);
+                    names.push(id)
+                }
                 _ => cx.error(file, expr.text_range(), format!("there is no annotation `{name}`"), None),
             }
         }

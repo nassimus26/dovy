@@ -1067,6 +1067,7 @@ const SPEC_GROUPS: &[(&str, &[&str])] = &[
             "30-user-interfaces",
             "31-scripting",
             "32-facts",
+            "33-costs-states-compatibility",
         ],
     ),
     ("Design and status", &["decisions", "design-foundations", "roadmap"]),

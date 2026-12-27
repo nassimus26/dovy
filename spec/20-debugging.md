@@ -95,7 +95,7 @@ Dev builds accept `--sanitize address`, `--sanitize thread` and `--sanitize leak
 - `dovy profile memory PID [--all]`: allocations by site, one for each 512 KiB or every one, and what of them is still live, by type and by site. Its recording is kept beside the page; `dovy profile diff` compares two, by type and by site: what one recording saw allocated and not freed, not the whole heap.
 - The flight recorder, on in every program that waits or has other fibers: stacks at 20 Hz while the program runs, and less and less often, down to once a second, while it only waits; waits of 1 ms or more (at most 1,000 a second), runs of the cycle collector, live memory and fibers each second, in a ring of 2 MiB. `dovy profile dump PID` reads it, and a program that ran for 10 seconds or more writes it to `/tmp/dovy-UID/PID.dovyrec` when it ends with an uncaught failure, a stack overflow or a memory fault. `DOVY_FLIGHT_RECORDER=off` turns it off. On `channels` with 20 million items, one carrier, its cost was within the noise of the measuring machine (about 1% of processor time).
 
-Left: Windows; off-CPU time in the CPU profile (`--wall`), hardware counters, the kind of code and the logical stack of the parent task; the holder's stack of a lock and the delay between ready and running; heap snapshots and their comparison, retaining paths, retain cycles; sampled allocations in the flight recorder, its settings in `dovy.toml`, export to OTLP; `runtime.profile`, remote profiling, `--pgo` from a recording, the editors, `--profile` for tests and benchmarks.
+Left: Windows; off-CPU time in the CPU profile (`--wall`), hardware counters, the kind of code and the logical stack of the parent task; the holder's stack of a lock and the delay between ready and running; heap snapshots and their comparison, retaining paths, retain cycles; sampled allocations in the flight recorder, export to OTLP; `runtime.profile`, remote profiling, `--pgo` from a recording, the editors, `--profile` for tests and benchmarks.
 
 Profiling is part of the runtime, not an add-on. Every build, release builds included, carries what the profilers need: frame pointers, the function and line table of 20.4, and the runtime's event hooks. Nothing has to be rebuilt or restarted to profile a program. This section is **Locked**.
 
@@ -112,7 +112,15 @@ Every program runs with a flight recorder on by default. It keeps the last stret
 
 Its cost is normative: **under 1% of CPU time and under 8 MiB of memory** on the benchmark suite of [chapter 27](27-performance.md), measured by the benchmark gates. A release that exceeds it is blocked like any other missed target.
 
-The recording is written to a `.dovyrec` file on demand (`dovy profile dump <pid>`, the diagnostics endpoint of 20.6, or `runtime.profile.dump()`), on an uncaught failure, and on a crash signal, where it is written next to the core file. `--flight-recorder off` and `[profile] flight-recorder = false` in `dovy.toml` turn it off; the size of the buffers and the rates are configurable there too.
+The recording is written to a `.dovyrec` file on demand (`dovy profile dump <pid>`, the diagnostics endpoint of 20.6, or `runtime.profile.dump()`), on an uncaught failure, and on a crash signal, where it is written next to the core file. `--flight-recorder off` and `[profile] flight-recorder = false` in `dovy.toml` turn it off; the size of the buffers and the rates are configurable there too:
+
+```toml
+[profile.flight-recorder]
+rate = 50          # looks at the stacks, a second: 1 to 100, 20 when not given
+size = "8 MB"      # a power of two from 1 MB to 64 MB, 2 MB when not given
+```
+
+`DOVY_FLIGHT_RECORDER=on` turns the recorder on for one run of a program built without it, and `off` turns it off.
 
 ### CPU profiler
 

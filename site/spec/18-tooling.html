@@ -111,6 +111,7 @@
 <li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
+<li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -248,10 +249,10 @@ help: handle the missing case
 <tr><th>Feature</th><th></th></tr>
 <tr><td>Completion</td><td>Members, imports, named arguments, <code>match</code> arms, annotation arguments</td></tr>
 <tr><td>Navigation</td><td>Definition, implementations of a trait, references, call hierarchy, type hierarchy</td></tr>
-<tr><td>Information</td><td>Types on hover, inferred types and parameter names inline, documentation</td></tr>
+<tr><td>Information</td><td>Types on hover, inferred types and parameter names inline, documentation; for an annotation, the declaration its name means in that file</td></tr>
 <tr><td>Editing</td><td>Rename, extract function or variable, inline, change signature, convert <code>class</code> to <code>value</code></td></tr>
 <tr><td>Diagnostics</td><td>Errors and lints as you type, with quick fixes</td></tr>
-<tr><td>Generated code</td><td>Show what <code>@Derive</code> and other annotations produced</td></tr>
+<tr><td>Generated code</td><td>Show what <code>@Derive</code> and other annotations produced: on an annotation, what that one wrote, the types and declarations beside the type included; on the type, all of it</td></tr>
 <tr><td>Migration</td><td>Show the original Java, Python, PHP or Rust for a migrated declaration</td></tr>
 </table></div>
 <p>The language server uses the same incremental queries as the compiler, so it never disagrees with a build.</p>

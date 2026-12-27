@@ -1127,8 +1127,8 @@ impl Cx {
                                     node.text_range(),
                                     format!("`{name}` has a condition, which is not checked here yet"),
                                     Some(
-                                        "for now a type with a condition is the whole type of a parameter, of a `let` \
-                                         or of a function's result (32.16)"
+                                        "for now a type with a condition is the whole type of a parameter or of the \
+                                         result of a top-level function, or of a `let` that is given its value (32.16)"
                                             .into(),
                                     ),
                                 );
@@ -3987,6 +3987,10 @@ pub(crate) fn fun_signature(
     let mut generics = cx.scope.clone();
     let mut params = Vec::new();
     let (mut param_conds, mut ret_cond) = (Vec::new(), None);
+    // A condition is checked at the calls of a function the caller names:
+    // a top-level function with a body. A method, an operator, a member of
+    // a trait or a `@Foreign` function is reached in other ways (32.16).
+    let conditioned = kind == FuncKind::Free && fun.body().is_some() && !crate::foreign::is_foreign_decl(decl);
     let outer_some = cx.some_params.replace(Vec::new());
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
@@ -4061,7 +4065,7 @@ pub(crate) fn fun_signature(
             cx.error(file, prange, format!("there are two parameters named `{pname}`"), None);
         }
         let ty = match written_type(&p) {
-            Some(t) if inout || lazy || variadic => cx.resolve_type(file, &t, self_adt),
+            Some(t) if inout || lazy || variadic || !conditioned => cx.resolve_type(file, &t, self_adt),
             Some(t) => {
                 let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
                 if let Some(c) = cond {
@@ -4096,6 +4100,12 @@ pub(crate) fn fun_signature(
                     let earlier = earlier_params(&expr, &params);
                     let id = add_default(cx, file, &name, &pname, ty, expr);
                     cx.hir.funcs[id.0 as usize].params = earlier;
+                    // The default of a parameter whose type has a condition
+                    // gives a value that meets it (32.2): proved, refused or
+                    // checked where the default is computed.
+                    if let Some(&(_, c)) = param_conds.last().filter(|(i, _)| *i == params.len()) {
+                        cx.hir.ret_conds.insert(id, c);
+                    }
                     id
                 })
             })
@@ -4107,6 +4117,7 @@ pub(crate) fn fun_signature(
     let body = fun.body();
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
     let (ret, state) = match fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind()))) {
+        Some(t) if !conditioned => (cx.resolve_type(file, &t, self_adt), RetState::Known),
         Some(t) => {
             let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
             ret_cond = cond;

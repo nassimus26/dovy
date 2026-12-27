@@ -430,6 +430,42 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         return Ok(t)
     }
 
+    // `alter table ... drop column` and `alter column ... type`: the rows
+    // rewritten with `columns` in this transaction, each as `change` makes
+    // it, under new keys, so that a transaction that began before still
+    // reads the old ones. Row ids stay, and with them the entries of the
+    // indexes on other columns; the caller sees to the rest.
+    pub fun reshape(kv: any Kv, name: String, columns: List<Column>, expiry: Expiry?, change: (List<Datum>) -> Result<List<Datum>, DbError>): Result<Table, DbError> {
+        let t = table(kv, name)?
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        checkExpiry(columns, t.storage, expiry)?
+        let physical = "$name~${__wallNanos()}"
+        if e.encrypted {
+            createKeys(kv, Tables(), physical)?
+        }
+        for c in columns {
+            if c.sealing != Sealing.Plain {
+                copyObjectKey(kv, fieldKeyName(e.physical, c.name), fieldKeyName(physical, c.name))?
+            }
+        }
+        if t.mayExpire(kv)? {
+            noteExpiring(kv, physical)?
+        }
+        let made = t.reshape(kv, physical, columns, expiry, change)?
+        for p in Tables().dataPrefixes(e.physical) {
+            if kv.kvGet("$KEY_SPACE$p".bytes())? != null {
+                dropObjectKey(kv, p)?
+            }
+            let mark = "$EXPIRING_SPACE$p".bytes()
+            if kv.kvGet(mark)? != null {
+                kv.kvDelete(mark)?
+            }
+        }
+        dropFieldKeys(kv, e.physical)?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", physical, encodeColumns(columns, t.storage, expiry), e.encrypted)))?
+        return Ok(made)
+    }
+
     // `alter table ... set storage = rows | columns`: the rows rewritten
     // in the other kind in this transaction, the old keys removed, and
     // the entry pointed at the new ones.

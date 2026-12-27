@@ -111,6 +111,7 @@
 <li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
+<li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -168,7 +169,7 @@
 <tr><td><code>os</code></td><td>Environment, the directory for temporary files (<code>os.tempDir()</code>: <code>TMPDIR</code>, or <code>TEMP</code> on Windows), the working directory (<code>os.currentDir()</code>), arguments, the target the program was built for (<code>os.target()</code>), the number of processors (<code>os.cpuCount()</code>), running programs (<a href="#1712-running-programs">17.12</a>), signals</td></tr>
 <tr><td><code>memory</code></td><td><code>Budget</code>, aligned and huge-page buffers, allocator statistics (17.10)</td></tr>
 <tr><td><code>runtime</code></td><td><code>runtime.stats()</code>: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); <a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a></td></tr>
-<tr><td><code>perf</code></td><td>What a block costs, for tests and benchmarks: <code>measure</code>, <code>consume</code>, <code>costOf</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code>; <a href="19-testing.html#1914-performance-and-profiling-tests">19.14</a></td></tr>
+<tr><td><code>perf</code></td><td>What a block costs, for tests and benchmarks: <code>measure</code>, <code>consume</code>, <code>costOf</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code>, and the checks <code>allocatesNothing</code> and <code>allocatesAtMost</code> of <code>assertThat { }</code>; <a href="19-testing.html#1914-performance-and-profiling-tests">19.14</a></td></tr>
 <tr><td><code>test</code></td><td>Assertions, fixtures, mocks, property testing, benchmarks</td></tr>
 <tr><td><code>cli</code></td><td>Argument parsing with <code>@Derive(Args)</code></td></tr>
 <tr><td><code>term</code></td><td>Colours, tables, progress bars, prompts, terminal size</td></tr>

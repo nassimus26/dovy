@@ -15,6 +15,11 @@ use crate::{AdtId, Annotated, FieldDef, FuncId, Param, Ty};
 const VERBS: [(&str, &str); 5] =
     [("Get", "GET"), ("Post", "POST"), ("Put", "PUT"), ("Patch", "PATCH"), ("Delete", "DELETE")];
 
+/// Whether `name` is an annotation that makes a route.
+pub(crate) fn is_verb(name: &str) -> bool {
+    VERBS.iter().any(|(v, _)| *v == name)
+}
+
 /// The text of a string argument of an annotation, read from its source.
 pub(crate) fn string_arg(cx: &Cx, owner: Annotated, name: &str) -> Option<String> {
     let u = cx.hir.builtin_on(owner, name)?;

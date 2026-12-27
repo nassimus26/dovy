@@ -56,7 +56,7 @@ value SignUp(
 - **What changes a constrained field in place works on a copy.** A `mut fun` called on the field (`x.tags.add(t)`, `x.tags[0] = t`) and an `inout` argument (`f(&x.tags)`) are copy-in, copy-out: the call changes its own copy, and when it returns normally the copy is checked and only then stored. If the check fails, or the callee fails or is cancelled, the field keeps the value it had. A value of a constrained type passed `inout` needs no copy: each write to its fields inside the callee is checked, so it is valid at every moment.
 - **Rules over several fields.** A field that an `init` rule may read cannot be assigned on its own anywhere, nor changed in place: a compile error names the rule's type. The fields a rule may read are those named in the `init` block that calls `check`, and all of them when the block uses `self`. Such fields change through `copy(...)`, which runs every constraint and rule once on the new value. So `signUp.age = 200` fails, `signUp.password = "x"` does not compile, and `signUp.copy(username = u, password = p)` checks both together.
 - **Time-relative constraints are checked when the value is made or written, not kept.** `@Past` and `@Future` compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call `validation.validate(x)`, which returns `Result<Unit, ValidationErrors>`.
-- **While a decoder reads, nothing fails.** A decoder, `T.checked` and a form make their values inside `validation.collecting { ... }`, where a broken constraint or rule is noted instead of failing, and report everything at the end. A decoder of your own does the same with `validation.decoded<T, E> { ... }`, which gives the value with its violations.
+- **While a decoder reads, nothing fails.** A decoder, `T.checked` and a form make their values inside `validation.collecting { ... }`, where a broken constraint or rule is noted instead of failing, and report everything at the end. A decoder of your own does the same with `validation.decoded<T, E> { ... }`, which gives the value with its violations. A broken condition of a field's type ([32.2](32-facts.md#322-types-with-a-condition)) is noted like any violation and the other fields are still read for theirs, but no value is built: `decoded` then gives the violations without a value. *(This last rule is a design, with chapter 32.)*
 - **Constants are checked by the compiler.** A literal, a constant or a list of them given to a constrained field, by a constructor, a default or an assignment, is checked while compiling, and an assignment it proves right has no check left at run time. When every argument of a constructor is constant, its `init` rules are run too. `T.checked` is exempt, and what the compiler cannot run, such as `@Past`, is left to the program.
 - **Generic types.** A constrained field whose type names a type parameter (`items: List<T>`) is checked by `validation.validate` and the decoders, where the type is known, and not by the constructor or an assignment.
 - A rule that a whole program relies on deserves a type: `value Email(@Email raw: String)` is validated once, and every function that takes an `Email` can trust it.
@@ -1620,6 +1620,41 @@ outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).ru
 Work for the program itself is a background job (above); the outbox is for systems outside it.
 
 Status: written in Dovy, in `packages/outbox`, over any `sql.Database`: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.
+
+### Keys and values in a SQL database
+
+The `kv` package gives the operations of a key-value store over any `sql.Database`, for a program that has a database and does not want a second store:
+
+```kotlin dovy
+import kv
+
+let carts = kv.KeyValues<Cart>(db, "carts")
+carts.put("ada", cart, ttl = 30min)?
+carts.compareAndSet("ada", cart, bigger)?
+let users = carts.scan("user:", limit = 50)?
+```
+
+- **In the caller's transaction.** A value is kept or undone with the rows changed beside it.
+- **Expiry on read.** An expired key is missing for every operation from the instant it ends; `kv.purge` frees the rows.
+- **One order everywhere.** Keys are compared byte by byte in each database, so case matters and `scan` gives the same pages. A prefix is a range of the primary key.
+- **Compared as JSON.** `compareAndSet` compares the encoded value, so a type whose encoding changed is not equal to what was kept.
+
+Status: written in Dovy, in `packages/kv`: run on the in-memory database, SQLite, a Dovy-DB server, PostgreSQL 17 and MySQL 8.4. The `KeyValueRepository` trait of 24.6, with derived queries, is not built on it yet.
+
+### Vectors, places, graphs and time series in a SQL database
+
+Four packages give Dovy-DB's other models over any `sql.Database`, in the caller's transaction, with ordinary tables and no extension of the server:
+
+| Package | Keeps | Finds | How |
+|---|---|---|---|
+| `vector` | `Vectors<T>(db, space, dims, metric)` | `nearest(to, k, among)` by squared Euclidean distance, cosine or dot product | Exact: measured in SQL on PostgreSQL, in the program elsewhere |
+| `geo` | `Places<T>(db, space)` | `within`, `nearest`, `inBox`, `inPolygon`, on a sphere | Each point has the number of its cell, indexed; a search reads at most 32 ranges of cells, then measures |
+| `graph` | `Graph<N, E>(db, space)` | `edges`, `neighbours`, `reachable`, `shortestPath`, by direction and edge type | One query for each step from the start and 500 nodes; no node is met twice, so cycles end |
+| `timeseries` | `TimeSeries(db, space)` | `range`, `latest`, `aggregate` by buckets of time, `downsample`, `dropBefore` | One value for an instant; buckets counted from 1970 in UTC |
+
+They differ from Dovy-DB's own models where the server matters: no approximate vector index, one edge of a type between two nodes, no patterns, and no rollups kept by themselves.
+
+Status: written in Dovy, in `packages/`: run on the in-memory database, SQLite, a Dovy-DB server, PostgreSQL 17 and MySQL 8.4. On Dovy-DB, whose SQL takes no query inside `from`, `aggregate` folds the points in the program. **Not yet:** an index through `pgvector` where the server has it, and the repository traits of 24.6 over these packages.
 
 ## 24.8 Observability
 

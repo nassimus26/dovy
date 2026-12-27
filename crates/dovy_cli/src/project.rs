@@ -59,6 +59,8 @@ pub struct Unit {
     pub release_deps: bool,
     /// `[target.NAME] runner` of the manifest (19.12).
     pub runners: Vec<(String, Vec<String>)>,
+    /// `[test.recursive-comparison]` of the manifest (19.3).
+    pub compared: String,
     /// `[target.NAME]` of the microcontroller built for (23.8).
     pub board: dovy_pkg::manifest::Board,
     /// `[profile.release] size-budget`, in bytes.
@@ -556,6 +558,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             library: false,
             release_deps: false,
             runners: Vec::new(),
+            compared: String::new(),
             board: Default::default(),
             size_budget: None,
             embed_sbom: false,
@@ -587,6 +590,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     dovy_hir::facts::set_features(features[0].clone());
     let board = crate::board::of(&graph, triple)?;
     dovy_hir::facts::set_runtime(graph.packages[0].manifest.runtime.clone(), !deps.dev);
+    dovy_codegen::set_recorder(graph.packages[0].manifest.recorder);
     let name = package_name(&graph.packages[0].manifest.name);
 
     let src = root.join("src");
@@ -683,6 +687,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         library,
         release_deps: graph.packages[0].manifest.release_deps,
         runners: graph.packages[0].manifest.runners.clone(),
+        compared: graph.packages[0].manifest.compared.clone(),
         board,
         size_budget: graph.packages[0].manifest.size_budget,
         embed_sbom: graph.packages[0].manifest.embed_sbom,
