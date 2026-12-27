@@ -225,6 +225,9 @@ pub fn lower_for(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    if crate::recorded_build() {
+        l.mark_seen();
+    }
     if session.is_some() {
         l.register_classes();
     }
@@ -2062,6 +2065,24 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Operand::Copy(t)
     }
 
+    /// Whether the function being lowered is of the package `name`.
+    fn in_package(&self, name: &str) -> bool {
+        let file = self.l.hir.func(self.owner).span.file;
+        self.l.hir.file_packages.get(file).is_some_and(|p| p == name)
+    }
+
+    /// The address of the block at `p`, as the program may see it. In a
+    /// program built for a recorded run it is an input when it `named` an
+    /// object: a replay gives the recorded one (33.4).
+    fn identity(&mut self, p: Operand, named: bool) -> Operand {
+        if !named || !crate::recorded_build() {
+            return self.compute(MTy::I64, Rvalue::Use(p));
+        }
+        let out = self.temp(MTy::I64);
+        self.push(Stmt::Call { dest: Some(out), callee: Callee::Runtime(RuntimeFn::Identity), args: vec![p] });
+        Operand::Copy(out)
+    }
+
     fn store(&mut self, dst: Place, v: Val) {
         match v {
             Val::None => {}
@@ -3843,12 +3864,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
                 let v = self.expr(args[0]);
                 let p = self.op(v, MTy::Ptr);
-                Val::Op(self.compute(MTy::I64, Rvalue::Use(p)))
+                // The keys of the identity collections, which decide when a
+                // map with weak keys sweeps. Everywhere else in the library
+                // it is where a block is, for the runtime's use.
+                let named = self.l.is_class(ty) && self.in_package("std.collections");
+                Val::Op(self.identity(p, named))
             }
             hir::Builtin::Identity => {
                 let v = self.expr(args[0]);
                 let p = self.op(v, MTy::Ptr);
-                let x = self.compute(MTy::I64, Rvalue::Use(p));
+                let x = self.identity(p, true);
                 let out = self.temp(MTy::Agg(STRING));
                 self.push(Stmt::Call {
                     dest: None,

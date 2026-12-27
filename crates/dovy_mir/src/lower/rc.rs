@@ -427,7 +427,17 @@ impl Lower<'_> {
             let name = self.show(ty);
             // A list of strings holds nothing that holds anything in turn.
             let shallow = close.is_none() && self.list_elem(ty) == Some(Ty::Str);
-            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic, shallow, close, methods, parent });
+            self.program.type_infos.push(TypeInfo {
+                name,
+                drop,
+                trace,
+                cyclic,
+                shallow,
+                seen: false,
+                close,
+                methods,
+                parent,
+            });
             TypeInfoId(self.program.type_infos.len() as u32 - 1)
         });
         self.infos.insert(ty, info);
@@ -610,6 +620,92 @@ impl Lower<'_> {
         }
         seen.push(ty);
         parts.into_iter().any(|p| self.reaches_task(p, seen))
+    }
+
+    /// In a program built for a recorded run, once every type it uses is
+    /// known: mark the type information of the blocks whose end the
+    /// program can see ([`TypeInfo::seen`]).
+    pub(super) fn mark_seen(&mut self) {
+        // The classes a `weak` field of the program refers to.
+        let mut weak: Vec<hir::AdtId> = Vec::new();
+        let classes: Vec<Ty> = self.infos.keys().copied().collect();
+        for &ty in &classes {
+            if !self.is_class(ty) {
+                continue;
+            }
+            let (id, _) = self.tys.adt_of(ty).unwrap();
+            for i in 0..self.hir.adt(id).fields.len() {
+                if self.is_weak(ty, i) {
+                    let field = self.field_ty(ty, i);
+                    let inner = self.tys.inner(field).unwrap_or(field);
+                    weak.extend(self.tys.adt_of(inner).map(|(a, _)| a));
+                }
+            }
+        }
+        for ty in classes {
+            if let Some(Some(info)) = self.infos.get(&ty).copied() {
+                let seen = self.end_seen(ty, &weak, &mut Vec::new());
+                self.program.type_infos[info.0 as usize].seen = seen;
+            }
+        }
+        let envs: Vec<(Vec<Slot>, TypeInfoId)> =
+            self.envs.iter().filter_map(|(slots, info)| Some((slots.clone(), (*info)?))).collect();
+        for (slots, info) in envs {
+            let seen = slots.iter().any(|s| match s {
+                // What the cell of a captured `var` holds is not known here.
+                Slot::Cell => true,
+                Slot::Val(t) => self.end_seen(*t, &weak, &mut Vec::new()),
+            });
+            self.program.type_infos[info.0 as usize].seen = seen;
+        }
+    }
+
+    /// Whether the program can see that a value of `ty` was let go of for
+    /// the last time: something in it runs a `close()`, is a task, or is an
+    /// instance of a class in `weak`, which a weak reference may name. What
+    /// a function value, an `any Trait` or an instance of an `open` class
+    /// holds is not known, so it counts.
+    fn end_seen(&mut self, ty: Ty, weak: &[hir::AdtId], seen: &mut Vec<Ty>) -> bool {
+        if matches!(ty, Ty::Dyn(_) | Ty::Fn(_)) || self.is_task(ty) {
+            return true;
+        }
+        if seen.contains(&ty) {
+            return false;
+        }
+        let parts: Vec<Ty> = match ty {
+            Ty::Nullable(_) => vec![self.tys.inner(ty).unwrap()],
+            _ if self.is_class(ty) => {
+                if self.close_method(ty).is_some() {
+                    return true;
+                }
+                let (id, _) = self.tys.adt_of(ty).unwrap();
+                if self.hir.adt(id).open {
+                    return true;
+                }
+                // An instance that holds nothing has no type information,
+                // and a replay needs no order for it: a weak reference to
+                // it reads what the recording says (`dovy_rt_weak_load`).
+                if weak.contains(&id) && matches!(self.infos.get(&ty), Some(Some(_))) {
+                    return true;
+                }
+                self.strong_parts(ty).into_iter().map(|(p, _)| p).collect()
+            }
+            _ if self.list_elem(ty).is_some() => vec![self.list_elem(ty).unwrap()],
+            Ty::Adt(_) | Ty::App(_) => {
+                let (id, _) = self.tys.adt_of(ty).unwrap();
+                let def = self.hir.adt(id);
+                let own = def.fields.len();
+                let variants: Vec<usize> = def.variants.iter().map(|v| v.fields.len()).collect();
+                let mut parts: Vec<Ty> = (0..own).map(|i| self.field_ty(ty, i)).collect();
+                for (v, n) in variants.into_iter().enumerate() {
+                    parts.extend((0..n).map(|i| self.variant_field_ty(ty, v, i)));
+                }
+                parts
+            }
+            _ => return false,
+        };
+        seen.push(ty);
+        parts.into_iter().any(|p| self.end_seen(p, weak, seen))
     }
 
     /// The function that visits the blocks a heap block holding a `ty`
@@ -1138,6 +1234,7 @@ impl Lower<'_> {
                 trace,
                 cyclic,
                 shallow: false,
+                seen: false,
                 close: None,
                 methods: Vec::new(),
                 parent: None,

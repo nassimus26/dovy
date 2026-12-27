@@ -98,16 +98,26 @@ runs, compatibility checking) is a design frozen the same way on 27 Dec;
 only recorded runs are built, in part (33.4 says how far), and its 24 review
 cases are the conformance programs to write as the rest is.
 GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
-and replay rules. Covered: a timeout nobody sees, an outer limit or a
-`task.cancel()` through an inner timeout, a task that had already failed
-(`run/late_cancellation`); the chosen waiter, a late timeout, a deadlock
-without a cycle, a divergence, a wrong key (`tests/recorded_order.rs`; the
-order of atomic changes in its `atomics_and_lock_free_collections_replay`).
-Owed, with the designs they test: the runner that ends a stuck process (19.12:
-a test that ends in its grace period stays failed; two tests past their own
-limits both stay failed; a neighbour stopped before its limit runs again), a
-replay in which no fiber can go on, and the lint `unresponsive-cancellation`
-(a `break` before the check gives no warning, a `continue` past it does). Stage-1 code for both compilers is on
+and replay rules; its ninth, which found no design problem left, asked which are
+covered in full. By case number:
+
+- **Covered.** 1, 2, 3 and 4 (a timeout nobody sees; an outer limit, and a
+  `task.cancel()`, through an inner timeout; a task that had already failed):
+  `run/late_cancellation` for the results, and `tests/recorded_order.rs` records
+  that program on one carrier and finds each request where the case needs it. 11
+  (the late timeout replayed as an operation) is in the same test. 10 (the first
+  waiter cannot go on, a later one is chosen), 12 (a deadlock without a cycle,
+  recorded once and last) and 15 (a wrong key): `tests/recorded_order.rs`. 13 (a
+  change that comes before its turn is held back before it is made) and 14 (a
+  replay in which no fiber can go on): `tests/recorded_turns.rs`.
+- **In part.** 12 compares the whole message, which does not name the fibers yet.
+- **No test yet**, owed with the designs they test: 5 (a test that ends in its
+  grace period stays failed), 6 (two tests past their own limits both stay failed), 7 (a
+  neighbour stopped before its limit runs again), 8 and 9 (the lint
+  `unresponsive-cancellation`: a `break` before the check gives no warning, a
+  `continue` past it does).
+
+5 to 9 are with the lane of the lints and the test runner. Stage-1 code for both compilers is on
 `claude/lang-facts-stage1`, not yet run on its conformance programs.
 
 ## Where progress is recorded
