@@ -481,7 +481,7 @@ fn a_board_runs_and_tests_a_project() {
             "{runtime} {chip}: {status:?}\n{out}{err}"
         );
     }
-    write("src/main.dovy", &half.replace("/ 2", "/ 3"));
+    write("src/main.dovy", &format!("{}fun main() {{}}\n", half.replace("/ 2", "/ 3")));
     let (_, err, status) = dovy(&["test", "--target", "riscv32imac-none"]);
     assert!(err.contains("FAIL test \"halves\"") && status == Some(1), "{status:?}\n{err}");
     // A chip needs a probe, which this machine has not.

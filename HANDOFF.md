@@ -5366,7 +5366,7 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
   the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
 
-Embedded (23.8), row at 80%: `crates/dovy_cli/src/board.rs` (chips and the
+Embedded (23.8), row at 85%: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
 console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
 `rustup target add thumbv7em-none-eabi` (and `thumbv6m-none-eabi`,
@@ -5391,7 +5391,9 @@ weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
 `dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 2.2 KB,
 1 KB of it the vector table. `cortex.rs` and `riscv.rs` hold what depends on
 the processor, and `cfg(cortex)` of `dovy_runtime_web/build.rs` tells the
-Cortex-M apart. Next: the ESP32-C3, flashing, a real board.
+Cortex-M apart. `dovy run` and `dovy test`
+start a chip's program with `board::runner`; `probe-rs` was never tried. Next:
+the ESP32-C3, a real board.
 
 ### homebrew-core
 
