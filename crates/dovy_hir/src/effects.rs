@@ -368,7 +368,7 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
     if let Some(name) = asked {
         let made = match name.as_str() {
             "" => report_all(hir, &pass, own),
-            SUMMARIES => Report { summaries: Some(summaries(hir, &pass, &edges, own)), ..Report::default() },
+            SUMMARIES => summaries(hir, &pass, &edges, own),
             _ => report(hir, &pass, &name),
         };
         REPORT.lock().unwrap().1 = Some(made);
@@ -469,7 +469,7 @@ static REPORT: std::sync::Mutex<(Option<String>, Option<Report>)> = std::sync::M
 struct Report {
     project: bool,
     of: Vec<Listed>,
-    /// The text for [`SUMMARIES`], in place of the list.
+    /// The text for [`SUMMARIES`], before what the list adds to it.
     summaries: Option<String>,
 }
 
@@ -506,11 +506,11 @@ pub fn complete_report(says: impl Fn(&[u32], bool) -> Vec<Option<Vec<String>>>) 
     let mut report = REPORT.lock().unwrap();
     let Some(report) = &mut report.1 else { return };
     let asked: Vec<u32> = report.of.iter().filter(|l| l.body).map(|l| l.func.0).collect();
-    let project = report.project;
+    let (project, summed) = (report.project, report.summaries.is_some());
     for (l, lines) in report.of.iter_mut().filter(|l| l.body).zip(says(&asked, !project)) {
         l.lowered = match lines {
             Some(lines) => lines,
-            None if project => Vec::new(),
+            None if project || summed => Vec::new(),
             None => vec!["allocating and failing are known once the program calls it".into()],
         };
     }
@@ -520,8 +520,12 @@ pub fn complete_report(says: impl Fn(&[u32], bool) -> Vec<Option<Vec<String>>>) 
 pub fn take_report() -> Option<String> {
     let (asked, report) = &mut *REPORT.lock().unwrap();
     let report = report.take()?;
-    if report.summaries.is_some() {
-        return report.summaries;
+    if let Some(mut text) = report.summaries {
+        for l in report.of.iter().filter(|l| !l.lowered.is_empty()) {
+            text += &format!("{}\n", l.name);
+            l.lowered.iter().for_each(|line| text += &format!("does\t{line}\n"));
+        }
+        return Some(text);
     }
     let mut out = String::new();
     for l in &report.of {
@@ -589,8 +593,10 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> Report {
 /// Each function of the project with a body, and after it what it may do:
 /// `fun FILE START`, where START is that of its name, then `parks PATH`,
 /// `as PARAM` and `lock CLASS PATH`; and `order A B HOW` for a lock taken
-/// while another is held. The words are separated by tabs.
-fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> bool) -> String {
+/// while another is held. Then, for each function the program holds code
+/// of, `fun FILE START` again and what `--effects` says of allocating and
+/// failing, as `does LINE`. The words are separated by tabs.
+fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> bool) -> Report {
     let types: std::collections::HashSet<(usize, u32)> = hir
         .adts
         .iter()
@@ -613,13 +619,24 @@ fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> 
     // The prelude's own locks are never held while a program's code runs.
     let told = |a: AdtId| hir.funcs[hir.adts[a.0 as usize].ctor.0 as usize].span.file != hir.prelude_file;
     let mut out = String::new();
+    let mut of = Vec::new();
     for (i, def) in hir.funcs.iter().enumerate() {
         let f = FuncId(i as u32);
         if !asked(f) {
             continue;
         }
         let n = Node::Func(f);
-        out += &format!("fun\t{}\t{}\n", def.span.file, u32::from(def.span.range.start()));
+        let name = format!("fun\t{}\t{}", def.span.file, u32::from(def.span.range.start()));
+        out += &format!("{name}\n");
+        of.push(Listed {
+            func: f,
+            name,
+            marks: String::new(),
+            before: Vec::new(),
+            lowered: Vec::new(),
+            after: Vec::new(),
+            body: true,
+        });
         let (may, params) = marks.summary(f);
         if let Some(path) = may {
             out += &format!("parks\t{path}\n");
@@ -646,7 +663,7 @@ fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> 
     for (from, to, how) in orders {
         out += &format!("order\t{from}\t{to}\t{how}\n");
     }
-    out
+    Report { project: false, of, summaries: Some(out) }
 }
 
 /// One line for each function of the project that has a mark or takes a
