@@ -282,6 +282,14 @@ test "VAT on books" {
 }
 ```
 
+A test past its limit is asked to stop, and has failed even if it then ends well. One that never looks up, such as `while true { }`, cannot be asked: after 10 more seconds `dovy test` prints the stack of every fiber, ends the process and runs the tests that were interrupted beside it again in a new one. Both times can be set for the project:
+
+```toml
+[test]
+timeout = "30s"      # for a test with no @Timeout
+grace = "5s"         # what a test past its limit has to stop in
+```
+
 `--changed` asks Git which files have uncommitted changes, new files included, and runs the tests of the packages that can see them: a test runs when a changed file is in its package, or in a package its package imports, directly or through others. A change to anything else in the project, such as `dovy.toml` or a data file, runs every test; Markdown files and `target/` are left out. It needs the project to be in a Git repository.
 
 `--watch` keeps the tests beside the work. It runs them, waits, and runs them again whenever a source file, `dovy.toml` or a file under `config/` or `migrations/` changes, with the options it was given:

@@ -2919,12 +2919,13 @@ otel/Exporter	pub class Exporter ( pub endpoint : String , pub serviceName : Str
 otel/Exporter.close	pub fun close ( )
 otel/Exporter.exportLogs	pub fun exportLogs ( records : List < Record > ) : Result < Unit , OtlpError >
 otel/Exporter.exportMetrics	pub fun exportMetrics ( registry : Registry = metrics . global ( ) , since : Int ? = null ) : Result < Unit , OtlpError >
+otel/Exporter.exportProfiles	pub fun exportProfiles ( after : Int = 0 ) : Result < Int , OtlpError >
 otel/Exporter.exportSpans	pub fun exportSpans ( spans : List < SpanRecord > ) : Result < Unit , OtlpError >
 otel/OtlpError	pub value OtlpError ( pub signal : String , pub detail : String ) : Error
 otel/OtlpError.show	pub fun show ( ) : String
-otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , limit : Int , )
+otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , exportProfiles : Bool , limit : Int , )
 otel/Pipeline.flush	pub fun flush ( ) : Result < Unit , OtlpError >
-otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , limit : Int = 10000 , scope : TaskScope = TaskScope . current , ) : Pipeline
+otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , profiles : Bool = false , limit : Int = 10000 , scope : TaskScope = TaskScope . current , ) : Pipeline
 otel/logsJson	pub fun logsJson ( records : List < Record > , resource : List < ( String , String ) > ) : String
 otel/metricsJson	pub fun metricsJson ( points : List < MetricSnapshot > , resource : List < ( String , String ) > , start : Int , now : Int ) : String
 otel/tracesJson	pub fun tracesJson ( spans : List < SpanRecord > , resource : List < ( String , String ) > ) : String
@@ -3034,6 +3035,7 @@ runtime/SizeClassCounts	pub value SizeClassCounts ( pub blockSize : Int , pub al
 runtime/WaitCounters	pub value WaitCounters ( pub waits : Int = 0 , pub time : Duration = Duration ( 0 ) )
 runtime/parseStats	pub fun parseStats ( text : String , budgets : List < BudgetStats > = [ ] ) : RuntimeStats
 runtime/stats	pub fun stats ( ) : RuntimeStats
+runtime/symbolName	pub fun symbolName ( symbol : String ) : String
 schedule/Cron	pub annotation Cron ( expression : String , zone : String = " UTC " ) on Function
 schedule/CronError	pub value CronError ( pub expression : String , pub reason : String ) : Error
 schedule/CronError.show	pub fun show ( ) : String

@@ -8,7 +8,7 @@ Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy
 |---|---|---|
 | 33.1 | `dovy check --costs`, `@NoCopy` | A report, and one annotation that checks |
 | 33.2 | A method that needs a live object is not called on a finished one | A compile error, and one annotation for the author of a type |
-| 33.3 | The lint `check-then-act` of 11.6, made exact | A warning |
+| 33.3 | The lint `check-then-act` | A warning |
 | 33.4 | `dovy run --record`, `dovy replay` | A tool |
 | 33.5 | `dovy check --compatibility` | A report, and what `dovy release` refuses |
 
@@ -48,7 +48,7 @@ Every line of the report says three separate things: **when** the cost is paid (
 
 They combine: `copy of the buffer if shared, grows with data.count`.
 
-```kotlin dovy design
+```kotlin dovy
 fun append(record: Record) {
     var data = loadRecords()
     let backup = data
@@ -94,7 +94,7 @@ append (store.dovy:12)
 
 ### `@NoCopy`
 
-```kotlin dovy design
+```kotlin dovy
 @NoCopy
 fun normalize(samples: inout List<f32>, gain: f32) {
     for i in 0..<samples.count {
@@ -114,7 +114,7 @@ fun normalize(samples: inout List<f32>, gain: f32) {
 
 [9.7](09-errors.md#97-deterministic-cleanup) promises that using an object after its `use` block is "a compile error where the compiler can see it and a failure otherwise". This section says where the compiler sees it. Most things remain correct on a closed object: reading what it holds, asking whether it failed, comparing it, removing it from a pool, calling `close()` or `finish()` again (9.7 defines both). So nothing is refused by default. The author of a type says which methods cannot work once the object is finished, with one annotation, and programs that use the type write nothing.
 
-```kotlin dovy design
+```kotlin dovy
 class File : Closeable {
     @Live pub fun readAll(): Result<Bytes> { ... }
     @Live pub fun write(data: Bytes): Result<Unit> { ... }
@@ -139,7 +139,10 @@ fun reply(response: Response, a: Page, b: Page) {
 fun settle(tx: Tx): Result<Unit> {
     match tx.commit() {
         Ok(_) -> Ok(Unit)
-        Err(e) -> { tx.rollback(); Err(e) }     // accepted: nothing here says the commit succeeded
+        Err(e) -> {
+            tx.rollback()     // accepted: nothing here says the commit succeeded
+            Err(e)
+        }
     }
 }
 ```
@@ -163,9 +166,9 @@ Nothing else finishes it: not `name?.close()`, not a `Result` that is matched or
 
 ## 33.3 A test and an action in two steps
 
-[11.6](11-concurrency.md#116-shared-class) already has this lint: "two calls on the same `shared class` instance where the result of the first decides the second". [32.1](32-facts.md#321-conditions) refuses for the same reason to treat `account.balance >= n` as a fact. This section makes the lint exact, so that both compilers report the same places, and extends it to the thread-safe collections. It stays a **warning**: the compiler does not know the meaning of the test, and some of these are intended.
+Each call on a `shared class` is atomic, and two calls are not one ([11.6](11-concurrency.md#116-shared-class)): between a test and the action it decides, another fiber can change the object. The compiler warns where it sees the two. It stays a **warning**: the compiler does not know the meaning of the test, and some of these are intended.
 
-```kotlin dovy design
+```kotlin dovy
 shared class Account(pub(read) var balance: Int) {
     pub fun withdraw(n: Int) { balance -= n }
     pub fun withdrawIfCovered(n: Int): Bool {
@@ -183,24 +186,25 @@ fun pay(account: Account, n: Int) {
 ```
 
 ```text
-warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 3;
-  another fiber can change `account` between the two.
-  do both in one method of `Account`, or hold its lock over both: locked(account) { ... }
+warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 12; another fiber can change `account` between the two
+help: do both in one method of `Account`, or hold its lock over both: `locked(account, account) { ... }`; `@Suppress("check-then-act")` on the function keeps it as it is
 ```
 
-**What a method reads and writes.** The summary of a method of a `shared class` (11.6) holds two sets of the class's fields: those it may read and those it may write, through any call. A `let` field of a plain type is in neither, since it cannot change. An operation on a field that is an atomic or a thread-safe collection counts as a read or a write of that field, as 28.4 classes the operation.
+**What a method reads and writes.** The compiler keeps for each method of a `shared class` two sets of the class's `var` fields: those it may read and those it may write, through any call, on this object or another of its class. An operation on a field that is an atomic or a thread-safe collection counts as a read or a write of that field, as [28.4](28-collections-and-streams.md#284-thread-safe-collections) classes the operation.
 
 **When it is reported.** All of these hold:
 
-1. a value is read from a `shared class` instance or a thread-safe collection ([28.4](28-collections-and-streams.md#284-thread-safe-collections)) through a name: a `var` field, a method with an empty write set, or a reading operation of 28.4 (`count`, `isEmpty`, `contains`, `get`, `first`, `peek`);
-2. that value decides whether a later call runs: it is the condition of an `if`, a `while`, a `require` or a `match`, or part of it, directly or through a `let` it was stored in (`let b = account.balance; if b >= n { ... }`);
-3. the call that it guards is made through the same name and may write something the first read: for a `shared class`, its write set meets the read set of the test; for a thread-safe collection, it is a writing operation of 28.4;
-4. the call does not itself report whether it acted. It does when it is an operation of 28.4 whose result says so (`pop`, `push` on a bounded queue, `putIfAbsent`, `remove`, `compareAndSet`), or a method whose result is a `Bool`, a `T?` or a `Result`, and that result is tested: in a condition, a `match`, `?` or `??`. `let job = queue.pop()` and then a test of `job` is the correct way to write it. A method that returns something else, a receipt for instance, is reported like one that returns nothing. The lint does not know what a result means: a method that always acts and returns a `Bool` about something else (`withdrawAndIsEmpty`) escapes it when that result is tested, a false negative that is accepted for a lint;
-5. the lock of the object that is read is not held over both: the two are not inside `locked(x) { ... }` for that same name, and not inside a locked method of its class called on it. Holding the lock of another instance of the class does not count.
+1. A value is read from a `shared class` instance or a thread-safe collection of 28.4 (the atomics included) through a name: a `var` field, a method that writes nothing, or a reading operation of 28.4 (`count`, `isEmpty`, `contains`, `get`, `first`, `peek`, `load`). A name is a local that is never assigned, a parameter, `self` or a `lazy let`, followed by fields that cannot change: `jobs.waiting` is one, and so always the same object.
+2. That value decides whether a later call runs. It is the condition of an `if`, a `while`, a `require` or a `match`, or part of it, directly or through a `let` it was stored in (`let b = account.balance; if b >= n { ... }`). The call is inside what the condition guards, or after it when a branch leaves (`if not account.covers(n) then return`). What a loop's body decides ends with the turn. An `assert` states what is already true and is not a test here.
+3. The call is made through the same name and may write something the test read: for a `shared class`, the fields it writes meet the fields read; for a thread-safe collection, it is a writing operation of 28.4.
+4. The call does not itself say whether it acted. It does when its result is a `Bool`, a `T?` or a `Result`, and that result is tested (in a condition, a `match`, `?` or `??`) or returned to the caller, who can test it: `pop`, `push` on a bounded queue, `putIfAbsent`, `compareAndSet`, `withdrawIfCovered`. `let job = queue.pop()` and then a test of `job` is the correct way to write it. The compiler does not know what a result means, so a method that always acts and returns a `Bool` about something else escapes the warning.
+5. The lock of the object that is read is not held over both: the two are not inside `locked(x, y) { ... }` with that name, nor inside a method of its class that holds the lock. An object reached through one whose lock is held (`account.history` inside `locked(account, account)`) counts as held too. Holding the lock of another instance of the class does not count, and a task started inside holds none of them.
 
-**What it suggests.** For a thread-safe collection, the single operation of 28.4 that does both: `putIfAbsent`, `getOrPut`, `compute`, `replace(k, old, new)`, `compareAndSet`, or `pop` and a test of its result. For a `shared class`, a method of the class, or `locked`.
+There is one warning for a test and one for a call, however many of the others there are. Only the project being checked is looked at, not its dependencies.
 
-It is silenced with `@Suppress("check-then-act")`, like any lint ([18.4](18-tooling.md#184-lints)). It does not look for deadlocks: lock-order cycles are already compile errors (11.6), and waits that never end are outside it.
+**What it suggests.** For a thread-safe collection, the single operation of 28.4 that does both: `putIfAbsent`, `getOrPut`, `compute`, `compareAndSet`, or `pop` and a test of its result. For a `shared class`, a method of the class, or `locked`, which takes two objects: `locked(account, account)` holds the lock of one.
+
+`@Suppress("check-then-act")` on the function or its type silences it, like any lint ([18.4](18-tooling.md#184-lints)). It does not look for deadlocks: lock-order cycles are already compile errors (11.6), and waits that never end are outside it.
 
 ## 33.4 Recorded runs
 

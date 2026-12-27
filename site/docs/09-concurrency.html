@@ -495,6 +495,7 @@ a task of a scope failed: disk full</div></div>
 <p>A service object that starts background work takes its scope as a constructor parameter, so whoever creates it decides when that work stops.</p>
 <h2 id="cancellation-timeouts-and-races">Cancellation, timeouts and races</h2>
 <p>Cancellation is cooperative and automatic. A cancelled fiber stops at its next cancellation point: a <code>sleep</code>, an <code>await</code>, a channel operation, a <code>select</code>, a <code>waitUntil</code>, or <code>checkCancelled()</code> in a long computation. It unwinds like a failure, so <code>use</code> blocks close their resources. Cancelling a scope cancels its tasks, and theirs, down the tree, and waits for them.</p>
+<p>A loop that meets none of these points cannot be cancelled. The compiler warns about one inside a <code>timeout</code>, a task or a test (<code>unresponsive-cancellation</code>), and <code>checkCancelled()</code> in the loop is the fix.</p>
 <p><code>timeout(limit) { }</code> runs a block and gives <code>null</code> if the time ran out:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun slow(label: String, steps: Int): String {
     for i in 1..steps {
@@ -602,6 +603,7 @@ fun main() {
 epsilon!</div></div>
 <p>How the lock behaves:</p>
 <ul>
+<li><strong>Each call is atomic, two calls are not.</strong> In <code>if account.balance &gt;= n { account.withdraw(n) }</code>, another fiber can withdraw between the test and the action. The compiler warns (<code>check-then-act</code>): write one method that tests and acts, such as <code>withdrawIfCovered(n): Bool</code>, or hold the lock over both with <code>locked(account, account) { ... }</code>.</li>
 <li><strong>Immutable fields need no lock.</strong> A method that reads no <code>var</code> field takes none, and a <code>shared class</code> with no <code>var</code> field has no lock at all: the cheapest way to share read-only data.</li>
 <li><strong>The lock belongs to the fiber.</strong> It is re-entrant for the fiber that holds it, a fiber waiting for it parks (it does not hold a thread), and a failure inside a method releases it.</li>
 <li><strong>Fields outside methods.</strong> Reading or writing a <code>var</code> field from outside holds the lock for that one access, and <code>counter.n += 1</code> holds it for the whole read-modify-write.</li>

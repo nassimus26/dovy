@@ -1383,6 +1383,7 @@ fn tests_that_never_stop_are_ended_from_outside() {
 
     // What the manifest may not say.
     for side in [&sides.rust, &sides.dovy] {
+        std::fs::remove_file(side.join("limits/target/test/junit.xml")).unwrap();
         std::fs::write(side.join("limits/dovy.toml"), "[package]\nname = \"limits\"\n[test]\ngrace = 5\n").unwrap();
     }
     let report = sides.same("limits", &["quick"]);

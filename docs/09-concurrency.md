@@ -445,6 +445,8 @@ A service object that starts background work takes its scope as a constructor pa
 
 Cancellation is cooperative and automatic. A cancelled fiber stops at its next cancellation point: a `sleep`, an `await`, a channel operation, a `select`, a `waitUntil`, or `checkCancelled()` in a long computation. It unwinds like a failure, so `use` blocks close their resources. Cancelling a scope cancels its tasks, and theirs, down the tree, and waits for them.
 
+A loop that meets none of these points cannot be cancelled. The compiler warns about one inside a `timeout`, a task or a test (`unresponsive-cancellation`), and `checkCancelled()` in the loop is the fix.
+
 `timeout(limit) { }` runs a block and gives `null` if the time ran out:
 
 ```kotlin dovy
@@ -579,6 +581,7 @@ epsilon!
 
 How the lock behaves:
 
+- **Each call is atomic, two calls are not.** In `if account.balance >= n { account.withdraw(n) }`, another fiber can withdraw between the test and the action. The compiler warns (`check-then-act`): write one method that tests and acts, such as `withdrawIfCovered(n): Bool`, or hold the lock over both with `locked(account, account) { ... }`.
 - **Immutable fields need no lock.** A method that reads no `var` field takes none, and a `shared class` with no `var` field has no lock at all: the cheapest way to share read-only data.
 - **The lock belongs to the fiber.** It is re-entrant for the fiber that holds it, a fiber waiting for it parks (it does not hold a thread), and a failure inside a method releases it.
 - **Fields outside methods.** Reading or writing a `var` field from outside holds the lock for that one access, and `counter.n += 1` holds it for the whole read-modify-write.

@@ -138,7 +138,7 @@
 <tr><th>Section</th><th>What it adds</th><th>Kind</th></tr>
 <tr><td>33.1</td><td><code>dovy check --costs</code>, <code>@NoCopy</code></td><td>A report, and one annotation that checks</td></tr>
 <tr><td>33.2</td><td>A method that needs a live object is not called on a finished one</td><td>A compile error, and one annotation for the author of a type</td></tr>
-<tr><td>33.3</td><td>The lint <code>check-then-act</code> of 11.6, made exact</td><td>A warning</td></tr>
+<tr><td>33.3</td><td>The lint <code>check-then-act</code></td><td>A warning</td></tr>
 <tr><td>33.4</td><td><code>dovy run --record</code>, <code>dovy replay</code></td><td>A tool</td></tr>
 <tr><td>33.5</td><td><code>dovy check --compatibility</code></td><td>A report, and what <code>dovy release</code> refuses</td></tr>
 </table></div>
@@ -171,7 +171,7 @@
 <tr><td><code>grows with</code></td><td>Its size is not constant, and the report names what it grows with</td><td>A copy of the buffer: <code>data.count</code> elements</td></tr>
 </table></div>
 <p>They combine: <code>copy of the buffer if shared, grows with data.count</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun append(record: Record) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun append(record: Record) {
     var data = loadRecords()
     let backup = data
     data.add(record)
@@ -208,7 +208,7 @@ append (store.dovy:12)
 </ul>
 </details>
 <h3 id="nocopy"><code>@NoCopy</code></h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@NoCopy
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@NoCopy
 fun normalize(samples: inout List&lt;f32&gt;, gain: f32) {
     for i in 0..&lt;samples.count {
         samples[i] = samples[i] * gain
@@ -228,7 +228,7 @@ fun normalize(samples: inout List&lt;f32&gt;, gain: f32) {
 </details>
 <h2 id="332-a-method-that-needs-a-live-object">33.2 A method that needs a live object</h2>
 <p><a href="09-errors.html#97-deterministic-cleanup">9.7</a> promises that using an object after its <code>use</code> block is "a compile error where the compiler can see it and a failure otherwise". This section says where the compiler sees it. Most things remain correct on a closed object: reading what it holds, asking whether it failed, comparing it, removing it from a pool, calling <code>close()</code> or <code>finish()</code> again (9.7 defines both). So nothing is refused by default. The author of a type says which methods cannot work once the object is finished, with one annotation, and programs that use the type write nothing.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class File : Closeable {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class File : Closeable {
     @Live pub fun readAll(): Result&lt;Bytes&gt; { ... }
     @Live pub fun write(data: Bytes): Result&lt;Unit&gt; { ... }
     pub fun path(): Path { ... }
@@ -252,7 +252,10 @@ fun reply(response: Response, a: Page, b: Page) {
 fun settle(tx: Tx): Result&lt;Unit&gt; {
     match tx.commit() {
         Ok(_) -&gt; Ok(Unit)
-        Err(e) -&gt; { tx.rollback(); Err(e) }     // accepted: nothing here says the commit succeeded
+        Err(e) -&gt; {
+            tx.rollback()     // accepted: nothing here says the commit succeeded
+            Err(e)
+        }
     }
 }</code></pre></div>
 <details class="deep"><summary>More details</summary>
@@ -273,8 +276,8 @@ fun settle(tx: Tx): Result&lt;Unit&gt; {
 </ul>
 </details>
 <h2 id="333-a-test-and-an-action-in-two-steps">33.3 A test and an action in two steps</h2>
-<p><a href="11-concurrency.html#116-shared-class">11.6</a> already has this lint: "two calls on the same <code>shared class</code> instance where the result of the first decides the second". <a href="32-facts.html#321-conditions">32.1</a> refuses for the same reason to treat <code>account.balance &gt;= n</code> as a fact. This section makes the lint exact, so that both compilers report the same places, and extends it to the thread-safe collections. It stays a <strong>warning</strong>: the compiler does not know the meaning of the test, and some of these are intended.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">shared class Account(pub(read) var balance: Int) {
+<p>Each call on a <code>shared class</code> is atomic, and two calls are not one (<a href="11-concurrency.html#116-shared-class">11.6</a>): between a test and the action it decides, another fiber can change the object. The compiler warns where it sees the two. It stays a <strong>warning</strong>: the compiler does not know the meaning of the test, and some of these are intended.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Account(pub(read) var balance: Int) {
     pub fun withdraw(n: Int) { balance -= n }
     pub fun withdrawIfCovered(n: Int): Bool {
         if balance &lt; n then return false
@@ -288,21 +291,21 @@ fun pay(account: Account, n: Int) {
         account.withdraw(n)
     }
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 3;
-  another fiber can change `account` between the two.
-  do both in one method of `Account`, or hold its lock over both: locked(account) { ... }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 12; another fiber can change `account` between the two
+help: do both in one method of `Account`, or hold its lock over both: `locked(account, account) { ... }`; `@Suppress("check-then-act")` on the function keeps it as it is</code></pre></div>
 <details class="deep"><summary>More details</summary>
-<p><strong>What a method reads and writes.</strong> The summary of a method of a <code>shared class</code> (11.6) holds two sets of the class's fields: those it may read and those it may write, through any call. A <code>let</code> field of a plain type is in neither, since it cannot change. An operation on a field that is an atomic or a thread-safe collection counts as a read or a write of that field, as 28.4 classes the operation.</p>
+<p><strong>What a method reads and writes.</strong> The compiler keeps for each method of a <code>shared class</code> two sets of the class's <code>var</code> fields: those it may read and those it may write, through any call, on this object or another of its class. An operation on a field that is an atomic or a thread-safe collection counts as a read or a write of that field, as <a href="28-collections-and-streams.html#284-thread-safe-collections">28.4</a> classes the operation.</p>
 <p><strong>When it is reported.</strong> All of these hold:</p>
 <ol>
-<li>a value is read from a <code>shared class</code> instance or a thread-safe collection (<a href="28-collections-and-streams.html#284-thread-safe-collections">28.4</a>) through a name: a <code>var</code> field, a method with an empty write set, or a reading operation of 28.4 (<code>count</code>, <code>isEmpty</code>, <code>contains</code>, <code>get</code>, <code>first</code>, <code>peek</code>);</li>
-<li>that value decides whether a later call runs: it is the condition of an <code>if</code>, a <code>while</code>, a <code>require</code> or a <code>match</code>, or part of it, directly or through a <code>let</code> it was stored in (<code>let b = account.balance; if b &gt;= n { ... }</code>);</li>
-<li>the call that it guards is made through the same name and may write something the first read: for a <code>shared class</code>, its write set meets the read set of the test; for a thread-safe collection, it is a writing operation of 28.4;</li>
-<li>the call does not itself report whether it acted. It does when it is an operation of 28.4 whose result says so (<code>pop</code>, <code>push</code> on a bounded queue, <code>putIfAbsent</code>, <code>remove</code>, <code>compareAndSet</code>), or a method whose result is a <code>Bool</code>, a <code>T?</code> or a <code>Result</code>, and that result is tested: in a condition, a <code>match</code>, <code>?</code> or <code>??</code>. <code>let job = queue.pop()</code> and then a test of <code>job</code> is the correct way to write it. A method that returns something else, a receipt for instance, is reported like one that returns nothing. The lint does not know what a result means: a method that always acts and returns a <code>Bool</code> about something else (<code>withdrawAndIsEmpty</code>) escapes it when that result is tested, a false negative that is accepted for a lint;</li>
-<li>the lock of the object that is read is not held over both: the two are not inside <code>locked(x) { ... }</code> for that same name, and not inside a locked method of its class called on it. Holding the lock of another instance of the class does not count.</li>
+<li>A value is read from a <code>shared class</code> instance or a thread-safe collection of 28.4 (the atomics included) through a name: a <code>var</code> field, a method that writes nothing, or a reading operation of 28.4 (<code>count</code>, <code>isEmpty</code>, <code>contains</code>, <code>get</code>, <code>first</code>, <code>peek</code>, <code>load</code>). A name is a local that is never assigned, a parameter, <code>self</code> or a <code>lazy let</code>, followed by fields that cannot change: <code>jobs.waiting</code> is one, and so always the same object.</li>
+<li>That value decides whether a later call runs. It is the condition of an <code>if</code>, a <code>while</code>, a <code>require</code> or a <code>match</code>, or part of it, directly or through a <code>let</code> it was stored in (<code>let b = account.balance; if b &gt;= n { ... }</code>). The call is inside what the condition guards, or after it when a branch leaves (<code>if not account.covers(n) then return</code>). What a loop's body decides ends with the turn. An <code>assert</code> states what is already true and is not a test here.</li>
+<li>The call is made through the same name and may write something the test read: for a <code>shared class</code>, the fields it writes meet the fields read; for a thread-safe collection, it is a writing operation of 28.4.</li>
+<li>The call does not itself say whether it acted. It does when its result is a <code>Bool</code>, a <code>T?</code> or a <code>Result</code>, and that result is tested (in a condition, a <code>match</code>, <code>?</code> or <code>??</code>) or returned to the caller, who can test it: <code>pop</code>, <code>push</code> on a bounded queue, <code>putIfAbsent</code>, <code>compareAndSet</code>, <code>withdrawIfCovered</code>. <code>let job = queue.pop()</code> and then a test of <code>job</code> is the correct way to write it. The compiler does not know what a result means, so a method that always acts and returns a <code>Bool</code> about something else escapes the warning.</li>
+<li>The lock of the object that is read is not held over both: the two are not inside <code>locked(x, y) { ... }</code> with that name, nor inside a method of its class that holds the lock. An object reached through one whose lock is held (<code>account.history</code> inside <code>locked(account, account)</code>) counts as held too. Holding the lock of another instance of the class does not count, and a task started inside holds none of them.</li>
 </ol>
-<p><strong>What it suggests.</strong> For a thread-safe collection, the single operation of 28.4 that does both: <code>putIfAbsent</code>, <code>getOrPut</code>, <code>compute</code>, <code>replace(k, old, new)</code>, <code>compareAndSet</code>, or <code>pop</code> and a test of its result. For a <code>shared class</code>, a method of the class, or <code>locked</code>.</p>
-<p>It is silenced with <code>@Suppress("check-then-act")</code>, like any lint (<a href="18-tooling.html#184-lints">18.4</a>). It does not look for deadlocks: lock-order cycles are already compile errors (11.6), and waits that never end are outside it.</p>
+<p>There is one warning for a test and one for a call, however many of the others there are. Only the project being checked is looked at, not its dependencies.</p>
+<p><strong>What it suggests.</strong> For a thread-safe collection, the single operation of 28.4 that does both: <code>putIfAbsent</code>, <code>getOrPut</code>, <code>compute</code>, <code>compareAndSet</code>, or <code>pop</code> and a test of its result. For a <code>shared class</code>, a method of the class, or <code>locked</code>, which takes two objects: <code>locked(account, account)</code> holds the lock of one.</p>
+<p><code>@Suppress("check-then-act")</code> on the function or its type silences it, like any lint (<a href="18-tooling.html#184-lints">18.4</a>). It does not look for deadlocks: lock-order cycles are already compile errors (11.6), and waits that never end are outside it.</p>
 </details>
 <h2 id="334-recorded-runs">33.4 Recorded runs</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy run --record              # writes app.dovytrace
