@@ -9,28 +9,14 @@
 // checked there as `require` would. It follows
 // crates/dovy_hir/src/check/known.rs of the compiler written in Rust.
 
-import types.{Type, TypeKind, intBits, intSigned, ERROR, NEVER, UNIT, BOOL, STR, INT}
-import hir.{NumSet, LEAST, MOST, named, between, allNumbers}
+import types.{Type, TypeKind, ERROR, NEVER, UNIT, BOOL, STR, INT}
+import hir.{NumSet, LEAST, MOST, named, between, allNumbers, leastOf, mostOf, article}
 
-// The least and greatest numbers of an integer type, held inside the
-// ends of a set.
-fun leastOf(t: Type): Int {
-    if not intSigned(t.id) {
-        return 0
-    }
-    return if intBits(t.id) == 64 then LEAST else -(1 << (intBits(t.id) - 1))
-}
-
-fun mostOf(t: Type): Int {
-    let bits = intBits(t.id)
-    if bits == 64 {
-        return MOST
-    }
-    return if intSigned(t.id) then (1 << (bits - 1)) - 1 else (1 << bits) - 1
-}
-
-// `from 1 to 9`, `at most 9`, `at least 1`.
+// `5`, `from 1 to 9`, `at most 9`, `at least 1`.
 fun spanText(lo: Int, hi: Int): String {
+    if lo == hi {
+        return "$lo"
+    }
     if lo <= LEAST and hi >= MOST {
         return "any number"
     }
@@ -180,13 +166,13 @@ extend BodyCk {
         }
         let what = if cond.count then "its count" else "it"
         if known.intersect(cond.set).isEmpty() {
-            var found = "no value reaches here"
-            if known.spans.count > 0 {
-                let lo = known.spans[0].lo
-                let hi = known.spans[known.spans.count - 1].hi
-                found = if lo == hi then "$what is $lo" else "$what is ${spanText(lo, hi)}"
+            // Each interval the value can lie in: `0`, `from 1 to 9`, `at least 3`.
+            var spans: List<String> = []
+            for s in known.spans {
+                spans.add(spanText(s.lo, s.hi))
             }
-            error(start, "this is never a `${cond.name}`: $found", end, "a `${cond.name}` meets `${cond.text}`")
+            let a = article(cond.name)
+            error(start, "this is never $a `${cond.name}`: $what is ${spans.join(" or ")}", end, "$a `${cond.name}` meets `${cond.text}`")
             return value
         }
         // let tmp = value; require(test, "..."); tmp
@@ -195,7 +181,7 @@ extend BodyCk {
         let read = readSubject(tmp, t, cond.count, start, end)
         let message = alloc(E_INTERP, STR, start, end)
         message.items = [-1, read]
-        message.texts = ["this is not a `${cond.name}`, which meets `${cond.text}`: $what is ", ""]
+        message.texts = ["this is not ${article(cond.name)} `${cond.name}`, which meets `${cond.text}`: $what is ", ""]
         let messageId = body.exprs.count - 1
         let check = alloc(E_BUILTIN, UNIT, start, end)
         check.a = BI_REQUIRE

@@ -185,7 +185,9 @@ extend Collector {
                 text = "${first.text} and $text"
             }
         }
-        if set.isEmpty() {
+        // What the base type can hold: `i8 where it > 200` has no value either.
+        let reach = if not count and t.kind == TypeKind.Int then between(leastOf(t), mostOf(t)) else between(0, MOST)
+        if set.intersect(reach).isEmpty() {
             problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
         }
         program.conds.add(TypeCond(a.name, text, count, set))
@@ -569,7 +571,7 @@ extend Collector {
             if condFile == file and condNode == node {
                 condFound = aliases[id].cond
             } else {
-                problem(file, tree, node, "`$name` has a condition, which is not checked here yet", "for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)")
+                problem(file, tree, node, "`$name` has a condition, which is not checked here yet", UNCHECKED)
             }
         }
         let generics = aliases[id].generics

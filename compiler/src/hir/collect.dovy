@@ -1607,8 +1607,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // A condition is checked at the calls of a function the caller
         // names: a top-level function with a body. A method, an operator,
         // a member of a trait or a `@Foreign` function is reached in other
-        // ways (32.16).
-        let conditioned = kind == FuncKind.Free and tree.child(decl, Kind.FUN_BODY) >= 0 and not isForeignDecl(tree, decl)
+        // ways, and so is `main` and a function with an annotation, which
+        // the compiler may call itself: a route, a test, an export to C
+        // (32.16).
+        let conditioned = kind == FuncKind.Free and tree.child(decl, Kind.FUN_BODY) >= 0 and name != "main" and tree.child(decl, Kind.ANNOTATION) < 0
         let outerSome = someParams
         let outerOpen = someOpen
         someParams = []

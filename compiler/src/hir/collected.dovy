@@ -1241,6 +1241,12 @@ pub class Collected(c: Collector) {
     // own type parameters, and whether it has any.
     pub fun aliasType(id: Int): Type = c.aliasType(id)
 
+    // The condition of the alias `id` (32.2), among the program's, or -1.
+    pub fun aliasCond(id: Int): Int {
+        c.aliasType(id)
+        return c.aliases[id].cond
+    }
+
     pub fun aliasIsGeneric(id: Int): Bool = c.aliases[id].generics.count > 0
 
     // The type written at `node`, with the type parameters of `scope`

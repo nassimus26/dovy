@@ -10,6 +10,7 @@
 // crates/dovy_hir/src/conds.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind}
+import types.{Type, TypeKind, intBits, intSigned}
 
 // The ends of a set that has none: every number a condition names lies
 // strictly between them, so `LEAST` reads as "however small" and `MOST`
@@ -106,6 +107,30 @@ pub class TypeCond(pub name: String, pub text: String, pub count: Bool, pub set:
 
 // What a condition that this stage does not read is told.
 pub const UNREAD: String = "for now a type's condition compares `it`, an integer, or `it.count`, of a list, with integer constants, joined by `and`, `or` and `not` (32.16)"
+
+// What a type with a condition is told where this stage does not check it.
+pub const UNCHECKED: String = "for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)"
+
+// The least and greatest numbers of an integer type, held inside the
+// ends of a set.
+pub fun leastOf(t: Type): Int {
+    if not intSigned(t.id) {
+        return 0
+    }
+    return if intBits(t.id) == 64 then LEAST else -(1 << (intBits(t.id) - 1))
+}
+
+pub fun mostOf(t: Type): Int {
+    let bits = intBits(t.id)
+    if bits == 64 {
+        return MOST
+    }
+    return if intSigned(t.id) then (1 << (bits - 1)) - 1 else (1 << bits) - 1
+}
+
+// `a` or `an`, before the name of a type.
+pub fun article(name: String): String =
+    if name.startsWith("A") or name.startsWith("E") or name.startsWith("I") or name.startsWith("O") or name.startsWith("U") then "an" else "a"
 
 // Reads a written condition: the set it describes, and what it speaks of.
 pub class CondReader(pub tree: Tree) {
