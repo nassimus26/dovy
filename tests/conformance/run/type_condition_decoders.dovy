@@ -123,6 +123,19 @@ fun main() {
 
     let read = validation.decode<Server, String>({ found -> ValidationErrors(found).message }) { Ok(Server("h", zero)) }
     print(read)
-    // A failure of another kind goes on, with the place it comes from.
-    print(json.decode<Halved>("{\"a\":0,\"port\":1}"))
+    // A failure of another kind goes on, with the place it comes from: of
+    // its trace, the lines of this program.
+    let other = catchFailure { json.decode<Halved>("{\"a\":0,\"port\":1}") }
+    match other {
+        Ok(found) -> print(found)
+        Err(f)    -> {
+            print(f.message)
+            for line in f.trace.lines() {
+                if not line.contains("<std>") {
+                    let words = line.trim().split(" ")
+                    print("${words[1]} ${words[words.count - 1]}")
+                }
+            }
+        }
+    }
 }

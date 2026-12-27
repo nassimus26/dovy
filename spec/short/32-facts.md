@@ -4,7 +4,7 @@
 
 After `if name != null`, the compiler knows that `name` is not null. That is a **fact**. Dovy already uses facts about null and about types.
 
-This chapter extends them to numbers and lists, for example "this port is between 1 and 65535". This extension is designed, and not built yet.
+The same works for numbers, text and lists, for example "this port is between 1 and 65535". The [language guide](../docs/08-language-guide.md#conditions-the-compiler-checks) shows it with programs you can run.
 
 ## 32.1
 
@@ -90,8 +90,8 @@ There is no proof language to learn, and nothing that depends on luck or on a ti
 
 ## 32.16
 
-- **Works today:** facts about null and about types, for `let` and parameters.
-- **Not built yet:** `where` on types, `requires`, `ensures` and `dovy check --facts`.
+- **Works today:** `where` on types, `requires` and `ensures`, conditions that call your own function, named facts, `dovy check --facts`, and the warning about a test whose answer is known.
+- **Not yet:** in a `requires` or an `ensures`, the fields of the object a method is called on.
 
 ## 32.17
 
