@@ -910,6 +910,14 @@ pub fun moveReferences(program: Program) {
     }
     program.moved = true
     for f in program.functions {
+        moveIn(program, f)
+    }
+}
+
+// The same in one function, once.
+internal fun moveIn(program: Program, f: Function) {
+    if not f.moved {
+        f.moved = true
         moves(f)
         lastUses(program, f)
     }
