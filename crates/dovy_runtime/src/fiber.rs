@@ -488,6 +488,9 @@ pub struct Fiber {
     waits: bool,
     /// It waits for a clock's fibers to wait ([`dovy_rt_clock_group`]).
     settles: bool,
+    /// Its number in a recorded run (chapter 33.4): 0 for `main`, then
+    /// the order in which the recording started the fibers.
+    number: u64,
 }
 
 /// How many sites an error return trace keeps.
@@ -996,6 +999,7 @@ const fn thread_fiber() -> Fiber {
         lent_next: null_mut(),
         waits: false,
         settles: false,
+        number: 0,
     }
 }
 
@@ -1754,6 +1758,13 @@ pub fn shield(by: i32) {
     if me.is_null() {
         return;
     }
+    // In a recorded run, entering the outermost `close()` and leaving it
+    // are ordered operations: what cancels the fiber meanwhile is held
+    // back or not by which came first. Only the fiber writes `shield`.
+    // SAFETY: the running fiber.
+    let edge = crate::record::on() && unsafe { (*me).shield == u32::from(by < 0) };
+    let kind = if by > 0 { crate::record::SHIELD } else { crate::record::UNSHIELD };
+    let want = if edge { crate::record::turn(kind, 0) } else { 0 };
     lock();
     // SAFETY: the running fiber; `LOCK` is held.
     unsafe {
@@ -1768,6 +1779,10 @@ pub fn shield(by: i32) {
             if (*me).shield == 0 && (*me).held_cancel != 0 {
                 (*me).cancel = core::mem::replace(&mut (*me).held_cancel, 0);
             }
+        }
+        if edge {
+            let moved = if by > 0 { (*me).held_cancel } else { (*me).cancel };
+            crate::record::result(kind, 0, moved, want);
         }
     }
     unlock();
@@ -1885,6 +1900,11 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
     if count <= 0 {
         return;
     }
+    if count > 1 && crate::record::on() {
+        crate::record::outside(
+            b"a parallel loop (its parts run on several carriers, which a recording does not order)",
+        );
+    }
     let w = worker();
     // SAFETY: this thread's worker; racy reads of what `start_pool` sets.
     let alone = count == 1
@@ -1983,6 +2003,11 @@ fn threads_wanted() -> usize {
 }
 
 fn threads_read() -> usize {
+    if crate::record::replaying() {
+        // A replay runs on one carrier, so that the fibers take the
+        // ordered operations one at a time (chapter 33.4).
+        return 1;
+    }
     match sys::env_value(b"DOVY_THREADS\0") {
         Some(v) if !v.is_empty() && v.iter().all(u8::is_ascii_digit) => {
             v.iter().fold(0usize, |n, d| n.saturating_mul(10).saturating_add((d - b'0') as usize)).clamp(1, 1024)
@@ -2201,6 +2226,51 @@ pub fn dying() -> Option<(*mut crate::cycles::Blocks, *mut bool)> {
 fn current() -> *mut Fiber {
     // SAFETY: the worker of this thread.
     unsafe { (*worker()).current }
+}
+
+/// The running fiber's number in a recorded run; 0 on a thread that runs
+/// no fiber.
+pub(crate) fn number() -> u64 {
+    let w = worker();
+    // SAFETY: the worker of this thread, and its current fiber.
+    unsafe { if w.is_null() || (*w).current.is_null() { 0 } else { (*(*w).current).number } }
+}
+
+/// The running fiber, as [`turn_wake`] is given it.
+pub(crate) fn turn_fiber() -> *mut u8 {
+    current().cast()
+}
+
+/// Whether the caller is a fiber that can wait for its turn in a replay.
+pub(crate) fn can_wait() -> bool {
+    let w = worker();
+    // SAFETY: the worker of this thread.
+    INIT.load(Ordering::Acquire) == 2 && !w.is_null() && unsafe { !(*w).current.is_null() && !(*w).in_job }
+}
+
+/// Every fiber waits, and nothing can wake one: the program fails.
+pub(crate) fn deadlocked() -> ! {
+    crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one")
+}
+
+/// What a replay holds while it decides whose turn it is: `LOCK`.
+pub(crate) fn turn_lock() {
+    lock();
+}
+
+pub(crate) fn turn_unlock() {
+    unlock();
+}
+
+/// The running fiber waits for its turn in a replay, until [`turn_wake`].
+/// Called with [`turn_lock`] held, which it lets go.
+pub(crate) fn turn_park() {
+    park_locked();
+}
+
+/// Make ready a fiber that waits in [`turn_park`]. [`turn_lock`] held.
+pub(crate) fn turn_wake(f: *mut u8) {
+    make_ready(f.cast());
 }
 
 /// Where C calls made by `main` run, when `main` itself runs on a stack of
@@ -2951,16 +3021,22 @@ fn cancelled() -> *mut u8 {
     let me = current();
     // SAFETY: the running fiber, and its worker, live for the call;
     // `cancel` is a `u64` read atomically.
-    let quiet = unsafe {
-        AtomicU64::from_ptr(&raw mut (*me).cancel).load(Ordering::Acquire) == 0 && {
-            // Nothing due: no clock read.
-            let due = (*w).due.load(Ordering::Acquire);
-            due == u64::MAX || clock(w) < due
-        }
-    };
+    // In a recorded run each look is an ordered operation, written under
+    // `LOCK` with what it found, so that it has its place among the
+    // cancellations.
+    let recorded = crate::record::on();
+    let quiet = !recorded
+        && unsafe {
+            AtomicU64::from_ptr(&raw mut (*me).cancel).load(Ordering::Acquire) == 0 && {
+                // Nothing due: no clock read.
+                let due = (*w).due.load(Ordering::Acquire);
+                due == u64::MAX || clock(w) < due
+            }
+        };
     if quiet {
         return null_mut();
     }
+    let want = if recorded { crate::record::turn(crate::record::CHECK, 0) } else { 0 };
     // SAFETY: the running fiber; its `cancel` changes only under `LOCK`,
     // which the caller does not hold, and is read once.
     let reason = unsafe {
@@ -2973,6 +3049,9 @@ fn cancelled() -> *mut u8 {
             // A task's failure is raised once, like any failure: whatever
             // handles it has handled it (chapter 11.3).
             (*me).cancel = 0;
+        }
+        if recorded {
+            crate::record::result(crate::record::CHECK, 0, r, want);
         }
         unlock();
         r
@@ -3085,7 +3164,11 @@ fn park_counted() {
                 && !LIBRARY
             {
                 unlock();
-                crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
+                if crate::record::on() {
+                    // A recording says that its program ended this way.
+                    crate::record::result(crate::record::DEADLOCK, 0, 0, 0);
+                }
+                deadlocked();
             }
             // From here on a signal finds no poll: a thread answers it.
             crate::diag::start();
@@ -3738,6 +3821,11 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
         crate::dovy_rt_release(context);
         let scope = core::mem::replace(&mut (*f).scope, null_mut());
         crate::dovy_rt_release(scope);
+        // In a recorded run, its end is an ordered operation, before any
+        // fiber can see it ended.
+        if crate::record::on() {
+            crate::record::finished();
+        }
         // Its candidates stay with it until the fiber that awaits it takes
         // them over, with its result (`adopt`).
         let w = (*f).worker;
@@ -3794,9 +3882,9 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 /// Start a fiber running `entry(arg)` on the next worker.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8, owned: usize) -> *mut Fiber {
-    if crate::record::on() {
-        crate::record::outside(b"starting a fiber (the order of fibers is recorded from stage 2)");
-    }
+    // In a recorded run, the fiber's number, by an ordered operation of
+    // the fiber that starts it.
+    let number = if crate::record::on() { crate::record::started() } else { 0 };
     crate::counters::count(C::FibersStarted);
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
@@ -3834,6 +3922,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             fresh: true,
             context,
             group: if me.is_null() { null_mut() } else { (*me).group },
+            number,
             ..thread_fiber()
         });
         if owned != 0 && !me.is_null() {
@@ -3865,12 +3954,27 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
 /// the finished one left (chapter 10.12).
 fn wait(f: *mut Fiber, cancellable: bool) {
     let me = current();
+    let recorded = crate::record::on();
     // SAFETY: `f` came from `dovy_rt_fiber_start` and is not freed yet.
     unsafe {
+        if crate::record::replaying() {
+            // The wait is over when the recording says so, and it says
+            // whether the fiber had ended then (it had not when a
+            // cancellation ended the wait).
+            let ended = crate::record::turn(crate::record::JOIN, (*f).number) != 0;
+            if ended {
+                crate::record::result(crate::record::JOIN, (*f).number, u64::from(done(f).load(Ordering::SeqCst)), 1);
+                crate::cycles::adopt(&raw mut (*f).cycles);
+            }
+            return;
+        }
         if done(f).load(Ordering::SeqCst) {
             // Finished already, which never changes back: no `LOCK`, which
             // each `await` of a finished task took twice. The fiber wrote
             // its last to what it leaves before it said so.
+            if recorded {
+                crate::record::result(crate::record::JOIN, (*f).number, 1, 0);
+            }
             crate::cycles::adopt(&raw mut (*f).cycles);
             return;
         }
@@ -3911,7 +4015,11 @@ fn wait(f: *mut Fiber, cancellable: bool) {
         if parks {
             crate::counters::waited(C::TaskWaits, C::TaskTicks, since);
         }
-        if done(f).load(Ordering::SeqCst) {
+        let ended = done(f).load(Ordering::SeqCst);
+        if recorded {
+            crate::record::result(crate::record::JOIN, (*f).number, u64::from(ended), 0);
+        }
+        if ended {
             // The fiber wrote its last to what it leaves before it said
             // so.
             crate::cycles::adopt(&raw mut (*f).cycles);
@@ -3927,9 +4035,20 @@ fn wait(f: *mut Fiber, cancellable: bool) {
 pub fn task_end_wait(f: usize) -> *mut u8 {
     let me = current();
     let since = sys::ticks();
+    // In a recorded run, two ordered operations: the wait begins, with
+    // what cancels the fiber then, and it is over, with what cancels it
+    // now. Between the two, cancelling the fiber cancels the task.
+    let recorded = crate::record::on();
+    let replayed = crate::record::replaying();
+    // SAFETY: `f` is null or a fiber that is not freed yet.
+    let named = if f == 0 { 0 } else { unsafe { (*(f as *mut Fiber)).number } };
+    let want = if recorded { crate::record::turn(crate::record::LOOK, named) } else { 0 };
     lock();
     // SAFETY: `LOCK` is held; the running fiber.
     let before = unsafe { (*me).cancel };
+    if recorded {
+        crate::record::result(crate::record::LOOK, named, before, want);
+    }
     // SAFETY: as in `wait`.
     unsafe {
         let f = f as *mut Fiber;
@@ -3938,15 +4057,28 @@ pub fn task_end_wait(f: usize) -> *mut u8 {
             let at = wlock(f);
             parks = !(*f).done;
             if parks {
-                (*f).waiter = me;
+                if !replayed {
+                    (*f).waiter = me;
+                }
                 (*me).parked = Park::Join(f);
             }
             wunlock(at);
         }
-        if parks {
+        if replayed {
+            // The task's end comes before this fiber's turn, which wakes
+            // it: it waits for that turn, not for the task.
+            unlock();
+            let want = crate::record::turn(crate::record::JOIN, named);
+            lock();
+            (*me).parked = Park::None;
+            crate::record::result(crate::record::JOIN, named, (*me).cancel, want);
+        } else if parks {
             park_locked();
             crate::counters::waited(C::TaskWaits, C::TaskTicks, since);
             lock();
+        }
+        if recorded && !replayed {
+            crate::record::result(crate::record::JOIN, named, (*me).cancel, 0);
         }
         let done = f.is_null() || (*f).done;
         let now = (*me).cancel;
@@ -4098,7 +4230,9 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
         return c;
     }
     let nanos = nanos as i64;
-    if nanos <= 0 {
+    if nanos <= 0 || crate::record::replaying() {
+        // A replay does not wait for the time to pass: what the fiber
+        // does next takes its turn in the recording's order.
         dovy_rt_yield();
         return cancelled();
     }
@@ -4402,6 +4536,9 @@ impl Held {
 ///   longer with 2, before the clock first moves, than with 3.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_clock_group(op: i64, group: i64) -> i64 {
+    if crate::record::on() {
+        crate::record::outside(b"a test clock (its fibers wait for each other outside the recording's order)");
+    }
     let me = current();
     let g = group as usize as *mut ClockGroup;
     // SAFETY: the running fiber; `group` came from op 0 and is never
@@ -4524,7 +4661,7 @@ pub extern "C" fn dovy_rt_wall_now() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
     if crate::record::on() {
-        crate::record::outside(b"a timeout (where it cancels is recorded from stage 2)");
+        crate::record::outside(b"a timeout (where it cancels is not recorded yet)");
     }
     let me = current();
     let t = crate::raw_alloc(core::mem::size_of::<Timer>()).cast::<Timer>();
@@ -4621,7 +4758,14 @@ pub unsafe extern "C" fn dovy_rt_task_cancel(task: *mut u8, fiber_at: usize) {
     if f.is_null() {
         return;
     }
+    let recorded = crate::record::on();
+    // SAFETY: the task's fiber is freed after the task.
+    let named = unsafe { (*f).number };
+    let want = if recorded { crate::record::turn(crate::record::CANCEL, named) } else { 0 };
     lock();
+    if recorded {
+        crate::record::result(crate::record::CANCEL, named, 0, want);
+    }
     cancel_locked(f, CANCELLED);
     unlock();
 }
@@ -4637,7 +4781,12 @@ pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
         return;
     }
     let me = current();
+    let recorded = crate::record::on();
+    let want = if recorded { crate::record::turn(crate::record::FAILED, 0) } else { 0 };
     lock();
+    if recorded {
+        crate::record::result(crate::record::FAILED, 0, 0, want);
+    }
     // SAFETY: `LOCK` is held; the owner outlives its tasks, which it joins.
     unsafe {
         let o = (*me).owner;
@@ -4678,19 +4827,40 @@ pub fn seen_by_owner(failure: *mut u8) -> *mut u8 {
         return failure;
     }
     let me = current();
-    // SAFETY: the running fiber; only it clears `task_failure`.
-    let first = unsafe { (*me).task_failure };
-    if !first.is_null() && (failure == first || crate::unwind::cancel_reason(failure) == SIBLING_FAILED) {
-        // The owner gets the first failure now: it is raised once.
+    let first = if crate::record::on() {
+        // In a recorded run, one ordered operation, under `LOCK`: a task
+        // that fails writes `task_failure` under it.
+        let want = crate::record::turn(crate::record::SEEN, 0);
         lock();
         // SAFETY: `LOCK` is held; the running fiber.
-        unsafe {
-            if (*me).cancel == TASK_FAILED {
+        let first = unsafe {
+            let first = (*me).task_failure;
+            let takes =
+                !first.is_null() && (failure == first || crate::unwind::cancel_reason(failure) == SIBLING_FAILED);
+            if takes && (*me).cancel == TASK_FAILED {
                 (*me).cancel = 0;
             }
-        }
+            crate::record::result(crate::record::SEEN, 0, u64::from(!first.is_null()), want);
+            first
+        };
         unlock();
-    }
+        first
+    } else {
+        // SAFETY: the running fiber; only it clears `task_failure`.
+        let first = unsafe { (*me).task_failure };
+        if !first.is_null() && (failure == first || crate::unwind::cancel_reason(failure) == SIBLING_FAILED) {
+            // The owner gets the first failure now: it is raised once.
+            lock();
+            // SAFETY: `LOCK` is held; the running fiber.
+            unsafe {
+                if (*me).cancel == TASK_FAILED {
+                    (*me).cancel = 0;
+                }
+            }
+            unlock();
+        }
+        first
+    };
     if crate::unwind::cancel_reason(failure) != SIBLING_FAILED || first.is_null() {
         return failure;
     }
@@ -4718,9 +4888,14 @@ pub fn drop_task_failure() {
             return;
         }
     }
+    let recorded = crate::record::on();
+    let want = if recorded { crate::record::turn(crate::record::DROP, 0) } else { 0 };
     lock();
     // SAFETY: `LOCK` is held; the running fiber.
     let f = unsafe { core::mem::replace(&mut (*me).task_failure, null_mut()) };
+    if recorded {
+        crate::record::result(crate::record::DROP, 0, u64::from(!f.is_null()), want);
+    }
     unlock();
     // SAFETY: a counted failure or null.
     unsafe { crate::dovy_rt_release(f) };
@@ -4744,6 +4919,8 @@ pub extern "C" fn dovy_rt_catch_enter() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_catch_leave(outer: i64) {
     let me = current();
+    let recorded = crate::record::on();
+    let want = if recorded { crate::record::turn(crate::record::LEAVE, 0) } else { 0 };
     lock();
     // SAFETY: `LOCK` is held; the running fiber.
     let gone = unsafe {
@@ -4760,6 +4937,9 @@ pub extern "C" fn dovy_rt_catch_leave(outer: i64) {
             null_mut()
         }
     };
+    if recorded {
+        crate::record::result(crate::record::LEAVE, 0, u64::from(!gone.is_null()), want);
+    }
     unlock();
     // SAFETY: a counted failure or null.
     unsafe { crate::dovy_rt_release(gone) };
@@ -5185,6 +5365,22 @@ unsafe fn held_outside(m: *mut Monitor, me: *mut Fiber) -> bool {
     }
 }
 
+/// Whether `locked(a, b)` takes `b` first: the lower address goes first.
+/// A replay has other addresses, so a recording holds the choice and the
+/// replay takes it from there (chapter 33.4).
+fn pair_swapped(a: *mut u8, b: *mut u8) -> bool {
+    let swapped = (a as usize) > (b as usize);
+    if a == b || !crate::record::on() {
+        return swapped;
+    }
+    let want = crate::record::turn(crate::record::PAIR, 0);
+    if crate::record::replaying() {
+        return want != 0;
+    }
+    crate::record::result(crate::record::PAIR, 0, u64::from(swapped), want);
+    swapped
+}
+
 /// `locked(a, b) { ... }` (chapter 11.6): take both locks, lower address
 /// first, so that no two fibers take them in opposite orders. The same
 /// object twice is taken once.
@@ -5193,7 +5389,7 @@ unsafe fn held_outside(m: *mut Monitor, me: *mut Fiber) -> bool {
 /// `a` and `b` must be live instances of `shared class`es with `var` fields.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_monitor_enter_pair(a: *mut u8, b: *mut u8) {
-    let (lo, hi) = if (a as usize) <= (b as usize) { (a, b) } else { (b, a) };
+    let (lo, hi) = if pair_swapped(a, b) { (b, a) } else { (a, b) };
     // SAFETY: guaranteed by the caller.
     unsafe {
         dovy_rt_monitor_enter(lo);
@@ -5209,7 +5405,7 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter_pair(a: *mut u8, b: *mut u8) {
 /// The current fiber holds both locks, taken by `dovy_rt_monitor_enter_pair`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_monitor_exit_pair(a: *mut u8, b: *mut u8) {
-    let (lo, hi) = if (a as usize) <= (b as usize) { (a, b) } else { (b, a) };
+    let (lo, hi) = if pair_swapped(a, b) { (b, a) } else { (a, b) };
     // SAFETY: guaranteed by the caller.
     unsafe {
         if hi != lo {
@@ -5263,6 +5459,8 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
         // owner, and it costs no failing compare-and-swap.
         if owner(m).load(Ordering::Relaxed) == me {
             (*m).depth += 1;
+        } else if crate::record::on() {
+            enter_recorded(obj, m, me);
         } else if try_take(m, me) {
             (*m).depth = 1;
         } else if spin_take(m, me) {
@@ -5271,6 +5469,34 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
             enter_waiting(m, me);
         }
     }
+}
+
+/// `dovy_rt_monitor_enter` in a recorded run (chapter 33.4): taking the
+/// lock is an ordered operation. Recording writes it once the lock is
+/// held, and giving it back before it is free, so the recording has them
+/// in the order they happened. A replay takes the lock when the recording
+/// says so, and it is free then.
+///
+/// # Safety
+/// As for `acquire`; `obj` is the object of `m`.
+#[cold]
+#[inline(never)]
+unsafe fn enter_recorded(obj: *mut u8, m: *mut Monitor, me: *mut Fiber) {
+    let want = crate::record::turn_on(crate::record::TAKE, obj);
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if crate::record::replaying() {
+            crate::record::result_on(crate::record::TAKE, obj, u64::from(!try_take(m, me)), want);
+            (*m).depth = 1;
+            return;
+        }
+        if try_take(m, me) || spin_take(m, me) {
+            (*m).depth = 1;
+        } else {
+            enter_waiting(m, me);
+        }
+    }
+    crate::record::result_on(crate::record::TAKE, obj, 0, want);
 }
 
 /// `dovy_rt_monitor_enter` when the lock is taken: wait for it, counted
@@ -5308,6 +5534,12 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
         (*m).depth -= 1;
         if (*m).depth != 0 {
             return;
+        }
+        if crate::record::on() {
+            // An ordered operation of a recorded run, before the lock is
+            // free for another fiber (chapter 33.4).
+            let want = crate::record::turn_on(crate::record::RELEASE, obj);
+            crate::record::result_on(crate::record::RELEASE, obj, 0, want);
         }
         owner(m).store(null_mut(), Ordering::SeqCst);
         if contended(m) {
@@ -5378,6 +5610,25 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
     crate::counters::count(C::ConditionWaits);
     let since = sys::ticks();
     let me = current();
+    let recorded = crate::record::on();
+    let named = obj as *mut u8;
+    if crate::record::replaying() {
+        // A replay gives the lock back and takes it again when the
+        // recording says so: the fiber waits for those turns, and no
+        // other fiber has to wake it.
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            let m = monitor(obj as *mut u8);
+            let depth = (*m).depth;
+            let want = crate::record::turn_on(crate::record::RELEASE, named);
+            crate::record::result_on(crate::record::RELEASE, named, 0, want);
+            owner(m).store(null_mut(), Ordering::SeqCst);
+            let want = crate::record::turn_on(crate::record::TAKE, named);
+            crate::record::result_on(crate::record::TAKE, named, u64::from(!try_take(m, me)), want);
+            (*m).depth = depth;
+        }
+        return cancelled();
+    }
     let locked = outside_pool(worker());
     if locked {
         lock();
@@ -5402,6 +5653,9 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
             requeue_waiting(m, !locked);
         }
         wait_add(m, me, key, again);
+        if recorded {
+            crate::record::result_on(crate::record::RELEASE, named, 0, 0);
+        }
         owner(m).store(null_mut(), Ordering::SeqCst);
         let woken = take_next(m);
         // Cancelled since the look above, before `cond` said where this
@@ -5436,6 +5690,9 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
                 lock();
             }
             acquire(m, me, depth, locked);
+        }
+        if recorded {
+            crate::record::result_on(crate::record::TAKE, named, 0, 0);
         }
         // Its lock is held again, so `obj` is alive.
         if on_channel(obj) {
@@ -6744,12 +7001,33 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
             return 0;
         }
         let me = current();
+        let recorded = crate::record::on();
+        let named = o.cast::<u8>();
         loop {
+            if crate::record::replaying() && (*o).state.load(Ordering::Acquire) < 2 && (*o).owner != me {
+                // A replay computes the value in the fiber the recording
+                // names, when it says so; a fiber that found the value
+                // computed, or waited for it, waits here until it is.
+                if (*o).state.load(Ordering::Acquire) == 0 && crate::record::once_turn(named) {
+                    lock();
+                    (*o).state.store(1, Ordering::Release);
+                    (*o).owner = me;
+                    unlock();
+                    return 1;
+                }
+                if (*o).state.load(Ordering::Acquire) == 1 {
+                    crate::record::once_wait();
+                }
+                continue;
+            }
             lock();
             match (*o).state.load(Ordering::Acquire) {
                 0 => {
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
+                    if recorded {
+                        crate::record::result_on(crate::record::ONCE_BEGIN, named, 0, 0);
+                    }
                     unlock();
                     return 1;
                 }
@@ -6785,7 +7063,13 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
 /// # Safety
 /// The current fiber computes `o`.
 unsafe fn once_finish(o: *mut Once, value: *mut u8, state: u64) {
+    let recorded = crate::record::on();
+    let named = o.cast::<u8>();
+    let want = if recorded { crate::record::turn_on(crate::record::ONCE_DONE, named) } else { 0 };
     lock();
+    if recorded {
+        crate::record::result_on(crate::record::ONCE_DONE, named, state, want);
+    }
     // SAFETY: guaranteed by the caller; `LOCK` is held.
     unsafe {
         (*o).value = value;
@@ -6800,6 +7084,10 @@ unsafe fn once_finish(o: *mut Once, value: *mut u8, state: u64) {
         }
     }
     unlock();
+    if crate::record::replaying() {
+        // The fibers of a replay that wait for this value look again.
+        crate::record::wake_all();
+    }
 }
 
 /// # Safety

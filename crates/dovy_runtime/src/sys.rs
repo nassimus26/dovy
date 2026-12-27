@@ -138,7 +138,7 @@ mod imp {
     }
 
     pub fn exit(code: i32) -> ! {
-        crate::record::ended(code);
+        crate::record::ended(code, false);
         crate::stats::report();
         #[cfg(target_os = "android")]
         leave_app(code);
@@ -953,7 +953,7 @@ mod imp {
             // arrives when this handler returns. (The signal's code cannot
             // tell the two apart on every system.)
             crate::flight::ended();
-            crate::record::ended(crate::FAILURE_STATUS);
+            crate::record::ended(crate::FAILURE_STATUS, true);
             // SAFETY: `DEFAULT` is the default action.
             unsafe {
                 sigaction(sig, &os::DEFAULT, core::ptr::null_mut());
@@ -1392,7 +1392,7 @@ mod imp {
     }
 
     pub fn exit(code: i32) -> ! {
-        crate::record::ended(code);
+        crate::record::ended(code, false);
         crate::stats::report();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { ExitProcess(code as u32) }

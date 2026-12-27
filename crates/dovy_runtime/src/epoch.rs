@@ -132,6 +132,9 @@ pub extern "C" fn dovy_rt_atomic_add(list: i64, index: i64, n: i64) -> i64 {
 /// `block` is null or a live block.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_word_of(block: *mut u8) -> i64 {
+    if crate::record::on() {
+        crate::record::outside(ATOMIC);
+    }
     // SAFETY: guaranteed by the caller.
     unsafe { crate::dovy_rt_retain(block) };
     block as i64
@@ -166,9 +169,19 @@ pub unsafe extern "C" fn dovy_rt_word_release(w: i64) {
     }
 }
 
+/// What a recorded run says where it meets an atomic (chapter 33.4): the
+/// operations on the words themselves are instructions in compiled code,
+/// which the runtime does not see, so the mark is where an atomic value
+/// or collection takes a reference, a stripe or an epoch, which each of
+/// them does before its first operation.
+const ATOMIC: &[u8] = b"an atomic or a lock-free collection (their order is not recorded yet)";
+
 /// Which stripe of a striped counter this thread adds to.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_stripe() -> i64 {
+    if crate::record::on() {
+        crate::record::outside(ATOMIC);
+    }
     slot() as i64
 }
 
@@ -176,6 +189,9 @@ pub extern "C" fn dovy_rt_stripe() -> i64 {
 /// leaves. Operations nest.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_epoch_enter() {
+    if crate::record::on() {
+        crate::record::outside(ATOMIC);
+    }
     let i = slot();
     let l = local(i);
     // SAFETY: this thread's own slot.

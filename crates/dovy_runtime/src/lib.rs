@@ -99,7 +99,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         _ => run(entry as *mut u8),
     }
     check_leaks();
-    record::ended(EXIT_STATUS.load(Ordering::Relaxed) as i32);
+    record::ended(EXIT_STATUS.load(Ordering::Relaxed) as i32, false);
     stats::report();
     EXIT_STATUS.load(Ordering::Relaxed) as c_int
 }
@@ -151,8 +151,18 @@ pub extern "C" fn dovy_rt_set_exit_status(code: i64) {
 pub unsafe extern "C" fn dovy_rt_print_error(s: *const Str) {
     // SAFETY: guaranteed by the caller.
     let text = unsafe { (*s).bytes() };
+    // In a recorded run, a line printed is an ordered operation.
+    let recorded = record::on();
+    let want = if recorded { record::turn(record::OUTPUT, 2) } else { 0 };
+    if recorded {
+        printing();
+        record::result(record::OUTPUT, 2, record::line(text), want);
+    }
     sys::write_stderr(text);
     sys::write_stderr(b"\n");
+    if recorded {
+        PRINTING.store(false, Ordering::Release);
+    }
 }
 
 // ---------------------------------------------------- error return traces
@@ -621,6 +631,10 @@ pub unsafe extern "C" fn dovy_rt_release_exact(
 /// `block` is a heap block nothing refers to, strongly or weakly.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_free_dead(block: *mut u8) {
+    if record::on() {
+        // The number it had in a recorded run goes with its memory.
+        record::forget(block);
+    }
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_sub(1, Ordering::Relaxed);
         if leaks::listing() {
@@ -638,6 +652,10 @@ pub unsafe extern "C" fn dovy_rt_free_dead(block: *mut u8) {
 /// As for `dovy_rt_free_dead`; `class` is the size class of `block`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_free_class(block: *mut u8, class: usize) {
+    if record::on() {
+        // The number it had in a recorded run goes with its memory.
+        record::forget(block);
+    }
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_sub(1, Ordering::Relaxed);
         if leaks::listing() {
@@ -798,6 +816,10 @@ unsafe fn weak_release(block: *mut u8) {
         (c - WEAK_ONE) & (STRONG | WEAK) == 0
     };
     if gone {
+        if record::on() {
+            // The number it had in a recorded run goes with its memory.
+            record::forget(block);
+        }
         if COUNT_LIVE.load(Ordering::Relaxed) {
             LIVE.fetch_sub(1, Ordering::Relaxed);
             if leaks::listing() {
@@ -822,6 +844,9 @@ pub unsafe extern "C" fn dovy_rt_weak_load(block: *mut u8) -> *mut u8 {
     }
     let mut c = load(h);
     if c & ATOMIC != 0 {
+        if record::on() {
+            record::outside(b"reading a weak reference to an object shared between fibers (not recorded yet)");
+        }
         loop {
             if c & STRONG == 0 {
                 return core::ptr::null_mut();
@@ -1232,7 +1257,14 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
     let len = text.len();
     // One write for the common case.
     let mut line = [0u8; 1024];
+    // In a recorded run, a line printed is an ordered operation: written
+    // in the recording while the output is this fiber's.
+    let recorded = record::on();
+    let want = if recorded { record::turn(record::OUTPUT, 1) } else { 0 };
     printing();
+    if recorded {
+        record::result(record::OUTPUT, 1, record::line(text), want);
+    }
     if len < line.len() {
         line[..len].copy_from_slice(text);
         line[len] = b'\n';

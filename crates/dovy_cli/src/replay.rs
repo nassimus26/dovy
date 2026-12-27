@@ -17,8 +17,12 @@ use crate::{BuildArgs, Failure};
 const MAGIC: &[u8] = b"DOVYTRACE\n";
 /// The format and the stage this `dovy` reads, as the runtime writes them.
 const FORMAT: u32 = 1;
-const STAGE: u32 = 1;
+const STAGE: u32 = 2;
 
+/// The ordered operations, from this kind up to `ENDED`: a fiber, an
+/// object and a value. The other operations, the inputs and the one that
+/// ends a recording, hold a digest and a payload.
+const ORDERED: u8 = 0x40;
 const ENDED: u8 = 0xF0;
 const MARK: u8 = 0xF1;
 const LIMIT: u8 = 0xF2;
@@ -119,12 +123,17 @@ fn parse(bytes: &[u8]) -> Result<Recording, &'static str> {
     }
     let mut operations = 0;
     let mut end = End::Cut;
-    // Each operation: its kind, its fiber, its object, the digest of its
-    // arguments, its payload. One that is cut ends the recording.
+    // Each operation: its kind, its fiber, its object, then a value for
+    // an ordered operation, else the digest of its arguments and its
+    // payload. One that is cut ends the recording.
     while let Some(kind) = r.take(1).map(|k| k[0]) {
         let payload = (|| {
             r.number()?;
             r.number()?;
+            if (ORDERED..ENDED).contains(&kind) {
+                r.number()?;
+                return Some(&[][..]);
+            }
             r.take(8)?;
             r.text()
         })();
@@ -227,7 +236,10 @@ pub fn record(mut args: BuildArgs, file: &Path, size: Option<&str>, program: &[S
 
 /// `dovy replay FILE`: build what the recording names, refuse another
 /// build, and run it on the recording.
-pub fn replay(file: &Path, mut args: BuildArgs) -> Result<ExitCode, Failure> {
+pub fn replay(file: &Path, mut args: BuildArgs, until: Option<u64>) -> Result<ExitCode, Failure> {
+    if until == Some(0) {
+        return Err("`--until 0`: operations are numbered from 1".to_string().into());
+    }
     let recording = read(file)?;
     // The digests' key is beside the recording, never in it.
     let key = key_file(file);
@@ -255,8 +267,15 @@ pub fn replay(file: &Path, mut args: BuildArgs) -> Result<ExitCode, Failure> {
         )
         .into());
     }
-    let env = [("DOVY_REPLAY", absolute(file)?.display().to_string())];
+    let mut env = vec![("DOVY_REPLAY", absolute(file)?.display().to_string())];
+    if let Some(n) = until {
+        env.push(("DOVY_REPLAY_UNTIL", n.to_string()));
+    }
     let code = crate::run_status(&outputs[0], &[], &env)?;
+    if until.is_some() && code == Some(REACHED) {
+        // The replay stopped where it was asked to, and said where.
+        return Ok(ExitCode::SUCCESS);
+    }
     if let End::Ended(status) = recording.end
         && code == Some(status as i32)
     {
@@ -264,6 +283,10 @@ pub fn replay(file: &Path, mut args: BuildArgs) -> Result<ExitCode, Failure> {
     }
     Ok(ExitCode::from(code.unwrap_or(1) as u8))
 }
+
+/// The exit status of a replayed program that stopped at the operation
+/// `--until` names, as the runtime gives it.
+const REACHED: i32 = 73;
 
 /// Where the key of a recording's digests is: `FILE.key`.
 pub fn key_file(recording: &Path) -> PathBuf {
@@ -304,6 +327,13 @@ mod tests {
         text(out, payload);
     }
 
+    fn ordered(out: &mut Vec<u8>, kind: u8, fiber: u64, object: u64, value: u64) {
+        out.push(kind);
+        number(out, fiber);
+        number(out, object);
+        number(out, value);
+    }
+
     fn header() -> Vec<u8> {
         let mut out = MAGIC.to_vec();
         out.extend_from_slice(&FORMAT.to_le_bytes());
@@ -328,6 +358,19 @@ mod tests {
         assert_eq!(r.value("path"), Some("/tmp/p"));
         assert_eq!(r.value("release"), Some("1"));
         assert_eq!((r.operations, r.end), (2, End::Ended(3)));
+    }
+
+    #[test]
+    fn ordered_operations_are_counted_with_the_inputs() {
+        let mut bytes = header();
+        ordered(&mut bytes, 0x40, 0, 1, 0);
+        operation(&mut bytes, 1, &[0; 8]);
+        ordered(&mut bytes, 0x50, 1, 300, 0);
+        ordered(&mut bytes, 0x60, 1, 1, u64::MAX);
+        ordered(&mut bytes, 0x41, 1, 0, 0);
+        operation(&mut bytes, ENDED, &0i64.to_le_bytes());
+        let r = parse(&bytes).unwrap();
+        assert_eq!((r.operations, r.end), (5, End::Ended(0)));
     }
 
     #[test]

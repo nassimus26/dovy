@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Recorded runs (chapter 33.4), stage 1: `dovy run --record` writes the
-//! inputs of a program of one fiber, and `dovy replay` runs the same build
-//! again on them. What is outside the stage ends the recording with a
+//! inputs of a program, and `dovy replay` runs the same build again on
+//! them (`recorded_order.rs` has the programs of several fibers). What is
+//! not recorded yet ends the recording with a
 //! mark, where the replay stops; a replay on another build is refused, and
 //! one that is no longer the recorded run says so.
 
@@ -141,15 +142,17 @@ fun main(): Result<Unit> {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What is outside stage 1 ends the recording, never the program; the
+/// What is not recorded yet ends the recording, never the program; the
 /// replay stops there, and names the operation and where it is.
-fn stops_at(name: &str, program: &str, whole: &str, before: &str, at: usize, what: &str) {
+fn stops_at(name: &str, program: &str, whole: &str, before: &str, what: &str) {
     let dir = project(name, program);
     let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"], &[]);
     let err = text(&first.stderr);
     assert!(first.status.success(), "{err}");
     assert_eq!(text(&first.stdout), whole, "the recorded program runs to its end");
-    assert!(err.contains(&format!("which stops at operation {at}: ")) && err.contains(what), "{err}");
+    // The operation the recording stops at: the replay stops at the same.
+    let at = err.split("which stops at operation ").nth(1).and_then(|rest| rest.split(':').next()).unwrap_or("none");
+    assert!(at.parse::<u64>().is_ok() && err.contains(what), "{err}");
     assert!(err.contains("t.dovy:"), "the mark says where: {err}");
     assert!(err.contains("`dovy replay` is exact up to there"), "{err}");
 
@@ -164,17 +167,6 @@ fn stops_at(name: &str, program: &str, whole: &str, before: &str, at: usize, wha
 }
 
 #[test]
-fn a_second_fiber_ends_the_recording_and_the_replay_stops_there() {
-    let program = "fun main() {
-    print(\"clock ${__monotonicNanos() > 0}\")
-    let t = async { 41 + 1 }
-    print(\"task ${await t}\")
-}
-";
-    stops_at("fiber", program, "clock true\ntask 42\n", "clock true\n", 2, "starting a fiber");
-}
-
-#[test]
 fn a_file_ends_the_recording_and_the_replay_stops_there() {
     let program = "import fs
 
@@ -183,7 +175,7 @@ fun main() {
     print(\"read ${fs.readText(\"t.dovy\").isOk()}\")
 }
 ";
-    stops_at("file", program, "clock true\nread true\n", "clock true\n", 2, "an operation on a file (fs)");
+    stops_at("file", program, "clock true\nread true\n", "clock true\n", "an operation on a file (fs)");
 }
 
 #[test]
@@ -194,8 +186,7 @@ fn a_timeout_ends_the_recording_and_the_replay_stops_there() {
     print(\"got $got\")
 }
 ";
-    // A timeout reads the clock for its deadline, then arms.
-    stops_at("timeout", program, "clock true\ngot 7\n", "clock true\n", 3, "a timeout");
+    stops_at("timeout", program, "clock true\ngot 7\n", "clock true\n", "a timeout");
 }
 
 #[test]

@@ -134,6 +134,11 @@ enum Command {
     Replay {
         /// The recording `dovy run --record` wrote.
         file: PathBuf,
+        /// Stop at this operation of the recording, counted from 1, and
+        /// say which it is and where the program is. A debugger stops
+        /// there with a breakpoint on `dovy_replay_reached`.
+        #[arg(long, value_name = "N")]
+        until: Option<u64>,
         #[command(flatten)]
         build: BuildArgs,
     },
@@ -740,9 +745,9 @@ fn command(cli: Cli) -> ExitCode {
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
-        Command::Replay { file, build: args } => {
+        Command::Replay { file, until, build: args } => {
             KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
-            let code = replay::replay(&file, args);
+            let code = replay::replay(&file, args, until);
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
