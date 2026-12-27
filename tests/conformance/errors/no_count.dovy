@@ -56,18 +56,22 @@ fun main() {
     print(call(f))
 }
 
-trait Shape {
-    fun area(): Int
+class Node(pub let v: Int) {
+    pub weak var up: Node? = null
 }
 
-class Square(let side: Int) : Shape {
-    fun area(): Int = side * side
-}
-
-class Drawn(pub let shape: any Shape) {
-    init { require(shape.area() > 0) }
-}
-
-// A trait object is counted where its constructor does more than store it.
+// A weak reference is read as a counted one, which keeps its object.
 @NoCount
-fun draw(): Drawn = Drawn(Square(2))
+fun parent(n: Node): Int = n.up?.v ?? 0
+
+fun made(v: Int): Result<Node, String> = if v > 0 then Ok(Node(v)) else Err("none")
+
+// The part that a `match` names is counted, the result being let go of.
+@NoCount
+fun part(v: Int): Node? {
+    let r = made(v)
+    return match r {
+        Ok(n)  -> n
+        Err(_) -> null
+    }
+}

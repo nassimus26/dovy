@@ -77,6 +77,10 @@ fn programs() -> Vec<String> {
     run.sort();
     // One program in eight, chosen by its name, so that adding a program
     // does not change which of the others are compared.
+    // `DOVY_LOWER_ONLY=contract_` compares those with that name instead.
+    if let Ok(only) = std::env::var("DOVY_LOWER_ONLY") {
+        return run.into_iter().filter(|p| p.contains(&only)).collect();
+    }
     run.into_iter().filter(|p| all || picked(p)).collect()
 }
 
@@ -373,7 +377,8 @@ fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dovyc(dir.path());
     let programs = programs();
-    assert!(programs.len() > 15, "only {} programs found", programs.len());
+    let some = std::env::var_os("DOVY_LOWER_ONLY").is_some();
+    assert!(programs.len() > 15 || some, "only {} programs found", programs.len());
     let mut same = 0;
     let mut total = 0;
     let mut differences = Vec::new();
@@ -398,7 +403,7 @@ fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
         total += t;
     }
     assert!(differences.is_empty(), "{} functions differ:\n{}", differences.len(), differences.join("\n"));
-    assert!(same >= FLOOR, "only {same} of {total} functions are lowered identically; the floor is {FLOOR}");
+    assert!(some || same >= FLOOR, "only {same} of {total} functions are lowered identically; the floor is {FLOOR}");
     println!("{same} of {total} functions lowered identically");
 }
 

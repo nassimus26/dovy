@@ -1040,6 +1040,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // temporary of its check.
     internal var pledges: Map<Int, Pledge> = [:]
     internal var ends: Map<Int, Int> = [:]
+    // The calls whose clauses are checked: the function, and where.
+    internal var pledgedCalls: Set<(Int, Int, Int)> = Set()
     // The block about to be checked is the function's body: its last
     // value is the function's result.
     internal var resultBlock = false
@@ -8572,6 +8574,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var callee = f
         var callTargs = targs
         if self.foundLate(f) {
+            self.refuseReflective(f, start, end)
             if not self.expandMember(f, targs, start, end) {
                 return errorExpr(start, end)
             }
@@ -8580,9 +8583,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if x == -1 {
                 return errorExpr(start, end)
             }
-            if program.contracts[f] != null {
-                error(start, "`${fd.name}` reads its types while compiling, and its `requires` or `ensures` is not checked yet", end, "leave the clauses out, and write `require(...)` in the body (32.16)")
-            }
+            self.refuseReflective(f, start, end)
             if x >= 0 {
                 let why = ck.leftOut(x)
                 if why != null {
@@ -8596,7 +8597,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if callee == f {
             self.holdArguments(f, written.items, written.places)
             if self.hasClause(f, false) {
-                written = self.pledge(f, written, inf, start, end)
+                written = self.pledge(f, receiver, written, inf, start, end)
             }
         }
         var defaults: List<Int> = []

@@ -789,6 +789,16 @@ pub(crate) fn generate(cx: &mut Cx) {
         if list.is_empty() {
             cx.hir.switched_off.push(f);
         } else {
+            if cx.hir.contracts.contains_key(&f) {
+                let def = &cx.hir.funcs[f.0 as usize];
+                let (span, name) = (def.span, def.name.clone());
+                cx.error(
+                    span.file,
+                    span.range,
+                    format!("`{name}` is wrapped by an annotation, and its `requires` or `ensures` is not checked yet"),
+                    Some("write `require(...)` in the body (32.16)".into()),
+                );
+            }
             wrap_function(cx, f, &list);
         }
     }

@@ -155,6 +155,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var funcSpots: Map<Int, Spot> = [:]
     // The levels of wrapped functions.
     internal var wrapMade: Map<Int, WrapMade> = [:]
+    // The methods written for `by`, which forward to a field (5.5).
+    internal var forwarders: Set<Int> = Set()
     // Setters (chapter 4.4): where each is declared, the field it guards
     // (-1 for a property's), and each type's by the name they set.
     internal var setterSpots: Map<Int, Spot> = [:]
@@ -1769,7 +1771,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         def.recv = recv
         def.owner = selfAdt
         def.known = known
-        let contract = self.contractOf(file, tree, decl, conditioned, params, if known then ret else null)
+        // The compiler calls `main`, the functions of an annotation and
+        // those with an annotation itself.
+        let stated = (tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and not (kind == FuncKind.Free and name == "main") and not name.startsWith("@") and tree.child(decl, Kind.ANNOTATION) < 0
+        let contract = self.contractOf(file, tree, decl, stated, params, if known then ret else null)
         let id = addFunc(def)
         funcSpots[id] = Spot(file, tree, decl)
         if not contract.isEmpty {
@@ -4206,7 +4211,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let def = FuncDef("${program.adts[id].name}.$mname", if mutates then FuncKind.MutMethod else FuncKind.Method, params, ret, program.adts[id].generics)
         def.owner = id
         def.known = mdef.known
-        return addFunc(def)
+        let made = addFunc(def)
+        forwarders.add(made)
+        return made
     }
 
     // For each class that has subclasses, the value type that holds its
@@ -4321,6 +4328,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             extendBuiltin(e)
         }
         parentParts()
+        self.inheritContracts()
         resolveBounds()
         resolveDefaults()
         showTrait = preludeTrait("Show")

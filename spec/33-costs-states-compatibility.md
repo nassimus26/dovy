@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, the lint `check-then-act` (33.3) and `dovy check --compatibility` without contracts (33.5), both built in both, and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, the lint `check-then-act` (33.3) and `dovy check --compatibility` (33.5), both built in both, and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
 
 | Section | What it adds | Kind |
 |---|---|---|
@@ -319,7 +319,7 @@ note         top: may now fail: top → a failed `require` (src/shop.dovy:8)
              a caller marked `@NoFail` stops compiling
 compatible   half: added
 1 breaking change: the next version is 2.0.0
-compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute
+compared: signatures, annotations, contracts, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute
 ```
 
 **What is compared.** Every `pub` and `protected` declaration under `src/`, tests left out: functions, types and their members, properties, constants, the members of `extend` blocks, and each trait an `extend` block implements when both the type and the trait can be named from outside. A type removed is one difference, not one for each of its members. Three things are read of each:
@@ -328,7 +328,7 @@ compared: signatures, annotations, and which functions park, take a lock, alloca
 - **The annotations that promise or ask something**, by the table below. Another annotation that differs is a changed signature. `@Deprecated` and `@Suppress` are always compatible.
 - **What its body may do** ([11.6](11-concurrency.md#116-shared-class)): park, take a lock, allocate, fail, copy a buffer that `@NoCopy` would refuse, or do one of these as a parameter does. Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.
 
-**What is built.** All of the above, in both compilers, and the condition of a `pub` type, for the conditions that [32.16](32-facts.md#3216-what-is-built) reads today: comparisons of `it` or `it.count` with constants. The rows of the table on contracts and predicates are a design, and come with the contracts of [chapter 32](32-facts.md). Of the row of notes, a function that newly may allocate, fail or copy a buffer is told; what newly happens to a parameter or a result is told only where it makes the function itself copy. Allocating and failing are known of a function the lowered program holds code of: a generic one that nothing in the package calls is left out. An `extend` block that no longer implements a trait is not reported yet.
+**What is built.** All of the above, in both compilers, and the condition of a `pub` type, for the conditions that [32.16](32-facts.md#3216-what-is-built) reads today: comparisons of `it` or `it.count` with constants. So are the `requires` and `ensures` of a function, for the clauses 32.16 reads: sums of integers and of the counts of lists. A clause it does not read, a predicate among them, is not decided when it changed. The row on trait and `open` methods is built too, and waits for the compilers to accept clauses there. Of the row of notes, a function that newly may allocate, fail or copy a buffer is told; what newly happens to a parameter or a result is told only where it makes the function itself copy. Allocating and failing are known of a function the lowered program holds code of: a generic one that nothing in the package calls is left out.
 
 **Conditions and contracts.** With chapter 32 a signature also carries conditions, and a changed one is not always breaking:
 
@@ -350,7 +350,7 @@ breaking     net/Port: the condition changed from `it in 1..65535` to `it in 102
 
 1. It applies only when the assumptions and both conditions are built from comparisons of integers and counts. For floats, flags, null, enum cases, type tests and opaque conditions there is no search: a proof gives compatible, and anything else is not decided.
 2. The places are numbered once for the two versions together, by 32.9's rule, reading in this order, and a place keeps the first number it gets: the old condition; the new condition; then the standing assumptions, which are the old `requires` clauses in the order they are declared, the type conditions of the parameters in the order of the parameters and then of the result, and last the other assumptions (`count >= 0`, the relations of 32.6), parameter by parameter in the same order and then the result.
-3. The candidates of a place are a set: each constant that a written comparison names for it, in the assumptions or either condition (declared type conditions and contracts included), that constant plus one and minus one, zero, and the two ends of its base type. The bounds a built-in integer type has by itself (32.9) give those two ends only, with no neighbours. Values outside the base type are dropped, duplicates count once, and the set is sorted in increasing order. An `Int` parameter compared only with 0 and 1 has exactly six candidates: the least `Int`, -1, 0, 1, 2 and the greatest `Int`.
+3. The candidates of a place are a set: each constant that a written comparison names for it, in the assumptions or either condition (declared type conditions and contracts included), read with the places on one side and the number on the other and divided by the factor of the place, rounded down (`3 * x != 21` names 7), that constant plus one and minus one, zero, and the two ends of its base type. The bounds a built-in integer type has by itself (32.9) give those two ends only, with no neighbours. Values outside the base type are dropped, duplicates count once, and the set is sorted in increasing order. An `Int` parameter compared only with 0 and 1 has exactly six candidates: the least `Int`, -1, 0, 1, 2 and the greatest `Int`.
 4. Assignments are tried in lexicographic order of the places' numbers, the highest-numbered place changing fastest. Each complete assignment counts as one, whether or not it meets the assumptions, and the search stops after 4,096.
 5. Each is checked by evaluating the assumptions and both conditions in exact integers. The first that meets the assumptions and *a*, and not *b*, is the witness, printed in the report ("a caller that passes 1").
 

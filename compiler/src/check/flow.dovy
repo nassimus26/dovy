@@ -12,7 +12,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, NEVER, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
-import hir.{Clause}
+import hir.{Clause, SOURCE_GENERATED}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm}
 import hir.{Linear, constantSum, placeSum, saidOf, saidWith, small, nearest, quotientOf}
 
@@ -181,6 +181,7 @@ fun spanOfFact(f: Form, place: Int): NumSet? {
 extend BodyCk {
     // Settles every value of the body that must meet a condition.
     internal fun settleAsks() {
+        self.unpledged()
         let settled = asks.isEmpty and pledges.isEmpty and ends.isEmpty
         let wanted = wantsTests()
         if body.root < 0 or (settled and not isListed() and not wanted) {
@@ -257,7 +258,9 @@ extend BodyCk {
         facts: List<(String, Int)>,
         label: String,
     ) {
-        if isListed() {
+        // Code the compiler writes has no line of its own to show.
+        let made = ck.cx.source(func).kind == SOURCE_GENERATED or (selfAdt >= 0 and program.lambdaClasses.contains(selfAdt))
+        if isListed() and not made {
             ck.factsListed.add(
                 FactEntry(file, def.name, start, end, name, needs, proved, facts, label),
             )
@@ -1446,7 +1449,7 @@ internal class FactFlow(internal ck: BodyCk) {
             if n.param < 0 {
                 each.add(result ?? return null)
             } else {
-                let l = body.params[n.param]
+                let l = ck.ownParams()[n.param]
                 each.add(read(l, body.locals[l].ty) ?? return null)
             }
         }
@@ -1544,7 +1547,7 @@ internal class FactFlow(internal ck: BodyCk) {
         for i in 0..<each.count {
             let set = knownSet(allNumbers(), each[i])
             if set.spans.count == 1 and set != allNumbers() {
-                known.add("`${ck.namedText(f, c.named[i])}` is ${spanText(set.spans[0].lo, set.spans[0].hi)}")
+                known.add("`${c.named[i].name}` is ${spanText(set.spans[0].lo, set.spans[0].hi)}")
             }
         }
         let why = if known.isEmpty then "what is known here rules it out" else known.join(", ")
@@ -1571,7 +1574,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 }
                 for k in 0..<x.places.count {
                     if x.places[k] == n.param {
-                        found = v[k]
+                        found = v[if x.b >= 0 then k + 1 else k]
                     }
                 }
                 // An argument that is no place: a place no fact names.

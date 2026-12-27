@@ -1,0 +1,28 @@
+6
+8
+8
+30
+15
+10
+Tally(n=3)
+8
+receiver
+argument
+`take` requires `n > 0`: n is 0
+by
+`scaled` requires `by > 0`: by is 0
+`scaled` requires `by > 0`: by is -1
+`scaled` ensures `result != 7`: result is 7
+`scaled` requires `by > 0`: by is 0
+`scaled` ensures `result >= by`: result is -5, by is 1
+`scaled` requires `by > 0`: by is 0
+`sides` requires `least >= 3`: least is 2
+lo
+hi
+`between` requires `lo <= hi`: lo is 4, hi is 1
+least
+`above` requires `least >= 0`: least is -1
+add
+`add` requires `by != 0`: by is 0
+7
+Tally(n=7)

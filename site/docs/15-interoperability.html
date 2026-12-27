@@ -158,7 +158,7 @@
 <tr><td>Dovy code that Python programs should use</td><td>A library with <code>[lib] type = "python"</code> and <code>@Export</code></td><td>A Python call into native code</td></tr>
 <tr><td>Dovy code that C, C++ or Rust should call</td><td><code>@Export("name")</code> with C types</td><td>A direct call</td></tr>
 <tr><td>Dovy code that Go should call</td><td>A C library with <code>[lib] go = "example.com/name"</code>: a Go package is written beside it</td><td>A cgo call</td></tr>
-<tr><td>A Java library (planned, Phase 6)</td><td><code>[java-dependencies]</code>, then <code>import java "org.apache.pdfbox.pdmodel"</code></td><td>A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile</td></tr>
+<tr><td>A Java library (planned)</td><td><code>[java-dependencies]</code>, then <code>import java "org.apache.pdfbox.pdmodel"</code></td><td>A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile</td></tr>
 <tr><td>Dovy code that Java or Kotlin should call (planned, Phase 7)</td><td>A library with <code>[lib] type = "java"</code> and <code>@Export</code>: a jar over Java's Foreign Function and Memory API (<a href="../spec/15-interop.html#155-java">15.5</a>)</td><td>A direct native call from the JVM</td></tr>
 </table></div>
 </details>

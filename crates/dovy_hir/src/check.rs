@@ -606,6 +606,8 @@ struct BodyCk<'a> {
     /// temporary of its check.
     pledges: std::collections::HashMap<ExprId, contract::Pledge>,
     ends: std::collections::HashMap<ExprId, LocalId>,
+    /// The calls whose clauses are checked, by the function and where.
+    pledged: std::collections::HashSet<(FuncId, TextRange)>,
     /// The statement of a block being checked, when it is an expression:
     /// an `if` that is that statement teaches the rest of the block what
     /// its early exit proves. An `if` anywhere else, such as the right
@@ -799,6 +801,7 @@ impl<'a> BodyCk<'a> {
             asks: Vec::new(),
             pledges: std::collections::HashMap::new(),
             ends: std::collections::HashMap::new(),
+            pledged: std::collections::HashSet::new(),
             met: Vec::new(),
             teaches: None,
             result_block: false,
@@ -8892,21 +8895,14 @@ impl<'a> BodyCk<'a> {
         // A reflective member found by the type of a value: the call names
         // it, and its expansion is made now when the types are known.
         if self.found_late(func) {
+            self.refuse_reflective(func, &fname, range);
             if !self.expand_member(func, &targs, range) {
                 return self.error_expr(range);
             }
         // A reflective function: its expansion for these types.
         } else if let Some(found) = self.expand(func, &targs, range) {
             let Some(x) = found else { return self.error_expr(range) };
-            if self.cx.hir.contracts.contains_key(&func) {
-                self.error_help(
-                    range,
-                    format!(
-                        "`{fname}` reads its types while compiling, and its `requires` or `ensures` is not checked yet"
-                    ),
-                    "leave the clauses out, and write `require(...)` in the body (32.16)",
-                );
-            }
+            self.refuse_reflective(func, &fname, range);
             return self.alloc(
                 ExprKind::Call { func: x, receiver, args: written, defaults, targs: Vec::new() },
                 ty,
@@ -8916,7 +8912,7 @@ impl<'a> BodyCk<'a> {
         let loads = self.repository_loads(func, &written);
         self.hold_arguments(func, &written);
         if self.has_clause(func, false) {
-            self.pledge(func, &mut written, &inf, range);
+            self.pledge(func, receiver, &mut written, &inf, range);
         }
         let defaults = given(&written);
         let call = self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range);
