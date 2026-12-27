@@ -5386,6 +5386,7 @@ review, and two of its findings were withdrawn). State:
   the detail. The short versions are hand-written in `spec/short/`,
   `docs/short/` and `<product>/docs/short/`, one file per page: `## Intro` for
   the opening, then `## 33.4` or the exact title of an unnumbered heading;
+  Left on hidden settings (24.3, 33.4), found by reading `std/config/config.dovy` and not yet tested: a `@Hidden` field of a value held in a map or a list (`Map<String, Pool>`) is not masked by `config.explain` nor left out of a recording; `config.explain` shows a visible setting built from a hidden one (`url = "http://me:${token}@host"`); a variable named directly by both a hidden and a visible setting is recorded in clear by the visible one; the error of a placeholder that names nothing quotes a part of a hidden value that holds `${`; the check of configuration files does not warn of plain text in a hidden group (`meta.rs`, `configmeta.dovy`). `@Fixed` on a group is not handed on either.
   `{example}` and `{table}` stand for the section's next code block and
   table. A section without one shows its opening, cut by the generator
   (`past_the_opening`), except in the tutorials and the installation pages,
