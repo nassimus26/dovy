@@ -294,7 +294,7 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 - Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`. A method's own type arguments are given the same way, after its name: `box.map<String>(f)`, and `m.go<Int>(1)` for a method of a trait called through a bound; the type's or the trait's own parameters are not repeated there.
 - A type parameter may have a default: `Result<T, E = any Error>`.
 - Generic code is specialized per type in every build, so `List<Point>` is flat and calls are direct ([21.5](21-implementation.md#215-generics)).
-- Because each type gets its own copy, a generic function cannot call itself with a larger type each time: `fun grow<T>(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)` would need a copy for `Wrap<T>`, `Wrap<Wrap<T>>` and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as a `dyn` trait value or a class instead.
+- Because each type gets its own copy, a generic function cannot call itself with a larger type each time: `fun grow<T>(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)` would need a copy for `Wrap<T>`, `Wrap<Wrap<T>>` and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as an `any Trait` value or a class instead.
 - `Array<T, N>` shows the one kind of non-type parameter: a compile-time integer, declared `N: Int` (2.8).
 - There are no associated types. A trait that needs a related type takes it as a parameter: `Iterator<T>`.
 
@@ -373,14 +373,15 @@ Operator overloading is part of the language. A type gets an operator by impleme
 | `a & b` `a \| b` `a ^ b` `~a` `a << n` `a >> n` | `BitAnd` `BitOr` `BitXor` `BitNot` `Shl` `Shr` | |
 | `a += b` and the other compound forms | `AddAssign` and the like, optional | `addAssign` |
 | `a == b` `a != b` | `Eq`, or `Equal<Rhs, Out>` | `eq` |
-| `a < b` `a <= b` `a > b` `a >= b` | `Ord`, or `Compare<Rhs, Out>` | `lt` `le` `gt` `ge` |
+| `a < b` `a <= b` `a > b` `a >= b` | `Ord`, or `Compare<Rhs, Out>` | `compare` for `Ord`; `lt` `le` `gt` `ge` for `Compare` |
 | `a[i]`, `a[i, j]` | `Index<I, Out>` | `get` |
 | `a[i] = v` | `IndexSet<I, V>` | `set` |
 | `x in a` | `Contains<T>` | `contains` |
 
-- **Binary operator traits take the right operand and the result as parameters**, both defaulting to `Self`: `Add<Rhs = Self, Out = Self>`. A type may implement one several times with different right operands: `Mul<Matrix, Matrix>` and `Mul<f64, Matrix>`. `Out` is an output parameter (above), so `a * b` always selects exactly one implementation. The members of the implementations share a name (`mul`); a direct call such as `m.mul(x)` selects by the type of `x`, as the operator does.
+- **Binary operator traits take the right operand and the result as parameters**, both defaulting to `Self`: `Add<Rhs = Self, Out = Self>`. A type may implement one several times with different right operands: `Mul<Matrix, Matrix>` and `Mul<f64, Matrix>`. `Out` is an output parameter (above), so `a * b` always selects exactly one implementation. The members of the implementations share a name (`mul`). Only the operator selects by the type of its right operand: where a type has several implementations, a direct call `m.mul(x)` is an error that says to write the operator or to name the trait ([4.7](04-type-members.md#47-extending-a-type)).
 - **The scalar may be on the left.** `2.0 * matrix` works when `f64` implements `Mul<Matrix, Matrix>`, which the package declaring `Matrix` is allowed to provide.
 - **Compound assignment** uses `AddAssign` if the type implements it, and otherwise means `a = a + b`. For value types the compiler performs that in place when the storage is not shared.
+- **`Ord` has one member**, `compare(other)`, and `a < b` on a type with `Ord` is `a.compare(b) < 0`, likewise the three others ([4.8](04-type-members.md#ordering-deriveord)). The floats are the exception: their operators follow IEEE 754 and their `compare` is the total order ([25.9](25-semantics.md#259-floating-point)).
 - **Element-wise comparison.** `Eq` and `Ord` return `Bool`. A type such as a tensor implements `Equal` and `Compare` instead, with its own result type, so `a < b` gives a tensor of booleans. A type implements one family or the other, never both.
 - **Several indices** form a tuple: `m[i, j]` calls `get((i, j))`. Ranges are valid indices, so `t[0..<3, .., 2]` is a slice.
 - There are no user-defined operator symbols, and precedence is fixed.

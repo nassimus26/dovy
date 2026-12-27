@@ -9,11 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
-use crate::costs::{self, Call, Change, Costs, Files, Holder, State, States, Step, ONCE, UNKNOWN};
+use crate::costs::{self, Call, Change, Costs, Files, Holder, ONCE, State, States, Step, UNKNOWN};
 use crate::effects::{PARKS, children};
-use crate::{
-    AdtKind, BinOp, Body, Builtin, ExprId, ExprKind, FuncId, FuncKind, Hir, InterpPart, LocalId, Span, Ty,
-};
+use crate::{AdtKind, BinOp, Body, Builtin, ExprId, ExprKind, FuncId, FuncKind, Hir, InterpPart, LocalId, Span, Ty};
 
 /// What `--costs` asks for.
 #[derive(Clone)]
@@ -250,10 +248,8 @@ impl Report<'_> {
             out.join(", ")
         };
         let mut parts = vec![by.get(&None).map_or("nothing outside loops".to_string(), count)];
-        let loops: Vec<String> = by
-            .iter()
-            .filter_map(|(l, set)| l.map(|l| format!("in the loop of line {l}: {}", count(set))))
-            .collect();
+        let loops: Vec<String> =
+            by.iter().filter_map(|(l, set)| l.map(|l| format!("in the loop of line {l}: {}", count(set)))).collect();
         match loops.is_empty() {
             true if by.is_empty() => return "nothing of its own".into(),
             true => parts.push("nothing in a loop".into()),
@@ -325,7 +321,8 @@ impl Report<'_> {
                 Step::Call(c) => {
                     let x = Copied { graph: &graph, s, live: &live[n] };
                     self.lent(f, &x, c, node.span, &mut out);
-                    let parks = |g: &FuncId| of_prelude(hir, *g) && PARKS.contains(&hir.funcs[g.0 as usize].name.as_str());
+                    let parks =
+                        |g: &FuncId| of_prelude(hir, *g) && PARKS.contains(&hir.funcs[g.0 as usize].name.as_str());
                     out.call(node.span, c.targets.iter().copied().filter(|g| !parks(g)).collect());
                 }
                 Step::Unknown => {}
@@ -351,7 +348,8 @@ impl Report<'_> {
         let text = c.ty == Ty::Str;
         let count = c.text.trim_matches('`');
         let size = if text { format!("{count}.byteCount") } else { format!("{count}.count") };
-        let grows = if c.text.starts_with('`') { format!(", grows with {size}") } else { ", grows with its size".into() };
+        let grows =
+            if c.text.starts_with('`') { format!(", grows with {size}") } else { ", grows with its size".into() };
         if !c.looped && c.place.is_some() && state == Some(State::Once) {
             if c.grows {
                 out.add(span, ALLOC, false, format!("allocation if the buffer is full{grows}"));

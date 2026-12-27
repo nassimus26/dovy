@@ -435,7 +435,7 @@ test "a reservation survives the loss of the home node" {
 }
 ```
 
-- **What the simulation covers, and what it does not.** Inside `test.cluster`, every node is a set of fibers on one deterministic scheduler, and everything the runtime does for them is simulated: the network, the clocks (each node's monotonic clock drifts within `maxDrift` by the seeded source, so lease bugs show up), timers, `test.fs` disks and the cluster runtime itself. The run is exactly reproducible as long as the code under test reaches the outside world only through these. A call that leaves the simulation (a real socket, a real file, a foreign library with its own threads, the wall clock through a foreign call) is a compile error inside a `test.cluster` block unless it goes through a declared stub (`net.stub(sql.connect) { ... }`), and one reached only at run time, through reflection or a plugin, fails the test with `left-simulation` and the call's stack, never a silently unrepeatable run. Real threads inside foreign code and real hardware timing are outside the model; `test.cluster(real = true)` runs the same test over real processes and loopback sockets, with fault injection but without replay.
+- **What the simulation covers, and what it does not.** Inside `test.cluster`, every node is a set of fibers on one deterministic scheduler, and everything the runtime does for them is simulated: the network, the clocks (each node's monotonic clock drifts within `maxDrift` by the seeded source, so lease bugs show up), timers, `test.disk` disks and the cluster runtime itself. The run is exactly reproducible as long as the code under test reaches the outside world only through these. A call that leaves the simulation (a real socket, a real file, a foreign library with its own threads, the wall clock through a foreign call) is a compile error inside a `test.cluster` block unless it goes through a declared stub (`net.stub(sql.connect) { ... }`), and one reached only at run time, through reflection or a plugin, fails the test with `left-simulation` and the call's stack, never a silently unrepeatable run. Real threads inside foreign code and real hardware timing are outside the model; `test.cluster(real = true)` runs the same test over real processes and loopback sockets, with fault injection but without replay.
 
 **Status (2026-12-11).** The simulated cluster is in.
 
@@ -456,7 +456,7 @@ Not yet: `test.cluster` as the name of the whole, and the compile-time check on 
 
 ## 29.13 Performance requirements
 
-Targets, not measurements. They join the benchmark gates of [chapter 27](27-performance.md) when the cluster runtime lands:
+Targets, not measurements. They join the benchmark gates of [chapter 27](27-performance.md) as each is measured:
 
 | Measure | Target |
 |---|---|

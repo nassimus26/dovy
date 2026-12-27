@@ -625,7 +625,9 @@ impl<'a> Costs<'a> {
                     let mut from = BTreeSet::from([*p]);
                     loop {
                         let n = from.len();
-                        from.extend(g.flows.iter().filter(|(a, _)| from.contains(a)).map(|(_, b)| *b).collect::<Vec<_>>());
+                        from.extend(
+                            g.flows.iter().filter(|(a, _)| from.contains(a)).map(|(_, b)| *b).collect::<Vec<_>>(),
+                        );
                         if from.len() == n {
                             break;
                         }
@@ -844,8 +846,9 @@ impl<'a> Costs<'a> {
             let mut changed = false;
             for f in &funcs {
                 let (body, _) = body_of(self.hir, *f).unwrap();
-                let inout: Vec<usize> =
-                    (0..body.params.len()).filter(|i| self.is_inout(*f, *i) && !self.keeps_once.contains(&(*f, *i))).collect();
+                let inout: Vec<usize> = (0..body.params.len())
+                    .filter(|i| self.is_inout(*f, *i) && !self.keeps_once.contains(&(*f, *i)))
+                    .collect();
                 let ret = self.def(*f).ret;
                 let leaves = self.leaves(ret).filter(|l| !l.is_empty() && !self.hir.lazy_lets.contains_key(f));
                 let ask = leaves.is_some() && !self.fresh.contains(f);
@@ -1844,7 +1847,8 @@ impl<'a> Build<'a, '_> {
         let own = usize::from(receiver.is_some());
         let op = operation(self.hir, *func);
         let mutates = receiver.is_some_and(|r| {
-            let value = self.hir.adt_of(self.body.expr(r).ty).is_none_or(|(a, _)| self.hir.adts[a.0 as usize].kind.is_value());
+            let value =
+                self.hir.adt_of(self.body.expr(r).ty).is_none_or(|(a, _)| self.hir.adts[a.0 as usize].kind.is_value());
             value
                 && match def.kind {
                     FuncKind::Method { mutates, .. } => mutates,
@@ -1883,7 +1887,11 @@ impl<'a> Build<'a, '_> {
             let place = b.place(x);
             let held = place.as_ref().is_some_and(|p| {
                 b.looped(p)
-                    || given.iter().any(|(_, v)| v.carry.iter().any(|q| q.local == p.local && (q.path.starts_with(&p.path) || p.path.starts_with(&q.path))))
+                    || given.iter().any(|(_, v)| {
+                        v.carry
+                            .iter()
+                            .any(|q| q.local == p.local && (q.path.starts_with(&p.path) || p.path.starts_with(&q.path)))
+                    })
             });
             let (ty, text) = (b.body.expr(x).ty, b.text(x));
             lent.push(Lent { place, param, ty, text, held });
@@ -1901,7 +1909,9 @@ impl<'a> Build<'a, '_> {
         match (op, receiver) {
             (Some(op), Some(r)) => {
                 self.change(*r, e, op);
-                if lent[0].held && let Step::Change(c) = &mut self.graph.nodes.last_mut().unwrap().step {
+                if lent[0].held
+                    && let Step::Change(c) = &mut self.graph.nodes.last_mut().unwrap().step
+                {
                     c.looped |= c.place.as_ref().is_some_and(|p| self.over.contains(p));
                     if !c.looped {
                         c.place = None;

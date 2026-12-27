@@ -152,7 +152,7 @@ A function whose signature is only partly typed is shown with it, `scale(x: dyn,
 | Python | Dovy |
 |---|---|
 | `int` | `Int` when it fits, otherwise `BigInt` |
-| `float`, `bool`, `str`, `bytes` | `f64`, `Bool`, `String`, `List<u8>` |
+| `float`, `bool`, `str`, `bytes` | `f64`, `Bool`, `String`, `Bytes` |
 | `None` | `null` |
 | `list`, `tuple`, `dict`, `set` | Viewed as `dyn`; converted to `List`, tuple, `Map`, `Set` with `as` |
 | Object, module, function | `dyn`, or a typed binding when stubs exist |
@@ -267,7 +267,7 @@ fun roundTrip(o: Order): Result<Order, RustError<json.Error>> {
 fun count(text: String): Result<Int, RustError<tokenizers.Error>> {
     let tok = tokenizers.Tokenizer.from_pretrained("bert-base-uncased", null)?
     let enc = tok.encode(text, true)?
-    return Ok(enc.get_ids().size)
+    return Ok(enc.get_ids().count)
 }
 ```
 
@@ -287,7 +287,7 @@ fun count(text: String): Result<Int, RustError<tokenizers.Error>> {
 
 | Rust | Dovy |
 |---|---|
-| `i8` to `i128`, `u8` to `u128`, `f32`, `f64`, `bool`, `char` | The same types; `isize` and `usize` are `Int`, checked when a value does not fit |
+| `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, `char` | The same types; `i128` and `u128` are `BigInt`; `isize` and `usize` are `Int`, checked when a value does not fit |
 | `String`, `&str` | `String`; a `&str` argument borrows the Dovy string's UTF-8 bytes for the call, without a copy |
 | `Vec<T>`, `&[T]`, `&mut [T]` | `List<T>`; a slice is a read-only view for the call, and `&mut [T]` is an `inout` parameter, with the rules of 15.9 |
 | `[T; N]`, tuples | `Array<T, N>`, tuples |
@@ -337,7 +337,7 @@ groovy = { coordinates = "org.apache.groovy:groovy:4.0.24", mode = "jvm" }
 
 A Java library runs in one of two ways, chosen per dependency:
 
-- **Compiled ahead of time (`mode = "native"`, the default).** `dovy build` compiles the jars, with only the classes and methods the program reaches, into a native library with GraalVM Native Image, which `dovy` downloads and pins like the JDK. It generates the entry points for exactly the members the Dovy program uses (Native Image's `@CEntryPoint` methods, one per member), so Dovy calls the library through the C ABI as it calls C (15.2): no JVM, no class loading and no warm-up at run time, the library's own garbage collector inside it, and one executable to ship. Reflection, resources and proxies that the library needs are found by running its use under Native Image's tracing agent where the library does not ship that configuration itself (the same agent the Java migration index uses, 16.3), and are kept in `java-config/` beside `dovy.toml` for review.
+- **Compiled ahead of time (`mode = "native"`, the default).** `dovy build` compiles the jars, with only the classes and methods the program reaches, into a native library with GraalVM Native Image, which `dovy` downloads and pins like the JDK. It generates the entry points for exactly the members the Dovy program uses (Native Image's `@CEntryPoint` methods, one per member), so Dovy calls the library through the C ABI as it calls C (15.2): no JVM, no class loading and no warm-up at run time, the library's own garbage collector inside it, and one executable to ship. Reflection, resources and proxies that the library needs are found by running its use under Native Image's tracing agent where the library does not ship that configuration itself (the same agent the Java migration index uses, 16.2), and are kept in `java-config/` beside `dovy.toml` for review.
 - **In a JVM inside the process (`mode = "jvm"`).** For a library Native Image cannot compile (one that generates bytecode at run time or loads classes it cannot know of), the program starts a JVM inside its own process on first use and calls it through JNI. In development it is the pinned JDK from `dovy`'s cache. A release build ships a runtime made by `jlink` with only the modules the jars use, in `lib/java/` next to the executable, so the machine that runs the program needs nothing installed. It costs the JVM's memory and start-up, and `dovy build` says which dependencies need it and why.
 
 Either way the program sees the same typed package, and a dependency moves from one mode to the other with no change to the code. Calls are made from a fiber like any foreign call (15.8): a long Java call holds its carrier, as a long C call does. Java objects held by Dovy are released with their last Dovy reference. A Java exception that the member declares is a `Result` error with its class, message and Java stack; any other fails the calling fiber. Migrated code keeps using the Java libraries that have no Dovy equivalent yet this way, and the migration report lists every remaining use (16.7).

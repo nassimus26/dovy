@@ -762,7 +762,15 @@ fn command(cli: Cli) -> ExitCode {
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
         Command::Check { path, group, package, jobs, member, watch, effects, costs, deep, python_types, json } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
-            check(path.as_deref(), chosen, watch, effects.as_deref(), costs.as_deref().map(|c| (c, deep)), python_types, json)
+            check(
+                path.as_deref(),
+                chosen,
+                watch,
+                effects.as_deref(),
+                costs.as_deref().map(|c| (c, deep)),
+                python_types,
+                json,
+            )
         }
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
@@ -1939,9 +1947,9 @@ fn check(
             print!("{text}");
         }
         let (unit, _) = checked?;
-        if let Some(text) = dovy_hir::costs_report::take_report(|f| {
-            unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone())
-        }) {
+        if let Some(text) =
+            dovy_hir::costs_report::take_report(|f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()))
+        {
             print!("{text}");
         }
         if let Some(used) = dovy_hir::take_python_used() {

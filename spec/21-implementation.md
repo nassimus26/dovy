@@ -169,7 +169,7 @@ No single code generator serves every goal of Dovy. Cranelift compiles an order 
 | Backend | Used for | Why |
 |---|---|---|
 | **Cranelift** | Dev builds of native tier-1 and tier-2 targets, `dovy run --watch`, the REPL, the JIT of hot reload, and compile-time code that runs often enough to be worth compiling ([chapter 13](13-annotations-and-comptime.md)) | Build speed: the dev-build target of under a second for a one-function change ([goal 4](../SPEC.md#goals)) is out of reach with LLVM |
-| **LLVM** | Release builds at full optimization with whole-program optimization and PGO ([27.3](27-performance.md#273-the-release-backend)); every build of WebAssembly, tier-3 and embedded targets (`thumbv7em`, `riscv32`, the `freestanding` profile of [23.8](23-targets-and-execution.md#238-running-without-the-runtime)); the last step of the MLIR path | Peak speed and reach |
+| **LLVM** | Release builds at full optimization with whole-program optimization and PGO ([27.3](27-performance.md#273-the-release-backend)); every build of WebAssembly, tier-3 and embedded targets (`thumbv7em`, `riscv32`, the `freestanding` profile of [23.8](23-targets-and-execution.md#238-embedded-and-freestanding-programs)); the last step of the MLIR path | Peak speed and reach |
 | **MLIR** | Tensor expressions and graphs ([27.6](27-performance.md#276-tensors)), `@Kernel` functions ([27.7](27-performance.md#277-gpu-programming)), automatic differentiation of tensor code ([27.8](27-performance.md#278-automatic-differentiation)), and sharded tensors over many devices ([29.10](29-distributed-execution.md#2910-data-parallel-work-on-a-cluster)) | Fusion, tiling and layout choices need a representation that still knows the operations are tensor operations; MLIR's `linalg`, `vector`, `gpu` and `spirv` dialects are that representation, shared with the rest of the ML compiler world |
 
 ### How the MLIR path works
@@ -252,7 +252,7 @@ Tier 1 (tested on every change) is every major native platform, macOS, Linux and
 
 ## 21.11 Self-hosting
 
-Rewriting the compiler in Dovy is not a goal before 1.0. The standard library, the test framework and the migrators' output are the proving ground for the language.
+The compiler is written in Dovy as well as in Rust, as the opening of this chapter says: both build the conformance suite, and each status in this specification says which of the two has a feature. The standard library, the test framework and the migrators' output remain the proving ground for the language.
 
 ---
 

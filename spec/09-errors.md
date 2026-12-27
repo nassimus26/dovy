@@ -109,7 +109,7 @@ fun loadUser(id: Int): Result<User> {
 
 1. The temporaries of the current statement that are already built (the results of `a()` and `b()` when `c()` fails) are released, in reverse order of creation.
 2. The `use` bindings of every block being left are closed, innermost block first and in reverse order within a block; a `Finish` among them is abandoned, not finished ([9.7](#97-deterministic-cleanup)).
-3. The function's other locals are released, in reverse order of declaration.
+3. The function's other locals that are still held are released, in reverse order of declaration. A local already released at its last use ([25.5](25-semantics.md#255-order-of-evaluation-and-initialization)) is not touched again.
 
 Nothing that was built is leaked, and nothing that was not built is released. The same order applies to `return`, `break`, a failure and cancellation.
 
@@ -153,7 +153,7 @@ enum ConfigError : Error {
 ```
 
 - An error is any type that implements `Error`. Enums are the usual choice, since `match` can then handle each case.
-- `any Error` holds any error; `any Error?` means `(any Error)?`, as for every `any` type. In dev builds it records a stack trace at the point where the concrete error was converted.
+- `any Error` holds any error; `any Error?` means `(any Error)?`, as for every `any` type. Where it came from is its error return trace, recorded the same way in every build mode ([above](#error-return-traces)); no stack trace is taken when an error is converted.
 - `e.cause` chains errors. `r.context("...")` wraps an error with a message and keeps the original as the cause.
 - `e is ConfigError` and `e as? ConfigError` recover the concrete type from an `any Error`.
 
@@ -215,7 +215,7 @@ fun copy(from: Path, to: Path): Result<Unit> {
 }           // success: output is finished, then input closed. Any error: output is abandoned
 ```
 
-- `use` binds a `Closeable` and calls `close()` when the block ends: on normal exit, on `return`, on `?`, on `break`, on a failure and on cancellation.
+- `use` binds a `Closeable` and calls `close()` when the block ends: on normal exit, on `return`, on `?`, on `break`, on a failure and on cancellation. One runtime is the exception: in a `freestanding` program a failure ends the program at once and runs no `close()` ([23.8](23-targets-and-execution.md#238-embedded-and-freestanding-programs)); every other exit closes as here.
 - Several `use` bindings close in reverse order.
 - Only a class can implement `Closeable`: a value is copied and has no last reference, so there is no one moment to close it.
 - `close()` runs at most once per object, whichever of `use`, an explicit call or the last release reaches it first; later calls do nothing.
