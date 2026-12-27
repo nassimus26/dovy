@@ -45,8 +45,12 @@ fun main() {
     print(sum)
 
     // The carriers are the pool's again: tasks as before.
+    var short: List<Task<Int>> = []
+    for i in 0..<100 {
+        short.add(async { i })
+    }
     var all = 0
-    for t in (0..<100).map({ i -> async { i } }) {
+    for t in short {
         all += await t
     }
     print(all)
