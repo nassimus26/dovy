@@ -1976,7 +1976,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.store_ret(v);
             f.unwind(0, 0);
             f.term(Terminator::Return);
-            if let FuncKind::Method { adt, .. } = def.kind {
+            if let FuncKind::Method { adt, .. } = def.kind
+                && !f.l.hir.unlocked.contains(&f.owner)
+            {
                 f.hold_lock(adt);
             }
         }
