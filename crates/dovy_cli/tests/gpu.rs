@@ -889,14 +889,36 @@ fn every_kernel_variant_is_compiled_into_the_program() {
     }
 }
 
+/// What tests/gpu/variants prints on `device`.
+fn variants_on(device: &str) -> String {
+    std::fs::read_to_string(root().join(format!("tests/gpu/variants/{device}.out"))).unwrap()
+}
+
 /// On Metal its variants run, the portable kernel where it has none, and
-/// each of two packages its own kernels of one name.
+/// each of two packages its own kernels of one name, on one device.
 #[test]
 fn kernel_variants_run_on_metal() {
     let dir = tempfile::tempdir().unwrap();
     let exe = built(dir.path(), "tests/gpu/variants", None);
+    assert_eq!(text(&Command::new(&exe).output().unwrap().stdout), variants_on("cpu"));
     let Some((got, _)) = on_metal(dir.path(), &exe, false) else { return };
-    assert_eq!(got, std::fs::read_to_string(root().join("tests/gpu/variants/variants.out")).unwrap());
+    assert_eq!(got, variants_on("metal"));
+}
+
+/// Vulkan, which has no variant there, runs the portable kernels, and each
+/// of two packages its own of one name, on one device.
+#[test]
+fn kernels_of_one_name_in_two_packages_run_on_vulkan() {
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let exe = built(dir.path(), "tests/gpu/variants", None);
+    let run = Command::new(&exe).env("DOVY_TEST_DEVICE", "vulkan").output().expect("the program runs");
+    if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
+        return skip("vulkan", text(&run.stderr).trim());
+    }
+    assert_eq!(text(&run.stdout), variants_on("vulkan"), "{}", text(&run.stderr));
 }
 
 /// Every product that Metal Performance Shaders takes goes to it, in the

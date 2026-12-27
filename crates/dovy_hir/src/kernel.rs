@@ -266,6 +266,7 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     }
     let g = gpu_prefix(cx, file);
     let launch = launcher_name(&name);
+    let pkg = cx.pkgs.names[cx.pkgs.pkg_of(file)].clone();
     let found = if base.is_empty() { variants(&root, &name) } else { Vec::new() };
     let on_cpu = found.iter().find(|v| v.1 == "Cpu").map(|v| v.0.clone()).unwrap_or_else(|| name.clone());
     let mut choose = String::new();
@@ -277,16 +278,16 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
         };
         let head = if choose.is_empty() { "    if" } else { " else if" };
         choose += &format!(
-            "{head} {test} {{\n        __code = {g}KernelCode(\"{vname}\", __kernelPtx_{vname}(), __kernelMsl_{vname}(), __kernelHsaco_{vname}(), __kernelSpirv_{vname}())\n    }}"
+            "{head} {test} {{\n        __code = {g}KernelCode(\"{vname}\", __kernelPtx_{vname}(), __kernelMsl_{vname}(), __kernelHsaco_{vname}(), __kernelSpirv_{vname}(), \"{pkg}.{vname}\")\n    }}"
         );
     }
     let run = if choose.is_empty() {
         format!(
-            "    return on.run({g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}()), threads, block, __args)\n"
+            "    return on.run({g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}(), \"{pkg}.{name}\"), threads, block, __args)\n"
         )
     } else {
         format!(
-            "    var __code = {g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}())\n{choose}\n    return on.run(__code, threads, block, __args)\n"
+            "    var __code = {g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}(), \"{pkg}.{name}\")\n{choose}\n    return on.run(__code, threads, block, __args)\n"
         )
     };
     let vis = match vis_of(decl) {

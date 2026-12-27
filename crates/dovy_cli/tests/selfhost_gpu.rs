@@ -250,12 +250,12 @@ fn the_dovy_compiler_compiles_every_kernel_variant() {
         let placeholder = b"@@dovy-kernel:";
         assert!(!built.windows(placeholder.len()).any(|w| w == placeholder), "{program} keeps a placeholder");
         if program == "tests/gpu/variants" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            let run = Command::new(&exe).current_dir(dir.path()).output().expect("runs the program");
+            let run = Command::new(&exe).env("DOVY_TEST_DEVICE", "metal").output().expect("runs the program");
             if text(&run.stderr).contains("no Metal") {
                 eprintln!("skipped: {}", text(&run.stderr).trim());
                 continue;
             }
-            let want = std::fs::read_to_string(root().join("tests/gpu/variants/variants.out")).unwrap();
+            let want = std::fs::read_to_string(root().join("tests/gpu/variants/metal.out")).unwrap();
             assert_eq!(text(&run.stdout), want, "{}", text(&run.stderr));
         }
     }

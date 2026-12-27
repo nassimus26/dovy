@@ -4,11 +4,13 @@
 // Kernel variants (27.7) on a device that runs them: each gives a result
 // of its own, so what is printed says whose code ran.
 // crates/dovy_cli/tests/gpu.rs and selfhost_gpu.rs build it with each
-// compiler and compare what it prints with variants.out: on a Mac's GPU,
-// or on the stand-in of tests/gpu/metal.
+// compiler and compare what it prints with cpu.out, with metal.out on a
+// Mac's GPU or on the stand-in of tests/gpu/metal, and with vulkan.out,
+// where Vulkan has no variant and the portable kernels run.
 
 import gpu.{Device, GpuError, GpuSlice, Thread}
 import more.{scaleMore}
+import os
 
 @Kernel
 fun scale(thread: Thread, k: f32, xs: GpuSlice<f32>) {
@@ -60,21 +62,29 @@ fun shiftCpu(thread: Thread, by: f32, xs: GpuSlice<f32>) {
     }
 }
 
-fun results(dev: Device, other: Device): Result<List<List<f32>>, GpuError> {
+fun results(dev: Device): Result<List<List<f32>>, GpuError> {
     let xs: List<f32> = [1.0, 2.0, 3.0]
     let a = dev.upload(xs)?
     launchScale(2.0, a.slice, on = dev, threads = 3)?
     let b = dev.upload(xs)?
     launchShift(10.0, b.slice, on = dev, threads = 3)?
-    // A kernel and a variant of the same names in another package, on a
-    // device of its own: a device keeps what it loaded by kernel name.
-    let c = other.upload(xs)?
-    scaleMore(c.slice, other)?
-    return Ok([a.download()?, b.download()?, c.download()?])
+    // A kernel and a variant of the same names in another package, on
+    // the same device, which keeps the code of both; then the first again.
+    let c = dev.upload(xs)?
+    scaleMore(c.slice, dev)?
+    let d = dev.upload(xs)?
+    launchScale(4.0, d.slice, on = dev, threads = 3)?
+    return Ok([a.download()?, b.download()?, c.download()?, d.download()?])
+}
+
+// The CPU, or the device `DOVY_TEST_DEVICE` names.
+fun open(): Result<Device, GpuError> = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "metal" -> Device.openMetal()
+    "vulkan" -> Device.openVulkan()
+    else -> Ok(Device.cpu())
 }
 
 fun main(): Result<Unit> {
-    print(results(Device.cpu(), Device.cpu())?)
-    print(results(Device.openMetal()?, Device.openMetal()?)?)
+    print(results(open()?)?)
     return Ok(())
 }
