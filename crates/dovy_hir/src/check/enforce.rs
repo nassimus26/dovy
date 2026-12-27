@@ -492,7 +492,7 @@ impl BodyCk<'_> {
 
     /// Make the place `field` one that can be read twice: the instance it
     /// is reached through, when a call gives it, is held in a temporary.
-    fn settle_base(&mut self, field: ExprId, stmts: &mut Vec<Stmt>) {
+    pub(super) fn settle_base(&mut self, field: ExprId, stmts: &mut Vec<Stmt>) {
         let mut at = field;
         while let ExprKind::Field { base, .. } = *self.kind(at) {
             at = base;
