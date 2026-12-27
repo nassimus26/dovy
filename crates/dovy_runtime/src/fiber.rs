@@ -1092,7 +1092,7 @@ pub fn init() {
 
 /// Let generated code use this worker thread's pool directly.
 fn publish_pool() {
-    let pool = if crate::counts_live() || crate::watch::heap_on() { null_mut() } else { pool() };
+    let pool = if crate::counts_live() || crate::watch::sees_allocations() { null_mut() } else { pool() };
     sys::pool_slot_set(pool.cast());
 }
 
@@ -1100,7 +1100,7 @@ fn publish_pool() {
 /// allocations are recorded, if that changed ([`crate::watch`]).
 #[inline]
 fn apply_mode(w: *mut Worker) {
-    let on = crate::watch::heap_on();
+    let on = crate::watch::sees_allocations();
     // SAFETY: this thread's worker.
     let applied = unsafe { &(*w).no_pool };
     if applied.load(Ordering::Relaxed) != on {
@@ -3626,7 +3626,7 @@ fn refresh_preempt() {
     // SAFETY: `LOCK` is held.
     unsafe {
         // A diagnostics request also waits for a poll.
-        let on = crate::watch::heap_on();
+        let on = crate::watch::sees_allocations();
         let any = crate::diag::wanted()
             || carriers().any(|w| {
                 let w = &*w;
@@ -3651,7 +3651,7 @@ pub extern "C" fn dovy_rt_preempt_poll() {
         return;
     }
     // SAFETY: this thread's worker.
-    let told = unsafe { (*w).no_pool.load(Ordering::Relaxed) } != crate::watch::heap_on();
+    let told = unsafe { (*w).no_pool.load(Ordering::Relaxed) } != crate::watch::sees_allocations();
     if told || crate::diag::wanted() {
         apply_mode(w);
         crate::diag::start();

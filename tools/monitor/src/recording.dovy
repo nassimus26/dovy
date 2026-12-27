@@ -553,6 +553,8 @@ pub value Flight(
     pub cpu: Recording,
     pub waits: List<Event>,
     pub cycles: List<Event>,
+    // The sampled allocations, each with the bytes it stands for.
+    pub memory: List<Event>,
     // For each second, oldest first: live bytes, fibers, ready fibers, and
     // bytes allocated since the start.
     pub figures: List<List<Int>>,
@@ -571,6 +573,7 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
     var seen: Map<String, Int> = [:]
     var waits: List<Event> = []
     var cycles: List<Event> = []
+    var memory: List<Event> = []
     var figures: List<List<Int>> = []
     for i in 1..<lines.count {
         let parts = lines[i].split("\t")
@@ -588,6 +591,8 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
             cycles.add(
                 Event("cycles", if words.count > 3 { words[3].toInt() ?? 0 } else { 0 }, value, []),
             )
+        } else if words[0] == "memory" {
+            memory.add(Event("memory", 1, value, framesOf(parts)))
         } else if words[0] == "figures" {
             figures.add(words.drop(2).map { it.toInt() ?? 0 })
         } else {
@@ -602,5 +607,5 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
         }
     }
     let cpu = Recording(span, samples, 0, 20, stacks)
-    return Ok(Flight(head[1].toInt() ?? 0, head[2].toInt() ?? 0, span, cpu, waits, cycles, figures))
+    return Ok(Flight(head[1].toInt() ?? 0, head[2].toInt() ?? 0, span, cpu, waits, cycles, memory, figures))
 }

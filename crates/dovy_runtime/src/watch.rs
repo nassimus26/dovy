@@ -275,9 +275,22 @@ pub(crate) fn heap_on() -> bool {
     RATE.load(Ordering::Relaxed) != 0
 }
 
+/// Whether allocations go through the runtime: the profiler records them, or
+/// the flight recorder waits for one.
+#[inline]
+pub(crate) fn sees_allocations() -> bool {
+    heap_on() || crate::flight::picking()
+}
+
 /// `size` bytes were allocated at `p`.
 #[cold]
 pub(crate) fn allocated(p: *mut u8, size: usize) {
+    if crate::flight::picking() {
+        crate::flight::pick();
+    }
+    if !heap_on() {
+        return;
+    }
     let rate = RATE.load(Ordering::Relaxed);
     let left = LEFT.fetch_sub(size, Ordering::Relaxed);
     if rate == 0 || (left > size && left <= rate) {
