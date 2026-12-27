@@ -206,6 +206,9 @@ class Info(pub var origin: Origin, pub var bornBlock: Int, pub var bornStmt: Int
     pub var counted: Bool = false
     // Object locks the frame holds on it.
     pub var locks: Int = 0
+    // How many variants the enum has whose tag it is, or 0: the number is
+    // below it.
+    pub var variants: Int = 0
 
     pub fun copy(): Info {
         let i = Info(origin, bornBlock, bornStmt)
@@ -221,6 +224,7 @@ class Info(pub var origin: Origin, pub var bornBlock: Int, pub var bornStmt: Int
         i.alts = alts
         i.counted = counted
         i.locks = locks
+        i.variants = variants
         return i
     }
 }
@@ -1353,8 +1357,42 @@ class Prover(program: Program, func: Function, pass: String) {
                 ne.sort()
                 fact.ne = ne
             }
+            // Every variant refused: no value takes this path.
+            let i = st.syms[s]
+            if known == null and i != null and i.variants > 0 {
+                let all = fact.ne
+                for v in 0..<i.variants {
+                    if not all.contains(v) {
+                        return true
+                    }
+                }
+                return false
+            }
         }
         return true
+    }
+
+    // How many variants the enum has whose tag is read from a local, or 0.
+    fun variantsOf(o: Operand): Int {
+        let p = match o {
+            Operand.Copy(p) -> p
+            else -> return 0
+        }
+        if p.deref or p.offset != 0 {
+            return 0
+        }
+        let layout = match func.locals[p.local] {
+            MTy.Agg(id) -> program.layouts[id]
+            else -> return 0
+        }
+        let whole = match p.ty {
+            MTy.Agg(_) -> true
+            else -> false
+        }
+        if whole or layout.refs.isEmpty or layout.fields.isEmpty or layout.fields[0].offset != 0 {
+            return 0
+        }
+        return layout.variants.count
     }
 
     // ------------------------------------------------------------ counts
@@ -2174,6 +2212,11 @@ class Prover(program: Program, func: Function, pass: String) {
             Rvalue.Bin(op, num, x, y, _) -> {
                 let a = operand(st, x, pos, born)
                 let b = operand(st, y, pos, born)
+                let tag = symOf(a)
+                let variants = variantsOf(x)
+                if tag != null and variants > 0 {
+                    info(st, tag).variants = variants
+                }
                 let int = isInt(num)
                 let ai = intOf(a)
                 let bi = intOf(b)
@@ -2567,6 +2610,7 @@ class Prover(program: Program, func: Function, pass: String) {
             out.add(info.heldWeak)
             out.add(flag(info.stored) + 2 * flag(info.dropped) + 4 * flag(info.detached) + 8 * flag(info.fresh) + 16 * flag(info.counted))
             out.add(info.locks)
+            out.add(info.variants)
             writeGuard(&out, info.guard, &names, &order)
             out.add(info.alts.count)
             for alt in info.alts {
