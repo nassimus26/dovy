@@ -6,7 +6,7 @@ Five tools that show what your program costs, catch the use of a finished object
 
 ## 33.1
 
-`dovy check --costs NAME` lists what a function does that its text does not show: a hidden copy, an allocation, a lock. The answer is the same in every build mode.
+`dovy check --costs NAME` lists what a function does that its text does not show: a hidden copy, an allocation, a lock, a check. The answer is the same in every build mode.
 
 ## What is a cost
 

@@ -66,6 +66,15 @@ impl Left {
         }
     }
 
+    /// The check `from` of the body is now `to`, or is made whatever the
+    /// calls prove when it is `kept`.
+    pub fn moved(&mut self, from: ExprId, to: ExprId, kept: bool) {
+        self.open.retain(|o| !kept || o.check != from);
+        for o in self.open.iter_mut().filter(|o| o.check == from) {
+            o.check = to;
+        }
+    }
+
     /// Gives the functions called the ids they have now; `None` when one
     /// is gone.
     pub fn remap(&mut self, new_of: &HashMap<FuncId, FuncId>) -> Option<()> {

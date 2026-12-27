@@ -2837,7 +2837,7 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     if diags.is_empty() && (!cx.hir.no_copy.is_empty() || costs_report::asked()) {
         let files = costs::Files::new(all);
         costs::check(&cx.hir, &files, diags);
-        costs_report::make(&cx.hir, &files);
+        costs_report::make(&cx.hir, &files, &cx.trait_spans);
     }
     if diags.is_empty() {
         effects::complete_summaries(|funcs| costs::lines(&cx.hir, &costs::Files::new(all), funcs));
