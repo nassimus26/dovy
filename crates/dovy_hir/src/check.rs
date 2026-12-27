@@ -7,12 +7,13 @@
 mod assigned;
 mod autoshard;
 mod compiles;
+mod contract;
 mod dynamic;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 mod flow;
 mod infer;
-mod known;
+pub(crate) mod known;
 mod lanes;
 mod late;
 mod loaded;
@@ -600,6 +601,11 @@ struct BodyCk<'a> {
     /// do (32.8): `flow.rs` settles them once the body is checked.
     asks: Vec<known::Ask>,
     met: Vec<(LocalId, u32)>,
+    /// The statements that check what a callee requires, and the values
+    /// that must meet what the function ensures (32.6), each with the
+    /// temporary of its check.
+    pledges: std::collections::HashMap<ExprId, contract::Pledge>,
+    ends: std::collections::HashMap<ExprId, LocalId>,
     /// The statement of a block being checked, when it is an expression:
     /// an `if` that is that statement teaches the rest of the block what
     /// its early exit proves. An `if` anywhere else, such as the right
@@ -789,6 +795,8 @@ impl<'a> BodyCk<'a> {
             kept: Vec::new(),
             narrow: Vec::new(),
             asks: Vec::new(),
+            pledges: std::collections::HashMap::new(),
+            ends: std::collections::HashMap::new(),
             met: Vec::new(),
             teaches: None,
             result_block: false,
@@ -3354,6 +3362,7 @@ impl<'a> BodyCk<'a> {
                 NAME | PARAM_LIST | RET_TYPE | FUN_BODY => continue,
                 TYPE_PARAMS => "type parameters",
                 RECEIVER => "a receiver",
+                CONTRACT => "a `requires` or an `ensures`",
                 _ => "modifiers or annotations",
             };
             self.error_help(
@@ -6075,6 +6084,14 @@ impl<'a> BodyCk<'a> {
                              does not check yet",
                             known::article(&cname)
                         ),
+                        format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
+                    );
+                    return self.error_expr(range);
+                }
+                if self.has_clause(f, false) {
+                    self.error_help(
+                        range,
+                        format!("`{name}` has a `requires`, which a call through a function value does not check yet"),
                         format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
                     );
                     return self.error_expr(range);
@@ -8848,7 +8865,10 @@ impl<'a> BodyCk<'a> {
         self.check_bounds(&fname, &generics, &targs, range);
         self.check_ptr_elem(func, &targs, range);
         self.dependent_defaults(func, &mut written, &inf, range);
-        let defaults = (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect();
+        let given = |written: &[(usize, ExprId)]| -> Vec<usize> {
+            (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect()
+        };
+        let defaults = given(&written);
         // A reflective member found by the type of a value: the call names
         // it, and its expansion is made now when the types are known.
         if self.found_late(func) {
@@ -8859,6 +8879,15 @@ impl<'a> BodyCk<'a> {
         } else if let Some(found) = self.expand(func, &targs, range) {
             let Some(x) = found else { return self.error_expr(range) };
             self.hold_arguments(func, &written);
+            if self.cx.hir.contracts.contains_key(&func) {
+                self.error_help(
+                    range,
+                    format!(
+                        "`{fname}` reads its types while compiling, and its `requires` or `ensures` is not checked yet"
+                    ),
+                    "leave the clauses out, and write `require(...)` in the body (32.16)",
+                );
+            }
             return self.alloc(
                 ExprKind::Call { func: x, receiver, args: written, defaults, targs: Vec::new() },
                 ty,
@@ -8867,6 +8896,10 @@ impl<'a> BodyCk<'a> {
         }
         let loads = self.repository_loads(func, &written);
         self.hold_arguments(func, &written);
+        if self.has_clause(func, false) {
+            self.pledge(func, &mut written, &inf, range);
+        }
+        let defaults = given(&written);
         let call = self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range);
         if let Some(paths) = loads {
             self.expr_loaded.insert(call, paths);

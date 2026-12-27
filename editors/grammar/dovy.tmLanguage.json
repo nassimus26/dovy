@@ -186,7 +186,7 @@
     "keywords": {
       "patterns": [
         {
-          "match": "\\b(if|else|then|for|while|match|return|break|continue|in|select|after|where)\\b",
+          "match": "\\b(if|else|then|for|while|match|return|break|continue|in|select|after|where|requires|ensures)\\b",
           "name": "keyword.control.dovy"
         },
         {

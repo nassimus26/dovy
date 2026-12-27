@@ -403,7 +403,7 @@ fun report(xs: List&lt;f64&gt;) {
 </details>
 <h2 id="326-across-functions-requires-and-ensures">32.6 Across functions: <code>requires</code> and <code>ensures</code></h2>
 <p><code>requires</code> says what the caller must respect. <code>ensures</code> says what the function promises:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">pub fun slice&lt;T&gt;(xs: List&lt;T&gt;, from: Int, to: Int): List&lt;T&gt;
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">pub fun slice&lt;T&gt;(xs: List&lt;T&gt;, from: Int, to: Int): List&lt;T&gt;
     requires 0 &lt;= from and from &lt;= to and to &lt;= xs.count
     ensures result.count == to - from
 {
@@ -441,7 +441,7 @@ fun report(xs: List&lt;f64&gt;) {
 <p>The program writes the lambda, where the fact about a captured <code>let</code> is still in force: <code>let lookup = { t -&gt; search(table, t) }</code>.</p>
 </details></li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun half(x: Int): Int
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun half(x: Int): Int
     requires x &gt; 0
 {
     return x / 2
@@ -681,7 +681,7 @@ note: this is an error because `unproved-condition` is denied in dovy.toml</code
 </details>
 <h2 id="3214-a-sort-stated-completely">32.14 A sort, stated completely</h2>
 <p>A complete example: a sort that promises a sorted list, with the same elements as before.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun isOrdered(xs: List&lt;Int&gt;): Bool {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun isOrdered(xs: List&lt;Int&gt;): Bool {
     for i in 1..&lt;xs.count {
         if xs[i - 1] &gt; xs[i] then return false
     }
@@ -792,13 +792,14 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 <tr><td>Conditions on a type alias, first stage (32.2, 32.3, 32.8)</td><td><code>where</code> on an alias of an integer type or of a <code>List</code>, comparing <code>it</code> or <code>it.count</code> with integer constants; proved, refused or checked</td><td>Built (<code>dovy_hir/src/conds.rs</code>, <code>check/known.rs</code>) for the parameters and results of top-level functions, their default values, and a <code>let</code> given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet"</td><td>The same</td></tr>
 <tr><td>Facts along a body (32.3 to 32.5, 32.9)</td><td>Facts about integers and counts from conditions, arithmetic, assignments, <code>match</code>, loops, <code>require</code> and <code>assert</code>; the fixed proof procedure and its limits</td><td>Built, for the conditions of the row above (<code>check/flow.rs</code>, <code>check/prove.rs</code>): variables that change, sums, quotients and remainders by a constant, and facts that relate several names</td><td>The same. <code>tests/facts/prove.txt</code> holds queries that both answer alike</td></tr>
 <tr><td>Tests of a type with a condition (32.2)</td><td><code>x is Port</code>, <code>x as Port</code>, <code>x as? Port</code>, <code>Port(x)</code>, and <code>Port -&gt;</code> as an arm</td><td>Built (<code>check/typetest.rs</code>, <code>check/pattern.rs</code>). An arm names a condition on an integer, not one on a count, and <code>x as? Port</code> gives an <code>Int?</code> with no fact</td><td>The same</td></tr>
-<tr><td><code>dovy check --facts</code> (32.12)</td><td>Every condition of a program</td><td>Built for the conditions of types and for the indexes of lists (<code>check/flow.rs</code>, <code>facts_report.rs</code>), without <code>--json</code></td><td>The same</td></tr>
-<tr><td>Checks a proof removes (32.10)</td><td>Bounds, conversions, division, overflow, in every build mode</td><td>Bounds: <code>xs[i]</code> and <code>xs[i] = v</code> on a list whose index is proved have no check, in dev builds too. A list on the way to an element that a call changes, as in <code>rows[i].add(x)</code>, keeps its check. The others are not built</td><td>The same</td></tr>
-<tr><td>The rest of this chapter: the other conditions of 32.1, facts about fields and strings, <code>requires</code>, <code>ensures</code>, opaque conditions, the removal of proved conversion, division and overflow checks, <code>unproved-condition</code></td><td>This chapter</td><td>Not built</td><td>Not built</td></tr>
+<tr><td><code>dovy check --facts</code> (32.12)</td><td>Every condition of a program</td><td>Built for the conditions of types, the clauses of functions, the indexes of lists, conversions, divisions and overflows (<code>check/flow.rs</code>, <code>facts_report.rs</code>), without <code>--json</code></td><td>The same</td></tr>
+<tr><td>Checks a proof removes (32.10)</td><td>Bounds, conversions, division, overflow, in every build mode</td><td>Bounds: <code>xs[i]</code> and <code>xs[i] = v</code> on a list whose index is proved have no check, in dev builds too.<details class="more"><summary>Read more</summary><ul><li>A list on the way to an element that a call changes, as in <code>rows[i].add(x)</code>, keeps its check.</li><li>Integer conversions, <code>/</code>, <code>%</code>, <code>+</code>, <code>-</code>, <code>*</code> and <code>-x</code> that are proved have none either.</li><li>A kernel keeps the checks of its own code</li></ul></details></td><td>The same</td></tr>
+<tr><td><code>requires</code> and <code>ensures</code> (32.6)</td><td>Clauses after a signature, proved or checked at each call and at each <code>return</code>, and facts on the other side</td><td>Built (<code>contracts.rs</code>, <code>check/contract.rs</code>, <code>check/flow.rs</code>) for top-level functions with a body and no annotation.<details class="more"><summary>Read more</summary><ul><li>A clause compares sums of the integer parameters, of the counts of lists and of <code>result</code>, with <code>+</code>, <code>-</code> and a constant factor, joined by <code>and</code>, <code>or</code>, <code>not</code> and <code>in</code>.</li><li>Not built: <code>old(...)</code>, <code>inout</code> parameters in a clause, <code>/</code> and <code>%</code>, methods and traits, the checked entry of a function used as a value (an error names the lambda to write), what is inferred for private functions, and the clauses of the standard library</li></ul></details></td><td>The same</td></tr>
+<tr><td>The rest of this chapter: the other conditions of 32.1, facts about fields and strings, opaque conditions, <code>unproved-condition</code></td><td>This chapter</td><td>Not built</td><td>Not built</td></tr>
 </table></div>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> conditions on a type alias, their tests, the facts that prove them, their listing and the removal of proved index checks are built, the rest is a design. The order of work is in the <a href="../roadmap.html">roadmap</a>.</p>
+<p><strong>Status:</strong> conditions on a type alias and their tests, the <code>requires</code> and <code>ensures</code> of top-level functions, the facts that prove them, their listing and the removal of proved checks are built, the rest is a design. The order of work is in the <a href="../roadmap.html">roadmap</a>.</p>
 </details>
 <h2 id="3217-what-it-costs-to-compile">32.17 What it costs to compile</h2>
 <p>The time to check a function is limited by design, so facts must not make your builds slow.</p>

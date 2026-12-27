@@ -1035,6 +1035,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // do (32.8): `flow.dovy` settles them once the body is checked.
     internal var asks: List<Ask> = []
     internal var met: List<Met> = []
+    // The statements that check what a callee requires, and the values
+    // that must meet what the function ensures (32.6), each with the
+    // temporary of its check.
+    internal var pledges: Map<Int, Pledge> = [:]
+    internal var ends: Map<Int, Int> = [:]
     // The block about to be checked is the function's body: its last
     // value is the function's result.
     internal var resultBlock = false
@@ -4001,6 +4006,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return errorExpr(start, end)
                 }
                 position += 1
+            }
+            if self.hasClause(item.id, false) {
+                error(start, "`$name` has a `requires`, which a call through a function value does not check yet", end, "call it in a lambda: `{ ... -> $name(...) }`")
+                return errorExpr(start, end)
             }
             let cb = self.cCallback(item.id, expect, start, end)
             if cb != -2 {
@@ -8539,14 +8548,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         self.checkBounds(fd.name, generics, targs, start, end)
         self.checkPtrElem(f, targs, start)
         written = self.dependentDefaults(f, written, inf, start, end)
-        var defaults: List<Int> = []
-        var i = 0
-        while i < fd.params.count {
-            if not written.places.contains(i) {
-                defaults.add(i)
-            }
-            i += 1
-        }
         // A reflective member found by the type of a value: the call names
         // it, and its expansion is made now when the types are known. A
         // reflective function: its expansion for these types.
@@ -8561,6 +8562,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if x == -1 {
                 return errorExpr(start, end)
             }
+            if program.contracts[f] != null {
+                error(start, "`${fd.name}` reads its types while compiling, and its `requires` or `ensures` is not checked yet", end, "leave the clauses out, and write `require(...)` in the body (32.16)")
+            }
             if x >= 0 {
                 let why = ck.leftOut(x)
                 if why != null {
@@ -8572,6 +8576,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let loads = if callee == f then self.repositoryLoads(f, written.items, written.places) else null
         self.holdArguments(f, written.items, written.places)
+        if callee == f and self.hasClause(f, false) {
+            written = self.pledge(f, written, inf, start, end)
+        }
+        var defaults: List<Int> = []
+        for i in 0..<fd.params.count {
+            if not written.places.contains(i) {
+                defaults.add(i)
+            }
+        }
         let e = alloc(E_CALL, t, start, end)
         e.a = callee
         e.b = receiver
@@ -9505,7 +9518,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 }
 
 // The arguments written in a call, with the parameter each fills.
-value Written(items: List<Int>, places: List<Int>)
+internal value Written(internal items: List<Int>, internal places: List<Int>)
 
 // A character literal's text between its quotes, as its code point.
 fun unescapeChar(text: String): Int? {
@@ -9849,7 +9862,7 @@ extend BodyCk {
             if k == Kind.NAME or k == Kind.PARAM_LIST or k == Kind.RET_TYPE or k == Kind.FUN_BODY {
                 continue
             }
-            let what = if k == Kind.TYPE_PARAMS then "type parameters" else if k == Kind.RECEIVER then "a receiver" else "modifiers or annotations"
+            let what = if k == Kind.TYPE_PARAMS then "type parameters" else if k == Kind.RECEIVER then "a receiver" else if k == Kind.CONTRACT then "a `requires` or an `ensures`" else "modifiers or annotations"
             self.errorAt(c, "a local function cannot have $what", "declare it at the top level of the file")
             return -1
         }

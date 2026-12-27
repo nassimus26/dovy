@@ -184,7 +184,7 @@ fn local_decl(p: &mut Parser<'_>) {
     m.complete(p, LOCAL_DECL);
 }
 
-fn head_expr(p: &mut Parser<'_>) {
+pub(super) fn head_expr(p: &mut Parser<'_>) {
     let outer = std::mem::replace(&mut p.no_trailing_lambda, true);
     expr(p);
     p.no_trailing_lambda = outer;

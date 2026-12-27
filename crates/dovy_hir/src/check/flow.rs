@@ -12,9 +12,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::BodyCk;
-use super::known::{Ask, Linear, said_of, span, span_text};
+use super::contract::Pledge;
+use super::known::{Ask, Linear, compared, said_of, said_with, span, span_text};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
+use crate::contracts::{Clause, Named};
 use crate::facts_report;
 use crate::{
     BinOp, Builtin, ExprId, ExprKind, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind, Stmt, Ty, UnOp,
@@ -131,19 +133,15 @@ struct Flow<'c, 'a> {
     trying: usize,
     /// The operations that can fail, and whether each is proved not to:
     /// `x += 1` by `x`.
-    settled: HashMap<ExprId, bool>,
+    proofs: HashMap<ExprId, bool>,
 }
 
 /// Settles every value of the body that must meet a condition.
 pub(super) fn settle(ck: &mut BodyCk) {
     let asks = std::mem::take(&mut ck.asks);
-    let Some(root) = ck
-        .body
-        .root
-        .filter(|_| !asks.is_empty() || facts_report::asked() || (facts_report::of_checks() && can_fail(ck)))
-    else {
-        return;
-    };
+    let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty();
+    let needed = !asks.is_empty() || contracts || facts_report::asked() || (facts_report::of_checks() && can_fail(ck));
+    let Some(root) = ck.body.root.filter(|_| needed) else { return };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
     changed_by_lambdas(ck, root, &mut shared);
     let mut temps = Vec::new();
@@ -161,7 +159,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         lambda: 0,
         loops: Vec::new(),
         trying: 0,
-        settled: HashMap::new(),
+        proofs: HashMap::new(),
     };
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
@@ -172,8 +170,9 @@ pub(super) fn settle(ck: &mut BodyCk) {
     for p in flow.ck.body.params.clone() {
         flow.declare(p, None);
     }
+    flow.required();
     flow.value(root);
-    let mut proved: Vec<ExprId> = flow.settled.iter().filter(|i| *i.1).map(|i| *i.0).collect();
+    let mut proved: Vec<ExprId> = flow.proofs.iter().filter(|i| *i.1).map(|i| *i.0).collect();
     proved.sort_unstable_by_key(|e| e.0);
     // Code kept beside the body, which was not read, is checked as it runs.
     let mut left = flow.asks;
@@ -187,6 +186,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         }
     }
     ck.body.proved = proved;
+    ck.check_the_rest();
 }
 
 /// Whether `b` is `a` the other way round: together they say `==`.
@@ -575,15 +575,7 @@ impl Flow<'_, '_> {
                     return None;
                 }
                 let (b, a) = (v.pop()??, v.pop()??);
-                match op {
-                    BinOp::Lt => a.at_most(&b, -1),
-                    BinOp::Le => a.at_most(&b, 0),
-                    BinOp::Gt => b.at_most(&a, -1),
-                    BinOp::Ge => b.at_most(&a, 0),
-                    BinOp::Eq => a.equals(&b),
-                    BinOp::Ne => Some(Form::Any(vec![a.at_most(&b, -1)?, b.at_most(&a, -1)?])),
-                    _ => None,
-                }
+                compared(op, &a, &b)
             }
             ExprKind::Call { func, receiver: Some(r), ref args, .. } if args.is_empty() => {
                 let list = self.is_list(self.ck.ty(r));
@@ -630,6 +622,9 @@ impl Flow<'_, '_> {
                 break;
             }
         }
+        if let Some(&tmp) = self.ck.ends.get(&e) {
+            v = self.ensured(e, tmp, v);
+        }
         if self.ck.ty(e) == Ty::Never {
             self.st.live = false;
         }
@@ -638,6 +633,10 @@ impl Flow<'_, '_> {
 
     fn computed(&mut self, e: ExprId) -> Option<Linear> {
         let ty = self.ck.ty(e);
+        if let Some(pledge) = self.ck.pledges.get(&e).cloned() {
+            self.pledged(e, &pledge);
+            return None;
+        }
         match self.ck.kind(e).clone() {
             ExprKind::Lit(Lit::Int(n)) if matches!(ty, Ty::Int(_)) => Some(Linear::constant(n)),
             ExprKind::Local(l) => self.read(l, ty),
@@ -675,7 +674,15 @@ impl Flow<'_, '_> {
                 if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
                     self.index(e, v[0].clone(), v[1].clone());
                 }
+                let stamps: Vec<_> = v.iter().map(|v| v.as_ref().map(|v| self.stamps_of(v))).collect();
                 self.after_call(e);
+                if self.ck.has_clause(func, true) {
+                    // An argument is the value it had: one whose place the
+                    // call changed is known no more.
+                    let same = |(v, s): (Option<Linear>, Option<Vec<u32>>)| v.zip(s).filter(|(v, s)| self.still(v, s));
+                    let v: Vec<_> = v.into_iter().zip(stamps).map(|p| same(p).map(|p| p.0)).collect();
+                    return self.promised(e, func, &args, &v);
+                }
                 (on_list && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
             }
             ExprKind::ListLit(items) => {
@@ -918,7 +925,7 @@ impl Flow<'_, '_> {
         }
         let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
         // Read more than once, it is proved where every reading is.
-        *self.settled.entry(e).or_insert(true) &= proved;
+        *self.proofs.entry(e).or_insert(true) &= proved;
         if facts_report::asked() && goal.as_ref().is_none_or(|g| !g.places().is_empty()) {
             let (_, facts) = self.reasons(goal.as_ref());
             let needs = match &goal {
@@ -1217,17 +1224,7 @@ impl Flow<'_, '_> {
         let ty = if subject == Subject::It { self.ck.ty(ask.value) } else { Ty::Unit };
         // A value that is no sum of places is one of its own, with what a
         // call's result type says.
-        let what = v.unwrap_or_else(|| {
-            let at = Linear::place(self.place_typed(Key::Value(Unnamed::At(ask.value)), ty));
-            if let ExprKind::Call { func, .. } = self.ck.kind(ask.value)
-                && let Some(&c) = self.ck.cx.hir.ret_conds.get(func)
-                && self.ck.cx.hir.conds[c as usize].subject == subject
-                && let Some(f) = self.asked(c, &at)
-            {
-                self.st.facts.add(&f);
-            }
-            at
-        });
+        let what = v.unwrap_or_else(|| self.unnamed(ask.value, ty));
         let goal = self.asked(ask.cond, &what);
         let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
         if self.trying == 0 && facts_report::asked() {
@@ -1247,6 +1244,185 @@ impl Flow<'_, '_> {
             self.st.facts.add(&g);
         }
         (!never).then_some(what)
+    }
+
+    /// The value of `e`, of the integer type `ty` or the count of a list,
+    /// as a place of its own.
+    fn unnamed(&mut self, e: ExprId, ty: Ty) -> Linear {
+        let subject = if matches!(ty, Ty::Int(_)) { Subject::It } else { Subject::Count };
+        let at = Linear::place(self.place_typed(Key::Value(Unnamed::At(e)), ty));
+        if let ExprKind::Call { func, .. } = self.ck.kind(e)
+            && let Some(&c) = self.ck.cx.hir.ret_conds.get(func)
+            && self.ck.cx.hir.conds[c as usize].subject == subject
+            && let Some(f) = self.asked(c, &at)
+        {
+            self.st.facts.add(&f);
+        }
+        at
+    }
+
+    // ----------------------------------------------------------- contracts
+
+    /// What the function requires is a fact in its body.
+    fn required(&mut self) {
+        for c in self.ck.clauses(self.ck.func, false) {
+            self.st.facts.now = c.range.start().into();
+            if let Some(each) = self.parameters(&c, None)
+                && let Some(f) = said_with(&c.form, &each)
+            {
+                self.st.facts.add(&f);
+            }
+        }
+    }
+
+    /// What a clause of the function names, read in its body.
+    fn parameters(&mut self, c: &Clause, result: Option<&Linear>) -> Option<Vec<Linear>> {
+        let mut each = Vec::new();
+        for n in &c.named {
+            each.push(match n.param {
+                None => result?.clone(),
+                Some(i) => {
+                    let l = self.ck.body.params[i];
+                    self.read(l, self.ck.body.locals[l.0 as usize].ty)?
+                }
+            });
+        }
+        Some(each)
+    }
+
+    /// The statement `at`, before a call whose arguments are computed: the
+    /// clauses the callee requires are proved, refused or checked here.
+    fn pledged(&mut self, at: ExprId, pledge: &Pledge) {
+        let mut unproved = Vec::new();
+        for c in self.ck.clauses(pledge.func, false) {
+            let mut each = Vec::new();
+            for n in &c.named {
+                let Some((l, value)) = n.param.and_then(|i| pledge.args[i]) else { return };
+                let ty = self.ck.body.locals[l.0 as usize].ty;
+                if !self.temps.contains_key(&l) {
+                    let v = self.unnamed(value, ty);
+                    let stamps = self.stamps_of(&v);
+                    self.temps.insert(l, (v, stamps));
+                }
+                each.extend(self.read(l, ty));
+            }
+            let goal = (each.len() == c.named.len()).then(|| said_with(&c.form, &each)).flatten();
+            if !self.settled(&c, pledge.func, goal, &each, pledge.call, "") {
+                unproved.push(c);
+            }
+        }
+        if self.trying == 0 && !unproved.is_empty() {
+            self.ck.check_pledge(at, &unproved, pledge);
+        }
+        if self.trying == 0 {
+            self.ck.pledges.remove(&at);
+        }
+    }
+
+    /// `e` was computed and is what the function gives: it meets what the
+    /// function ensures.
+    fn ensured(&mut self, e: ExprId, tmp: LocalId, v: Option<Linear>) -> Option<Linear> {
+        let ty = self.ck.ty(e);
+        let numeric = matches!(ty, Ty::Int(_)) || self.is_list(ty);
+        let what = if numeric { Some(v.unwrap_or_else(|| self.unnamed(e, ty))) } else { None };
+        let mut unproved = Vec::new();
+        for c in self.ck.clauses(self.ck.func, true) {
+            let each = self.parameters(&c, what.as_ref());
+            let goal = each.as_ref().and_then(|each| said_with(&c.form, each));
+            let label = format!("ensures {}", c.text);
+            if !self.settled(&c, self.ck.func, goal, &each.unwrap_or_default(), self.ck.range(e), &label) {
+                unproved.push(c);
+            }
+        }
+        if self.trying == 0 && !unproved.is_empty() {
+            self.ck.check_ensured(e, tmp, &unproved);
+        }
+        if self.trying == 0 {
+            self.ck.ends.remove(&e);
+        }
+        what
+    }
+
+    /// Whether the clause `c`, which says `goal` here, needs no check: it
+    /// is proved, or it cannot hold and that is said. It is a fact after.
+    fn settled(
+        &mut self,
+        c: &Clause,
+        func: FuncId,
+        goal: Option<Form>,
+        each: &[Linear],
+        range: dovy_syntax::TextRange,
+        label: &str,
+    ) -> bool {
+        let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        if self.trying == 0 && facts_report::asked() {
+            let (proved, facts) = self.reasons(goal.as_ref());
+            let mut entry = self.ck.entry(range, "", c.text.clone(), proved, facts);
+            entry.label = label.to_string();
+            facts_report::record(entry);
+        }
+        if proved {
+            return true;
+        }
+        if goal.as_ref().is_some_and(|g| self.st.facts.prove(&g.contrary()).proved) {
+            if self.trying == 0 {
+                self.never_holds(c, func, each, range);
+            }
+            return true;
+        }
+        if let Some(g) = goal {
+            self.st.facts.add(&g);
+        }
+        false
+    }
+
+    /// Reports a clause that cannot hold, with what is known of its places.
+    fn never_holds(&mut self, c: &Clause, func: FuncId, each: &[Linear], range: dovy_syntax::TextRange) {
+        let known = |(n, v): (&Named, &Linear)| {
+            let set = self.known_set(Set::all(), v);
+            let (lo, hi) = set.ends()?;
+            (set.0.len() == 1 && set != Set::all())
+                .then(|| format!("`{}` is {}", self.ck.named_text(func, n), span_text(lo, hi)))
+        };
+        let known: Vec<String> = c.named.iter().zip(each).filter_map(known).collect();
+        let why = if known.is_empty() { "what is known here rules it out".into() } else { known.join(", ") };
+        let (word, help) = if c.ensures {
+            ("ensures", "give a result that meets the clause, or change the clause")
+        } else {
+            ("requires", "test the values before the call, or pass others")
+        };
+        let name = self.ck.short_name(func);
+        let what = format!("`{name}` {word} `{}`, which never holds here: {why}", c.text);
+        self.ck.error_help(range, what, help);
+    }
+
+    /// The result of the call `e`, with what the callee ensures of it.
+    fn promised(&mut self, e: ExprId, func: FuncId, args: &[(usize, ExprId)], v: &[Option<Linear>]) -> Option<Linear> {
+        let ty = self.ck.ty(e);
+        let numeric = matches!(ty, Ty::Int(_)) || self.is_list(ty);
+        let result = numeric.then(|| self.unnamed(e, ty));
+        for c in self.ck.clauses(func, true) {
+            let mut each = Vec::new();
+            for n in &c.named {
+                let found = match n.param {
+                    None => result.clone(),
+                    Some(i) => args.iter().position(|a| a.0 == i).and_then(|k| v[k].clone()),
+                };
+                // An argument that is no place: a place no fact names.
+                let blank = |f: &mut Self| {
+                    let ty = n.param.map_or(ty, |i| f.ck.cx.hir.funcs[func.0 as usize].params[i].ty);
+                    Linear::place(f.place_typed(Key::Value(Unnamed::At(e)), ty))
+                };
+                each.push(match found {
+                    Some(v) => v,
+                    None => blank(self),
+                });
+            }
+            if let Some(f) = said_with(&c.form, &each) {
+                self.st.facts.add(&f);
+            }
+        }
+        result
     }
 
     // ------------------------------------------------------------- listing
@@ -1368,6 +1544,15 @@ impl Flow<'_, '_> {
         }
     }
 
+    /// The numbers of `all` that the facts about `what` alone leave it.
+    fn known_set(&self, all: Set, what: &Linear) -> Set {
+        match (what.terms.as_slice(), what.k) {
+            ([], n) => Set::between(n, n),
+            (&[(p, 1)], 0) => self.st.facts.list.iter().filter_map(|f| span(f, p)).fold(all, |s, f| s.intersect(&f)),
+            _ => all,
+        }
+    }
+
     /// What a message says is known of `what`, which cannot meet `c`.
     fn known_of(&self, ty: Ty, what: &Linear, c: u32) -> String {
         let cond = &self.ck.cx.hir.conds[c as usize];
@@ -1375,11 +1560,7 @@ impl Flow<'_, '_> {
             Ty::Int(t) => Set::between(t.min(), t.max()),
             _ => Set::between(0, MOST),
         };
-        let known = match (what.terms.as_slice(), what.k) {
-            ([], n) => Set::between(n, n),
-            (&[(p, 1)], 0) => self.st.facts.list.iter().filter_map(|f| span(f, p)).fold(all, |s, f| s.intersect(&f)),
-            _ => all,
-        };
+        let known = self.known_set(all, what);
         let name = if cond.subject == Subject::It { "it" } else { "its count" };
         if !known.intersect(&cond.set).is_empty() {
             return format!("what is known here about {name} rules it out");
