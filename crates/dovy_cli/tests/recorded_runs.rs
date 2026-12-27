@@ -86,8 +86,10 @@ fn a_recorded_run_replays_on_its_inputs() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.join("t.dovytrace")).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "a recording is its owner's only");
+        for file in ["t.dovytrace", "t.dovytrace.key"] {
+            let mode = std::fs::metadata(dir.join(file)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{file} is its owner's only");
+        }
     }
 
     // Another run reads other values: the program does depend on them.
@@ -222,17 +224,29 @@ fn a_replay_that_is_not_the_recorded_run_says_where_it_diverged() {
     );
     let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"], &[]);
     assert!(first.status.success(), "{}", text(&first.stderr));
-    // The digests are keyed: under another key, no operation is the
-    // recorded one. The key follows the magic, the format and the stage.
-    let mut bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
-    bytes[10 + 8] ^= 0xff;
-    std::fs::write(dir.join("t.dovytrace"), &bytes).unwrap();
+    // The digests are keyed, and the key is beside the recording, not in
+    // it: under another key, no operation is the recorded one.
+    let key = std::fs::read(dir.join("t.dovytrace.key")).unwrap();
+    assert_eq!(key.len(), 16);
+    let recording = std::fs::read(dir.join("t.dovytrace")).unwrap();
+    assert!(!recording.windows(16).any(|w| w == key), "the key is not in the recording");
+    let mut other = key.clone();
+    other[0] ^= 0xff;
+    std::fs::write(dir.join("t.dovytrace.key"), &other).unwrap();
     let again = dovy(&dir, &["replay", "t.dovytrace"], &[]);
     let err = text(&again.stderr);
     assert_eq!(again.status.code(), Some(71), "{err}");
     assert_eq!(text(&again.stdout), "");
     assert!(err.contains("dovy replay: diverged at operation 1: "), "{err}");
     assert!(err.contains("t.dovy:2"), "{err}");
+
+    // Without its key, a recording is not replayed at all.
+    std::fs::remove_file(dir.join("t.dovytrace.key")).unwrap();
+    let keyless = dovy(&dir, &["replay", "t.dovytrace"], &[]);
+    let err = text(&keyless.stderr);
+    assert!(!keyless.status.success());
+    assert_eq!(text(&keyless.stdout), "");
+    assert!(err.contains("t.dovytrace.key is missing"), "{err}");
 
     // What is no recording is refused before anything is built.
     std::fs::write(dir.join("t.dovytrace"), "not one").unwrap();

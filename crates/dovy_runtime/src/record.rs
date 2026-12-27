@@ -23,7 +23,6 @@
 //!
 //! ```text
 //! "DOVYTRACE\n"  format: u32  stage: u32
-//! key: 16 bytes            the key of the digests
 //! hash keys: 4 x u64       `dovy_rt_hash_keys`
 //! build, target            texts (a length, then the bytes)
 //! arguments                a count, then texts
@@ -36,7 +35,11 @@
 //! ended: [`ENDED`] with the exit status, [`MARK`] with the operation that
 //! is outside the stage and where it was, [`LIMIT`] when `--record-limit`
 //! was reached. A recording without one was cut (the program was killed).
-//! Digests are SipHash-2-4 under the recording's key.
+//! Digests are SipHash-2-4 under the recording's key: 16 random bytes in
+//! `FILE.key` beside the recording, the owner's only too, and never in the
+//! recording itself, so that who holds a recording alone cannot try short
+//! values against its digests. A replay needs the key and stops at the
+//! start without it.
 //!
 //! `crates/dovy_cli/src/replay.rs` reads the same format.
 
@@ -425,26 +428,41 @@ pub(crate) fn init() {
     }
 }
 
-/// Begin the recording at `path`: an empty file of the owner's, then the
-/// header.
-fn start(path: &[u8], build: &[u8]) {
+/// `path` with `.key` after it: where a recording's key is.
+fn key_path(path: &[u8]) -> Text {
+    let mut out = Text::new();
+    out.push(path);
+    out.push(b".key");
+    out
+}
+
+/// An empty file at `path` that only its owner reads and writes.
+fn owners_file(path: &[u8]) -> bool {
     use crate::fs::{OWN_MODE, OWN_WRITE, own_file};
-    let s = state();
-    if s.buf.is_null()
-        || own_file(OWN_WRITE, path, b"", &mut |_| {}) != 0
-        // 0o600: a recording holds what the program read.
-        || own_file(OWN_MODE, path, b"384", &mut |_| {}) != 0
-    {
-        sys::write_stderr(b"dovy: cannot write the recording ");
-        sys::write_stderr(path);
-        sys::write_stderr(b"\n");
-        sys::exit(crate::FAILURE_STATUS);
-    }
+    // 0o600: a recording holds what the program read.
+    own_file(OWN_WRITE, path, b"", &mut |_| {}) == 0 && own_file(OWN_MODE, path, b"384", &mut |_| {}) == 0
+}
+
+/// Begin the recording at `path`: its key in a file beside it, an empty
+/// file of the owner's, then the header.
+fn start(path: &[u8], build: &[u8]) {
     let mut key = [0u8; 16];
     if !sys::random_bytes(&mut key) {
         key[..8].copy_from_slice(&sys::now().to_le_bytes());
         key[8..].copy_from_slice(&(sys::wall_now() as u64).to_le_bytes());
     }
+    let beside = key_path(path);
+    if state().buf.is_null()
+        || !owners_file(path)
+        || !owners_file(beside.bytes())
+        || crate::fs::own_file(crate::fs::OWN_APPEND, beside.bytes(), &key, &mut |_| {}) != 0
+    {
+        sys::write_stderr(b"dovy: cannot write the recording ");
+        sys::write_stderr(path);
+        sys::write_stderr(b" and its key\n");
+        sys::exit(crate::FAILURE_STATUS);
+    }
+    let s = state();
     s.key = [
         u64::from_le_bytes(key[..8].try_into().unwrap_or([0; 8])),
         u64::from_le_bytes(key[8..].try_into().unwrap_or([0; 8])),
@@ -453,7 +471,6 @@ fn start(path: &[u8], build: &[u8]) {
     put(MAGIC);
     put(&FORMAT.to_le_bytes());
     put(&STAGE.to_le_bytes());
-    put(&key);
     for k in &crate::dovy_rt_hash_keys {
         put(&k.load(Ordering::Relaxed).to_le_bytes());
     }
@@ -503,7 +520,6 @@ fn load(path: &[u8]) {
         let format = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?);
         let stage = u32::from_le_bytes(bytes.get(at + 4..at + 8)?.try_into().ok()?);
         at += 8;
-        let key = [word_at(bytes, &mut at)?, word_at(bytes, &mut at)?];
         let mut hash = [0u64; 4];
         for k in &mut hash {
             *k = word_at(bytes, &mut at)?;
@@ -515,17 +531,36 @@ fn load(path: &[u8]) {
         for _ in 0..args {
             text_at(bytes, &mut at)?;
         }
-        Some((format, stage, key, hash, target, args, args_at))
+        Some((format, stage, hash, target, args, args_at))
     })();
-    let Some((format, stage, key, hash, target, args, args_at)) = header else { refuse(b"is cut in its header") };
+    let Some((format, stage, hash, target, args, args_at)) = header else { refuse(b"is cut in its header") };
     if format != FORMAT || stage > STAGE {
         refuse(b"was written by a newer dovy");
     }
     if target != crate::fs::target_triple().as_bytes() {
         refuse(b"was recorded on another target");
     }
+    // The key, which is not in the recording.
+    let beside = key_path(path);
+    let mut key = [0u8; 16];
+    let mut whole = false;
+    let status = crate::fs::own_file(crate::fs::OWN_READ, beside.bytes(), b"", &mut |bytes| {
+        if bytes.len() == key.len() {
+            key.copy_from_slice(bytes);
+            whole = true;
+        }
+    });
+    if status != 0 || !whole {
+        sys::write_stderr(b"dovy replay: the recording's key ");
+        sys::write_stderr(beside.bytes());
+        sys::write_stderr(b" is missing: a recording is replayed with the key written beside it\n");
+        sys::exit(crate::FAILURE_STATUS);
+    }
     let s = state();
-    s.key = key;
+    s.key = [
+        u64::from_le_bytes(key[..8].try_into().unwrap_or([0; 8])),
+        u64::from_le_bytes(key[8..].try_into().unwrap_or([0; 8])),
+    ];
     s.args = args;
     s.args_at = args_at;
     s.at = at;

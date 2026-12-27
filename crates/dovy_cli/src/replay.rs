@@ -109,8 +109,8 @@ fn parse(bytes: &[u8]) -> Result<Recording, &'static str> {
     if format != FORMAT || stage > STAGE {
         return Err("was written by a newer dovy");
     }
-    // The key of the digests and the hash keys.
-    r.take(16 + 32).ok_or(cut)?;
+    // The hash keys.
+    r.take(32).ok_or(cut)?;
     let build = String::from_utf8_lossy(r.text().ok_or(cut)?).into_owned();
     let _target = r.text().ok_or(cut)?;
     // The arguments, which the runtime gives the replayed program.
@@ -229,6 +229,15 @@ pub fn record(mut args: BuildArgs, file: &Path, size: Option<&str>, program: &[S
 /// build, and run it on the recording.
 pub fn replay(file: &Path, mut args: BuildArgs) -> Result<ExitCode, Failure> {
     let recording = read(file)?;
+    // The digests' key is beside the recording, never in it.
+    let key = key_file(file);
+    if !key.is_file() {
+        return Err(format!(
+            "the recording's key {} is missing: a recording is replayed with the key written beside it",
+            key.display()
+        )
+        .into());
+    }
     if args.path.is_none() {
         args.path = recording.value("path").map(PathBuf::from);
     }
@@ -254,6 +263,13 @@ pub fn replay(file: &Path, mut args: BuildArgs) -> Result<ExitCode, Failure> {
         eprintln!("Replayed {} operations of {}", recording.operations, file.display());
     }
     Ok(ExitCode::from(code.unwrap_or(1) as u8))
+}
+
+/// Where the key of a recording's digests is: `FILE.key`.
+pub fn key_file(recording: &Path) -> PathBuf {
+    let mut name = recording.as_os_str().to_os_string();
+    name.push(".key");
+    PathBuf::from(name)
 }
 
 fn short(identity: &str) -> &str {
@@ -292,7 +308,7 @@ mod tests {
         let mut out = MAGIC.to_vec();
         out.extend_from_slice(&FORMAT.to_le_bytes());
         out.extend_from_slice(&STAGE.to_le_bytes());
-        out.extend_from_slice(&[1; 48]);
+        out.extend_from_slice(&[1; 32]);
         text(&mut out, b"abc123\npath /tmp/p\nrelease 1\n");
         text(&mut out, b"aarch64-apple-darwin");
         number(&mut out, 2);
