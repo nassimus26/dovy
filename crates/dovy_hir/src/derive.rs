@@ -745,6 +745,9 @@ fn hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
     }
 }
 
+const UNSAFE_SHOW: &str = "`show()` cannot be `unsafe`: `print` and text call it from safe code";
+const UNSAFE_SHOW_HELP: &str = "give the `unsafe` method another name";
+
 /// The generated `show()` of each type that does not write one.
 pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
     for &(id, file, at) in adts {
@@ -759,6 +762,12 @@ pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
             Some(Member::Method(f)) => {
                 let def = &cx.hir.funcs[f.0 as usize];
                 if def.params.is_empty() && def.ret == Ty::Str {
+                    // `print` and `"${x}"` call it, in safe code too.
+                    if cx.hir.unsafe_funcs.contains(&f) && matches!(def.kind, FuncKind::Method { adt, .. } if adt == id)
+                    {
+                        let span = def.span;
+                        cx.error(span.file, span.range, UNSAFE_SHOW.to_string(), Some(UNSAFE_SHOW_HELP.into()));
+                    }
                     cx.hir.show_methods.insert(id, f);
                 }
                 continue;
@@ -996,7 +1005,13 @@ pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
     let f = required?;
     // A `mut fun` cannot be called through `any`, which is all a lambda
     // gives; `Self` would be the hidden class, which a lambda cannot name.
-    if f.children().any(|n| matches!(n.kind(), ANNOTATION | MODIFIERS | TYPE_PARAMS | WHERE_CLAUSE))
+    // The effects the method is held to are those of the function (34.4).
+    let marked = f.children().filter(|n| n.kind() == ANNOTATION).collect::<Vec<_>>();
+    if marked.iter().any(|a| a.text().to_string().trim() != "@NoSuspend") {
+        return None;
+    }
+    let marks = if marked.is_empty() { "" } else { "@NoSuspend " };
+    if f.children().any(|n| matches!(n.kind(), MODIFIERS | TYPE_PARAMS | WHERE_CLAUSE))
         || f.descendants_with_tokens().any(|t| t.kind() == SELF_TYPE_KW)
     {
         return None;
@@ -1020,7 +1035,7 @@ pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
         names.push(pname);
     }
     Some(format!(
-        "class __Lambda_{name}{params_text}(__f: ({}) -> {ret}) : {name}{args} {{\n    fun {fname}({}): {ret} = __f({})\n}}\n",
+        "class __Lambda_{name}{params_text}(__f: {marks}({}) -> {ret}) : {name}{args} {{\n    fun {fname}({}): {ret} = __f({})\n}}\n",
         types.join(", "),
         written.join(", "),
         names.join(", ")

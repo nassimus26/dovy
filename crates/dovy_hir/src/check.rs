@@ -1228,7 +1228,9 @@ impl<'a> BodyCk<'a> {
         }
         let range = node.text_range();
         let want = expect.hint().map(|t| self.cx.hir.inner(t).unwrap_or(t));
-        let shared = want.is_some_and(|t| self.cx.hir.fn_is_shared(t));
+        // `shared` and the effects it is held to (chapter 34).
+        let marks = want.map(|t| self.cx.hir.fn_marks(t)).unwrap_or_default();
+        let shared = marks.shared;
         let want = want.and_then(|t| self.cx.hir.fn_of(t).map(|(p, r)| (p.to_vec(), r)));
         let open = self.open_inf.take();
         let unknown = |hir: &crate::Hir, t: Ty| open.as_ref().is_some_and(|inf| inf.open(hir, t));
@@ -1374,7 +1376,7 @@ impl<'a> BodyCk<'a> {
         if shared {
             self.check_shared_captures(&frame.captures, range);
         }
-        let ty = self.cx.hir.fn_shared(ptys, ret, shared);
+        let ty = self.cx.hir.fn_marked(ptys, ret, marks);
         let end = self.body.locals.len() as u32;
         self.alloc(ExprKind::Lambda { params, body, captures: frame.captures, locals: (start, end) }, ty, range)
     }
@@ -1388,7 +1390,12 @@ impl<'a> BodyCk<'a> {
         let found: Vec<(String, Ty, bool)> = captures
             .iter()
             .map(|c| &self.body.locals[c.0 as usize])
-            .filter(|l| l.boxed || !(trusted || self.cx.hir.shareable(l.ty)))
+            .filter(|l| {
+                l.boxed
+                    || !(trusted
+                        || self.cx.hir.shareable(l.ty)
+                        || crate::gohandles::moves(&self.cx.hir, self.cx.pkgs.name_of(self.file), l.ty))
+            })
             .map(|l| (l.name.clone(), l.ty, l.boxed))
             .collect();
         for (v, ty, boxed) in found {
@@ -2269,15 +2276,29 @@ impl<'a> BodyCk<'a> {
     fn coerce(&mut self, e: ExprId, want: Ty) {
         let got = self.ty(e);
         let target = self.strip(want);
-        // A `shared` function where a plain one is expected; a named
-        // function, which captures nothing, where a `shared` one is.
+        // A `shared` or marked function where a plain one is expected; a
+        // named function, which captures nothing, where a `shared` one is,
+        // and any lambda where a marked one is: the pass over the call graph
+        // holds it to the marks of its type (chapter 34).
         if let (Ty::Fn(_), Ty::Fn(_)) = (got, target)
             && got != target
-            && self.cx.hir.fn_with_shared(got, false) == self.cx.hir.fn_with_shared(target, false)
+            && self.cx.hir.fn_with_marks(got, crate::FnMarks::default())
+                == self.cx.hir.fn_with_marks(target, crate::FnMarks::default())
         {
-            let to_shared = self.cx.hir.fn_is_shared(target);
-            if !to_shared || matches!(self.kind(e), ExprKind::Lambda { captures, .. } if captures.is_empty()) {
-                self.body.exprs[e.0 as usize].ty = target;
+            let (has, needs) = (self.cx.hir.fn_marks(got), self.cx.hir.fn_marks(target));
+            let (written, bare) = match self.kind(e) {
+                ExprKind::Lambda { captures, .. } => (true, captures.is_empty()),
+                _ => (false, false),
+            };
+            let shares = !needs.shared || has.shared || bare;
+            if shares && (written || needs.effects_within(has)) {
+                if written || has.effects_within(needs) {
+                    self.body.exprs[e.0 as usize].ty = target;
+                } else {
+                    // The value keeps the marks this place does not ask for,
+                    // for the pass to see.
+                    self.wrap(e, |x| ExprKind::Block { stmts: Vec::new(), tail: Some(x) }, target);
+                }
                 if want != target {
                     self.lift(e, want);
                 }
@@ -2288,7 +2309,11 @@ impl<'a> BodyCk<'a> {
             self.error_help(
                 range,
                 format!("expected `{w}`, found `{g}`"),
-                "a function value is `shared` when it is written as a lambda where a `shared` function is expected",
+                if shares {
+                    "a function value gets a mark such as `@NoSuspend` where a lambda or the name of a function is given to a type that has it"
+                } else {
+                    "a function value is `shared` when it is written as a lambda where a `shared` function is expected"
+                },
             );
             return;
         }

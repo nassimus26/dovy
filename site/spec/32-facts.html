@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>32. Facts about values · Dovy specification</title>
-<meta name="description" content="A fact is something the compiler knows to hold for a value at a point of the program: that a name is not null, that it is a Circle, that an index is below a count, that a port lies between 1 and 65535. Dovy has always had the first two, as narrowing (2.9, 2.16). This chapter makes every such piec…">
+<meta name="description" content="After if name != null, the compiler knows that name is not null. That is a fact. Dovy already uses facts about null and about types.">
 <link rel="canonical" href="https://dovy.cc/spec/32-facts.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/32-facts.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="32. Facts about values · Dovy specification">
-<meta property="og:description" content="A fact is something the compiler knows to hold for a value at a point of the program: that a name is not null, that it is a Circle, that an index is below a count, that a port lies between 1 and 65535. Dovy has always had the first two, as narrowing (2.9, 2.16). This chapter makes every such piec…">
+<meta property="og:description" content="After if name != null, the compiler knows that name is not null. That is a fact. Dovy already uses facts about null and about types.">
 <meta property="og:url" content="https://dovy.cc/spec/32-facts.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "32. Facts about values",
-  "description": "A fact is something the compiler knows to hold for a value at a point of the program: that a name is not null, that it is a Circle, that an index is below a count, that a port lies between 1 and 65535. Dovy has always had the first two, as narrowing (2.9, 2.16). This chapter makes every such piec…",
+  "description": "After if name != null, the compiler knows that name is not null. That is a fact. Dovy already uses facts about null and about types.",
   "url": "https://dovy.cc/spec/32-facts.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html" aria-current="page">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -132,9 +133,15 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>32. Facts about values</h1>
-<p class="hero-lead">A fact is something the compiler knows to hold for a value at a point of the program: that a name is not null, that it is a <code>Circle</code>, that an index is below a count, that a port lies between 1 and 65535. Dovy has always had the first two, as narrowing (<a href="02-types.html#29-nullable-types-locked">2.9</a>, <a href="02-types.html#216-type-tests-and-casts">2.16</a>). This chapter makes every such piece of knowledge one system with one set of rules: where a fact comes from, how far it is carried, when it is lost, and what it is used for.</p>
+<p class="hero-lead">After <code>if name != null</code>, the compiler knows that <code>name</code> is not null. That is a <strong>fact</strong>. Dovy already uses facts about null and about types.</p>
 </header>
-<p><strong>One rule decides every case: a fact holds only while the compiler can show that the value in use is the value that was checked.</strong> A test of one read says nothing about another read, of a field another method can assign, of a collection another fiber can change, or of an object a reference reaches. Where the compiler cannot show it is the same value, the fact is gone and the check stays.</p>
+<p>This chapter extends them to numbers and lists, for example "this port is between 1 and 65535". This extension is designed, and not built yet.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A fact is something the compiler knows to hold for a value at a point of the program: that a name is not null, that it is a <code>Circle</code>, that an index is below a count, that a port lies between 1 and 65535.</p>
+<p>Dovy has always had the first two, as narrowing (<a href="02-types.html#29-nullable-types-locked">2.9</a>, <a href="02-types.html#216-type-tests-and-casts">2.16</a>). This chapter makes every such piece of knowledge one system with one set of rules: where a fact comes from, how far it is carried, when it is lost, and what it is used for.</p>
+<p><strong>One rule decides every case: a fact holds only while the compiler can show that the value in use is the value that was checked.</strong></p>
+<p>A test of one read says nothing about another read, of a field another method can assign, of a collection another fiber can change, or of an object a reference reaches. Where the compiler cannot show it is the same value, the fact is gone and the check stays.</p>
+</details>
 <p>The design follows the seven principles of the <a href="../spec/index.html#design-rules">design rules</a>:</p>
 <div class="table"><table>
 <tr><th>Principle</th><th>What it decides here</th></tr>
@@ -142,12 +149,19 @@
 <tr><td>Writability</td><td>Facts are inferred from the <code>if</code>, <code>match</code>, loops, <code>require</code> and <code>assert</code> a program already has. <code>requires</code> and <code>ensures</code> are needed only where inference stops: on <code>pub</code> and <code>internal</code> functions, and on the methods of traits and <code>open</code> methods</td></tr>
 <tr><td>Understandability</td><td>What is proved is defined by a procedure with stated limits (32.9), not by a solver's best effort or a time limit, so the same program is proved the same way by every compiler and on every machine</td></tr>
 <tr><td>Safety</td><td>A condition is proved, or checked at run time and listed, in every build mode alike.<details class="more"><summary>Read more</summary><ul><li>None is assumed by the compiler, and none is checked in one build and trusted in another.</li><li>The one stated exception is a named fact a package gives, which is listed as given and never removes a check (32.7).</li><li>A value whose type has a condition meets it at every moment, whatever is done to it (32.2)</li></ul></details></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Principle</th><th>What it decides here</th></tr>
 <tr><td>Performance</td><td>A proved condition removes its bounds, conversion, division or overflow check in every build mode.<details class="more"><summary>Read more</summary><ul><li>A check the compiler inserts is a bounded test (32.8): a comparison of numbers, or a null, type, enum-case or flag test; a check that walks a collection or calls a function runs only where the program names it (32.7)</li></ul></details></td></tr>
 <tr><td>Consistency</td><td>Null checks, type tests, validation constraints, contracts, bounds checks and conversions are the same thing: a condition that must hold at a place, established by the same means</td></tr>
 <tr><td>Verifiability</td><td><code>dovy check --facts</code> lists every condition, proved or checked, with the reason. A project can make an unproved condition an error</td></tr>
 </table></div>
 <p>Most of this chapter is a design and is not built. Section <a href="#3216-what-is-built">32.16</a> says exactly what each compiler does today; code blocks marked as designs do not compile yet.</p>
+</details>
 <h2 id="321-conditions">32.1 Conditions</h2>
+<p>A condition is a simple test that the compiler can decide by itself: a comparison, a sum, a count, joined by <code>and</code>, <code>or</code> and <code>not</code>.</p>
+<details class="deep"><summary>Read more</summary>
 <p>A <strong>condition</strong> is a <code>Bool</code> expression written in a small part of Dovy that the compiler can decide. It is built from <strong>places</strong>, constants and a fixed set of operations.</p>
 <p>A <strong>place</strong> names a value that only the code in sight can change:</p>
 <ul>
@@ -155,7 +169,6 @@
 <li>a place followed by a field: any field when the place holds a value type, a <code>let</code> field when it holds a class;</li>
 <li>a place followed by <code>count</code> when it holds a plain collection, which is a value (<a href="28-collections-and-streams.html">28.1</a>), by <code>byteCount</code> (<code>String</code>, <code>Bytes</code>), or by <code>lower</code> and <code>upper</code> of a range, each once it is known not to be null.</li>
 </ul>
-<details class="deep"><summary>Read more</summary>
 <p>What makes a place is a stable observation: two reads of it give the same answer unless the function being read changed it in between.</p>
 <p>A number, a string, a plain collection and a value type are such, and so is a <code>let</code> field of a class, which is read through a reference that cannot be re-pointed.</p>
 <p>That is not so for a collection that drops entries by itself: a <code>WeakMap</code> loses an entry when its key is freed (<a href="28-collections-and-streams.html">28.3</a>), with no assignment and no other fiber, so its <code>count</code> is not a place, and the same holds for any collection that evicts.</p>
@@ -209,16 +222,17 @@
 </table></div>
 </details>
 <h2 id="322-types-with-a-condition">32.2 Types with a condition</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">type Port = Int where 1 &lt;= it and it &lt;= 65535
+<p>Give a name to a type with a condition:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">type Port = Int where 1 &lt;= it and it &lt;= 65535
 type Percent = Int where it in 0..100
 type Probability = f64 where 0.0 &lt;= it and it &lt;= 1.0
 type NonEmpty&lt;T&gt; = List&lt;T&gt; where it.count &gt; 0
 type Name = String where it.byteCount in 1..200</code></pre></div>
+<p>A <code>Port</code> is still an <code>Int</code>. An <code>Int</code> becomes a <code>Port</code> only when the compiler knows that the condition is true, or after a check.</p>
+<details class="deep"><summary>Read more</summary>
 <p><code>where</code> follows the type of a <code>type</code> declaration (<a href="02-types.html#212-type-aliases">2.12</a>); <code>it</code> names the value. The type it follows is a value's: a number, a string, a plain collection, a value type.</p>
-<details class="more"><summary>Read more</summary>
 <p>A class, a <code>shared class</code> and a thread-safe collection take no condition, since what they hold can change while a name still points at them.</p>
 <p><code>where</code> is written nowhere else: a parameter or a field that needs a condition names such a type, so every condition on a type has a name and one place where it is read.</p>
-</details>
 <ul>
 <li><strong>Still an alias.</strong> <code>Port</code> is an <code>Int</code>: the same representation, the same operators, the same methods, accepted wherever an <code>Int</code> is read.<details class="more"><summary>Read more</summary>
 <p>In the relation of <a href="25-semantics.html#253-types-and-subtyping">25.3</a>, <code>A where c</code> is a subtype of <code>A</code>, and the type that joins a <code>Port</code> and an <code>Int</code>, as in <code>if c then port else 0</code>, is <code>Int</code>.</p>
@@ -228,14 +242,15 @@ type Name = String where it.byteCount in 1..200</code></pre></div>
 <li><strong>From <code>Int</code> to <code>Port</code>.</strong> An <code>Int</code> is accepted where a <code>Port</code> is expected when the condition is a fact at that point. Otherwise the compiler checks it there (32.8). A constant is checked while compiling: <code>let p: Port = 0</code> is an error.</li>
 <li><strong>Tests.</strong> <code>x is Port</code> tests the condition and gives the fact in the branch where it holds, as <code>x is Circle</code> does; <code>x as? Port</code> is a <code>Port?</code>, <code>x as Port</code> fails with the condition and the value. <code>Port(x)</code> converts like <code>Int(x)</code> and then checks the condition, as <code>u16(x)</code> checks its range.</li>
 <li><strong>Arithmetic gives the base type.</strong> <code>port + 1</code> is an <code>Int</code>, known to lie in 2..65536. It is a <code>Port</code> again only where that is asked and proved or checked.</li>
-<li><strong>A <code>var</code> of a type with a condition meets it at every moment.</strong> A <strong>change</strong> to a place is an assignment to it, to a part of it (a field, an element) or to what contains it, passing any of these <code>inout</code>, or a <code>mut fun</code> called on any of these. The rule is the same for all of them, and for locals, parameters and fields alike:<ul><li><em>An assignment</em>, to the place or to a part of it, is proved, or checked on the new value before the write, so the old value stays when the check fails. With <code>type Ordered = Span where it.lo &lt;= it.hi</code>, <code>s.lo = 9</code> on a <code>var s: Ordered</code> is checked as <code>9 &lt;= s.hi</code> first.</li><li><em>A change in place</em>, by <code>inout</code> or a <code>mut fun</code>, on the place or a part of it (<code>zero(&amp;s.hi)</code>), is accepted in two cases.<details class="more"><summary>Read more</summary>
+<li><strong>A <code>var</code> of a type with a condition meets it at every moment.</strong> A <strong>change</strong> to a place is an assignment to it, to a part of it (a field, an element) or to what contains it, passing any of these <code>inout</code>, or a <code>mut fun</code> called on any of these. The rule is the same for all of them, and for locals, parameters and fields alike:<details class="more"><summary>Read more</summary>
+<ul><li><em>An assignment</em>, to the place or to a part of it, is proved, or checked on the new value before the write, so the old value stays when the check fails. With <code>type Ordered = Span where it.lo &lt;= it.hi</code>, <code>s.lo = 9</code> on a <code>var s: Ordered</code> is checked as <code>9 &lt;= s.hi</code> first.</li><li><em>A change in place</em>, by <code>inout</code> or a <code>mut fun</code>, on the place or a part of it (<code>zero(&amp;s.hi)</code>), is accepted in two cases.<details class="more"><summary>Read more</summary>
 <p>The <code>inout</code> parameter is declared with the same type, so every write inside the callee is checked; this covers only the condition of the place that is passed, and the condition of every value that contains it (an <code>Ordered</code> whose <code>hi</code> is passed as an <code>inout Percent</code>) needs the second case.</p>
 <p>Or the callee is a built-in operation of a plain collection or a string whose <code>ensures</code> proves the condition and which calls no function of the program, so no function argument and no <code>==</code>, <code>hash</code> or <code>compare</code> of the program's: <code>add</code>, <code>removeLast</code>, <code>xs[i] = v</code>, and not <code>sortBy { ... }</code>, which a failing lambda could stop half way.</p>
 <p>Such an operation does its long work first, the allocation and the copy that a shared or full buffer needs, on storage the variable does not yet use, where a cancellation or a failure leaves the old value in place; it then commits in a fixed number of instructions, and only that commit is not interrupted (<a href="11-concurrency.html">11.4</a>).</p>
 <p>No function of the program gets this treatment, private or not: none receives a region that is not interrupted, and its own cancellation points stay as they are.</p>
 <p>A function of the program, of any visibility, changes a caller's conditioned value by taking an <code>inout</code> of that type (the first case), so nothing about its body decides whether a caller compiles.</p>
 <p>An <code>ensures</code> speaks of a return only: a callee that empties a list, parks, and refills it keeps <code>count &gt; 0</code> on every return and still leaves an empty list behind when it is cancelled in between, so it is not accepted.</p>
-</details></li><li><em>Every other change in place is a compile error</em>, never a check made after the damage, and never a hidden copy (below).</li></ul></li>
+</details></li><li><em>Every other change in place is a compile error</em>, never a check made after the damage, and never a hidden copy (below).</li></ul></details></li>
 <li><strong>Fields.</strong> A field of type <code>Port</code> holds a <code>Port</code> for the value's whole life, so each read gives the condition, even on a class shared between fibers.<details class="more"><summary>Read more</summary>
 <p>It changes by the rule above, with nothing added: an assignment proved or checked before the write, a change in place proved or refused.</p>
 <p>The copy-in and checked copy-out of <a href="24-conveniences.html#241-validation">24.1</a> stays what the annotations of that chapter do, and is not used for a type's condition: a copy of a list on every call is a cost this chapter does not hide.</p>
@@ -253,15 +268,16 @@ type Name = String where it.byteCount in 1..200</code></pre></div>
 <p>Decoders and <code>checked</code> do run the predicate, since validating is what they are called for, and the listing shows it.</p>
 </details></li>
 <li><strong>One condition per name, combined by naming.</strong> <code>type Even = Int where it % 2 == 0</code> and <code>type EvenPort = Port where it % 2 == 0</code> are both fine; <code>EvenPort</code> has both conditions.</li>
-<li><strong>Validation and conditions meet at the type, and only there.</strong> A field of type <code>Port</code> is validated by decoders and <code>checked</code> (<a href="24-conveniences.html#241-validation">24.1</a>) like a field with <code>@Range(1..65535)</code>, with the message <code>must be between 1 and 65535</code>. Two rules keep a fact from resting on a validation that has not succeeded:<ul><li><em>A broken condition of a type is never noted and passed over.</em> Inside <code>validation.collecting</code>, where a broken constraint is noted so that every violation is reported, a value with a field whose type's condition is broken is not built.<details class="more"><summary>Read more</summary>
+<li><strong>Validation and conditions meet at the type, and only there.</strong> A field of type <code>Port</code> is validated by decoders and <code>checked</code> (<a href="24-conveniences.html#241-validation">24.1</a>) like a field with <code>@Range(1..65535)</code>, with the message <code>must be between 1 and 65535</code>. Two rules keep a fact from resting on a validation that has not succeeded:<details class="more"><summary>Read more</summary>
+<ul><li><em>A broken condition of a type is never noted and passed over.</em> Inside <code>validation.collecting</code>, where a broken constraint is noted so that every violation is reported, a value with a field whose type's condition is broken is not built.<details class="more"><summary>Read more</summary>
 <p>The violation is noted and the constructor call does not return: control leaves to the end of the decoder's field being read, or of the block when the program called the constructor itself, as a failure caught there would.</p>
 <p>The decoder goes on reading the other fields to report theirs, and no value is made: <code>T.checked</code> and a decoder give their <code>Err</code>, and <code>validation.decoded</code> gives the violations without a value. No <code>Port</code> holding 0 exists, even for a moment.</p>
 </details></li><li><em>The annotations of 24.1 give no fact.</em> <code>@Range</code>, <code>@NotEmpty</code> and the others stay checks made where a value is built or changed.<details class="more"><summary>Read more</summary>
 <p>A value they reject can still exist as an ordinary value of its type, inside <code>validation.collecting</code>, returned by <code>validation.decoded</code>, in a field whose type names a type parameter, or in a group that was not run, and a function that takes that type cannot know how its argument was made.</p>
 <p>So reading a field with <code>@NotEmpty</code> says nothing about its count; a field of type <code>NonEmpty&lt;Int&gt;</code> does. A rule a program relies on is a type.</p>
-</details></li></ul></li>
+</details></li></ul></details></li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">var port: Port = 8080
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">var port: Port = 8080
 port = next                      // proved, or checked before the write
 reset(&amp;port)                     // error when `reset` takes an `inout Int`: it could store 0
 
@@ -282,7 +298,6 @@ fun trim(names: inout NonEmpty&lt;String&gt;) {
 var rest: List&lt;String&gt; = solo    // a copy, of the base type
 rest.removeLast()
 if rest.count &gt; 0 { solo = rest }</code></pre></div>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>add</code> and <code>removeLast</code> of a plain list are built-in operations that call no code of the program, so their <code>ensures</code> is all that is asked.<details class="more"><summary>Read more</summary>
 <p>The error says what is known and what is missing, and what to do: test first, or change a copy of the base type and assign it back, where the assignment is proved or checked. A copy isolates the change because a type with a condition is a value's.</p>
@@ -291,7 +306,17 @@ if rest.count &gt; 0 { solo = rest }</code></pre></div>
 </ul>
 </details>
 <h2 id="323-where-facts-come-from">32.3 Where facts come from</h2>
-<p>A fact is in force from the point that establishes it to the end of the scope of the places it names, or of the lambda that established it, unless it is lost first (32.5). Each part of a condition is a fact from where it is evaluated: in <code>if xs.count &gt; 0 and drain(&amp;xs) { ... }</code> the first part is lost when the second changes <code>xs</code>.</p>
+<p>A fact can come from a type, from a constant, or from a test in your code:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun average(xs: NonEmpty&lt;f64&gt;): f64 = xs.sum() / f64(xs.count)
+
+fun report(xs: List&lt;f64&gt;) {
+    if xs.count &gt; 0 {
+        print(average(xs))                 // proved: `xs.count &gt; 0` is a fact here
+    }
+}</code></pre></div>
+<details class="deep"><summary>Read more</summary>
+<p>A fact is in force from the point that establishes it to the end of the scope of the places it names, or of the lambda that established it, unless it is lost first (32.5).</p>
+<p>Each part of a condition is a fact from where it is evaluated: in <code>if xs.count &gt; 0 and drain(&amp;xs) { ... }</code> the first part is lost when the second changes <code>xs</code>.</p>
 <div class="table"><table>
 <tr><th>Source</th><th>Facts</th></tr>
 <tr><td>A type</td><td>A value's declared type gives the type's condition, the range of its integer type, and <code>count &gt;= 0</code></td></tr>
@@ -309,32 +334,11 @@ if rest.count &gt; 0 { solo = rest }</code></pre></div>
 <tr><td>A call</td><td>The callee's <code>ensures</code> (32.6), and its result type's condition</td></tr>
 </table></div>
 <p><code>debugAssert(c)</code> gives no fact: it is not checked in release builds, and a fact is the same in every build.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun average(xs: NonEmpty&lt;f64&gt;): f64 = xs.sum() / f64(xs.count)
-
-fun report(xs: List&lt;f64&gt;) {
-    if xs.count &gt; 0 {
-        print(average(xs))                 // proved: `xs.count &gt; 0` is a fact here
-    }
-}</code></pre></div>
 <p>No wrapper is built and nothing is converted: the <code>if</code> the program needed anyway is the proof.</p>
+</details>
 <h2 id="324-loops">32.4 Loops</h2>
-<p>A loop's body is read once, in the order of its text; only the small proofs about candidates below are repeated. At its head the compiler keeps the facts that hold on entry and that the body cannot break:</p>
-<ul>
-<li>a fact that names no <code>var</code> the body assigns is kept;</li>
-<li>a fact recorded on entry (not one that could be derived) that names such a <code>var</code> is a candidate, each inequality on its own, the first 32 in the order they were established: from <code>lo == 0</code> on entry, <code>lo &gt;= 0</code> and <code>lo &lt;= 0</code> are two candidates.<details class="more"><summary>Read more</summary>
-<p>Every assignment to a <code>var</code> of a candidate must be proved to keep it, taking as given the candidates still standing. A candidate that fails is struck, and the proofs are made again without it, until a round strikes none.</p>
-<p>So a fact is never kept on the strength of one that was dropped: with <code>x = y</code> and then <code>y = -1</code> in the body, <code>y &gt;= 0</code> is struck first, and <code>x &gt;= 0</code>, which leaned on it, in the next round. The rounds are at most as many as the candidates;</p>
-</details></li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
-<li>a fact that is not an inequality (<code>x != null</code>, a type, <code>a or b</code>, a predicate) and names a <code>var</code> the body assigns is dropped at the head;</li>
-<li>"assigns" means any change of 32.2: an assignment to the <code>var</code>, to a part of it (<code>p.x += 1</code>) or to an <code>inout</code> parameter, passing it <code>inout</code>, a <code>mut fun</code> on it, with what the callee ensures. The ends of a <code>for</code> range are computed once, before the loop (32.3);</li>
-<li>every other fact is dropped at the head, and found again from the loop's condition.</li>
-</ul>
-<p>There are no loop invariants to write. Where the body needs a fact the head does not have, <code>assert c</code> states it: it is proved or checked there like any condition, and is a fact after it.</p>
-<p>The example proves that every index is in range, and nothing more: for the answer to be right the list must be ordered, which is the <code>requires</code> of <code>search</code> in 32.14.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun indexOf(xs: List&lt;Int&gt;, target: Int): Int? {
+<p>In a loop, the compiler keeps what stays true at every turn:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun indexOf(xs: List&lt;Int&gt;, target: Int): Int? {
     var lo = 0
     var hi = xs.count
     while lo &lt; hi {
@@ -345,6 +349,20 @@ fun report(xs: List&lt;f64&gt;) {
     }
     return null
 }</code></pre></div>
+<details class="deep"><summary>Read more</summary>
+<p>A loop's body is read once, in the order of its text; only the small proofs about candidates below are repeated. At its head the compiler keeps the facts that hold on entry and that the body cannot break:</p>
+<ul>
+<li>a fact that names no <code>var</code> the body assigns is kept;</li>
+<li>a fact recorded on entry (not one that could be derived) that names such a <code>var</code> is a candidate, each inequality on its own, the first 32 in the order they were established: from <code>lo == 0</code> on entry, <code>lo &gt;= 0</code> and <code>lo &lt;= 0</code> are two candidates.<details class="more"><summary>Read more</summary>
+<p>Every assignment to a <code>var</code> of a candidate must be proved to keep it, taking as given the candidates still standing. A candidate that fails is struck, and the proofs are made again without it, until a round strikes none.</p>
+<p>So a fact is never kept on the strength of one that was dropped: with <code>x = y</code> and then <code>y = -1</code> in the body, <code>y &gt;= 0</code> is struck first, and <code>x &gt;= 0</code>, which leaned on it, in the next round. The rounds are at most as many as the candidates;</p>
+</details></li>
+<li>a fact that is not an inequality (<code>x != null</code>, a type, <code>a or b</code>, a predicate) and names a <code>var</code> the body assigns is dropped at the head;</li>
+<li>"assigns" means any change of 32.2: an assignment to the <code>var</code>, to a part of it (<code>p.x += 1</code>) or to an <code>inout</code> parameter, passing it <code>inout</code>, a <code>mut fun</code> on it, with what the callee ensures. The ends of a <code>for</code> range are computed once, before the loop (32.3);</li>
+<li>every other fact is dropped at the head, and found again from the loop's condition.</li>
+</ul>
+<p>There are no loop invariants to write. Where the body needs a fact the head does not have, <code>assert c</code> states it: it is proved or checked there like any condition, and is a fact after it.</p>
+<p>The example proves that every index is in range, and nothing more: for the answer to be right the list must be ordered, which is the <code>requires</code> of <code>search</code> in 32.14.</p>
 <p><code>hi &lt;= xs.count</code> holds on entry and survives <code>hi = mid</code>, since <code>mid &lt; hi</code>; <code>lo &gt;= 0</code> survives <code>lo = mid + 1</code>. With the loop's condition <code>lo &lt; hi</code>, that gives <code>0 &lt;= mid and mid &lt; xs.count</code>. Step by step, with <code>d = hi - lo</code> and <code>q = d / 2</code>:</p>
 <div class="table"><table>
 <tr><th>Known</th><th>From</th></tr>
@@ -359,6 +377,8 @@ fun report(xs: List&lt;f64&gt;) {
 <p>The bounds of <code>Int</code> are facts of the type, with constants the procedure holds (32.9).</p>
 </details>
 <h2 id="325-when-a-fact-is-lost">32.5 When a fact is lost</h2>
+<p>A fact about a variable is lost when the variable changes. A field of a class can be changed by other code, so it keeps no fact: copy it into a <code>let</code> first.</p>
+<details class="deep"><summary>Read more</summary>
 <p>A fact is lost when a place it names may have changed. Because a place is something only the code in sight can change (32.1), the list is short and every item is visible in the function being read:</p>
 <div class="table"><table>
 <tr><th>Event</th><th>Effect</th></tr>
@@ -368,7 +388,6 @@ fun report(xs: List&lt;f64&gt;) {
 <tr><td>A call</td><td>Nothing else. A call cannot change a caller's locals, values are copied, and class <code>var</code> fields carry no facts to lose</td></tr>
 <tr><td>Another fiber, parking, <code>await</code></td><td>Nothing. Places are confined to the fiber: what fibers share is a <code>shared class</code>, whose <code>var</code> fields are not places, or a thread-safe collection, whose <code>count</code> is not one (32.1)</td></tr>
 </table></div>
-<details class="deep"><summary>Read more</summary>
 <p>A <code>var</code> field of a class is read into a <code>let</code> to learn something about it, as for a null check today.</p>
 <p>A field whose type has a condition gives that condition at each read, and nothing else: two reads of a shared <code>port: Port</code> are both in 1..65535 and need not be equal, so <code>if server.port == 80</code> says nothing about the next read.</p>
 <p>A <code>let</code> does not freeze what a reference in it reaches.</p>
@@ -380,15 +399,17 @@ fun report(xs: List&lt;f64&gt;) {
 <p>The <code>ensures</code> inferred for a private function (32.6) is found the same way over its <code>return</code>s. A fact given as <code>a or b</code> is kept as written and used by trying each side.</p>
 </details>
 <h2 id="326-across-functions-requires-and-ensures">32.6 Across functions: <code>requires</code> and <code>ensures</code></h2>
-<p>A parameter type with a condition is the first tool, and usually enough. A condition that relates several parameters, or the result to them, is written after the signature:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">pub fun slice&lt;T&gt;(xs: List&lt;T&gt;, from: Int, to: Int): List&lt;T&gt;
+<p><code>requires</code> says what the caller must respect. <code>ensures</code> says what the function promises:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">pub fun slice&lt;T&gt;(xs: List&lt;T&gt;, from: Int, to: Int): List&lt;T&gt;
     requires 0 &lt;= from and from &lt;= to and to &lt;= xs.count
     ensures result.count == to - from
 {
     ...
 }</code></pre></div>
-<p>Each clause starts with its word, on the line of the signature or on a line of its own, and ends with that line under the rules of <a href="01-lexical.html#17-statement-termination">1.7</a>. The body follows the last clause: a <code>{</code> there, on the same line or the next, starts the body and is never a trailing lambda. <code>requires</code> and <code>ensures</code> are keywords only there. In a function with an <code>ensures</code>, no parameter is named <code>result</code> or <code>old</code>.</p>
 <details class="deep"><summary>Read more</summary>
+<p>A parameter type with a condition is the first tool, and usually enough. A condition that relates several parameters, or the result to them, is written after the signature:</p>
+<p>Each clause starts with its word, on the line of the signature or on a line of its own, and ends with that line under the rules of <a href="01-lexical.html#17-statement-termination">1.7</a>. The body follows the last clause: a <code>{</code> there, on the same line or the next, starts the body and is never a trailing lambda.</p>
+<p><code>requires</code> and <code>ensures</code> are keywords only there. In a function with an <code>ensures</code>, no parameter is named <code>result</code> or <code>old</code>.</p>
 <ul>
 <li><strong><code>requires</code></strong> is the caller's duty. It is proved or checked at each call, so a failure names the call that broke it, and it is a fact in the body.<details class="more"><summary>Read more</summary>
 <p>A parameter stands for the value its argument had when it was evaluated: in <code>bump(i, &amp;i)</code>, with <code>ensures b == a + 1</code>, <code>a</code> is the old <code>i</code>, a place of its own, and no fact says <code>i == i + 1</code>; in <code>at(i, zero(&amp;i))</code>, <code>k</code> is the <code>i</code> read first, not the <code>i</code> that <code>zero</code> left.</p>
@@ -401,7 +422,8 @@ fun report(xs: List&lt;f64&gt;) {
 <li><strong><code>pub</code> and <code>internal</code> functions state their contract.</strong> It is part of the signature: a change to it re-checks callers, as a change of type does, and a body that changes does not (<a href="02-types.html#217-type-inference">2.17</a>).</li>
 <li><strong>Private functions need none, and no check is moved.</strong> A check in a private function's body stays where it is written, after the work written before it: a function that logs and then indexes still logs before it fails.<details class="more"><summary>Read more</summary>
 <p>For a private function that is not recursive the compiler uses what it can see, since every caller is in the same file or type:</p>
-</details><ul><li>its <code>ensures</code> is what is a fact about the result at every <code>return</code>;</li><li>a condition in its body that names only parameters, unchanged since entry, is proved when it is a fact at every call. When one call cannot prove it, the check stays in the body. A private function that is used as a value has callers the compiler cannot see, and keeps every check of its body.</li></ul></li>
+</details><details class="more"><summary>Read more</summary>
+<ul><li>its <code>ensures</code> is what is a fact about the result at every <code>return</code>;</li><li>a condition in its body that names only parameters, unchanged since entry, is proved when it is a fact at every call. When one call cannot prove it, the check stays in the body. A private function that is used as a value has callers the compiler cannot see, and keeps every check of its body.</li></ul></details></li>
 </ul>
 <p>A private function may still write either clause, and then nothing is inferred for that clause. This is the one inference that crosses a function, and it cannot change what a program does, only which checks remain.</p>
 <ul>
@@ -416,7 +438,7 @@ fun report(xs: List&lt;f64&gt;) {
 <p>The program writes the lambda, where the fact about a captured <code>let</code> is still in force: <code>let lookup = { t -&gt; search(table, t) }</code>.</p>
 </details></li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun half(x: Int): Int
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun half(x: Int): Int
     requires x &gt; 0
 {
     return x / 2
@@ -450,13 +472,14 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 <p>Where 13.6 writes the need for a named fact as <code>@Requires(Loaded("orders"))</code>, that one is a <code>requires</code> of this chapter.</p>
 </details>
 <h2 id="327-opaque-conditions">32.7 Opaque conditions</h2>
+<p>Some properties are too complex for the compiler, such as "this list is sorted". You name them with a function, and the compiler remembers where they hold.</p>
+<details class="deep"><summary>Read more</summary>
 <p>Some properties are outside the language of 32.1: that a list is ordered, that one list holds the same elements as another, that a relation of a row was loaded. They are <strong>opaque conditions</strong>: the compiler carries them, but never reasons about what they mean.</p>
 <ul>
 <li>A <strong>predicate function</strong> is a function returning <code>Bool</code> that is pure by the rule of <a href="24-conveniences.html#241-validation">24.1</a>: no I/O, clock, task, C code or shared state, itself or through what it calls. A call of one on places is a condition: <code>isOrdered(result)</code>.</li>
 <li>A <strong>named fact</strong> (<a href="13-annotations-and-comptime.html#136-annotations-that-act">13.6</a>) is an opaque condition with no body, given by the package that declares it: <code>Customer[Loaded("orders")]</code>.</li>
 </ul>
 <p>Both follow every rule of this chapter: carried through <code>let</code>, <code>if</code>, <code>match</code> and calls, joined where branches meet, lost when a place they name may have changed. Two opaque conditions are the same when they call the same function on the same places.</p>
-<details class="deep"><summary>Read more</summary>
 <p>What differs is how they are established, since the compiler cannot prove them. It never runs a predicate the program did not name at that place:</p>
 <div class="table"><table>
 <tr><th>Where</th><th>What the compiler does</th></tr>
@@ -480,24 +503,31 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 </ul>
 </details>
 <h2 id="328-when-a-condition-is-not-proved">32.8 When a condition is not proved</h2>
+<div class="table"><table>
+<tr><th>The compiler finds that the condition</th><th>Result</th></tr>
+<tr><td>Is always true</td><td>No check</td></tr>
+<tr><td>Can never be true</td><td>An error when you build</td></tr>
+<tr><td>May be false</td><td>A check when the program runs</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
 <p>Every condition is of one of two kinds, and the whole chapter uses this one division.</p>
-<details class="more"><summary>Read more</summary>
 <p>A <strong>decided</strong> condition is built from the comparisons of numbers and the null, type, enum-case and flag tests of 32.1, over types whose own conditions are decided; checking it is a <strong>bounded test</strong>, a fixed number of comparisons that calls nothing.</p>
 <p>An <strong>opaque</strong> condition needs a predicate or a package's word, and follows 32.7. Only a bounded test is ever inserted by the compiler.</p>
 <p>A test of a type whose condition sits inside a type argument (<code>xs is List&lt;Port&gt;</code>) needs a pass over the collection: it is not a bounded test, and is refused in a clause.</p>
-</details>
 <p>Each place where a decided condition must hold has one of four outcomes, the same in every build mode, and none is silent. "Proved" is tried first: in code whose facts contradict each other, which cannot run, a condition is proved, not disproved.</p>
-<details class="deep"><summary>Read more</summary>
 <ol>
 <li><strong>Proved.</strong> The check is gone, in every build mode.</li>
 <li><strong>Disproved.</strong> The facts show that it cannot hold: a compile error.</li>
 <li><strong>Checked.</strong> The compiler inserts the check there. It fails like <code>require</code>, with the condition and the values involved, and it is listed by <code>dovy check --facts</code>. This is the default, and it is what Dovy already does for an index or a conversion it cannot prove.</li>
-<li><strong>Refused.</strong> A compile error, where a check cannot be inserted or was ruled out:<ul><li>the lint <code>unproved-condition</code> is set to <code>deny</code> in <code>dovy.toml</code>, for the project or a package. It is off by default and can be <code>warn</code>. <code>@Suppress("unproved-condition")</code> on a declaration accepts the checks inside it;</li><li>the function is <code>@NoFail</code> (<a href="11-concurrency.html#116-shared-class">11.6</a>): an inserted check could fail;</li><li>the check would not be a bounded test: a <code>List&lt;Int&gt;</code> given where a <code>List&lt;Port&gt;</code> is expected would need a pass over the list, and an opaque <code>requires</code> would need a call (32.7). The program writes that pass, <code>xs.map { Port(it) }</code>, or that test;</li><li>a change in place could break the condition of the place's type (32.2), on a local, a parameter or a field.</li></ul></li>
+<li><strong>Refused.</strong> A compile error, where a check cannot be inserted or was ruled out:<details class="more"><summary>Read more</summary>
+<ul><li>the lint <code>unproved-condition</code> is set to <code>deny</code> in <code>dovy.toml</code>, for the project or a package. It is off by default and can be <code>warn</code>. <code>@Suppress("unproved-condition")</code> on a declaration accepts the checks inside it;</li><li>the function is <code>@NoFail</code> (<a href="11-concurrency.html#116-shared-class">11.6</a>): an inserted check could fail;</li><li>the check would not be a bounded test: a <code>List&lt;Int&gt;</code> given where a <code>List&lt;Port&gt;</code> is expected would need a pass over the list, and an opaque <code>requires</code> would need a call (32.7). The program writes that pass, <code>xs.map { Port(it) }</code>, or that test;</li><li>a change in place could break the condition of the place's type (32.2), on a local, a parameter or a field.</li></ul></details></li>
 </ol>
 <p>An inserted check is made once, where the condition is first needed, and is a fact after it on the paths that pass through it: a check in code that may not run (the right side of <code>or</code> or <code>and</code>, a lambda, a <code>lazy</code> argument) is a fact inside that code only.</p>
 <p>Beside its outcome each condition has its <strong>evidence</strong>, which the listing gives: proved from facts the compiler decided, checked at run time, or resting on a fact a package gave (32.7). The third never removes a check.</p>
 </details>
 <h2 id="329-what-is-proved">32.9 What is proved</h2>
+<p>What is proved never depends on the machine or on the version of the compiler: the steps are fixed, and described here for those who write a compiler.</p>
+<details class="deep"><summary>Read more</summary>
 <p>Whether a condition is proved does not depend on the compiler, the machine or the time allowed. It is defined by this procedure, which both compilers implement step for step and the conformance suite fixes:</p>
 <ol>
 <li><strong>Places are numbered</strong> in the order they first appear in the function's text; a field or a count of a place is numbered where that expression first appears.<details class="more"><summary>Read more</summary>
@@ -537,9 +567,8 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 </details></li>
 <li><strong>Other conditions</strong> are proved by lookup: a null, type, enum-case, flag, float-bound or opaque condition is proved when it is a fact, or follows from one fact of the same place (a <code>Circle</code> is a <code>Shape</code>, <code>x &lt;= 0.5</code> gives <code>x &lt;= 1.0</code>).</li>
 </ol>
-<details class="deep"><summary>Read more</summary>
 <p>In short, for one <code>and</code> part <code>g</code> of a goal:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">prove(g):
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>text</em></div><pre><code class="plain">prove(g):
     put g in normal form; if an inequality of g passes the number bounds: return not proved   (3)
     if every inequality of g, or g as a recorded disjunction, is a recorded fact: return proved   (5)
     cases = leaves of not g                                               (8)
@@ -565,6 +594,13 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 <p>A compiler must not prove more. The optimizer may still remove more checks in a release build (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>), by testing once before a loop or by what LLVM finds; that changes speed, never which programs compile, and such a check is listed as checked.</p>
 </details>
 <h2 id="3210-using-proofs">32.10 Using proofs</h2>
+<p>A proved condition makes the program faster and safer: no check of the index, of the division by zero, or of the size of a number.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun listen(port: Port) {
+    let wire = u16(port)         // proved: 1..65535 fits a u16
+    let low = u8(port)           // checked at run time: a port can be up to 65535
+    ...
+}</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Bounds.</strong> <code>xs[i]</code> with <code>0 &lt;= i and i &lt; xs.count</code> proved has no check, in dev builds too.</li>
 <li><strong>Conversions.</strong> <code>u16(port)</code> on a <code>Port</code> has no check. <code>u8(port)</code> keeps its check, and the listing says why: a port can be up to 65535.</li>
@@ -574,12 +610,10 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 <li><strong><code>@NoFail</code>.</strong> A proved condition cannot fail, so it does not count against <code>@NoFail</code>. This replaces the present rule, where what counts depends on what lowering happened to remove.</li>
 <li><strong>Null and type.</strong> <code>x.name</code> after <code>x != null</code>, and a member of <code>Circle</code> after <code>x is Circle</code>, as today.</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun listen(port: Port) {
-    let wire = u16(port)         // proved: 1..65535 fits a u16
-    let low = u8(port)           // checked at run time: a port can be up to 65535
-    ...
-}</code></pre></div>
+</details>
 <h2 id="3211-generics-inout-shared-classes-kernels">32.11 Generics, <code>inout</code>, shared classes, kernels</h2>
+<p>Facts follow the same rules in generic code and in classes. After a call that changes a variable, only what the function promises is known.</p>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Generics.</strong> A condition is checked once in a generic body, whatever the type arguments, because a condition cannot ask what <code>T</code> is.<details class="more"><summary>Read more</summary>
 <p>A type argument keeps its facts: in <code>List&lt;Port&gt;</code> every element is a <code>Port</code>, reading one gives the fact and adding one needs it.</p>
@@ -587,9 +621,6 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 <p>An alias with a condition may take type parameters (<code>NonEmpty&lt;T&gt;</code>). It is not a bound: a function that needs a non-empty list takes a <code>NonEmpty&lt;T&gt;</code>.</p>
 </details></li>
 <li><strong><code>inout</code>.</strong> After <code>f(&amp;x)</code> the facts about <code>x</code> are those <code>f</code> ensures. An <code>inout</code> parameter whose type has a condition is a <code>var</code> of that type (32.2): it meets the condition at every moment, so a callee that fails or is cancelled half way leaves the caller a valid value.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
 <li><strong>Classes.</strong> <code>let</code> fields are places. A <code>var</code> field is never one; when its type has a condition, each read gives that condition and nothing more (32.5).</li>
 <li><strong><code>shared class</code>.</strong> The same rule, for the same reason, with nothing added: no fact depends on which fiber runs.</li>
 <li><strong><code>@Kernel</code>.</strong> A kernel's conditions are proved or checked like any function's. Proofs matter more there, since a check inside a kernel is a branch on every thread (<a href="27-performance.html#277-gpu-programming">27.7</a>); <code>@Hot</code> and the lint <code>unproved-condition</code> make the remaining ones visible.</li>
@@ -598,7 +629,9 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 </ul>
 </details>
 <h2 id="3212-the-listing">32.12 The listing</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy check --facts
+<p><code>dovy check --facts</code> lists the conditions that are proved, and those that remain checks.</p>
+<details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy check --facts
 src/net.dovy
   listen
     12  proved   u16(port)            port: Port gives 1 &lt;= port and port &lt;= 65535
@@ -618,9 +651,10 @@ src/net.dovy
 <li>The editor shows the facts in force at the cursor, and marks each checked condition.</li>
 <li><code>dovy build --release --explain</code> (27.4) stays the report of what the optimizer did with the checks that remain.</li>
 </ul>
+</details>
 <h2 id="3213-messages">32.13 Messages</h2>
-<p>A message about a condition says what was needed, what is known, and the nearest place to establish the difference:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: `port` may be 0, and `listen` needs a Port (1 &lt;= it and it &lt;= 65535)
+<p>The error says what was needed, what is known, and where to add a test:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: `port` may be 0, and `listen` needs a Port (1 &lt;= it and it &lt;= 65535)
   --&gt; src/main.dovy:18:12
    |
 16 |     let port = args.int("port") ?? 0
@@ -631,15 +665,18 @@ src/net.dovy
    |
 help: test it where it is read: `if port is Port { listen(port) }`
 note: this is an error because `unproved-condition` is denied in dovy.toml</code></pre></div>
+<details class="deep"><summary>Read more</summary>
+<p>A message about a condition says what was needed, what is known, and the nearest place to establish the difference:</p>
 <ul>
 <li>"Known" lists the facts about the places of the condition, each with the line that gave it.</li>
 <li>"Nearest" is the innermost point that every path to the condition passes through and where its places already have their values: the statement before it, the head of the enclosing <code>if</code>, or the function's signature.</li>
-<li>The value of a <code>@Secret</code> field (<a href="24-conveniences.html">24.2</a>) is never printed: the message gives the condition and the field's name.</li>
+<li>The value of a <code>@Hidden</code> field (<a href="24-conveniences.html">24.3</a>) is never printed: the message gives the condition and the field's name.</li>
 <li>A check that fails at run time prints the condition, the values and the call: <code></code> <code>slice</code> requires <code>to &lt;= xs.count</code>: to is 12, xs.count is 9 (main.dovy:40) <code></code>.</li>
 </ul>
+</details>
 <h2 id="3214-a-sort-stated-completely">32.14 A sort, stated completely</h2>
-<p>A contract that says only "the result is ordered and as long as the input" is met by a function that returns a list of zeros. The contract of a sort has three parts, and the third is the one that is easy to forget:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun isOrdered(xs: List&lt;Int&gt;): Bool {
+<p>A complete example: a sort that promises a sorted list, with the same elements as before.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun isOrdered(xs: List&lt;Int&gt;): Bool {
     for i in 1..&lt;xs.count {
         if xs[i - 1] &gt; xs[i] then return false
     }
@@ -693,6 +730,7 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
     return search(xs, target)                 // error: `isOrdered(xs)` is not known here
 }</code></pre></div>
 <details class="deep"><summary>Read more</summary>
+<p>A contract that says only "the result is ordered and as long as the input" is met by a function that returns a list of zeros. The contract of a sort has three parts, and the third is the one that is easy to forget:</p>
 <ul>
 <li><code>result.count == xs.count</code> follows from <code>isPermutation(result, xs)</code> for a reader, but not for the compiler, which does not look inside a predicate. It is stated because it is the part callers' proofs can use.</li>
 <li>In <code>isOrdered</code>, <code>xs[i - 1]</code> and <code>xs[i]</code> are proved from <code>for i in 1..&lt;xs.count</code>.</li>
@@ -702,6 +740,8 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 </ul>
 </details>
 <h2 id="3215-what-was-left-out-on-purpose">32.15 What was left out on purpose</h2>
+<p>There is no proof language to learn, and nothing that depends on luck or on a time limit. Conditions are ordinary Dovy.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Left out</th><th>Why</th></tr>
 <tr><td>A general solver (SMT)</td><td>Whether a program is proved would depend on heuristics, versions and time limits (understandability), and two compilers could not agree</td></tr>
@@ -723,43 +763,53 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 <tr><td><code>requires</code> clauses in function types</td><td>A function value checks its decided clauses on entry and cannot have opaque ones (32.6); a type that carried them would need conditions over names that a type does not have</td></tr>
 <tr><td>Dependent types, facts that carry values (<code>Vector&lt;n&gt;</code>)</td><td>Tensor shapes in types stay research (<a href="14-numerics-and-ai.html#148-shapes-in-types-research">14.8</a>)</td></tr>
 </table></div>
+</details>
 <h2 id="3216-what-is-built">32.16 What is built</h2>
+<ul>
+<li><strong>Works today:</strong> facts about null and about types, for <code>let</code> and parameters.</li>
+<li><strong>Not built yet:</strong> <code>where</code> on types, <code>requires</code>, <code>ensures</code> and <code>dovy check --facts</code>.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <p>Read from the code of both compilers on 2026-12-27 (Rust: <code>crates/</code>; Dovy: <code>compiler/src/</code>).</p>
 <div class="table"><table>
 <tr><th>Piece</th><th>Specified</th><th>Rust compiler</th><th>Compiler written in Dovy</th></tr>
 <tr><td>Null narrowing (<a href="02-types.html#29-nullable-types-locked">2.9</a>, <a href="25-semantics.html#253-types-and-subtyping">25.3</a>)</td><td><code>let</code>, parameters, <code>if</code>, early exit, <code>and</code>, <code>or</code>, <code>not</code>, <code>match</code></td><td>Built: <code>BodyCk::facts</code> and <code>branch</code> (<code>dovy_hir/src/check.rs</code>), a stack of (local, type) pairs. Not built: <code>var</code> locals, fields, <code>while</code> conditions, <code>require</code> and <code>assert</code></td><td>The same, ported (<code>check/checker.dovy</code>, <code>facts</code>)</td></tr>
-<tr><td>Type narrowing (<a href="02-types.html#216-type-tests-and-casts">2.16</a>)</td><td><code>is</code> in conditions and <code>match</code> arms</td><td>Built for <code>let</code> and parameters (<code>check/typetest.rs</code>, <code>check/pattern.rs</code>)</td><td>The same (<code>check/pattern.dovy</code>)</td></tr>
-<tr><td>Definite assignment (<a href="03-bindings-and-functions.html">3.1</a>)</td><td><code>let x: T</code> assigned once on every path</td><td>Built (<code>check/assigned.rs</code>)</td><td>Built (<code>check/assigned.dovy</code>)</td></tr>
-<tr><td><code>@NoSuspend</code>, <code>@NoAlloc</code>, <code>@NoFail</code> (<a href="11-concurrency.html#116-shared-class">11.6</a>)</td><td>Proved through every call</td><td>Built: parking over the call graph (<code>dovy_hir/src/effects.rs</code>); allocation and failure on the lowered program (<code>dovy_mir/src/effects.rs</code>)</td><td>Built (<code>check/effects.dovy</code>, <code>mir/effects.dovy</code>)</td></tr>
+<tr><td>Type narrowing (<a href="02-types.html#216-type-tests-and-casts">2.16</a>)</td><td><code>is</code> in conditions and <code>match</code> arms</td><td>Built for <code>let</code> and parameters (<code>check/typetest.rs</code>, <code>check/pattern.rs</code>)</td><td>The same</td></tr>
+<tr><td>Definite assignment (<a href="03-bindings-and-functions.html">3.1</a>)</td><td><code>let x: T</code> assigned once on every path</td><td>Built (<code>check/assigned.rs</code>)</td><td>Built</td></tr>
+<tr><td><code>@NoSuspend</code>, <code>@NoAlloc</code>, <code>@NoFail</code> (<a href="11-concurrency.html#116-shared-class">11.6</a>)</td><td>Proved through every call</td><td>Built: parking over the call graph (<code>dovy_hir/src/effects.rs</code>); allocation and failure on the lowered program (<code>dovy_mir/src/effects.rs</code>)</td><td>Built</td></tr>
 <tr><td><code>dovy check --effects</code> (<a href="18-tooling.html">18.1</a>)</td><td>Parking and locks, with the path</td><td>Built; allocation and failure are not listed</td><td>The same</td></tr>
-<tr><td>Validation constraints (<a href="24-conveniences.html#241-validation">24.1</a>)</td><td>Checked where a value is made or changed; constants at compile time</td><td>Built (<code>check/enforce.rs</code>, <code>constraints.rs</code>). They give the checker no fact</td><td>The same (<code>check/enforce.dovy</code>, <code>check/evaluated.dovy</code>)</td></tr>
-<tr><td><code>@Requires(key)</code> (<a href="11-concurrency.html">11.9</a>)</td><td>A context key is bound at the call</td><td>Built (<code>dovy_hir/src/requires.rs</code>)</td><td>Built (<code>check/requires.dovy</code>)</td></tr>
-<tr><td>Named facts, <code>T[f]</code>, <code>gives</code> (<a href="13-annotations-and-comptime.html#136-annotations-that-act">13.6</a>)</td><td>Declared by a library, carried with the value</td><td>Not built: no <code>fact</code> declaration, no <code>T[f]</code> type. Loaded relations (<a href="24-conveniences.html">24.6</a>) are followed by a checker of their own (<code>check/loaded.rs</code>), by local and by expression</td><td>The same (<code>check/loaded.dovy</code>)</td></tr>
+<tr><td>Validation constraints (<a href="24-conveniences.html#241-validation">24.1</a>)</td><td>Checked where a value is made or changed; constants at compile time</td><td>Built (<code>check/enforce.rs</code>, <code>constraints.rs</code>). They give the checker no fact</td><td>The same</td></tr>
+<tr><td><code>@Requires(key)</code> (<a href="11-concurrency.html">11.9</a>)</td><td>A context key is bound at the call</td><td>Built (<code>dovy_hir/src/requires.rs</code>)</td><td>Built</td></tr>
+<tr><td>Named facts, <code>T[f]</code>, <code>gives</code> (<a href="13-annotations-and-comptime.html#136-annotations-that-act">13.6</a>)</td><td>Declared by a library, carried with the value</td><td>Not built: no <code>fact</code> declaration, no <code>T[f]</code> type. Loaded relations (<a href="24-conveniences.html">24.6</a>) are followed by a checker of their own (<code>check/loaded.rs</code>), by local and by expression</td><td>The same</td></tr>
 <tr><td>Integer ranges</td><td>Literals that do not fit are errors; conversions and arithmetic are checked at run time</td><td>Built. No range is known to the type checker</td><td>The same</td></tr>
 <tr><td>Checks removed in loops (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>)</td><td>One test before the loop, then a copy without checks; element ranges of local lists; counters</td><td>Built in lowering (<code>dovy_mir/src/lower/affine.rs</code>, <code>small.rs</code>, <code>counter.rs</code>, <code>range.rs</code>), for release speed. Nothing is proved for the language: a dev build keeps the checks</td><td>The same (<code>lower/affine.dovy</code>, <code>small.dovy</code>, <code>range.dovy</code>)</td></tr>
-<tr><td><code>--explain</code> (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>)</td><td>Checks left in loops after optimization</td><td>Built (<code>dovy_codegen_llvm/src/residue.rs</code>)</td><td>Built (<code>codegen/residue.dovy</code>)</td></tr>
-<tr><td>Conditions on a type alias, first stage (32.2, 32.3, 32.8)</td><td><code>where</code> on an alias of an integer type or of a <code>List</code>, comparing <code>it</code> or <code>it.count</code> with integer constants; facts from <code>if</code> conditions and early exits; proved, refused or checked</td><td>Built (<code>dovy_hir/src/conds.rs</code>, <code>check/known.rs</code>) for the parameters and results of top-level functions, their default values, and a <code>let</code> given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet"</td><td>The same (<code>hir/conds.dovy</code>, <code>check/known.dovy</code>)</td></tr>
+<tr><td><code>--explain</code> (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>)</td><td>Checks left in loops after optimization</td><td>Built (<code>dovy_codegen_llvm/src/residue.rs</code>)</td><td>Built</td></tr>
+<tr><td>Conditions on a type alias, first stage (32.2, 32.3, 32.8)</td><td><code>where</code> on an alias of an integer type or of a <code>List</code>, comparing <code>it</code> or <code>it.count</code> with integer constants; facts from <code>if</code> conditions and early exits; proved, refused or checked</td><td>Built (<code>dovy_hir/src/conds.rs</code>, <code>check/known.rs</code>) for the parameters and results of top-level functions, their default values, and a <code>let</code> given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet"</td><td>The same</td></tr>
 <tr><td>The rest of this chapter: the other conditions of 32.1, the other sources of facts, <code>x is Port</code>, <code>requires</code>, <code>ensures</code>, opaque conditions, the removal of proved checks, <code>dovy check --facts</code>, <code>unproved-condition</code></td><td>This chapter</td><td>Not built</td><td>Not built</td></tr>
 </table></div>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> the first stage is built, the rest is a design. The order of work is in the <a href="../roadmap.html">roadmap</a>.</p>
 </details>
 <h2 id="3217-what-it-costs-to-compile">32.17 What it costs to compile</h2>
+<p>The time to check a function is limited by design, so facts must not make your builds slow.</p>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>Facts are kept per function body and computed with its type check, in the same query (<a href="21-implementation.html">21.3</a>): a body edit re-checks that body, and the callers of a private function whose inferred contract changed.</li>
 <li>A proof query is bounded by the limits of 32.9, which also bound the facts it reads while collecting…<details class="more"><summary>Read more</summary>
 <p>…since facts are kept by the places they name and collecting stops at the limits, so the cost of a function is meant to be its number of conditions times a constant, with facts of the same left side merged when they are recorded, and for a loop, at most 32 candidates, each proved again in at most 32 rounds, for each loop it is nested in.</p>
 <p>Most queries name one or two places and are answered from their bounds without elimination.</p>
 </details></li>
-</ul>
-<ul>
 <li>That cost is a target, and the budget is what holds a compiler to it…<details class="more"><summary>Read more</summary>
 <p>…10% of the time of type checking, against the release before the stage, measured for a build from nothing and for a rebuild after one body changed, on the compiler written in Dovy, on the benchmark programs and on programs written to reach each limit of 32.9.</p>
 <p>It is reported with the build times of <a href="27-performance.html">chapter 27</a>. A stage that exceeds it does not ship.</p>
 </details></li>
 <li>The cost at run time is measured apart: the checks that remain in the benchmark programs, by kind, with the time they take.</li>
 </ul>
+</details>
 <h2 id="3218-compared-with-other-languages">32.18 Compared with other languages</h2>
+<p>Dafny and SPARK can prove more, but they ask you to write more. Dovy proves the simple things by itself, and checks the rest when the program runs.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th></th><th>Conditions are</th><th>Proved by</th><th>When not proved</th><th>Annotation needed</th><th>Run-time cost</th></tr>
 <tr><td><strong>Dovy</strong></td><td>Ordinary expressions in a decidable part of the language, plus opaque predicates</td><td>A fixed procedure with stated limits, the same in every compiler</td><td>A run-time check that is listed, or an error by setting</td><td>Types with a condition; contracts on <code>pub</code> and <code>internal</code> functions and on the methods of traits and <code>open</code> methods</td><td>None when proved; a bounded test when not. A predicate runs only where the program names it</td></tr>
@@ -768,7 +818,6 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 <tr><td><strong>Liquid Haskell</strong></td><td>Refinements `{v:Int</td><td>0 &lt; v}` in a decidable logic, written in comments</td><td>An SMT solver, with inference of refinements from a set of templates</td><td>A type error</td><td>Refined signatures on top-level functions; "reflection" and proof terms for deeper properties</td><td>None</td></tr>
 <tr><td><strong>Rust</strong></td><td>Not in the type system. Invariants live in types built by hand (<code>NonZeroU32</code>, a <code>NonEmpty</code> wrapper) with checked constructors</td><td>The type checker, for the wrapper only; the optimizer may drop bounds checks, without saying so</td><td>A panic, or <code>get_unchecked</code> in <code>unsafe</code></td><td>A wrapper type and its conversions at every boundary. Contracts and refinement types exist as experiments and outside tools (Kani, Prusti, Creusot, Flux)</td><td>The checks the optimizer kept</td></tr>
 </table></div>
-<details class="deep"><summary>Read more</summary>
 <p>What Dovy takes from each:</p>
 <ul>
 <li><strong>From SPARK and Ada</strong>, the most: a range on a type, contracts that are ordinary executable expressions, and proof as a way to remove a check that otherwise stays.<details class="more"><summary>Read more</summary>

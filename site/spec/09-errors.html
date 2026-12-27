@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>9. Null, errors and cleanup · Dovy specification</title>
-<meta name="description" content="Everything in this chapter is Locked.">
+<meta name="description" content="A value that may be absent is a T?, an operation that may fail returns a Result, and a bug stops the task. There are no exceptions.">
 <link rel="canonical" href="https://dovy.cc/spec/09-errors.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/09-errors.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="9. Null, errors and cleanup · Dovy specification">
-<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:description" content="A value that may be absent is a T?, an operation that may fail returns a Result, and a bug stops the task. There are no exceptions.">
 <meta property="og:url" content="https://dovy.cc/spec/09-errors.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "9. Null, errors and cleanup",
-  "description": "Everything in this chapter is Locked.",
+  "description": "A value that may be absent is a T?, an operation that may fail returns a Result, and a bug stops the task. There are no exceptions.",
   "url": "https://dovy.cc/spec/09-errors.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -132,7 +133,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>9. Null, errors and cleanup</h1>
-<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+<p class="hero-lead">A value that may be absent is a <code>T?</code>, an operation that may fail returns a <code>Result</code>, and a bug stops the task. There are no exceptions.</p>
 </header>
 <h2 id="91-three-kinds-of-it-did-not-work">9.1 Three kinds of "it did not work"</h2>
 <div class="table"><table>
@@ -142,7 +143,7 @@
 <tr><td>The program has a bug</td><td><code>fail(...)</code></td><td>Broken invariant, impossible state</td></tr>
 </table></div>
 <p>There are no exceptions. A function's signature says whether it can fail and how.</p>
-<h2 id="92-null-operators-locked">9.2 Null operators *(Locked)*</h2>
+<h2 id="92-null-operators-locked">9.2 Null operators</h2>
 <div class="table"><table>
 <tr><th>Need</th><th>Dovy</th></tr>
 <tr><td>Default if null</td><td><code>a ?? "x"</code></td></tr>
@@ -167,17 +168,7 @@
     Ok(n)
 }</code></pre></div>
 <h3 id="handling-a-result">Handling a result</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match parsePort(input) {
-    Ok(port)            -&gt; listen(port)
-    Err(OutOfRange(n))  -&gt; print("port $n is out of range")
-    Err(e)              -&gt; print("bad port: ${e.message}")
-}
-
-let port = parsePort(input)?                        // pass the failure to my caller
-let port = parsePort(input).ok() ?? 8080            // drop the error on purpose, then default
-let port = parsePort(input).orElse { e -&gt; fallbackPort(e) }   // compute a value from the error
-let port = parsePort(input).orFail("bad config")    // treat failure as a bug; the message includes the error</code></pre></div>
-<p><code>??</code> works on <code>T?</code> only. A <code>Result</code> never loses its error without a word in the source that says so: <code>.ok()</code>, <code>orElse</code>, <code>orFail</code> or a <code>match</code>. This is the same rule that makes <code>?</code> on a <code>Result</code> inside a function returning <code>T?</code> an error (9.4), applied to <code>??</code> as well, so the two operators agree.</p>
+<p>A <code>Result</code> holds a value or an error. You choose what to do with the error; it is never lost in silence.</p>
 <div class="table"><table>
 <tr><th>Method</th><th>Gives</th></tr>
 <tr><td><code>r.ok()</code></td><td><code>T?</code>, dropping the error</td></tr>
@@ -190,15 +181,77 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 <tr><td><code>results.allOk()</code> on a <code>List&lt;Result&lt;T, E&gt;&gt;</code></td><td><code>Ok</code> of every value, or <code>Err(Errors&lt;E&gt;)</code> with every error and its index</td></tr>
 <tr><td><code>results.oks()</code> / <code>results.errs()</code></td><td>The values, or the errors, in order, dropping the others (partial results)</td></tr>
 </table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum AgeError : Error {
+    NotANumber
+
+    get message = "not a number"
+}
+
+fun age(text: String): Result&lt;Int, AgeError&gt; {
+    let n = text.toInt() ?? return Err(NotANumber)
+    Ok(n)
+}
+
+fun main() {
+    match age("36") {
+        Ok(n)  -&gt; print("age $n")
+        Err(e) -&gt; print(e.message)
+    }
+    print(age("abc").ok() ?? 18)      // a value to use instead
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+age 36
+18</div></div>
+<details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match parsePort(input) {
+    Ok(port)            -&gt; listen(port)
+    Err(OutOfRange(n))  -&gt; print("port $n is out of range")
+    Err(e)              -&gt; print("bad port: ${e.message}")
+}
+
+let port = parsePort(input)?                        // pass the failure to my caller
+let port = parsePort(input).ok() ?? 8080            // drop the error on purpose, then default
+let port = parsePort(input).orElse { e -&gt; fallbackPort(e) }   // compute a value from the error
+let port = parsePort(input).orFail("bad config")    // treat failure as a bug; the message includes the error</code></pre></div>
+<p><code>??</code> works on <code>T?</code> only. A <code>Result</code> never loses its error without a word in the source that says so: <code>.ok()</code>, <code>orElse</code>, <code>orFail</code> or a <code>match</code>.</p>
+<p>This is the same rule that makes <code>?</code> on a <code>Result</code> inside a function returning <code>T?</code> an error (9.4), applied to <code>??</code> as well, so the two operators agree.</p>
 <p>An unused <code>Result</code> is a compile error. Assign it to <code>_</code> to ignore it on purpose.</p>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> every method of the table is in the prelude; <code>map</code>, <code>mapErr</code>, <code>andThen</code>, <code>err</code> and <code>context</code> are extensions of <code>Result</code> (<code>run/result_methods.dovy</code>), and <code>context</code>'s error is a <code>ContextError</code> whose <code>cause</code> is the original.</p>
+<p><strong>Status:</strong> every method of the table is in the prelude; <code>map</code>, <code>mapErr</code>, <code>andThen</code>, <code>err</code> and <code>context</code> are extensions of <code>Result</code>, and <code>context</code>'s error is a <code>ContextError</code> whose <code>cause</code> is the original.</p>
 <p>A lambda given to <code>andThen</code> gets the known part of its <code>Result</code> type, so <code>Ok(x)</code> and <code>Err(e)</code> there need no written type.</p>
-<p><code>orFail</code>'s failure reads <code>message: error</code>, the error's own message and, for an <code>Error</code>, its causes joined by <code>; caused by: </code> (<code>run/or_fail_message.dovy</code>); an error of another type is shown as its text.</p>
-<p><code>orElse</code> takes a value or a lambda from the error, trailing or in parentheses (<code>run/result_or_else_lambda.dovy</code>). An <code>Err</code> returned from <code>main</code> is printed the same way, its causes included (<code>run/main_context_error.dovy</code>).</p>
-<p>The help of <code>?</code> on an error the function's declared error type does not take suggests implementing <code>From</code> (<code>errors/question_from.dovy</code>). The help of an unused <code>Result</code> and of <code>?</code> in a function returning <code>T?</code> suggests <code>.ok()?</code>, which drops the error on purpose.</p>
+<p><code>orFail</code>'s failure reads <code>message: error</code>, the error's own message and, for an <code>Error</code>, its causes joined by <code>; caused by: </code>; an error of another type is shown as its text.</p>
+<p><code>orElse</code> takes a value or a lambda from the error, trailing or in parentheses. An <code>Err</code> returned from <code>main</code> is printed the same way, its causes included.</p>
+<p>The help of <code>?</code> on an error the function's declared error type does not take suggests implementing <code>From</code>. The help of an unused <code>Result</code> and of <code>?</code> in a function returning <code>T?</code> suggests <code>.ok()?</code>, which drops the error on purpose.</p>
 </details>
 <h2 id="94-postfix">9.4 Postfix <code>?</code></h2>
+<p><code>?</code> after an expression leaves the function early when the value is missing or the operation failed.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum InputError : Error {
+    NotANumber(text: String)
+
+    get message = match self { NotANumber(text) -&gt; "not a number: $text" }
+}
+
+fun number(text: String): Result&lt;Int, InputError&gt; {
+    let n = text.toInt() ?? return Err(NotANumber(text))
+    Ok(n)
+}
+
+fun add(a: String, b: String): Result&lt;Int, InputError&gt; {
+    Ok(number(a)? + number(b)?)       // each `?` leaves here on an error
+}
+
+fun main() {
+    print(add("2", "3"))
+    print(add("2", "x"))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(5)
+Err(NotANumber(text=x))</div></div>
+<ul>
+<li>In a function that returns a <code>Result</code>, <code>?</code> passes the <code>Err</code> on.</li>
+<li>In a function that returns a <code>T?</code>, <code>?</code> passes the null on.</li>
+<li>To go from one to the other, say it: <code>r.ok()?</code>, or <code>a ?? return Err(...)</code>.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <p>Postfix <code>?</code> has one meaning: <strong>leave the function early with the absence or the failure.</strong></p>
 <div class="table"><table>
 <tr><th>Applied to</th><th>In a function returning</th><th>Effect</th></tr>
@@ -212,12 +265,12 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 }</code></pre></div>
 <ul>
 <li>The error is converted with <code>From</code>: if <code>F</code> implements <code>From&lt;E&gt;</code>, or <code>F</code> is <code>any Error</code>, the conversion is automatic.<details class="more"><summary>Read more</summary>
-<p><code>From&lt;T&gt;</code> is a prelude trait with <code>static fun from(value: T): Self</code> (<code>run/result_methods.dovy</code>). Not yet: a type implementing <code>From</code> for several types, which needs a trait implemented twice with different arguments.</p>
+<p><code>From&lt;T&gt;</code> is a prelude trait with <code>static fun from(value: T): Self</code>. Not yet: a type implementing <code>From</code> for several types, which needs a trait implemented twice with different arguments.</p>
 </details></li>
 <li><code>?</code> on a <code>Result</code> inside a function returning <code>T?</code> is rejected, because it would discard the error silently. Write <code>r.ok()?</code>.</li>
 <li><code>?</code> on a <code>T?</code> inside a function returning <code>Result</code> is rejected. Write <code>a ?? return Err(...)</code>, which says what the error is.</li>
 <li>"The function" is the innermost enclosing function or lambda, as for <code>return</code> (<a href="08-control-flow.html#84-return">8.4</a>): inside a lambda, <code>?</code> leaves the lambda, whose result type must then be nullable or a <code>Result</code>.<details class="more"><summary>Read more</summary>
-<p>The result type of a lambda without a written type is that of its last value and of the values it <code>return</code>s, so <code>{ x: Int -&gt; g(x)? }</code>, whose last value is the value inside the <code>Result</code>, is an error, and <code>{ x: Int -&gt; g(g(x)?) }</code> gives <code>g</code>'s <code>Result</code> (<code>run/lambda_inferred_exits.dovy</code>, <code>errors/lambda_exits.dovy</code>).</p>
+<p>The result type of a lambda without a written type is that of its last value and of the values it <code>return</code>s, so <code>{ x: Int -&gt; g(x)? }</code>, whose last value is the value inside the <code>Result</code>, is an error, and <code>{ x: Int -&gt; g(g(x)?) }</code> gives <code>g</code>'s <code>Result</code>.</p>
 <p>A <code>test</code> body and a <code>main</code> that returns <code>Result&lt;Unit&gt;</code> count as functions returning <code>Result</code>.</p>
 </details></li>
 <li>In a <code>seq</code> block, <code>?</code> on a <code>Result</code> ends the sequence with that error instead (<a href="28-collections-and-streams.html#286-sequences-lazy-pull-based-streams">28.6</a>).</li>
@@ -227,7 +280,6 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 <p>So <code>?</code> never leaves a function that has already returned, never runs on another fiber, and never adds a hidden return to a helper's stack. <code>break</code> out of such a loop closes the sources and is not an error.</p>
 </details></li>
 </ul>
-<details class="deep"><summary>Read more</summary>
 <p><strong>What <code>?</code> cleans up.</strong> Leaving early through <code>?</code> is an ordinary <code>return</code>, with the same cleanup at every point of a chain such as <code>a()?.b()?.c()?</code>:</p>
 <ol>
 <li>The temporaries of the current statement that are already built (the results of <code>a()</code> and <code>b()</code> when <code>c()</code> fails) are released, in reverse order of creation.</li>
@@ -237,18 +289,42 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 <p>Nothing that was built is leaked, and nothing that was not built is released. The same order applies to <code>return</code>, <code>break</code>, a failure and cancellation.</p>
 </details>
 <h3 id="error-return-traces">Error return traces</h3>
-<p>An error says what went wrong; its <strong>error return trace</strong> says which way it came. Making an <code>Err</code> starts the current fiber's trace with the site where it was made, and each <code>?</code> that passes an <code>Err</code> on adds its own site. When <code>main</code> ends with an <code>Err</code>, and when a <code>test</code> body does, the trace is printed under the message, innermost site first, each with its function:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: not a digit: x
+<p>When <code>main</code> or a test ends with an error, Dovy prints the way the error came, one line for each <code>?</code> it went through:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: not a digit: x
   at digit  parse.dovy:12
   at total  parse.dovy:20
   at main   parse.dovy:45</code></pre></div>
+<p>It works in release builds too, and costs nothing as long as no error happens.</p>
+<details class="deep"><summary>Read more</summary>
+<p>An error says what went wrong; its <strong>error return trace</strong> says which way it came. Making an <code>Err</code> starts the current fiber's trace with the site where it was made, and each <code>?</code> that passes an <code>Err</code> on adds its own site.</p>
+<p>When <code>main</code> ends with an <code>Err</code>, and when a <code>test</code> body does, the trace is printed under the message, innermost site first, each with its function:</p>
 <ul>
 <li>The trace is recorded in every build mode, so dev and release builds print the same output. It costs nothing while no error happens: only the code that makes an <code>Err</code> and the branch of <code>?</code> that passes one on touch it.</li>
 <li>It belongs to the fiber, beside its failure state, so concurrent fibers never mix their traces. An error handled without being passed on is forgotten: the next <code>Err</code> made starts a new trace.</li>
 <li>An <code>Err</code> returned as a value (<code>return r</code>, <code>return other()</code>) adds no site: only <code>?</code> does. An <code>Err</code> made again from another (<code>mapErr</code>, a <code>match</code> that wraps it) starts a new trace where it is made.</li>
 <li>Sites in the prelude are left out, as in failure traces (<a href="20-debugging.html#204-stack-traces">20.4</a>). A trace keeps its first 16 sites and counts the rest: <code>... 7 more</code>.</li>
 </ul>
+</details>
 <h2 id="95-error-types">9.5 Error types</h2>
+<p>An error is any type that implements <code>Error</code>, most often an enum:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum ConfigError : Error {
+    Missing(key: String)
+    TooBig(key: String, max: Int)
+
+    get message = match self {
+        Missing(key)     -&gt; "missing setting: $key"
+        TooBig(key, max) -&gt; "$key must be at most $max"
+    }
+}
+
+fun main() {
+    let errors: List&lt;any Error&gt; = [ConfigError.Missing("port"), ConfigError.TooBig("workers", 64)]
+    for e in errors { print(e.message) }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+missing setting: port
+workers must be at most 64</div></div>
+<p><code>any Error</code> holds any of them. Add a message on the way with <code>r.context("...")</code>, and read the first cause with <code>e.cause</code>.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Error {
     get message: String
     get cause: any Error? = null
@@ -273,6 +349,7 @@ enum ConfigError : Error {
 <li><code>e.cause</code> chains errors. <code>r.context("...")</code> wraps an error with a message and keeps the original as the cause.</li>
 <li><code>e is ConfigError</code> and <code>e as? ConfigError</code> recover the concrete type from an <code>any Error</code>.</li>
 </ul>
+</details>
 <h3 id="several-errors-at-once">Several errors at once</h3>
 <p>Work run at once can end with more than one error. <code>Errors&lt;E&gt;</code> keeps them together: <code>errors</code> (in index order), <code>indexes</code> (the element or body each came from) and <code>total</code> (how many there were).</p>
 <details class="more"><summary>Read more</summary>
@@ -290,13 +367,13 @@ enum ConfigError : Error {
 <tr><td><code>todo()</code></td><td>Not written yet; type <code>Never</code></td><td>All builds</td></tr>
 <tr><td><code>unreachable()</code></td><td>The compiler cannot see that this point is never reached</td><td>All builds</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <p>A failure is not a return value. It:</p>
 <ol>
 <li>unwinds the current fiber, running every pending <code>use</code> cleanup;</li>
 <li>marks the fiber's task as failed, with the message and stack trace;</li>
 <li>cancels the other tasks started by the same call, and fails the owning fiber at its next cancellation point, with any later sibling failure attached (<a href="11-concurrency.html#113-structured-concurrency">11.3</a>).</li>
 </ol>
-<details class="deep"><summary>Read more</summary>
 <p>In <code>main</code>, an unhandled failure prints <code>failure: </code> with the message, then the stack trace (<a href="20-debugging.html#204-stack-traces">20.4</a>), and exits with status 70.</p>
 <p>An <code>Err</code> returned from <code>main</code> is not a failure: it prints <code>error: </code> with the error's message and its error return trace (<a href="#error-return-traces">9.4</a>) and exits with status 1 (<a href="03-bindings-and-functions.html#39-program-entry">3.9</a>).</p>
 <p>Failures that are always bugs include an index out of range, an integer overflow, a failed <code>as</code>, and division by zero.</p>
@@ -317,6 +394,31 @@ enum ConfigError : Error {
 <p>On Windows the system finds the overflow at the stack's guard pages, on the first thread and on fibers, and the program ends with the same message and status.</p>
 </details>
 <h2 id="97-deterministic-cleanup">9.7 Deterministic cleanup</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Door(name: String) : Closeable {
+    pub fun enter() { print("in $name") }
+    fun close() { print("$name closed") }
+}
+
+fun visit() {
+    use front = Door("front")
+    use back = Door("back")
+    front.enter()
+}                              // both close here, the last one first
+
+fun main() {
+    visit()
+    print("done")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+in front
+back closed
+front closed
+done</div></div>
+<ul>
+<li><code>use</code> closes a file, a socket or a transaction at the end of the block, whatever happens: <code>return</code>, <code>?</code>, a failure or a cancellation.</li>
+<li>Several <code>use</code> close in reverse order.</li>
+<li><code>close()</code> runs once at most, even if you also call it yourself.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Closeable {
     fun close()                        // release: cannot fail
 }
@@ -336,9 +438,6 @@ fun copy(from: Path, to: Path): Result&lt;Unit&gt; {
 <li>Several <code>use</code> bindings close in reverse order.</li>
 <li>Only a class can implement <code>Closeable</code>: a value is copied and has no last reference, so there is no one moment to close it.</li>
 <li><code>close()</code> runs at most once per object, whichever of <code>use</code>, an explicit call or the last release reaches it first; later calls do nothing.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
 <li>If <code>close()</code> fails while a failure is already unwinding, the first failure goes on and the second is attached to it as suppressed, shown with it in the report. The remaining cleanups still run. The full destruction rules are in <a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>.</li>
 <li>A <code>Closeable</code> that is not bound with <code>use</code> is closed when its last reference goes away, which reference counting makes prompt. <code>use</code> guarantees the moment, and using the object afterwards is a compile error where the compiler can see it and a failure otherwise.</li>
 </ul>
@@ -406,7 +505,7 @@ fun copy(from: Path, to: Path): Result&lt;Unit&gt; {
 <p>On this page</p>
 <ul>
 <li><a href="#91-three-kinds-of-it-did-not-work">9.1 Three kinds of "it did not work"</a></li>
-<li><a href="#92-null-operators-locked">9.2 Null operators *(Locked)*</a></li>
+<li><a href="#92-null-operators-locked">9.2 Null operators</a></li>
 <li><a href="#93-result">9.3 Result</a></li>
 <li><a href="#94-postfix">9.4 Postfix ?</a></li>
 <li><a href="#95-error-types">9.5 Error types</a></li>

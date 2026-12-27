@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Recorded runs (chapter 33.4), stage 3: files, the network, processes,
-//! the console's input and random values. The replay gives the program
+//! the console's input and random values; and stage 4: simulations, and C
+//! functions declared `writes = false`. The replay gives the program
 //! what the recorded run got, and touches nothing: the tests change or
 //! remove what the program used before they replay it.
 
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 const LIMIT: Duration = Duration::from_secs(120);
 
 fn dovy(dir: &Path, words: &[&str], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
+    let mut child = Command::new(option_env!("DOVY_RECORDER").unwrap_or(env!("CARGO_BIN_EXE_dovy")))
         .args(words)
         .current_dir(dir)
         .env("NO_COLOR", "1")
@@ -202,6 +203,79 @@ fun main() {
 "#;
     let dir = project("signature", program);
     let out = recorded(&dir, "");
+    replays(&dir, &out);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A C function declared `writes = false`: its result is recorded, and the
+/// replay, another process with another number, does not call it.
+#[test]
+#[cfg(unix)]
+fn foreign_calls_that_write_nothing_replay() {
+    let program = r#"@Foreign(writes = false)
+unsafe fun getpid(): c.Int
+
+@Foreign("abs", writes = false)
+unsafe fun cAbs(n: c.Int): c.Int
+
+@Foreign(writes = false)
+unsafe fun sqrt(x: c.Double): c.Double
+
+@Foreign(writes = false)
+unsafe fun strlen(s: c.Str): c.Size
+
+fun main() {
+    print("pid ${unsafe { getpid() }}")
+    print("${unsafe { cAbs(-3) }} ${unsafe { sqrt(2.0) }} ${unsafe { strlen("four".toC()) }}")
+}
+"#;
+    let dir = project("foreign", program);
+    let out = recorded(&dir, "");
+    assert!(out.starts_with("pid ") && out.ends_with("\n3 1.4142135623730951 4\n"), "{out}");
+    replays(&dir, &out);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A simulation (19.9) with sleeps, a timeout and a race for a lock, and a
+/// parallel loop: the replay simulates nothing and gives the same lines.
+#[test]
+fn a_simulation_replays() {
+    let program = r#"import time.{Instant}
+
+shared class Log() {
+    var lines = 0
+
+    pub fun add(text: String) {
+        lines += 1
+        print("$lines $text")
+    }
+}
+
+fun main() {
+    let log = Log()
+    deterministic(seed = 7, explore = true) {
+        let start = Instant.now()
+        let tasks = (0..<6).toList().map { n ->
+            async {
+                sleep(1h)
+                log.add("task $n after ${start.elapsed()}")
+            }
+        }
+        let slow = timeout(30min) {
+            sleep(2h)
+            1
+        }
+        log.add("timeout ${slow ?? 0} after ${start.elapsed()}")
+        for t in tasks {
+            await t
+        }
+    }
+    print("done")
+}
+"#;
+    let dir = project("simulation", program);
+    let out = recorded(&dir, "");
+    assert!(out.lines().count() == 8 && out.contains("after PT1H"), "{out}");
     replays(&dir, &out);
     let _ = std::fs::remove_dir_all(&dir);
 }

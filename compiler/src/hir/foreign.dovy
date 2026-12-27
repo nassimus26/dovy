@@ -139,8 +139,56 @@ extend Collector {
             if def.ret.kind != TypeKind.Unit and not self.crossesC(def.ret) {
                 problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross from C", CROSSING_HELP)
             }
+            if self.foreignReads(f, spot, at) {
+                program.foreignReads.add(f)
+            }
         }
         self.allocatorPair()
+    }
+
+    // Whether the C function `f` is declared `writes = false`: a replay
+    // (chapter 33.4) gives its result without calling it, so the result is
+    // a value and not an address, and it is given nothing it could call.
+    fun foreignReads(f: Int, spot: Spot, at: Int): Bool {
+        let list = spot.tree.child(annotationNamed(spot.tree, spot.node, "Foreign"), Kind.ARG_LIST)
+        if list < 0 {
+            return false
+        }
+        var written = "true"
+        var i = 0
+        for arg in spot.tree.nodes(list) {
+            let text = spot.tree.textOf(arg).split(" ").join("")
+            if text.startsWith("writes=") {
+                written = text.drop(7)
+            } else if i == 1 and not text.contains("=") {
+                written = text
+            }
+            i += 1
+        }
+        if written == "true" {
+            return false
+        }
+        if written != "false" {
+            problem(spot.file, spot.tree, at, "`writes` of `@Foreign` is written `true` or `false`")
+            return false
+        }
+        let def = program.funcs[f]
+        let pointer = preludeAdt("CFunction")
+        for p in def.params {
+            let a = program.types.adtOf(program.types.inner(p.ty) ?? p.ty)
+            if a >= 0 and a == pointer {
+                problem(spot.file, spot.tree, at, "`writes = false`, but the parameter `${p.name}` is a function C can call", "a function that calls Dovy back may change any of its memory: leave `writes` out")
+                return false
+            }
+        }
+        let k = def.ret.kind
+        let adt = program.types.adtOf(def.ret)
+        let cEnum = adt >= 0 and layoutC.containsKey(adt) and program.adts[adt].kind == AdtKind.Enum
+        if not cEnum and k != TypeKind.Unit and k != TypeKind.Bool and k != TypeKind.Char and k != TypeKind.Int and k != TypeKind.Float {
+            problem(spot.file, spot.tree, at, "`writes = false`, but the result is ${withArticle(program.types.show(def.ret, program.names()))}", "a replay does not call the function, so an address or a structure it gave would hold nothing: only a number, a `Bool`, a `Char` or a C enum can be the result; leave `writes` out")
+            return false
+        }
+        return true
     }
 
     // An `@Interrupt(line)` function (chapter 23.8): checked here, and run

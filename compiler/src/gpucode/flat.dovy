@@ -341,7 +341,7 @@ class Flattener(let program: Program, let kernel: String) {
                     }
                     return Err(refuse(f, loc, "calls C"))
                 }
-                if symbol == runtimeSymbol(RuntimeFn.FfiCall) {
+                if symbol == runtimeSymbol(RuntimeFn.FfiCall) or symbol == runtimeSymbol(RuntimeFn.FfiRecorded) {
                     return Err(refuse(f, loc, "calls C"))
                 }
                 return Err(refuse(f, loc, "uses the runtime (${runtimeName(symbol)}): strings, lists, classes and counted references cannot run on a GPU"))

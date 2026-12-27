@@ -208,12 +208,25 @@ fn manifest(dir: &Path) -> Result<(Option<String>, BTreeMap<String, Module>), St
 /// functions and types to bind, as `path.Name[T1, T2]`, maybe followed by
 /// `as DovyName`.
 fn instantiations(dir: &Path) -> Result<Vec<String>, String> {
+    go_list(dir, "instantiate", "slices.Max[[]int]")
+}
+
+/// `[go] concurrent` of the manifest at `dir`: the Go types whose values
+/// fibers may share, since Go documents them as safe for concurrent use, as
+/// `path.Type`, and the functions whose returned funcs they may, as
+/// `path.Func` or `path.Type.Method`.
+fn concurrent(dir: &Path) -> Result<Vec<String>, String> {
+    go_list(dir, "concurrent", "net/http.Client")
+}
+
+/// The list of strings `key` of `[go]` in the manifest at `dir`, like
+/// `example`.
+fn go_list(dir: &Path, key: &str, example: &str) -> Result<Vec<String>, String> {
     let path = dir.join("dovy.toml");
     let Ok(text) = std::fs::read_to_string(&path) else { return Ok(Vec::new()) };
     let doc: toml::Table = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
-    let Some(list) = doc.get("go").and_then(|g| g.get("instantiate")) else { return Ok(Vec::new()) };
-    let bad =
-        || format!("{}: [go] instantiate must be a list of strings, like `[\"slices.Max[[]int]\"]`", path.display());
+    let Some(list) = doc.get("go").and_then(|g| g.get(key)) else { return Ok(Vec::new()) };
+    let bad = || format!("{}: [go] {key} must be a list of strings, like `[\"{example}\"]`", path.display());
     let list = list.as_array().ok_or_else(bad)?;
     list.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect()
 }
@@ -452,6 +465,10 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         Some(r) => instantiations(r).map_err(wrap)?,
         None => Vec::new(),
     };
+    let shared = match &root {
+        Some(r) => concurrent(r).map_err(wrap)?,
+        None => Vec::new(),
+    };
     let dir = unit.out_dir.join("go");
     let bridge = dir.join("bridge");
     let gen_dir = dir.join("gen");
@@ -550,12 +567,13 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     wanted.sort();
     let archive = dir.join(if goos == "windows" { "dovygo.lib" } else { "libdovygo.a" });
     let stamp_text = format!(
-        "{}\n{version} {goos} {goarch} {triple}\n{gomod}\n{}\n{local_state}\n{:?}\n{:?}\n{:?}\n",
+        "{}\n{version} {goos} {goarch} {triple}\n{gomod}\n{}\n{local_state}\n{:?}\n{:?}\n{:?}\n{:?}\n",
         hash(GENERATOR),
         hash(&sums),
         wanted,
         vendor_state,
-        insts
+        insts,
+        shared
     );
     let stamp = dir.join("stamp");
     let fresh = std::fs::read_to_string(&stamp).is_ok_and(|s| s == stamp_text)
@@ -577,6 +595,9 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         generator.current_dir(&bridge).arg("-out").arg(&dir);
         for i in &insts {
             generator.arg("-inst").arg(i);
+        }
+        for c in &shared {
+            generator.arg("-concurrent").arg(c);
         }
         for (t, p) in &wanted {
             generator.arg(format!("{t}={p}"));

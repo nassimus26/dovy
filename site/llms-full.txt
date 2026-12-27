@@ -248,7 +248,7 @@ language
 - Compile-time reflection works in a generic function, an extension or a method, of a generic type too, and in the default of a trait's member (`Self.fields`): `comptime for f in T.fields { ... x.get(f) ... x.set(f, v) }`, `comptime if T.kind == Class`, `T.name`, `T.constructor` (params: `name`, `type`, `hasDefault`), `T.methods` (`name`, `params`, `returnType`, `isMut`, `isStatic`; call with `x.call(m, args...)`), `T.traits` (`name`), `T.hasSupertype` and `T.supertype`, `x.annotation<A>()?.param`, `x.annotations` (each with `name`), `f.visibility == Visibility.Pub`, `T.implements<Show>()`; `break` and `continue` work in `comptime for`. A meta-object (`T.methods`, a field) is never a value; the function's result type must be written. An annotation `on Type` checks its types with `comptime fun apply(target: TypeDecl) { for f in target.fields { if f.type.isNullable { f.error("...") } } }`: `if`/`for` there run while compiling, the annotation's parameters hold the use's arguments, and `error`/`warning` on the type, a field, method or parameter report at that declaration. The same `apply` generates methods with `target.addMethod(quote { fun describe(): String = "${target.name}" })` and `target.addStaticMethod(quote { ... })`: `$x`/`${expr}` splice a name, type, string literal or code, `$(list)` splices each element (commas inside brackets), and inside a quoted string `${f.name}` splices the text; a hand-written method of the same name wins. Test an annotation in a test block with `assertCompileError("""@Entity("t") value U(@Id id: Int?)""", contains = "nullable", at = "id")`, `assertCompiles(src)` or `assertCompileWarning(...)` (the snippet sees the package's declarations); `dovy expand file.dovy` prints the generated members. A wrapping annotation (`on Function`, with `target.wrap { call -> ... call.proceed() }`) written on a class or value wraps its `pub` methods: `@Timed(only = ["find*"], except = ["health"])`, `@Unwrapped(Timed)` on a method opts out, a method's own use replaces the type's; it may stand on an `extend` block, a static function, an extension or a generic function too. In the block: `call.args`, `call.proceedWith(args)`, `call.receiver`, `target.declaringType`. A composed annotation bundles several: `annotation Service(name: String) = [Component, Timed(name = name)]`; `dovy explain wrappers file.dovy` lists them.
 - Run-time reflection is opt-in: `@Derive(Reflect)` on a type (`Reflect(include = Internal)` or `All` for more than the `pub` members), then `let r = reflect(x)`, `r.get("name")?` (a `dyn`), `r.set("name", v)?`, `r.invoke("rename", ["Ada"])?`, `r.type.fields`, `r.type.construct(["id": 2])?`, `TypeInfo.find("shop.Customer")`, `TypeInfo.all()`, `Reflected.of(d)` for a `dyn`; each failure is an `Err(ReflectError)`. `reflect(x)` on an unmarked type is a compile error; annotations are kept only when declared `@Runtime annotation ...`. `test.reflect(x)` reaches every member in a test. Prefer compile-time reflection.
 - Imports name packages: `import http.{Server, Router}`, `import json`. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `print`...) needs no import.
-- Other languages are imported by kind and path: `import c "sqlite3.h"`, `import py "numpy"`, `import go "strings"`. Go's standard library needs nothing more; a Go module goes in `[go-dependencies]` with `dovy add --go github.com/google/uuid` (`--path go/mod` for a local one), and the package is named by its last path element (`uuid`, `yaml` for `gopkg.in/yaml.v3`). Go's `error` result is `Result<T, golang.GoError>` (`e.message`, `e.type`, `e.value` for `errors.Is`); structs, pointers and interfaces are handle classes, nullable (`Shape?`) where Go allows `nil`, with field getters `Name()` and setters `setName(v)`, and package variables are functions (`io.EOF()`). A Go panic fails the fiber (`catchFailure` catches it). A Go `func` parameter takes a `shared` lambda or `null` (`strings.Map({ c -> ... }, s)`, an `error` result being `Result<T, golang.GoError>`), a Go func result is a Dovy function, a Go channel is a `Channel<T>` when its direction is known, and a `[]byte` parameter Go writes into is `inout Bytes`, so `r.Read(&buf)` fills `buf`, while one Go only reads takes the bytes as they are (`bytes.NewReader(data)`). Generic Go functions and types are bound only for the instances `[go] instantiate` lists in `dovy.toml` (`instantiate = ["slices.Max[[]int]", "slices.Index[[]string] as IndexOf"]` gives `slices.Max_ints(xs)` and `slices.IndexOf(s, v)`); the generated binding in `target/<profile>/go/` lists what was left out.
+- Other languages are imported by kind and path: `import c "sqlite3.h"`, `import py "numpy"`, `import go "strings"`. Go's standard library needs nothing more; a Go module goes in `[go-dependencies]` with `dovy add --go github.com/google/uuid` (`--path go/mod` for a local one), and the package is named by its last path element (`uuid`, `yaml` for `gopkg.in/yaml.v3`). Go's `error` result is `Result<T, golang.GoError>` (`e.message`, `e.type`, `e.value` for `errors.Is`); structs, pointers and interfaces are handle classes, nullable (`Shape?`) where Go allows `nil`, with field getters `Name()` and setters `setName(v)`, and package variables are functions (`io.EOF()`). A Go panic fails the fiber (`catchFailure` catches it). A Go `func` parameter takes a `shared` lambda or `null` (`strings.Map({ c -> ... }, s)`, an `error` result being `Result<T, golang.GoError>`), a Go func result is a Dovy function, a Go channel is a `Channel<T>` when its direction is known, and a `[]byte` parameter Go writes into is `inout Bytes`, so `r.Read(&buf)` fills `buf`, while one Go only reads takes the bytes as they are (`bytes.NewReader(data)`). Generic Go functions and types are bound only for the instances `[go] instantiate` lists in `dovy.toml` (`instantiate = ["slices.Max[[]int]", "slices.Index[[]string] as IndexOf"]` gives `slices.Max_ints(xs)` and `slices.IndexOf(s, v)`); the generated binding in `target/<profile>/go/` lists what was left out. A Go value, or a Go func result, stays on its fiber: an `async` block, a `shared` lambda or a list that crosses fibers cannot take one. Read what the task needs first (`let host = u.Host()`) or make the value in the task, which may return it; a type Go documents as safe for concurrent use goes in `[go] concurrent = ["net/http.Client"]`, and its values cross fibers.
 - A Rust crate goes in `[rust-dependencies]` with Cargo's keys (`dovy add --rust itoa`, `--path crates/mylib`), and `import rust "crate"` or `import rust "crate::module"` binds it by its last segment (`geo` for `"textkit::geo"`). It binds functions, constants, structs and enums (a `value` or `enum` when they are plain data, else a class that owns the Rust value), methods, traits, closures, iterators, collections, `&mut` as `inout`, and `async fn`; `Result<T, E>` is `Result<T, rustbridge.RustError<E>>` (`e.message`, `e.type`, `e.error`), and a Rust panic fails the fiber. A function over serde's `Serialize` or `Deserialize` takes any Dovy type JSON handles: `serde_json.to_string(x)`, `toml.from_str<Settings>(text)`. A generic Rust function or method is a generic Dovy one (`kit.largest([3, 9])`, `kit.parsed<Int>("41")`), built for the types used, and a generic type a generic class: `indexmap.IndexMap<String, Int>.new()`. `[rust-instances]` names an instance: `kit = ["Floats = Stack<f64>"]`. What is left out is listed, with the reason, at the end of the generated package in `target/<profile>/rust/`.
 - Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`. A ` ```dovy ` block in a `///` comment is a test too, named `doc: NAME` (`dovy test --doc` runs only those). `dovy test --watch` runs them again at every change, `dovy test --changed` runs the tests uncommitted changes can affect, `--release` tests the optimized build, `--target linux-arm64` builds the tests for another target and runs them through qemu, wine or the `runner` of `[target.NAME]` in `dovy.toml`.
 
@@ -268,7 +268,7 @@ language
 - Formats read the same field annotations: `@Name("x")`, `@Naming(Snake)` on a type, `@Skip` (neither written nor read, in every format), `@Skip(Format.Json, Format.Xml)` (in those formats), `@Skip(on = Encode)` (read, never written back: a password), `@Skip(on = Decode)` (written, never taken from the input: a role), `@SkipNull` on a nullable field or a type (a null is left out). A field that is not read has a default. No import is needed. Compact formats: `@Derive(Json, Binary, Avro)` checks the type; `import encoding.binary` gives `binary.encode(x)` (`Bytes`) and `binary.decode<T>(data)`, `import avro` gives `avro.encode`, `avro.decode<T>` and `avro.schemaOf<T>()`; `@Derive(Proto)` with `import proto` gives `proto.encode`, `proto.decode<T>` and `proto.schemaOf<T>("package")`, the `.proto` text for other languages; number every field with `@Id(1)` (`import encoding.binary.{Id}`), or none. A decoder returns an `Err` for damaged data. `import encoding`: `encoding.encode(x, Format.Avro)` and `encoding.decode<T>(data, format)` take the format as a value and return a `Result`. A controller answers in the format of `Accept` among those the result derives (JSON by default) and reads a `@Body` in that of `Content-Type`; `@Produces(Format.Csv)` on a route fixes it. `Instant`, `Date`, `Duration`, `Decimal` and `Uuid` are written as text (`"2026-12-25"`, `"PT1H30M"`, `"12.5"`); `@EncodedAs(String)` does it for your type, which needs `fun show(): String` and `pub static fun parse(text: String): T?` (or a `Result<T, E>`). It also goes on one field. For any other form, `import encoding.codec.{Codec, CodecError, Reader, Writer, Shape}` and write `value MoneyCodec() : Codec<Money> { fun encode(x: Money, out: Writer) = out.text("..."); fun decode(input: Reader): Result<Money, CodecError> { let text = input.text()? ... } }`, then `@Codec(MoneyCodec)` on the type or a field (`format = Format.Json` for one format); a codec that writes no text says so with `override fun shape(): Shape = Shape.Int`. `annotation Hidden(keep: Int) on Field : Codec<String> { ... }` is a codec with settings, `annotation Internal on Field : FieldRule { fun include(format: Format, direction: Direction): Bool = ... }` decides whether a field is written, and `annotation Secret = [Skip(on = Encode), Name("pwd")]` names several.
 - Background jobs are the `jobs` package (`packages/jobs`): `@Job(queue = "mail", attempts = 8) fun sendMail(mail: Mail): Result<Unit>` takes one JSON argument; `dovydb_jobs.enqueue(tx, mail, sendMail, after = 10min)?` adds it in the transaction `tx`, and `jobs.Workers(dovydb_jobs.backend(db), concurrency = 64).run()` runs it. `dovycache_jobs.backend(client)` keeps the queue in Dovy-Cache or Redis instead. In Dovy-DB, `create table s (...) with (expire_after = '30 minutes')` makes rows expire, and `db.counters().add("hits")` (or `addExact`, or SQL `counter_add`) raises a counter many clients share.
 - `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
-- `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
+- `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call (no NAME: the whole project). It also goes before a function type, `f: @NoSuspend () -> Unit`, which a `@NoSuspend` function needs for a parameter or field it calls, and on a trait's method, where it binds every implementation.
 - `@NoCopy` on a function refuses a hidden copy of a list, map, set or string buffer (a change while something else holds it), through every call; write `xs.copy()` where a copy is meant, and start text you add to from `var t = ""`. `dovy check --costs NAME` shows what each line costs, `--deep` with the functions it calls.
 - `dovy fix` applies the fixes that keep what the program does (class `proven`) and lists those that change it (class `compiles`); `dovy check --json` gives every problem with its fixes and `cause`, the first problem the same change fixes. Apply proven fixes first, then choose once per cause.
 - `Simd` integer lanes fail on overflow like scalars; `a.wrappingAdd(b)`, `wrappingSub`, `wrappingMul` wrap and stay fast. `v.sqrt()` takes each lane's root in one vector instruction.
@@ -1163,10 +1163,16 @@ No semicolons, no class around `main`, no `new`.
 ## Bindings ([chapter 3](https://dovy.cc/spec/03-bindings-and-functions.md))
 
 ```kotlin dovy
-let name = "Ada"          // immutable
-var count = 0             // mutable
-count += 1
-print("$name has $count items, total ${count * 2}")
+fun main() {
+    let name = "Ada"          // cannot change
+    var count = 0             // can change
+    count += 1
+    print("$name has $count item, twice that is ${count * 2}")
+}
+```
+
+```text
+Ada has 1 item, twice that is 2
 ```
 
 ## Functions ([chapter 3](https://dovy.cc/spec/03-bindings-and-functions.md))
@@ -1174,33 +1180,70 @@ print("$name has $count items, total ${count * 2}")
 ```kotlin dovy
 fun area(width: f64, height: f64) = width * height
 
-fun connect(host: String, port: Int = 5432, timeout: Duration = 5s): Connection { ... }
+fun connect(host: String, port: Int = 5432, tries: Int = 3): String =
+    "$host:$port, $tries tries"
 
-connect("db", timeout = 2s)
+fun main() {
+    print(area(3, 4))
+    print(connect("db"))
+    print(connect("db", tries = 5))         // name the argument you change
+}
+```
+
+```text
+12
+db:5432, 3 tries
+db:5432, 5 tries
 ```
 
 ## Values and classes ([chapter 2](https://dovy.cc/spec/02-types.md))
 
 ```kotlin dovy
-value Point(x: f64, y: f64)                // no identity, stored inline, copied on assignment
-class Account(id: Int, pub var balance: Money) // identity, shared by reference; members are private unless marked
+value Point(x: f64, y: f64)                       // copied
+class Account(id: Int, pub var balance: Int)      // shared
 
-var p = Point(1, 2)
-var q = p
-q.x = 10               // p is unchanged
+fun main() {
+    let p = Point(1, 2)
+    var q = p
+    q.x = 10
+    print("p is $p, q is $q")                     // p did not change
 
-let a = Account(1, Money(100))
-let b = a
-b.balance = Money(50)  // a sees it
+    let a = Account(1, 100)
+    let b = a
+    b.balance = 50
+    print("a has ${a.balance}")                   // a and b are the same account
+}
+```
+
+```text
+p is Point(x=1, y=2), q is Point(x=10, y=2)
+a has 50
 ```
 
 ## Null safety ([chapter 9](https://dovy.cc/spec/09-errors.md))
 
 ```kotlin dovy
+value Address(pub city: String?)
+value User(pub name: String, pub address: Address?)
+
 fun city(user: User?): String = user?.address?.city ?? "unknown"
 
-let port = config["port"]?.toInt() ?? 8080
-let user = repo.find(id) ?? return Response.notFound()
+fun main() {
+    print(city(User("Ada", Address("London"))))
+    print(city(User("Alan", null)))
+    print(city(null))
+
+    let config = ["port": "9000"]
+    let port = config["port"]?.toInt() ?? 8080
+    print("port $port")
+}
+```
+
+```text
+London
+unknown
+unknown
+port 9000
 ```
 
 ## Enums and pattern matching ([chapter 8](https://dovy.cc/spec/08-control-flow.md))
@@ -1211,34 +1254,91 @@ enum Shape {
     Rect(width: f64, height: f64)
 }
 
-fun area(shape: Shape) = match shape {
-    Circle(r)  -> PI * r ** 2
+fun area(shape: Shape): f64 = match shape {
+    Circle(r)  -> 3.14 * r * r
     Rect(w, h) -> w * h
 }
+
+fun main() {
+    print(area(Circle(2)))
+    print(area(Rect(3, 4)))
+}
+```
+
+```text
+12.56
+12
 ```
 
 ## Errors ([chapter 9](https://dovy.cc/spec/09-errors.md))
 
 ```kotlin dovy
-fun loadConfig(path: Path): Result<Config> {
-    use file = File.open(path)?        // closed automatically; `?` passes the error up
-    let text = file.readAll()?
-    Config.parse(text)
+enum ConfigError : Error {
+    Missing(key: String)
+    NotANumber(text: String)
+
+    get message = match self {
+        Missing(key)     -> "missing: $key"
+        NotANumber(text) -> "not a number: $text"
+    }
 }
 
-let config = loadConfig(Path("app.toml")).ok() ?? Config.default()   // drop the error on purpose
+fun port(config: Map<String, String>): Result<Int, ConfigError> {
+    let text = config["port"] ?? return Err(Missing("port"))
+    let n = text.toInt() ?? return Err(NotANumber(text))
+    Ok(n)
+}
+
+fun next(config: Map<String, String>): Result<Int, ConfigError> {
+    let n = port(config)?              // `?` passes the error up
+    Ok(n + 1)
+}
+
+fun main() {
+    for config in [["port": "80"], ["port": "abc"], ["host": "db"]] {
+        match next(config) {
+            Ok(n)  -> print("next port: $n")
+            Err(e) -> print(e.message)
+        }
+    }
+}
+```
+
+```text
+next port: 81
+not a number: abc
+missing: port
 ```
 
 ## Collections and lambdas ([chapter 17](https://dovy.cc/spec/17-standard-library.md))
 
 ```kotlin dovy
-let names = users
-    .filter { it.active }
-    .sortedBy { it.name }
-    .map { it.name.upper() }
+value User(pub name: String, pub city: String, pub active: Bool)
 
-let byCity = users.groupBy { it.city }
-let total = orders.sumOf { it.price * it.quantity }
+fun main() {
+    let users = [
+        User("Grace", "New York", true),
+        User("Alan", "London", false),
+        User("Ada", "London", true),
+    ]
+
+    let names = users
+        .filter { it.active }
+        .sortedBy { it.name }
+        .map { it.name.upper() }
+    print(names)
+
+    let byCity = users.groupBy { it.city }
+    for (city, people) in byCity {
+        print("$city: ${people.count}")
+    }
+}
+```
+
+```text
+[ADA, GRACE]
+New York: 1
+London: 2
 ```
 
 ## Traits ([chapter 5](https://dovy.cc/spec/05-traits-and-inheritance.md))
@@ -1252,8 +1352,23 @@ trait Shape {
 
 value Square(side: f64) : Shape {
     get name = "square"
-    fun area() = side ** 2
+    fun area() = side * side
 }
+
+value Circle(radius: f64) : Shape {
+    get name = "circle"
+    fun area() = 3.14 * radius * radius
+}
+
+fun main() {
+    print(Square(3).describe())
+    print(Circle(1).describe())
+}
+```
+
+```text
+square with area 9
+circle with area 3.14
 ```
 
 A trait is both an interface and an abstract class: it may also carry fields.
@@ -1262,23 +1377,48 @@ A trait is both an interface and an abstract class: it may also carry fields.
 
 ```kotlin dovy
 value Rect(width: f64, height: f64) {
-    pub get area: f64 = width * height             // members are private unless marked
+    pub get area: f64 = width * height
     pub static fun square(side: f64): Rect = Rect(side, side)
 }
 
 fun String.shout() = upper() + "!"
+
+fun main() {
+    print(Rect(2, 3).area)
+    print(Rect.square(4).area)
+    print("hello".shout())
+}
+```
+
+```text
+6
+16
+HELLO!
 ```
 
 ## Concurrency ([chapter 11](https://dovy.cc/spec/11-concurrency.md))
 
 ```kotlin dovy
-fun dashboard(id: Int): Dashboard {
-    let user   = async { fetchUser(id) }
-    let orders = async { fetchOrders(id) }
-    Dashboard(await user, await orders)
+fun load(name: String, wait: Duration): String {
+    sleep(wait)                              // as if it came from the network
+    return "$name loaded"
 }
 
-let pages = urls.parMap(limit = 8) { fetch(it) }
+fun main() {
+    let user = async { load("user", 30ms) }      // both start now
+    let orders = async { load("orders", 10ms) }
+    print(await user)
+    print(await orders)
+
+    let pages = ["home", "news", "help"].parMap(limit = 2) { load(it, 5ms) }
+    print(pages)
+}
+```
+
+```text
+user loaded
+orders loaded
+[home loaded, news loaded, help loaded]
 ```
 
 Every call may block; blocking parks a fiber, not a thread. There are no `async` functions.
@@ -1286,19 +1426,43 @@ Every call may block; blocking parks a fiber, not a thread. There are no `async`
 ## Generics ([chapter 2](https://dovy.cc/spec/02-types.md))
 
 ```kotlin dovy
-value Page<T>(items: List<T>, next: String?)
+value Page<T>(pub items: List<T>, pub next: String?)
 
 fun largest<T: Ord>(items: List<T>): T? = items.max()
+
+fun main() {
+    let page = Page([3, 9, 4], next = null)
+    print(largest(page.items))
+    print(largest(["pear", "apple"]))
+}
+```
+
+```text
+9
+pear
 ```
 
 ## Annotations and compile-time code ([chapter 13](https://dovy.cc/spec/13-annotations-and-comptime.md))
 
 ```kotlin dovy
-@Derive(Json, Row)
+import json
+
+@Derive(Json)
 value Todo(id: Int, title: String, done: Bool = false)
 
-@Route("GET", "/todos/:id")
-fun getTodo(id: Int): Todo? = repo.find(id)
+fun main(): Result<Unit> {
+    let text = json.encode(Todo(1, "Learn Dovy"))
+    print(text)
+
+    let todo = json.decode<Todo>(text)?
+    print(todo)
+    Ok(Unit)
+}
+```
+
+```text
+{"id":1,"title":"Learn Dovy","done":false}
+Todo(id=1, title=Learn Dovy, done=false)
 ```
 
 ## Mathematics ([chapter 14](https://dovy.cc/spec/14-numerics-and-ai.md))
@@ -1997,7 +2161,7 @@ These apply to class hierarchies, trait objects and `dyn`. Numeric conversion us
 - Lambda parameter types are inferred from the expected function type.
 - Function parameters are always annotated. A block body with no return type returns `Unit`.
 - A return type may be omitted only on an expression-bodied function, property or `const` that is not `pub`. Every `pub` declaration spells out its types, so the API of a library is read from its signatures and never changes because a body changed. A recursive function always declares its return type.
-- Inference is local to one function body. A change inside a block-bodied function never changes how another function type-checks, which keeps errors near their cause and incremental builds fast. The one exception for types is visible at the declaration: the inferred type of a non-`pub` expression-bodied function is its signature. The facts inferred for a private function ([32.6](https://dovy.cc/spec/32-facts.md#326-across-functions-requires-and-ensures)) also cross it, and never change a type or what a program does, only which checks remain.
+- Inference is local to one function body. A change inside a block-bodied function never changes how another function type-checks, which keeps errors near their cause and incremental builds fast. The one exception is visible at the declaration: the inferred type of a non-`pub` expression-bodied function is its signature. What the compiler infers about a body beside its type, such as whether it may park, is a summary: it never changes a type, and only answers a proof that was asked for ([21.3](https://dovy.cc/spec/21-implementation.md#inferred-summaries)).
 
 
 ---
@@ -4159,7 +4323,7 @@ Two instances of the same class form a cycle with themselves (`a.transferTo(b)` 
 
 An unknown call is an error under an object lock, with the same message as a call that parks, unless the method is `@ParksLocked`. `@ParksLocked` waives the first proof for that method, and the second still holds for the locks the compiler sees, but not for what unknown code may take: so the claim of [29.4](https://dovy.cc/spec/29-distributed-execution.md) that no remote call is made under an object lock holds for every method except a `@ParksLocked` one, where a remote call is allowed and its deadlocks are left to the runtime check below.
 
-**`@NoSuspend`.** The inference of the first proof also answers for any function: marked `@NoSuspend`, a function must not park, through any call it may make (trait implementations and lambdas included, unknown calls counting as parking, as above), and the error names the path, `` `pump` is `@NoSuspend`, but may park: pump → flush → `sleep` ``. It is for code that must keep its carrier: a loop that holds a spin lock or a thread-local resource, an audio or input callback, a hot path that must not be descheduled. `dovy check --effects NAME` prints what the functions called `NAME` may do and through which call: whether each parks, the lock it holds, and the other classes' locks it may take ([18.1](https://dovy.cc/spec/18-tooling.md#181-the-dovy-command)) (`errors/no_suspend.dovy`). `@NoAlloc` and `@NoFail` make the same claim for allocation and failure (below).
+**`@NoSuspend`.** The inference of the first proof also answers for any function: marked `@NoSuspend`, a function must not park, through any call it may make (trait implementations and lambdas included, unknown calls counting as parking, as above), and the error names the path, `` `pump` is `@NoSuspend`, but may park: pump → flush → `sleep` ``. It is for code that must keep its carrier: a loop that holds a spin lock or a thread-local resource, an audio or input callback, a hot path that must not be descheduled. `dovy check --effects NAME` prints what the functions called `NAME` may do and through which call: whether each parks, the lock it holds, and the other classes' locks it may take ([18.1](https://dovy.cc/spec/18-tooling.md#181-the-dovy-command)) (`errors/no_suspend.dovy`). The mark can stand on a trait's or an `open` method, which holds every implementation to it, and in a function type, `f: @NoSuspend () -> Unit`: [chapter 34](https://dovy.cc/spec/34-effects.md) gives the rule for all three marks. `@NoAlloc` and `@NoFail` make the same claim for allocation and failure (below).
 
 **`@NoAlloc` and `@NoFail`.** Marked `@NoAlloc`, a function must not allocate on Dovy's heap, through any call it may make. Marked `@NoFail`, it must not fail. Both are proved on the lowered program, after the compiler's own proofs.
 
@@ -4912,6 +5076,7 @@ geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
 [go]
 version = "1.23.4"                                  # optional: a Go release Go's toolchain management fetches; the installed go otherwise
 instantiate = ["slices.Max[[]int]"]                 # optional: instances of generic Go functions and types to bind (15.11)
+concurrent = ["net/http.Client"]                    # optional: Go types documented as safe for concurrent use, whose values may cross fibers (15.11)
 
 [go-dependencies]
 "github.com/google/uuid" = "v1.6.0"                 # a Go module, from the Go module proxy; bound by the bridge of 15.11
@@ -5112,7 +5277,8 @@ Type parameters always follow the function's name, in an extension function too:
 Type          = TypeAtom { "?" } ;
 TypeAtom      = Path [ "<" TypeArg { "," TypeArg } ">" ]
               | "(" [ Type { "," Type } ] ")" [ "->" Type ]
-              | Annotation "(" [ Type { "," Type } ] ")" "->" Type     (* @Convention(C) (A) -> R *)
+              | Annotation { Annotation } [ "shared" ] "(" [ Type { "," Type } ] ")" "->" Type
+                                       (* @Convention(C) (A) -> R, @NoSuspend (A) -> R *)
               | ( "any" | "some" ) Path [ "<" TypeArg { "," TypeArg } ">" ]
               | "dyn" | "Self" ;
 TypeArg       = Type | Expr ;

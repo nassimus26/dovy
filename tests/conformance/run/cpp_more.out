@@ -5,7 +5,8 @@
 2
 true
 true
-true
+false
+std::out_of_range: a Vec has 2 coordinates
 2 circle,square
 square 1
 std::logic_error: this object cannot be given to C++: C++ shares it (std::shared_ptr)
@@ -16,5 +17,6 @@ star
 1
 [Metre: true, Foot: false]
 7 1.5
+a point of C++
 22
 1.5

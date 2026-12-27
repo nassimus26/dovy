@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `import cpp` (chapter 15.6): a C++ operator is the Dovy operator of its
-// left operand's class (`+` is `Add`, unary `-` is `Neg`, `<` is `Ord`),
-// `==` is `equals` and `[]` is `get`; a `std::unique_ptr` parameter takes
+// `import cpp` (chapter 15.6): a C++ operator is a named `unsafe` method of
+// its left operand's class (`+` is `add`, unary `-` is `neg`, `<` is
+// `lessThan`, `==` is `equals` and `[]` is `get`); a `std::unique_ptr` parameter takes
 // the Dovy object, which is closed once C++ owns it; `"header::ns"` is the
 // package of one namespace, with its own names; `std::map` and
 // `std::unordered_map` are `Map`s.
@@ -16,16 +16,20 @@ fun main(): Result<Unit> {
     unsafe {
         let a = geo.Vec.create(1.0, 2.0)?
         let b = geo.Vec.create(3.0, 4.0)?
-        let c = a + b
-        print("${c[0]} ${c[1]}")
-        let d = -a
-        print(d[1])
-        print((b * 2.0)[0])
-        print((b - a)[0])
-        print((b / 2.0)[1])
-        print(a.equals(geo.Vec.create(1.0, 2.0)?))
-        print(a < b)
-        print(b > a)
+        let c = a.add(b)?
+        print("${c.get(0)?} ${c.get(1)?}")
+        let d = a.neg()?
+        print(d.get(1)?)
+        print((b.mul(2.0)?).get(0)?)
+        print((b.sub(a)?).get(0)?)
+        print((b.div(2.0)?).get(1)?)
+        print(a.equals(geo.Vec.create(1.0, 2.0)?)?)
+        print(a.lessThan(b)?)
+        print(b.lessThan(a)?)
+        match c.get(2) {
+            Ok(x)  -> print(x)
+            Err(e) -> print(e.show())
+        }
 
         let box = geo.Box.create()?
         let s = geo.Shape.create("circle")?
@@ -46,13 +50,14 @@ fun main(): Result<Unit> {
         print(geo.total(m)?)
         let cs = geo.corners()?
         let corner = cs[2] ?? fail("no corner 2")
-        print(corner[0])
+        print(corner.get(0)?)
         print(geo.sumX(cs)?)
         print(geo.metric()?)
 
         let p = geo.Point.create()?
         let q = detail.Point.create()?
         print("${p.sum()?} ${q.radius()?}")
+        print(q.show2())
         print(geo.area(2, 3)? + detail.area(4)?)
         let r = more.Point2.create()?
         print(r.radius()?)

@@ -32,9 +32,15 @@ fn type_inner(p: &mut Parser<'_>) {
 fn type_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let m = p.start();
     let kind = match p.current() {
-        // `@Convention(C) (A) -> R`: an annotated function type (13.1).
+        // `@Convention(C) (A) -> R`, `@NoSuspend @NoFail (A) -> R`: an
+        // annotated function type (13.1, 34.2).
         AT => {
-            items::annotation(p);
+            while p.at(AT) {
+                type_annotation(p);
+            }
+            if p.at_contextual(SHARED_KW) && p.nth_at(1, L_PAREN) {
+                p.bump_remap(SHARED_KW);
+            }
             if !p.at(L_PAREN) {
                 p.error("expected a function type after the annotation: `(A) -> R`");
                 return Some(m.complete(p, FUN_TYPE));
@@ -116,6 +122,63 @@ fn type_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     Some(m.complete(p, kind))
 }
 
+/// The lookahead index after the group in parentheses that starts at `n`.
+fn after_group(p: &Parser<'_>, mut n: usize) -> usize {
+    let mut depth = 0;
+    loop {
+        match p.nth(n) {
+            L_PAREN => depth += 1,
+            R_PAREN => depth -= 1,
+            EOF => return n,
+            _ => {}
+        }
+        n += 1;
+        if depth <= 0 {
+            return n;
+        }
+    }
+}
+
+/// The lookahead index after the annotation at `n`, and whether it has
+/// arguments. The parentheses after its name are its arguments, as in
+/// `@Convention(C) (A) -> R`, unless an arrow follows them: in
+/// `@NoSuspend (A) -> R` they are the parameters of the function type.
+fn after_type_annotation(p: &Parser<'_>, n: usize) -> (usize, bool) {
+    let mut n = n + 2;
+    while p.nth(n) == DOT {
+        n += 2;
+    }
+    if p.nth(n) != L_PAREN {
+        return (n, false);
+    }
+    let end = after_group(p, n);
+    if p.nth(end) == ARROW { (n, false) } else { (end, true) }
+}
+
+/// Whether the annotations here stand before a function type, rather than
+/// being constraints of a type argument: `List<@NoSuspend () -> Unit>`.
+fn at_marked_function_type(p: &Parser<'_>) -> bool {
+    let mut n = 0;
+    while p.nth(n) == AT {
+        n = after_type_annotation(p, n).0;
+    }
+    if p.nth_at_contextual(n, SHARED_KW) {
+        n += 1;
+    }
+    p.nth(n) == L_PAREN && p.nth(after_group(p, n)) == ARROW
+}
+
+/// An annotation before a function type.
+fn type_annotation(p: &mut Parser<'_>) {
+    if after_type_annotation(p, 0).1 {
+        return items::annotation(p);
+    }
+    let m = p.start();
+    p.bump(AT);
+    path(p);
+    m.complete(p, ANNOTATION);
+}
+
 /// `<` after a type name starts its arguments when a matching `>` closes
 /// them with only type-like tokens in between. This keeps `x as Int < y`
 /// a comparison.
@@ -186,7 +249,7 @@ pub(crate) fn type_args(p: &mut Parser<'_>) {
     let outer = std::mem::replace(&mut p.no_trailing_lambda, false);
     while p.raw_kind(p.pos()) != GT && !p.at_end() {
         // `List<@Email String>`: constraints of the elements (24.1).
-        while p.at(AT) {
+        while p.at(AT) && !at_marked_function_type(p) {
             super::items::annotation(p);
         }
         type_arg(p);

@@ -133,7 +133,10 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <tr><td>Committed offsets, producer ids, brokers' addresses</td><td>The metadata group</td><td>The same</td></tr>
 <tr><td>Consumer group memberships</td><td>The memory of the metadata group's leader, which coordinates every group</td><td>Members join again after a failover, as they do with Kafka</td></tr>
 </table></div>
-<p>An entry is applied only once a majority stored it, so everything a fetch can read is committed: the high watermark is the end of what the leader applied, and <code>acks=1</code> is acknowledged like <code>acks=all</code>. A node that keeps no replica of a partition learns its leader from the leaders themselves, which say every half second which groups they lead, so any node answers metadata for every partition.</p>
+<details class="deep"><summary>Read more</summary>
+<p>An entry is applied only once a majority stored it, so everything a fetch can read is committed: the high watermark is the end of what the leader applied, and <code>acks=1</code> is acknowledged like <code>acks=all</code>.</p>
+<p>A node that keeps no replica of a partition learns its leader from the leaders themselves, which say every half second which groups they lead, so any node answers metadata for every partition.</p>
+</details>
 <h2 id="no-separate-controller">No separate controller</h2>
 <p>Kafka needs a controller quorum (KRaft, or ZooKeeper before it) to hold metadata. In Dovy-Stream, the cluster's metadata (topics, partitions, their placement and configuration) is itself a replicated state machine (<code>consensus.replicated</code>) on the cluster runtime, run by the same nodes. Membership comes from SWIM, so nodes find each other and notice failures without a coordinator.</p>
 <h2 id="placement">Placement</h2>
@@ -154,6 +157,9 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <p>Each partition it held gets a new replica on the live node keeping the fewest, and the lost one is removed, so the replication factor comes back.</p>
 <p>A restart or a short cut within the grace moves nothing; a node that comes back later catches up the metadata, drops what it no longer keeps, and gets replicas again from the rebalancing.</p>
 </details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>A partition with no leader does not move.</strong> Changing a Raft group's voters needs its leader, so a partition that lost a majority of its replicas keeps them until enough are back.<details class="more"><summary>Read more</summary>
 <p>With two replicas, losing either one stops the partition; three replicas keep serving through the loss of one, which is why 3 is the default.</p>
 </details></li>
@@ -164,6 +170,7 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 </details></li>
 </ul>
 <p>Committed offsets live in the metadata, so consumer groups keep them when the partitions they read move.</p>
+</details>
 <h2 id="failures">Failures</h2>
 <div class="table"><table>
 <tr><th>Failure</th><th>What happens</th></tr>
@@ -174,7 +181,7 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 </table></div>
 <h2 id="tested-like-the-database">Tested like the database</h2>
 <p>Today the cluster is tested by <code>stream/broker/src/cluster_test.dovy</code> (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four <code>dovy-stream</code> processes driven by Kafka 4.4's tools: one killed with <code>kill -9</code> under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again.</p>
-<p>It is also tested by deterministic simulations replayable from a seed (<code>stream/broker/src/sim_test.dovy</code>).</p>
+<p>It is also tested by deterministic simulations replayable from a seed.</p>
 <p>Three brokers run in one process on <code>cluster.simulate</code>: a network that loses 2% of messages and delays and reorders the rest, and a simulated disk per node that tears unsynced writes on a crash.</p>
 <p>Under <code>deterministic(seed)</code> they share a virtual clock, so a minute of cluster time passes in about a second. Two producers write 120 numbered values into three partitions. Meanwhile one node is cut off and healed, then crashed, and a new node joins in its place.</p>
 <p>The test then checks that the replicas moved to the new node, that every replica ends with the same log, and that every acknowledged value is read back once, at the offset its producer was told. A value whose produce failed may be there or not, but only once.</p>
@@ -186,7 +193,9 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <li>a voter change reported done before its final configuration committed;</li>
 <li>a Raft leader probing a returning node from what that node held before it left.</li>
 </ul>
-<p>Kafka clients' own test suites run against three <code>dovy-stream</code> processes (see <a href="compatibility.html">Compatibility</a>): librdkafka's suite passes whole on three nodes, and passes again with a node killed partway through and a fourth node joining later, apart from the two tests that ask for three replicas while only two nodes are alive, which Kafka refuses too. franz-go's suite passes there too. Those runs found what follows, all fixed:</p>
+<details class="deep"><summary>Read more</summary>
+<p>Kafka clients' own test suites run against three <code>dovy-stream</code> processes (see <a href="compatibility.html">Compatibility</a>): librdkafka's suite passes whole on three nodes, and passes again with a node killed partway through and a fourth node joining later, apart from the two tests that ask for three replicas while only two nodes are alive, which Kafka refuses too. franz-go's suite passes there too.</p>
+<p>Those runs found what follows, all fixed:</p>
 <ul>
 <li>a topic created in the seconds after a node died could be placed on it: new replicas now go only to nodes the membership sees, and <code>Metadata</code> and <code>DescribeCluster</code> leave a missing node out, as Kafka leaves out a fenced broker, and list a replica on it as offline;</li>
 <li>a node's applier held the Raft service when it fell behind, so groups lost their leaders under load…<details class="more"><summary>Read more</summary>
@@ -212,6 +221,7 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <li>a coordinator that lost its term and won the next one reloaded its groups from their records, dropping members of a rebalance in progress: it now keeps a group it holds unless another coordinator stored a newer record of it;</li>
 <li>a proposal made on a node the leader book still named leader, a moment after it lost the lead, failed instead of going to the new leader.</li>
 </ul>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

@@ -11,7 +11,7 @@
 //! `std::vector` of numbers or strings, the bound classes (by value, by
 //! reference or by pointer as parameters; by value or `std::unique_ptr` as
 //! results; a `std::unique_ptr` parameter takes the object from Dovy),
-//! operators as the methods of Dovy's operator traits, `std::map` and
+//! operators as methods with names (`add` for `+`), `std::map` and
 //! `std::unordered_map` as `Map`s. A namespace's names are bound without
 //! it, and `import cpp "x.hpp::ns"` is a package of one namespace's names.
 //! Each binding is an `unsafe` function, as a C function is: the compiler
@@ -31,7 +31,7 @@ use dovy_syntax::ast::ForeignImport;
 use crate::project::{File, Unit};
 
 /// Changing how bindings are written makes every cached one stale.
-const GENERATOR: &str = concat!("dovy-cppbridge 5 ", env!("CARGO_PKG_VERSION"));
+const GENERATOR: &str = concat!("dovy-cppbridge 6 ", env!("CARGO_PKG_VERSION"));
 
 /// What a C++ type is to the bindings.
 #[derive(Debug, Clone, PartialEq)]
@@ -521,7 +521,7 @@ struct Func {
     /// Whether it may throw (it is not `noexcept`): its binding gives a
     /// `Result`.
     throws: bool,
-    /// For an operator: how C++ writes it, and the trait it implements.
+    /// For an operator: how C++ writes it.
     op: Option<Op>,
     /// Its name in its namespace's package, for a free function.
     local: String,
@@ -534,34 +534,35 @@ struct Op {
     sym: String,
     /// Whether C++ declares it outside the class (or as a friend).
     free: bool,
-    /// The Dovy trait it implements: `Add`, `Neg`, `Ord`.
-    tr: Option<&'static str>,
 }
 
-/// The Dovy method and trait of the C++ operator `sym` with `arity`
-/// operands, or why it is not bound.
-fn op_method(sym: &str, arity: usize) -> Result<(&'static str, Option<&'static str>), String> {
+/// The Dovy method of the C++ operator `sym` with `arity` operands, or why
+/// it is not bound. It is an `unsafe` method like any other of the class,
+/// never the method of a Dovy operator's trait: a trait's method is called
+/// from safe code, by `a + b` or by generic code, and nothing checks what
+/// the C++ operator does (chapter 15.6).
+fn op_method(sym: &str, arity: usize) -> Result<&'static str, String> {
     Ok(match (sym, arity) {
-        ("+", 2) => ("add", Some("Add")),
-        ("-", 2) => ("sub", Some("Sub")),
-        ("*", 2) => ("mul", Some("Mul")),
-        ("/", 2) => ("div", Some("Div")),
-        ("%", 2) => ("rem", Some("Rem")),
-        ("&", 2) => ("bitAnd", Some("BitAnd")),
-        ("|", 2) => ("bitOr", Some("BitOr")),
-        ("^", 2) => ("bitXor", Some("BitXor")),
-        ("<<", 2) => ("shl", Some("Shl")),
-        (">>", 2) => ("shr", Some("Shr")),
-        ("-", 1) => ("neg", Some("Neg")),
-        ("~", 1) => ("bitNot", Some("BitNot")),
-        ("<", 2) => ("__less", Some("Ord")),
-        ("==", 2) => ("equals", None),
-        ("[]", 2) => ("get", None),
-        ("()", _) => ("call", None),
+        ("+", 2) => "add",
+        ("-", 2) => "sub",
+        ("*", 2) => "mul",
+        ("/", 2) => "div",
+        ("%", 2) => "rem",
+        ("&", 2) => "bitAnd",
+        ("|", 2) => "bitOr",
+        ("^", 2) => "bitXor",
+        ("<<", 2) => "shl",
+        (">>", 2) => "shr",
+        ("-", 1) => "neg",
+        ("~", 1) => "bitNot",
+        ("<", 2) => "lessThan",
+        ("==", 2) => "equals",
+        ("[]", 2) => "get",
+        ("()", _) => "call",
         ("+", 1) => return Err("unary `+`: Dovy has none".into()),
-        ("!=", 2) => return Err("Dovy's `!=` is `not` of `==` (`equals`)".into()),
-        (">" | "<=" | ">=", 2) => return Err("Dovy derives `>`, `<=` and `>=` from `<` (`Ord`)".into()),
-        ("<=>", 2) => return Err("`<=>` is not bound: `<` is, as `Ord`".into()),
+        ("!=", 2) => return Err("`!=` is `not` of `==` (`equals`)".into()),
+        (">" | "<=" | ">=", 2) => return Err("`>`, `<=` and `>=` come from `<` (`lessThan`)".into()),
+        ("<=>", 2) => return Err("`<=>` is not bound: `<` is, as `lessThan`".into()),
         ("++" | "--", _) => return Err("Dovy has no `++` or `--`".into()),
         ("&&" | "||" | "!" | ",", _) => return Err("Dovy's `and`, `or`, `not` and `,` are its own".into()),
         ("->" | "->*" | "*" | "&", _) => return Err("a pointer operator".into()),
@@ -1244,25 +1245,13 @@ fn push_op(
     found: &mut Found,
     names: &mut Names,
     class: &str,
-    what: String,
     cpp: String,
     op: Op,
     method: &str,
     sig: (Params, Ty),
+    throws: bool,
 ) {
     let ((params, cpp_types), ret) = sig;
-    if op.tr == Some("Ord") {
-        let same = matches!(params.first(), Some((_, Ty::Class(c, Pass::Value | Pass::Ref))) if c == class);
-        if !same {
-            found.skipped.push((what, "`<` with another type on its right: `Ord` compares a class with itself".into()));
-            return;
-        }
-        if found.funcs.iter().any(|f| f.class.as_deref() == Some(class) && f.op.as_ref().is_some_and(|o| o.tr == op.tr))
-        {
-            found.skipped.push((what, "a second `<`: `Ord` is the first".into()));
-            return;
-        }
-    }
     let n = names.unique(&Some(class.to_string()), method);
     found.funcs.push(Func {
         class: Some(class.to_string()),
@@ -1272,8 +1261,7 @@ fn push_op(
         cpp_types,
         ret,
         kind: Kind::Method,
-        // An operator cannot give a `Result`: what C++ throws fails it.
-        throws: false,
+        throws,
         op: Some(op),
         local: String::new(),
     });
@@ -1285,7 +1273,7 @@ fn free_operator(found: &mut Found, names: &mut Names, idx: &Index, d: &serde_js
     let short = full.rsplit("::").next().unwrap_or(full).to_string();
     let sym = name(d)["operator".len()..].trim().to_string();
     let count = inner(d).iter().filter(|p| kind(p) == "ParmVarDecl").count();
-    let (method, tr) = match op_method(&sym, count) {
+    let method = match op_method(&sym, count) {
         Ok(m) => m,
         Err(e) => {
             found.skipped.push((short, e));
@@ -1303,25 +1291,21 @@ fn free_operator(found: &mut Found, names: &mut Names, idx: &Index, d: &serde_js
     let class = match params.first() {
         Some((_, Ty::Class(c, Pass::Value | Pass::Ref))) => c.clone(),
         _ => {
-            found.skipped.push((
-                short,
-                "its left operand is not a bound class: a Dovy operator belongs to its left operand's type".into(),
-            ));
+            found.skipped.push((short, "its left operand is not a bound class, whose method it would be".into()));
             return;
         }
     };
     params.remove(0);
     cpp_types.remove(0);
-    let what = format!("{class}.{}", name(d));
     push_op(
         found,
         names,
         &class,
-        what,
         full.to_string(),
-        Op { sym, free: true, tr },
+        Op { sym, free: true },
         method,
         ((params, cpp_types), ret),
+        !nothrow(qual(d)),
     );
 }
 
@@ -1333,6 +1317,8 @@ fn members(found: &mut Found, names: &mut Names, idx: &Index, class: &str, d: &s
     let mut public = tag == "struct";
     let abstract_class = inner(d).iter().any(|m| kind(m) == "CXXMethodDecl" && flag(m, "pure"))
         || d.get("definitionData").is_some_and(|x| flag(x, "isAbstract"));
+    // `show()` is the text Dovy gives each class, which safe code asks for.
+    names.unique(&Some(class.clone()), "show");
     let mut made_ctor = false;
     let mut ctors: Vec<Params> = Vec::new();
     let mut virtuals: Vec<VMethod> = Vec::new();
@@ -1369,19 +1355,19 @@ fn members(found: &mut Found, names: &mut Names, idx: &Index, class: &str, d: &s
             }
             let sym = rest.trim().to_string();
             let sig = params_of(m, idx).and_then(|p| {
-                let (method, tr) = op_method(&sym, p.0.len() + 1)?;
-                Ok((p, op_result(m, &sym, idx)?, method, tr))
+                let method = op_method(&sym, p.0.len() + 1)?;
+                Ok((p, op_result(m, &sym, idx)?, method))
             });
             match sig {
-                Ok((p, ret, method, tr)) => push_op(
+                Ok((p, ret, method)) => push_op(
                     found,
                     names,
                     &class,
-                    what,
                     mname.to_string(),
-                    Op { sym, free: false, tr },
+                    Op { sym, free: false },
                     method,
                     (p, ret),
+                    !nothrow(qual(m)),
                 ),
                 Err(e) => found.skipped.push((what, e)),
             }
@@ -2383,11 +2369,6 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
             Kind::Ctor | Kind::Static => {
                 format!("    /// {what}.\n    pub unsafe static fun {head}{}    }}\n\n", indent(&body))
             }
-            // An operator is a safe method: a trait's method cannot be
-            // `unsafe`, and it stands for a Dovy operator.
-            Kind::Method if f.op.is_some() => {
-                format!("    /// {what}; what it throws fails the call.\n    pub fun {head}{}    }}\n\n", indent(&body))
-            }
             Kind::Method => format!("    /// {what}.\n    pub unsafe fun {head}{}    }}\n\n", indent(&body)),
         };
         match &f.class {
@@ -2559,31 +2540,6 @@ fn generate(header: &str, package: &str, found: &Found) -> (String, String) {
                     dps.join(", "),
                     indent(&body)
                 );
-            }
-        }
-        // Its operators' traits: the first operator of each.
-        for f in found.funcs.iter().filter(|f| f.class.as_deref() == Some(name.as_str())) {
-            let Some(o) = &f.op else { continue };
-            let Some(tr) = o.tr else { continue };
-            let method = op_method(&o.sym, f.params.len() + 1).map_or("", |m| m.0);
-            if f.name != method {
-                continue;
-            }
-            match (tr, f.params.first()) {
-                ("Ord", _) => {
-                    let _ = write!(traits, "Ord, ");
-                    let _ = write!(
-                        extra,
-                        "    /// C++'s `<`, both ways.\n    pub override fun compare(other: {name}): Int = if {method}(other) then -1 else if other.{method}(self) then 1 else 0\n\n"
-                    );
-                }
-                (_, None) => {
-                    let _ = write!(traits, "{tr}<{}>, ", f.ret.dovy());
-                }
-                (_, Some((_, t))) if param_type(t, found) == t.dovy() => {
-                    let _ = write!(traits, "{tr}<{}, {}>, ", t.dovy(), f.ret.dovy());
-                }
-                _ => {}
             }
         }
         // A class C++ may take (`std::unique_ptr`): closed once it did.
@@ -3030,8 +2986,8 @@ mod tests {
         assert!(ty_of("std::map<Rect, int>", &idx, true).is_err());
         assert_eq!(Index { ns: "geo::".into(), ..idx.clone() }.class("Rect"), Some("Rect".into()));
         assert_eq!(namespace_of("geo::inner::Box<a::B>"), "geo::inner::");
-        assert_eq!(op_method("+", 2), Ok(("add", Some("Add"))));
-        assert_eq!(op_method("-", 1), Ok(("neg", Some("Neg"))));
+        assert_eq!(op_method("+", 2), Ok("add"));
+        assert_eq!(op_method("-", 1), Ok("neg"));
         assert!(op_method("+=", 2).is_err() && op_method("bool", 1).is_err());
         assert_eq!(instance_name("Box", &["int".into()]), "BoxInt");
         assert_eq!(instance_name("Pair", &["std::string".into(), "double".into()]), "PairStringDouble");

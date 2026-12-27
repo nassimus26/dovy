@@ -54,6 +54,9 @@ pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int
     // as a context key does. Any other generic `shared class` is safe to
     // share only when its fields are, with the types it is given.
     pub var trusted: Bool = false
+    // A Go handle's class, which stays on one fiber though it is written
+    // `shared class` (chapter 15.11, gohandles.dovy).
+    pub var confined: Bool = false
     // An `open class`, which other classes may extend.
     pub var open: Bool = false
     // The superclass, with the type's own parameters in its arguments.
@@ -296,6 +299,10 @@ pub class Program {
     // The prelude's `Tuple2` to `Tuple8`, and `CFunction` (-1 when absent).
     pub var tuples: List<Int> = []
     pub var cfunction: Int = -1
+    // The `@Foreign` functions declared `writes = false`: they write no
+    // memory of Dovy's and call nothing back, so a recorded run holds
+    // their result (chapter 33.4).
+    pub var foreignReads: Set<Int> = []
     pub var problems: List<Problem> = []
     // What is allowed but likely a mistake, in the order found.
     pub var warnings: List<Problem> = []

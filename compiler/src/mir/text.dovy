@@ -360,6 +360,10 @@ pub fun readMir(text: String): Program {
                 t.parent = optional(w[7])
                 var i = 8
                 while i < w.count {
+                    if w[i] == "seen" {
+                        t.seen = true
+                        break
+                    }
                     let n = number(after(w[i], 1))
                     t.methods.add(if w[i].startsWith("f") then TableEntry.Func(n) else TableEntry.VTable(n))
                     i += 1
@@ -734,6 +738,9 @@ pub fun writeMir(program: Program): String {
                 TableEntry.VTable(v) -> " v$v"
             })
         }
+        if t.seen {
+            out.append(" seen")
+        }
         out.append("\n")
     }
     for t in program.tags {
@@ -940,6 +947,9 @@ pub fun programSkeleton(program: Program, funcs: List<String>): String {
     var out = StringBuilder()
     let entry = program.entry
     out.append("ptr ${program.ptrBytes}\nglobals ${program.globals}\nentry ${if entry != null then funcs[entry] else "-"}\n")
+    if program.recorded {
+        out.append("recorded\n")
+    }
     for f in program.files {
         out.append("file ${f.display} ${f.path}\n")
     }
@@ -973,6 +983,9 @@ pub fun programSkeleton(program: Program, funcs: List<String>): String {
                 TableEntry.Func(f) -> " f${funcs[f]}"
                 TableEntry.VTable(v) -> " v$v"
             })
+        }
+        if t.seen {
+            out.append(" seen")
         }
         out.append("\n")
     }

@@ -40,7 +40,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261226tabs">
+<link rel="stylesheet" href="style.css?v=20261227code">
 <link rel="stylesheet" href="ecosystem.css?v=20261218d6">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
@@ -122,7 +122,7 @@
       </div>
       <h3>Concepts</h3>
       <div class="cards three">
-        <a class="card" href="dovy-db/data-models.html"><strong>Data models</strong><span>Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all.</span></a>
+        <a class="card" href="dovy-db/data-models.html"><strong>Data models</strong><span>Tables, documents, vectors, graphs and time series live in the same database.</span></a>
         <a class="card" href="dovy-db/full-text-search.html"><strong>Full-text search</strong><span>dovydb_search (db/search) finds documents by their words.</span></a>
         <a class="card" href="dovy-db/geospatial.html"><strong>Geospatial data</strong><span>dovydb_geo (db/geo) keeps places and geometries, in Dovy and in SQL.</span></a>
         <a class="card" href="dovy-db/transactions.html"><strong>Transactions</strong><span>Every read and write runs in a transaction.</span></a>
@@ -137,10 +137,10 @@
         <a class="card" href="dovy-db/reactive.html"><strong>Reactive API</strong><span>Dovy-DB pushes what changes to the programs that read it.</span></a>
         <a class="card" href="dovy-db/history.html"><strong>History</strong><span>Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when.</span></a>
         <a class="card" href="dovy-db/backup-and-restore.html"><strong>Backup and restore</strong><span>Backups are taken while the database runs, without stopping writers.</span></a>
-        <a class="card" href="dovy-db/security.html"><strong>Security: encryption at rest</strong><span>Blind indexes.</span></a>
-        <a class="card" href="dovy-db/replication.html"><strong>Replication and distribution</strong><span>How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority holds them every replica applies them in log order (Database.applyWrites).</span></a>
+        <a class="card" href="dovy-db/security.html"><strong>Security: encryption at rest</strong><span>Data can be encrypted on the disk: a whole database, a table, or one field.</span></a>
+        <a class="card" href="dovy-db/replication.html"><strong>Replication and distribution</strong><span>Each change is copied to several machines.</span></a>
         <a class="card" href="dovy-db/sharing-tables-between-services.html"><strong>Sharing a table between services</strong><span>One service owns a table.</span></a>
-        <a class="card" href="dovy-db/cross-database-replication.html"><strong>Replicating between databases</strong><span>A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service.</span></a>
+        <a class="card" href="dovy-db/cross-database-replication.html"><strong>Replicating between databases</strong><span>One service often needs data that another service owns.</span></a>
         <a class="card" href="dovy-db/clusters.html"><strong>Clusters</strong><span>A Dovy-DB cluster keeps one database on several nodes.</span></a>
         <a class="card" href="dovy-db/operations.html"><strong>Operations</strong><span>What there is to set, watch and plan for when Dovy-DB runs for real, on one node or a cluster.</span></a>
       </div>
@@ -173,7 +173,7 @@
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261226dove17" defer></script>
+<script src="common.js?v=20261227code" defer></script>
 <script src="suite.js?v=20261224a" defer></script>
 </body>
 </html>

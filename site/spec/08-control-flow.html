@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>8. Control flow and pattern matching · Dovy specification</title>
-<meta name="description" content="Everything in this chapter is Locked.">
+<meta name="description" content="if, match with patterns, loops, cleanup with use, and sequences made one element at a time.">
 <link rel="canonical" href="https://dovy.cc/spec/08-control-flow.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/08-control-flow.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="8. Control flow and pattern matching · Dovy specification">
-<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:description" content="if, match with patterns, loops, cleanup with use, and sequences made one element at a time.">
 <meta property="og:url" content="https://dovy.cc/spec/08-control-flow.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "8. Control flow and pattern matching",
-  "description": "Everything in this chapter is Locked.",
+  "description": "if, match with patterns, loops, cleanup with use, and sequences made one element at a time.",
   "url": "https://dovy.cc/spec/08-control-flow.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -132,7 +133,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>8. Control flow and pattern matching</h1>
-<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+<p class="hero-lead"><code>if</code>, <code>match</code> with patterns, loops, cleanup with <code>use</code>, and sequences made one element at a time.</p>
 </header>
 <h2 id="81-if">8.1 <code>if</code></h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">if user.isAdmin {
@@ -149,7 +150,7 @@ if name == null then return</code></pre></div>
 <li>The condition is a <code>Bool</code>. There are no parentheses around it.</li>
 <li>The body is a block, or <code>then</code> followed by a single expression (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q1">Q1</a>).</li>
 <li>Used as an expression, <code>if</code> needs an <code>else</code>.</li>
-<li>Its type joins the types of the two branches. An empty <code>[]</code> or <code>[:]</code> in one branch takes the type of the other, so <code>if done then [] else pending</code> needs no written type (<code>run/empty_branch_literals.dovy</code>).</li>
+<li>Its type joins the types of the two branches. An empty <code>[]</code> or <code>[:]</code> in one branch takes the type of the other, so <code>if done then [] else pending</code> needs no written type.</li>
 </ul>
 <p>A condition may test and destructure with <code>is</code>. The bindings are in scope in the body:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">if response is Ok(body) {
@@ -160,6 +161,33 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
     warn("large circle")
 }</code></pre></div>
 <h2 id="82-match">8.2 <code>match</code></h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Shape {
+    Circle(radius: Int)
+    Rect(width: Int, height: Int)
+    Empty
+}
+
+fun describe(shape: Shape): String = match shape {
+    Circle(r) if r &gt; 100 -&gt; "huge circle"
+    Circle(r)            -&gt; "circle of radius $r"
+    Rect(w, h)           -&gt; "rectangle $w by $h"
+    Empty                -&gt; "nothing"
+}
+
+fun main() {
+    print(describe(Circle(5)))
+    print(describe(Circle(500)))
+    print(describe(Rect(2, 3)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+circle of radius 5
+huge circle
+rectangle 2 by 3</div></div>
+<ul>
+<li>The arms are tried from top to bottom, and the first that matches is taken.</li>
+<li><strong>Every case must be covered.</strong> Add a variant to an enum, and the compiler shows each <code>match</code> to update.</li>
+<li>For types with too many values, such as text, end with <code>else -&gt;</code>.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let description = match shape {
     Circle(r) if r &gt; 100 -&gt; "huge circle"
     Circle(r)            -&gt; "circle of radius $r"
@@ -173,6 +201,7 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
 <li>An arm that can never match is an error. It is almost always a typo or an arm placed after a broader one.</li>
 <li>Adding a variant to an enum makes every non-exhaustive <code>match</code> on it a compile error, which is how the compiler finds the code to update.</li>
 </ul>
+</details>
 <h3 id="match-without-a-subject"><code>match</code> without a subject</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let fee = match {
     total &gt; 1000      -&gt; 0
@@ -181,6 +210,30 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
 }</code></pre></div>
 <p>Each arm is a <code>Bool</code> condition, tried top to bottom. An <code>else</code> arm is required. This replaces chains of <code>else if</code> that compute a value.</p>
 <h3 id="patterns">Patterns</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun describe(n: Int): String = match n {
+    0          -&gt; "zero"
+    1..9       -&gt; "one digit"
+    10 | 20    -&gt; "ten or twenty"
+    x if x &lt; 0 -&gt; "negative"
+    else       -&gt; "something else"
+}
+
+fun main() {
+    for n in [0, 7, 20, -3, 99] {
+        print("$n: ${describe(n)}")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+0: zero
+7: one digit
+20: ten or twenty
+-3: negative
+99: something else</div></div>
+<ul>
+<li>A lowercase name takes the value; an uppercase one names a type, a variant or a constant.</li>
+<li>Patterns nest: <code>Ok(Point(x, 0))</code>, <code>[first, ...rest]</code>.</li>
+<li><code>a | b</code> matches either, and <code>1..9</code> a range.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match value {
     0                       -&gt; "zero"                      // literal
     1..9                    -&gt; "one digit"                 // range
@@ -207,30 +260,28 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
 <li>A range pattern may be open at either end, and a bound is a literal or the name of a <code>const</code>: <code>..&lt;0</code>, <code>1..</code>, <code>0..&lt;LIMIT</code>.<details class="more"><summary>Read more</summary>
 <p>Ranges count toward exhaustiveness: <code>..&lt;0</code>, <code>0</code> and <code>1..</code> cover every <code>Int</code>. Status: implemented, open ends and <code>const</code> bounds included, and ranges count toward exhaustiveness and unreachable arms.</p>
 </details></li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
 <li>A <code>const</code> used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so <code>match n { LIMIT -&gt; ... }</code> behaves like <code>match n { 10 -&gt; ... }</code>.<details class="more"><summary>Read more</summary>
 <p>Its value must be a number, character, <code>Bool</code> or string of the type matched; a constant of any other type is a compile error that suggests a guard (<code>p if p == ORIGIN</code>). An arm repeating a constant's value, written either way, is reported as never matching.</p>
 <p>Status: implemented.</p>
 </details></li>
 <li>A named class pattern such as <code>Node(v, rest)</code> works without <code>@Data</code>. The tuple pattern <code>(v, rest)</code> on a class requires <code>@Data</code> (2.7).<details class="more"><summary>Read more</summary>
 <p>A named pattern uses the fields the constructor’s header declares, in their order or by name: <code>User(name, 36)</code>, <code>Node(v, rest)</code>, <code>Pair(first = 1)</code>. A field the code here cannot see is a compile error unless the pattern is <code>_</code>.</p>
-<p>A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (<code>run/class_patterns.dovy</code>).</p>
+<p>A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied.</p>
 </details></li>
 <li>Patterns nest: <code>Ok(Point(x, 0))</code>, <code>[Circle(r), ...rest]</code>.</li>
-<li>Status: literal, range, binding, variant, value, class, tuple, <code>null</code> and type-test (<code>is T</code>, <code>u is T</code>) and list patterns (<code>[]</code>, <code>[x]</code>, <code>[first, ...rest]</code>, <code>[..., last]</code>, <code>[a, ...middle, z]</code>) are implemented.<details class="more"><summary>Read more</summary>
-<p>List patterns count toward exhaustiveness by length, so <code>[]</code> and <code>[head, ...tail]</code> cover every list.</p>
-<p>A <code>...rest</code> binding may be read in the arm's guard, and bound in every alternative of <code>|</code> when each leaves out as many elements before and after it: <code>["a", ...rest] | ["b", ...rest]</code>.</p>
-</details></li>
 <li>All alternatives in <code>a | b</code> must bind the same names with the same types.</li>
 <li>A guard <code>if cond</code> may use the names the pattern binds.</li>
-<li>The value of a <code>match</code> joins the types of its arms. An arm that is an empty <code>[]</code> or <code>[:]</code> takes the type of the other arms, so <code>match n { 0 -&gt; [], _ -&gt; [n, n] }</code> needs no written type (<code>run/empty_branch_literals.dovy</code>).</li>
+<li>The value of a <code>match</code> joins the types of its arms. An arm that is an empty <code>[]</code> or <code>[:]</code> takes the type of the other arms, so <code>match n { 0 -&gt; [], _ -&gt; [n, n] }</code> needs no written type.</li>
 </ul>
 <p>Patterns are also used in <code>let</code>, in <code>for</code> and after <code>is</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let (q, r) = divmod(a, b)
 for (key, value) in map { ... }
 if event is KeyPress(key = Enter) { submit() }</code></pre></div>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: literal, range, binding, variant, value, class, tuple, <code>null</code> and type-test (<code>is T</code>, <code>u is T</code>) and list patterns (<code>[]</code>, <code>[x]</code>, <code>[first, ...rest]</code>, <code>[..., last]</code>, <code>[a, ...middle, z]</code>) are implemented.</p>
+<p>List patterns count toward exhaustiveness by length, so <code>[]</code> and <code>[head, ...tail]</code> cover every list.</p>
+<p>A <code>...rest</code> binding may be read in the arm's guard, and bound in every alternative of <code>|</code> when each leaves out as many elements before and after it: <code>["a", ...rest] | ["b", ...rest]</code>.</p>
 </details>
 <h2 id="83-loops">8.3 Loops</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">for user in users { ... }
@@ -273,7 +324,7 @@ let pages = ids.tryParMap(limit = 8) { fetch(it) }?   // 8 at a time; the first 
 <p><code>break</code> and <code>continue</code> apply to the innermost loop, or to the loop whose label they name.</p>
 <details class="more"><summary>Read more</summary>
 <p>A label is written before <code>for</code> or <code>while</code> (<code>search: for ...</code>); a loop inside a loop with a label cannot reuse it, and naming a label no loop around the <code>break</code> or <code>continue</code> has is a compile error that lists the labels in reach.</p>
-<p>A label does not reach into a lambda: inside one, <code>break</code> and <code>continue</code> are about the lambda's own loops. Status: implemented (<code>run/labelled_loops.dovy</code>, <code>errors/labelled_loops.dovy</code>), compile-time code included.</p>
+<p>A label does not reach into a lambda: inside one, <code>break</code> and <code>continue</code> are about the lambda's own loops. Status: implemented, compile-time code included.</p>
 </details>
 <h2 id="84-return">8.4 <code>return</code></h2>
 <p><code>return</code> leaves the enclosing function, or the enclosing lambda if there is one. <code>return</code> with no value returns <code>Unit</code>. <code>return</code>, <code>break</code>, <code>continue</code> and <code>fail(...)</code> are expressions of type <code>Never</code>, so they may appear on the right of <code>??</code>, in an <code>if ... then</code> and in a <code>match</code> arm.</p>
@@ -290,8 +341,23 @@ use lock = mutex.lock()</code></pre></div>
     }
 }
 
+fun main() {
+    print(fibonacci().take(10).toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]</div></div>
+<p><code>seq { ... }</code> makes elements one at a time: each <code>yield(x)</code> gives one, then waits until the next is asked for. The block can read a file or a database, so pages of results become an ordinary loop:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun fibonacci(): Seq&lt;Int&gt; = seq {
+    var (a, b) = (0, 1)
+    while true {
+        yield(a)
+        (a, b) = (b, a + b)
+    }
+}
+
 fibonacci().take(10).toList()</code></pre></div>
-<p><code>seq { ... }</code> builds a lazy <code>Seq&lt;T&gt;</code>, or a <code>Seq&lt;T, E&gt;</code> when it uses <code>?</code> on a <code>Result</code> (<a href="28-collections-and-streams.html#286-sequences-lazy-pull-based-streams">28.6</a>). Each <code>yield(x)</code> produces one element and suspends until the next is requested. The compiler turns the block into a state machine, so a sequence costs no fiber and no allocation per element.</p>
+<details class="deep"><summary>Read more</summary>
+<p><code>seq { ... }</code> builds a lazy <code>Seq&lt;T&gt;</code>, or a <code>Seq&lt;T, E&gt;</code> when it uses <code>?</code> on a <code>Result</code> (<a href="28-collections-and-streams.html#286-sequences-lazy-pull-based-streams">28.6</a>). Each <code>yield(x)</code> produces one element and suspends until the next is requested.</p>
+<p>The compiler turns the block into a state machine, so a sequence costs no fiber and no allocation per element.</p>
 <p>A <code>seq</code> block may call functions that park, such as reading a socket or querying a database. The consumer's fiber parks with it, so a paged API or a stream of rows is an ordinary <code>Seq</code> read with <code>for</code>, with no separate asynchronous stream type:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun allCustomers(api: CrmApi) = seq {
     var page = api.customers(page = 1)?
@@ -300,6 +366,7 @@ fibonacci().take(10).toList()</code></pre></div>
         page = api.customers(page = page.next ?? break)?
     }
 }</code></pre></div>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>seq { ... }</code> blocks are in:</p>
 <ul>
@@ -308,7 +375,7 @@ fibonacci().take(10).toList()</code></pre></div>
 <li>under an expected <code>Seq&lt;T, E&gt;</code> the block's value is a <code>Result&lt;Unit, E&gt;</code> (a block that ends without a value ends with <code>Ok(())</code>), and an <code>Err</code>, by <code>?</code> or returned, ends the sequence.</li>
 </ul>
 <p>Without a written type, as in <code>allCustomers</code> above, the elements have the type all the yielded values fit, and the error the type of the errors its <code>?</code>s return (<code>Never</code> without one); a block that yields nothing needs its type written.</p>
-<p>The block runs as a producer task that parks between elements, not yet as a state machine, so it captures what an <code>async</code> block may capture: no <code>var</code> of the enclosing function, and only values safe to share (<code>run/seq.dovy</code>, <code>errors/seq_blocks.dovy</code>).</p>
+<p>The block runs as a producer task that parks between elements, not yet as a state machine, so it captures what an <code>async</code> block may capture: no <code>var</code> of the enclosing function, and only values safe to share.</p>
 <p>(<code>run/seq_inferred.dovy</code>).</p>
 <p>Collection pipelines are eager by default, and release builds fuse them into one loop. <code>list.lazy()</code> gives a <code>Seq</code> whose <code>map</code> and <code>filter</code> run element by element. Concurrent stages, push-based streams, parallel pipelines and I/O streams are in <a href="28-collections-and-streams.html">chapter 28</a>.</p>
 </details>

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Data science libraries · Dovy documentation</title>
-<meta name="description" content="Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under python. that wra…">
+<meta name="description" content="Use the usual data libraries from Dovy, with types: dataframes, charts, notebooks, SciPy, Hugging Face, ONNX and OpenCV.">
 <link rel="canonical" href="https://dovy.cc/docs/23-data-science-libraries.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/23-data-science-libraries.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Data science libraries · Dovy documentation">
-<meta property="og:description" content="Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under python. that wra…">
+<meta property="og:description" content="Use the usual data libraries from Dovy, with types: dataframes, charts, notebooks, SciPy, Hugging Face, ONNX and OpenCV.">
 <meta property="og:url" content="https://dovy.cc/docs/23-data-science-libraries.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Data science libraries",
-  "description": "Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under python. that wra…",
+  "description": "Use the usual data libraries from Dovy, with types: dataframes, charts, notebooks, SciPy, Hugging Face, ONNX and OpenCV.",
   "url": "https://dovy.cc/docs/23-data-science-libraries.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,8 +126,14 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Data science libraries</h1>
-<p class="hero-lead">Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under <code>python.</code> that wraps the library through the Python bridge of the <a href="15-interoperability.html">interoperability guide</a>, with arrays lent between Dovy and NumPy without a copy. The table below is the list of what is bound today, and is kept up to date as each binding lands.</p>
+<p class="hero-lead">Use the usual data libraries from Dovy, with types: dataframes, charts, notebooks, SciPy, Hugging Face, ONNX and OpenCV.</p>
 </header>
+<p>They run through Python, and the arrays are shared with NumPy without being copied.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV.</p>
+<p>Each binding is a package under <code>python.</code> that wraps the library through the Python bridge of the <a href="15-interoperability.html">interoperability guide</a>, with arrays lent between Dovy and NumPy without a copy.</p>
+<p>The table below is the list of what is bound today, and is kept up to date as each binding lands.</p>
+</details>
 <h2 id="what-is-bound">What is bound</h2>
 <div class="table"><table>
 <tr><th>Library</th><th>Dovy package</th><th>What is typed</th><th>Status</th></tr>
@@ -136,6 +142,10 @@
 <tr><td>Polars</td><td><code>python.polars</code></td><td><code>DataFrame</code>, <code>LazyFrame</code>, <code>Series</code> and expressions (<code>col</code>, <code>lit</code>, <code>ifElse</code>) with Dovy's operators; lazy queries over CSV and Parquet scans</td><td>✅ Bound and tested</td></tr>
 <tr><td>matplotlib</td><td><code>python.matplotlib</code></td><td><code>Figure</code> and <code>Axes</code>: lines, scatter, bars, histograms, box plots, images; saved as PNG, SVG or PDF, shown in notebooks</td><td>✅ Bound and tested</td></tr>
 <tr><td>Jupyter</td><td><code>dovy jupyter</code>, <code>jupyter</code></td><td>A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from <code>dovy lsp</code></td><td>✅ Working: cells run once, in one process kept between them (macOS, Linux)</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Library</th><th>Dovy package</th><th>What is typed</th><th>Status</th></tr>
 <tr><td>SciPy</td><td><code>python.scipy</code></td><td><code>optimize</code> (with Dovy closures as objectives, models and integrands), <code>stats</code>, <code>sparse</code>, <code>signal</code>, <code>integrate</code></td><td>✅ Bound and tested</td></tr>
 <tr><td>XGBoost</td><td><code>python.xgboost</code>, and <code>xgboost</code> over its C API</td><td><code>Matrix</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading; the <code>xgboost</code> package does the same with no Python</td><td>✅ Bound and tested</td></tr>
 <tr><td>LightGBM</td><td><code>python.lightgbm</code>, and <code>lightgbm</code> over its C API</td><td><code>Dataset</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading; the <code>lightgbm</code> package does the same with no Python</td><td>✅ Bound and tested</td></tr>
@@ -146,12 +156,11 @@
 <tr><td>scikit-learn itself</td><td><code>python.sklearn</code></td><td>Estimators made by typed functions with scikit-learn's defaults (<code>logisticRegression(alpha, maxIter)</code>, <code>randomForestClassifier(trees, maxDepth, seed)</code>, ...): <code>Regressor</code>, <code>Classifier</code>, <code>Clusterer</code> and <code>Transformer</code>, pipelines, <code>trainTestSplit</code>, <code>crossValScore</code>, metrics</td><td>✅ Bound and tested</td></tr>
 </table></div>
 <p>XGBoost, LightGBM and ONNX Runtime are also bound through their C APIs, as the Kafka client binds librdkafka: the <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages of this repository (<code>packages/</code>), so a model trained in a notebook runs in a Dovy binary with no Python (<a href="#serving-models-with-no-python">Serving models with no Python</a>).</p>
-<details class="more"><summary>Read more</summary>
 <p>Next: a Jupyter kernel that keeps one running process instead of running earlier cells again (see <a href="#notebooks">Notebooks</a>), and Hugging Face pipelines tested against a model with PyTorch.</p>
 </details>
 <h2 id="installing-the-libraries">Installing the libraries</h2>
 <p>Each binding uses the library from the project's <code>[python-dependencies]</code> (12.11), which <code>dovy</code> installs into the project's own environment:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[python-dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[python-dependencies]
 numpy = "&gt;=2.0"
 pandas = "&gt;=2.2"
 polars = "&gt;=1.0"
@@ -187,7 +196,7 @@ fun main() {
         .collect()
     print(sizes.ok()?.col("size").toStrings())
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[30, 40]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">[30, 40]
 [[city: Paris, avg: 11, n: 5], [city: Lyon, avg: 8, n: 5], [city: Nice, avg: 20, n: 7]]
 [small, small, big]</code></pre></div>
 <p>pandas reads the same way: <code>df.filter(df.col("temp").gt(10.0) &amp; df.col("city").ne("Nice"))</code>, <code>df.groupBy(["city"]).agg(["temp": "mean", "sold": "sum"])</code>, <code>df.withColumn("revenue", df.col("sold") * 2.5)</code>, <code>df.query("sold &gt; 2")</code>, and <code>pandas.readCsv(path)</code>, which returns a <code>Result</code>.</p>
@@ -210,6 +219,9 @@ fun main() {
 <ul>
 <li>Imports are gathered at the top, and each is kept once.</li>
 <li>Declarations (functions, types, constants) are kept by name: declaring <code>fun f</code> again in a later cell replaces it for the cells after. A value whose type is declared again is let go, with a note.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li>A value bound at the top of a cell stays, and a <code>var</code> is one variable for every cell and closure that names it. A cell may bind a name again.</li>
 <li>A resource opened with <code>use</code> stays open until its name is bound again, and a task started in <code>TaskScope.root</code> keeps running between cells.</li>
 <li>The value of a cell's last expression is shown under it: a figure as SVG, a pandas or Polars frame as a table, an OpenCV image as a PNG, anything else as text. A type of your own gets a look of its own by implementing <code>jupyter.Rich</code>, with <code>jupyter.html</code>, <code>markdown</code>, <code>svg</code> or <code>png</code>.</li>
@@ -219,6 +231,7 @@ fun main() {
 <p>While a cell is written, the kernel answers Jupyter's completion and inspection requests (Tab and Shift-Tab) from <code>dovy lsp</code>, run for as long as the kernel lives, over the kept cells and the cell as typed (<code>dovy jupyter compose</code> places it after them): members after <code>.</code>, names in scope, signatures and the types of values.</p>
 <p>This holds on macOS and on Linux with glibc. On Windows and on Linux with musl the kernel runs the cells before the new one again with their output hidden, so a cell that writes a file or draws random numbers does so again at each later cell.</p>
 <p>The <a href="../tutorials/17-notebooks.html">notebook tutorial</a> goes through a session, cell by cell.</p>
+</details>
 <h2 id="scipy">SciPy</h2>
 <p>Objectives, models and integrands are Dovy closures. SciPy calls them through one C callback that finds the closure in the calling fiber's context, so a closure may capture what it needs and runs as compiled Dovy:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.scipy
