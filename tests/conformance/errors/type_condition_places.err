@@ -138,13 +138,6 @@ error: this is never a `Pair`: its count is from 0 to 1 or at least 3
    |                    ^^
    |
 help: a `Pair` meets `it.count == 2`
-error: this is never a `Pair`: its count is at least 3
-  --> type_condition_places.dovy:73:20
-   |
-73 |         print(both(xs))
-   |                    ^^
-   |
-help: a `Pair` meets `it.count == 2`
 error: this is never an `Index`: it is 10
   --> type_condition_places.dovy:75:20
    |
@@ -166,4 +159,4 @@ error: this is never a `Pair`: its count is 3
    |                   ^^^^^^^^^
    |
 help: a `Pair` meets `it.count == 2`
-error: could not compile `type_condition_places`: 24 errors
+error: could not compile `type_condition_places`: 23 errors

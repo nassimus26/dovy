@@ -37,7 +37,7 @@ fun next(n: Int): Int requires n < 100 ensures result == n + 1 = n + 1
 
 fun firstOf(xs: List<Int>): Int requires xs.isNotEmpty = xs[0]
 
-fun said(what: String, n: Int): Int {
+internal fun said(what: String, n: Int): Int {
     print(what)
     return n
 }

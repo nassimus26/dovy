@@ -348,7 +348,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 32.3 Where facts come from | run/contract_divided.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_loops.dovy, run/type_condition_select.dovy, run/type_condition_sums.dovy, errors/type_condition_exits.dovy |
 | 32.4 Loops | none |
 | 32.5 When a fact is lost | run/type_condition_loops.dovy |
-| 32.6 Across functions: `requires` and `ensures` | run/contract_divided.dovy, run/contract_held.dovy, run/contract_lambda.dovy, run/contract_methods.dovy, run/contract_old.dovy, run/contract_places.dovy, run/contract_requires.dovy, run/contract_std.dovy, errors/contract_clause.dovy, errors/contract_methods.dovy, errors/contract_never.dovy, errors/contract_old.dovy |
+| 32.6 Across functions: `requires` and `ensures` | run/contract_divided.dovy, run/contract_held.dovy, run/contract_inferred.dovy, run/contract_lambda.dovy, run/contract_methods.dovy, run/contract_old.dovy, run/contract_places.dovy, run/contract_requires.dovy, run/contract_std.dovy, errors/contract_clause.dovy, errors/contract_methods.dovy, errors/contract_never.dovy, errors/contract_old.dovy |
 | 32.7 Opaque conditions | none |
 | 32.8 When a condition is not proved | run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/contract_never.dovy, errors/type_condition_sums.dovy |
 | 32.9 What is proved | run/type_condition_sums.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-190 of 379 sections named; 170 programs name no section.
+190 of 379 sections named; 174 programs name no section.
