@@ -27,7 +27,17 @@ listing.dovy
     49  proved   between(xs, 1, 3)                  4 <= xs.count (line 48)
     49  checked  between(xs, 1, 3) + between(xs...  needs between(xs, 1, 3) + between(xs, 0, n) <= 9223372036854775807; known: between(xs, 1, 3) == 2 (line 49), between(xs, 0, n) == n (line 49)
     49  checked  between(xs, 0, n)                  needs 0 <= from and from < to and to <= xs.count; known: 1 <= n (line 48), 4 <= xs.count (line 48)
-1 file: 21 conditions, 16 proved, 5 checked
+  Window.first
+    59  proved   items[0]                           1 <= items.count (line 59)
+  Window.here
+    60  checked  items[at]                          needs an index of the list
+  moved
+    66  proved   s.lo: Port                         1 <= s.lo (line 65), s.hi <= 100 (line 65), s.lo < s.hi (line 65)
+    68  checked  s.hi: Port                         needs 1 <= it and it <= 65535; known: s.hi <= 100 (line 65)
+    70  checked  one + two                          needs -9223372036854775808 <= one + two and one + two <= 9223372036854775807
+    70  checked  one + two + lowest(s.hi)           needs a result that fits the type
+    70  checked  s.hi: Port                         needs 1 <= it and it <= 65535
+1 file: 28 conditions, 18 proved, 10 checked
 $ dovy check listing.dovy --facts sort
 listing.dovy
   sort

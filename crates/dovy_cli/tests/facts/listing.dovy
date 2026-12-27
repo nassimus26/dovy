@@ -63,11 +63,13 @@ class Window(let size: Int, let items: List<Int>) {
 fun moved(a: Span, b: Span): Int {
     var s = a
     if 1 <= s.lo and s.lo < s.hi and s.hi <= 100 {
-        let one = open(s.lo)
+        let one = lowest(s.lo)
         s.lo = 0
-        let two = open(s.hi)
+        let two = lowest(s.hi)
         s = b
-        return one + two + open(s.hi)
+        return one + two + lowest(s.hi)
     }
     return 0
 }
+
+fun lowest(p: Port): Int = p
