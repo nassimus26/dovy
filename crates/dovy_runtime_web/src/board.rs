@@ -10,12 +10,13 @@
 //! The linker's script (`dovy_cli`: `board.rs`) gives the addresses.
 
 use crate::fiber;
-use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use core::ptr::null_mut;
 
 #[cfg_attr(target_arch = "arm", path = "cortex.rs")]
 #[cfg_attr(target_arch = "riscv32", path = "riscv.rs")]
 mod cpu;
+mod memory;
 
 use cpu::{LINES, SAVED, critical, guard, line_off, line_on, start_clock};
 pub use cpu::{may_wait, now, rest};
@@ -25,6 +26,8 @@ unsafe extern "C" {
     static __dovy_clock: u8;
     static __heap_end: u8;
     static __ram_end: u8;
+    /// How many interrupt lines the table holds, as the address of a symbol.
+    static __dovy_lines: u8;
     fn main(argc: i32, argv: usize) -> i32;
     /// The compiler's `ENTRY_SYMBOL`, which runs `fun main`.
     fn dovy_entry();
@@ -98,6 +101,7 @@ pub fn wall_now() -> i64 {
 extern "C" fn dovy_board_start() -> ! {
     // SAFETY: before anything else runs; the registers are the core's own.
     unsafe {
+        fiber::ready();
         start_clock();
         crate::dovy_web_init();
         let f = fiber::dovy_web_fiber() as *mut _;
@@ -111,7 +115,7 @@ extern "C" fn dovy_board_start() -> ! {
 
 /// The lines the program handles are on from the start.
 fn lines_on() {
-    for n in (0..LINES).filter(|n| served(*n)) {
+    for n in (0..&raw const __dovy_lines as usize).filter(|n| served(*n)) {
         line_on(n);
     }
 }
@@ -205,14 +209,15 @@ unsafe extern "C" {
     fn dovy_board_switch(from: *mut usize, to: usize, limit: usize);
 }
 
-/// The fibers that may go on, and the tasks to start (`true`), in turn.
-static mut TURNS: VecDeque<(usize, bool)> = VecDeque::new();
+/// The fibers that may go on, and the tasks to start (`true`), in turn: a
+/// `Vec`, whose code is a third of a `VecDeque`'s, for the few there are.
+static mut TURNS: Vec<(usize, bool)> = Vec::new();
 /// When `dovy_web_tick` is to be called; 0 for never.
 static mut ALARM: u64 = 0;
 /// Where the stack pointer of a task that is over goes.
 static mut OVER: usize = 0;
 
-fn turns() -> &'static mut VecDeque<(usize, bool)> {
+fn turns() -> &'static mut Vec<(usize, bool)> {
     // SAFETY: one thread, never held across a call, and no handler uses it.
     unsafe { &mut *(&raw mut TURNS) }
 }
@@ -228,11 +233,11 @@ pub fn park(fiber: usize) {
 }
 
 pub fn wake(fiber: usize, _soon: bool) {
-    turns().push_back((fiber, false));
+    turns().push((fiber, false));
 }
 
 pub fn start(fiber: usize) {
-    turns().push_back((fiber, true));
+    turns().push((fiber, true));
 }
 
 pub fn alarm(at: Option<u64>) {
@@ -256,7 +261,8 @@ fn others(from: usize, kept: *mut usize) {
                 fiber::dovy_web_enter(null_mut());
                 fiber::dovy_web_tick();
             }
-            match turns().pop_front() {
+            let next = if turns().is_empty() { None } else { Some(turns().remove(0)) };
+            match next {
                 Some((f, false)) if f == from => return,
                 Some((f, false)) => {
                     guard(fiber::stack_of(f));
@@ -360,10 +366,10 @@ fn asked(n: usize) {
 
 /// Whether the program has a function for the line `n`.
 fn served(n: usize) -> bool {
-    if n >= LINES {
+    if n >= &raw const __dovy_lines as usize {
         return false;
     }
-    // SAFETY: a constant table of `LINES` words, read past the optimizer, which
+    // SAFETY: a constant table of that many words, read past the optimizer, which
     // does not know what the linker puts there.
     unsafe {
         (&raw const dovy_board_lines).cast::<usize>().add(n).read_volatile() | 1

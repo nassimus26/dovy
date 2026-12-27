@@ -63,6 +63,8 @@ global_asm!(
     ".word 0",
     ".word dovy_board_fault_entry", // PendSV
     ".word dovy_board_tick",
+    // The lines come sixteen by sixteen, each group in a section of its own:
+    // the linker's script takes those the chip has.
     // A function of the program marked `@Interrupt(n)` is called
     // `dovy_board_irq_n`, and takes the place of what stands here for it.
     ".global dovy_board_lines",
@@ -74,9 +76,17 @@ global_asm!(
     ".word dovy_board_irq_\\n",
     ".endm",
     ".set line_number, 0",
-    ".rept {lines}",
+    ".macro group n",
+    ".section .vectors.\\n, \"a\"",
+    ".rept 16",
     "line %line_number",
     ".set line_number, line_number + 1",
+    ".endr",
+    ".endm",
+    ".set group_number, 0",
+    ".rept {lines} / 16",
+    "group %group_number",
+    ".set group_number, group_number + 1",
     ".endr",
     ".noaltmacro",
     ".section .text.dovy_board_unserved, \"ax\"",
@@ -241,8 +251,10 @@ pub fn now() -> u64 {
         }
         (ticks, left)
     });
-    let part = u64::from(per_tick() - 1 - left.min(per_tick() - 1));
-    ticks * 1_000_000 + part * 1_000_000 / u64::from(per_tick())
+    // In two steps, each within 32 bits: a division of 64 is 900 bytes.
+    let part = (per_tick() - 1 - left.min(per_tick() - 1)) * 1000;
+    let (micros, rest) = (part / per_tick(), part % per_tick());
+    ticks * 1_000_000 + u64::from(micros * 1000 + rest * 1000 / per_tick())
 }
 
 /// Count the milliseconds from now on.

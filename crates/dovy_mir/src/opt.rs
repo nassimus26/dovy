@@ -354,8 +354,10 @@ const LAMBDA_COPIES: usize = 20_000;
 /// short one is, and a long one (a sort, whose comparison is then compiled
 /// into it) while its copies stay few. Past that the backend decides: a
 /// program that called one of 1,100 statements 100 times took five minutes
-/// to build, all of it in the `main` they were copied into.
+/// to build, all of it in the `main` they were copied into. For a
+/// microcontroller, whose flash is small, the backend decides for each.
 pub fn lambda_inline(program: &mut crate::Program) {
+    let small = dovy_hir::facts::os() == "none";
     let mut calls = vec![0usize; program.functions.len()];
     for f in &program.functions {
         for s in f.blocks.iter().flat_map(|b| &b.stmts) {
@@ -367,8 +369,52 @@ pub fn lambda_inline(program: &mut crate::Program) {
     for (func, calls) in program.functions.iter_mut().zip(calls) {
         if func.inline == crate::Inline::Lambda {
             let size: usize = func.blocks.iter().map(|b| b.stmts.len() + 1).sum();
-            let few = size <= LAMBDA_SHORT || size * calls <= LAMBDA_COPIES;
+            let few = !small && (size <= LAMBDA_SHORT || size * calls <= LAMBDA_COPIES);
             func.inline = if few { crate::Inline::Always } else { crate::Inline::Default };
+        }
+    }
+}
+
+/// Leave out the polls at the entry of functions, for a microcontroller,
+/// where each is 14 bytes of a small flash. A fiber runs unbounded only
+/// round a loop, whose turns poll, or round a cycle of calls: a function
+/// that can be on one keeps its poll, and so does one that calls through a
+/// pointer, which every cycle that is not of direct calls goes through.
+pub fn entry_polls(program: &mut crate::Program) {
+    if dovy_hir::facts::os() != "none" {
+        return;
+    }
+    let count = program.functions.len();
+    let mut calls: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut keep = vec![false; count];
+    for (i, f) in program.functions.iter().enumerate() {
+        for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+            match &s.kind {
+                Stmt::Call { callee: Callee::Func(id), .. } => calls[i].push(id.0 as usize),
+                Stmt::Call { callee: Callee::Indirect(_), .. } => keep[i] = true,
+                _ => {}
+            }
+        }
+    }
+    // Take away, again and again, the functions that call none of those
+    // left: what stays calls a cycle or is on one.
+    let mut left: Vec<usize> = calls.iter().map(Vec::len).collect();
+    let mut callers: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (i, to) in calls.iter().enumerate() {
+        to.iter().for_each(|&t| callers[t].push(i));
+    }
+    let mut done: Vec<usize> = (0..count).filter(|&i| left[i] == 0).collect();
+    while let Some(i) = done.pop() {
+        for &c in &callers[i] {
+            left[c] -= 1;
+            if left[c] == 0 {
+                done.push(c);
+            }
+        }
+    }
+    for (i, f) in program.functions.iter_mut().enumerate() {
+        if left[i] == 0 && !keep[i] {
+            without_entry_poll(f);
         }
     }
 }
@@ -380,9 +426,12 @@ pub fn lambda_inline(program: &mut crate::Program) {
 /// a load and a branch in the caller's loop for every vector it read: a
 /// dot product's loop had seven for four multiply-adds.
 pub fn inlined_polls(func: &mut Function) {
-    if func.inline != crate::Inline::Always {
-        return;
+    if func.inline == crate::Inline::Always {
+        without_entry_poll(func);
     }
+}
+
+fn without_entry_poll(func: &mut Function) {
     let is_poll = |s: &Statement| matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. });
     if let Some(b) = func.blocks.first_mut()
         && let Some(at) = b.stmts.iter().position(is_poll)
