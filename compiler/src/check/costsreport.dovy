@@ -191,7 +191,7 @@ class CostReport(internal c: CostPass) {
             out.add("  no cost")
             return out
         }
-        let texts = src.tree.text.split("\n")
+        let texts = c.textAt(f).split("\n")
         var number = 0
         var width = 0
         var shown: Map<Int, String> = [:]

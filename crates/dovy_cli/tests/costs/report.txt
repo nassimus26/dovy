@@ -113,6 +113,17 @@ keyed (report.dovy:139)
   143  m["d"] = names.count      allocation if the buffer is full, grows with m.count
   145  print("$m $none")         allocation always: a new string
   total: 2 allocations always, 2 allocations if; nothing in a loop
+$ dovy check report.dovy --costs spots
+spots (report.dovy:150)
+  152  print(s)         see Spot.show
+  153  print(s.show())  see Spot.show
+  154  print([s])       allocation always: a list
+                        see Spot.show
+  total: 1 allocation always; nothing in a loop
+$ dovy check report.dovy --costs Spot.show
+Spot.show (report.dovy:148)
+  148  value Spot(x: Int, y: Int)  allocation always: a new string
+  total: 1 allocation always; nothing in a loop
 $ dovy check report.dovy --costs nope
 no function with a body is called `nope`
 $ dovy check report.dovy --costs append --counts

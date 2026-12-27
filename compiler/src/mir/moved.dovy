@@ -13,20 +13,24 @@
 // whatever path releases it later releases nothing. A variable that holds
 // several references, such as a `Map`, moves them together, and so does one
 // whose value says which it holds, such as a `Result`: the tests that count
-// them go with them.
+// them go with them. What a `match`, a `?` or a `??` takes out of such a
+// variable moves alone, when the rest is only let go of.
 
 const RETAIN_ONE = "dovy_rt_retain"
 const RETAIN_TEXT = "dovy_rt_retain_str"
 const RETAIN_TRAIT = "dovy_rt_retain_dyn"
+const RETAIN_WEAK = "dovy_rt_weak_retain"
 const RELEASE_ONE = "dovy_rt_release"
 const RELEASE_TEXT = "dovy_rt_release_str"
 const RELEASE_TRAIT = "dovy_rt_release_dyn"
 
 pub fun lastUses(program: Program, f: Function) {
+    nulls(f)
     let counts = f.blocks.any { b -> b.stmts.any { retainedBy(it.kind) != null } }
     if not counts {
         return
     }
+    settle(f)
     let seen = seenIn(f)
     var b = 0
     while b < f.blocks.count {
@@ -42,11 +46,135 @@ pub fun lastUses(program: Program, f: Function) {
     }
 }
 
+// Count nothing where the block itself wrote `null`, as in a `weak` field
+// that starts with none.
+fun nulls(f: Function) {
+    for block in f.blocks {
+        var i = 0
+        while i < block.stmts.count {
+            if countsNull(block, i) {
+                block.stmts.removeAt(i)
+            } else {
+                i += 1
+            }
+        }
+    }
+}
+
+// Whether statement `i` of the block counts a reference that is `null`.
+fun countsNull(block: Block, i: Int): Bool {
+    let o = match block.stmts[i].kind {
+        Stmt.Call(dest, Callee.Runtime(symbol), args) if dest == null and args.count == 1 and (symbol == RETAIN_ONE or symbol == RETAIN_TEXT or symbol == RETAIN_WEAK) -> args[0]
+        else -> return false
+    }
+    let p = match o {
+        Operand.Copy(p) -> p
+        else -> return isNull(o)
+    }
+    if p.deref {
+        return false
+    }
+    var k = i - 1
+    while k >= 0 and not mentions(block.stmts[k].kind, p.local) {
+        k -= 1
+    }
+    if k < 0 {
+        return false
+    }
+    return match block.stmts[k].kind {
+        Stmt.Assign(d, Rvalue.Use(v)) -> d == p and isNull(v)
+        else -> false
+    }
+}
+
+fun isNull(o: Operand): Bool = match o {
+    Operand.Const(Const.Int(v, _)) -> v == 0
+    else -> false
+}
+
+// Settle each test of a flag that its own block wrote, as in a `T?` made
+// from `null`, which holds nothing to count.
+fun settle(f: Function) {
+    var settled = false
+    for block in f.blocks {
+        match block.term {
+            Terminator.Branch(Operand.Copy(cond), yes, no) -> {
+                if cond.deref {
+                    continue
+                }
+                var k = block.stmts.count - 1
+                while k >= 0 and not mentions(block.stmts[k].kind, cond.local) {
+                    k -= 1
+                }
+                if k < 0 {
+                    continue
+                }
+                match block.stmts[k].kind {
+                    Stmt.Assign(d, Rvalue.Use(Operand.Const(Const.Int(v, _)))) if d == cond -> {
+                        block.term = Terminator.Goto(if v == 0 then no else yes)
+                        settled = true
+                    }
+                    else -> {}
+                }
+            }
+            else -> {}
+        }
+    }
+    if not settled {
+        return
+    }
+    // What only the other answer led to counts nothing.
+    var reached: Set<Int> = Set()
+    var queue = [0]
+    while true {
+        let b = queue.removeLast() ?? break
+        if not reached.add(b) {
+            continue
+        }
+        let block = f.blocks[b]
+        let h = block.unwind
+        if h != null {
+            queue.add(h)
+        }
+        for s in block.stmts {
+            let u = s.unwind
+            if u != null {
+                queue.add(u)
+            }
+        }
+        match block.term {
+            Terminator.Goto(t) -> queue.add(t)
+            Terminator.Branch(_, yes, no) -> {
+                queue.add(yes)
+                queue.add(no)
+            }
+            else -> {}
+        }
+    }
+    for (b, block) in f.blocks.indexed() {
+        if not reached.contains(b) {
+            block.stmts = []
+            block.term = Terminator.Unreachable
+        }
+    }
+}
+
+// Whether a statement reads or sets the local `l`.
+fun mentions(s: Stmt, l: Int): Bool {
+    let set = setBy(s)
+    return (set != null and set.local == l) or readBy(s).contains(l)
+}
+
 // Whether what is counted from statement `i` of block `b` on, if anything
 // is, became a move.
 fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bool {
-    let l = firstCounted(f.blocks[b], i)
-    if l < 0 or seen.addressed.contains(l) or f.retLocal == l or f.exn == l {
+    let named = firstCounted(f.blocks[b], i)
+    if named < 0 {
+        return false
+    }
+    let from = ownerOf(f, seen, named, b, i)
+    let l = from.local
+    if seen.addressed.contains(l) or f.retLocal == l or f.exn == l {
         return false
     }
     if f.params.contains(l) and not f.given.contains(l) {
@@ -57,10 +185,25 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
     if held.isEmpty or not owned {
         return false
     }
-    let group = groupAt(f, held, b, i, false) ?? return false
+    let whole = if named == l then groupAt(f, held, b, i, false) else null
+    var k = -1
+    if whole != null {
+        k = copiedAt(f.blocks[whole.block], whole.at, l, held)
+    }
+    var gone = held
+    var found = whole
+    if k < 0 {
+        let some = partAt(program, f, held, named, from, b, i) ?? return false
+        let alone = Group()
+        alone.block = b
+        alone.at = some.end
+        found = alone
+        k = some.copy
+        gone = some.gone
+    }
+    let group = found ?? return false
     let block = f.blocks[group.block]
-    let k = copiedAt(block, group.at, l, held)
-    if k < 0 or isReadAgain(f, seen, group.block, k + 1, l, held) {
+    if isReadAgain(f, seen, group.block, k + 1, named, l, held) {
         return false
     }
     for a in aliasesOf(f, l, group.block, k) {
@@ -70,7 +213,7 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
     }
     let loc = block.stmts[k].loc
     var emptied: List<Place> = []
-    for h in held {
+    for h in gone {
         if not emptied.contains(h.place) {
             emptied.add(h.place)
         }
@@ -103,6 +246,69 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
         f.blocks[x].term = Terminator.Unreachable
     }
     return true
+}
+
+// Some of what an owner holds, retained and then copied to a new owner.
+class Part(internal let end: Int, internal let copy: Int, internal let gone: List<HeldRef>)
+
+// Such a part, retained from statement `i` of block `b` on: where the
+// statements that retain it end, the one that copies it and the references
+// that go. `named` is the owner, or a local that was given what is at
+// `from` in it.
+fun partAt(program: Program, f: Function, held: List<HeldRef>, named: Int, from: Place, b: Int, i: Int): Part? {
+    let stmts = f.blocks[b].stmts
+    var end = i
+    var gone: List<HeldRef> = []
+    var offsets: List<Int> = []
+    while end < stmts.count {
+        let p = retainedBy(stmts[end].kind) ?? break
+        if p.deref or p.local != named {
+            break
+        }
+        // Another variant may hold something else at the same place.
+        let dynamic = countsTrait(stmts[end].kind)
+        let h = held.find { it.place.offset == p.offset + from.offset and (it.table != null) == dynamic } ?? return null
+        gone.add(h)
+        offsets.add(p.offset)
+        end += 1
+    }
+    if gone.isEmpty {
+        return null
+    }
+    var k = end
+    while k < stmts.count {
+        let s = stmts[k]
+        if s.unwind != null {
+            return null
+        }
+        var to = -1
+        var read: Place? = null
+        match s.kind {
+            Stmt.Assign(dst, Rvalue.Use(Operand.Copy(src))) -> {
+                to = dst.local
+                read = src
+            }
+            Stmt.Copy(dst, src) -> {
+                to = dst.local
+                read = src
+            }
+            else -> {}
+        }
+        let src = read
+        if src != null and not src.deref and src.local == named and to != named and to != from.local {
+            let start = src.offset
+            let stop = start + program.sizeOf(src.ty)
+            let all = offsets.all { o -> o >= start and o + program.ptrBytes <= stop }
+            if all {
+                return Part(end, k, gone)
+            }
+        }
+        if mentions(s.kind, named) or mentions(s.kind, from.local) {
+            return null
+        }
+        k += 1
+    }
+    return null
 }
 
 // The local whose references may be counted from statement `i` on, or -1:
@@ -213,19 +419,26 @@ fun groupAt(f: Function, held: List<HeldRef>, from: Int, at: Int, release: Bool)
     return group
 }
 
-// Whether `l`, which holds the references at `held`, is read
-// again from there on, noting where for the error of `@NoCount`.
-fun isReadAgain(f: Function, seen: SeenLocals, b: Int, i: Int, l: Int, held: List<HeldRef>): Bool {
+// Whether `l`, which holds the references at `held`, is read again from
+// there on, noting where for the error of `@NoCount`, which is about
+// `named`.
+fun isReadAgain(f: Function, seen: SeenLocals, b: Int, i: Int, named: Int, l: Int, held: List<HeldRef>): Bool {
     let read = readAfter(f, seen, b, i, l, held)
-    let kept = f.kept[l]
+    let kept = f.kept[named]
     if kept != null {
-        f.kept[l] = Kept(kept.text, read)
+        f.kept[named] = Kept(kept.text, read)
     }
     return read != null
 }
 
 // The place a statement retains.
 fun retainedBy(s: Stmt): Place? = countedBy(s, RETAIN_ONE, RETAIN_TEXT, RETAIN_TRAIT)
+
+// Whether a statement retains a trait value.
+fun countsTrait(s: Stmt): Bool = match s {
+    Stmt.Call(dest, Callee.Runtime(symbol), args) -> symbol == RETAIN_TRAIT
+    else                                          -> false
+}
 
 // The place a statement releases.
 fun releasedBy(s: Stmt): Place? = countedBy(s, RELEASE_ONE, RELEASE_TEXT, RELEASE_TRAIT)
@@ -251,10 +464,100 @@ class SeenLocals {
     internal var addressed: Set<Int> = Set()
     // The locals that are only ever set and released.
     internal var dying: Set<Int> = Set()
+    // The locals given a part of another local, in one place only, and the
+    // block where they are.
+    internal var bound: Map<Int, (Place, Int)> = [:]
+    // The blocks that go to each block.
+    internal var before: List<List<Int>> = []
+}
+
+// Find the names a part of a local has, and what precedes each block.
+fun bindIn(seen: SeenLocals, f: Function) {
+    var sets: Map<Int, Int> = [:]
+    var before: List<List<Int>> = f.blocks.map { _ -> [] }
+    for (b, block) in f.blocks.indexed() {
+        for s in block.stmts {
+            var read: Place? = null
+            match s.kind {
+                // Emptied, as before it is first given a value.
+                Stmt.Assign(_, Rvalue.Use(Operand.Const(_))) -> continue
+                Stmt.Assign(_, Rvalue.Use(Operand.Copy(src))) -> {
+                    read = src
+                }
+                Stmt.Copy(_, src) -> {
+                    read = src
+                }
+                else -> {}
+            }
+            let dst = setBy(s.kind) ?? continue
+            if dst.deref {
+                continue
+            }
+            let x = dst.local
+            sets[x] = (sets[x] ?? 0) + 1
+            let src = read
+            if src != null and dst.offset == 0 and dst.ty == f.locals[x] and not src.deref and src.local != x {
+                seen.bound[x] = (src, b)
+            }
+        }
+        match block.term {
+            Terminator.Goto(t) -> before[t].add(b)
+            Terminator.Branch(_, yes, no) -> {
+                before[yes].add(b)
+                before[no].add(b)
+            }
+            else -> {}
+        }
+    }
+    for (x, n) in sets {
+        if n != 1 or f.params.contains(x) {
+            _ = seen.bound.remove(x)
+        }
+    }
+    seen.before = before
+}
+
+// Where the references that `x` names are owned: in the local it was given
+// a part of on every path to `(b, i)`, when it owns none itself.
+fun ownerOf(f: Function, seen: SeenLocals, x: Int, b: Int, i: Int): Place {
+    let own = localPlace(x, f.locals[x])
+    let owns = seen.owns.any { p -> not p.deref and p.local == x }
+    if owns {
+        return own
+    }
+    let (from, home) = seen.bound[x] ?? return own
+    var at = b
+    var end = i
+    // A loop is entered from two blocks at least.
+    while true {
+        let stmts = f.blocks[at].stmts
+        var k = end - 1
+        while k >= 0 {
+            let set = setBy(stmts[k].kind)
+            if set != null and not set.deref {
+                if set.local == x {
+                    return if at == home then from else own
+                }
+                // The owner has another value since.
+                if set.local == from.local {
+                    return own
+                }
+            }
+            k -= 1
+        }
+        let back = seen.before[at]
+        if back.count != 1 or back[0] == b {
+            return own
+        }
+        at = back[0]
+        end = f.blocks[at].stmts.count
+    }
+    return own
 }
 
 fun seenIn(f: Function): SeenLocals {
     let seen = SeenLocals()
+    bindIn(seen, f)
     var read: Set<Int> = Set()
     for p in f.params {
         read.add(p)
