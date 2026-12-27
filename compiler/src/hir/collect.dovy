@@ -1602,6 +1602,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var params: List<Param> = []
         // Positions and conditions, in pairs (32.2).
         var paramConds: List<Int> = []
+        // A condition is checked at the calls of a function the caller
+        // names: a top-level function with a body. A method, an operator,
+        // a member of a trait or a `@Foreign` function is reached in other
+        // ways (32.16).
+        let conditioned = kind == FuncKind.Free and tree.child(decl, Kind.FUN_BODY) >= 0 and not isForeignDecl(tree, decl)
         let outerSome = someParams
         let outerOpen = someOpen
         someParams = []
@@ -1664,7 +1669,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
             }
             var ty = ERROR
-            if typeAt >= 0 and (isInout or isLazy or variadic) {
+            if typeAt >= 0 and (isInout or isLazy or variadic or not conditioned) {
                 ty = self.resolveType(file, tree, typeAt, selfAdt)
             } else if typeAt >= 0 {
                 ty = self.resolveWithCond(file, tree, typeAt, selfAdt)
@@ -1711,6 +1716,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 fallback = addFunc(FuncDef("$name.$pname\$default", FuncKind.Free, if names then readable else [], ty, scope))
                 argExprs[fallback] = Spot(file, tree, init)
+                // The default of a parameter whose type has a condition
+                // gives a value that meets it (32.2): proved, refused or
+                // checked where the default is computed.
+                if paramConds.count >= 2 and paramConds[paramConds.count - 2] == params.count {
+                    program.retConds[fallback] = paramConds[paramConds.count - 1]
+                }
             }
             params.add(Param(pname, ty, fallback, isInout, isLazy, variadic))
         }
@@ -1724,7 +1735,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let retAt = tree.child(decl, Kind.RET_TYPE)
         let retType = if retAt >= 0 then typeNode(tree, retAt) else -1
         var retCond = -1
-        if retType >= 0 {
+        if retType >= 0 and not conditioned {
+            ret = self.resolveType(file, tree, retType, selfAdt)
+        } else if retType >= 0 {
             ret = self.resolveWithCond(file, tree, retType, selfAdt)
             retCond = condFound
         } else {
@@ -1752,10 +1765,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         def.known = known
         let id = addFunc(def)
         funcSpots[id] = Spot(file, tree, decl)
-        var k = 0
-        while k + 1 < paramConds.count {
-            program.paramConds[id * 4096 + paramConds[k]] = paramConds[k + 1]
-            k += 2
+        var pc = 0
+        while pc + 1 < paramConds.count {
+            program.paramConds[id * 4096 + paramConds[pc]] = paramConds[pc + 1]
+            pc += 2
         }
         if retCond >= 0 {
             program.retConds[id] = retCond

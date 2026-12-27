@@ -204,11 +204,6 @@ extend BodyCk {
         let tail = alloc(E_LOCAL, t, start, end)
         tail.a = tmp
         let tailId = body.exprs.count - 1
-        // The value was checked: the same `let`, read again, needs no check.
-        let v = body.exprs[value]
-        if v.kind == E_LOCAL and not body.locals[v.a].mutable {
-            meets(v.a, c)
-        }
         let blk = alloc(E_BLOCK, t, start, end)
         blk.stmts = [Stmt(S_LET, tmp, value, -1), exprStmt(checkId)]
         blk.a = tailId

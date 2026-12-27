@@ -1423,7 +1423,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 body.params.add(l)
             }
             let node = source.node
-            let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
+            let given = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
+            // The default of a parameter whose type has a condition.
+            let root = self.holdResult(given)
             finishInferred(root)
             body.root = root
         } else if source.kind == SOURCE_LAZY {
@@ -3974,6 +3976,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return variantValue(program.result, item.id, start, end, expect)
         }
         if item.kind == ITEM_FUNC {
+            // Nothing checks what a function value is called with (32.6).
+            var position = 0
+            for p in program.funcs[item.id].params {
+                let c = program.paramConds[item.id * 4096 + position]
+                if c != null {
+                    error(start, "`$name` takes a `${program.conds[c].name}`, `${p.name}`, whose condition a call through a function value does not check yet", end, "call it in a lambda: `{ ... -> $name(...) }`")
+                    return errorExpr(start, end)
+                }
+                position += 1
+            }
             let cb = self.cCallback(item.id, expect, start, end)
             if cb != -2 {
                 return cb

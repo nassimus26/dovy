@@ -567,7 +567,7 @@ extend Collector {
             if condFile == file and condNode == node {
                 condFound = aliases[id].cond
             } else {
-                problem(file, tree, node, "`$name` has a condition, which is not checked here yet", "for now a type with a condition is the whole type of a parameter, of a `let` or of a function's result (32.16)")
+                problem(file, tree, node, "`$name` has a condition, which is not checked here yet", "for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)")
             }
         }
         let generics = aliases[id].generics
