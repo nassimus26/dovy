@@ -362,7 +362,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 32.17 What it costs to compile | none |
 | 32.18 Compared with other languages | none |
 | 33.1 Costs made visible | run/collection_copy.dovy, run/no_copy.dovy, errors/no_copy.dovy |
-| 33.2 A method that needs a live object | none |
+| 33.2 A method that needs a live object | run/live.dovy, errors/live.dovy, errors/live_std.dovy |
 | 33.3 A test and an action in two steps | none |
 | 33.4 Recorded runs | run/c_writes.dovy, errors/c_writes.dovy |
 | 33.5 Compatibility checked by the compiler | none |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-187 of 379 sections named; 174 programs name no section.
+188 of 379 sections named; 174 programs name no section.

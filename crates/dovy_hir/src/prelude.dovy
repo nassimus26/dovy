@@ -7413,6 +7413,11 @@ pub annotation MustConsume on Type
 /// A method that consumes an instance of a `@MustConsume` type.
 pub annotation Consumes on Function
 
+/// A method that needs an object still in use (chapter 33.2): calling it
+/// through a name whose object was certainly closed or consumed is a
+/// compile error. On a trait method, it binds every implementation.
+pub annotation Live on Function
+
 /// A function that never parks, through any call it may make: checked
 /// over the whole call graph, the error naming the path (chapter 11.6).
 pub annotation NoSuspend on Function
