@@ -85,6 +85,11 @@ fn type_of(base: &str) -> Option<Ty> {
     }
 }
 
+/// The types of a question are given by name, with no field.
+fn no_field(_: Ty, _: &str) -> Result<(usize, Ty), (String, String)> {
+    Err(Default::default())
+}
+
 /// Reads one clause given as text.
 fn read(r: &mut Reader, text: &str) -> Option<Said> {
     let tree = dovy_syntax::parse(&format!("fun f() requires {text}\n{{}}\n")).syntax();
@@ -137,7 +142,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
         q.params.iter().filter_map(|w| Some((w, Param { inout: w.inout, ..param(&w.name, &w.base)? }))).collect();
     let params: Vec<Param> = known.iter().map(|k| k.1.clone()).collect();
     let result = q.result.as_ref().and_then(|w| type_of(&w.base));
-    let mut r = Reader::new(&hir, &TYPES, &params, result, q.ensures);
+    let mut r = Reader::new(&hir, &no_field, &TYPES, &params, result, q.ensures);
     let all = |r: &mut Reader, texts: &[String]| texts.iter().map(|t| read(r, t)).collect::<Option<Vec<Said>>>();
     // The places are numbered in this order, whichever way is asked.
     let (old, new) = (all(&mut r, &q.old)?, all(&mut r, &q.new)?);
@@ -156,7 +161,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     for (param_at, w) in wholes {
         for text in &w.conds {
             let it = [param("it", &w.base)?];
-            let mut r = Reader::new(&hir, &TYPES, &it, None, false);
+            let mut r = Reader::new(&hir, &no_field, &TYPES, &it, None, false);
             let said = read(&mut r, text)?;
             let [of] = r.named.as_slice() else { return None };
             // A place that changes meets it on entry and at the end.

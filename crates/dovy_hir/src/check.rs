@@ -633,7 +633,7 @@ struct BodyCk<'a> {
     tries: std::collections::HashSet<ExprId>,
     /// What the checks of an `ensures` read of an `inout` parameter on
     /// entry: its index, whether it is its count, and the temporary.
-    olds: Vec<(usize, bool, LocalId)>,
+    olds: Vec<(crate::contracts::Named, LocalId)>,
     /// The calls whose clauses are checked, by the function and where.
     pledged: std::collections::HashSet<(FuncId, TextRange)>,
     /// The statement of a block being checked, when it is an expression:

@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` over the fields of parameters and of the result
+// (chapter 32.6), proved or checked with the values of the fields.
+
+value Span(lo: Int, hi: Int)
+
+value Pair(first: Span, second: Span)
+
+value Table(rows: List<Int>, count: Int)
+
+value Small(size: u8, big: u64)
+
+value Labeled<T>(label: T, at: Int)
+
+class Ring(pub let size: Int, pub let items: List<Int>, pub var at: Int = 0)
+
+fun tried(what: String, f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print("$what: $v")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+pub fun width(s: Span): Int
+    requires s.lo <= s.hi
+    ensures result == s.hi - s.lo
+{
+    return s.hi - s.lo
+}
+
+pub fun outer(p: Pair): Span
+    requires p.first.hi <= p.second.lo
+    ensures result.lo == p.first.lo and result.hi == p.second.hi
+{
+    return Span(p.first.lo, p.second.hi)
+}
+
+pub fun row(t: Table, i: Int): Int
+    requires 0 <= i and i < t.rows.count and t.count == t.rows.count
+{
+    return t.rows[i]
+}
+
+pub fun rest(r: Ring, i: Int): Int requires r.size > 0 and i >= 0 ensures result < r.size {
+    return i % r.size
+}
+
+pub fun shift(s: inout Span, by: Int)
+    requires by >= 0 and s.lo < 1000
+    ensures s.lo == old(s.lo) + by and s.hi == old(s.hi)
+{
+    s.lo += by
+}
+
+pub fun wrong(s: inout Span, n: Int): Span
+    ensures result.lo <= result.hi and s.lo == old(s.lo)
+{
+    if n == 1 {
+        s.lo += 1
+    }
+    return if n == 2 { Span(some(2), 1) } else { s }
+}
+
+pub fun bytes(s: Small): Int requires s.size + 1 <= s.big and not (s.size == 3) {
+    return Int(s.size)
+}
+
+pub fun placed(x: Labeled<String>): Int requires x.at % 2 == 0 {
+    return x.at
+}
+
+fun later(s: Span, n: Int): Int requires s.lo + n <= s.hi {
+    return s.lo + n
+}
+
+fun zero(n: inout Int): Int {
+    n = 0
+    return 0
+}
+
+// Nothing is known of what it gives.
+pub fun some(n: Int): Int {
+    return n
+}
+
+fun main() {
+    print(width(Span(1, 5)))
+    tried("width") { width(Span(some(6), 5)) }
+    let far = some(9)
+    let s = Span(2, far)
+    tried("s") { width(s) }
+    if s.lo <= s.hi {
+        print(width(s))
+    }
+    print(outer(Pair(Span(1, 2), Span(3, 4))))
+    tried("outer") { width(outer(Pair(Span(1, far), Span(3, 4)))) }
+    let t = Table([4, 5, 6], 3)
+    print(row(t, 1))
+    tried("row") { row(t, far) }
+    tried("count") { row(Table([4], some(2)), 0) }
+    let r = Ring(4, [1])
+    print(rest(r, far))
+    tried("rest") { rest(Ring(far - 9, []), 1) }
+    var v = Span(1, 9)
+    shift(&v, 3)
+    print("$v ${width(v)}")
+    tried("shift") {
+        var w = Span(far * 1000, 1)
+        shift(&w, 1)
+        w.lo
+    }
+    var pair = Pair(v, v)
+    shift(&pair.second, 2)
+    print(pair)
+    let kept = pair
+    print(wrong(&v, 3))
+    tried("wrong 1") {
+        var p = kept
+        wrong(&p.first, 1).lo
+    }
+    tried("wrong 2") {
+        var p = kept
+        wrong(&p.first, 2).lo
+    }
+    print(bytes(Small(4, 5)))
+    tried("bytes") { bytes(Small(5, u64(some(5)))) }
+    tried("three") { bytes(Small(u8(some(3)), 18446744073709551615)) }
+    print(placed(Labeled("a", 4)))
+    tried("placed") { placed(Labeled("a", far)) }
+    // An argument is the value it had, not what the next one left.
+    var q = Span(5, 9)
+    print(later(q, zero(&q.lo) + 4))
+    print(q)
+    let f = width
+    print(f(Span(0, 3)))
+    tried("f") { f(Span(far, 3)) }
+    var total = 0
+    for i in 0..<3 {
+        let each = Span(i, i + 2)
+        total += width(each)
+        shift(&v, i)
+    }
+    print("$total $v")
+}

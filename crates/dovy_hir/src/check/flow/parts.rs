@@ -1,0 +1,324 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The fields a clause names (chapter 32.6): `s.lo`, `table.rows.count`,
+//! `result.lo`. A field of a variable is a place (32.1). What a constructor
+//! is given, and what a callee ensures of the fields of its result, is known
+//! of the value they make, and of the variable it is stored in.
+
+use std::collections::HashMap;
+
+use super::{Flow, Key, Linear, Unnamed, is_temp};
+use crate::check::BodyCk;
+use crate::contracts::Named;
+use crate::facts_report;
+use crate::{AdtKind, ExprId, ExprKind, FuncId, FuncKind, LocalId, Ty};
+
+/// A part of a value, a number or a count, that is known.
+#[derive(Clone)]
+pub(super) struct Known {
+    path: Vec<usize>,
+    count: bool,
+    value: Linear,
+    stamps: Vec<u32>,
+}
+
+/// A part a clause or the body reads.
+#[derive(Clone, PartialEq)]
+struct Asked {
+    path: Vec<usize>,
+    count: bool,
+    ty: Ty,
+}
+
+#[derive(Default)]
+pub(super) struct Parts {
+    /// What is known of the values some expressions gave.
+    pub made: HashMap<ExprId, Vec<Known>>,
+    /// What each of the compiler's temporaries holds.
+    temps: HashMap<LocalId, ExprId>,
+    asked: HashMap<LocalId, Vec<Asked>>,
+}
+
+impl Parts {
+    /// The parts of its variables that the body, or a clause, reads.
+    pub fn of(ck: &BodyCk) -> Parts {
+        let mut out = Parts::default();
+        let mut ask = |l: LocalId, a: Asked| {
+            let all = out.asked.entry(l).or_default();
+            if !a.path.is_empty() && !all.contains(&a) {
+                all.push(a);
+            }
+        };
+        for at in 0..ck.body.exprs.len() {
+            let e = ExprId(at as u32);
+            match ck.kind(e) {
+                ExprKind::Field { .. } => {
+                    let ty = ck.ty(e);
+                    let count = !matches!(ty, Ty::Int(_));
+                    if let Some((l, path)) = path_of(ck, e) {
+                        ask(l, Asked { path, count, ty: if count { Ty::INT } else { ty } });
+                    }
+                }
+                ExprKind::Call { func, args, .. } => {
+                    for n in ck.cx.hir.contracts.get(func).into_iter().flatten().flat_map(|c| &c.named) {
+                        let Some(a) = args.iter().find(|a| Some(a.0) == n.param) else { continue };
+                        if let Some((l, path)) = path_of(ck, a.1) {
+                            ask(l, below(&path, n));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for p in ck.pledges.values() {
+            for n in ck.cx.hir.contracts.get(&p.func).into_iter().flatten().flat_map(|c| &c.named) {
+                let Some((l, value)) = n.param.and_then(|i| p.args[i]) else { continue };
+                ask(l, below(&[], n));
+                if let Some((l, path)) = path_of(ck, value) {
+                    ask(l, below(&path, n));
+                }
+            }
+        }
+        let own = ck.clauses(ck.func, true);
+        for e in ck.ends.keys() {
+            let Some((l, path)) = path_of(ck, *e) else { continue };
+            for n in own.iter().flat_map(|c| &c.named).filter(|n| n.param.is_none()) {
+                ask(l, below(&path, n));
+            }
+        }
+        out
+    }
+}
+
+/// What `n` reads of a parameter given the part at `path` of a variable.
+fn below(path: &[usize], n: &Named) -> Asked {
+    Asked { path: [path, n.path.as_slice()].concat(), count: n.count, ty: n.ty }
+}
+
+/// The variable `e` is, or is a field of, where each field on the way is a
+/// place: any field of a value, a `let` field of a class.
+fn path_of(ck: &BodyCk, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
+    let mut path = Vec::new();
+    let mut at = e;
+    loop {
+        match *ck.kind(at) {
+            ExprKind::Local(l) => {
+                path.reverse();
+                return Some((l, path));
+            }
+            ExprKind::Field { base, index } => {
+                let (adt, _) = ck.cx.hir.adt_of(ck.ty(base))?;
+                let def = ck.cx.hir.adt(adt);
+                if def.kind != AdtKind::Value && def.fields.get(index).is_none_or(|f| f.mutable) {
+                    return None;
+                }
+                path.push(index);
+                at = base;
+            }
+            _ => return None,
+        }
+    }
+}
+
+impl Flow<'_, '_> {
+    /// The part of the variable `l` that `n` names of what is at `path`.
+    pub(super) fn part(&mut self, l: LocalId, path: &[usize], n: &Named) -> Option<Linear> {
+        if path.is_empty() && n.path.is_empty() {
+            return self.read(l, self.ck.body.locals[l.0 as usize].ty);
+        }
+        let a = below(path, n);
+        if let Some(&from) = self.parts.temps.get(&l) {
+            return Some(self.known(from, &a.path, a.count).unwrap_or_else(|| self.new_part(from, &a.path, n)));
+        }
+        self.field_place(l, &a)
+    }
+
+    fn field_place(&mut self, l: LocalId, a: &Asked) -> Option<Linear> {
+        if !self.is_place(l) || is_temp(self.ck, l) {
+            return None;
+        }
+        let p = if a.count {
+            self.place(Key::FieldCount(l, a.path.clone()), 0, i64::MAX.into())
+        } else {
+            self.place_typed(Key::Field(l, a.path.clone()), a.ty)
+        };
+        if self.places[p].seen.is_none() && self.places[p].named.is_empty() {
+            let local = &self.ck.body.locals[l.0 as usize];
+            self.places[p].named = self.path_text(local.name.to_string(), local.ty, &a.path);
+        }
+        Some(Linear::place(p))
+    }
+
+    /// The part of the value of `e` that `n` names.
+    pub(super) fn part_in(&mut self, e: ExprId, n: &Named) -> Option<Linear> {
+        if let Some((l, path)) = path_of(self.ck, e) {
+            return self.part(l, &path, n);
+        }
+        match *self.ck.kind(e) {
+            ExprKind::Block { tail: Some(tail), .. } => self.part_in(tail, n),
+            _ => self.known(e, &n.path, n.count),
+        }
+    }
+
+    /// The same, or a place of its own when nothing is known of it.
+    pub(super) fn part_or_new(&mut self, e: ExprId, n: &Named) -> Linear {
+        self.part_in(e, n).unwrap_or_else(|| match self.known(e, &n.path, n.count) {
+            Some(v) => v,
+            None => self.new_part(e, &n.path, n),
+        })
+    }
+
+    fn known(&self, e: ExprId, path: &[usize], count: bool) -> Option<Linear> {
+        let all = self.parts.made.get(&e)?;
+        let k = all.iter().find(|k| k.path == path && k.count == count)?;
+        self.still(&k.value, &k.stamps).then(|| k.value.clone())
+    }
+
+    /// The part `n` names of the value of `e`, at `path`, as a place no
+    /// other names.
+    fn new_part(&mut self, e: ExprId, path: &[usize], n: &Named) -> Linear {
+        let p = self.place_typed(Key::Value(Unnamed::At(e)), if n.count { Ty::Unit } else { n.ty });
+        if !path.is_empty() || n.count {
+            let text = facts_report::text_at(self.ck.range(e));
+            let text = self.path_text(text, self.ck.ty(e), path);
+            self.places[p].named = if n.count { format!("{text}.count") } else { text };
+        }
+        let value = Linear::place(p);
+        self.learn_part(e, path.to_vec(), n.count, value.clone());
+        value
+    }
+
+    /// The part at `path` of the value of `e` is `value`.
+    fn learn_part(&mut self, e: ExprId, path: Vec<usize>, count: bool, value: Linear) {
+        let stamps = self.stamps_of(&value);
+        let all = self.parts.made.entry(e).or_default();
+        all.retain(|k| k.path != path || k.count != count);
+        all.push(Known { path, count, value, stamps });
+    }
+
+    /// `base`, of the type `ty`, then the fields of `path`.
+    fn path_text(&self, base: String, ty: Ty, path: &[usize]) -> String {
+        let (mut out, mut ty) = (base, ty);
+        for &i in path {
+            let Some((adt, _)) = self.ck.cx.hir.adt_of(ty) else { break };
+            let Some(f) = self.ck.cx.hir.adt(adt).fields.get(i) else { break };
+            out = format!("{out}.{}", f.name);
+            ty = f.ty;
+        }
+        out
+    }
+
+    /// `l` begins with the value of `init`, just computed.
+    pub(super) fn began(&mut self, l: LocalId, init: ExprId) {
+        if !is_temp(self.ck, l) {
+            return self.keep_parts(l, &[], init);
+        }
+        if self.shared.contains(&l) {
+            return;
+        }
+        self.parts.temps.insert(l, init);
+        for a in self.parts.asked.get(&l).cloned().unwrap_or_default() {
+            let n = named(&a);
+            let v = self.part_or_new(init, &n);
+            self.learn_part(init, a.path, a.count, v);
+        }
+    }
+
+    /// The part at `path` of `l` now holds the value of `e`: what is known
+    /// of the fields that are read somewhere is known of them there.
+    pub(super) fn keep_parts(&mut self, l: LocalId, path: &[usize], e: ExprId) {
+        let mut e = e;
+        while let ExprKind::Block { tail: Some(tail), .. } = *self.ck.kind(e) {
+            e = tail;
+        }
+        let Some(all) = self.parts.asked.get(&l).cloned() else { return };
+        for k in self.parts.made.get(&e).cloned().unwrap_or_default() {
+            let full = [path, k.path.as_slice()].concat();
+            let Some(a) = all.iter().find(|a| a.path == full && a.count == k.count) else { continue };
+            if self.still(&k.value, &k.stamps)
+                && let Some(at) = self.field_place(l, a)
+                && let Some(f) = at.equals(&k.value)
+            {
+                self.st.facts.add(&f);
+            }
+        }
+    }
+
+    /// The call `e` made a value of its arguments, whose numbers are `v`.
+    pub(super) fn constructed(&mut self, e: ExprId, func: FuncId, args: &[(usize, ExprId)], v: &[Option<Linear>]) {
+        self.parts.made.remove(&e);
+        let hir = &self.ck.cx.hir;
+        let def = &hir.funcs[func.0 as usize];
+        let FuncKind::Ctor { adt } = def.kind else { return };
+        let adt = hir.adt(adt);
+        let field = |i: usize| {
+            let at = adt.fields.iter().position(|f| f.name == def.params[i].name)?;
+            let kept = adt.kind == AdtKind::Value || !adt.fields[at].mutable;
+            (at >= adt.inherited && kept).then_some(at)
+        };
+        let fields: Vec<_> = args.iter().map(|a| field(a.0)).collect();
+        for ((&(_, a), v), at) in args.iter().zip(v).zip(fields) {
+            let Some(at) = at else { continue };
+            if let Some(v) = v {
+                let count = !matches!(self.ck.ty(a), Ty::Int(_));
+                self.learn_part(e, vec![at], count, v.clone());
+                continue;
+            }
+            for k in self.parts.made.get(&a).cloned().unwrap_or_default() {
+                if self.still(&k.value, &k.stamps) {
+                    self.learn_part(e, [&[at], k.path.as_slice()].concat(), k.count, k.value);
+                }
+            }
+        }
+    }
+
+    /// Before the arguments of a call of `func` are computed: the fields of
+    /// them that its `ensures` name, as they are now.
+    pub(super) fn fields_given(&mut self, func: FuncId, args: &[(usize, ExprId)]) -> Vec<(Named, Linear, Vec<u32>)> {
+        let mut out: Vec<(Named, Linear, Vec<u32>)> = Vec::new();
+        for n in self.ck.clauses(func, true).into_iter().flat_map(|c| c.named) {
+            let Some(i) = n.param.filter(|_| !n.path.is_empty()) else { continue };
+            let Some(&(_, a)) = args.iter().find(|a| a.0 == i) else { continue };
+            if self.ck.cx.hir.funcs[func.0 as usize].params[i].inout || out.iter().any(|o| o.0.same(&n)) {
+                continue;
+            }
+            if path_of(self.ck, a).is_some()
+                && let Some(v) = self.part_in(a, &n)
+            {
+                let stamps = self.stamps_of(&v);
+                out.push((n, v, stamps));
+            }
+        }
+        out
+    }
+
+    /// The part `n` names of the argument `a`, after the call; `given` is
+    /// what `fields_given` found.
+    pub(super) fn field_after(
+        &mut self,
+        a: ExprId,
+        n: &Named,
+        inout: bool,
+        given: &[(Named, Linear, Vec<u32>)],
+    ) -> Option<Linear> {
+        if path_of(self.ck, a).is_none() {
+            return if inout { None } else { self.known(a, &n.path, n.count) };
+        }
+        if inout {
+            return self.part_in(a, n);
+        }
+        let (_, v, stamps) = given.iter().find(|g| g.0.same(n))?;
+        self.still(v, stamps).then(|| v.clone())
+    }
+
+    /// The variable the place `e` is, or is a part of, and the fields that
+    /// lead to it.
+    pub(super) fn path_at(&self, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
+        path_of(self.ck, e)
+    }
+}
+
+fn named(a: &Asked) -> Named {
+    Named { param: None, path: a.path.clone(), count: a.count, old: false, part: None, ty: a.ty, name: String::new() }
+}

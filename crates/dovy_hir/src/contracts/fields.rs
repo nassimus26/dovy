@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The fields a clause reads (chapter 32.6): any field of a value, and a
+//! `let` field of a class, which are places (32.1). A clause is read once
+//! every type has its fields.
+
+use dovy_syntax::SyntaxKind::{CONTRACT, ENSURES_KW};
+use dovy_syntax::SyntaxNode;
+
+use super::{Clause, read};
+use crate::collect::{Cx, Member, Vis};
+use crate::{AdtId, AdtKind, FuncId, Param, Ty};
+
+/// The clauses of a function whose signature was read.
+pub(crate) struct Unread {
+    pub func: FuncId,
+    pub file: usize,
+    pub decl: SyntaxNode,
+    /// Whether its calls are checked: a function with a body, or a member
+    /// of a trait, and no annotation.
+    pub checked: bool,
+    /// Its result type, when written.
+    pub ret: Option<Ty>,
+    /// The type it is a member of.
+    pub within: Option<AdtId>,
+}
+
+/// Reads the clauses that wait for the fields of the types.
+pub(crate) fn read_all(cx: &mut Cx) {
+    for u in std::mem::take(&mut cx.unread_clauses) {
+        let params = cx.hir.funcs[u.func.0 as usize].params.clone();
+        let clauses = clauses_of(cx, &u, &params);
+        if !clauses.is_empty() {
+            cx.hir.contracts.insert(u.func, clauses);
+        }
+    }
+}
+
+fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
+    let mut out = Vec::new();
+    let counted = cx.counted();
+    for node in u.decl.children().filter(|n| n.kind() == CONTRACT) {
+        let ensures = node.first_token().is_some_and(|t| t.kind() == ENSURES_KW);
+        if !u.checked {
+            let word = if ensures { "ensures" } else { "requires" };
+            cx.error(
+                u.file,
+                node.text_range(),
+                format!("`{word}` is checked for now only on a function with a body and no annotation"),
+                Some("write `require(...)` in the body (32.16)".into()),
+            );
+            return Vec::new();
+        }
+        if ensures && let Some(p) = params.iter().find(|p| matches!(p.name.as_str(), "result" | "old")) {
+            let what = format!("a function with an `ensures` has no parameter named `{}`", p.name);
+            cx.error(u.file, node.text_range(), what, Some("give the parameter another name".into()));
+            return Vec::new();
+        }
+        let field = |ty: Ty, name: &str| field_of(cx, u, ty, name);
+        match read(&cx.hir, &field, &counted, &node, params, u.ret) {
+            Ok(c) => out.push(c),
+            Err((range, message, help)) => cx.error(u.file, range, message, Some(help)),
+        }
+    }
+    out
+}
+
+/// The field `name` of `ty`, or why a clause of `u` cannot read it.
+fn field_of(cx: &Cx, u: &Unread, ty: Ty, name: &str) -> Result<(usize, Ty), (String, String)> {
+    let refuse = |why: &str, help: &str| Err((why.to_string(), help.to_string()));
+    let Some((adt, _)) = cx.hir.adt_of(ty) else { return refuse("is not a sum a clause can state", "") };
+    let def = cx.hir.adt(adt);
+    let index = match cx.members[adt.0 as usize].get(name) {
+        Some(Member::Field(i)) => *i,
+        Some(Member::Getter(_)) => {
+            return refuse("is computed at each read, and a clause reads a field", "name the fields it is made from");
+        }
+        Some(_) => return refuse("is not a field", ""),
+        None => return refuse(&format!("does not exist: `{}` has no field of that name", def.name), ""),
+    };
+    if !sees(cx, u, adt, name) {
+        let help = format!("mark it `pub` or `internal` to use it outside `{}`", def.name);
+        return refuse(&format!("is private to `{}`", def.name), &help);
+    }
+    let field = &def.fields[index];
+    if def.kind != AdtKind::Value && field.mutable {
+        return refuse(
+            "is a `var` field of a class, which code out of sight can change",
+            "a clause names a `let` field, or a field of a value (32.5)",
+        );
+    }
+    match field.ty {
+        Ty::Error => refuse("has no written type", "write the type of the field"),
+        Ty::Param(_) => refuse("has a type its value chooses, and a clause compares integers", ""),
+        ty => Ok((index, ty)),
+    }
+}
+
+/// Whether the function sees the member `name` of `adt`, as its body does.
+fn sees(cx: &Cx, u: &Unread, adt: AdtId, name: &str) -> bool {
+    let owner = cx.member_owner[adt.0 as usize].get(name).copied().unwrap_or(adt);
+    if u.within == Some(owner) {
+        return true;
+    }
+    match cx.member_vis[adt.0 as usize].get(name) {
+        Some(Vis::Private) => false,
+        Some(Vis::Protected) => {
+            // A superclass of the function's type.
+            let mut at = u.within;
+            while let Some(a) = at {
+                if a == owner {
+                    return true;
+                }
+                at = cx.hir.adt(a).parent.and_then(|p| cx.hir.adt_of(p)).map(|(a, _)| a);
+            }
+            false
+        }
+        Some(Vis::Internal) => cx.adt_pkg[adt.0 as usize] == cx.pkgs.pkg_of(u.file),
+        _ => true,
+    }
+}

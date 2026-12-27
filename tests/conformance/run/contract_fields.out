@@ -1,0 +1,27 @@
+4
+width: `width` requires `s.lo <= s.hi`: s.lo is 6, s.hi is 5
+s: 7
+7
+Span(lo=1, hi=4)
+outer: `outer` requires `p.first.hi <= p.second.lo`: p.first.hi is 9, p.second.lo is 3
+5
+row: `row` requires `0 <= i and i < t.rows.count and t.count == t.rows.count`: i is 9, t.rows.count is 3, t.count is 3
+count: `row` requires `0 <= i and i < t.rows.count and t.count == t.rows.count`: i is 0, t.rows.count is 1, t.count is 2
+1
+rest: `rest` requires `r.size > 0 and i >= 0`: r.size is 0, i is 1
+Span(lo=4, hi=9) 5
+shift: `shift` requires `by >= 0 and s.lo < 1000`: by is 1, s.lo is 9000
+Pair(first=Span(lo=4, hi=9), second=Span(lo=6, hi=9))
+Span(lo=4, hi=9)
+wrong 1: `wrong` ensures `result.lo <= result.hi and s.lo == old(s.lo)`: result.lo is 5, result.hi is 9, s.lo is 5, old(s.lo) is 4
+wrong 2: `wrong` ensures `result.lo <= result.hi and s.lo == old(s.lo)`: result.lo is 2, result.hi is 1, s.lo is 4, old(s.lo) is 4
+4
+bytes: `bytes` requires `s.size + 1 <= s.big and not (s.size == 3)`: s.size is 5, s.big is 5
+three: `bytes` requires `s.size + 1 <= s.big and not (s.size == 3)`: s.size is 3, s.big is 18446744073709551615
+4
+placed: `placed` requires `x.at % 2 == 0`: x.at is 9
+9
+Span(lo=0, hi=9)
+3
+f: `width` requires `s.lo <= s.hi`: s.lo is 9, s.hi is 3
+6 Span(lo=7, hi=9)
