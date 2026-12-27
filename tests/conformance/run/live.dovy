@@ -116,6 +116,31 @@ fun turns(docs: List<Doc>) {
     }
 }
 
+// The documents of a list, by an iterator of the program's own.
+class Shelf(docs: List<Doc>) {
+    var at = 0
+
+    pub fun iterator(): Shelf = self
+
+    pub fun next(): Doc? {
+        at += 1
+        return docs.getOrNull(at - 1)
+    }
+}
+
+fun iterated(shelf: Shelf) {
+    outer: for doc in shelf {
+        doc.note("iterated")
+        for i in 0..<2 {
+            if i == 1 {
+                doc.close()
+                continue outer
+            }
+        }
+        doc.note("never here")
+    }
+}
+
 // The path that finished it leaves.
 fun leaves(doc: Doc, flag: Bool) {
     if flag {
@@ -134,6 +159,7 @@ fun main() {
     elsewhere(null)
     lambdas()
     turns([Doc("a"), Doc("b")])
+    iterated(Shelf([Doc("c"), Doc("d")]))
     leaves(Doc("leaves"), true)
     leaves(Doc("leaves"), false)
 }

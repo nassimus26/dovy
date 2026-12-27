@@ -362,7 +362,8 @@ class FinishedWalk(marks: LiveMarks, program: Program, body: Body, changed: Set<
             return looped(x, st)
         }
         if k == E_BREAK or k == E_CONTINUE {
-            let at = loops.count - 1 - x.a
+            // The innermost loop is 0, or -1 when the checker wrote the jump.
+            let at = loops.count - 1 - (if x.a > 0 then x.a else 0)
             if at >= 0 {
                 let l = loops[at]
                 if k == E_BREAK {

@@ -24,4 +24,6 @@ made 0: turn
 made 1: turn
 a: matched (closed)
 a: matched (closed)
+c: iterated
+d: iterated
 leaves: still open
