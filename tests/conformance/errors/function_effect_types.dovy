@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The marks of function types (34.2): a plain function value never gains
+// one, the same mark is written once, and two types with other marks are
+// two types.
+
+fun quiet() {
+    print(1)
+}
+
+fun main() {
+    let marked: @NoSuspend () -> Unit = quiet
+    let plain: () -> Unit = marked
+    let back: @NoSuspend () -> Unit = plain
+    let twice: @NoSuspend @NoSuspend () -> Unit = quiet
+    let other: @Inline () -> Unit = quiet
+    let list: List<@NoSuspend () -> Unit> = [quiet]
+    let wider: List<() -> Unit> = list
+}

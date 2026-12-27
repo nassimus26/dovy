@@ -446,7 +446,7 @@ fun programDataA64(program: Program): List<MachSection> {
             }
             tables.bytes.addI64(0)
         }
-        tables.bytes.addI64((if info.cyclic then 1 else 0) + (if info.shallow then 2 else 0))
+        tables.bytes.addI64(info.flags)
         let close = info.close
         if close != null {
             tables.relocs.add((tables.bytes.count, fnSym(close)))

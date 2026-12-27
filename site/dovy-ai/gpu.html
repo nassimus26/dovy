@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GPU · Dovy-AI documentation</title>
-<meta name="description" content="Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.">
+<meta name="description" content="Write the code that runs on the GPU in Dovy, with @Kernel.">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/gpu.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/gpu.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="GPU · Dovy-AI documentation">
-<meta property="og:description" content="Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.">
+<meta property="og:description" content="Write the code that runs on the GPU in Dovy, with @Kernel.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/gpu.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "GPU",
-  "description": "Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.",
+  "description": "Write the code that runs on the GPU in Dovy, with @Kernel.",
   "url": "https://dovy.cc/dovy-ai/gpu.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -114,8 +114,12 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>GPU</h1>
-<p class="hero-lead">Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.</p>
+<p class="hero-lead">Write the code that runs on the GPU in Dovy, with <code>@Kernel</code>.</p>
 </header>
+<p><strong>Today</strong> it runs on Apple GPUs. It compiles for NVIDIA, but has not been run on that hardware yet. AMD, Vulkan and WebGPU come after.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.</p>
+</details>
 <div class="note"><p><strong>Where it stands.</strong> The <code>gpu</code> package and <code>@Kernel</code> are built, in both compilers. Kernels run on Apple GPUs through Metal today, and a multimodal model trains there: see the <a href="https://dovy.cc/genta.html">GENTA benchmark</a> against PyTorch. For CUDA the kernels compile to PTX and pass NVIDIA's assembler, but they have not been run on NVIDIA hardware yet. ROCm, Vulkan and WebGPU come after.</p>
 </div>
 <h2 id="a-kernel">A kernel</h2>

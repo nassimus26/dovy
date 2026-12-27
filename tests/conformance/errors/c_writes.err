@@ -1,0 +1,20 @@
+error: `writes = false`, but the result is a `CStr?`
+  --> c_writes.dovy:10:12
+   |
+10 | unsafe fun getenv(name: c.Str): c.Str?
+   |            ^^^^^^
+   |
+help: a replay does not call the function, so an address or a structure it gave would hold nothing: only a number, a `Bool`, a `Char` or a C enum can be the result; leave `writes` out
+error: `writes = false`, but the parameter `f` is a function C can call
+  --> c_writes.dovy:13:12
+   |
+13 | unsafe fun atexit(f: @Convention(C) () -> Unit): c.Int
+   |            ^^^^^^
+   |
+help: a function that calls Dovy back may change any of its memory: leave `writes` out
+error: `writes` of `@Foreign` is written `true` or `false`
+  --> c_writes.dovy:16:12
+   |
+16 | unsafe fun cAbs(n: c.Int): c.Int
+   |            ^^^^
+error: could not compile `c_writes`: 3 errors

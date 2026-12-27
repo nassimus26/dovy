@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -140,58 +141,137 @@
 }</code></pre></div>
 <p>No semicolons, no class around <code>main</code>, no <code>new</code>.</p>
 <h2 id="bindings-chapter-303-bindings-and-functionsmd">Bindings (<a href="03-bindings-and-functions.html">chapter 3</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let name = "Ada"          // immutable
-var count = 0             // mutable
-count += 1
-print("$name has $count items, total ${count * 2}")</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let name = "Ada"          // cannot change
+    var count = 0             // can change
+    count += 1
+    print("$name has $count item, twice that is ${count * 2}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ada has 1 item, twice that is 2</div></div>
 <h2 id="functions-chapter-303-bindings-and-functionsmd">Functions (<a href="03-bindings-and-functions.html">chapter 3</a>)</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64) = width * height
 
-fun connect(host: String, port: Int = 5432, timeout: Duration = 5s): Connection { ... }
+fun connect(host: String, port: Int = 5432, tries: Int = 3): String =
+    "$host:$port, $tries tries"
 
-connect("db", timeout = 2s)</code></pre></div>
+fun main() {
+    print(area(3, 4))
+    print(connect("db"))
+    print(connect("db", tries = 5))         // name the argument you change
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+12
+db:5432, 3 tries
+db:5432, 5 tries</div></div>
 <h2 id="values-and-classes-chapter-202-typesmd">Values and classes (<a href="02-types.html">chapter 2</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(x: f64, y: f64)                // no identity, stored inline, copied on assignment
-class Account(id: Int, pub var balance: Money) // identity, shared by reference; members are private unless marked
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(x: f64, y: f64)                       // copied
+class Account(id: Int, pub var balance: Int)      // shared
 
-var p = Point(1, 2)
-var q = p
-q.x = 10               // p is unchanged
+fun main() {
+    let p = Point(1, 2)
+    var q = p
+    q.x = 10
+    print("p is $p, q is $q")                     // p did not change
 
-let a = Account(1, Money(100))
-let b = a
-b.balance = Money(50)  // a sees it</code></pre></div>
+    let a = Account(1, 100)
+    let b = a
+    b.balance = 50
+    print("a has ${a.balance}")                   // a and b are the same account
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+p is Point(x=1, y=2), q is Point(x=10, y=2)
+a has 50</div></div>
 <h2 id="null-safety-chapter-909-errorsmd">Null safety (<a href="09-errors.html">chapter 9</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun city(user: User?): String = user?.address?.city ?? "unknown"
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Address(pub city: String?)
+value User(pub name: String, pub address: Address?)
 
-let port = config["port"]?.toInt() ?? 8080
-let user = repo.find(id) ?? return Response.notFound()</code></pre></div>
+fun city(user: User?): String = user?.address?.city ?? "unknown"
+
+fun main() {
+    print(city(User("Ada", Address("London"))))
+    print(city(User("Alan", null)))
+    print(city(null))
+
+    let config = ["port": "9000"]
+    let port = config["port"]?.toInt() ?? 8080
+    print("port $port")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+London
+unknown
+unknown
+port 9000</div></div>
 <h2 id="enums-and-pattern-matching-chapter-808-control-flowmd">Enums and pattern matching (<a href="08-control-flow.html">chapter 8</a>)</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Shape {
     Circle(radius: f64)
     Rect(width: f64, height: f64)
 }
 
-fun area(shape: Shape) = match shape {
-    Circle(r)  -&gt; PI * r ** 2
+fun area(shape: Shape): f64 = match shape {
+    Circle(r)  -&gt; 3.14 * r * r
     Rect(w, h) -&gt; w * h
-}</code></pre></div>
-<h2 id="errors-chapter-909-errorsmd">Errors (<a href="09-errors.html">chapter 9</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun loadConfig(path: Path): Result&lt;Config&gt; {
-    use file = File.open(path)?        // closed automatically; `?` passes the error up
-    let text = file.readAll()?
-    Config.parse(text)
 }
 
-let config = loadConfig(Path("app.toml")).ok() ?? Config.default()   // drop the error on purpose</code></pre></div>
-<h2 id="collections-and-lambdas-chapter-1717-standard-librarymd">Collections and lambdas (<a href="17-standard-library.html">chapter 17</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let names = users
-    .filter { it.active }
-    .sortedBy { it.name }
-    .map { it.name.upper() }
+fun main() {
+    print(area(Circle(2)))
+    print(area(Rect(3, 4)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+12.56
+12</div></div>
+<h2 id="errors-chapter-909-errorsmd">Errors (<a href="09-errors.html">chapter 9</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum ConfigError : Error {
+    Missing(key: String)
+    NotANumber(text: String)
 
-let byCity = users.groupBy { it.city }
-let total = orders.sumOf { it.price * it.quantity }</code></pre></div>
+    get message = match self {
+        Missing(key)     -&gt; "missing: $key"
+        NotANumber(text) -&gt; "not a number: $text"
+    }
+}
+
+fun port(config: Map&lt;String, String&gt;): Result&lt;Int, ConfigError&gt; {
+    let text = config["port"] ?? return Err(Missing("port"))
+    let n = text.toInt() ?? return Err(NotANumber(text))
+    Ok(n)
+}
+
+fun next(config: Map&lt;String, String&gt;): Result&lt;Int, ConfigError&gt; {
+    let n = port(config)?              // `?` passes the error up
+    Ok(n + 1)
+}
+
+fun main() {
+    for config in [["port": "80"], ["port": "abc"], ["host": "db"]] {
+        match next(config) {
+            Ok(n)  -&gt; print("next port: $n")
+            Err(e) -&gt; print(e.message)
+        }
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+next port: 81
+not a number: abc
+missing: port</div></div>
+<h2 id="collections-and-lambdas-chapter-1717-standard-librarymd">Collections and lambdas (<a href="17-standard-library.html">chapter 17</a>)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value User(pub name: String, pub city: String, pub active: Bool)
+
+fun main() {
+    let users = [
+        User("Grace", "New York", true),
+        User("Alan", "London", false),
+        User("Ada", "London", true),
+    ]
+
+    let names = users
+        .filter { it.active }
+        .sortedBy { it.name }
+        .map { it.name.upper() }
+    print(names)
+
+    let byCity = users.groupBy { it.city }
+    for (city, people) in byCity {
+        print("$city: ${people.count}")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[ADA, GRACE]
+New York: 1
+London: 2</div></div>
 <h2 id="traits-chapter-505-traits-and-inheritancemd">Traits (<a href="05-traits-and-inheritance.html">chapter 5</a>)</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
     get name: String
@@ -201,35 +281,84 @@ let total = orders.sumOf { it.price * it.quantity }</code></pre></div>
 
 value Square(side: f64) : Shape {
     get name = "square"
-    fun area() = side ** 2
-}</code></pre></div>
+    fun area() = side * side
+}
+
+value Circle(radius: f64) : Shape {
+    get name = "circle"
+    fun area() = 3.14 * radius * radius
+}
+
+fun main() {
+    print(Square(3).describe())
+    print(Circle(1).describe())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+square with area 9
+circle with area 3.14</div></div>
 <p>A trait is both an interface and an abstract class: it may also carry fields.</p>
 <h2 id="properties-statics-and-extensions-chapter-404-type-membersmd">Properties, statics and extensions (<a href="04-type-members.html">chapter 4</a>)</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Rect(width: f64, height: f64) {
-    pub get area: f64 = width * height             // members are private unless marked
+    pub get area: f64 = width * height
     pub static fun square(side: f64): Rect = Rect(side, side)
 }
 
-fun String.shout() = upper() + "!"</code></pre></div>
+fun String.shout() = upper() + "!"
+
+fun main() {
+    print(Rect(2, 3).area)
+    print(Rect.square(4).area)
+    print("hello".shout())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+6
+16
+HELLO!</div></div>
 <h2 id="concurrency-chapter-1111-concurrencymd">Concurrency (<a href="11-concurrency.html">chapter 11</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun dashboard(id: Int): Dashboard {
-    let user   = async { fetchUser(id) }
-    let orders = async { fetchOrders(id) }
-    Dashboard(await user, await orders)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun load(name: String, wait: Duration): String {
+    sleep(wait)                              // as if it came from the network
+    return "$name loaded"
 }
 
-let pages = urls.parMap(limit = 8) { fetch(it) }</code></pre></div>
+fun main() {
+    let user = async { load("user", 30ms) }      // both start now
+    let orders = async { load("orders", 10ms) }
+    print(await user)
+    print(await orders)
+
+    let pages = ["home", "news", "help"].parMap(limit = 2) { load(it, 5ms) }
+    print(pages)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+user loaded
+orders loaded
+[home loaded, news loaded, help loaded]</div></div>
 <p>Every call may block; blocking parks a fiber, not a thread. There are no <code>async</code> functions.</p>
 <h2 id="generics-chapter-202-typesmd">Generics (<a href="02-types.html">chapter 2</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Page&lt;T&gt;(items: List&lt;T&gt;, next: String?)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Page&lt;T&gt;(pub items: List&lt;T&gt;, pub next: String?)
 
-fun largest&lt;T: Ord&gt;(items: List&lt;T&gt;): T? = items.max()</code></pre></div>
+fun largest&lt;T: Ord&gt;(items: List&lt;T&gt;): T? = items.max()
+
+fun main() {
+    let page = Page([3, 9, 4], next = null)
+    print(largest(page.items))
+    print(largest(["pear", "apple"]))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+9
+pear</div></div>
 <h2 id="annotations-and-compile-time-code-chapter-1313-annotations-and-comptimemd">Annotations and compile-time code (<a href="13-annotations-and-comptime.html">chapter 13</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Json, Row)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+
+@Derive(Json)
 value Todo(id: Int, title: String, done: Bool = false)
 
-@Route("GET", "/todos/:id")
-fun getTodo(id: Int): Todo? = repo.find(id)</code></pre></div>
+fun main(): Result&lt;Unit&gt; {
+    let text = json.encode(Todo(1, "Learn Dovy"))
+    print(text)
+
+    let todo = json.decode&lt;Todo&gt;(text)?
+    print(todo)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+{"id":1,"title":"Learn Dovy","done":false}
+Todo(id=1, title=Learn Dovy, done=false)</div></div>
 <h2 id="mathematics-chapter-1414-numerics-and-aimd">Mathematics (<a href="14-numerics-and-ai.html">chapter 14</a>)</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "numpy" as np
 
@@ -280,7 +409,7 @@ value AppConfig(port: Int = 8080, databaseUrl: String)
 
 fun main(): Result&lt;Unit&gt; = Server(port = 8080, openapi = true).serve(wire&lt;TodoApi&gt;()?)</code></pre></div>
 <h2 id="migration-chapter-1616-migrationmd">Migration (<a href="16-migration.html">chapter 16</a>)</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy migrate ./my-spring-app --from java --out ./my-app-dovy</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy migrate ./my-spring-app --from java --out ./my-app-dovy</code></pre></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

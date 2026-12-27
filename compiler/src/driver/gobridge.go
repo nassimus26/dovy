@@ -74,7 +74,7 @@ func main() {
 	}
 	out := ""
 	var targets [][2]string
-	var insts []string
+	var insts, concurrent []string
 	for i := 1; i < len(os.Args); i++ {
 		a := os.Args[i]
 		if a == "-out" && i+1 < len(os.Args) {
@@ -84,6 +84,11 @@ func main() {
 		}
 		if a == "-inst" && i+1 < len(os.Args) {
 			insts = append(insts, os.Args[i+1])
+			i++
+			continue
+		}
+		if a == "-concurrent" && i+1 < len(os.Args) {
+			concurrent = append(concurrent, os.Args[i+1])
 			i++
 			continue
 		}
@@ -134,6 +139,11 @@ func main() {
 	for _, text := range insts {
 		if err := g.instantiate(text); err != nil {
 			fatal(fmt.Sprintf("[go] instantiate: %q: %v", text, err))
+		}
+	}
+	for _, text := range concurrent {
+		if err := g.declareConcurrent(text); err != nil {
+			fatal(fmt.Sprintf("[go] concurrent: %q: %v", text, err))
 		}
 	}
 	files := map[string]string{"dovyrt.go": runtimeGo, "dovycb.go": callbackGo}
@@ -294,6 +304,9 @@ type gen struct {
 	// Dovy packages.
 	instClass map[string]string
 	instPkg   map[string]string
+	// What `[go] concurrent` names: Go types, by their full names, and
+	// functions and methods returning funcs, as `path.F` and `path.T.M`.
+	concurrent map[string]bool
 }
 
 // ------------------------------------------------------------ types
@@ -332,7 +345,11 @@ type conv struct {
 	deref    bool
 	addrOf   bool
 	nullable bool
+	full     string // the full name of the Go type, `path.Type`
 	class    string // the Dovy class (or golang.GoValue)
+	// Func results: whether `[go] concurrent` says that the func may be
+	// called from several fibers at once.
+	concurrent bool
 	// Lists and maps: their elements.
 	elem *conv
 	key  *conv
@@ -549,6 +566,89 @@ func (g *gen) instantiate(text string) error {
 	}
 	t.insts = append(t.insts, in)
 	return nil
+}
+
+// Reads an entry of `[go] concurrent`: `path.Type`, whose values Go says
+// may be used by several goroutines at once, or `path.Func` or
+// `path.Type.Method`, for the funcs it returns. An instance of a generic
+// type is named as its Dovy class. An entry that would change nothing is an
+// error, so that a misspelt one is not taken for a guarantee.
+func (g *gen) declareConcurrent(text string) error {
+	if g.concurrent == nil {
+		g.concurrent = map[string]bool{}
+	}
+	text = strings.TrimSpace(text)
+	var t *target
+	for _, x := range g.targets {
+		if strings.HasPrefix(text, x.path+".") && (t == nil || len(x.path) > len(t.path)) {
+			t = x
+		}
+	}
+	if t == nil {
+		return fmt.Errorf("expected `path.Type` or `path.Func`, of a package imported with `import go`")
+	}
+	name, method, isMethod := strings.Cut(text[len(t.path)+1:], ".")
+	if !isMethod {
+		for _, in := range t.insts {
+			if in.dovy != name {
+				continue
+			}
+			if in.typ != nil {
+				g.concurrent[types.TypeString(in.typ, nil)] = true
+				return nil
+			}
+			return fmt.Errorf("an instance of a generic function cannot be named here")
+		}
+	}
+	obj := t.pkg.Scope().Lookup(name)
+	if obj == nil || !obj.Exported() {
+		return fmt.Errorf("%q has no exported %s", t.path, name)
+	}
+	var f *types.Func
+	switch o := obj.(type) {
+	case *types.Func:
+		if isMethod {
+			return fmt.Errorf("%s is a function, which has no methods", name)
+		}
+		f = o
+	case *types.TypeName:
+		named, ok := o.Type().(*types.Named)
+		if !ok || o.IsAlias() {
+			return fmt.Errorf("%s is a type alias: name the type it stands for", name)
+		}
+		if named.TypeParams().Len() > 0 {
+			return fmt.Errorf("%s is generic: name an instance that `[go] instantiate` binds, by its Dovy name", name)
+		}
+		if !isMethod {
+			if _, basic := named.Underlying().(*types.Basic); basic {
+				return fmt.Errorf("values of %s are copied to Dovy, so fibers share them already", name)
+			}
+			g.concurrent[types.TypeString(named, nil)] = true
+			return nil
+		}
+		ms := types.NewMethodSet(named)
+		if _, iface := named.Underlying().(*types.Interface); !iface {
+			ms = types.NewMethodSet(types.NewPointer(named))
+		}
+		for i := 0; i < ms.Len(); i++ {
+			if m := ms.At(i).Obj().(*types.Func); m.Exported() && m.Name() == method {
+				f = m
+			}
+		}
+		if f == nil {
+			return fmt.Errorf("%s has no exported method %s", name, method)
+		}
+	default:
+		return fmt.Errorf("%s is neither a type nor a function", name)
+	}
+	rs := f.Type().(*types.Signature).Results()
+	for i := 0; i < rs.Len(); i++ {
+		if _, ok := rs.At(i).Type().Underlying().(*types.Signature); ok {
+			g.concurrent[text] = true
+			return nil
+		}
+	}
+	return fmt.Errorf("it returns no func: name the type of what it gives instead")
 }
 
 // The type a type argument names, in the scope of `pkg`: Go's predeclared
@@ -797,6 +897,7 @@ func (g *gen) handle(t types.Type, gt string, nullable bool) *conv {
 		c.dovy = optional(c.class, c.nullable)
 		return c
 	}
+	c.full = types.TypeString(named, nil)
 	_, isIface := named.Underlying().(*types.Interface)
 	if isIface {
 		c.nullable = true
@@ -881,13 +982,23 @@ func direction(ch *types.Chan, use func() int, goSide types.ChanDir) (bool, bool
 }
 
 // How a result of type `t` crosses: as `conv` does, except that a
-// directional channel is a Dovy channel.
-func (g *gen) resultConv(t types.Type, use func() int) (*conv, string) {
+// directional channel is a Dovy channel. A func stays on the fiber that
+// got it, as a handle does: nothing says that what it captured in Go may be
+// used by two goroutines at once, unless `[go] concurrent` names its type
+// or the function that returns it, `from`. It is then `shared`.
+func (g *gen) resultConv(t types.Type, from string, use func() int) (*conv, string) {
 	if c := g.funcConv(t); c != nil {
 		r := *c
 		r.k = kGoFunc
 		r.nullable = false
+		r.concurrent = g.concurrent[from]
+		if n, ok := types.Unalias(t).(*types.Named); ok && g.concurrent[types.TypeString(n, nil)] {
+			r.concurrent = true
+		}
 		r.dovy = c.fdovy
+		if !r.concurrent {
+			r.dovy = strings.TrimPrefix(c.fdovy, "shared ")
+		}
 		r.invoker = g.invoker(&r)
 		return &r, ""
 	}
@@ -1067,14 +1178,16 @@ func (g *gen) generate(index int, t *target) (string, string) {
 	type class struct {
 		name, doc string
 		iface     bool
-		members   []*fn
+		// Whether `[go] concurrent` names it.
+		concurrent bool
+		members    []*fn
 	}
 	var classes []*class
 	// The class of a named type: `name` in Dovy, `goName` in Go's docs.
 	buildClass := func(named *types.Named, name, goName string) *class {
 		recv := g.handle(named, g.goType(named), false)
 		_, iface := named.Underlying().(*types.Interface)
-		cl := &class{name: name, doc: t.docs[goName], iface: iface}
+		cl := &class{name: name, doc: t.docs[goName], iface: iface, concurrent: g.concurrent[types.TypeString(named, nil)]}
 		var ms *types.MethodSet
 		if iface {
 			ms = types.NewMethodSet(named)
@@ -1247,8 +1360,14 @@ func (g *gen) generate(index int, t *target) (string, string) {
 		}
 		var b strings.Builder
 		b.WriteString(g.docComment(cl.doc, ""))
-		fmt.Fprintf(&b, "pub shared class %s(handle: Int) : GoValue(handle) {\n", cl.name)
-		fmt.Fprintf(&b, "    override fun show(): String = golang.showOf(handle)\n")
+		// A handle stays on its fiber, unless the manifest says that the
+		// Go type is safe for concurrent use.
+		base := "GoValue"
+		if cl.concurrent {
+			base = "SharedGoValue"
+		}
+		fmt.Fprintf(&b, "pub shared class %s(handle: golang.GoHandle) : %s(handle) {\n", cl.name, base)
+		fmt.Fprintf(&b, "    override fun show(): String = unsafe { golang.showOf(handle.id) }\n")
 		b.WriteString(dovyBody.String())
 		b.WriteString("}\n")
 		classText = append(classText, b.String())
@@ -1288,7 +1407,7 @@ func (g *gen) generate(index int, t *target) (string, string) {
 			d.WriteString(strings.TrimRight("// "+l, " ") + "\n")
 		}
 	}
-	d.WriteString("\nimport golang\nimport golang.{GoValue}\n")
+	d.WriteString("\nimport golang\nimport golang.{GoValue, SharedGoValue}\n")
 	uses := make([]string, 0, len(g.dovyUses))
 	for u := range g.dovyUses {
 		uses = append(uses, u)
@@ -1323,7 +1442,7 @@ func (g *gen) generate(index int, t *target) (string, string) {
 // class, the `Ok` and `Err` the bodies build results with, or a class of
 // the package (a field `UUID` of a `NullUUID`): those end with `_`.
 func (g *gen) memberName(name string) string {
-	if name == "Ok" || name == "Err" || name == "GoValue" || g.typeNames[name] {
+	if name == "Ok" || name == "Err" || name == "GoValue" || name == "SharedGoValue" || g.typeNames[name] {
 		return name + "_"
 	}
 	return name
@@ -1388,6 +1507,13 @@ func (g *gen) function(o *types.Func, recv *conv, dovyName string) (*fn, string)
 		f.params = append(f.params, param{name: name, c: c, slice: variadic})
 	}
 	rs := sig.Results()
+	from := ""
+	if o.Pkg() != nil {
+		from = o.Pkg().Path() + "." + o.Name()
+		if recv != nil {
+			from = strings.TrimPrefix(recv.full, "*") + "." + o.Name()
+		}
+	}
 	for i := 0; i < rs.Len(); i++ {
 		rt := rs.At(i).Type()
 		if i == rs.Len()-1 && isError(rt) {
@@ -1395,7 +1521,7 @@ func (g *gen) function(o *types.Func, recv *conv, dovyName string) (*fn, string)
 			continue
 		}
 		i := i
-		c, why := g.resultConv(rt, func() int { return g.resultUse(o, i) })
+		c, why := g.resultConv(rt, from, func() int { return g.resultUse(o, i) })
 		if why != "" {
 			return nil, "result: " + why
 		}
@@ -2452,9 +2578,9 @@ func dovyOutSlots(c *conv, v string, i int, ind string) string {
 		fmt.Fprintf(&b, "%s    for j in 0..<%sN {\n", ind, v)
 		fmt.Fprintf(&b, "%s        let h = %sP.offset(j).read()\n", ind, v)
 		if c.elem.nullable {
-			fmt.Fprintf(&b, "%s        %s.add(if h == 0 { null } else { %s(h) })\n", ind, v, c.elem.class)
+			fmt.Fprintf(&b, "%s        %s.add(if h == 0 { null } else { %s(golang.held(h)) })\n", ind, v, c.elem.class)
 		} else {
-			fmt.Fprintf(&b, "%s        %s.add(%s(h))\n", ind, v, c.elem.class)
+			fmt.Fprintf(&b, "%s        %s.add(%s(golang.held(h)))\n", ind, v, c.elem.class)
 		}
 		fmt.Fprintf(&b, "%s    }\n%s    golang.freeSlots(%sP)\n%s}\n", ind, ind, v, ind)
 		return b.String()
@@ -2479,12 +2605,16 @@ func dovyOutSlots(c *conv, v string, i int, ind string) string {
 		if len(xs) > 0 {
 			head = strings.Join(xs, ", ") + " -> "
 		}
-		return fmt.Sprintf("%slet %sR = GoValue(goSlots.offset(%d).read())\n%slet %s: %s = { %s%s(%s) }\n", ind, v, i, ind, v, c.dovy, head, c.invoker, strings.Join(append([]string{v + "R.handle"}, xs...), ", "))
+		base := "GoValue"
+		if c.concurrent {
+			base = "SharedGoValue"
+		}
+		return fmt.Sprintf("%slet %sR = %s(golang.held(goSlots.offset(%d).read()))\n%slet %s: %s = { %sunsafe { %s(%s) } }\n", ind, v, base, i, ind, v, c.dovy, head, c.invoker, strings.Join(append([]string{"golang.handleOf(" + v + "R)"}, xs...), ", "))
 	}
 	if c.nullable {
-		return fmt.Sprintf("%slet %sH = goSlots.offset(%d).read()\n%slet %s: %s = if %sH == 0 { null } else { %s(%sH) }\n", ind, v, i, ind, v, c.dovy, v, c.class, v)
+		return fmt.Sprintf("%slet %sH = goSlots.offset(%d).read()\n%slet %s: %s = if %sH == 0 { null } else { %s(golang.held(%sH)) }\n", ind, v, i, ind, v, c.dovy, v, c.class, v)
 	}
-	return fmt.Sprintf("%slet %s = %s(goSlots.offset(%d).read())\n", ind, v, c.class, i)
+	return fmt.Sprintf("%slet %s = %s(golang.held(goSlots.offset(%d).read()))\n", ind, v, c.class, i)
 }
 
 // Element j of a map's keys or values, at `p`: strings take two slots.
@@ -2553,9 +2683,10 @@ func dovyIn(p param, ind string) (string, []string, string) {
 		return b.String(), []string{n + "K", n + "V", n + ".count"}, fmt.Sprintf("%sgolang.freeSlots(%sK)\n%sgolang.freeSlots(%sV)\n", ind, n, ind, n)
 	}
 	if p.c.nullable {
-		return "", []string{"(" + n + "?.handle ?? 0)"}, ""
+		// Narrowed first: a `T?` is not a `GoValue?`.
+		return "", []string{"(if " + n + " == null { 0 } else { golang.handleOf(" + n + ") })"}, ""
 	}
-	return "", []string{n + ".handle"}, ""
+	return "", []string{"golang.handleOf(" + n + ")"}, ""
 }
 
 // Dovy statements writing `v`, a value of `c`, at slot `i` of the slots
@@ -2723,9 +2854,9 @@ func elemWriteAt(c *conv, p, v, j, ind string) string {
 		return fmt.Sprintf("%s%s.offset(2 * %s).cast<c.Str>().write(%s.toC())\n%s%s.offset(2 * %s + 1).write(%s.byteCount)\n", ind, p, j, v, ind, p, j, v)
 	case c.k == kHandle:
 		if c.nullable {
-			return fmt.Sprintf("%s%s.offset(%s).write(%s?.handle ?? 0)\n", ind, p, j, v)
+			return fmt.Sprintf("%slet goH = %s\n%s%s.offset(%s).write(if goH == null { 0 } else { golang.handleOf(goH) })\n", ind, v, ind, p, j)
 		}
-		return fmt.Sprintf("%s%s.offset(%s).write(%s.handle)\n", ind, p, j, v)
+		return fmt.Sprintf("%s%s.offset(%s).write(golang.handleOf(%s))\n", ind, p, j, v)
 	case c.isBool:
 		return fmt.Sprintf("%s%s.offset(%s).write(if %s { 1 } else { 0 })\n", ind, p, j, v)
 	case c.isRune:
@@ -2767,7 +2898,7 @@ func (g *gen) emitDovyBody(b *strings.Builder, f *fn, sym, owner string) {
 		static = "pub static "
 	}
 	if f.field == "invoke" {
-		static = ""
+		static = "unsafe "
 		ps = append([]string{"self_: Int"}, ps...)
 	}
 	fmt.Fprintf(b, "%s%sfun %s(%s): %s = unsafe {\n", ind, static, f.dovy, strings.Join(ps, ", "), ret)
@@ -2777,7 +2908,7 @@ func (g *gen) emitDovyBody(b *strings.Builder, f *fn, sym, owner string) {
 	if f.field == "invoke" {
 		args = append(args, "self_")
 	} else if f.recv != nil && !f.static {
-		args = append(args, "handle")
+		args = append(args, "handle.id")
 	}
 	var after strings.Builder
 	for _, p := range f.params {
@@ -2816,7 +2947,7 @@ func (g *gen) emitDovyBody(b *strings.Builder, f *fn, sym, owner string) {
 		fmt.Fprintf(b, "%sif goStatus == 1 {\n%s    return Err(golang.takeError(goSlots))\n%s}\n", in, in, in)
 	}
 	if f.field == "zero" {
-		fmt.Fprintf(b, "%slet v0 = %s(goSlots.read())\n", in, owner)
+		fmt.Fprintf(b, "%slet v0 = %s(golang.held(goSlots.read()))\n", in, owner)
 	} else {
 		slot := 0
 		for i, r := range f.results {

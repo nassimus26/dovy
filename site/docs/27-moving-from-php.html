@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Moving from PHP · Dovy documentation</title>
-<meta name="description" content="A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database. What changes is what can go wrong: a Dovy page runs in a sandbo…">
+<meta name="description" content="Turn a PHP site into a Dovy site, page by page, on the same hosting. The addresses, the sessions and the MySQL database stay the same.">
 <link rel="canonical" href="https://dovy.cc/docs/27-moving-from-php.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/27-moving-from-php.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Moving from PHP · Dovy documentation">
-<meta property="og:description" content="A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database. What changes is what can go wrong: a Dovy page runs in a sandbo…">
+<meta property="og:description" content="Turn a PHP site into a Dovy site, page by page, on the same hosting. The addresses, the sessions and the MySQL database stay the same.">
 <meta property="og:url" content="https://dovy.cc/docs/27-moving-from-php.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Moving from PHP",
-  "description": "A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database. What changes is what can go wrong: a Dovy page runs in a sandbo…",
+  "description": "Turn a PHP site into a Dovy site, page by page, on the same hosting. The addresses, the sessions and the MySQL database stay the same.",
   "url": "https://dovy.cc/docs/27-moving-from-php.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,18 +126,23 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Moving from PHP</h1>
-<p class="hero-lead">A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database. What changes is what can go wrong: a Dovy page runs in a sandbox, cannot be tricked into running a visitor's SQL, never has its source sent to a browser, and is checked before it runs. <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a> explains why; this page is how.</p>
+<p class="hero-lead">Turn a PHP site into a Dovy site, page by page, on the same hosting. The addresses, the sessions and the MySQL database stay the same.</p>
 </header>
+<details class="deep"><summary>Read more</summary>
+<p>A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database.</p>
+<p>What changes is what can go wrong: a Dovy page runs in a sandbox, cannot be tricked into running a visitor's SQL, never has its source sent to a browser, and is checked before it runs. <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a> explains why; this page is how.</p>
+</details>
 <h2 id="convert-the-site">Convert the site</h2>
 <p>Migrating an existing PHP site to Dovy is simple and straightforward: <strong>you only need one command</strong>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">$ dovy-serve --from-php site</code></pre></div>
 <p>This runs cleanly in a single step with the following result:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">wrote inc/_header.dhtml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">wrote inc/_header.dhtml
 wrote inc/lib.dovy
 wrote index.dhtml
 wrote login.dhtml
 index.php:47: PHP's `/` of two integers can give a float; Dovy's gives an Int: write `f64(a) / b` where a fraction is meant
 4 files converted, 1 places to check (marked TODO(php) in the files)</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p><code>--from-php</code> takes a folder or one file and writes, next to each PHP file:</p>
 <ul>
 <li>for a page, a <a href="26-scripting-and-hosting.html#template-pages-dhtml">template</a> <code>name.dhtml</code>: the page's HTML as it was, with <code>{{ value }}</code> where PHP echoed a value and <code>{% %}</code> around its code, loops and conditions;</li>
@@ -145,11 +150,9 @@ index.php:47: PHP's `/` of two integers can give a float; Dovy's gives an Int: w
 <li>for an included file of functions, <code>name.dovy</code>, which the page imports.</li>
 </ul>
 <p>It never replaces a file that exists unless you add <code>--force</code>. Everything it could not translate is listed with its file and line, and marked in the page with a <code>TODO(php)</code> comment just above.</p>
-<details class="more"><summary>Read more</summary>
 <p>Read each page, test it with <code>dovy serve site --check</code> and in a browser, and remove the TODO lines as you go. The PHP files can stay where they are: the server never sends them, and a request for <code>index.php</code> runs <code>index.dhtml</code>, so links and bookmarks keep working.</p>
-</details>
 <p>A page such as this one, with its header:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">&lt;?php
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>file</em></div><pre><code class="markup">&lt;?php
 session_start();
 $title = 'Messages';
 include 'inc/header.php';
@@ -162,12 +165,12 @@ $stmt-&gt;execute();
 &lt;?php foreach ($stmt-&gt;fetchAll() as $row): ?&gt;
   &lt;p&gt;&lt;b&gt;&lt;?= htmlspecialchars($row['author']) ?&gt;&lt;/b&gt;: &lt;?= htmlspecialchars($row['body']) ?&gt;&lt;/p&gt;
 &lt;?php endforeach; ?&gt;</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">&lt;!DOCTYPE html&gt;
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>file</em></div><pre><code class="markup">&lt;!DOCTYPE html&gt;
 &lt;html&gt;
 &lt;head&gt;&lt;title&gt;&lt;?= htmlspecialchars($title) ?&gt;&lt;/title&gt;&lt;/head&gt;
 &lt;body&gt;</code></pre></div>
 <p>becomes <code>index.dhtml</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# Converted from index.php by `dovy-serve --from-php`: read it, test it, then #}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>html</em></div><pre><code class="markup">{# Converted from index.php by `dovy-serve --from-php`: read it, test it, then #}
 {# remove the TODO(php) lines once each is handled. #}
 {% import db %}
 {%
@@ -186,7 +189,7 @@ var stmt_rows = db.query("SELECT author, body FROM messages ORDER BY id DESC LIM
   &lt;p&gt;&lt;b&gt;{{ row["author"] }}&lt;/b&gt;: {{ row["body"] }}&lt;/p&gt;
 {% end %}</code></pre></div>
 <p>and <code>inc/_header.dhtml</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# Converted from inc/header.php by `dovy-serve --from-php`: read it, test it, then #}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>html</em></div><pre><code class="markup">{# Converted from inc/header.php by `dovy-serve --from-php`: read it, test it, then #}
 {# remove the TODO(php) lines once each is handled. #}
 &lt;!DOCTYPE html&gt;
 &lt;html&gt;
@@ -224,6 +227,7 @@ var stmt_rows = db.query("SELECT author, body FROM messages ORDER BY id DESC LIM
 <p>A whole number that computed amounts are added to (<code>$total = 0; $total += $price;</code>) starts as <code>0.0</code>, and whole numbers in an array next to fractions become fractions, because Dovy adds an <code>Int</code> to an <code>f64</code> only when told to; a whole <code>f64</code> still prints as <code>3</code>.</p>
 </details>
 </details>
+</details>
 <h2 id="what-needs-you">What needs you</h2>
 <ul>
 <li><strong>Variables shared with an included file of functions.</strong> A template part sees the page's variables as PHP's include did.<details class="more"><summary>Read more</summary>
@@ -237,7 +241,7 @@ var stmt_rows = db.query("SELECT author, body FROM messages ORDER BY id DESC LIM
 </ul>
 <h2 id="settings">Settings</h2>
 <p>The database, mail and limits go in the site's <code>site.toml</code>, which is never served:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[site]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[site]
 debug = true                       # errors on the page while you test; false in production
 
 [database]

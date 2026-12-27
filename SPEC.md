@@ -46,6 +46,7 @@ The compiler on `main` implements most of the language; the [roadmap](https://do
 | 31 | [Scripts in a running program](spec/31-scripting.md) | Dovy source loaded by a running program without a rebuild: the host API (`@ScriptApi`), loading and calling with typed signatures, a sandbox of capabilities and limits (time, memory, tasks, depth), hot reload, tools for script writers, scripts built ahead of time as WebAssembly components |
 | 32 | [Facts about values](spec/32-facts.md) | What the compiler knows about a value at a point: types with a condition (`where`), facts inferred from `if`, `match`, loops, `require` and `assert`, `requires` and `ensures`, what is proved and what is checked at run time, the listing of both, proofs that remove bounds and conversion checks |
 | 33 | [Costs, finished objects, recorded runs and compatibility](spec/33-costs-states-compatibility.md) | A design, not built: `dovy check --costs` and `@NoCopy`, `@Live` methods that are not called on a closed or consumed object, the `check-then-act` lint made exact, `dovy run --record` and `dovy replay`, `dovy check --compatibility` over conditions, contracts and summaries |
+| 34 | [Effects in function types](spec/34-effects.md) | `@NoSuspend`, `@NoAlloc` and `@NoFail` as three cases of one rule: inferred, written only to restrict, on functions, on trait and `open` methods and before a function type; `dovy check --effects` |
 
 ### The ecosystem
 

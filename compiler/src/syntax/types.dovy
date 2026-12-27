@@ -56,8 +56,14 @@ fun typeAtom(p: Parser): Done? {
     let k = p.current()
     var kind = Kind.PATH_TYPE
     if k == Kind.AT {
-        // `@Convention(C) (A) -> R`: an annotated function type (13.1).
-        annotation(p)
+        // `@Convention(C) (A) -> R`, `@NoSuspend @NoFail (A) -> R`: an
+        // annotated function type (13.1, 34.2).
+        while p.at(Kind.AT) {
+            typeAnnotation(p)
+        }
+        if p.atWord(Kind.SHARED_KW) and p.nthAt(1, Kind.L_PAREN) {
+            p.bumpAs(Kind.SHARED_KW)
+        }
         if not p.at(Kind.L_PAREN) {
             p.error("expected a function type after the annotation: `(A) -> R`")
             return p.complete(m, Kind.FUN_TYPE)
@@ -110,6 +116,71 @@ fun typeAtom(p: Parser): Done? {
         return null
     }
     return p.complete(m, kind)
+}
+
+// The place, counted from here, after the group in parentheses that starts
+// at `from`.
+fun afterGroup(p: Parser, from: Int): Int {
+    var n = from
+    var depth = 0
+    while true {
+        let k = p.nth(n)
+        if k == Kind.L_PAREN {
+            depth += 1
+        } else if k == Kind.R_PAREN {
+            depth -= 1
+        } else if k == Kind.EOF {
+            return n
+        }
+        n += 1
+        if depth <= 0 {
+            return n
+        }
+    }
+    return n
+}
+
+// The place after the annotation at `from`, and whether it has arguments.
+// The parentheses after its name are its arguments, as in
+// `@Convention(C) (A) -> R`, unless an arrow follows them: in
+// `@NoSuspend (A) -> R` they are the parameters of the function type.
+fun afterTypeAnnotation(p: Parser, from: Int): (Int, Bool) {
+    var n = from + 2
+    while p.nthAt(n, Kind.DOT) {
+        n += 2
+    }
+    if not p.nthAt(n, Kind.L_PAREN) {
+        return (n, false)
+    }
+    let end = afterGroup(p, n)
+    return if p.nthAt(end, Kind.ARROW) then (n, false) else (end, true)
+}
+
+// Whether the annotations here stand before a function type, rather than
+// being constraints of a type argument: `List<@NoSuspend () -> Unit>`.
+fun atMarkedFunctionType(p: Parser): Bool {
+    var n = 0
+    while p.nthAt(n, Kind.AT) {
+        let (next, _) = afterTypeAnnotation(p, n)
+        n = next
+    }
+    if p.nthAtWord(n, Kind.SHARED_KW) {
+        n += 1
+    }
+    return p.nthAt(n, Kind.L_PAREN) and p.nthAt(afterGroup(p, n), Kind.ARROW)
+}
+
+// An annotation before a function type.
+fun typeAnnotation(p: Parser) {
+    let (_, args) = afterTypeAnnotation(p, 0)
+    if args {
+        annotation(p)
+        return
+    }
+    let m = p.start()
+    p.bump(Kind.AT)
+    path(p)
+    p.complete(m, Kind.ANNOTATION)
 }
 
 // `<` after a type name starts its arguments when a matching `>` closes
@@ -190,7 +261,7 @@ internal fun typeArgs(p: Parser) {
     p.noTrailingLambda = false
     while p.rawKind(p.place()) != Kind.GT and not p.atEnd() {
         // `List<@Email String>`: constraints of the elements (24.1).
-        while p.at(Kind.AT) {
+        while p.at(Kind.AT) and not atMarkedFunctionType(p) {
             annotation(p)
         }
         typeArg(p)

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>33. Costs, finished objects, recorded runs and compatibility · Dovy specification</title>
-<meta name="description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs and a first part of recorded runs work today; the rest is desi…">
+<meta name="description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs and recorded runs work today; the rest is designed and not bui…">
 <link rel="canonical" href="https://dovy.cc/spec/33-costs-states-compatibility.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/33-costs-states-compatibility.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="33. Costs, finished objects, recorded runs and compatibility · Dovy specification">
-<meta property="og:description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs and a first part of recorded runs work today; the rest is desi…">
+<meta property="og:description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs and recorded runs work today; the rest is designed and not bui…">
 <meta property="og:url" content="https://dovy.cc/spec/33-costs-states-compatibility.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "33. Costs, finished objects, recorded runs and compatibility",
-  "description": "Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs and a first part of recorded runs work today; the rest is desi…",
+  "description": "Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs and recorded runs work today; the rest is designed and not bui…",
   "url": "https://dovy.cc/spec/33-costs-states-compatibility.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html" aria-current="page">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -132,10 +133,10 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>33. Costs, finished objects, recorded runs and compatibility</h1>
-<p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>dovy check --costs</code> and a first part of recorded runs work today; the rest is designed and not built yet.</p>
+<p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>dovy check --costs</code> and recorded runs work today; the rest is designed and not built yet.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
-<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), whose first stage and part of the second are.</p>
+<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), which are built in both compilers but for <code>--secrets</code> and <code>@Secret</code>.</p>
 <p>It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: <code>@NoCopy</code> (33.1) and <code>@Live</code> (33.2). No syntax is added.</p>
 </details>
 <div class="table"><table>
@@ -187,13 +188,13 @@
 <tr><td><code>grows with</code></td><td>Its size is not constant, and the report names what it grows with</td><td>A copy of the buffer: <code>data.count</code> elements</td></tr>
 </table></div>
 <p>Here <code>backup</code> still holds the list, so adding to <code>data</code> copies it first:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun append(record: Record) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun append(record: Record) {
     var data = loadRecords()
     let backup = data
     data.add(record)
     save(data, backup)
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy check --costs append
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy check --costs append
 append (store.dovy:12)
   13  loadRecords()      see loadRecords
   14  let backup = data  no copy: the buffer is now shared
@@ -264,7 +265,7 @@ append (store.dovy:12)
 </details>
 <h3 id="nocopy"><code>@NoCopy</code></h3>
 <p>Write <code>@NoCopy</code> on a function to have the compiler refuse any hidden copy of a buffer in it, or in anything it calls.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@NoCopy
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">@NoCopy
 fun normalize(samples: inout List&lt;f32&gt;, gain: f32) {
     for i in 0..&lt;samples.count {
         samples[i] = samples[i] * gain
@@ -295,7 +296,7 @@ fun normalize(samples: inout List&lt;f32&gt;, gain: f32) {
 </details>
 <h2 id="332-a-method-that-needs-a-live-object">33.2 A method that needs a live object</h2>
 <p>The author of a type marks with <code>@Live</code> the methods that need an object still in use. Calling one after the object was certainly closed is then a compile error.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class File : Closeable {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">class File : Closeable {
     @Live pub fun readAll(): Result&lt;Bytes&gt; { ... }
     @Live pub fun write(data: Bytes): Result&lt;Unit&gt; { ... }
     pub fun path(): Path { ... }
@@ -356,7 +357,7 @@ fun settle(tx: Tx): Result&lt;Unit&gt; {
 </details>
 <h2 id="333-a-test-and-an-action-in-two-steps">33.3 A test and an action in two steps</h2>
 <p>Testing a shared object and then changing it takes two steps, and another fiber can act between them. The compiler warns about it.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">shared class Account(pub(read) var balance: Int) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">shared class Account(pub(read) var balance: Int) {
     pub fun withdraw(n: Int) { balance -= n }
     pub fun withdrawIfCovered(n: Int): Bool {
         if balance &lt; n then return false
@@ -370,7 +371,7 @@ fun pay(account: Account, n: Int) {
         account.withdraw(n)
     }
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 3;
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 3;
   another fiber can change `account` between the two.
   do both in one method of `Account`, or hold its lock over both: locked(account) { ... }</code></pre></div>
 <p><strong>How to fix it:</strong> do both in one method of the class, hold the lock with <code>locked(account) { ... }</code>, or use an operation that does both at once, such as <code>putIfAbsent</code> or <code>pop</code>.</p>
@@ -396,7 +397,7 @@ fun pay(account: Account, n: Int) {
 </details>
 <h2 id="334-recorded-runs">33.4 Recorded runs</h2>
 <p>Record a run that fails, then replay it as often as you like, under the debugger. Your code does not change, and a run that is not recorded costs nothing extra.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy run --record              # writes app.dovytrace
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy run --record              # writes app.dovytrace
 $ dovy replay app.dovytrace      # runs the same build again, the same way</code></pre></div>
 <div class="table"><table>
 <tr><th></th><th>What happens</th></tr>
@@ -407,7 +408,7 @@ $ dovy replay app.dovytrace      # runs the same build again, the same way</code
 <ul>
 <li><code>dovy replay --until N</code> stops at operation N, so you can look at the program just before the failure.</li>
 <li><code>--record-limit SIZE</code> stops the recording at that size.</li>
-<li><strong>Keep a recording private.</strong> It can hold passwords or other data the program read.</li>
+<li><strong>Keep a recording private.</strong> It can hold passwords or other data the program read. <code>--record-key my.key</code> encrypts it, and makes the key the first time; give <code>dovy replay</code> the same option.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <p>A failure that shows once in a thousand runs is found once and then run again at will, under the debugger. This is a tool: it changes no rule of the language and costs nothing in a run that is not recorded.</p>
@@ -453,29 +454,36 @@ $ dovy replay app.dovytrace      # runs the same build again, the same way</code
 <li>what the runtime reports about itself (<code>runtime.stats()</code> and the like).</li>
 </ul>
 <p>The moments the cycle collector runs destructors in a fiber are not an input: each fiber counts its own candidates, so in the same build they follow from the fiber's own steps.</p>
-<p><strong>What is recorded, in four stages.</strong> Each stage is useful alone and ships when its own tests pass.</p>
-<p>The first is built: the inputs of a program of one fiber (its arguments, the hash seed, each reading of the clocks, each environment variable read, each value from the system's random source, the numbers of cores and carriers, the runtime's own figures), with marks, <code>--record-limit</code>, the key file and the refusal of another build.</p>
-<p><code>dovy run --record prog.dovy</code>, with no file named, records into <code>prog.dovytrace</code>. Its size is 20 bytes for a clock reading and 12 bytes and the value for the others; its cost has not been measured yet.</p>
-<p>The second stage is built too, but for two marks: the order of fibers, object locks, <code>waitUntil</code>, channels, <code>select</code>, <code>lazy let</code>, cancellation, timeouts and printed lines, replayed on one carrier, and <code>dovy replay --until N</code>.</p>
-<p>A timeout that fired in the recorded run fires in the replay at the same place in the order, not by the clock.</p>
-<p>Atomics and the lock-free collections are recorded too, each atomic step as one operation, and a block a collection retires is released in the replay where the recording released it.</p>
-<p>Of the deadlocks, the one the runtime finds today is recorded, every fiber waiting with nothing to wake one. The releases of shared objects, the readings of weak references, identities and the parts of a striped <code>Counter</code> are recorded as said above.</p>
-<p>A recording made with another number of carriers (<code>DOVY_THREADS</code>) replays without that variable: the variables that only tune the runtime are not part of the build. A test clock and a parallel loop of more than one part are still marks.</p>
-<p>The third stage is built: the operations on files, sockets, names and processes, the lines read from the console, the signals the system sent, and the signatures and encryptions that draw a random value.</p>
-<p>A replay gives each its recorded result, or its recorded error, and touches nothing: no file is read or written, no connection made, no program started.</p>
-<p>The bytes a program writes are in the digest of the operation, so a replay that would write others diverges there.</p>
-<p>What the program writes to its own output and error output, by <code>print</code> or through <code>fs.stdout()</code>, is shown again; what a program it started wrote there itself is not, since it is not started.</p>
+<p><strong>What is recorded.</strong> <code>dovy run --record prog.dovy</code>, with no file named, records into <code>prog.dovytrace</code>; <code>dovy run --record FILE prog.dovy</code> names the file.</p>
 <p>A program recorded or replayed is built for recording, so that its atomic operations can be seen; a run that is not recorded is built as before.</p>
 <div class="table"><table>
-<tr><th>Stage</th><th>Recorded</th><th>Replayed</th></tr>
-<tr><td>1</td><td>The inputs: arguments, the environment that is read, each reading of the clock, each value from a random source, and the inputs listed above</td><td>The program reads the recorded values</td></tr>
-<tr><td>2</td><td>The order of the ordered operations</td><td>The scheduler runs the fibers, on one carrier, so that the same order results</td></tr>
-<tr><td>3</td><td>The result of each operation of <code>fs</code>, <code>net</code> and <code>os</code> of the standard library, and each line of the console: the bytes read, the count written, the error</td><td>Those operations touch nothing and return what was recorded</td></tr>
-<tr><td>4</td><td>The messages between the nodes of a cluster (<a href="29-distributed-execution.html">29</a>), on the simulation the tests already replay (<a href="19-testing.html#199-concurrency-in-tests">19.9</a>); the results of foreign calls declared to write no Dovy memory</td><td>As stage 3</td></tr>
+<tr><th>Part</th><th>Recorded</th><th>Replayed</th></tr>
+<tr><td>Inputs</td><td>The arguments, each environment variable read, each reading of a clock, each value from a random source, the signals the system sent, and the inputs listed above</td><td>The program reads the recorded values</td></tr>
+<tr><td>Order</td><td>The order of the ordered operations, the timeouts that fired and the deadlock of a program whose fibers all wait</td><td>The scheduler runs the fibers, on one carrier, so that the same order results. A timeout fires at its place in the order, not by the clock</td></tr>
+<tr><td>The outside</td><td>The result of each operation of <code>fs</code>, <code>net</code> and <code>os</code> of the standard library, and each line of the console: the bytes read, the count written, the error; a signature or an encryption that draws a random value</td><td>Those operations touch nothing and return what was recorded: no file is read or written, no connection made, no program started</td></tr>
+<tr><td>Simulations</td><td>A test clock and a simulated cluster (<a href="19-testing.html#199-concurrency-in-tests">19.9</a>): the readings of the virtual clock, and the messages between the nodes, which are ordered operations</td><td>The replay simulates nothing and gives what was recorded</td></tr>
+<tr><td>C functions</td><td>The result of each call of a C function declared <code>writes = false</code> (below)</td><td>The function is not called</td></tr>
 </table></div>
+<ul>
+<li>The bytes a program writes are in the digest of the operation, so a replay that would write others diverges there.<details class="more"><summary>Read more</summary>
+<p>What the program writes to its own output and error output, by <code>print</code> or through <code>fs.stdout()</code>, is shown again; what a program it started wrote there itself is not, since it is not started.</p>
+</details></li>
+<li>A parallel loop (<a href="14-numerics-and-ai.html">14</a>) runs its parts one after another while it is recorded or replayed. Its parts write nothing another part writes, so the result is the same.</li>
+<li>A recording made with another number of carriers (<code>DOVY_THREADS</code>) replays without that variable: the variables that only tune the runtime are not part of the build.</li>
+</ul>
+<p><strong>C functions.</strong> The compiler cannot see what a C function does to memory, so a call of one ends the recording, unless its declaration says that it is only a reading:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Foreign("abs", writes = false)
+unsafe fun cAbs(n: c.Int): c.Int</code></pre></div>
+<p><code>writes = false</code> says that the C function writes no memory of the program's and calls no Dovy function back. A recording then holds its result, and a replay gives it back without calling C. Like the rest of an <code>unsafe</code> declaration, the compiler trusts it. What it can check, it does, at the declaration:</p>
+<ul>
+<li>the result is <code>Unit</code>, a number, a <code>Bool</code>, a <code>Char</code> or a C enum, since an address or a structure from a function that was not called would hold nothing;</li>
+<li>no parameter is a function C can call;</li>
+<li>and <code>writes</code> is written <code>true</code> or <code>false</code>.</li>
+</ul>
+<p>In a run that is not recorded the argument changes nothing.</p>
 <p><strong>What a recording never claims.</strong></p>
 <ul>
-<li><strong>Unsupported operations are reported, not guessed.</strong> A run that reaches something outside the stage built (an atomic operation with another memory order, <code>Relaxed</code>, <code>Acquire</code> or <code>Release</code>, whose results no single order of operations explains; a platform thread of 11.8, which the fiber scheduler does not order; an <code>unsafe</code> block that shares memory between fibers; a foreign call that writes Dovy memory or calls back; memory mapped from a file; a device) is recorded with a mark at that point: the mark is the recording's last entry, nothing of the run after it is written, the program goes on as if it were not recorded, and <code>dovy run --record</code> names the operation and its place when the program ends.<details class="more"><summary>Read more</summary>
+<li><strong>Unsupported operations are reported, not guessed.</strong> A run that reaches something no recording can hold (an atomic operation with another memory order, <code>Relaxed</code>, <code>Acquire</code> or <code>Release</code>, whose results no single order of operations explains; a platform thread of 11.8, which the fiber scheduler does not order; an <code>unsafe</code> block that shares memory between fibers; a call of a C function that is not declared <code>writes = false</code>; memory mapped from a file; a device) is recorded with a mark at that point: the mark is the recording's last entry, nothing of the run after it is written, the program goes on as if it were not recorded, and <code>dovy run --record</code> names the operation and its place when the program ends.<details class="more"><summary>Read more</summary>
 <p><code>dovy replay</code> stops there with the operation and its line: "replay is exact up to here". It never continues as if it were exact.</p>
 </details></li>
 <li><strong>A replay that diverges says so.</strong> Each recorded operation carries its kind, its fiber, its object, and a digest of its arguments and of its result, so that two writes of the same length with different bytes are told apart.<details class="more"><summary>Read more</summary>
@@ -489,11 +497,22 @@ $ dovy replay app.dovytrace      # runs the same build again, the same way</code
 <li><strong>Secrets.</strong> A replay never performs a real operation, not even to read a secret again.<details class="more"><summary>Read more</summary>
 <p>A design, to be built with <code>@Secret</code> itself: a field of a <code>@Secret</code> type (<a href="24-conveniences.html">24.2</a>) that the configuration loader fills is read outside the recording, which holds a keyed digest only; the replay takes the value from an offline provider, <code>dovy replay --secrets FILE</code>, checks the digest, and stops at the first use if none is given.</p>
 <p>That is the whole of what is redacted. A secret that enters as ordinary input, an environment variable read by hand or a password in the bytes of a request, is recorded as those bytes, before any type could mark it.</p>
-<p>So a recording is written readable by its owner only, is treated like a core file, and <code>--record-key FILE</code> encrypts it.</p>
+<p>So a recording is written readable by its owner only, is treated like a core file, and <code>--record-key FILE</code> encrypts it (below).</p>
 <p>The three files are apart and none stands for another: <code>FILE.key</code> checks digests, <code>--secrets FILE</code> gives the redacted values, <code>--record-key FILE</code> reads an encrypted recording.</p>
 </details></li>
-<li><strong>Size and cost</strong> are measured and published for each stage before it ships, which is when a release carries it; a stage is built when its tests pass on <code>main</code>, and may be built before it is measured.<details class="more"><summary>Read more</summary>
-<p>No figure is promised here. <code>--record-limit SIZE</code> stops the recording when it reaches that size, and the recording says so: the replay is exact up to that point and ends there.</p>
+<li><strong>Encryption.</strong> <code>dovy run --record --record-key my.key prog.dovy</code> encrypts the recording with the 32 bytes of <code>my.key</code>, and <code>dovy replay prog.dovytrace --record-key my.key</code> reads it.<details class="more"><summary>Read more</summary>
+<p>When there is no such file, <code>dovy run</code> makes it, with a new random key that its owner only can read; a file that is there is never written, so one key serves any number of recordings.</p>
+<p>The recording is encrypted part by part as it is written, with ChaCha20-Poly1305: nothing of it is on the disk in clear, a program that is killed leaves a recording that can be replayed up to there, and a recording that was changed, or a key that is not its own, is refused by name.</p>
+<p>Keep the key apart from the recording: whoever has both reads it.</p>
+</details></li>
+<li><strong>Size and cost.</strong> An ordered operation takes about 4 to 6 bytes, a reading of the clock 20, another input about 12 to 20 and its value.<details class="more"><summary>Read more</summary>
+<ul>
+<li>On an Apple M5 Pro, in release builds, a program that only computes takes the same processor time recorded or not;</li>
+<li>taking and releasing a lock takes about 0.1 microseconds more for each of the two;</li>
+<li>reading a file of 4 KB takes 16 microseconds more, since the bytes go to the recording too.</li>
+</ul>
+<p>A program that does little but take locks or read files therefore uses about twice the processor time while it is recorded.</p>
+<p><code>--record-limit SIZE</code> stops the recording when it reaches that size, and the recording says so: the replay is exact up to that point and ends there.</p>
 <p>Nothing is dropped from the start, since starting a replay later would need a copy of the whole memory, which a recording does not hold.</p>
 </details></li>
 </ul>
@@ -501,12 +520,12 @@ $ dovy replay app.dovytrace      # runs the same build again, the same way</code
 </details>
 <h2 id="335-compatibility-checked-by-the-compiler">33.5 Compatibility checked by the compiler</h2>
 <p><code>dovy check --compatibility TAG</code> compares your package with an earlier version and tells you whether the next one must be a major version.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">// 1.4.0
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">// 1.4.0
 pub type Port = Int where it in 1..65535
 
 // 1.5.0
 pub type Port = Int where it in 1024..65535</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy check --compatibility v1.4.0
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy check --compatibility v1.4.0
 breaking  net.Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
           a caller that passes 1 compiled and is now refused
 1 breaking change: the next version is 2.0.0</code></pre></div>
@@ -605,7 +624,7 @@ breaking  net.Port: the condition changed from `it in 1..65535` to `it in 1024..
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="32-facts.html"><small>Previous</small>32. Facts about values</a><a class="next" href="design-foundations.html"><small>Next</small>Design foundations</a></nav>
+<nav class="pager"><a class="prev" href="32-facts.html"><small>Previous</small>32. Facts about values</a><a class="next" href="34-effects.html"><small>Next</small>34. Effects in function types</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

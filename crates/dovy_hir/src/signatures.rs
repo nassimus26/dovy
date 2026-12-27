@@ -57,6 +57,7 @@ pub(crate) fn of(cx: &mut Cx, file: usize, f: FuncId) -> AdtId {
         impls: Vec::new(),
         shared: false,
         trusted: false,
+        confined: false,
         open: false,
         parent: None,
         inherited: 0,

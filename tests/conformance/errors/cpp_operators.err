@@ -1,0 +1,81 @@
+error: `Money` does not implement the member `neg` that `Signed` requires
+  --> cpp_operators.dovy:14:20
+   |
+14 | extend cpp.Money : Signed {}
+   |                    ^^^^^^
+error: `+` is not defined for `Money`
+  --> cpp_operators.dovy:24:19
+   |
+24 |         let sum = a + b
+   |                   ^^^^^
+   |
+help: implement `Add` on `Money`, with `fun add(other: Money): Money`
+error: `-` is not defined for `Money`
+  --> cpp_operators.dovy:25:20
+   |
+25 |         let less = -a
+   |                    ^^
+error: `==` on a class compares contents, and `Money` does not implement `Eq`
+  --> cpp_operators.dovy:26:15
+   |
+26 |         print(a == b)
+   |               ^^^^^^
+   |
+help: compare identity with `===`, or compare contents with `@Data` or `@Derive(Eq, Hash)` on the class
+error: `<` is not defined for `Money`
+  --> cpp_operators.dovy:27:15
+   |
+27 |         print(a < b)
+   |               ^^^^^
+   |
+help: implement `Ord` on `Money`, with `fun compare(other: Money): Int`
+error: `Money` does not implement `Add<Money, Money>`, which `T` requires in `plus`
+  --> cpp_operators.dovy:28:9
+   |
+28 |         plus(a, b)
+   |         ^^^^^^^^^^
+   |
+help: list it after `:` where `Money` is declared
+error: `Money` does not implement `Ord`, which `T` requires in `least`
+  --> cpp_operators.dovy:29:9
+   |
+29 |         least(a, b)
+   |         ^^^^^^^^^^^
+   |
+help: list it after `:` where `Money` is declared
+error: no extension `sorted` applies to a `List<Money>`
+  --> cpp_operators.dovy:30:22
+   |
+30 |         print([a, b].sorted().count)
+   |                      ^^^^^^
+   |
+help: the extensions of that name: `List<T>.sorted` where `T: Ord`
+error: `Money.add` is `unsafe`, so it can be called only inside `unsafe { ... }`
+  --> cpp_operators.dovy:32:17
+   |
+32 |     let total = a.add(b)
+   |                 ^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: `Money.equals` is `unsafe`, so it can be called only inside `unsafe { ... }`
+  --> cpp_operators.dovy:33:11
+   |
+33 |     print(a.equals(b))
+   |           ^^^^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: `Money.get` is `unsafe`, so it can be called only inside `unsafe { ... }`
+  --> cpp_operators.dovy:34:11
+   |
+34 |     print(a[0])
+   |           ^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: `Money.lessThan` is `unsafe`, so it can be called only inside `unsafe { ... }`
+  --> cpp_operators.dovy:35:21
+   |
+35 |     print([a].map { it.lessThan(b) })
+   |                     ^^^^^^^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: could not compile `cpp_operators`: 12 errors

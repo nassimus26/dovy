@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Go handles stay on one fiber (chapter 15.11, gohandles.rs of dovy_hir).
+// Go checks nothing when two goroutines use one value at once, so an
+// object holding a Go value crosses fibers only when `[go] concurrent` of
+// the manifest says that Go documents its type as safe for that.
+//
+// The rule is that of a plain class (chapter 11.5): the class of a handle
+// is not shareable, and every check that asks `shareable` refuses it,
+// alone, in a value, in a collection, behind a type parameter or captured
+// by a function. Its class is still written `shared class`, whose count
+// changes atomically, since Go may drop or make one on a fiber of its own.
+
+import types.{Type}
+
+// The help for a value that cannot cross fibers because of the Go handle
+// it is or holds.
+pub const GO_HELP: String =
+    "a Go value stays on the fiber that has it: give the task what it needs from it, or, if Go documents its type as safe for concurrent use, name the type in `[go] concurrent` of dovy.toml"
+
+// Whether the class `name` of the package `package` keeps the Go values it
+// holds to one fiber: `GoValue` does, `SharedGoValue` does not, and any
+// other class is as the one it extends (null).
+internal fun confinedGo(package: String, name: String): Bool? {
+    if package != "std.golang" and not package.endsWith(".std.golang") {
+        return null
+    }
+    return if name == "GoValue" then true else if name == "SharedGoValue" then false else null
+}
+
+// Whether `t` is a Go handle that stays on its fiber, or holds one.
+pub fun holdsGo(program: Program, t: Type, seen: List<Type> = []): Bool {
+    let inner = program.types.inner(t)
+    if inner != null {
+        return holdsGo(program, inner, seen)
+    }
+    let id = program.types.adtOf(t)
+    if id < 0 {
+        return false
+    }
+    let def = program.adts[id]
+    if def.confined {
+        return true
+    }
+    if seen.contains(t) {
+        return false
+    }
+    var now = seen
+    now.add(t)
+    let args = program.types.argsOf(t)
+    for a in args {
+        if holdsGo(program, a, now) {
+            return true
+        }
+    }
+    // What a class of its own holds does not decide whether it is shared,
+    // only what a value or a generic `shared class` does.
+    if def.kind == AdtKind.Class {
+        return false
+    }
+    for f in def.fields {
+        if holdsGo(program, f.ty, now) {
+            return true
+        }
+    }
+    for v in def.variants {
+        for f in v.fields {
+            if holdsGo(program, f.ty, now) {
+                return true
+            }
+        }
+    }
+    return false
+}

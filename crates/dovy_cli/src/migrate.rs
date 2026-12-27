@@ -85,6 +85,7 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("spec/31-scripting.md", include_str!("../../../spec/31-scripting.md")),
     ("spec/32-facts.md", include_str!("../../../spec/32-facts.md")),
     ("spec/33-costs-states-compatibility.md", include_str!("../../../spec/33-costs-states-compatibility.md")),
+    ("spec/34-effects.md", include_str!("../../../spec/34-effects.md")),
     ("docs/05-dovy-for-python-developers.md", include_str!("../../../docs/05-dovy-for-python-developers.md")),
     ("compat/py.dovy", include_str!("../../../std/compat/py.dovy")),
     ("compat/pyformat.dovy", include_str!("../../../std/compat/pyformat.dovy")),

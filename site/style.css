@@ -152,8 +152,14 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .tok-ty { color: #7fdcff; }
 .tok-str { color: #b8f397; }
 .tok-num { color: #ffc66d; }
-.tok-com { color: #6f7aa3; font-style: italic; }
+.tok-com { color: #8791b8; font-style: italic; }
 .tok-ann { color: #ffd479; }
+@media (min-width: 900px) { .doc .code-card pre code:is(.dovy, .ebnf) { white-space: pre-wrap; overflow-wrap: anywhere; } }
+.doc .code-card pre code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tok-fn { color: #9db8ff; }
+.tok-err { color: #ff8a8a; font-weight: 600; }
+.tok-warn { color: #ffc66d; font-weight: 600; }
+.tok-cmd { color: #fff; font-weight: 500; }
 
 /* Cards */
 .cards { display: grid; gap: 18px; }

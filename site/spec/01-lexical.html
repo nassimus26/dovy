@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>1. Lexical structure · Dovy specification</title>
-<meta name="description" content="Everything in this chapter is Locked.">
+<meta name="description" content="How a Dovy source file is written: names, keywords, literals, operators, and where a statement ends.">
 <link rel="canonical" href="https://dovy.cc/spec/01-lexical.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/01-lexical.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="1. Lexical structure · Dovy specification">
-<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:description" content="How a Dovy source file is written: names, keywords, literals, operators, and where a statement ends.">
 <meta property="og:url" content="https://dovy.cc/spec/01-lexical.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "1. Lexical structure",
-  "description": "Everything in this chapter is Locked.",
+  "description": "How a Dovy source file is written: names, keywords, literals, operators, and where a statement ends.",
   "url": "https://dovy.cc/spec/01-lexical.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -132,11 +133,11 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>1. Lexical structure</h1>
-<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+<p class="hero-lead">How a Dovy source file is written: names, keywords, literals, operators, and where a statement ends.</p>
 </header>
 <h2 id="11-source-text">1.1 Source text</h2>
 <ul>
-<li>Source files are UTF-8 and end in <code>.dovy</code>. *(Locked)*</li>
+<li>Source files are UTF-8 and end in <code>.dovy</code>.</li>
 <li>Line endings are LF or CRLF. The formatter writes LF.</li>
 <li>Indentation is four spaces. Tab characters are rejected outside string literals.</li>
 <li><strong>What you read is what compiles.</strong> Bidirectional control characters (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C) are rejected anywhere in a source file, comments and string literals included; a string that needs one writes it as an escape, <code>\u{202E}</code>.<details class="more"><summary>Read more</summary>
@@ -149,7 +150,7 @@
 /// documentation comment, attached to the declaration that follows</code></pre></div>
 <p>Documentation comments are Markdown. Code blocks inside them are compiled and run by <code>dovy test</code>.</p>
 <h2 id="13-identifiers">1.3 Identifiers</h2>
-<p>An identifier starts with a Unicode letter or <code>_</code> and continues with letters, digits or <code>_</code>.</p>
+<p>A name starts with a letter or <code>_</code>, and continues with letters, digits or <code>_</code>. Accents and any alphabet are allowed.</p>
 <div class="table"><table>
 <tr><th>Kind</th><th>Convention</th><th>Example</th></tr>
 <tr><td>Types, traits, enum variants</td><td><code>UpperCamel</code></td><td><code>HttpServer</code>, <code>NotFound</code></td></tr>
@@ -157,19 +158,24 @@
 <tr><td>Constants</td><td><code>UPPER_SNAKE</code></td><td><code>MAX_RETRIES</code></td></tr>
 <tr><td>Packages and files</td><td><code>lower_snake</code></td><td><code>http_client.dovy</code></td></tr>
 </table></div>
+<p>A lint checks these conventions; the compiler does not refuse other names. A lone <code>_</code> is for a value you do not need.</p>
+<details class="deep"><summary>Read more</summary>
+<p>An identifier starts with a Unicode letter or <code>_</code> and continues with letters, digits or <code>_</code>.</p>
 <p>The conventions are enforced by a lint, not by the compiler, so migrated code with other names still compiles. A lone <code>_</code> is a discard: it can be assigned to and never read.</p>
 <p>One rule is enforced by the compiler, because patterns depend on it (<a href="08-control-flow.html#patterns">8.2</a>): a name that starts with an uppercase letter is never a new binding in a pattern.</p>
-<p>Identifiers follow Unicode UAX #31 and are compared after NFC normalization, so <code>é</code> typed as one code point or as <code>e</code> plus an accent is the same name. A lint, following UAX #39, reports an identifier that mixes scripts in a confusable way, such as a Latin <code>a</code> next to a Cyrillic <code>а</code>, and two names in one scope that differ only by confusable characters.</p>
+<p>Identifiers follow Unicode UAX #31 and are compared after NFC normalization, so <code>é</code> typed as one code point or as <code>e</code> plus an accent is the same name.</p>
+<p>A lint, following UAX #39, reports an identifier that mixes scripts in a confusable way, such as a Latin <code>a</code> next to a Cyrillic <code>а</code>, and two names in one scope that differ only by confusable characters.</p>
+</details>
 <h2 id="14-keywords">1.4 Keywords</h2>
 <p>Reserved words, which cannot be used as identifiers:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">and       as        assert    async     await     break     class     const
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>text</em></div><pre><code class="plain">and       as        assert    async     await     break     class     const
 continue  else      enum      extend    false     for       fun       if
 import    in        inout     internal  is        let       match     mut
 not       null      or        override  protected pub       return    self
 Self      static    super     then      trait     true      unsafe    var
 weak      where     while</code></pre></div>
 <p>Contextual words, which are keywords only in the position where they are meaningful and are ordinary identifiers elsewhere:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">value   type   shared   open   by   use   get   set   init   it
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>text</em></div><pre><code class="plain">value   type   shared   open   by   use   get   set   init   it
 lazy    test   bench    comptime    annotation    on    select    after    from
 seq     blocking    field    any    some    dyn    out     read
 requires    ensures</code></pre></div>
@@ -201,7 +207,7 @@ requires    ensures</code></pre></div>
 <tr><td><code>\0</code></td><td>Null character</td></tr>
 <tr><td><code>\u{...}</code></td><td>Unicode scalar, 1 to 6 hex digits</td></tr>
 </table></div>
-<p><code>$name</code> interpolates a single identifier. <code>${expr}</code> interpolates any expression, optionally followed by <code>:</code> and a format specification. So <code>"$user.name"</code> shows <code>user</code> followed by the text <code>.name</code>; when <code>user</code> has a field <code>name</code>, the compiler warns and suggests <code>${user.name}</code> (<code>run/interp_member.dovy</code>).</p>
+<p><code>$name</code> interpolates a single identifier. <code>${expr}</code> interpolates any expression, optionally followed by <code>:</code> and a format specification. So <code>"$user.name"</code> shows <code>user</code> followed by the text <code>.name</code>; when <code>user</code> has a field <code>name</code>, the compiler warns and suggests <code>${user.name}</code>.</p>
 <p>Multi-line strings use three quotes. The common leading indentation and the first and last line breaks are removed:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let sql = """
     select id, name
@@ -217,7 +223,7 @@ requires    ensures</code></pre></div>
 (1, "one")                   // tuple</code></pre></div>
 <p>A list literal becomes a <code>Set</code> or a fixed-size <code>Array</code> when the context asks for one: <code>let s: Set&lt;Int&gt; = [1, 2, 3]</code>. A trailing comma is allowed in every bracketed list.</p>
 <h2 id="16-operators-and-punctuation">1.6 Operators and punctuation</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">+   -   *   /   %   **     arithmetic and power
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>text</em></div><pre><code class="plain">+   -   *   /   %   **     arithmetic and power
 @                          matrix product (binary); annotation (before a declaration)
 &amp;   |   ^   ~   &lt;&lt;  &gt;&gt;     bitwise
 ==  !=  === !==            equality and identity
@@ -230,6 +236,25 @@ requires    ensures</code></pre></div>
 <p>Word operators: <code>and</code>, <code>or</code>, <code>not</code>, <code>in</code>, <code>not in</code>, <code>is</code>, <code>is not</code>, <code>as</code>, <code>as?</code>.</p>
 <p>There is no <code>++</code>, <code>--</code>, <code>&amp;&amp;</code>, <code>||</code> or <code>!</code>. <code>?.</code> and <code>?[</code> are single tokens with no space inside.</p>
 <h2 id="17-statement-termination">1.7 Statement termination</h2>
+<p>There are no semicolons: a statement ends at the end of its line. It continues on the next line when:</p>
+<ul>
+<li>the line ends with an operator, a comma, <code>=</code>, <code>-&gt;</code> or an opening bracket;</li>
+<li>the next line starts with <code>.</code> or <code>?.</code>;</li>
+<li>you are inside <code>()</code> or <code>[]</code>.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let names = ["Ada", "Alan", "Grace"]
+        .filter { it.charCount() &gt; 3 }
+        .map { it.upper() }
+    print(names)
+
+    let total = 40 +
+        2
+    print(total)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[ALAN, GRACE]
+42</div></div>
+<details class="deep"><summary>Read more</summary>
 <p>There are no semicolons. A line break ends a statement unless one of these holds:</p>
 <ul>
 <li>the line ends with a binary operator, a comma, <code>=</code>, <code>-&gt;</code> or an opening bracket;</li>
@@ -243,7 +268,6 @@ requires    ensures</code></pre></div>
 
 let total = price +
     tax</code></pre></div>
-<details class="deep"><summary>Read more</summary>
 <p>A line starting with <code>-</code> always begins a new statement, so that <code>-x</code> on its own line is never read as a subtraction from the previous line.</p>
 <p>Since <code>let x = 100 + 20</code> followed by <code>- 5</code> on the next line would then silently give <code>120</code>, an expression statement whose value is dropped (an operator, a literal or a name, such as <code>- 5</code> or <code>x == 1</code>) is warned about, and the warning says how to continue the line before: end it with the operator, or put the expression in parentheses.</p>
 <p><code>_ = ...</code> drops a value on purpose. The same holds for <code>..</code> and <code>..&lt;</code> (an open range) and for <code>is</code> (a type-test pattern in a <code>match</code> arm). A line starting with <code>@</code> is always an annotation; the matrix product <code>@</code> must have its left operand on the same line.</p>
