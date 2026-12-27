@@ -774,7 +774,20 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
-        Command::Check { path, group, package, jobs, member, watch, effects, costs, deep, counts, python_types, json } => {
+        Command::Check {
+            path,
+            group,
+            package,
+            jobs,
+            member,
+            watch,
+            effects,
+            costs,
+            deep,
+            counts,
+            python_types,
+            json,
+        } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
             check(
                 path.as_deref(),

@@ -531,7 +531,9 @@ fn solve(program: &Program, effect: Effect, copies: bool, once: Option<&Found>) 
                                     _ => "a function value".to_string(),
                                 };
                                 let text = match effect {
-                                    Effect::Count => format!("a call through {name}, whose code is not known here ({})", at()),
+                                    Effect::Count => {
+                                        format!("a call through {name}, whose code is not known here ({})", at())
+                                    }
                                     _ => {
                                         let mark = effect.annotation();
                                         format!("a call through {name}, whose type is not `@{mark}` ({})", at())
@@ -771,8 +773,8 @@ fn counts(
         }
         WeakLoad => Some("it reads a `weak` reference".to_string()),
         WeakRetain => Some("it keeps a `weak` reference".to_string()),
-        FiberStart | HandOver | ContextGet | ContextSwap | FiberScopeGet | FiberScopeSwap | BufferHold
-        | TaskWait | FiberWait | FiberJoin | TaskFailed | TaskFailure | OnceFailure | WordOf | WordRef => {
+        FiberStart | HandOver | ContextGet | ContextSwap | FiberScopeGet | FiberScopeSwap | BufferHold | TaskWait
+        | FiberWait | FiberJoin | TaskFailed | TaskFailure | OnceFailure | WordOf | WordRef => {
             Some("it shares a reference with another fiber or the runtime".to_string())
         }
         // The rest count nothing. A string added to in place has two

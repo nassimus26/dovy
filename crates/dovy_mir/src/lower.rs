@@ -4651,8 +4651,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.store(Place::local(l, ty), v);
                 }
             }
-            hir::Stmt::Assign { target, value }
-                if matches!(self.body.expr(*target).kind, ExprKind::Local(l) if self.borrowed.contains(&l)) =>
+            hir::Stmt::Assign { target, value } if matches!(self.body.expr(*target).kind, ExprKind::Local(l) if self.borrowed.contains(&l)) =>
             {
                 let v = self.borrow_value(*value);
                 if let Some(p) = self.place(*target) {

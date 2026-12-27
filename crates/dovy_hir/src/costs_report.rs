@@ -46,10 +46,7 @@ pub fn request_report(name: &str, deep: bool, counts: bool) {
 /// name to show for a file of the program: a function of the program is
 /// what is meant, before one of the standard library. `counted` gives what
 /// `--counts` adds for a function, by its name, file and line.
-pub fn take_report(
-    file: impl Fn(usize) -> String,
-    counted: impl Fn(&str, usize, usize) -> String,
-) -> Option<String> {
+pub fn take_report(file: impl Fn(usize) -> String, counted: impl Fn(&str, usize, usize) -> String) -> Option<String> {
     let (asked, parts) = std::mem::take(&mut *REPORT.lock().unwrap());
     let mut parts = parts?;
     let asked = asked?;
@@ -327,7 +324,16 @@ impl Report<'_> {
         let (body, root) = costs::body_of(hir, f).unwrap();
         let file = hir.funcs[f.0 as usize].span.file;
         let mode = if hir.no_copy.contains(&f) { ONCE } else { UNKNOWN };
-        let mut out = Collect { hir, files: self.c.files, body, file, f, loops: Vec::new(), items: Vec::new(), made: BTreeSet::new() };
+        let mut out = Collect {
+            hir,
+            files: self.c.files,
+            body,
+            file,
+            f,
+            loops: Vec::new(),
+            items: Vec::new(),
+            made: BTreeSet::new(),
+        };
         out.walk(root);
         let states = self.c.states(f, mode);
         let graph = self.c.graphs.remove(&f).unwrap();

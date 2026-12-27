@@ -128,11 +128,13 @@ impl Lower<'_> {
         let mut out = match &def.body {
             Some(body) if body.root.is_some_and(|r| super::is_intrinsic(body, r)) => {
                 // Written by the compiler: it runs only what it is given.
-                Changes { unknown: def.params.iter().any(|p| matches!(p.ty, Ty::Fn(_) | Ty::Dyn(_))), ..Changes::default() }
+                Changes {
+                    unknown: def.params.iter().any(|p| matches!(p.ty, Ty::Fn(_) | Ty::Dyn(_))),
+                    ..Changes::default()
+                }
             }
             Some(body) => {
-                let subst: Vec<(hir::ParamId, Ty)> =
-                    def.generics.iter().copied().zip(key.1.iter().copied()).collect();
+                let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(key.1.iter().copied()).collect();
                 self.changes_in(body, &subst)
             }
             // A built-in operator has no body, nor has foreign code.

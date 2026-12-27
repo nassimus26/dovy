@@ -14,8 +14,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    Base, Block, BlockId, Callee, Const, Function, Loc, LocalId, MTy, Operand, Place, Program, RuntimeFn, Rvalue, Statement,
-    Stmt, Terminator,
+    Base, Block, BlockId, Callee, Const, Function, Loc, LocalId, MTy, Operand, Place, Program, RuntimeFn, Rvalue,
+    Statement, Stmt, Terminator,
 };
 
 pub fn last_uses(program: &Program, func: &mut Function) {
