@@ -1879,6 +1879,7 @@ mod tests {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            given: Vec::new(),
             optimize: false,
             inline: dovy_mir::Inline::Default,
             hot: false,

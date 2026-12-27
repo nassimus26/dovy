@@ -43,7 +43,7 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
     let block = f.blocks[b]
     let place = retainedBy(block.stmts[i].kind) ?? return false
     let l = place.local
-    if place.deref or not seen.owns.contains(place) or seen.addressed.contains(l) or f.params.contains(l) or f.retLocal == l or f.exn == l or not holdsOne(program, f, place) {
+    if place.deref or not seen.owns.contains(place) or seen.addressed.contains(l) or (f.params.contains(l) and not f.given.contains(l)) or f.retLocal == l or f.exn == l or not holdsOne(program, f, place) {
         return false
     }
     let k = copiedAt(block, i, place)

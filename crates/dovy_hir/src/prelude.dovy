@@ -377,10 +377,11 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     pub mut fun swap(i: Int, j: Int) {
         require(i >= 0 and i < count, "index $i is out of range for a list of $count")
         require(j >= 0 and j < count, "index $j is out of range for a list of $count")
-        let held = get(i)
-        set(i, get(j))
-        set(j, held)
+        __exchange(i, j)
     }
+
+    // Exchanges two elements that exist, counting neither.
+    mut fun __exchange(i: Int, j: Int): Unit = intrinsic()
 
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
     pub override mut fun removeAt(index: Int): T {
@@ -2824,16 +2825,21 @@ pub value Map<K: Hash, V>(
         slots = table
     }
 
-    // Drops the removed entries.
+    // Drops the removed entries. The others are exchanged into place, so
+    // that none is copied.
     mut fun compact() {
-        var kept: List<(K, V)> = []
-        kept.reserve(live)
+        var kept = 0
         for i in 0..<pairs.count {
             if isLive(i) {
-                kept.add(pairs[i])
+                if kept < i {
+                    pairs.swap(kept, i)
+                }
+                kept += 1
             }
         }
-        pairs = kept
+        while pairs.count > kept {
+            _ = pairs.removeLast()
+        }
         entryLive = []
     }
 
@@ -7314,7 +7320,11 @@ pub enum Propagation {
     Never
 }
 
+/// What a transaction is kept from seeing of the others (24.6), from the
+/// weakest level to the strongest. A transaction gets the level it asks for
+/// or a stronger one, or does not start.
 pub enum Isolation {
+    // The database's own.
     Default
     ReadUncommitted
     ReadCommitted
@@ -7323,8 +7333,10 @@ pub enum Isolation {
 }
 
 /// A method run in a transaction (24.6): committed when it returns `Ok`,
-/// rolled back when it returns `Err`.
-pub annotation Transactional(propagation: Propagation = Propagation.Required, isolation: Isolation = Isolation.Default, readOnly: Bool = false) on Function
+/// rolled back when it returns `Err`. With `timeout`, it is cancelled and
+/// rolled back once that has passed, and gives an error of the kind
+/// `TimedOut`.
+pub annotation Transactional(propagation: Propagation = Propagation.Required, isolation: Isolation = Isolation.Default, readOnly: Bool = false, timeout: Duration? = null) on Function
 
 /// The relations a function reads from this parameter, which its callers
 /// load first.

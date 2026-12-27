@@ -601,6 +601,9 @@ pub struct Function {
     /// references stored there. The callee may replace them: the caller
     /// owns whatever is there when the call returns.
     pub by_ref: std::collections::BTreeMap<LocalId, Vec<RefSlot>>,
+    /// The parameters whose references the function owns: the caller gives
+    /// them with the call, whether it returns or raises.
+    pub given: Vec<LocalId>,
     /// `@Optimize`: compiled by the release backend even in dev builds
     /// (mixed builds, chapter 21.8).
     pub optimize: bool,

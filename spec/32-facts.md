@@ -66,7 +66,7 @@ Everything else is refused in a condition, with an error at the condition that n
 
 ## 32.2 Types with a condition
 
-```kotlin dovy
+```kotlin dovy unbuilt
 type Port = Int where 1 <= it and it <= 65535
 type Percent = Int where it in 0..100
 type Probability = f64 where 0.0 <= it and it <= 1.0
@@ -93,7 +93,7 @@ type Name = String where it.byteCount in 1..200
   - *A broken condition of a type is never noted and passed over.* Inside `validation.collecting`, where a broken constraint is noted so that every violation is reported, a value with a field whose type's condition is broken is not built. The violation is noted and the constructor call does not return: control leaves to the end of the decoder's field being read, or of the block when the program called the constructor itself, as a failure caught there would. The decoder goes on reading the other fields to report theirs, and no value is made: `T.checked` and a decoder give their `Err`, and `validation.decoded` gives the violations without a value. No `Port` holding 0 exists, even for a moment.
   - *The annotations of 24.1 give no fact.* `@Range`, `@NotEmpty` and the others stay checks made where a value is built or changed. A value they reject can still exist as an ordinary value of its type, inside `validation.collecting`, returned by `validation.decoded`, in a field whose type names a type parameter, or in a group that was not run, and a function that takes that type cannot know how its argument was made. So reading a field with `@NotEmpty` says nothing about its count; a field of type `NonEmpty<Int>` does. A rule a program relies on is a type.
 
-```kotlin dovy
+```kotlin dovy unbuilt
 var port: Port = 8080
 port = next                      // proved, or checked before the write
 reset(&port)                     // error when `reset` takes an `inout Int`: it could store 0
@@ -540,11 +540,11 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | Conditions on a type alias, first stage (32.2, 32.3, 32.8) | `where` on an alias of an integer type or of a `List`, comparing `it` or `it.count` with integer constants; proved, refused or checked | Built (`dovy_hir/src/conds.rs`, `check/known.rs`) for the parameters and results of top-level functions, their default values, and a `let` given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet" | The same (`hir/conds.dovy`, `check/known.dovy`) |
 | Facts along a body (32.3 to 32.5, 32.9) | Facts about integers and counts from conditions, arithmetic, assignments, `match`, loops, `require` and `assert`; the fixed proof procedure and its limits | Built, for the conditions of the row above (`check/flow.rs`, `check/prove.rs`): variables that change, sums, quotients and remainders by a constant, and facts that relate several names | The same (`check/flow.dovy`, `hir/prove.dovy`, `hir/linear.dovy`). `tests/facts/prove.txt` holds queries that both answer alike |
 | Tests of a type with a condition (32.2) | `x is Port`, `x as Port`, `x as? Port`, `Port(x)`, and `Port ->` as an arm | Built (`check/typetest.rs`, `check/pattern.rs`). An arm names a condition on an integer, not one on a count, and `x as? Port` gives an `Int?` with no fact | The same (`check/pattern.dovy`, `check/known.dovy`) |
-| `dovy check --facts` (32.12) | Every condition of a program | Built for the conditions of types and for the indexes of lists (`check/flow.rs`, `facts_report.rs`), without `--json` | The same (`check/flow.dovy`, `check/factsreport.dovy`) |
-| Checks a proof removes (32.10) | Bounds, conversions, division, overflow, in every build mode | Bounds: `xs[i]` and `xs[i] = v` on a list whose index is proved have no check, in dev builds too. A list on the way to an element that a call changes, as in `rows[i].add(x)`, keeps its check. The others are not built | The same (`lower/lists.dovy`) |
-| The rest of this chapter: the other conditions of 32.1, facts about fields and strings, `requires`, `ensures`, opaque conditions, the removal of proved conversion, division and overflow checks, `unproved-condition` | This chapter | Not built | Not built |
+| `dovy check --facts` (32.12) | Every condition of a program | Built for the conditions of types, the indexes of lists, conversions, divisions and overflows (`check/flow.rs`, `facts_report.rs`), without `--json` | The same (`check/flow.dovy`, `check/factsreport.dovy`) |
+| Checks a proof removes (32.10) | Bounds, conversions, division, overflow, in every build mode | Bounds: `xs[i]` and `xs[i] = v` on a list whose index is proved have no check, in dev builds too. A list on the way to an element that a call changes, as in `rows[i].add(x)`, keeps its check. Integer conversions, `/`, `%`, `+`, `-`, `*` and `-x` that are proved have none either. A kernel keeps the checks of its own code | The same (`lower/lists.dovy`, `lower/function.dovy`) |
+| The rest of this chapter: the other conditions of 32.1, facts about fields and strings, `requires`, `ensures`, opaque conditions, `unproved-condition` | This chapter | Not built | Not built |
 
-**Status:** conditions on a type alias, their tests, the facts that prove them, their listing and the removal of proved index checks are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
+**Status:** conditions on a type alias, their tests, the facts that prove them, their listing and the removal of proved checks are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
 
 ## 32.17 What it costs to compile
 

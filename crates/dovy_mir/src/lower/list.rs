@@ -714,6 +714,20 @@ impl FnLower<'_, '_> {
                 }
                 Val::None
             }
+            // `xs.__exchange(i, j)`: two elements that exist exchanged, each
+            // with its references.
+            "__exchange" => {
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let (i, j) = (Operand::Copy(param(self, 0)), Operand::Copy(param(self, 1)));
+                if let (Some(a), Some(b)) = (self.elem_place(p, i, elem), self.elem_place(p, j, elem)) {
+                    let t = self.temp(a.ty);
+                    self.store(t, at(a));
+                    self.store(a, at(b));
+                    self.store(b, at(t));
+                }
+                Val::None
+            }
             // `pairs.__takeSecond(i)`: the second component moved out, with
             // its reference.
             "__takeSecond" => {

@@ -61,6 +61,9 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
             ck.costsReport = costsReport(ck, ck.cx.costsOf, ck.cx.costsDeep)
         }
     }
+    if found.count == 0 {
+        summarizeCopies(ck)
+    }
     // What generic code hands to other fibers (chapter 11.5).
     if found.count == 0 {
         found = sharedParams(ck)

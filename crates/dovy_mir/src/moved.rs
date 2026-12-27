@@ -31,7 +31,7 @@ pub fn last_uses(program: &Program, func: &mut Function) {
                 && let Base::Local(l) = place.base
                 && seen.owns.contains(&place)
                 && !seen.addressed.contains(&l)
-                && !func.params.contains(&l)
+                && (!func.params.contains(&l) || func.given.contains(&l))
                 && func.ret_local != Some(l)
                 && func.exn != Some(l)
                 && alone(program, func, l, place)

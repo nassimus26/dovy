@@ -141,9 +141,9 @@ trims (report.dovy:97)
    99  let backup = data  counts `data`
   102  print(backup)      lets go of 1 reference
 $ dovy check report.dovy --costs List.map --counts
-List.map (<prelude>:423)
-  425  out.reserve(count)     allocation if the buffer is full, grows with out.count
-  427  out.add(transform(e))  dynamic call always: the function value `transform`, unknown here
+List.map (<prelude>:420)
+  422  out.reserve(count)     allocation if the buffer is full, grows with out.count
+  424  out.add(transform(e))  dynamic call always: the function value `transform`, unknown here
                               allocation if the buffer is full, grows with out.count
-  total: 1 allocation if; in the loop of line 426: 1 allocation if, 1 dynamic call always
+  total: 1 allocation if; in the loop of line 423: 1 allocation if, 1 dynamic call always
   counts and large copies left by this compiler: none

@@ -969,6 +969,28 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
     }
 
+    // The parameters that own what they are given: let go of when the
+    // function ends, however it ends.
+    internal fun holdGiven(given: List<Bool>) {
+        for (i, p) in params.indexed() {
+            if given[i] and locals[p] >= 0 {
+                func.given.add(locals[p])
+                addVar(locals[p], localTys[p])
+            }
+        }
+    }
+
+    // The same for a body the compiler writes, which stores them whole.
+    internal fun ownGiven(given: List<Bool>) {
+        for (i, p) in params.indexed() {
+            let x = locals[p]
+            if given[i] and x >= 0 {
+                func.given.add(x)
+                _ = own(at(localPlace(x, func.locals[x])), localTys[p])
+            }
+        }
+    }
+
     // Zero the variables that will own references, and take a reference
     // to each `var` parameter, which the body may replace.
     internal fun startOwnership() {
@@ -981,7 +1003,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                     zero(localPlace(local, MTy.Ptr))
                 } else {
                     let t = localTys[i]
-                    if l.managed(t) and not byRef(i) {
+                    if l.managed(t) and not byRef(i) and not func.given.contains(local) {
                         let p = localPlace(local, func.locals[local])
                         if not isParam(i) {
                             zero(p)
@@ -1934,7 +1956,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         // A constructor keeps what it is given: its arguments are pinned.
         let closed = def.kind != FuncKind.Ctor and l.closed(f, targs)
-        var vals = evalArgs(exprs, if recvByRef or hasInout then 2 else 1, closed)
+        // Such a callee changes nothing but the receiver: when that is a
+        // variable of this function alone, what the arguments read stays.
+        let apart = closed and not hasInout and recvByRef and receiver >= 0 and self.isApart(receiver, exprs)
+        var vals = evalArgs(exprs, if (recvByRef or hasInout) and not apart then 2 else 1, closed)
         if hasInout {
             // The callee may change the storage it is given: every other
             // argument is its own copy.
@@ -2038,6 +2063,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 return if l.hir.adts[plain.adt].kind == AdtKind.Class then self.newObject(retTy0, vals) else self.newValue(retTy0, vals)
             }
         }
+        let owned = if indirect == null then l.givenTo(f, targs) else []
+        // Self is no parameter of the definition, but is one of the body.
+        let skipped = owned.count - def.params.count
         i = 0
         while i < def.params.count {
             let addr = places[i]
@@ -2047,9 +2075,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 }
                 operands.add(addr)
             } else {
-                let m = l.mty(l.tys.subst(def.params[i].ty, calleeSubst))
+                let pty = l.tys.subst(def.params[i].ty, calleeSubst)
+                let m = l.mty(pty)
                 if m != null {
-                    operands.add(arg(byParam[i], m))
+                    // In a local of its own, whose reference the call takes.
+                    let v = if not owned.isEmpty and owned[i + skipped] then take(pin(byParam[i], pty), pty) else byParam[i]
+                    operands.add(arg(v, m))
                 }
             }
             i += 1
@@ -2097,7 +2128,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if slot != null {
             push(Stmt.Call(dest, Callee.Indirect(slot), operands))
         } else {
-            push(Stmt.Call(dest, Callee.Func(l.funcId(f, targs)), operands))
+            push(Stmt.Call(dest, Callee.Func(if owned.isEmpty then l.funcId(f, targs) else l.givenId(f, targs)), operands))
         }
         if join >= 0 {
             termTo(Terminator.Goto(join), join)

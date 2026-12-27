@@ -4172,7 +4172,10 @@ that compares their dumps.
    annotations, object expressions, `for ... where`, validation forms,
    multi-key `with`, `bench` with a parameter) are tagged
    `kotlin dovy design`: `spec_examples` checks that they still fail to
-   parse, and says to drop the tag once one parses (22 Dec).
+   parse, and says to change the tag once one parses (22 Dec). An example
+   that parses but that the compiler refuses is tagged
+   `kotlin dovy unbuilt`; whoever builds the feature makes it
+   `kotlin dovy` (27 Dec, two examples of 32.2).
    Next in the row: `addNestedType` (a type must exist at declaration
    time, as `builder_decl` does, so it needs an early syntactic pass),
    `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),

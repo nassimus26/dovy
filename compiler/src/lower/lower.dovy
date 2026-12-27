@@ -96,6 +96,8 @@ internal class Work(pub kind: Int, pub func: Int, pub targs: List<Type>) {
     // For what this compiler cannot make yet: what it is.
     pub var why: String = ""
     pub var quiet: Bool = false
+    // The version that owns what it is given (`givenTo`).
+    pub var given: Bool = false
     // The version a method table holds: the receiver read from a box,
     // the result boxed as this trait type.
     pub var recv: Bool = false
@@ -144,7 +146,9 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var nullables: Map<String, NullableLayout> = [:]
     internal var funcs: Map<String, Int> = [:]
     internal var quietFuncs: Map<String, Int> = [:]
+    internal var givenFuncs: Map<String, Int> = [:]
     internal var makingQuiet: Bool = false
+    internal var makingGiven: Bool = false
     internal var makingRecv: Bool = false
     internal var makingRet: Type? = null
     internal var boxedFuncs: Map<String, Int> = [:]
@@ -494,6 +498,55 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         let id = newFunc(w)
         quietFuncs[key] = id
         return id
+    }
+
+    // The version of `f` that owns what it is given (`givenTo`).
+    internal fun givenId(f: Int, targs: List<Type>): Int {
+        let key = fkey(f, targs)
+        let known = givenFuncs[key]
+        if known != null {
+            return known
+        }
+        let w = Work(WORK_HIR, f, targs)
+        w.given = true
+        let id = newFunc(w)
+        givenFuncs[key] = id
+        return id
+    }
+
+    // Which parameters of `f` take the reference of their argument
+    // (chapter 10.15): in a constructor, and where a `Map` or a `Set`
+    // stores an entry, those that are one reference. Empty when none is.
+    internal fun givenTo(f: Int, targs: List<Type>): List<Bool> {
+        let def = hir.funcs[f]
+        let method = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+        let second = method and def.name == "List.__setSecond"
+        let stores = method and (second or def.name == "Map.set" or def.name == "Map.put" or def.name == "Set.add")
+        if def.kind != FuncKind.Ctor and not (stores and cx.source(f).file == preludeFile) {
+            return []
+        }
+        let body = self.bodyOf(f) ?? return []
+        if body.root < 0 or (isIntrinsic(body, body.root) and not second) or ck.expansionOf(f, targs) >= 0 {
+            return []
+        }
+        var subst: List<Bind> = []
+        for (i, g) in def.generics.indexed() {
+            if i < targs.count {
+                subst.add(Bind(g, targs[i]))
+            }
+        }
+        var out: List<Bool> = []
+        for p in body.params {
+            let x = body.locals[p]
+            let t = tys.subst(x.ty, subst)
+            var one = false
+            if not x.isSelf and not x.isInout and not x.boxed and managed(t) {
+                let refs = refsOf(t)
+                one = refs.count == 1 and refs[0].guards.isEmpty and (refs[0].kind == RcKind.Strong or refs[0].kind == RcKind.Str)
+            }
+            out.add(one)
+        }
+        return if out.contains(true) then out else []
     }
 
     internal fun newFunc(work: Work): Int {

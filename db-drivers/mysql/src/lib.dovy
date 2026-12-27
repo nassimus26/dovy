@@ -189,7 +189,33 @@ value Prepared(id: Int, params: Int, columns: List<Column>)
 // What a statement gave: the rows it changed, the key it made, its rows.
 pub value Outcome(pub changed: Int, pub lastId: Int?, pub rows: Rows)
 
-// A connection to a server. It belongs to the fiber that opened it.
+// How long a statement whose caller was cancelled has to end once the
+// server was asked to stop it.
+const SETTLE = 5s
+
+// Run `text`, a `kill`, on a connection of its own.
+fun ordered(config: Config, text: String) {
+    let c = Connection.open(config).ok() ?? return
+    _ = c.simple(text)
+    c.close()
+}
+
+// A statement on a connection that its own fiber reads, held with `let` as
+// `Waiting` is: when it is
+// cancelled half way, the connection is closed.
+class Exchange(connection: Connection) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            connection.giveUp()
+        }
+    }
+}
+
+// A connection to a server. It belongs to the fiber that opened it. A
+// statement cancelled half way closes it, which rolls its transaction
+// back; a `Pool` keeps its connections.
 pub class Connection(internal transport: Transport, internal config: Config) : Closeable {
     var prepared: Map<String, Prepared> = Map()
     var alive = true
@@ -330,6 +356,23 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         if not alive {
             return Err(driverError("the connection is closed"))
         }
+        checkCancelled()
+        let exchange = Exchange(self)
+        let done = exchanged(text, params)
+        exchange.over = true
+        return done
+    }
+
+    // The caller was cancelled before the server's answer was read, and the
+    // rest of it would be taken for the next one's: the server is asked to
+    // end the connection, with the statement it runs.
+    internal fun giveUp() {
+        alive = false
+        _ = timeout(SETTLE) { ordered(config, "kill $connectionId") }
+        transport.close()
+    }
+
+    fun exchanged(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
         let (sqlText, values) = expanded(text, params)
         if values.count == 0 and not sqlText.trim().lower().startsWith("select") {
             return simple(sqlText)
@@ -383,7 +426,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     }
 
     // A statement without parameters, as text.
-    fun simple(text: String): Result<Outcome, DbError> {
+    internal fun simple(text: String): Result<Outcome, DbError> {
         let out = ByteBuffer()
         out.add(u8(0x03))
         out.addBytes(text.bytes())
@@ -730,7 +773,23 @@ pub class MySqlDriver(pub connection: Connection) : Driver {
     pub fun returnsKeys(): Bool = false
 
     override fun dialect(): String = "mysql"
+
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        if isolation != Isolation.Default {
+            execute(levelStatement(isolation), [])?
+        }
+        execute("begin", [])?
+        return Ok(given(isolation))
+    }
 }
+
+// The level a transaction begun at `isolation` is known to have: the
+// server's default may be any.
+fun given(isolation: Isolation): Isolation =
+    if isolation == Isolation.Default { Isolation.ReadUncommitted } else { isolation }
+
+// The statement that sets the level of the next transaction only.
+fun levelStatement(isolation: Isolation): String = "set transaction isolation level ${sql.levelText(isolation)}"
 
 // A database over one connection, which belongs to the fiber that opens it.
 pub fun connect(config: Config): Result<Database, DbError> {
@@ -773,8 +832,21 @@ shared class Slots(size: Int) {
 shared class Lines() {
     var lines: List<Channel<Job>> = []
 
-    internal fun add(line: Channel<Job>): Int {
+    var ids: List<Int> = []
+    var lost: Set<Int> = Set()
+
+    internal fun id(n: Int): Int = ids[n]
+
+    internal fun isLost(n: Int): Bool = lost.contains(n)
+
+    internal fun lose(n: Int) {
+        lost.add(n)
+        lines[n].close()
+    }
+
+    internal fun add(line: Channel<Job>, id: Int): Int {
         lines.add(line)
+        ids.add(id)
         return lines.count - 1
     }
 
@@ -829,12 +901,12 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
             return Ok(n)
         }
         let line = Channel<Job>(capacity = 1)
-        let ready = Channel<Result<Outcome, DbError>>(capacity = 1)
+        let ready = Channel<Result<Int, DbError>>(capacity = 1)
         let settings = config
         scope.spawn {
             match Connection.open(settings) {
                 Ok(c)  -> {
-                    ready.send(Ok(Outcome(0, null, Rows([], []))))
+                    ready.send(Ok(c.connectionId))
                     while true {
                         let job = line.receive() ?? break
                         job.reply.send(c.run(job.text, job.params))
@@ -845,8 +917,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
             }
         }
         match ready.receive() {
-            Ok(_)  -> {
-            }
+            Ok(id) -> return Ok(lines.add(line, id))
             Err(e) -> {
                 slots.lost()
                 return Err(e)
@@ -856,17 +927,47 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
                 return Err(driverError("the pool's connection did not start"))
             }
         }
-        return Ok(lines.add(line))
     }
 
-    internal fun run(n: Int, text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+    // Run `text` on connection `n`; `stops`: whether the server is asked to
+    // stop it when the caller is cancelled.
+    internal fun run(n: Int, text: String, params: List<SqlValue>, stops: Bool): Result<Outcome, DbError> {
+        if lines.isLost(n) {
+            return Err(driverError("the connection was given up when a statement on it was cancelled"))
+        }
         let reply = Channel<Result<Outcome, DbError>>(capacity = 1)
+        let waiting = Waiting(self, n, reply, stops)
         lines.get(n).send(Job(text, params, reply))
-        return reply.receive() ?? Err(driverError("the pool's connection stopped"))
+        waiting.sent = true
+        let answer = reply.receive()
+        waiting.answered = true
+        return answer ?? Err(driverError("the pool's connection stopped"))
     }
 
+    internal fun stop(n: Int) {
+        ordered(config, "kill query ${lines.id(n)}")
+    }
+
+    // Whether connection `n` gives the answer nobody waits for any more, in
+    // time to be used again; `stops`: the server is asked to hurry.
+    internal fun settles(n: Int, reply: Channel<Result<Outcome, DbError>>, stops: Bool): Bool {
+        if stops {
+            _ = timeout(SETTLE) { stop(n) }
+        }
+        return timeout(SETTLE) { reply.receive() != null } ?? false
+    }
+
+    internal fun lose(n: Int) {
+        lines.lose(n)
+    }
+
+    // A connection given up leaves its place to a new one.
     internal fun release(n: Int) {
-        slots.give(n)
+        if lines.isLost(n) {
+            slots.lost()
+        } else {
+            slots.give(n)
+        }
     }
 
     pub fun close() {
@@ -877,33 +978,89 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
     }
 }
 
-class PooledDriver(pool: Pool) : Driver {
-    var held: Int? = null
+// The wait for a pooled connection's answer, held with `let` (not `use`), so
+// that its `close` is not interrupted by the cancellation it runs for. When the caller is cancelled,
+// the server is asked to stop the statement and its answer is awaited, so
+// that the connection is ready for the next one; a connection that does not
+// answer is given up, which rolls its transaction back.
+class Waiting(pool: Pool, n: Int, reply: Channel<Result<Outcome, DbError>>, stops: Bool) : Closeable {
+    internal var sent = false
+    internal var answered = false
 
-    fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
-        let word = text.trim().lower()
-        let h = held
-        if h != null {
-            let out = pool.run(h, text, params)
-            if word == "commit" or word == "rollback" {
-                held = null
-                pool.release(h)
-            }
-            return out
+    pub fun close() {
+        if not sent or answered {
+            return
+        }
+        let settled = pool.settles(n, reply, stops)
+        if not settled {
+            pool.lose(n)
+        }
+    }
+}
+
+// A pooled connection for one statement: given back once the statement is
+// over or its caller cancelled, unless the driver's transaction holds it.
+class Lease(driver: PooledDriver, n: Int) : Closeable {
+    var over = false
+
+    internal fun end() {
+        over = true
+        if driver.held != n {
+            driver.pool.release(n)
+        }
+    }
+
+    pub fun close() {
+        if not over {
+            end()
+        }
+    }
+}
+
+class PooledDriver(internal pool: Pool) : Driver {
+    internal var held: Int? = null
+
+    // The level is set on the connection that begins next: when it cannot
+    // begin, the connection is given up with the level left on it.
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        if isolation == Isolation.Default {
+            send("begin", [])?
+            return Ok(given(isolation))
         }
         let n = pool.acquire()?
-        let out = pool.run(n, text, params)
-        if word == "begin" or word.startsWith("start transaction") {
-            match out {
-                Ok(_)  -> {
-                    held = n
-                    return out
-                }
-                Err(_) -> {
-                }
-            }
+        held = n
+        let set = send(levelStatement(isolation), [])
+        let begun = if set.ok() == null { set } else { send("begin", []) }
+        if begun.ok() == null {
+            held = null
+            pool.lose(n)
+            pool.release(n)
         }
-        pool.release(n)
+        begun?
+        return Ok(given(isolation))
+    }
+
+    // Run `text` on the connection of the transaction open, or on one taken
+    // for it alone. A statement that begins a transaction keeps its
+    // connection until the one that ends it.
+    fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let word = text.trim().lower()
+        let ends = word == "commit" or word == "rollback"
+        let begins = word == "begin" or word.startsWith("start transaction")
+        let h = held
+        let n = h ?? pool.acquire()?
+        let lease = Lease(self, n)
+        if ends {
+            held = null
+        } else if h == null and begins {
+            held = n
+        }
+        // The end of a transaction is not stopped half way.
+        let out = pool.run(n, text, params, not ends)
+        if h == null and begins and out.ok() == null {
+            held = null
+        }
+        lease.end()
         return out
     }
 

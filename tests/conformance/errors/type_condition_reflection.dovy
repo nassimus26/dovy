@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// A function that reflects on its type is written once for each type (13.8):
+// A function that reflects on its type is written once for each type (13.5):
 // a call of it checks the conditions of its parameters like any other
 // (32.2).
 type Port = Int where 1 <= it and it <= 65535

@@ -1,0 +1,9 @@
+strict: Ok(1)
+loose: Ok(2)
+usual: Ok(3)
+slow: Err(the transaction ran past its timeout of PT0.05S and was rolled back)
+reads uncommitted rows
+strict: Err(this connection reads uncommitted rows (`pragma read_uncommitted`): it cannot start a transaction at `Serializable`)
+loose: Ok(4)
+usual: Err(a method that needs `Serializable` was called in a transaction at `ReadUncommitted`, the level known of it: ask for `Serializable` where the transaction starts)
+rows: Ok(4)
