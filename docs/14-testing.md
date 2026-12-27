@@ -404,6 +404,33 @@ softly {
 - `softly { }` reports every failed check of its block at once, and `@Softly` on a test does so for the whole test; a message starts with the expression you check, `[order.total] expected ...`, and `.describedAs("the invoice of $id")` puts a name of yours there. Your own checks can do the same with a parameter `@ArgumentText expression: String = ""`.
 - A project adds its own checks as extensions: `extend Subject<Invoice> { pub fun isPaid(): Subject<Invoice> { if not actual.paid { failWith("expected $actual to be paid") }; return self } }`.
 
+## Turning an annotation off in a test
+
+A test sometimes needs the plain function under `@Cached`, `@Retry` or a wrapping annotation of yours. `disabling` runs a block without it, and `replacing` puts another annotation in its place ([spec 13.6](../spec/13-annotations-and-comptime.md#changing-what-an-annotation-does)):
+
+```kotlin
+import cache.{Cached}
+
+annotation Failing on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> fail("no connection") }
+}
+
+test "a changed price is read again" {
+    disabling(Cached) {
+        prices.set("tea", 4)
+        assert priceOf("tea") == 4
+    }
+}
+
+test "the page survives a failing service" {
+    replacing(Traced, with = Failing) {
+        assert page().contains("try again")
+    }
+}
+```
+
+Both return the value of their block, hold for the tasks the block starts and no other, and can be nested: the innermost decides. A replacement takes the arguments of the use for the parameters it shares with the annotation it replaces, by name and type. They work in tests only, and the program you ship has no trace of them. A service already running when the block starts keeps its annotations: start it inside the block.
+
 ## Testing your own annotations
 
 An annotation is tested by compiling code that uses it, in a test block ([spec 13.9](../spec/13-annotations-and-comptime.md#testing-an-annotation)). The compiler compiles the snippet while it checks the test, with the declarations of the test's package in scope, so the annotation's checks and the code it generates run as they would in a program:

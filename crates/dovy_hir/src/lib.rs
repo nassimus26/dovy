@@ -59,6 +59,7 @@ mod scriptapi;
 mod security;
 mod sharing;
 mod signatures;
+mod swaps;
 pub mod switches;
 pub mod testing;
 mod tx;

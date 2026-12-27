@@ -29,6 +29,10 @@ internal value Finish(ann: Int, file: Int, tree: Tree, uses: String, block: Int)
 // call's site as a hidden last parameter (13.2).
 internal value Made(template: Int, stateNames: List<String>, stateFuncs: List<Int>, shows: Bool, sites: Bool, typed: Bool)
 
+// Where a wrap is generated: the function, its file, how far from the
+// outermost, and the texts of its types and of its `WrapTarget`.
+internal value WrapLevel(func: Int, file: Int, level: Int, args: String, ret: String, declaring: String, onSelf: Bool, target: String, spot: Spot)
+
 // The arguments of an annotation's use that a check reads: the
 // annotation's parameters, and the function computing each argument.
 internal value CheckArgs(names: List<String>, funcs: List<Int>)
@@ -1042,6 +1046,17 @@ extend Collector {
             let m = make(k) ?? return
             mades.add(m)
         }
+        // What a test puts in the place of each (13.6), by its name:
+        // nothing for `disabling`, or another annotation.
+        var others: List<List<SwappedBy>> = []
+        for u in w.uses {
+            var instead: List<SwappedBy> = []
+            for by in swaps[u.ann] ?? [] {
+                let k = if by < 0 then -1 else self.wrapApply(by)
+                instead.add(if by < 0 then SwappedBy("", -1, null) else SwappedBy(self.swapKey(by), k, make(k) ?? return))
+            }
+            others.add(instead)
+        }
         let uf = s.file
         let def = program.funcs[f]
         let spot = funcSpots[f] ?? return
@@ -1051,6 +1066,18 @@ extend Collector {
                 let name = program.annotationDefs[w.uses[i].ann].name
                 problem(sp.file, sp.tree, sp.node, "`@$name` keeps a value for the function it wraps, and `${def.name}` is generic", "write the annotation on a function that calls it with the types it is used with")
                 return
+            }
+        }
+        for (i, o) in others.indexed() {
+            for by in o {
+                let m = by.made ?? continue
+                if def.generics.count > 0 and m.stateFuncs.count > 0 {
+                    let sp = w.spots[i]
+                    let name = program.annotationDefs[w.uses[i].ann].name
+                    let other = program.annotationDefs[applies[by.apply].ann].name
+                    problem(sp.file, sp.tree, sp.node, "a test replaces `@$name` with `@$other`, which keeps a value for the function it wraps, and `${def.name}` is generic", "replace it with an annotation that keeps no value")
+                    return
+                }
             }
         }
         let nameNode = spot.tree.child(spot.node, Kind.NAME)
@@ -1127,7 +1154,7 @@ extend Collector {
         let target = targetText(s)
         // The outermost annotation reading `call.site`: the function takes
         // its call's site as a hidden last parameter.
-        let sited = mades[0].sites
+        let sited = mades[0].sites or others[0].any { o -> o.made?.sites ?? false }
         // A component takes `modifier`, `key` and `ref` without declaring
         // them (30.2): optional parameters before the site, handed to the
         // wrap through `__withView`.
@@ -1174,8 +1201,6 @@ extend Collector {
             let k = w.applies[level]
             let u = w.uses[level]
             let m = mades[level]
-            let a = applies[k]
-            let template = bindName(uf, "__dovy_wrap${a.ann}", m.template)
             var inner = ""
             if s.method >= 0 {
                 // A method calls the next level as a method of its own
@@ -1202,41 +1227,8 @@ extend Collector {
                 inner = bindName(uf, "__dovy_next${f}_$level", next)
             }
             let onSelf = s.method >= 0 or s.extension
-            let types = if m.typed then "<$atext, ${s.ret}, ${s.declaring}, ${if onSelf then s.declaring else "Unit"}>" else ""
-            let received = if m.typed then (if onSelf then ", self" else ", ()") else ""
-            let annargs = argsText(uf, u.args)
-            var states = StringBuilder()
-            var j = 0
-            while j < m.stateFuncs.count {
-                let init = bindName(uf, "__dovy_winit${a.ann}_$j", m.stateFuncs[j])
-                let gname = "__dovy_wstate${f}_${level}_$j"
-                let text = "lazy let $gname = $init${if m.typed then types else "<$atext, ${s.ret}>"}($target$annargs)\n"
-                let written = parse(text)
-                var decl = -1
-                for d in written.nodes(0) {
-                    if written.kinds[d] == Kind.LET_DECL {
-                        decl = d
-                        break
-                    }
-                }
-                if decl < 0 {
-                    return
-                }
-                if written.errors.count > 0 {
-                    noteAt(f, "the state `${m.stateNames[j]}` generated for this annotation is not compiled yet")
-                    return
-                }
-                program.generated.add(written)
-                let asked = w.spots[level]
-                lazyFile[gname] = uf
-                lazyAt[gname] = asked.tree.starts[asked.node]
-                lazyEnd[gname] = asked.tree.ends[asked.node]
-                lazyLet(uf, written, decl)
-                states.append(", $gname")
-                j += 1
-            }
             var shown = ""
-            if m.shows {
+            if m.shows or others[level].any({ o -> o.made?.shows ?? false }) {
                 var texts: List<String> = []
                 var quoted: List<String> = []
                 var q = 0
@@ -1250,7 +1242,18 @@ extend Collector {
             let site = if level == 0 and sited then ", site = $SITE_PARAM" else ""
             let next1 = "$inner${s.targs}(${passed.join(", ")})"
             let inside = if back == "" then " $next1" else "$sets\n        let __dovy_r = $next1$back\n        __dovy_r\n   "
-            var call = "$template$types($target, WrappedCall($args$shown$site) { $taken ->$inside }$received${states.build()}$annargs)"
+            let atWrap = WrapLevel(f, uf, level, atext, s.ret, s.declaring, onSelf, target, w.spots[level])
+            let wrapped = "{ $taken ->$inside }"
+            var call = self.wrapAround(atWrap, k, m, u.args, "", "WrappedCall($args${if m.shows then shown else ""}$site) $wrapped") ?? return
+            for (i, by) in others[level].indexed() {
+                var instead = "WrappedCall<$atext, ${s.ret}>($args$site) $wrapped.proceed()"
+                let other = by.made
+                if other != null {
+                    let given = self.swapArgs(u.ann, u.args, applies[by.apply].ann)
+                    instead = self.wrapAround(atWrap, by.apply, other, given, "r$i", "WrappedCall($args${if other.shows then shown else ""}$site) $wrapped") ?? return
+                }
+                call = "if __annotationSwapped(\"${self.swapKey(u.ann)}\", \"${by.name}\") { $instead } else { $call }"
+            }
             var heads = header
             if level == 0 and extraNames.count == VIEW_PARAMS.count {
                 var given: List<String> = []
@@ -1305,6 +1308,47 @@ extend Collector {
             next = id
             level -= 1
         }
+    }
+
+    // `callText` under the annotation of `applies[k]`, whose block is `m`,
+    // with the arguments `given`: the use's own, or in a test one that
+    // takes its place (`tag` tells their values apart).
+    fun wrapAround(at: WrapLevel, k: Int, m: Made, given: List<Int>, tag: String, callText: String): String? {
+        let template = bindName(at.file, "__dovy_wrap${applies[k].ann}", m.template)
+        let types = if m.typed then "<${at.args}, ${at.ret}, ${at.declaring}, ${if at.onSelf then at.declaring else "Unit"}>" else ""
+        let received = if m.typed then (if at.onSelf then ", self" else ", ()") else ""
+        let annargs = argsText(at.file, given)
+        var states = StringBuilder()
+        var j = 0
+        while j < m.stateFuncs.count {
+            let init = bindName(at.file, "__dovy_winit${applies[k].ann}_$j", m.stateFuncs[j])
+            let gname = "__dovy_wstate${at.func}_${at.level}${tag}_$j"
+            let text = "lazy let $gname = $init${if m.typed then types else "<${at.args}, ${at.ret}>"}(${at.target}$annargs)\n"
+            let written = parse(text)
+            var decl = -1
+            for d in written.nodes(0) {
+                if written.kinds[d] == Kind.LET_DECL {
+                    decl = d
+                    break
+                }
+            }
+            if decl < 0 {
+                return null
+            }
+            if written.errors.count > 0 {
+                noteAt(at.func, "the state `${m.stateNames[j]}` generated for this annotation is not compiled yet")
+                return null
+            }
+            program.generated.add(written)
+            let asked = at.spot
+            lazyFile[gname] = at.file
+            lazyAt[gname] = asked.tree.starts[asked.node]
+            lazyEnd[gname] = asked.tree.ends[asked.node]
+            lazyLet(at.file, written, decl)
+            states.append(", $gname")
+            j += 1
+        }
+        return "$template$types(${at.target}, $callText$received${states.build()}$annargs)"
     }
 
     fun registry(r: RegistryDecl, uses: List<AnnotationUse>) {

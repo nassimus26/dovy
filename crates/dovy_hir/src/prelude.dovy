@@ -6506,6 +6506,50 @@ pub annotation FunctionName on Parameter
 /// list or a block, which say nothing their value does not (13.2).
 pub annotation ArgumentText on Parameter
 
+/// An annotation named in a call of `disabling` or `replacing`, as in
+/// `disabling(Timed) { ... }`: only the compiler makes one (13.6).
+pub value AnnotationName(internal name: String)
+
+// What stands for the annotation `name` in a task: `by`, or nothing when
+// it is empty.
+value __AnnotationSwap(name: String, by: String)
+
+lazy let __annotationSwaps: ContextKey<List<__AnnotationSwap>> = ContextKey<List<__AnnotationSwap>>()
+
+// Whether `by` stands for the annotation `name` in the running task: asked
+// by the functions it wraps, in a build of tests that changes it. The
+// innermost block decides.
+pub fun __annotationSwapped(name: String, by: String): Bool {
+    let all = __annotationSwaps.get() ?? return false
+    var i = all.count - 1
+    while i >= 0 {
+        if all[i].name == name {
+            return all[i].by == by
+        }
+        i -= 1
+    }
+    return false
+}
+
+fun __swapping<R>(swap: __AnnotationSwap, body: () -> R): R {
+    var all = __annotationSwaps.get() ?? []
+    all.add(swap)
+    return __annotationSwaps.with(all, body)
+}
+
+/// Runs `body` with the wrapping annotation `annotation` off, in it and in
+/// the tasks it starts: `disabling(Timed) { service.run() }`. For tests
+/// only (13.6).
+pub fun disabling<R>(annotation: AnnotationName, body: () -> R): R =
+    __swapping(__AnnotationSwap(annotation.name, ""), body)
+
+/// Runs `body` with the wrapping annotation `with` in the place of
+/// `annotation`: `replacing(Cached, with = NoCache) { ... }`. A parameter
+/// the two share by name and type keeps the argument of the use, and any
+/// other takes its default. For tests only (13.6).
+pub fun replacing<R>(annotation: AnnotationName, with: AnnotationName, body: () -> R): R =
+    __swapping(__AnnotationSwap(annotation.name, with.name), body)
+
 /// What a wrapping annotation (chapter 13.6) knows of the function it
 /// wraps, when the program runs: `target.name` inside `target.wrap { }`.
 pub value WrapTarget(pub name: String, pub qualifiedName: String, pub params: List<String>)
