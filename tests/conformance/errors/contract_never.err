@@ -1,42 +1,42 @@
 error: `between` ensures `low <= result and result <= high`, which never holds here: what is known here rules it out
-  --> contract_never.dovy:15:12
+  --> contract_never.dovy:18:12
    |
-15 |     return high + 1
+18 |     return high + 1
    |            ^^^^^^^^
    |
 help: give a result that meets the clause, or change the clause
 error: `half` requires `x > 0`, which never holds here: `x` is 0
-  --> contract_never.dovy:21:11
+  --> contract_never.dovy:24:11
    |
-21 |     print(half(0))
+24 |     print(half(0))
    |           ^^^^^^^
    |
 help: test the values before the call, or pass others
 error: `between` requires `low <= high`, which never holds here: `low` is 9, `high` is 3
-  --> contract_never.dovy:22:11
+  --> contract_never.dovy:25:11
    |
-22 |     print(between(9, 3))
+25 |     print(between(9, 3))
    |           ^^^^^^^^^^^^^
    |
 help: test the values before the call, or pass others
 error: `atLeastTwo` requires `xs.count >= 2`, which never holds here: `xs.count` is 1
-  --> contract_never.dovy:23:11
+  --> contract_never.dovy:26:11
    |
-23 |     print(atLeastTwo([1]))
+26 |     print(atLeastTwo([1]))
    |           ^^^^^^^^^^^^^^^
    |
 help: test the values before the call, or pass others
 error: `half` requires `x > 0`, which never holds here: what is known here rules it out
-  --> contract_never.dovy:25:15
+  --> contract_never.dovy:28:15
    |
-25 |         print(half(n - 5))
+28 |         print(half(n - 5))
    |               ^^^^^^^^^^^
    |
 help: test the values before the call, or pass others
 error: `half` requires `x > 0`, which never holds here: what is known here rules it out
-  --> contract_never.dovy:29:28
+  --> contract_never.dovy:32:28
    |
-29 | fun small(s: Small): Int = half(s - 20)
+32 | fun small(s: Small): Int = half(s - 20)
    |                            ^^^^^^^^^^^^
    |
 help: test the values before the call, or pass others
