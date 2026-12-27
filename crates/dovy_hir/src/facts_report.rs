@@ -54,8 +54,11 @@ pub(crate) fn record(entry: Entry) {
 /// names and the texts of the program's files, by number.
 pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
     let (name, mut found) = REPORT.lock().unwrap().take()?;
-    // The standard library is not the program's.
-    found.retain(|e| files.get(e.file).is_some_and(|f| !f.0.starts_with('<')));
+    // The standard library is not the program's, and the code of a member an
+    // annotation makes stands after the text of the file.
+    found.retain(|e| {
+        files.get(e.file).is_some_and(|f| !f.0.starts_with('<') && usize::from(e.range.end()) <= f.1.len())
+    });
     found.sort_by_key(|e| (e.file, e.range.start(), e.range.end()));
     found.dedup_by(|a, b| a.file == b.file && a.range == b.range && a.name == b.name);
     if found.is_empty() {

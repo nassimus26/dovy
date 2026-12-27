@@ -1,0 +1,28 @@
+// Facts around a `select` (32.3): the compiler's own variable says which
+// arm was taken, it is written in a loop, and nothing is known of it.
+
+type Port = Int where 1 <= it and it <= 65535
+
+fun port(p: Port): Int = p
+
+fun next(ports: Channel<Int>, others: Channel<Int>, first: Int): Int {
+    require(first > 0 and first < 100, "small")
+    let got = select {
+        p from ports -> p
+        o from others -> o + 1
+    } ?? 0
+    let kept = port(first)
+    return port(got) + kept
+}
+
+fun main() {
+    let ports = Channel<Int>(2)
+    let others = Channel<Int>(2)
+    ports.send(8080)
+    print(next(ports, others, 1))
+    others.send(442)
+    print(next(ports, others, 2))
+    print(catchFailure { next(ports, others, 0) }.isErr())
+    ports.send(0)
+    print(catchFailure { next(ports, others, 3) }.isErr())
+}

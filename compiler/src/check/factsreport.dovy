@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `dovy check --facts` (chapter 32.12), as facts_report.rs makes it: each
-// place where a value must meet the condition of a type, whether it is
-// proved or checked, and the facts that decide it.
+// index, and each place where a value must meet the condition of a type,
+// whether it is proved or checked, and the facts that decide it.
 
 // One condition of the listing: the value is at `start..end` of the file,
-// the type is `name`, and `needs` is its condition as it is written.
+// the type is `name`, empty for an index, and `needs` is what is needed.
 // `facts` are those of the proof, or those known of the value, with where
 // each was established.
 pub value FactEntry(
@@ -118,12 +118,19 @@ fun inOrder(all: List<FactEntry>): List<FactEntry> {
 // The report as printed. `displays` and `texts` are the names and the texts
 // of the program's files; `name` is what was asked for.
 pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<String>, name: String): String {
-    let found = inOrder(all.filter { e -> e.file < displays.count })
+    // The standard library is not the program's, and the code of a member an
+    // annotation makes stands after the text of the file.
+    let found = inOrder(all.filter { e -> e.file < displays.count and not displays[e.file].startsWith("<") and e.end <= texts[e.file].byteCount })
     if found.isEmpty {
-        let place = if name == "" then "" else " in a function called `$name`"
-        return "no value has to meet the condition of a type$place\n"
+        if name == "" {
+            return "nothing to prove: no index, and no value of a type with a condition\n"
+        }
+        return "no index, and no value of a type with a condition, in a function called `$name`\n"
     }
-    let shown = found.map { e -> "${shortened(texts[e.file].__slice(e.start, e.end))}: ${e.name}" }
+    let shown = found.map { e ->
+        let text = shortened(texts[e.file].__slice(e.start, e.end))
+        if e.name == "" then text else "$text: ${e.name}"
+    }
     var width = 0
     for s in shown {
         width = max(width, s.charCount())
@@ -151,11 +158,12 @@ pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<Stri
             facts.add("${withSources(text, source)} (line ${lineAt(source, at)})")
         }
         let known = facts.join(", ")
+        let needs = withSources(e.needs, source)
         let why = match {
             e.proved and facts.isEmpty -> "known while compiling"
             e.proved                   -> known
-            facts.isEmpty              -> "needs ${e.needs}"
-            else                       -> "needs ${e.needs}; known: $known"
+            facts.isEmpty              -> "needs $needs"
+            else                       -> "needs $needs; known: $known"
         }
         proved += if e.proved then 1 else 0
         let how = if e.proved then "proved " else "checked"

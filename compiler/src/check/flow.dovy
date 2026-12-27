@@ -169,7 +169,7 @@ fun spanOfFact(f: Form, place: Int): NumSet? {
 extend BodyCk {
     // Settles every value of the body that must meet a condition.
     internal fun settleAsks() {
-        if asks.isEmpty or body.root < 0 {
+        if body.root < 0 or (asks.isEmpty and not isListed()) {
             return
         }
         let flow = FactFlow(self)
@@ -179,6 +179,7 @@ extend BodyCk {
             flow.asks[a.target] = here
         }
         flow.changedByLambdas(body.root)
+        flow.changedTemps(body.root)
         // What the parameters' types say is said at the signature.
         flow.here(signatureAt())
         for p in body.params {
@@ -191,7 +192,9 @@ extend BodyCk {
             let left = flow.asks[a.target] ?? continue
             flow.asks.remove(a.target)
             for b in left {
-                listed(b, false, [])
+                let e = body.exprs[b.target]
+                let c = program.conds[b.cond]
+                listed(e, c.name, c.text, false, [])
                 checkHere(b)
             }
         }
@@ -214,13 +217,18 @@ extend BodyCk {
         return asked != null and listsFunction(asked, def.name)
     }
 
-    // Adds `ask` to the listing, with the facts that decide it.
-    internal fun listed(ask: Ask, proved: Bool, facts: List<(String, Int)>) {
+    // Adds a line to the listing: the code of `e`, with the type `name` it
+    // must be, if it is one, and the facts that decide it.
+    internal fun listed(
+        e: Expr,
+        name: String,
+        needs: String,
+        proved: Bool,
+        facts: List<(String, Int)>,
+    ) {
         if isListed() {
-            let c = program.conds[ask.cond]
-            let e = body.exprs[ask.target]
             ck.factsListed.add(
-                FactEntry(file, def.name, e.start, e.end, c.name, c.text, proved, facts),
+                FactEntry(file, def.name, e.start, e.end, name, needs, proved, facts),
             )
         }
     }
@@ -237,7 +245,8 @@ class FactFlow(ck: BodyCk) {
     // What each value must still meet: `n as Low` given to a parameter of
     // another type is asked twice.
     pub var asks: Map<Int, List<Ask>> = [:]
-    // The variables a lambda changes: never a place (32.5).
+    // The variables a lambda changes, and the compiler's temporaries that
+    // are written more than once: never a place (32.5).
     var captured: List<Int> = []
     // The first local of the innermost lambda: a variable declared before
     // it can change while the lambda does not run.
@@ -315,6 +324,20 @@ class FactFlow(ck: BodyCk) {
             changedByLambdas(c)
         }
     }
+
+    // Notes the compiler's own temporaries that `e` changes, such as the
+    // one that says which arm a `select` took.
+    pub fun changedTemps(e: Int) {
+        var all: List<Int> = []
+        changedBy(e, &all)
+        for l in all {
+            if isTemp(l) and not captured.contains(l) {
+                captured.add(l)
+            }
+        }
+    }
+
+    fun isTemp(l: Int): Bool = not body.locals[l].mutable and body.locals[l].name == "<temp>"
 
     // ------------------------------------------------------------- places
 
@@ -408,8 +431,8 @@ class FactFlow(ck: BodyCk) {
         if temp != null {
             return if still(temp) then temp.sum else null
         }
-        if ck.lazyLocals.contains(l) or (
-            body.locals[l].mutable and (captured.contains(l) or l < lambda)
+        if ck.lazyLocals.contains(l) or captured.contains(l) or (
+            body.locals[l].mutable and l < lambda
         ) {
             return null
         }
@@ -460,8 +483,8 @@ class FactFlow(ck: BodyCk) {
     // `l` begins, holding `v` where that is known.
     pub fun declare(l: Int, v: Linear?) {
         let local = body.locals[l]
-        if not local.mutable and local.name == "<temp>" {
-            if v != null {
+        if isTemp(l) {
+            if v != null and not captured.contains(l) {
                 temps[l] = stamped(v)
             }
             return
@@ -803,6 +826,9 @@ class FactFlow(ck: BodyCk) {
         }
         let v = values(parts)
         let onList = x.b >= 0 and isListType(body.exprs[x.b].ty)
+        if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
+            indexed(x, v[0], v[1])
+        }
         afterCall(e)
         return if onList and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null
     }
@@ -943,6 +969,26 @@ class FactFlow(ck: BodyCk) {
         } else {
             st.facts.add(Form.Any([above, below]))
         }
+    }
+
+    // `xs[i]`, read or written: once it ran, `i` is an index of the list.
+    fun indexed(x: Expr, count: Linear?, at: Linear?) {
+        here(x.start)
+        var within: Form? = null
+        if count != null and at != null {
+            let low = constantSum(exact(0)).atMost(at, 0)
+            let high = at.atMost(count, -1)
+            if low != null and high != null {
+                within = Form.All([low, high])
+            }
+        }
+        if trying == 0 and ck.isListed() {
+            let (proved, facts) = reasons(within)
+            let needed = within
+            let needs = if needed == null then "an index of the list" else shown(needed)
+            ck.listed(x, "", needs, proved, facts)
+        }
+        learn(within)
     }
 
     // What the call `e` changed in place.
@@ -1325,9 +1371,16 @@ class FactFlow(ck: BodyCk) {
 
     // ------------------------------------------------------------ listing
 
-    // The entry of `ask` in `dovy check --facts` (32.12): the facts of the
-    // proof, or those that are known where there is none.
+    // The entry of `ask` in `dovy check --facts` (32.12).
     fun list(ask: Ask, goal: Form?) {
+        let (proved, facts) = reasons(goal)
+        let c = ck.program.conds[ask.cond]
+        ck.listed(body.exprs[ask.target], c.name, c.text, proved, facts)
+    }
+
+    // Whether `goal` is proved, with the facts of the proof, or those that
+    // are known where there is none, and where each was learned.
+    fun reasons(goal: Form?): (Bool, List<(String, Int)>) {
         let facts = st.facts.facts
         var shownAt: List<Int> = []
         var proved = false
@@ -1363,7 +1416,7 @@ class FactFlow(ck: BodyCk) {
             }
             said.add((shown(facts[k]), at))
         }
-        ck.listed(ask, proved, said)
+        return (proved, said)
     }
 
     // `a` and `b` as one `==`, when each is the other the other way round.

@@ -116,7 +116,9 @@ struct Flow<'c, 'a> {
     /// What each value must still meet: `n as Low` given to a parameter
     /// of another type is asked twice.
     asks: HashMap<ExprId, Vec<Ask>>,
-    /// The variables a lambda changes: never a place (32.5).
+    /// The variables a lambda changes, and the compiler's temporaries that
+    /// are written more than once, such as the one that says which arm a
+    /// `select` took: never a place (32.5).
     shared: Vec<LocalId>,
     /// The first local of the innermost lambda: a variable declared
     /// before it can change while the lambda does not run.
@@ -133,6 +135,10 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let Some(root) = ck.body.root.filter(|_| !asks.is_empty() || facts_report::asked()) else { return };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
     changed_by_lambdas(ck, root, &mut shared);
+    let mut temps = Vec::new();
+    changed_by(ck, root, &mut temps);
+    temps.retain(|&l| is_temp(ck, l));
+    shared.append(&mut temps);
     let mut flow = Flow {
         ck,
         st: State { live: true, ..State::default() },
@@ -223,6 +229,12 @@ fn changed_by(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
     out.dedup();
 }
 
+/// Whether `l` is a temporary of the compiler.
+fn is_temp(ck: &BodyCk, l: LocalId) -> bool {
+    let local = &ck.body.locals[l.0 as usize];
+    !local.mutable && local.name == "<temp>"
+}
+
 /// The variables that a lambda inside `e` changes and does not declare.
 fn changed_by_lambdas(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
     let mut todo = vec![e];
@@ -306,7 +318,7 @@ impl Flow<'_, '_> {
             return self.still(v, stamps).then(|| v.clone());
         }
         let mutable = self.ck.body.locals[l.0 as usize].mutable;
-        if self.ck.lazy_locals.contains(&l) || (mutable && (self.shared.contains(&l) || l.0 < self.lambda)) {
+        if self.ck.lazy_locals.contains(&l) || self.shared.contains(&l) || (mutable && l.0 < self.lambda) {
             return None;
         }
         match ty {
@@ -345,9 +357,9 @@ impl Flow<'_, '_> {
 
     /// `l` begins, holding `v` where that is known.
     fn declare(&mut self, l: LocalId, v: Option<Linear>) {
-        let (ty, mutable) = (self.ck.body.locals[l.0 as usize].ty, self.ck.body.locals[l.0 as usize].mutable);
-        if !mutable && self.ck.body.locals[l.0 as usize].name == "<temp>" {
-            if let Some(v) = v {
+        let ty = self.ck.body.locals[l.0 as usize].ty;
+        if is_temp(self.ck, l) {
+            if let Some(v) = v.filter(|_| !self.shared.contains(&l)) {
                 let stamps = self.stamps_of(&v);
                 self.temps.insert(l, (v, stamps));
             }
