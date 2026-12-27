@@ -52,6 +52,7 @@ mod proto;
 mod publish;
 mod pystubs;
 mod python;
+mod replay;
 mod rustbridge;
 mod sbom;
 mod script_fast;
@@ -115,8 +116,26 @@ enum Command {
         /// changes (chapter 18.7).
         #[arg(long)]
         watch: bool,
+        /// Record the run (chapter 33.4): what the program takes from
+        /// outside goes to FILE, `<name>.dovytrace` when none is given,
+        /// and `dovy replay FILE` runs the same build again on it.
+        #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "")]
+        record: Option<PathBuf>,
+        /// Stop recording, not the program, when the recording reaches
+        /// this size: bytes, or a number followed by K, M or G.
+        #[arg(long, value_name = "SIZE", requires = "record")]
+        record_limit: Option<String>,
         #[arg(last = true)]
         args: Vec<String>,
+    },
+    /// Run a recorded run again (chapter 33.4): the same build, on the
+    /// values the recording holds. It stops where the recording stops
+    /// being exact, and says when the run is no longer the recorded one.
+    Replay {
+        /// The recording `dovy run --record` wrote.
+        file: PathBuf,
+        #[command(flatten)]
+        build: BuildArgs,
     },
     /// Run a task declared under `[tasks]` in `dovy.toml`, a `dovy`
     /// command by name; without a name, list the tasks.
@@ -671,10 +690,13 @@ fn start() -> ExitCode {
     dovy_hir::inject::set_profile(cli.profile.clone());
     // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
     // (24.3).
-    if matches!(cli.command, Command::Run { .. } | Command::Test(..) | Command::Explain { .. }) {
+    if matches!(
+        cli.command,
+        Command::Run { .. } | Command::Replay { .. } | Command::Test(..) | Command::Explain { .. }
+    ) {
         dovy_hir::inject::set_command_profile(Some("dev".into()));
     }
-    if matches!(cli.command, Command::Run { .. } | Command::Test(..)) {
+    if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..)) {
         // The full script engine of the program it starts is this `dovy`,
         // not another version that comes first on the `PATH`.
         if std::env::var_os("DOVY_SCRIPT_WORKER").is_none()
@@ -704,10 +726,25 @@ fn command(cli: Cli) -> ExitCode {
             }
             ExitCode::SUCCESS
         }),
-        Command::Run { build: args, watch: true, args: program_args } => watchrun::run(&args, &program_args),
+        Command::Run { watch: true, record: Some(_), .. } => {
+            Err("`--record` records one run: it does not go with `--watch`".to_string().into())
+        }
+        Command::Run { build: args, watch: true, args: program_args, .. } => watchrun::run(&args, &program_args),
+        Command::Run { build: args, args: program_args, record: Some(file), record_limit, .. } => {
+            KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
+            let code = replay::record(args, &file, record_limit.as_deref(), &program_args);
+            let _ = std::fs::remove_dir_all(run_dir());
+            code
+        }
         Command::Run { build: args, args: program_args, .. } => {
             KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
             let code = build(&args, true).and_then(|outputs| run(&outputs[0], &program_args));
+            let _ = std::fs::remove_dir_all(run_dir());
+            code
+        }
+        Command::Replay { file, build: args } => {
+            KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
+            let code = replay::replay(&file, args);
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
@@ -2074,6 +2111,10 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if args.release {
         release_paths(&mut unit);
     }
+    if for_run {
+        // What a recording names its build by (33.4).
+        *BUILD_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = fingerprint::identity(args, &unit);
+    }
     // The whole build is skipped when nothing it is made from changed.
     let planned = args.output.clone().unwrap_or(unit.executable.clone());
     let stamp = fingerprint::of(args, &unit, &planned);
@@ -2669,7 +2710,16 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// with its arguments.
 static STARTED_BY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
+/// The identity of the build `dovy run` or `dovy replay` just made
+/// ([`fingerprint::identity`]).
+pub(crate) static BUILD_IDENTITY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
+    run_with(exe, args, &[])
+}
+
+/// Run the program with `more` added to its environment.
+pub(crate) fn run_with(exe: &Path, args: &[String], more: &[(&str, String)]) -> Result<ExitCode, Failure> {
     let mut command = match STARTED_BY.get().and_then(|words| words.split_first()) {
         Some((program, words)) => {
             if !args.is_empty() {
@@ -2684,6 +2734,7 @@ fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
     // The program's configuration reads the profiles the build was for
     // (24.3): `--profile`, `DOVY_PROFILE`, the manifest's, else `dev`.
     command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));
+    command.envs(more.iter().map(|(k, v)| (k, v)));
     let status = command.args(args).status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     Ok(match status.code() {
         Some(code) => ExitCode::from(code as u8),

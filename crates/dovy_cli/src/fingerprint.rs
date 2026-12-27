@@ -84,6 +84,21 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
     {
         return None;
     }
+    let digest = dovy_pkg::hex_digest(&content(args, unit, &exe.display().to_string())?);
+    let name = dovy_pkg::hex_digest(exe.display().to_string().as_bytes());
+    Some(Stamp { path: unit.out_dir.join("fingerprints").join(&name[..32]), digest })
+}
+
+/// What names a build in a recording (33.4): the fingerprint without the
+/// place the executable is written to, which `dovy run` of a single file
+/// changes at every run. `dovy replay` refuses a recording of another one.
+pub fn identity(args: &BuildArgs, unit: &Unit) -> Option<String> {
+    Some(dovy_pkg::hex_digest(&content(args, unit, "")?))
+}
+
+/// Everything the build of `unit` with `args` is made from, written to
+/// `out`.
+fn content(args: &BuildArgs, unit: &Unit, out: &str) -> Option<Vec<u8>> {
     let mut text = String::new();
     let me = std::env::current_exe().ok()?;
     let _ = writeln!(text, "dovy {} {}", env!("CARGO_PKG_VERSION"), describe(&me)?);
@@ -95,7 +110,7 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
         args.chip,
         unit.board,
         args.release,
-        exe.display()
+        out
     );
     let _ = writeln!(text, "recorder {}", dovy_codegen::recorder());
     // The profile the program is built for (24.3, 24.4): its components
@@ -156,9 +171,7 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
         bytes.extend_from_slice(b"\ndovy.lock\n");
         bytes.extend_from_slice(crate::lockfile::read(root).unwrap_or_default().as_bytes());
     }
-    let digest = dovy_pkg::hex_digest(&bytes);
-    let name = dovy_pkg::hex_digest(exe.display().to_string().as_bytes());
-    Some(Stamp { path: unit.out_dir.join("fingerprints").join(&name[..32]), digest })
+    Some(bytes)
 }
 
 /// What a path of the C side adds: a file's size and time; a

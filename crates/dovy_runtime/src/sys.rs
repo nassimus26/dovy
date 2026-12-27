@@ -138,6 +138,7 @@ mod imp {
     }
 
     pub fn exit(code: i32) -> ! {
+        crate::record::ended(code);
         crate::stats::report();
         #[cfg(target_os = "android")]
         leave_app(code);
@@ -309,6 +310,17 @@ mod imp {
     pub fn env_set(name: &[u8]) -> bool {
         // SAFETY: `name` ends with a NUL byte.
         !unsafe { getenv(name.as_ptr().cast()) }.is_null()
+    }
+
+    /// Remove the environment variable `name` (with a final NUL): a
+    /// recorded run's own, once it is copied and before any Dovy code
+    /// runs (33.4).
+    pub fn env_remove(name: &[u8]) {
+        unsafe extern "C" {
+            fn unsetenv(name: *const core::ffi::c_char) -> c_int;
+        }
+        // SAFETY: `name` ends with a NUL byte.
+        unsafe { unsetenv(name.as_ptr().cast()) };
     }
 
     /// The value of the environment variable `name` (with a final NUL).
@@ -941,6 +953,7 @@ mod imp {
             // arrives when this handler returns. (The signal's code cannot
             // tell the two apart on every system.)
             crate::flight::ended();
+            crate::record::ended(crate::FAILURE_STATUS);
             // SAFETY: `DEFAULT` is the default action.
             unsafe {
                 sigaction(sig, &os::DEFAULT, core::ptr::null_mut());
@@ -1379,6 +1392,7 @@ mod imp {
     }
 
     pub fn exit(code: i32) -> ! {
+        crate::record::ended(code);
         crate::stats::report();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { ExitProcess(code as u32) }
@@ -1561,6 +1575,13 @@ mod imp {
     pub fn env_set(name: &[u8]) -> bool {
         // SAFETY: `name` ends with a NUL byte.
         !unsafe { getenv(name.as_ptr().cast()) }.is_null()
+    }
+
+    /// Remove the environment variable `name` (with a final NUL): a
+    /// recorded run's own, once it is copied (33.4).
+    pub fn env_remove(name: &[u8]) {
+        // SAFETY: both end with a NUL byte; an empty value removes it.
+        unsafe { _putenv_s(name.as_ptr().cast(), c"".as_ptr()) };
     }
 
     /// The value of the environment variable `name` (with a final NUL).

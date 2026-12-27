@@ -287,8 +287,77 @@ fn c_copy(bytes: &[u8]) -> *mut u8 {
     p
 }
 
+/// The runtime's own file at `path`, on the calling thread: read whole
+/// (`result` gets its bytes), written or added to with `data`, or given
+/// the permission bits in `data`. The status, 0 when it worked.
+pub(crate) fn own_file(op: i64, path: &[u8], data: &[u8], result: &mut dyn FnMut(&[u8])) -> i64 {
+    let mut job = Job {
+        op,
+        a: c_copy(path),
+        b: c_copy(data),
+        b_len: data.len(),
+        out: core::ptr::null_mut(),
+        len: 0,
+        cap: 0,
+        status: 0,
+        binary: true,
+        direct: false,
+    };
+    imp::run(&mut job);
+    // SAFETY: `out` holds `len` bytes when not null; all three are from
+    // `sys::alloc` and no longer used.
+    unsafe {
+        if job.status == 0 && !job.out.is_null() {
+            result(core::slice::from_raw_parts(job.out, job.len));
+        }
+        if !job.out.is_null() {
+            sys::dealloc(job.out);
+        }
+        sys::dealloc(job.a);
+        sys::dealloc(job.b);
+    }
+    job.status
+}
+
+pub(crate) const OWN_READ: i64 = READ;
+pub(crate) const OWN_WRITE: i64 = WRITE;
+pub(crate) const OWN_APPEND: i64 = APPEND;
+pub(crate) const OWN_MODE: i64 = SET_MODE;
+
+/// What a recorded run (33.4) does with an operation.
+enum Recorded {
+    /// Its result comes from outside the program: recorded, and read
+    /// back in a replay. `false` when its arguments are addresses.
+    Input(bool),
+    /// Computed from its arguments alone: run both times.
+    Computed,
+    /// Outside the stage built: the recording ends there.
+    Outside(&'static [u8]),
+}
+
+fn recorded(op: i64) -> Recorded {
+    match op {
+        ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL => {
+            Recorded::Input(true)
+        }
+        HUGE_PAGES => Recorded::Input(false),
+        TARGET => Recorded::Computed,
+        _ if crate::crypto::owns(op) => {
+            if crate::crypto::draws(op) {
+                Recorded::Input(true)
+            } else {
+                Recorded::Computed
+            }
+        }
+        SHUTDOWN_ASKED => Recorded::Outside(b"waiting for a signal (os.shutdownAsked, os.signals)"),
+        _ if crate::process::owns(op) => Recorded::Outside(b"an operation on a process (process)"),
+        _ if op >= crate::net::FIRST && op < SHUTDOWN_ASKED => Recorded::Outside(b"an operation on the network (net)"),
+        _ => Recorded::Outside(b"an operation on a file (fs)"),
+    }
+}
+
 /// The target this runtime was built for, as `rustc` names it.
-fn target_triple() -> &'static str {
+pub(crate) fn target_triple() -> &'static str {
     if cfg!(all(target_arch = "x86_64", target_os = "linux", target_env = "musl")) {
         "x86_64-unknown-linux-musl"
     } else if cfg!(all(target_arch = "aarch64", target_os = "linux", target_env = "musl")) {
@@ -377,6 +446,27 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     let (a, b) = unsafe { ((*a).bytes(), (*b).bytes()) };
     // `BINARY` added to an operation reads bytes, not text.
     let (op, flags) = (op % 1000, op / 1000);
+    let mut noted = None;
+    if crate::record::on() {
+        match recorded(op) {
+            Recorded::Input(with_arguments) => {
+                if let Some((status, bytes)) = crate::record::system_replayed(op, a, b, with_arguments) {
+                    let s = if status == 0 {
+                        crate::new_str(bytes.len(), |dst| dst.copy_from_slice(bytes))
+                    } else {
+                        Str { ptr: core::ptr::null(), len: 0 }
+                    };
+                    // SAFETY: `out` is writable.
+                    unsafe { out.write(s) };
+                    fiber::set_fs_status(status);
+                    return;
+                }
+                noted = Some(with_arguments);
+            }
+            Recorded::Computed => {}
+            Recorded::Outside(what) => crate::record::outside(what),
+        }
+    }
     let mut job = Job {
         op,
         a: c_copy(a),
@@ -486,6 +576,10 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     // Bytes from a socket stay bytes: the package reads them with `__byte`.
     if job.status == 0 && !job.binary && core::str::from_utf8(bytes).is_err() {
         job.status = INVALID_DATA * 10000;
+    }
+    if let Some(with_arguments) = noted {
+        let result = if job.status == 0 { bytes } else { &[] };
+        crate::record::system_recorded(op, a, b, with_arguments, job.status, result);
     }
     let s = if job.status == 0 {
         crate::new_str(bytes.len(), |dst| dst.copy_from_slice(bytes))
