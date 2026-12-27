@@ -611,7 +611,7 @@ extend BodyCk {
 
     // Make the place `field` one that can be read twice: the instance it
     // is reached through, when a call gives it, is held in a temporary.
-    fun settleBase(field: Int): List<Stmt> {
+    internal fun settleBase(field: Int): List<Stmt> {
         var at = field
         while self.kindOf(at) == E_FIELD {
             at = self.body.exprs[at].a

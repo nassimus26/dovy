@@ -194,9 +194,9 @@ fun askImplied(q: Question, back: Bool): Answer? {
             if own.named.count != 1 {
                 return null
             }
-            let name = ClauseName(if i < known.count then i else -1, own.named[0].count)
+            let of = if i < known.count then i else -1
             for p in 0..<named.count {
-                if named[p] == name {
+                if named[p].param == of and named[p].count == own.named[0].count {
                     given.add(saidOf(clauseForm(said) ?? return null, placeSum(p)) ?? return null)
                     var its: List<Linear> = []
                     differences(said, &its)
@@ -240,8 +240,7 @@ fun askImplied(q: Question, back: Bool): Answer? {
         if from.all({ holdsAt(it, values) }) and given.all({ holdsAt(it, values) }) and not to.all({ holdsAt(it, values) }) {
             var shown: List<(String, String)> = []
             for p in 0..<named.count {
-                let name = if named[p].param >= 0 then known[named[p].param].name else "result"
-                shown.add((if named[p].count then "$name.count" else name, values[p].decimal()))
+                shown.add((named[p].name, values[p].decimal()))
             }
             return Answer.Witness(shown)
         }

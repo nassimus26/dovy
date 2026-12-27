@@ -219,8 +219,11 @@ impl BodyCk<'_> {
         facts: Vec<(String, u32)>,
     ) -> crate::facts_report::Entry {
         let func = self.cx.hir.funcs[self.func.0 as usize].name.clone();
+        // Code the compiler writes has no line of its own to show.
+        let written = !matches!(self.cx.sources[self.func.0 as usize], crate::collect::Source::Generated { .. })
+            && !self.self_adt.is_some_and(|a| self.cx.lambda_classes.contains(&a));
         crate::facts_report::Entry {
-            file: self.file,
+            file: if written { self.file } else { usize::MAX },
             func,
             range,
             name: name.into(),
@@ -254,6 +257,7 @@ impl BodyCk<'_> {
         let whole = Expr { kind: ExprKind::Block { stmts, tail: Some(tail) }, ty, span: self.body.expr(value).span };
         let old = std::mem::replace(&mut self.body.exprs[value.0 as usize], whole);
         self.body.exprs.push(old);
+        self.moved(value, moved);
     }
 
     /// `tmp`, or its count.

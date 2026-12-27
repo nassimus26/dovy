@@ -2422,6 +2422,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         extend_builtin(&mut cx, file, &decl, recv, own);
     }
     crate::inherit::finish(&mut cx, &adts);
+    crate::check::opaque::resolve(&mut cx);
+    crate::contracts::inherit(&mut cx);
     resolve_bounds(&mut cx);
     // Defaults no reference needed are still checked.
     let mut left: Vec<ParamId> = cx.pending_defaults.keys().copied().collect();
@@ -2589,7 +2591,6 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::wrap::generate(&mut cx);
     crate::quote::finish(&mut cx);
     crate::reflect::detect(&mut cx);
-    crate::check::opaque::resolve(&mut cx);
     cx
 }
 
@@ -3985,8 +3986,8 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
 }
 
 /// The `requires` and `ensures` written after a signature (32.6).
-/// `checked` is a function whose calls are checked: a top-level one, with
-/// a body and no annotation. `ret` is its result type, when written.
+/// `checked` is a function whose calls are checked: one with a body, or a
+/// member of a trait, and no annotation. `ret` is its result type, when written.
 fn contract_of(
     cx: &mut Cx,
     file: usize,
@@ -4007,7 +4008,7 @@ fn contract_of(
             cx.error(
                 file,
                 node.text_range(),
-                format!("`{word}` is checked for now only on a top-level function with a body and no annotation"),
+                format!("`{word}` is checked for now only on a function with a body and no annotation"),
                 Some("write `require(...)` in the body (32.16)".into()),
             );
             return Vec::new();
@@ -4213,7 +4214,13 @@ pub(crate) fn fun_signature(
         None => (Ty::Unit, RetState::Known),
     };
     let written_ret = matches!(state, RetState::Known).then_some(ret);
-    let contract = contract_of(cx, file, decl, conditioned, &params, written_ret);
+    // The compiler calls `main`, the functions of an annotation and those
+    // with an annotation itself.
+    let stated = (fun.body().is_some() || matches!(kind, FuncKind::Trait { .. }))
+        && !(kind == FuncKind::Free && name == "main")
+        && !name.starts_with('@')
+        && !decl.children().any(|n| n.kind() == ANNOTATION);
+    let contract = contract_of(cx, file, decl, stated, &params, written_ret);
     // A C function is declared without a body (chapter 15.2).
     let foreign = crate::foreign::is_foreign_decl(decl);
     if body.is_none() && !body_optional && !foreign {

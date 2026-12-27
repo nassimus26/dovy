@@ -218,7 +218,7 @@ impl Flow<'_, '_> {
 
     /// What the parameters of the function hold in its body.
     pub(super) fn own_value(&mut self, i: usize) -> Option<Arg> {
-        let l = self.ck.body.params[i];
+        let l = self.ck.own_params()[i];
         self.is_place(l).then(|| self.held((l, Vec::new()), Name::Local(l)))
     }
 
@@ -459,6 +459,7 @@ pub(crate) fn resolve(cx: &mut Cx) {
         let mut clauses = cx.hir.contracts.remove(&f).unwrap_or_default();
         for c in &mut clauses {
             for k in 0..c.calls.len() {
+                c.calls[k].file = cx.hir.funcs[f.0 as usize].span.file;
                 c.calls[k].func = predicate_of(cx, f, &c.calls[k]);
                 cx.hir.predicates.extend(c.calls[k].func);
             }
@@ -494,7 +495,8 @@ fn predicate_of(cx: &mut Cx, f: FuncId, call: &Called) -> Option<FuncId> {
             PURE,
         );
     }
-    if cx.hir.contracts.contains_key(&func)
+    if func == f
+        || cx.hir.contracts.contains_key(&func)
         || (0..def.params.len()).any(|i| cx.hir.param_conds.contains_key(&(func, i)))
     {
         let what = format!("`{name}` asks something of its arguments, so a clause cannot call it yet");
@@ -556,12 +558,13 @@ const LASTS: &str = "a predicate is called on numbers, strings, enums, plain col
 pub(crate) fn check_pure(hir: &Hir, diags: &mut Vec<Diagnostic>) {
     let mut funcs: Vec<FuncId> = hir.contracts.keys().copied().collect();
     funcs.sort_by_key(|f| f.0);
+    // A clause is written once, and may be taken by other functions.
+    let mut seen = std::collections::HashSet::new();
     for f in funcs {
         for call in hir.contracts[&f].iter().flat_map(|c| &c.calls) {
-            let Some(func) = call.func else { continue };
+            let Some(func) = call.func.filter(|_| seen.insert((call.file, call.range))) else { continue };
             let mut error = |message: String| {
-                let file = hir.funcs[f.0 as usize].span.file;
-                diags.push(Diagnostic { file, range: call.range, message, help: Some(PURE.into()) });
+                diags.push(Diagnostic { file: call.file, range: call.range, message, help: Some(PURE.into()) });
             };
             let ret = hir.funcs[func.0 as usize].ret;
             if ret != Ty::Bool {

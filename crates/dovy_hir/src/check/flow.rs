@@ -163,6 +163,7 @@ pub(super) struct Flow<'c, 'a> {
 
 /// Settles every value of the body that must meet a condition.
 pub(super) fn settle(ck: &mut BodyCk) {
+    ck.unpledged();
     let asks = std::mem::take(&mut ck.asks);
     let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty();
     let needed = !asks.is_empty() || contracts || facts_report::asked() || (facts_report::of_checks() && can_fail(ck));
@@ -807,7 +808,7 @@ impl Flow<'_, '_> {
                     // call changed is known no more.
                     let same = |(v, s): (Option<Linear>, Option<Vec<u32>>)| v.zip(s).filter(|(v, s)| self.still(v, s));
                     let v: Vec<_> = v.into_iter().zip(stamps).map(|p| same(p).map(|p| p.0)).collect();
-                    return self.promised(e, func, &args, &v);
+                    return self.promised(e, func, &args, &v[usize::from(receiver.is_some())..]);
                 }
                 (on_list && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
             }
@@ -1444,7 +1445,7 @@ impl Flow<'_, '_> {
             each.push(match n.param {
                 None => result?.clone(),
                 Some(i) => {
-                    let l = self.ck.body.params[i];
+                    let l = self.ck.own_params()[i];
                     self.read(l, self.ck.body.locals[l.0 as usize].ty)?
                 }
             });
@@ -1554,8 +1555,7 @@ impl Flow<'_, '_> {
         let known = |(n, v): (&Named, &Linear)| {
             let set = self.known_set(Set::all(), v);
             let (lo, hi) = set.ends()?;
-            (set.0.len() == 1 && set != Set::all())
-                .then(|| format!("`{}` is {}", self.ck.named_text(func, n), span_text(lo, hi)))
+            (set.0.len() == 1 && set != Set::all()).then(|| format!("`{}` is {}", n.name, span_text(lo, hi)))
         };
         let known: Vec<String> = c.named.iter().zip(each).filter_map(known).collect();
         let why = if known.is_empty() { "what is known here rules it out".into() } else { known.join(", ") };

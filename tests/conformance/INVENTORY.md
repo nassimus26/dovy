@@ -169,7 +169,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.6 Libraries and frameworks | run/ml_torch_names.dovy |
 | 16.7 The report | none |
 | 16.8 Source maps | none |
-| 16.9 Expected gains, to be proven in Phase 6 | none |
+| 16.9 Expected gains, to be proven by the migration demo | none |
 | 16.10 Order | none |
 | 16.11 The migration service | none |
 | 16.12 The porting kit | none |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-188 of 379 sections named; 169 programs name no section.
+187 of 379 sections named; 171 programs name no section.

@@ -85,6 +85,14 @@ fn read(r: &mut Reader, text: &str) -> Option<Said> {
     r.condition(&clause.children().next()?).ok()
 }
 
+/// Whether the clause calls a predicate (32.7): only the same text says the
+/// same of it.
+fn opaque(text: &str) -> bool {
+    let tree = dovy_syntax::parse(&format!("fun f() requires {text}\n{{}}\n")).syntax();
+    let clause = tree.descendants().find(|n| n.kind() == CONTRACT);
+    clause.is_some_and(|c| c.descendants().any(|n| n.kind() == CALL_EXPR))
+}
+
 /// The comparisons of a clause, each as `a - b`.
 fn compared(said: &Said, out: &mut Vec<Linear>) {
     match said {
@@ -124,6 +132,15 @@ pub fn implied(q: &Question, back: bool) -> Answer {
 }
 
 fn ask(q: &Question, back: bool) -> Option<Answer> {
+    let (from, to) = if back { (&q.new, &q.old) } else { (&q.old, &q.new) };
+    if to.iter().any(|t| opaque(t) && !from.contains(t) && !q.assumed.contains(t)) {
+        return None;
+    }
+    // Where a predicate is part of what is assumed, numbers alone show
+    // nothing to the contrary.
+    let conds = q.params.iter().chain(&q.result).flat_map(|w| &w.conds);
+    let shows = !from.iter().chain(&q.assumed).chain(conds).any(|t| opaque(t));
+
     let hir = Hir::default();
     // A parameter of another type is left out: a clause that names it is
     // one that cannot be read.
@@ -131,7 +148,9 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     let params: Vec<Param> = known.iter().map(|k| k.1.clone()).collect();
     let result = q.result.as_ref().and_then(|w| type_of(&w.base));
     let mut r = Reader { hir: &hir, list: Some(LIST), params: &params, result, named: Vec::new(), calls: Vec::new() };
-    let mut all = |texts: &[String]| texts.iter().map(|t| read(&mut r, t)).collect::<Option<Vec<Said>>>();
+    let mut all = |texts: &[String]| {
+        texts.iter().filter(|t| !opaque(t)).map(|t| read(&mut r, t)).collect::<Option<Vec<Said>>>()
+    };
     // The places are numbered in this order, whichever way is asked.
     let (old, new, assumed) = (all(&q.old)?, all(&q.new)?, all(&q.assumed)?);
     let named = r.named;
@@ -144,13 +163,13 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     // The conditions of the types: of the parameters, then of the result.
     let wholes = known.iter().enumerate().map(|(i, k)| (Some(i), k.0)).chain(q.result.iter().map(|w| (None, w)));
     for (param_at, w) in wholes {
-        for text in &w.conds {
+        for text in w.conds.iter().filter(|t| !opaque(t)) {
             let it = [param("it", &w.base)?];
             let mut r =
                 Reader { hir: &hir, list: Some(LIST), params: &it, result: None, named: Vec::new(), calls: Vec::new() };
             let said = read(&mut r, text)?;
             let [of] = r.named.as_slice() else { return None };
-            let Some(p) = named.iter().position(|n| *n == Named { param: param_at, count: of.count }) else { continue };
+            let Some(p) = named.iter().position(|n| n.param == param_at && n.count == of.count) else { continue };
             given.push(moved(form_of(&said)?, p));
             let mut own = Vec::new();
             compared(&said, &mut own);
@@ -174,6 +193,9 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     }
     if to.iter().all(|f| facts.prove(f).proved) {
         return Some(Answer::Implied);
+    }
+    if !shows {
+        return None;
     }
 
     // What each place may hold: the numbers it is compared with and their
@@ -200,10 +222,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     for _ in 0..MOST_TRIED {
         let values: Vec<i128> = at.iter().zip(&tried).map(|(&i, all)| all[i]).collect();
         if from.iter().chain(&given).all(|f| holds(f, &values)) && !to.iter().all(|f| holds(f, &values)) {
-            let show = |n: &Named| {
-                let name = n.param.map_or("result", |i| known[i].0.name.as_str());
-                if n.count { format!("{name}.count") } else { name.to_string() }
-            };
+            let show = |n: &Named| n.name.clone();
             return Some(Answer::Witness(named.iter().map(show).zip(values.iter().map(|v| v.to_string())).collect()));
         }
         // The last place changes fastest.

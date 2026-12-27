@@ -1,0 +1,53 @@
+// What a contract of a method cannot say, and calls that cannot meet one (32.6).
+
+trait Scale {
+    fun by(n: Int): Int
+        requires n > 0
+        ensures result >= 0
+}
+
+trait Free {
+    fun by(n: Int): Int
+}
+
+value Twice(x: Int) : Scale {
+    fun by(n: Int): Int
+        requires n > 1
+        = n * 2
+}
+
+value Loose(x: Int) : Free {
+    fun by(n: Int): Int
+        requires n > 1
+        = n * 2
+}
+
+value Both(x: Int) : Scale, Free {
+    fun by(n: Int): Int = n
+}
+
+value Below(x: Int) : Scale {
+    fun by(n: Int): Int = -n
+}
+
+open class Base() {
+    pub open fun step(n: Int): Int requires n >= 1 = n
+}
+
+class Next() : Base() {
+    pub override fun step(n: Int): Int requires n >= 0 = n + 1
+}
+
+value Sum(x: Int) {
+    pub fun add(n: Int): Int requires n != 0 = x + n
+}
+
+fun apply(s: any Scale): Int = s.by(0)
+
+fun main() {
+    print(Below(1).by(0))
+    print(Next().step(0))
+    print(Sum(1).add(0))
+    let f = Sum(1).add
+    let g = Sum.add
+}

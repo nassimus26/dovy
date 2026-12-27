@@ -1,0 +1,79 @@
+// Predicates in the clauses of methods, extensions and traits (32.6, 32.7).
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] then return false
+    }
+    return true
+}
+
+fun isEven(n: Int): Bool = n % 2 == 0
+
+trait Source {
+    fun rows(least: Int): List<Int>
+        requires isEven(least)
+        ensures isOrdered(result)
+}
+
+class Fixed(let step: Int): Source {
+    fun rows(least: Int): List<Int> = [least, least + step]
+}
+
+class Index(let rows: List<Int>) {
+    pub fun first(xs: List<Int>, least: Int): Int? requires isOrdered(xs) {
+        for x in xs {
+            if x >= least then return x
+        }
+        return null
+    }
+}
+
+extend List<Int> {
+    fun merged(other: List<Int>): List<Int>
+        requires isOrdered(other)
+        ensures isOrdered(result)
+    {
+        var out: List<Int> = []
+        var at = 0
+        for x in self {
+            while at < other.count and other[at] < x {
+                out.add(other[at])
+                at += 1
+            }
+            out.add(x)
+        }
+        while at < other.count {
+            out.add(other[at])
+            at += 1
+        }
+        return out
+    }
+}
+
+fun ask(s: any Source, index: Index): Int? {
+    let least = 4
+    require(isEven(least))
+    let rows = s.rows(least)
+    return index.first(rows, 5)
+}
+
+fun failed(block: () -> Unit) {
+    match catchFailure(block) {
+        Ok(_)  -> print("no failure")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let index = Index([])
+    let four = 4
+    require(isEven(four))
+    print(Fixed(3).rows(four))
+    let more = [2, 8]
+    if isOrdered(more) {
+        let all = [1, 5].merged(more)
+        print(all)
+        print(index.first(all, 3) ?? -1)
+        failed { print([9, 1].merged(more)) }
+    }
+}
