@@ -454,8 +454,8 @@ fn a_board_runs_and_tests_a_project() {
     let half = "pub fun half(n: Int): Int = n / 2\n\n";
     write(
         "src/half_test.dovy",
-        "test \"halves\" {\n    assert half(8) == 4\n    let t = async { half(6) }\n    assert await t == 3\n}\n\n\
-           test \"the target\" {\n    assert Target.os() == \"none\"\n}\n",
+        "const OS: String = Target.os()\n\ntest \"halves\" {\n    assert half(8) == 4\n    let t = async { half(6) }\n    assert await t == 3\n}\n\n\
+           test \"the target\" {\n    assert OS == \"none\"\n}\n",
     );
     for (runtime, target, chip) in [
         ("embedded", "thumbv7em-none", "mps2-an386"),

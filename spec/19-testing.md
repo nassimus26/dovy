@@ -345,7 +345,7 @@ bench "parsing a large document" {
 
 - **`--target NAME`** builds the tests for another target ([23.4](23-targets-and-execution.md#234-cross-compilation)) and runs them there.
   - A target with this machine's system and processor runs directly (`linux-x64-musl` on `linux-x64`, Intel macOS programs on Apple silicon).
-  - Any other runs through a *runner program*, which gets the test runner's path as its last argument. It is, in order: `DOVY_TEST_RUNNER`; the target's `runner` in `dovy.toml`; or an emulator on the `PATH` (`qemu-aarch64` or `qemu-x86_64` for Linux, `wine64` or `wine` for Windows). Without one, the run stops before building and says how to name one.
+  - Any other runs through a *runner program*, which gets the test runner's path as its last argument. It is, in order: `DOVY_TEST_RUNNER`; the target's `runner` in `dovy.toml`; or an emulator on the `PATH` (`qemu-aarch64` or `qemu-x86_64` for Linux, `wine64` or `wine` for Windows, what starts a microcontroller's program ([23.8](23-targets-and-execution.md#238-embedded-and-freestanding-programs))). Without one, the run stops before building and says how to name one.
   - Reports (`junit.xml`, `lcov.info`) go in `target/test/NAME`. A runner can also copy the tests to a device, as long as it passes the results back on its standard output.
 
   ```toml
