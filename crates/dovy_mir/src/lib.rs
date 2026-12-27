@@ -833,6 +833,10 @@ pub enum TrapKind {
 /// Where a check sits in the source, as text such as `src/main.dovy:3`.
 pub type Site = DataId;
 
+/// The site of an operation that is proved not to fail (32.10): it has no
+/// check.
+pub const PROVED: Site = DataId(u32::MAX);
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum Rvalue {
     Use(Operand),

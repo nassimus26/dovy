@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function that reflects on its type is written once for each type (13.8):
+// a call of it checks the conditions of its parameters like any other
+// (32.2).
+type Port = Int where 1 <= it and it <= 65535
+
+fun widths<T>(value: T, port: Port): String {
+    var out = "$port"
+    comptime for field in T.fields { out = "$out ${field.name}" }
+    return out
+}
+
+value P(x: Int, y: Int)
+
+fun main() {
+    print(widths(P(1, 2), 80))
+    print(widths(P(1, 2), 0))
+}

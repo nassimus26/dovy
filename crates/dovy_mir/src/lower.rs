@@ -2505,7 +2505,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Binary(op, a, b) => {
                 let vals = self.eval_list(&[*a, *b]);
                 let operand_ty = self.ty(*a);
-                let site = self.site(e);
+                let site = self.site_of(e, e);
                 self.grow = self.growing == Some(e);
                 let r = self.binary(site, *op, operand_ty, vals[0], vals[1]);
                 self.grow = false;
@@ -4030,7 +4030,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     return v;
                 }
                 let value = self.op(v, from.mty());
-                let site = self.site(e);
+                let site = self.site_of(e, e);
                 let out = self.compute(to.mty(), Rvalue::Cast { from, to, value, site });
                 if self.ty(e) == Ty::Char {
                     // A Unicode scalar value: at most 0x10FFFF, and not a
@@ -4228,7 +4228,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let num = self.l.num(ty);
         let v = self.expr(a);
         let o = self.op(v, num.mty());
-        let site = self.site(e);
+        let site = self.site_of(e, e);
         let rv = match op {
             hir::UnOp::Not => Rvalue::Bin(BinOp::Xor, num, o, self.int(1, MTy::I8), site),
             hir::UnOp::Neg => Rvalue::Un(UnOp::Neg, num, o, site),
@@ -4760,7 +4760,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     return;
                 }
                 let v = self.expr(*value);
-                let site = self.site(*value);
+                let site = self.site_of(*target, *value);
                 self.grow = *op == hir::BinOp::Add && self.grows(*target);
                 let counted = matches!(self.body.expr(*target).kind, ExprKind::Local(l) if self.counters.contains(&l));
                 let wrap = self.wrap;

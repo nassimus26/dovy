@@ -16,7 +16,9 @@ use super::known::{Ask, Linear, said_of, span, span_text};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
 use crate::facts_report;
-use crate::{BinOp, Builtin, ExprId, ExprKind, FuncId, FuncKind, Lit, LocalId, Logic, PatId, PatKind, Stmt, Ty, UnOp};
+use crate::{
+    BinOp, Builtin, ExprId, ExprKind, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind, Stmt, Ty, UnOp,
+};
 
 /// The candidates a loop keeps at most, the rounds that strike them, and
 /// how deep a loop is that still has any (32.4).
@@ -51,7 +53,7 @@ enum Unnamed {
 struct Place {
     key: Key,
     least: i128,
-    most: Option<i128>,
+    most: i128,
     /// Nothing changes it once it has its value: a lambda keeps its facts.
     fixed: bool,
 }
@@ -127,8 +129,9 @@ struct Flow<'c, 'a> {
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     trying: usize,
-    /// The indexes of lists that were read, and whether each is proved.
-    indexes: HashMap<ExprId, bool>,
+    /// The operations that can fail, and whether each is proved not to:
+    /// `x += 1` by `x`.
+    settled: HashMap<ExprId, bool>,
 }
 
 /// Settles every value of the body that must meet a condition.
@@ -137,7 +140,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let Some(root) = ck
         .body
         .root
-        .filter(|_| !asks.is_empty() || facts_report::asked() || (facts_report::of_indexes() && reads_a_list(ck)))
+        .filter(|_| !asks.is_empty() || facts_report::asked() || (facts_report::of_checks() && can_fail(ck)))
     else {
         return;
     };
@@ -158,7 +161,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         lambda: 0,
         loops: Vec::new(),
         trying: 0,
-        indexes: HashMap::new(),
+        settled: HashMap::new(),
     };
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
@@ -170,7 +173,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         flow.declare(p, None);
     }
     flow.value(root);
-    let mut proved: Vec<ExprId> = flow.indexes.iter().filter(|i| *i.1).map(|i| *i.0).collect();
+    let mut proved: Vec<ExprId> = flow.settled.iter().filter(|i| *i.1).map(|i| *i.0).collect();
     proved.sort_unstable_by_key(|e| e.0);
     // Code kept beside the body, which was not read, is checked as it runs.
     let mut left = flow.asks;
@@ -241,13 +244,17 @@ fn changed_by(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
     out.dedup();
 }
 
-/// Whether the body reads or writes an element of a list, `xs[i]`.
-fn reads_a_list(ck: &BodyCk) -> bool {
+/// Whether the body has an operation that a proof can keep from being
+/// checked: an element of a list, arithmetic, a conversion.
+fn can_fail(ck: &BodyCk) -> bool {
     ck.body.exprs.iter().any(|e| match e.kind {
-        ExprKind::Call { func, receiver: Some(r), .. } => {
+        ExprKind::Call { func, receiver: Some(_), .. } => {
             matches!(ck.cx.hir.funcs[func.0 as usize].name.as_str(), "List.get" | "List.set")
-                && ck.body.expr(r).ty != Ty::Error
         }
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, ..)
+        | ExprKind::Unary(UnOp::Neg, _)
+        | ExprKind::Builtin(Builtin::Convert, _) => matches!(e.ty, Ty::Int(_)),
+        ExprKind::Block { ref stmts, .. } => stmts.iter().any(|s| matches!(s, Stmt::CompoundAssign { .. })),
         _ => false,
     })
 }
@@ -276,7 +283,7 @@ impl Flow<'_, '_> {
 
     /// The number of the place `key`, a new one with what its type says
     /// when it was not seen before.
-    fn place(&mut self, key: Key, least: i128, most: Option<i128>) -> usize {
+    fn place(&mut self, key: Key, least: i128, most: i128) -> usize {
         if !matches!(key, Key::Value(_))
             && let Some(at) = self.places.iter().position(|p| p.key == key)
         {
@@ -296,8 +303,9 @@ impl Flow<'_, '_> {
 
     fn place_typed(&mut self, key: Key, ty: Ty) -> usize {
         match ty {
-            Ty::Int(t) => self.place(key, t.min(), Some(t.max())),
-            _ => self.place(key, 0, None),
+            Ty::Int(t) => self.place(key, t.min(), t.max()),
+            // A count is an `Int`.
+            _ => self.place(key, 0, i64::MAX.into()),
         }
     }
 
@@ -313,7 +321,7 @@ impl Flow<'_, '_> {
     fn type_facts(&self, place: usize) -> Vec<Form> {
         let (at, p) = (Linear::place(place), &self.places[place]);
         let least = Linear::constant(p.least).at_most(&at, 0);
-        let most = p.most.and_then(|n| at.at_most(&Linear::constant(n), 0));
+        let most = at.at_most(&Linear::constant(p.most), 0);
         least.into_iter().chain(most).collect()
     }
 
@@ -346,7 +354,7 @@ impl Flow<'_, '_> {
         }
         match ty {
             Ty::Int(_) => Some(Linear::place(self.place_typed(Key::Local(l), ty))),
-            _ if self.is_list(ty) => Some(Linear::place(self.place(Key::Count(l), 0, None))),
+            _ if self.is_list(ty) => Some(Linear::place(self.place(Key::Count(l), 0, i64::MAX.into()))),
             _ => None,
         }
     }
@@ -640,7 +648,13 @@ impl Flow<'_, '_> {
                     None
                 }
             },
-            ExprKind::Unary(UnOp::Neg, a) => self.value(a)?.times(-1),
+            ExprKind::Unary(UnOp::Neg, a) => {
+                let v = self.value(a).and_then(|v| v.times(-1));
+                if let Ty::Int(t) = ty {
+                    self.fits(e, v.as_ref(), t);
+                }
+                v
+            }
             ExprKind::Unary(UnOp::Not, _) | ExprKind::Logic(..) => {
                 let t = self.test(e);
                 self.st = self.meet(t.yes, t.no);
@@ -652,7 +666,7 @@ impl Flow<'_, '_> {
                 if !matches!(ty, Ty::Int(_)) {
                     return None;
                 }
-                self.arithmetic(op, a?, b?, ty)
+                self.arithmetic(e, op, a, b, ty)
             }
             ExprKind::Call { func, receiver, args, .. } => {
                 let parts: Vec<ExprId> = receiver.into_iter().chain(args.iter().map(|a| a.1)).collect();
@@ -771,16 +785,17 @@ impl Flow<'_, '_> {
                 None
             }
             ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
-                let v = self.value(args[0])?;
-                let (Ty::Int(to), Ty::Int(_)) = (ty, self.ck.ty(args[0])) else { return None };
+                let v = self.value(args[0]);
+                let (Ty::Int(to), Ty::Int(from)) = (ty, self.ck.ty(args[0])) else { return None };
                 // It fails unless the number fits.
-                for f in [Linear::constant(to.min()).at_most(&v, 0), v.at_most(&Linear::constant(to.max()), 0)]
-                    .iter()
-                    .flatten()
-                {
-                    self.st.facts.add(f);
+                if from.min() < to.min() || to.max() < from.max() {
+                    let goal = v.as_ref().and_then(|v| self.between(v, to.min(), to.max()));
+                    self.needed(e, goal.clone(), "a number that fits the type");
+                    if let Some(f) = goal {
+                        self.st.facts.add(&f);
+                    }
                 }
-                Some(v)
+                v
             }
             _ => {
                 let parts = crate::effects::children(&self.ck.body, e);
@@ -790,7 +805,55 @@ impl Flow<'_, '_> {
         }
     }
 
-    fn arithmetic(&mut self, op: BinOp, a: Linear, b: Linear, ty: Ty) -> Option<Linear> {
+    /// What `a op b` gives, written at `e`, and whether it is proved not
+    /// to fail.
+    fn arithmetic(&mut self, e: ExprId, op: BinOp, a: Option<Linear>, b: Option<Linear>, ty: Ty) -> Option<Linear> {
+        let Ty::Int(t) = ty else { return None };
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let v = a.zip(b).and_then(|(a, b)| self.sum(op, a, b, ty));
+                self.fits(e, v.as_ref(), t);
+                v
+            }
+            BinOp::Div | BinOp::Rem => {
+                self.divides(e, op, a.as_ref(), b.as_ref(), t);
+                self.sum(op, a?, b?, ty)
+            }
+            _ => None,
+        }
+    }
+
+    /// The result `v` of the operation `e` fits its type `t`.
+    fn fits(&mut self, e: ExprId, v: Option<&Linear>, t: IntTy) {
+        let goal = v.and_then(|v| self.between(v, t.min(), t.max()));
+        self.needed(e, goal, "a result that fits the type");
+    }
+
+    fn between(&self, v: &Linear, lo: i128, hi: i128) -> Option<Form> {
+        Some(Form::All(vec![Linear::constant(lo).at_most(v, 0)?, v.at_most(&Linear::constant(hi), 0)?]))
+    }
+
+    /// `a / b` or `a % b` at `e`: `b` is not 0, and the quotient of the
+    /// least number by -1 is not asked for.
+    fn divides(&mut self, e: ExprId, op: BinOp, a: Option<&Linear>, b: Option<&Linear>, t: IntTy) {
+        let goal = b.and_then(|b| {
+            let above = |n: i128| Linear::constant(n).at_most(b, 0);
+            let below = |n: i128| b.at_most(&Linear::constant(n), 0);
+            if t.min() == 0 {
+                return above(1);
+            }
+            let mut all = vec![Form::Any(vec![above(1)?, below(-1)?])];
+            if op == BinOp::Div {
+                let mut any = vec![above(0)?, below(-2)?];
+                any.extend(a.and_then(|a| Linear::constant(t.min() + 1).at_most(a, 0)));
+                all.push(Form::Any(any));
+            }
+            Some(Form::All(all))
+        });
+        self.needed(e, goal, "a divisor that is not 0");
+    }
+
+    fn sum(&mut self, op: BinOp, a: Linear, b: Linear, ty: Ty) -> Option<Linear> {
         match op {
             BinOp::Add => a.plus(&b),
             BinOp::Sub => a.minus(&b),
@@ -836,22 +899,38 @@ impl Flow<'_, '_> {
 
     /// `xs[i]`, read or written: once it ran, `i` is an index of the list.
     fn index(&mut self, e: ExprId, count: Option<Linear>, at: Option<Linear>) {
-        self.here(self.ck.body.expr(e).span);
         let within = count
             .zip(at)
             .and_then(|(n, i)| Some(Form::All(vec![Linear::default().at_most(&i, 0)?, i.at_most(&n, -1)?])));
-        let proved = self.trying == 0 && within.as_ref().is_some_and(|w| self.st.facts.prove(w).proved);
-        if self.trying == 0 {
-            // Read more than once, it is proved where every reading is.
-            *self.indexes.entry(e).or_insert(true) &= proved;
-        }
-        if self.trying == 0 && facts_report::asked() {
-            let (_, facts) = self.reasons(within.as_ref());
-            let needs = within.as_ref().map_or("an index of the list".into(), |f| self.shown(f));
-            facts_report::record(self.ck.entry(self.ck.range(e), "", needs, proved, facts));
-        }
+        self.here(self.ck.body.expr(e).span);
+        self.needed(e, within.clone(), "an index of the list");
         if let Some(f) = within {
             self.st.facts.add(&f);
+        }
+    }
+
+    /// What the operation `e` needs so as not to fail, `goal`, or in words
+    /// where it is not a condition on places: proved, it is not checked
+    /// (32.10).
+    fn needed(&mut self, e: ExprId, goal: Option<Form>, words: &str) {
+        if self.trying > 0 {
+            return;
+        }
+        let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        // Read more than once, it is proved where every reading is.
+        *self.settled.entry(e).or_insert(true) &= proved;
+        if facts_report::asked() && goal.as_ref().is_none_or(|g| !g.places().is_empty()) {
+            let (_, facts) = self.reasons(goal.as_ref());
+            let needs = match &goal {
+                None => words.into(),
+                // The half that is missing, not both ends of a type.
+                Some(Form::All(parts)) if !proved && !matches!(self.ck.kind(e), ExprKind::Call { .. }) => {
+                    let missing = parts.iter().filter(|p| !self.st.facts.prove(p).proved);
+                    missing.map(|p| self.shown(p)).collect::<Vec<_>>().join(" and ")
+                }
+                Some(f) => self.shown(f),
+            };
+            facts_report::record(self.ck.entry(self.ck.range(e), "", needs, proved, facts));
         }
     }
 
@@ -897,10 +976,7 @@ impl Flow<'_, '_> {
                 let ty = self.ck.ty(target);
                 let mut v = self.values(&[target, value]);
                 let (b, a) = (v.pop().flatten(), v.pop().flatten());
-                let v = match (a, b) {
-                    (Some(a), Some(b)) if matches!(ty, Ty::Int(_)) => self.arithmetic(op, a, b, ty),
-                    _ => None,
-                };
+                let v = if matches!(ty, Ty::Int(_)) { self.arithmetic(target, op, a, b, ty) } else { None };
                 self.stored(target, v);
             }
         }

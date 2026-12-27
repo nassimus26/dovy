@@ -15,7 +15,7 @@
 // each other by name, as the parts of a split build do.
 
 import os
-import mir.{isComparison, TableEntry, GLOBAL_BYTES, Abi, BinOp, CType, Export, Foreign, Lane, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, numTy, runtimeRaises, runtimeSignature, textOf}
+import mir.{isComparison, TableEntry, GLOBAL_BYTES, Abi, BinOp, CType, Export, Foreign, Lane, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, numTy, runtimeRaises, runtimeSignature, textOf, PROVED}
 
 // The registers integer arguments go in, in order (System V). On Windows
 // the code is written for these and the arguments of each call moved to
@@ -1245,6 +1245,9 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
 
     // Fail with `kind` at `site` when the flags say `cc`.
     fun checkCc(cc: Int, kind: TrapKind, site: Int) {
+        if site == PROVED {
+            return
+        }
         let ok = asm.newLabel()
         asm.jcc(if cc % 2 == 0 then cc + 1 else cc - 1, ok)
         trap(kind, site)
@@ -1957,6 +1960,9 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
 
     // The result in rax is out of the range of `bits` bits: fail.
     fun rangeCheck(bits: Int, signed: Bool, site: Int) {
+        if site == PROVED {
+            return
+        }
         asm.mov(RDX, RAX)
         asm.widen(RDX, bits, signed)
         asm.cmp(RAX, RDX)

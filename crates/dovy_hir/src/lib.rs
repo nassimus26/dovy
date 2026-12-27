@@ -1633,8 +1633,9 @@ pub struct Body {
     /// variable, and the loop as written, which lowering takes instead
     /// when a lambda captures the variable.
     pub live_lanes: Vec<(ExprId, LocalId, ExprId)>,
-    /// The reads and writes of a list, `xs[i]`, whose index is proved to be
-    /// in range (32.10): they are made without a check. In order.
+    /// The operations proved not to fail (32.10), which are made without a
+    /// check: `xs[i]`, read or written, integer arithmetic, conversions,
+    /// and `x += 1` by its `x`. In order.
     pub proved: Vec<ExprId>,
 }
 

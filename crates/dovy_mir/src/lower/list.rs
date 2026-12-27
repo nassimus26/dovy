@@ -971,8 +971,13 @@ impl FnLower<'_, '_> {
         found[place]
     }
 
-    /// Whether `e` reads or writes an `xs[i]` whose index is proved to be in range
-    /// (32.10).
+    /// Where the operation `e` fails, written at `at`; nowhere when it is
+    /// proved not to.
+    pub(super) fn site_of(&mut self, e: ExprId, at: ExprId) -> crate::Site {
+        if self.proved(e) { crate::PROVED } else { self.site(at) }
+    }
+
+    /// Whether the operation `e` is proved not to fail (32.10).
     pub(super) fn proved(&self, e: ExprId) -> bool {
         self.body.proved.binary_search_by_key(&e.0, |p| p.0).is_ok()
     }

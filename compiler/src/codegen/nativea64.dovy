@@ -22,7 +22,7 @@
 // linked with. On Windows a variadic C function takes every argument, its
 // floats too, in x0..x7 and then the stack.
 
-import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, Callee, Const, Foreign, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, runtimeRaises, runtimeSignature, textOf}
+import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, Callee, Const, Foreign, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, runtimeRaises, runtimeSignature, textOf, PROVED}
 
 // What in `func` the Arm64 code generator does not compile yet, or null.
 internal fun nativeGapA64(program: Program, func: Function, apple: Bool = true, win: Bool = false): String? {
@@ -960,6 +960,9 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
 
     // Fail with `kind` at `site` when the flags say `cond`.
     fun checkCc(cond: Int, kind: TrapKind, site: Int) {
+        if site == PROVED {
+            return
+        }
         let ok = asm.newLabel()
         asm.bcond(cond ^ 1, ok)
         trap(kind, site)
@@ -1488,6 +1491,9 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
 
     // The result in x9 is out of the range of `bits` bits: fail.
     fun rangeCheck(bits: Int, signed: Bool, site: Int) {
+        if site == PROVED {
+            return
+        }
         asm.mov(RD, RA)
         asm.widen(RD, bits, signed)
         asm.cmp(RA, RD)
