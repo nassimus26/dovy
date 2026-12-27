@@ -22,7 +22,8 @@ envs="DOVY_UI_TEST=1"
 "$adb" install -r "$apk" >/dev/null
 "$adb" shell am force-stop "$app"
 if [ -n "${DOVY_UI_INSTRUMENT:-}" ]; then
-    out=$("$adb" shell am instrument -w -e renderer "${DOVY_UI_RENDERER:-}" "$app/cc.dovy.ui.DovyInstrumentation")
+    # An empty argument would be lost on the way to the device's shell.
+    out=$("$adb" shell am instrument -w -r ${DOVY_UI_RENDERER:+-e renderer "$DOVY_UI_RENDERER"} "$app/cc.dovy.ui.DovyInstrumentation")
     echo "$out"
     echo "$out" | grep -q "dovy-ui-test=passed"
     exit $?

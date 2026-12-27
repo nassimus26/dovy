@@ -16,9 +16,11 @@ mod imp {
         fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
         #[link_name = "abort"]
         fn c_abort() -> !;
+        #[cfg(not(target_os = "android"))]
         #[link_name = "exit"]
         fn c_exit(code: c_int) -> !;
         fn malloc(size: usize) -> *mut c_void;
+        #[cfg(not(target_os = "android"))]
         fn posix_memalign(p: *mut *mut c_void, align: usize, size: usize) -> c_int;
         fn free(p: *mut c_void);
         #[link_name = "realloc"]
@@ -82,7 +84,52 @@ mod imp {
     }
 
     pub fn write_stderr(bytes: &[u8]) {
+        #[cfg(target_os = "android")]
+        log_early(bytes);
         write_fd(2, bytes)
+    }
+
+    #[cfg(target_os = "android")]
+    unsafe extern "C" {
+        fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+    }
+    #[cfg(target_os = "android")]
+    const F_GETPIPE_SZ: c_int = 1032;
+
+    /// An application's standard error goes nowhere (`/dev/null`) until the
+    /// shell made it the pipe that ends in the log: what fails before that
+    /// is written to the log here, in lines of at most 1000 bytes.
+    #[cfg(target_os = "android")]
+    fn log_early(bytes: &[u8]) {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        unsafe extern "C" {
+            fn isatty(fd: c_int) -> c_int;
+            fn __android_log_write(priority: c_int, tag: *const u8, text: *const u8) -> c_int;
+        }
+        const ERROR: c_int = 6;
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        static mut LINE: [u8; 1001] = [0; 1001];
+        static mut USED: usize = 0;
+        // SAFETY: plain calls; `LINE` and `USED` change only under `BUSY`,
+        // and the text given to the log ends with a zero byte.
+        unsafe {
+            if fcntl(2, F_GETPIPE_SZ) > 0 || isatty(2) == 1 || BUSY.swap(true, Ordering::Acquire) {
+                return;
+            }
+            let line = &raw mut LINE;
+            for &b in bytes {
+                if b != b'\n' {
+                    (*line)[USED] = b;
+                    USED += 1;
+                }
+                if USED > 0 && (b == b'\n' || USED == 1000) {
+                    (*line)[USED] = 0;
+                    __android_log_write(ERROR, c"dovy".as_ptr().cast(), line.cast());
+                    USED = 0;
+                }
+            }
+            BUSY.store(false, Ordering::Release);
+        }
     }
 
     pub fn abort() -> ! {
@@ -92,8 +139,41 @@ mod imp {
 
     pub fn exit(code: i32) -> ! {
         crate::stats::report();
+        #[cfg(target_os = "android")]
+        leave_app(code);
         // SAFETY: always safe to call; the runtime buffers no output.
-        unsafe { c_exit(code) }
+        #[cfg(not(target_os = "android"))]
+        unsafe {
+            c_exit(code)
+        }
+    }
+
+    /// An application's standard error is a pipe a Java thread copies into
+    /// the log: what a failure said is lost if the process ends first, so
+    /// this waits, a second at most, until the pipe is empty and the line
+    /// written. It ends without the C library's exit handlers, which destroy
+    /// what the system's drawing threads still use.
+    #[cfg(target_os = "android")]
+    fn leave_app(code: i32) -> ! {
+        unsafe extern "C" {
+            fn ioctl(fd: c_int, request: c_int, ...) -> c_int;
+            fn usleep(micros: u32) -> c_int;
+            fn _exit(code: c_int) -> !;
+        }
+        const FIONREAD: c_int = 0x541b;
+        // SAFETY: plain system calls; `left` outlives the call it is given to.
+        unsafe {
+            if fcntl(2, F_GETPIPE_SZ) > 0 {
+                let mut waited = 0;
+                let mut left: c_int = 0;
+                while waited < 100 && ioctl(2, FIONREAD, &raw mut left) == 0 && left > 0 {
+                    usleep(10_000);
+                    waited += 1;
+                }
+                usleep(50_000);
+            }
+            _exit(code)
+        }
     }
 
     /// Sets the system's allocator. On glibc a block above a threshold is
@@ -143,6 +223,16 @@ mod imp {
 
     /// `size` bytes aligned to `align`, a power of two, never freed; null
     /// when there is no memory.
+    ///
+    /// On Android the memory comes from the system: `malloc`'s addresses
+    /// carry a tag in their top byte on arm64 (Android 11 and later), and
+    /// the pool finds a block's chunk by its address.
+    #[cfg(target_os = "android")]
+    pub fn alloc_aligned(size: usize, align: usize) -> *mut u8 {
+        stacks_reserve(align, size.div_ceil(align))
+    }
+
+    #[cfg(not(target_os = "android"))]
     pub fn alloc_aligned(size: usize, align: usize) -> *mut u8 {
         let mut p = core::ptr::null_mut();
         // SAFETY: `p` is writable; `align` is a power of two and a

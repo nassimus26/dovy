@@ -27,7 +27,9 @@ internal fun shared(): Ptr<u8>? {
 @Export("dovy_shell_start")
 fun shellStart(buffer: Ptr<u8>?, size: i32, textLength: i32): i32 {
     let b = buffer ?? return -1
-    mirror.setBuffer(u64(b.address), Int(size))
+    // On arm64 a pointer to the heap carries a tag in its top byte
+    // (Android 11 and later), which makes its `Int` address negative.
+    mirror.setBuffer(u64.wrapping(b.address), Int(size))
     let p = shared() ?? return -1
     let lines = readText(p, 0, Int(textLength)).split("\n")
     if lines.count > 2 {
@@ -55,7 +57,7 @@ fun shellStart(buffer: Ptr<u8>?, size: i32, textLength: i32): i32 {
 @Export("dovy_shell_surface")
 fun shellSurface(window: Ptr<Unit>?, width: i32, height: i32) {
     let win = window ?? return
-    let _ = ask(Note.Surface(u64(win.address), Int(width), Int(height)))
+    let _ = ask(Note.Surface(u64.wrapping(win.address), Int(width), Int(height)))
 }
 
 /// `surfaceLost()`: the surface is going; it returns once the shell let go
