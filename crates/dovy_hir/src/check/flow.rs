@@ -1069,7 +1069,7 @@ impl Flow<'_, '_> {
                 // It fails unless the number fits.
                 if from.min() < to.min() || to.max() < from.max() {
                     let goal = v.as_ref().and_then(|v| self.between(v, to.min(), to.max()));
-                    self.needed(e, goal.clone(), "a number that fits the type");
+                    self.needed(e, "conversion", goal.clone(), "a number that fits the type");
                     if let Some(f) = goal {
                         self.st.facts.add(&f);
                     }
@@ -1105,7 +1105,7 @@ impl Flow<'_, '_> {
     /// The result `v` of the operation `e` fits its type `t`.
     fn fits(&mut self, e: ExprId, v: Option<&Linear>, t: IntTy) {
         let goal = v.and_then(|v| self.between(v, t.min(), t.max()));
-        self.needed(e, goal, "a result that fits the type");
+        self.needed(e, "overflow", goal, "a result that fits the type");
     }
 
     fn between(&self, v: &Linear, lo: i128, hi: i128) -> Option<Form> {
@@ -1129,7 +1129,7 @@ impl Flow<'_, '_> {
             }
             Some(Form::All(all))
         });
-        self.needed(e, goal, "a divisor that is not 0");
+        self.needed(e, "division", goal, "a divisor that is not 0");
     }
 
     fn sum(&mut self, op: BinOp, a: Linear, b: Linear, ty: Ty) -> Option<Linear> {
@@ -1182,7 +1182,7 @@ impl Flow<'_, '_> {
             .zip(at)
             .and_then(|(n, i)| Some(Form::All(vec![Linear::default().at_most(&i, 0)?, i.at_most(&n, -1)?])));
         self.here(self.ck.body.expr(e).span);
-        self.needed(e, within.clone(), "an index of the list");
+        self.needed(e, "index", within.clone(), "an index of the list");
         if let Some(f) = within {
             self.st.facts.add(&f);
         }
@@ -1191,7 +1191,7 @@ impl Flow<'_, '_> {
     /// What the operation `e` needs so as not to fail, `goal`, or in words
     /// where it is not a condition on places: proved, it is not checked
     /// (32.10).
-    fn needed(&mut self, e: ExprId, goal: Option<Form>, words: &str) {
+    fn needed(&mut self, e: ExprId, kind: &'static str, goal: Option<Form>, words: &str) {
         if self.trying > 0 {
             return;
         }
@@ -1211,7 +1211,10 @@ impl Flow<'_, '_> {
                 }
                 Some(f) => self.shown(f),
             };
-            facts_report::record(self.ck.entry(self.ck.range(e), "", needs, proved, facts));
+            let mut entry = self.ck.entry(self.ck.range(e), "", needs, proved, facts);
+            entry.kind = kind;
+            entry.limit = self.limit_of(goal.as_ref());
+            facts_report::record(entry);
         }
     }
 
@@ -1567,7 +1570,9 @@ impl Flow<'_, '_> {
         if facts_report::asked() {
             let (_, facts) = self.reasons(goal.as_ref());
             let cond = &self.ck.cx.hir.conds[c as usize];
-            facts_report::record(self.ck.entry(self.ck.range(e), &cond.name, cond.text.clone(), proved, facts));
+            let mut entry = self.ck.entry(self.ck.range(e), &cond.name, cond.text.clone(), proved, facts);
+            entry.limit = self.limit_of(goal.as_ref());
+            facts_report::record(entry);
         }
         if !proved {
             self.ck.may_break(e, func, l, c, true);
@@ -1821,6 +1826,8 @@ impl Flow<'_, '_> {
             let (proved, facts) = self.reasons(goal.as_ref());
             let mut entry = self.ck.entry(range, "", c.text.clone(), proved, facts);
             entry.label = label.to_string();
+            entry.kind = if label.is_empty() { "requires" } else { "ensures" };
+            entry.limit = self.limit_of(goal.as_ref());
             facts_report::record(entry);
         }
         if proved {
@@ -1910,8 +1917,14 @@ impl Flow<'_, '_> {
     fn list(&self, ask: Ask, goal: Option<&Form>) {
         let (proved, facts) = self.reasons(goal);
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
-        let entry = self.ck.entry(self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
+        let mut entry = self.ck.entry(self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
+        entry.limit = self.limit_of(goal);
         facts_report::record(entry);
+    }
+
+    /// The limit that stopped the proof of `goal`, or empty.
+    fn limit_of(&self, goal: Option<&Form>) -> &'static str {
+        goal.map_or("", |g| self.st.facts.prove(g).limit)
     }
 
     /// Whether `goal` is proved, with the facts of the proof, or those

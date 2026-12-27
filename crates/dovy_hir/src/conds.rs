@@ -121,7 +121,7 @@ pub struct Cond {
 }
 
 /// What a condition that this stage does not read is told.
-pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, an integer, or `it.count`, of a list, \
+pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, an integer, or `it.count`, of a collection, \
      with integer constants, joined by `and`, `or` and `not` (32.16)";
 
 /// What a type with a condition is told where this stage does not check it.
