@@ -155,13 +155,16 @@ No wrapper is built and nothing is converted: the `if` the program needed anyway
 
 ## 32.4 Loops
 
-A loop's body is read once, in the order of its text; only the small proofs about candidates below are repeated. At its head the compiler keeps the facts that hold on entry and that the body cannot break:
+A loop's body is read in the order of its text. At its head the compiler keeps the facts that hold on entry and that the body cannot break:
 
 - a fact that names no `var` the body assigns is kept;
-- a fact recorded on entry (not one that could be derived) that names such a `var` is a candidate, each inequality on its own, the first 32 in the order they were established: from `lo == 0` on entry, `lo >= 0` and `lo <= 0` are two candidates. Every assignment to a `var` of a candidate must be proved to keep it, taking as given the candidates still standing. A candidate that fails is struck, and the proofs are made again without it, until a round strikes none. So a fact is never kept on the strength of one that was dropped: with `x = y` and then `y = -1` in the body, `y >= 0` is struck first, and `x >= 0`, which leaned on it, in the next round. The rounds are at most as many as the candidates;
+- a fact recorded on entry (not one that could be derived) that names such a `var` is a candidate, each inequality on its own, the first 32 in the order they were established: from `lo == 0` on entry, `lo >= 0` and `lo <= 0` are two candidates. A candidate is kept when it is proved at the end of the body and at each `continue`, taking as given the candidates still standing. One that fails is struck, and the body is read again without it, until a round strikes none. So a fact is never kept on the strength of one that was dropped: with `x = y` and then `y = -1` in the body, `y >= 0` is struck first, and `x >= 0`, which leaned on it, in the next round. After four rounds that each struck one, every candidate left is dropped, and a loop inside three others has none;
+- an assignment `x = e` in the body keeps a candidate that names `x` when the candidate is proved of `e` just before it, so `lo = mid + 1` keeps `lo >= 0` because `mid + 1 >= 0`;
 - a fact that is not an inequality (`x != null`, a type, `a or b`, a predicate) and names a `var` the body assigns is dropped at the head;
 - "assigns" means any change of 32.2: an assignment to the `var`, to a part of it (`p.x += 1`) or to an `inout` parameter, passing it `inout`, a `mut fun` on it, with what the callee ensures. The ends of a `for` range are computed once, before the loop (32.3);
 - every other fact is dropped at the head, and found again from the loop's condition.
+
+After the loop, the facts of its head hold with the contrary of its condition; where it has a `break`, only what that and the facts at each `break` have in common (32.5).
 
 There are no loop invariants to write. Where the body needs a fact the head does not have, `assert c` states it: it is proved or checked there like any condition, and is a fact after it.
 
@@ -200,7 +203,7 @@ A fact is lost when a place it names may have changed. Because a place is someth
 
 | Event | Effect |
 |---|---|
-| Assignment to a `var` | Numeric facts naming it are rewritten when the new value is the old one plus or minus a constant (`i += 1` turns `i < n` into `i <= n`); every other fact naming it is dropped. Then `x == e` applies, when `e` does not name `x` (32.3) |
+| Assignment to a `var` | Numeric facts naming it are rewritten when the new value is the old one plus or minus a constant (`i += 1` turns `i < n` into `i <= n`); every other fact naming it is dropped, but for the candidates of a loop (32.4). Then `x == e` applies, when `e` does not name `x` (32.3) |
 | Any other change (32.2): to a part of a place, by `inout`, by a `mut fun` | Facts naming the place, a part of it, or a value that contains it are dropped: after `f(&p.x)`, those about `p.x` and those about `p`, such as `isValid(p)`. What was known of the place passes to a new place that stands for its value before the call, one for each call, and `old(e)` in the callee's `ensures` is read on it: with `count > 1` known, `removeLast` gives `old > 1` and so `count == old - 1`, which is above 0. The condition of a containing place's type is not such a fact: it is kept by the rule of 32.2 |
 | A lambda, or a `lazy` argument | Its body runs later, perhaps never, perhaps after the function went on. It starts with the facts that name only `let`s, parameters that cannot change and the quotients and `for` ends made from them, and the conditions of types; a fact about a `var` does not enter it. A fact established inside it ends with it: `catchFailure { require(i < n) }` proves nothing after the block. A `var` that a lambda changes is not a place anywhere in the function; if its type has a condition it still gives that, at each read |
 | A call | Nothing else. A call cannot change a caller's locals, values are copied, and class `var` fields carry no facts to lose |

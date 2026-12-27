@@ -56,13 +56,14 @@ fun main() {
         print(wire(n))
     }
     // Each side of the `or` rules it out.
-    if n == 0 or n == 65536 {
-        print(wire(n))
+    let m = "6".toInt() ?? 0
+    if m == 0 or m == 65536 {
+        print(wire(m))
     }
-    if not (n >= 1024) {
-        print(low(n))
+    if not (m >= 1024) {
+        print(low(m))
     } else {
-        print(low(n))
+        print(low(m))
     }
     let xs = some()
     if xs.count != 2 {

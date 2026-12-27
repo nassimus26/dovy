@@ -5,8 +5,10 @@
 //! follows from the facts in force. It knows nothing of the program: a
 //! place is a number, given in the order places first appear, and a fact
 //! is a `Form` over places. The steps, their order and their limits are
-//! those of the chapter, and of `compiler/src/check/prove.dovy`, so that
+//! those of the chapter, and of `compiler/src/hir/prove.dovy`, so that
 //! both compilers prove the same programs.
+
+use std::rc::Rc;
 
 /// The limits of a query (32.9, 9).
 pub(crate) const MOST_PLACES: usize = 12;
@@ -134,6 +136,30 @@ impl Form {
             Form::All(parts) => Form::Any(parts.iter().map(Form::contrary).collect()),
             Form::Any(parts) => Form::All(parts.iter().map(Form::contrary).collect()),
         }
+    }
+
+    pub(crate) fn names(&self, place: usize) -> bool {
+        self.lines().iter().any(|i| i.terms.iter().any(|t| t.0 == place))
+    }
+
+    /// The places it names, each once.
+    pub(crate) fn places(&self) -> Vec<usize> {
+        places_of(&self.lines(), &[])
+    }
+
+    /// What it says once `place` holds its old value plus `by`, when the
+    /// numbers stay ones a fact holds.
+    fn shifted(&self, place: usize, by: i128) -> Option<Form> {
+        let all = |parts: &[Form]| parts.iter().map(|p| p.shifted(place, by)).collect::<Option<Vec<_>>>();
+        Some(match self {
+            Form::One(i) => {
+                let c = i.terms.iter().find(|t| t.0 == place).map_or(0, |t| t.1);
+                let k = i.k.plus(Exact::new(by.checked_mul(c.into())?));
+                k.in_bounds().then(|| Form::One(Ineq { terms: i.terms.clone(), k }))?
+            }
+            Form::All(parts) => Form::All(all(parts)?),
+            Form::Any(parts) => Form::Any(all(parts)?),
+        })
     }
 
     /// In normal form: what always holds is an `All` of nothing, and with
@@ -351,7 +377,7 @@ fn places_of(lines: &[&Ineq], known: &[usize]) -> Vec<usize> {
 /// its goal: those that name a place of it, then those that name a place
 /// of these, and so on. The first that passes a limit is left out with all
 /// after it. An error is the limit the contrary passes on its own.
-fn collect(against: &Form, facts: &[Form]) -> Result<Vec<usize>, &'static str> {
+fn collect(against: &Form, facts: &[Rc<Form>]) -> Result<Vec<usize>, &'static str> {
     let own = against.lines();
     let mut cases = against.cases();
     let mut places = places_of(&own, &[]);
@@ -398,86 +424,75 @@ fn collect(against: &Form, facts: &[Form]) -> Result<Vec<usize>, &'static str> {
 /// with the smaller constant.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
-    pub list: Vec<Form>,
-    /// Whether the fact at each position outlives the branch that added
-    /// it: what a place's type says (32.9, 6).
-    lasting: Vec<bool>,
-    /// The facts that a smaller constant replaced, to put them back when
-    /// a branch is left.
-    replaced: Vec<(usize, Form)>,
-}
-
-/// A point `Facts::undo` goes back to.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Mark {
-    facts: usize,
-    replaced: usize,
+    pub list: Vec<Rc<Form>>,
 }
 
 impl Facts {
-    pub(crate) fn mark(&self) -> Mark {
-        Mark { facts: self.list.len(), replaced: self.replaced.len() }
-    }
-
-    /// Forgets what was added since `mark`, but for what a type says.
-    pub(crate) fn undo(&mut self, mark: Mark) {
-        while self.replaced.len() > mark.replaced {
-            let Some((at, f)) = self.replaced.pop() else { break };
-            self.list[at] = f;
-        }
-        let mut kept = mark.facts;
-        for at in mark.facts..self.list.len() {
-            if self.lasting[at] {
-                self.list.swap(kept, at);
-                self.lasting.swap(kept, at);
-                kept += 1;
-            }
-        }
-        self.list.truncate(kept);
-        self.lasting.truncate(kept);
-    }
-
     /// Records `f`; each part of an `and` is a fact of its own.
     pub(crate) fn add(&mut self, f: &Form) {
-        self.record(f, false);
-    }
-
-    /// Records what the type of a new place says.
-    pub(crate) fn add_lasting(&mut self, f: &Form) {
-        self.record(f, true);
-    }
-
-    fn record(&mut self, f: &Form, lasting: bool) {
         match f.normal(true) {
-            Form::All(parts) => parts.into_iter().for_each(|p| self.add_one(p, lasting)),
-            other => self.add_one(other, lasting),
+            Form::All(parts) => parts.into_iter().for_each(|p| self.add_one(Rc::new(p))),
+            other => self.add_one(Rc::new(other)),
         }
     }
 
-    fn add_one(&mut self, f: Form, lasting: bool) {
-        for (at, old) in self.list.iter_mut().enumerate() {
-            match (&f, &*old) {
+    /// Records `f`, one inequality or one choice in normal form.
+    pub(crate) fn add_one(&mut self, f: Rc<Form>) {
+        for old in &mut self.list {
+            match (&*f, &**old) {
                 (Form::One(i), Form::One(o)) if o.terms == i.terms => {
                     if i.k < o.k {
-                        self.replaced.push((at, std::mem::replace(old, f)));
+                        *old = f;
                     }
                     return;
                 }
                 // The same choice twice would only double the cases.
-                (Form::Any(_), Form::Any(_)) if *old == f => return,
+                (Form::Any(_), Form::Any(_)) if **old == *f => return,
                 _ => {}
             }
         }
         self.list.push(f);
-        self.lasting.push(lasting);
+    }
+
+    /// `place` now holds its old value plus `by`, or with `None` another
+    /// value: each fact that names it is rewritten where it stands, or
+    /// dropped.
+    pub(crate) fn change(&mut self, place: usize, by: Option<i128>) {
+        self.list.retain_mut(|f| {
+            if !f.names(place) {
+                return true;
+            }
+            match by.and_then(|by| f.shifted(place, by)) {
+                Some(new) => {
+                    *f = Rc::new(new);
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+
+    /// The facts of two branches that meet (32.5): those of each that the
+    /// other proves, the first's and then the second's.
+    pub(crate) fn meet(&self, other: &Facts) -> Facts {
+        let same = self.list.iter().zip(&other.list).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
+        let mut out = Facts { list: self.list[..same].to_vec() };
+        for (mine, theirs) in [(self, other), (other, self)] {
+            for f in &mine.list[same..] {
+                if theirs.list.iter().any(|g| Rc::ptr_eq(f, g)) || theirs.prove(f).proved {
+                    out.add_one(f.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Whether `goal`, one inequality or one choice in normal form, is
     /// recorded, or a smaller bound of the same sum: the position.
     fn stated(&self, g: &Form) -> Option<usize> {
-        self.list.iter().position(|f| match (f, g) {
+        self.list.iter().position(|f| match (&**f, g) {
             (Form::One(f), Form::One(g)) => f.terms == g.terms && f.k <= g.k,
-            _ => f == g,
+            (f, _) => f == g,
         })
     }
 
@@ -524,7 +539,7 @@ impl Facts {
         // The last is taken first: the contrary, then the facts in the
         // order they were collected.
         let mut todo: Vec<(&Form, u64)> =
-            taken.iter().enumerate().map(|(n, &k)| (&self.list[k], 1 << n)).rev().collect();
+            taken.iter().enumerate().map(|(n, &k)| (&*self.list[k], 1 << n)).rev().collect();
         todo.push((&against, 0));
         let mut search = Search::default();
         if !search.closed(todo, Vec::new()) {
@@ -685,24 +700,27 @@ mod tests {
     }
 
     #[test]
-    fn leaving_a_branch_forgets_what_it_added_but_not_what_a_type_says() {
-        let mut k = knowing(&[at_most(0, 9), at_least(0, 0)]);
-        let before = k.list.clone();
-        let mark = k.mark();
-        k.add(&at_most(0, 5));
-        k.add(&less(0, 1));
-        k.add_lasting(&at_most(1, 255));
-        k.add(&other(1, 4));
-        k.add(&other(1, 4));
-        assert_eq!(k.list.len(), 5);
-        k.add(&at_most(1, 7));
-        let inner = k.mark();
-        k.add(&at_most(0, 3));
-        k.undo(inner);
-        assert!(k.prove(&at_most(0, 5)).proved && !k.prove(&at_most(0, 4)).proved);
-        k.undo(mark);
-        assert_eq!(k.list[..2], before[..]);
-        assert_eq!(k.list[2..], [at_most(1, 255)]);
+    fn a_changed_place_keeps_what_a_sum_says_of_it() {
+        let mut k = knowing(&[less(0, 1), at_least(0, 0), other(0, 4), at_most(1, 9)]);
+        // i += 1: i <= n, i >= 1, i != 5.
+        k.change(0, Some(1));
+        assert_eq!(k.list.len(), 4);
+        assert!(k.prove(&le(&[(0, 1), (1, -1)], 0)).proved && !k.prove(&less(0, 1)).proved);
+        assert!(k.prove(&at_least(0, 1)).proved && k.prove(&other(0, 5)).proved);
+        k.change(0, None);
+        assert_eq!(k.list.len(), 1);
+    }
+
+    #[test]
+    fn branches_that_meet_keep_what_both_prove() {
+        let base = knowing(&[at_least(1, 0)]);
+        let (mut a, mut b) = (base.clone(), base.clone());
+        a.add(&Form::All(vec![at_most(0, 1), at_least(0, 1)]));
+        b.add(&Form::All(vec![at_most(0, 2), at_least(0, 2)]));
+        let both = a.meet(&b);
+        assert_eq!(both.list.len(), 3);
+        assert!(both.prove(&Form::All(vec![at_least(0, 1), at_most(0, 2), at_least(1, 0)])).proved);
+        assert!(!both.prove(&at_most(0, 1)).proved && !both.prove(&at_least(0, 2)).proved);
     }
 
     fn holds(f: &Form, at: &[i64]) -> bool {

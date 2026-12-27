@@ -118,51 +118,51 @@ error: this is never a `Port`: it is at most 0
    |
 help: a `Port` meets `1 <= it and it <= 65535`
 error: this is never a `Port`: it is 0 or 65536
-  --> type_condition_places.dovy:60:20
+  --> type_condition_places.dovy:61:20
    |
-60 |         print(wire(n))
+61 |         print(wire(m))
    |                    ^
    |
 help: a `Port` meets `1 <= it and it <= 65535`
 error: this is never a `Low`: it is at least 1024
-  --> type_condition_places.dovy:65:19
+  --> type_condition_places.dovy:66:19
    |
-65 |         print(low(n))
+66 |         print(low(m))
    |                   ^
    |
 help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
 error: this is never a `Pair`: its count is from 0 to 1 or at least 3
-  --> type_condition_places.dovy:69:20
+  --> type_condition_places.dovy:70:20
    |
-69 |         print(both(xs))
+70 |         print(both(xs))
    |                    ^^
    |
 help: a `Pair` meets `it.count == 2`
 error: this is never a `Pair`: its count is at least 3
-  --> type_condition_places.dovy:72:20
+  --> type_condition_places.dovy:73:20
    |
-72 |         print(both(xs))
+73 |         print(both(xs))
    |                    ^^
    |
 help: a `Pair` meets `it.count == 2`
 error: this is never an `Index`: it is 10
-  --> type_condition_places.dovy:74:20
+  --> type_condition_places.dovy:75:20
    |
-74 |     let i: Index = 10
+75 |     let i: Index = 10
    |                    ^^
    |
 help: an `Index` meets `it in 0..<10`
 error: this is never a `Low`: it is 65535
-  --> type_condition_places.dovy:75:18
+  --> type_condition_places.dovy:76:18
    |
-75 |     let a: Low = 65535
+76 |     let a: Low = 65535
    |                  ^^^^^
    |
 help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
 error: this is never a `Pair`: its count is 3
-  --> type_condition_places.dovy:76:19
+  --> type_condition_places.dovy:77:19
    |
-76 |     let b: Pair = [1, 2, 3]
+77 |     let b: Pair = [1, 2, 3]
    |                   ^^^^^^^^^
    |
 help: a `Pair` meets `it.count == 2`
