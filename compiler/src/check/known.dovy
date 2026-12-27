@@ -37,8 +37,14 @@ internal fun subjectName(subject: Int): String = match subject {
 
 // A value that must meet the condition `cond` where it is computed. `tmp`
 // is the temporary its check uses, made with the locals of the lambda the
-// value is in.
-internal value Ask(internal target: Int, internal cond: Int, internal tmp: Int)
+// value is in. `isWritten`: the program wrote the test, `Sorted(xs)` or
+// `xs as Sorted`.
+internal value Ask(
+    internal target: Int,
+    internal cond: Int,
+    internal tmp: Int,
+    internal isWritten: Bool = false,
+)
 
 // The local `local` meets the condition `cond` while it is in scope.
 internal value Met(internal local: Int, internal cond: Int)
@@ -49,11 +55,12 @@ extend BodyCk {
         met.add(Met(local, c))
     }
 
-    // `target` must meet the condition `c`.
-    internal fun hold(target: Int, c: Int) {
+    // `target` must meet the condition `c`. `isWritten`: the program wrote
+    // the test itself, `Sorted(xs)`, and a predicate runs there (32.7).
+    internal fun hold(target: Int, c: Int, isWritten: Bool = false) {
         let t = ty(target)
         if t.kind != TypeKind.Error and t != NEVER and not asked(target, c) {
-            asks.add(Ask(target, c, temp(t)))
+            asks.add(Ask(target, c, temp(t), isWritten))
         }
     }
 
@@ -227,8 +234,29 @@ extend BodyCk {
 
     // The test that `tmp`, which holds `target`, meets the condition.
     fun keptTest(tmp: Int, target: Int, c: Int, start: Int, end: Int): Int {
-        let cond = program.conds[c]
-        return testOf(tmp, ty(target), cond, start, end)
+        return testOf(tmp, ty(target), program.conds[c], start, end)
+    }
+
+    // Whether `tmp` meets `cond`: its numbers first, then its predicates.
+    fun testOf(tmp: Int, t: Type, cond: TypeCond, start: Int, end: Int): Int {
+        var test = -1
+        if cond.isNumeric() {
+            test = numbersTest(tmp, t, cond, start, end)
+        }
+        for c in cond.opaque {
+            let reads = c.named.map { n -> NamedRead(tmp, n.count) }
+            let one = self.clauseTest(c, reads, { _ -> tmp }, start, end) ?? continue
+            if test >= 0 {
+                let both = alloc(E_LOGIC, BOOL, start, end)
+                both.c = 0
+                both.a = test
+                both.b = one
+                test = body.exprs.count - 1
+            } else {
+                test = one
+            }
+        }
+        return if test < 0 then errorExpr(start, end) else test
     }
 
     // Whether a value of the type `from` can be tested for the condition
@@ -273,13 +301,16 @@ extend BodyCk {
         let cond = program.conds[ask.cond]
         let what = subjectName(cond.subject)
         let test = testOf(ask.tmp, t, cond, start, end)
-        let read = readSubject(ask.tmp, t, cond.subject, start, end)
+        let text = "this is not ${article(cond.name)} `${cond.name}`, which meets `${cond.text}`"
+        var items = [-1]
+        var texts = [text]
+        if cond.isNumeric() {
+            items.add(readSubject(ask.tmp, t, cond.subject, start, end))
+            texts = ["$text: $what is ", ""]
+        }
         let message = alloc(E_INTERP, STR, start, end)
-        message.items = [-1, read]
-        message.texts = [
-            "this is not ${article(cond.name)} `${cond.name}`, which meets `${cond.text}`: $what is ",
-            "",
-        ]
+        message.items = items
+        message.texts = texts
         let messageId = body.exprs.count - 1
         let check = alloc(E_BUILTIN, UNIT, start, end)
         check.a = BI_REQUIRE
@@ -343,9 +374,9 @@ extend BodyCk {
         return body.exprs.count - 1
     }
 
-    // Whether `tmp` meets the condition: an `or` of the intervals of its
-    // numbers, each written with the ends its type does not already give.
-    fun testOf(tmp: Int, t: Type, cond: TypeCond, start: Int, end: Int): Int {
+    // Whether `tmp` meets what `cond` says of numbers: an `or` of the
+    // intervals, each written with the ends its type does not already give.
+    fun numbersTest(tmp: Int, t: Type, cond: TypeCond, start: Int, end: Int): Int {
         let bounds = cond.bounds
         if bounds != null {
             return boundsTest(tmp, t, bounds, start, end)

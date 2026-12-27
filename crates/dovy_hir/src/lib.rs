@@ -374,6 +374,8 @@ pub struct Hir {
     pub field_conds: bool,
     /// The `requires` and `ensures` of functions (32.6), in the order written.
     pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
+    /// The functions a clause calls (32.7).
+    pub(crate) predicates: std::collections::HashSet<FuncId>,
     /// The facts that packages declare (13.6), those the parameters and
     /// results of functions name, and the functions marked `@Gives`.
     pub named_facts: Vec<named::FactDef>,
@@ -2805,6 +2807,7 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     consume::check(&cx.hir, diags);
     finished::check(&cx.hir, all, diags);
     requires::check(cx, diags);
+    check::opaque::check_pure(&cx.hir, diags);
     kernel::check_backends(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
         diags.push(Diagnostic {

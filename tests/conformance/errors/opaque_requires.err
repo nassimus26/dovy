@@ -1,0 +1,71 @@
+error: `search` requires `isOrdered(xs)`, which is not known here
+  --> opaque_requires.dovy:22:12
+   |
+22 |     return search(xs, 1)
+   |            ^^^^^^^^^^^^^
+   |
+help: test it before the call: `if isOrdered(xs) { ... }`, or `require(isOrdered(xs))`
+error: `search` requires `isOrdered(xs)`, which is not known here
+  --> opaque_requires.dovy:28:12
+   |
+28 |     return search(xs, 1)
+   |            ^^^^^^^^^^^^^
+   |
+help: test it before the call: `if isOrdered(xs) { ... }`, or `require(isOrdered(xs))`
+error: `search` requires `isOrdered(xs)`, which is not known here
+  --> opaque_requires.dovy:35:16
+   |
+35 |         sum += search(xs, i)
+   |                ^^^^^^^^^^^^^
+   |
+help: test it before the call: `if isOrdered(xs) { ... }`, or `require(isOrdered(xs))`
+error: `search` requires `isOrdered(xs)`, which is not known here
+  --> opaque_requires.dovy:43:20
+   |
+43 |     let run = { -> search(xs, 1) }
+   |                    ^^^^^^^^^^^^^
+   |
+help: test it before the call: `if isOrdered(xs) { ... }`, or `require(isOrdered(xs))`
+error: `search` requires `isOrdered(xs)`, which is not known here
+  --> opaque_requires.dovy:50:11
+   |
+50 |     print(search(raw, 1))
+   |           ^^^^^^^^^^^^^^
+   |
+help: test it before the call: `if isOrdered(raw) { ... }`, or `require(isOrdered(raw))`
+error: `search` requires `isOrdered(xs)`, which is not known here
+  --> opaque_requires.dovy:51:11
+   |
+51 |     print(search([2, 1], 1))
+   |           ^^^^^^^^^^^^^^^^^
+   |
+help: keep each argument in a `let`, and test `isOrdered(xs)` on them before the call
+error: `search` requires `isOrdered(xs)`, which only the program tests, so `search` is not used as a value
+  --> opaque_requires.dovy:52:18
+   |
+52 |     let direct = search
+   |                  ^^^^^^
+   |
+help: call it in a lambda, where the test is known: `{ ... -> search(...) }`
+error: `label` requires `isShort(s, 5)`, which is not known here
+  --> opaque_requires.dovy:56:30
+   |
+56 |     if isShort(s, 6) { print(label(s)) }
+   |                              ^^^^^^^^
+   |
+help: test it before the call: `if isShort(s, 5) { ... }`, or `require(isShort(s, 5))`
+error: `search` requires `isOrdered(xs)`, which is not known here
+  --> opaque_requires.dovy:57:35
+   |
+57 |     if not isOrdered(raw) { print(search(raw, 2)) }
+   |                                   ^^^^^^^^^^^^^^
+   |
+help: test it before the call: `if isOrdered(raw) { ... }`, or `require(isOrdered(raw))`
+error: `search` requires `isOrdered(xs)`, which is not known here
+  --> opaque_requires.dovy:58:48
+   |
+58 |     if isOrdered(raw) or raw.count < 5 { print(search(raw, 2)) }
+   |                                                ^^^^^^^^^^^^^^
+   |
+help: test it before the call: `if isOrdered(raw) { ... }`, or `require(isOrdered(raw))`
+error: could not compile `opaque_requires`: 10 errors

@@ -293,3 +293,51 @@ fun main() {
     fields(Line(Point(1, 2, u8(3)), [4]), Box(2, 3))
     Server(8080, "a").check()
 }
+
+// What a predicate that a condition calls said of the same value (32.7).
+fun isRising(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] then return false
+    }
+    return true
+}
+
+type Rising = List<Int> where isRising(it)
+
+fun risingTwice(xs: List<Int>, flag: Bool): Int {
+    if isRising(xs) {
+        let ys = xs
+        if isRising(ys) { return 1 } // warned
+        return 2
+    }
+    if isRising(xs) or flag { return 3 } // warned
+    return if xs is Rising then 4 else 5 // warned
+}
+
+fun risingByType(xs: Rising): Int {
+    return if isRising(xs) then 1 else 2 // warned
+}
+
+fun risingByClause(xs: List<Int>): Int requires isRising(xs) {
+    return if xs is Rising then 1 else 2 // warned
+}
+
+fun risingAgain(xs: List<Int>, zs: List<Int>, flag: Bool): Int {
+    var ys = xs
+    if isRising(ys) {
+        ys.add(0)
+        if isRising(ys) { return 1 }
+        ys = zs
+        if isRising(ys) { return 2 }
+    }
+    if isRising(zs) or flag {
+        if isRising(zs) { return 3 }
+    }
+    return 4
+}
+
+fun risingAfter(xs: List<Int>): Int {
+    var ys = xs
+    while not isRising(ys) { ys = ys.sorted() }
+    return if isRising(ys) then 1 else 2 // warned
+}

@@ -20,6 +20,7 @@ use dovy_syntax::{SyntaxNode, TextRange};
 use smallvec::smallvec;
 
 use crate::check::prove::{Exact, Form, Ineq};
+use crate::contracts::Clause;
 use crate::{BinOp, FloatTy, Ty};
 
 /// The ends of a set that has none: every number a condition names lies
@@ -164,6 +165,19 @@ pub struct Cond {
     pub(crate) form: Form,
     /// The condition on a float as it is tested.
     pub(crate) bounds: Option<Bounds>,
+    /// The type it is a condition on.
+    pub(crate) ty: Ty,
+    /// The conditions that call a predicate, `isOrdered(it)`, each over
+    /// `it` as its one parameter: the type is then entered only by a test
+    /// the program writes (32.7).
+    pub(crate) opaque: Vec<Clause>,
+}
+
+impl Cond {
+    /// Whether it says something of numbers on its own.
+    pub(crate) fn numeric(&self) -> bool {
+        self.opaque.is_empty() || !matches!(&self.form, Form::All(parts) if parts.is_empty())
+    }
 }
 
 /// What a written condition says.
@@ -176,7 +190,7 @@ pub(crate) struct Read {
 
 /// What a condition that this stage does not read is told.
 pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, a number, `it.count`, of a collection, or \
-     `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)";
+     `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)";
 
 /// What a condition on a float that is not made of bounds is told (32.1).
 pub(crate) const NOT_BOUNDS: &str = "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: \

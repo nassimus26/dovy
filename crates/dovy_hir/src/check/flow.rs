@@ -14,7 +14,7 @@ mod stated;
 
 use stated::Counted;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 mod measured;
@@ -22,6 +22,7 @@ mod measured;
 use super::BodyCk;
 use super::contract::Pledge;
 use super::known::{Ask, Linear, compared, span, span_text};
+use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
 use crate::contracts::{Clause, Named};
@@ -105,13 +106,17 @@ impl Key {
 
 /// What is known at a point of the body.
 #[derive(Clone, Default)]
-struct State {
+pub(super) struct State {
     /// The point can be reached.
-    live: bool,
+    pub live: bool,
     /// It can only be reached by a test that never gives this answer:
     /// that was said there, and nothing is said here.
     idle: bool,
-    facts: Facts,
+    pub facts: Facts,
+    /// The facts with an opaque part (`opaque.rs`), and the values that
+    /// locals and their fields hold, where one was read.
+    pub said: Facts,
+    pub values: BTreeMap<(LocalId, Vec<usize>), Arg>,
     /// For each place, a number that is new each time the place changes.
     stamps: Vec<u32>,
     /// The places whose type's facts are recorded.
@@ -130,7 +135,7 @@ impl State {
 
     fn with(mut self, f: &Option<Form>) -> State {
         if let Some(f) = f {
-            self.facts.add(f);
+            self.learn(f);
         }
         self
     }
@@ -154,9 +159,9 @@ struct Frame {
     continues: Vec<State>,
 }
 
-struct Flow<'c, 'a> {
-    ck: &'c mut BodyCk<'a>,
-    st: State,
+pub(super) struct Flow<'c, 'a> {
+    pub ck: &'c mut BodyCk<'a>,
+    pub st: State,
     places: Vec<Place>,
     /// Whether the program has a condition on a float: what is known of
     /// floats serves nothing else.
@@ -184,7 +189,8 @@ struct Flow<'c, 'a> {
     results: Option<Facts>,
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
-    trying: usize,
+    pub trying: usize,
+    pub opaque: Opaque,
     /// The tests of the body are noted, with what is known of them.
     tests: tested::Tests,
     /// The operations that can fail, and whether each is proved not to:
@@ -227,6 +233,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     changed_by(ck, root, &[], &mut temps);
     temps.retain(|&l| is_temp(ck, l));
     shared.append(&mut temps);
+    let opaque = Opaque { on: !ck.cx.hir.predicates.is_empty(), ..Opaque::default() };
     if let Some(near) = &tests.near {
         tests.matters = near.matters(ck, root);
     }
@@ -246,6 +253,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         olds: Vec::new(),
         results: None,
         trying: 0,
+        opaque,
         tests,
         proofs: HashMap::new(),
         turns,
@@ -261,6 +269,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     flow.here(flow.ck.cx.hir.funcs[flow.ck.func.0 as usize].span);
     for p in flow.ck.body.params.clone() {
         flow.declare(p, None);
+        flow.begun(p);
     }
     flow.required();
     flow.on_entry();
@@ -280,7 +289,11 @@ pub(super) fn settle(ck: &mut BodyCk) {
                 let cond = &ck.cx.hir.conds[a.cond as usize];
                 ck.tell(ck.entry("type", ck.range(a.value), &cond.name, cond.text.clone(), false, Vec::new()));
             }
-            ck.check_here(a);
+            if !a.written && !ck.cx.hir.conds[a.cond as usize].opaque.is_empty() {
+                ck.not_met(a.value, a.cond);
+            } else {
+                ck.check_here(a);
+            }
         }
     }
     // So is a change in place, which cannot be checked once it is made.
@@ -352,7 +365,9 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                     && let Some(c) = ck.assigned_cond(r)
                     && changes_receiver(ck, func)
                 {
-                    if COUNTED.contains(&ck.cx.hir.funcs[func.0 as usize].name.as_str()) {
+                    if ck.cx.hir.conds[c as usize].opaque.is_empty()
+                        && COUNTED.contains(&ck.cx.hir.funcs[func.0 as usize].name.as_str())
+                    {
                         turns.insert(e, c);
                     } else {
                         broken.push((e, func, r, Some(c), None));
@@ -672,7 +687,7 @@ impl Flow<'_, '_> {
     }
 
     /// The local `l`, read as a `ty`, when it is a place here.
-    fn read(&mut self, l: LocalId, ty: Ty) -> Option<Linear> {
+    pub(super) fn read(&mut self, l: LocalId, ty: Ty) -> Option<Linear> {
         if let Some((v, stamps)) = self.temps.get(&l) {
             return self.still(v, stamps).then(|| v.clone());
         }
@@ -689,7 +704,7 @@ impl Flow<'_, '_> {
     }
 
     /// Whether only the code in sight changes `l` (32.1).
-    fn is_place(&self, l: LocalId) -> bool {
+    pub(super) fn is_place(&self, l: LocalId) -> bool {
         let mutable = self.ck.body.locals[l.0 as usize].mutable;
         !(self.ck.lazy_locals.contains(&l) || self.shared.contains(&l) || (mutable && l.0 < self.lambda))
     }
@@ -710,6 +725,11 @@ impl Flow<'_, '_> {
         let p = self.place_held(key, ty, cond);
         self.places[p].seen.get_or_insert(e);
         Some(Linear::place(p))
+    }
+
+    /// The local and the fields `e` reads, when it is a place here.
+    pub(super) fn field_path(&self, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
+        field_of(self.ck, e).filter(|(l, _)| self.is_place(*l))
     }
 
     fn is_list(&self, ty: Ty) -> bool {
@@ -741,6 +761,7 @@ impl Flow<'_, '_> {
 
     /// `l` begins, holding `v` where that is known.
     fn declare(&mut self, l: LocalId, v: Option<Linear>) {
+        self.forget_values(l, &[]);
         self.forget(l);
         let ty = self.ck.body.locals[l.0 as usize].ty;
         if is_temp(self.ck, l) {
@@ -764,6 +785,7 @@ impl Flow<'_, '_> {
 
     /// `l` now holds `v`, where that is known (32.5).
     fn assign(&mut self, l: LocalId, v: Option<Linear>) {
+        self.forget_values(l, &[]);
         let ty = self.ck.body.locals[l.0 as usize].ty;
         match self.read(l, ty) {
             Some(at) => self.assign_place(at, v),
@@ -813,6 +835,7 @@ impl Flow<'_, '_> {
 
     fn change(&mut self, place: usize, by: Option<i128>) {
         self.st.facts.change(place, by);
+        self.st.said.change(place, None);
         self.new_stamp(place);
         self.say_type(place);
     }
@@ -829,6 +852,7 @@ impl Flow<'_, '_> {
     /// nothing is known of it, of its parts and of what it is a part of, but
     /// for its count when a built-in operation says how that moved.
     fn changed(&mut self, (l, path): (LocalId, &[usize]), count: Option<i128>) {
+        self.forget_values(l, path);
         for p in 0..self.places.len() {
             let Some((of, own)) = self.places[p].key.path() else { continue };
             if of == l && (own.starts_with(path) || path.starts_with(own)) {
@@ -856,7 +880,9 @@ impl Flow<'_, '_> {
             facts: a.facts.meet(&b.facts, self.tests.near.is_some()),
             stamps: a.stamps.clone(),
             known: a.known,
+            ..State::default()
         };
+        self.meet_opaque(&a, &b, &mut out);
         out.stamps.resize(a.stamps.len().max(b.stamps.len()), 0);
         for p in 0..out.stamps.len() {
             if a.stamp(p) != b.stamp(p) {
@@ -969,7 +995,7 @@ impl Flow<'_, '_> {
             }
             _ => {
                 self.value(e);
-                self.yes_or_no(e)
+                self.predicate(e).or_else(|| self.yes_or_no(e))
             }
         }
     }
@@ -988,14 +1014,32 @@ impl Flow<'_, '_> {
             return None;
         }
         self.here(self.ck.body.expr(e).span);
+        self.opaque.given.remove(&e);
         let mut v = self.computed(e);
+        self.note_value(e);
+        let held = match self.ck.kind(e) {
+            ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
+            ExprKind::Field { .. } => self.ck.assigned_cond(e),
+            _ => None,
+        };
+        if let Some(c) = held
+            && !self.ck.cx.hir.conds[c as usize].opaque.is_empty()
+        {
+            let ty = self.ck.ty(e);
+            if v.is_none() && self.measured(ty) {
+                v = Some(self.unnamed(e, ty));
+            }
+            let given = self.opaque.given.get(&e).copied();
+            self.meets_opaque(c, given, v.as_ref());
+        }
         self.here(self.ck.body.expr(e).span);
         // While a loop is read for its candidates nothing is settled.
         let asks = if self.trying == 0 { self.asks.remove(&e) } else { self.asks.get(&e).cloned() };
         for ask in asks.unwrap_or_default() {
-            v = self.settle(ask, v);
+            let (now, met) = self.settle(ask, v);
+            v = now;
             // It cannot meet this one: that is said once.
-            if v.is_none() && self.measured(self.ck.ty(e)) {
+            if !met {
                 break;
             }
         }
@@ -1122,17 +1166,21 @@ impl Flow<'_, '_> {
                 let t = self.test(cond);
                 self.go_to(t.yes);
                 self.value(then);
+                self.gives(then);
                 let end = std::mem::take(&mut self.st);
                 self.go_to(t.no);
                 if let Some(els) = els {
                     self.value(els);
+                    self.gives(els);
                 }
                 let other = std::mem::take(&mut self.st);
                 self.st = self.meet(end, other);
+                self.given_by_branches(e);
                 None
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.matched(scrutinee, &arms);
+                self.given_by_branches(e);
                 None
             }
             ExprKind::Elvis { value: a, default: b } | ExprKind::SafeAccess { base: a, access: b, .. } => {
@@ -1405,6 +1453,8 @@ impl Flow<'_, '_> {
             Stmt::Let { local, init } => {
                 let v = init.and_then(|i| self.value(i));
                 self.declare(local, v);
+                self.holds_value((local, Vec::new()), init);
+                self.begun(local);
                 self.begins(local, init);
             }
             Stmt::Expr(e) => {
@@ -1417,6 +1467,13 @@ impl Flow<'_, '_> {
             Stmt::Assign { target, value } => {
                 let v = self.value(value);
                 self.stored(target, v);
+                let at = match *self.ck.kind(target) {
+                    ExprKind::Local(l) => Some((l, Vec::new())),
+                    _ => self.field_path(target),
+                };
+                if let Some(at) = at {
+                    self.holds_value(at, Some(value));
+                }
                 self.assigned(target, value);
             }
             Stmt::CompoundAssign { target, op, value } => {
@@ -1446,6 +1503,9 @@ impl Flow<'_, '_> {
                 self.values(&parts);
                 let ty = self.ck.ty(target);
                 if let Some(at) = self.read_field(target, ty) {
+                    if let Some((l, path)) = self.field_path(target) {
+                        self.forget_values(l, &path);
+                    }
                     self.assign_place(at, v);
                 } else if let Some((l, path)) = part_of(self.ck, target) {
                     self.changed((l, &path), None);
@@ -1460,6 +1520,9 @@ impl Flow<'_, '_> {
         let outside = self.st.clone();
         let places = &self.places;
         self.st.facts.list.retain(|f| f.places().into_iter().all(|p| places[p].fixed));
+        self.st.said.list.retain(|f| f.places().into_iter().all(|p| p >= CALLED || places[p].fixed));
+        let locals = &self.ck.body.locals;
+        self.st.values.retain(|k, _| !locals[k.0.0 as usize].mutable);
         self.st.known = 0;
         self.catch_up();
         self.st.live = true;
@@ -1503,6 +1566,7 @@ impl Flow<'_, '_> {
                 self.go_to(t.yes);
             }
             self.value(a.body);
+            self.gives(a.body);
             ends.push(std::mem::take(&mut self.st));
             rest = other;
         }
@@ -1624,6 +1688,17 @@ impl Flow<'_, '_> {
                 facts: Facts { list: standing.iter().map(|s| s.0.clone()).collect(), now: entry.facts.now },
                 stamps: entry.stamps.clone(),
                 known: first,
+                // What a predicate said is of a value, which no turn changes.
+                said: Facts {
+                    list: entry.said.list.iter().filter(|f| !moves(f)).cloned().collect(),
+                    now: entry.said.now,
+                },
+                values: entry
+                    .values
+                    .iter()
+                    .filter(|(k, _)| !roots.contains(&k.0))
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect(),
             };
             for &p in &changed {
                 flow.new_stamp(p);
@@ -1679,46 +1754,48 @@ impl Flow<'_, '_> {
     }
 
     /// The value of `ask` was just computed; `v` is its number or count,
-    /// where it is known. Gives the sum it is known by from here on,
-    /// or nothing when it cannot meet the condition.
-    fn settle(&mut self, ask: Ask, v: Option<Linear>) -> Option<Linear> {
-        let subject = self.ck.cx.hir.conds[ask.cond as usize].subject;
-        let ty = if matches!(subject, Subject::It | Subject::Float) { self.ck.ty(ask.value) } else { Ty::Unit };
-        if !self.measured(self.ck.ty(ask.value)) {
-            // An `f16`, of which nothing is known.
-            if self.trying == 0 {
-                if self.ck.reports() {
-                    self.list(ask, None);
-                }
-                self.ck.check_here(ask);
-            }
-            return None;
-        }
+    /// where it is known. Gives the sum it is known by from here on, and
+    /// whether it can meet the condition.
+    fn settle(&mut self, ask: Ask, v: Option<Linear>) -> (Option<Linear>, bool) {
+        let cond = &self.ck.cx.hir.conds[ask.cond as usize];
+        let (subject, numeric, opaque) = (cond.subject, cond.numeric(), !cond.opaque.is_empty());
+        let whole = self.ck.ty(ask.value);
+        let ty = if matches!(subject, Subject::It | Subject::Float) { whole } else { Ty::Unit };
         // A value that is no sum of places is one of its own, with what a
         // call's result type says.
-        let what = v.unwrap_or_else(|| self.unnamed(ask.value, ty));
-        let goal = self.asked(ask.cond, &what);
-        let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        let number = self.measured(whole);
+        let what = v.or_else(|| number.then(|| self.unnamed(ask.value, ty)));
+        let goal = what.as_ref().and_then(|w| self.asked(ask.cond, w));
+        let decided = !numeric || goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        let given = self.opaque.given.get(&ask.value).copied();
+        let said = if opaque { self.opaque_asked(ask.cond, given, what.as_ref()) } else { Vec::new() };
+        let known = !self.st.live || said.iter().all(|g| g.as_ref().is_some_and(|g| self.st.knows(g)));
+        let proved = decided && known;
         if self.trying == 0 && self.ck.reports() {
-            self.listed = self.list(ask, goal.as_ref());
+            self.listed = self.list(ask, goal.as_ref().filter(|_| numeric), &said, proved);
         }
-        let never = !proved && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g));
+        let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g));
         if self.trying == 0 {
-            if never {
-                let why = self.known_of(ty, &what, ask.cond);
+            if let Some(what) = what.as_ref().filter(|_| never) {
+                let why = self.known_of(ty, what, ask.cond);
                 self.ck.never_meets(ask.value, ask.cond, &why);
+            } else if !proved && opaque && !ask.written {
+                self.ck.not_met(ask.value, ask.cond);
             } else if !proved {
-                let left = self.left_to_callers(goal.as_ref());
+                // Its check runs the predicates too, of which a call proves nothing.
+                let left = self.left_to_callers(goal.as_ref().filter(|_| !opaque));
                 let from = self.ck.body.exprs.len();
                 self.ck.check_here(ask);
                 self.wait_all(from, vec![(left, self.listed)]);
             }
         }
         // Checked once, it holds from here on.
-        if let Some(g) = goal.filter(|_| !proved && !never) {
-            self.st.facts.add(&g);
+        if !proved && !never {
+            for g in goal.iter().filter(|_| !decided).chain(said.iter().flatten()) {
+                self.st.learn(g);
+            }
         }
-        (!never).then_some(what)
+        (what.filter(|_| !never), !never)
     }
 
     /// The count of the list `e` as it is now, or a place of its own for a
@@ -1792,9 +1869,10 @@ impl Flow<'_, '_> {
         for c in self.ck.clauses(self.ck.func, false) {
             self.st.facts.now = c.range.start().into();
             if let Some(each) = self.parameters(&c, None)
-                && let Some(f) = self.said_of_all(&c, &each)
+                && let Some(calls) = self.calls_of(&c, |f, i| f.own_value(i?))
+                && let Some(f) = self.said_of_all(&c, &each, &calls)
             {
-                self.st.facts.add(&f);
+                self.st.learn(&f);
             }
         }
     }
@@ -1939,7 +2017,11 @@ impl Flow<'_, '_> {
                 each.extend(self.read(l, ty));
             }
             let each = self.parted(pledge.func, &c, each);
-            let goal = each.as_ref().and_then(|each| self.said_of_all(&c, each));
+            if !c.calls.is_empty() {
+                self.pledged_opaque(&c, pledge, each);
+                continue;
+            }
+            let goal = each.as_ref().and_then(|each| self.said_of_all(&c, each, &[]));
             let open = self.left_to_callers(goal.as_ref());
             if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, "") {
                 unproved.push(c);
@@ -1964,7 +2046,8 @@ impl Flow<'_, '_> {
         let what = if numeric { Some(v.unwrap_or_else(|| self.unnamed(e, ty))) } else { None };
         // The end of a body that no path reaches keeps every word.
         let reached = self.st.live || tmp.is_some();
-        let unproved = if reached { self.unproved(what.as_ref(), self.ck.end_range(e)) } else { Vec::new() };
+        let given = self.opaque.given.get(&e).copied();
+        let unproved = if reached { self.unproved(what.as_ref(), given, self.ck.end_range(e)) } else { Vec::new() };
         if self.trying == 0 && !unproved.is_empty() {
             self.ck.check_ensured(e, tmp, &unproved);
         }
@@ -1976,11 +2059,12 @@ impl Flow<'_, '_> {
 
     /// The clauses the function ensures that need a check where it ends at
     /// `range`, giving `result`.
-    fn unproved(&mut self, result: Option<&Linear>, range: dovy_syntax::TextRange) -> Vec<Clause> {
+    fn unproved(&mut self, result: Option<&Linear>, given: Option<Arg>, range: dovy_syntax::TextRange) -> Vec<Clause> {
         let mut out = Vec::new();
         for c in self.ck.clauses(self.ck.func, true) {
             let each = self.parameters(&c, result);
-            let goal = each.as_ref().and_then(|each| self.said_of_all(&c, each));
+            let calls = self.calls_of(&c, |f, i| i.map_or(given, |i| f.own_value(i)));
+            let goal = each.as_ref().zip(calls).and_then(|(each, calls)| self.said_of_all(&c, each, &calls));
             let label = format!("ensures {}", c.text);
             if !self.settled(&c, self.ck.func, goal, &each.unwrap_or_default(), range, &label) {
                 out.push(c);
@@ -1993,7 +2077,7 @@ impl Flow<'_, '_> {
     /// What is learned of that end is not known after it.
     fn early(&mut self, e: ExprId) {
         let after = self.st.clone();
-        let unproved = if self.st.live { self.unproved(None, self.ck.range(e)) } else { Vec::new() };
+        let unproved = if self.st.live { self.unproved(None, None, self.ck.range(e)) } else { Vec::new() };
         self.go_to(after);
         if self.trying == 0 {
             if !unproved.is_empty() {
@@ -2014,9 +2098,13 @@ impl Flow<'_, '_> {
         range: dovy_syntax::TextRange,
         label: &str,
     ) -> bool {
-        let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        let opaque = goal.as_ref().filter(|g| is_opaque(g));
+        let proved = goal.as_ref().is_some_and(|g| self.st.knows(g));
         if self.trying == 0 && self.ck.reports() {
-            let (proved, facts, limit) = self.reasons(goal.as_ref());
+            let (proved, facts, limit) = match opaque {
+                Some(g) => (proved, self.said_of(g), ""),
+                None => self.reasons(goal.as_ref()),
+            };
             let kind = if label.is_empty() { "requires" } else { "ensures" };
             let entry = self.ck.entry(kind, range, "", c.text.clone(), proved, facts);
             self.listed = self.ck.tell(facts_report::Entry { label: label.to_string(), limit, ..entry });
@@ -2024,14 +2112,14 @@ impl Flow<'_, '_> {
         if proved {
             return true;
         }
-        if goal.as_ref().is_some_and(|g| self.st.facts.refutes(g)) {
+        if goal.as_ref().is_some_and(|g| self.st.refutes(g)) {
             if self.trying == 0 {
                 self.never_holds(c, func, each, range);
             }
             return true;
         }
         if let Some(g) = goal {
-            self.st.facts.add(&g);
+            self.st.learn(&g);
         }
         false
     }
@@ -2072,6 +2160,8 @@ impl Flow<'_, '_> {
         let ty = self.ck.ty(e);
         let numeric = self.measured(ty);
         let result = numeric.then(|| self.unnamed(e, ty));
+        self.note_value(e);
+        let given = self.opaque.given.get(&e).copied();
         for c in self.ck.clauses(func, true) {
             let mut each = Vec::new();
             for n in &c.named {
@@ -2098,8 +2188,14 @@ impl Flow<'_, '_> {
                     None => blank(self),
                 });
             }
-            if let Some(f) = self.parted(func, &c, each).and_then(|each| self.said_of_all(&c, &each)) {
-                self.st.facts.add(&f);
+            let value = |f: &mut Self, i: Option<usize>| match i {
+                Some(i) => args.iter().find(|a| a.0 == i).and_then(|a| f.opaque.given.get(&a.1).copied()),
+                None => given,
+            };
+            if let Some(calls) = self.calls_of(&c, value)
+                && let Some(f) = self.parted(func, &c, each).and_then(|each| self.said_of_all(&c, &each, &calls))
+            {
+                self.st.learn(&f);
             }
         }
         result
@@ -2108,8 +2204,9 @@ impl Flow<'_, '_> {
     // ------------------------------------------------------------- listing
 
     /// The entry of `ask` in `dovy check --facts` (32.12).
-    fn list(&mut self, ask: Ask, goal: Option<&Form>) -> Listed {
-        let (proved, facts, limit) = self.reasons(goal);
+    fn list(&mut self, ask: Ask, goal: Option<&Form>, said: &[Option<Form>], proved: bool) -> Listed {
+        let (_, mut facts, limit) = self.reasons(goal);
+        facts.extend(said.iter().flatten().flat_map(|g| self.said_of(g)));
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
         let entry = self.ck.entry("type", self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
         self.ck.tell(facts_report::Entry { limit, ..entry })
@@ -2153,13 +2250,14 @@ impl Flow<'_, '_> {
         (proof.is_some(), said, limit)
     }
 
-    fn shown(&self, f: &Form) -> String {
+    pub(super) fn shown(&self, f: &Form) -> String {
         let part = |p: &Form, inside_and: bool| match p {
             Form::Any(parts) if inside_and && parts.len() > 1 && !leaves_one(parts) => format!("({})", self.shown(p)),
             _ => self.shown(p),
         };
         let all = |parts: &[Form], by: &str| parts.iter().map(|p| part(p, by == " and ")).collect::<Vec<_>>().join(by);
         match f {
+            Form::One(i) if i.terms.iter().any(|t| t.0 >= CALLED) => self.shown_call(i),
             Form::One(i) if self.is_yes_or_no(f) => self.shown_yes_or_no(i),
             Form::One(i) if i.k.number() == Some(-1) && i.terms.iter().any(|t| t.1 > 0) && i.terms.len() > 1 => {
                 self.shown_line(i, "<", 1)

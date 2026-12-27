@@ -4098,6 +4098,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 position += 1
             }
+            for c in self.clausesOf(item.id, false) {
+                if not c.calls.isEmpty {
+                    error(start, "`$name` requires `${c.text}`, which only the program tests, so `$name` is not used as a value", end, "call it in a lambda, where the test is known: `{ ... -> $name(...) }`")
+                    return errorExpr(start, end)
+                }
+            }
             let asked = self.asksFacts(item.id)
             if asked != null {
                 error(start, "`$name` needs `$asked`, which a call through a function value does not check", end, "call it in a lambda: `{ ... -> $name(...) }`")
@@ -6776,7 +6782,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 made = expr(node, want(t))
             }
             if ty(made) == t {
-                self.hold(made, c)
+                self.hold(made, c, true)
             }
             return made
         }

@@ -662,7 +662,8 @@ fun firstPlace(parts: List<Form>): Int {
 }
 
 // The facts that name each place, so that a query reads those alone. It is
-// flat, since every branch copies it.
+// flat, since every branch copies it. A call of a predicate, numbered from
+// `CALLED`, has no entry: what looks for one reads all.
 value Named(
     // How many facts are entered: all of them, or it says nothing.
     facts: Int = 0,
@@ -678,6 +679,9 @@ value Named(
     // Enters `f`, the fact that follows those entered.
     internal mut fun enter(f: Form) {
         for p in placesIn(f) {
+            if p >= CALLED {
+                continue
+            }
             while last.count <= p {
                 last.add(-1)
             }
@@ -761,7 +765,7 @@ pub value Known(
     // a choice, that is `g`; with `states`, that says `g`. -1 without one.
     fun first(g: Form, states: Bool): Int {
         let p = if self.isNamed() then aPlace(g) else -1
-        if p < 0 {
+        if p < 0 or p >= CALLED {
             for k in 0..<facts.count {
                 if covers(facts[k], g, states) {
                     return k
@@ -879,6 +883,23 @@ pub value Known(
 
     // Whether `goal`, an inequality or a choice, is settled by lookup alone.
     pub fun states(goal: Form): Bool = stated(normalForm(goal, false)) >= 0
+
+    // Whether `goal`, with a part that calls a predicate, is known (32.7):
+    // each part of an `and`, and of an `or` one part or the whole as it
+    // stands. `numbers` are the facts without such a part.
+    pub fun knows(goal: Form, numbers: Known): Bool {
+        if not isOpaque(goal) {
+            return numbers.prove(goal).proved
+        }
+        let g = normalForm(goal, false)
+        return match g {
+            Form.All(parts) -> parts.all { p -> knows(p, numbers) }
+            Form.Any(parts) -> parts.any(
+                { p -> knows(p, numbers) },
+            ) or facts.any({ f -> sameForm(f, g) })
+            else            -> facts.any { f -> sameForm(f, g) }
+        }
+    }
 
     // The position of the fact that is `g`, or a smaller bound of the same
     // sum; -1 without one.

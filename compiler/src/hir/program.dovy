@@ -266,6 +266,8 @@ pub class Program {
     pub var fieldConds: Bool = false
     // The `requires` and `ensures` of functions (32.6), in the order written.
     pub var contracts: Map<Int, List<Clause>> = [:]
+    // The functions a clause calls (32.7).
+    pub var predicates: Set<Int> = Set()
     // The facts that packages declare (13.6), those the parameters and
     // results of functions name (`func * 4096 + position`, and by
     // function), the functions marked `@Gives`, and `sql.Loaded` or -1.

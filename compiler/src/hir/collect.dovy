@@ -4419,6 +4419,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             extendBuiltin(e)
         }
         parentParts()
+        self.resolvePredicates()
         self.inheritContracts()
         resolveBounds()
         resolveDefaults()
@@ -4437,6 +4438,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.checkDyn()
         self.checkValueCycles()
         self.checkCloseable()
+        // Before the members made from text: types are written in it.
+        wellKnown()
         self.reflectable()
         self.generatedMembers()
         // Only a program that writes `dyn` somewhere, or reflects while it
@@ -4456,7 +4459,6 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.generateWraps()
         self.finishAnnotations()
         self.detectReflection()
-        wellKnown()
     }
 }
 
