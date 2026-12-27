@@ -9,7 +9,8 @@
 //!
 //! What it covers: the `dovy` executable itself (whose standard library
 //! is embedded), the build's options and target, every `DOVY_*`
-//! environment variable, the text of every source file of the unit (its
+//! environment variable but those only the running program reads
+//! ([`of_the_run`]), the text of every source file of the unit (its
 //! dependencies, the standard packages it imports and the bindings of
 //! `import c`, `py`, `proto` and `openapi` included), every file read by
 //! `embed` and `embedBytes`, the files of the C side (the headers each
@@ -96,6 +97,22 @@ pub fn identity(args: &BuildArgs, unit: &Unit) -> Option<String> {
     Some(dovy_pkg::hex_digest(&content(args, unit, "")?))
 }
 
+/// Whether the environment variable `name` is read by the program as it
+/// runs, and changes nothing in what is built: a recording made with
+/// `DOVY_THREADS=1` replays without it (33.4).
+fn of_the_run(name: &str) -> bool {
+    matches!(
+        name,
+        "DOVY_DIAGNOSTICS"
+            | "DOVY_FLIGHT_RECORDER"
+            | "DOVY_KEEP_PERCENT"
+            | "DOVY_LARGE_PAGES"
+            | "DOVY_RUNTIME_STATS"
+            | "DOVY_TENSOR_PROFILE"
+            | "DOVY_THREADS"
+    )
+}
+
 /// Everything the build of `unit` with `args` is made from, written to
 /// `out`.
 fn content(args: &BuildArgs, unit: &Unit, out: &str) -> Option<Vec<u8>> {
@@ -129,7 +146,8 @@ fn content(args: &BuildArgs, unit: &Unit, out: &str) -> Option<Vec<u8>> {
     for scope in unit.scopes.iter().filter(|s| !s.features.is_empty()) {
         let _ = writeln!(text, "features of {} {}", scope.prefix, scope.features.join(","));
     }
-    let mut vars: Vec<(String, String)> = std::env::vars().filter(|(k, _)| k.starts_with("DOVY_")).collect();
+    let mut vars: Vec<(String, String)> =
+        std::env::vars().filter(|(k, _)| k.starts_with("DOVY_") && !of_the_run(k)).collect();
     vars.sort();
     for (k, v) in vars {
         let _ = writeln!(text, "env {k}={v}");

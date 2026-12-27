@@ -596,7 +596,7 @@ impl<'p> Module<'p> {
             let name = "@\"dovy.rc.release_exact\"";
             // Where the thread's pool is at hand, the block goes back on
             // its free list here.
-            let push = if self.pool_slot {
+            let push = if self.pool_slot && !dovy_codegen::recorded_build() {
                 format!(
                     "  %h = {POOL_SLOT}\n\
                      \x20 %noh = icmp eq ptr %h, null\n\
@@ -732,7 +732,9 @@ impl<'p> Module<'p> {
     /// copy of the variable: a list variable whose own address goes nowhere
     /// stays in a register.
     fn reserving(&mut self, rt: RuntimeFn) -> Option<&'static str> {
-        if rt != RuntimeFn::ListReserve {
+        // In a program built for a recorded run, whether a list is held by
+        // its variable alone may depend on another fiber, and is recorded.
+        if rt != RuntimeFn::ListReserve || dovy_codegen::recorded_build() {
             return None;
         }
         let name = "@\"dovy.list.reserve\"";
@@ -998,7 +1000,7 @@ impl<'p> Module<'p> {
             let mut fields = vec![
                 f(info.drop),
                 f(info.trace),
-                format!("i64 {}", u64::from(info.cyclic) | u64::from(info.shallow) << 1),
+                format!("i64 {}", u64::from(info.cyclic) | u64::from(info.shallow) << 1 | u64::from(info.seen) << 2),
                 f(info.close),
                 match info.parent {
                     Some(t) => format!("ptr {}", self.shared(Shared::TypeInfo, t.0 as usize)),

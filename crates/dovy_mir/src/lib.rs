@@ -73,6 +73,12 @@ pub struct TypeInfo {
     /// those and reaches nothing further, so the runtime does it at once
     /// instead of through a destruction's work list (10.4).
     pub shallow: bool,
+    /// In a program built for a recorded run ([`recorded_build`]): the end
+    /// of a block of this type can be seen by the program, because it runs
+    /// a `close()`, waits for a task or leaves a weak reference empty, in
+    /// the block or in what it holds. The order in which fibers give up
+    /// such a block is then recorded (33.4). `false` in any other build.
+    pub seen: bool,
     /// For a `Closeable` class: calls its `close()`, which the runtime runs
     /// before `drop` when the last reference goes (chapter 10.12).
     pub close: Option<FuncId>,
@@ -1113,6 +1119,9 @@ pub enum RuntimeFn {
     WeakRetain,
     WeakRelease,
     WeakLoad,
+    /// `(block) -> Int`: the address that names an object, in a program
+    /// built for a recorded run, where a replay gives the recorded one.
+    Identity,
     /// `(entry, arg, owned) -> fiber`: start a fiber running `entry(arg)`;
     /// `owned` makes it a task of the current call, whose first failure
     /// cancels the call's other tasks (chapter 11.3).
@@ -1301,6 +1310,22 @@ pub enum RuntimeFn {
     Stripe,
 }
 
+/// Whether the program is built for a recorded run (chapter 33.4): its
+/// atomic operations are then calls of the runtime, which records their
+/// order, rather than instructions; so is the identity of an object the
+/// program can see; and type information says whose end is seen.
+/// `dovy run --record` and `dovy replay` build that way, and nothing else
+/// does.
+static RECORDED_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_recorded_build(on: bool) {
+    RECORDED_BUILD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn recorded_build() -> bool {
+    RECORDED_BUILD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The bytes of a `shared class` instance's lock, before its fields.
 pub const MONITOR: u32 = 32;
 
@@ -1392,6 +1417,7 @@ impl RuntimeFn {
             RuntimeFn::WeakRetain => "dovy_rt_weak_retain",
             RuntimeFn::WeakRelease => "dovy_rt_weak_release",
             RuntimeFn::WeakLoad => "dovy_rt_weak_load",
+            RuntimeFn::Identity => "dovy_rt_identity",
             RuntimeFn::FiberStart => "dovy_rt_fiber_start",
             RuntimeFn::TaskWait => "dovy_rt_task_wait",
             RuntimeFn::TaskFailed => "dovy_rt_task_failed",
@@ -1536,6 +1562,7 @@ impl RuntimeFn {
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
             RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr, I64], None),
             RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
+            RuntimeFn::Identity => (&[Ptr], Some(I64)),
             RuntimeFn::FiberStart => (&[Ptr, Ptr, Ptr], Some(Ptr)),
             RuntimeFn::TaskWait => (&[Ptr, Ptr], None),
             RuntimeFn::TaskFailed => (&[Ptr], None),
