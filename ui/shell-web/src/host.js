@@ -25,7 +25,8 @@
   layer.style.cssText = "position:absolute;left:0;top:0;right:0;bottom:0";
   const style = document.createElement("style");
   style.textContent =
-    ".dovy-dom>*{position:absolute;margin:0;padding:0;border:0;background:transparent;" +
+    ".dovy-group{position:absolute;overflow:clip}.dovy-group>div{position:absolute;left:0;top:0}" +
+    ".dovy-dom [data-id]{position:absolute;margin:0;padding:0;border:0;background:transparent;" +
     "color:transparent;caret-color:transparent;outline:none;font:inherit;box-sizing:border-box;" +
     "white-space:pre;overflow:hidden;appearance:none;-webkit-appearance:none}";
   document.head.appendChild(style);
@@ -39,6 +40,9 @@
   let ctx = null;
   let gpu = null;
   const nodes = new Map();
+  // The scrolling containers: an element that clips, and in it the one
+  // that holds their elements and is moved, whole, by a scroll.
+  const groups = new Map();
   let ws = null;
   let scale = 1;
   let ownFocus = false;
@@ -497,11 +501,15 @@
     return el;
   }
 
+  function place(el, box) {
+    el.style.left = box[0] + "px";
+    el.style.top = box[1] + "px";
+    el.style.width = box[2] + "px";
+    el.style.height = box[3] + "px";
+  }
+
   function apply(el, op) {
-    el.style.left = op.box[0] + "px";
-    el.style.top = op.box[1] + "px";
-    el.style.width = op.box[2] + "px";
-    el.style.height = op.box[3] + "px";
+    place(el, op.box);
     for (const [k, v] of Object.entries(op.attrs || {})) {
       if (v === null || v === false) el.removeAttribute(k);
       else el.setAttribute(k, v === true ? "" : v);
@@ -520,6 +528,18 @@
   function dom(m) {
     if (staticLayer) { staticLayer.remove(); staticLayer = null; }
     if (m.title !== undefined) document.title = m.title;
+    for (const g of m.groups || []) {
+      let el = groups.get(g.id);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "dovy-group";
+        el.append(document.createElement("div"));
+        groups.set(g.id, el);
+        layer.appendChild(el);
+      }
+      place(el, g.box);
+      el.firstChild.style.transform = `translate(${g.at[0]}px,${g.at[1]}px)`;
+    }
     for (const op of m.ops || []) {
       let el = nodes.get(op.id);
       if (op.op === "del") {
@@ -530,19 +550,39 @@
         if (el) el.remove();
         el = make(op);
         nodes.set(op.id, el);
-        layer.appendChild(el);
       }
+      const holder = op.in === undefined ? layer : groups.get(op.in).firstChild;
+      if (el.parentNode !== holder) holder.appendChild(el);
       apply(el, op);
+    }
+    for (const id of m.gone || []) {
+      groups.get(id)?.remove();
+      groups.delete(id);
     }
     // Tree order is reading order.
     if (m.order) {
       const active = document.activeElement;
-      let i = 0;
+      const next = new Map();
+      // `el` comes after what was put in its parent before it.
+      const put = (el) => {
+        const parent = el.parentNode;
+        const at = next.has(parent) ? next.get(parent) : parent.firstChild;
+        if (at === el) next.set(parent, el.nextSibling);
+        else {
+          parent.insertBefore(el, at);
+          next.set(parent, at);
+        }
+      };
+      const placed = new Set();
       for (const id of m.order) {
         const el = nodes.get(id);
         if (!el) continue;
-        if (layer.children[i] !== el) layer.insertBefore(el, layer.children[i] || null);
-        i++;
+        const group = el.parentNode === layer ? null : el.parentNode.parentNode;
+        if (group && !placed.has(group)) {
+          placed.add(group);
+          put(group);
+        }
+        put(el);
       }
       // Moving an element takes its focus away: give it back.
       if (active && active !== document.activeElement && layer.contains(active)) {

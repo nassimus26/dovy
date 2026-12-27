@@ -50,6 +50,80 @@ async function compile(source) {
   return WebAssembly.compile(source);
 }
 
+// The page's side of the package `browser`: the values of the page that the
+// program holds, each by a number that is never used again. What throws
+// gives the number of the error, below zero.
+function page(program, bytes) {
+  const text = new TextDecoder(), utf8 = new TextEncoder();
+  const values = new Map();
+  let last = 0;
+  const hold = (v) => (values.set(++last, v), last);
+  const v = (at) => values.get(at);
+  const attempt = (f) => {
+    try {
+      return hold(f());
+    } catch (e) {
+      if (e instanceof DovyExit) throw e;
+      return -hold(e) - 1;
+    }
+  };
+  // An end of the program in a call the page made is not the page's error.
+  const enter = async (name, ...args) => {
+    if (program.status !== null) return undefined;
+    try {
+      return await program.call(name, ...args);
+    } catch (e) {
+      if (!(e instanceof DovyExit)) throw e;
+    }
+  };
+  const kinds = { undefined: 0, boolean: 2, number: 3, string: 4, function: 5 };
+  const settle = (id, at) => enter("dovy_js_settled", id, at);
+  const operations = [
+    /* DROP */ (a) => (values.delete(a), 0),
+    /* GLOBAL */ () => hold(globalThis),
+    /* GET */ (a, b) => attempt(() => v(a)[v(b)]),
+    /* SET */ (a, b, c) => attempt(() => void (v(a)[v(b)] = v(c))),
+    /* CALL */ (f, self, args) => attempt(() => Reflect.apply(v(f), v(self), v(args))),
+    /* NEW */ (f, args) => attempt(() => Reflect.construct(v(f), v(args))),
+    /* KIND */ (a) => (v(a) === null ? 1 : kinds[typeof v(a)] ?? 6),
+    /* ARRAY */ () => hold([]),
+    /* PUSH */ (a, b) => (a < 0 ? hold(v(b)) : v(a).push(v(b))),
+    /* ENCODE */ (a) => {
+      const x = v(a);
+      if (x instanceof ArrayBuffer) return hold(new Uint8Array(x));
+      if (ArrayBuffer.isView(x)) return hold(new Uint8Array(x.buffer, x.byteOffset, x.byteLength));
+      return hold(utf8.encode(String(x)));
+    },
+    /* SIZE */ (a) => v(a).length,
+    /* SETTLE */ (a, id) => {
+      Promise.resolve(v(a)).then((r) => settle(id, hold(r)), (e) => settle(id, -hold(e) - 1));
+      return 0;
+    },
+    /* CALLBACK */ (id) => hold(async (...args) => {
+      const at = await enter("dovy_js_called", id, hold(args));
+      const result = v(at);
+      values.delete(at);
+      return result;
+    }),
+    /* SAME */ (a, b) => +(v(a) === v(b)),
+    /* MODULE */ (a) => hold(import(new URL(v(a), globalThis.document?.baseURI ?? import.meta.url))),
+    /* OBJECT */ () => hold({}),
+    /* FLAG */ (a, b) => (a < 0 ? hold(b === 1) : +!!v(a)),
+  ];
+  return {
+    dovy_js: (op, a, b, c) => operations[op](a, b, c),
+    dovy_js_number: (a) => Number(v(a)),
+    dovy_js_of: (n) => hold(n),
+    dovy_js_put(at, len, isText) {
+      const b = bytes().slice(at, at + len);
+      return hold(isText ? text.decode(b) : b);
+    },
+    dovy_js_take: (a, to) => bytes().set(v(a), to),
+    /** How many values the program holds (tests). */
+    dovy_js_held: () => values.size,
+  };
+}
+
 /** Load the program without running its `main`. */
 export async function load(options = {}) {
   const module = await compile(options.source);
@@ -248,6 +322,7 @@ export async function load(options = {}) {
       const b = bytes().slice(at, at + Number(len));
       program.onmessage?.(isText ? text.decode(b) : b.buffer);
     },
+    ...page(program, bytes),
     ...(typeof options.imports === "function" ? options.imports(program) : options.imports),
   };
   for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {

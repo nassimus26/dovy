@@ -96,6 +96,17 @@ pub fn web(triple: &str) -> bool {
     triple == "wasm32-unknown-unknown"
 }
 
+/// Whether `triple` is WebAssembly for a host with a system interface
+/// (`wasm32-wasi`).
+pub fn wasi(triple: &str) -> bool {
+    triple.starts_with("wasm32-wasi")
+}
+
+/// Whether `triple` is one of WebAssembly's.
+pub fn wasm(triple: &str) -> bool {
+    triple.starts_with("wasm32")
+}
+
 /// Whether `triple` is a microcontroller's, with no operating system
 /// (chapter 23.8).
 pub fn board(triple: &str) -> bool {
@@ -105,7 +116,7 @@ pub fn board(triple: &str) -> bool {
 /// Whether `triple` has 32-bit addresses: LLVM alone writes its code, and
 /// its runtime is `dovy_runtime_web`.
 pub fn small(triple: &str) -> bool {
-    web(triple) || board(triple)
+    wasm(triple) || board(triple)
 }
 
 /// The runtime library for `triple`, if this `dovy` carries one.
