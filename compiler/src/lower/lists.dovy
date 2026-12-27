@@ -1177,11 +1177,8 @@ extend FnLower {
                 let t = temp(place.ty)
                 store(t, at(place))
                 // The slot gives its reference up: emptied, it says so in
-                // the MIR (the verifier checks moves). One that holds none
-                // is left as it is.
-                if l.retainElemsFn(lt) != null {
-                    zero(place)
-                }
+                // the MIR (the verifier checks moves).
+                zero(place)
                 moved = own(at(t), elem)
             }
             let wrapped = wrapNullable(moved, retTy)

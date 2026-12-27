@@ -851,10 +851,7 @@ impl FnLower<'_, '_> {
                         self.store(t, at(place));
                         // The slot gives its reference up: emptied, it
                         // says so in the MIR (the verifier checks moves).
-                        // One that holds none is left as it is.
-                        if self.l.retain_elems_fn(lt).is_some() {
-                            self.zero(place);
-                        }
+                        self.zero(place);
                         self.own(at(t), elem)
                     }
                     None => Val::None,
