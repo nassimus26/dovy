@@ -317,6 +317,8 @@ pub value Release(pub deref: Bool, pub local: Int, pub offset: Int, pub what: In
 pub class Function(pub name: String, pub symbol: String) {
     pub var abi: Abi = Abi.Dovy
     pub var inline: Inline = Inline.Default
+    // Its references are moved where they are last used.
+    pub var moved: Bool = false
     pub var optimize: Bool = false
     pub var hot: Bool = false
     // `@NoAlloc` and `@NoFail` (chapter 34), with what `effectBreaches`

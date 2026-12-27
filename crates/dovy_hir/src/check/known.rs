@@ -289,6 +289,7 @@ impl BodyCk<'_> {
             facts,
             kind: if name.is_empty() { "index" } else { "type" },
             limit: "",
+            given: None,
         }
     }
 

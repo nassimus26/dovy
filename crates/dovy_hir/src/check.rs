@@ -4921,6 +4921,7 @@ impl<'a> BodyCk<'a> {
             range,
         );
         let tmp = self.temp(ty);
+        let facts = self.map_facts(&pairs);
         let mut stmts = vec![Stmt::Let { local: tmp, init: Some(make) }];
         for (k, v) in pairs {
             let recv = self.alloc(ExprKind::Local(tmp), ty, range);
@@ -4934,7 +4935,9 @@ impl<'a> BodyCk<'a> {
             stmts.push(Stmt::Expr(self.alloc(call, Ty::Unit, range)));
         }
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
-        self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range)
+        let whole = self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range);
+        self.expr_tags.insert(whole, facts);
+        whole
     }
 
     /// `a[i]`: `a.get(i)`.

@@ -436,6 +436,40 @@ fn language_server_answers_an_editor() {
     c.finish();
 }
 
+const GIVEN: &str = "value Order(let id: Int)
+
+fact Paid on Order depends id
+
+@Gives
+fun pay(o: Order): Order[Paid] = o
+
+fun ship(orders: List<Order[Paid]>, at: Int): Int = orders[at].id
+
+fun main() {
+    let paid = pay(Order(1))
+    let plain = Order(2)
+    print(ship([paid], plain.id - 2))
+}
+";
+
+#[test]
+fn hovering_shows_named_facts() {
+    let (_dir, root) = project(GIVEN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "named facts");
+    c.initialize(&root, json!({}));
+    c.open(&doc, GIVEN);
+    c.diagnostics("a program with facts", &doc);
+    for needle in ["paid]", "plain.id", "pay(Order", "ship([", "orders[at]"] {
+        c.request(
+            needle,
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": doc }, "position": at(GIVEN, needle, 0, 0) }),
+        );
+    }
+    c.finish();
+}
+
 #[test]
 fn errors_point_at_their_utf16_columns() {
     let (_dir, root) = project(MAIN);

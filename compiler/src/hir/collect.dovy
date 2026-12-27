@@ -117,6 +117,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var factsEnd = 0
     internal var factDecls: List<Spot> = []
     internal var factUses: List<FactUse> = []
+    internal var factGives: List<FactGives> = []
     internal var pendingDefaults: Map<Int, PendingDefault> = [:]
     internal var pendingBounds: List<PendingBound> = []
     internal var pendingDyn: List<PendingDyn> = []
@@ -690,8 +691,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     continue
                 }
                 boundSelf = paramType(b.param)
+                // The type parameter's list or `where`, and what it is of.
+                let of = b.tree.parents[b.tree.parents[b.tree.parents[b.node]]]
+                let ofFunction = of >= 0 and b.tree.kinds[of] == Kind.FUN_DECL
+                self.factsIn(b.file, b.tree, if ofFunction then t else -1)
                 let tr = self.traitRef(b.file, b.tree, t, -1)
+                self.factsIn(b.file, b.tree, -1)
                 boundSelf = null
+                if ofFunction {
+                    self.boundFacts(b.file, b.tree, t, b.param)
+                }
                 if tr == null {
                     continue
                 }
@@ -4378,7 +4387,6 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         parentParts()
         self.inheritContracts()
         resolveBounds()
-        self.checkFacts()
         resolveDefaults()
         showTrait = preludeTrait("Show")
         eqTrait = preludeTrait("Eq")
@@ -4386,6 +4394,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         ordTrait = preludeTrait("Ord")
         shownBySigns()
         self.annotations()
+        self.vouch()
+        self.checkFacts()
         self.checkFormats()
         self.checkImports()
         self.checkExtensions()

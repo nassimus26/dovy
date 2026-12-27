@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Named facts (chapter 13.6) that a member needs, `@Requires(Paid)`, that a
+// bound names, `R: Row[Paid]`, and of the entries of a map literal.
+
+trait Row {
+    fun key(): Int
+    @Requires(Paid)
+    fun invoice(): String
+}
+value Order(id: Int, total: Int) : Row {
+    pub fun key(): Int = id
+    @Requires(Paid)
+    pub fun invoice(): String = "invoice ${label}"
+    @Requires(Paid)
+    pub get label: String { return "o$id" }
+    @Requires(Paid, Checked(field))
+    pub fun both(field: String): String = "$field ${label}"
+}
+fact Paid on Row
+fact Checked(field: String) on Order depends field
+
+@Gives
+fun pay<R: Row>(r: R): R[Paid] = r
+
+@Gives
+fun checked(o: Order): Order[Checked("id")] = o
+
+fun bill<R: Row[Paid]>(rows: List<R>): String {
+    for r in rows {
+        print(r.invoice())
+    }
+    return rows.map({ r -> r.invoice() }).join(", ")
+}
+fun one<R>(r: R): String where R: Row[Paid] = r.invoice()
+
+extend Order {
+    @Requires(Paid)
+    pub fun twice(): String = label + label
+}
+
+fun main() {
+    let o = pay(Order(1, 2))
+    print(o.invoice())
+    print(o.label)
+    print(o.twice())
+    print(bill([o, pay(Order(3, 4))]))
+    print(one(o))
+    maps()
+    print(pay(checked(Order(5, 6))).both("id"))
+}
+fun maps() {
+    let m = ["a": pay(Order(1, 2)), "b": pay(Order(3, 4))]
+    for (k, v) in m {
+        print("$k ${v.label}")
+    }
+    let x = m["a"]
+    if x != null {
+        print(x.label)
+    }
+}

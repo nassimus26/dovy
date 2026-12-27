@@ -1,0 +1,18 @@
+$ dovy check given.dovy --facts
+given.dovy
+  one
+    25  proved   requires Paid                 given by the root package (line 24)
+    27  checked  ship(big) + all([paid, big])  needs a result that fits the type
+    27  proved   requires Paid                 given by the root package (line 26)
+    27  proved   requires Above(100)           given by the root package (line 26)
+    27  proved   requires Paid                 given by the root package
+  again
+    30  proved   requires Paid                 given by the root package
+  main
+    34  proved   requires Paid                 given by the root package (line 34)
+1 file: 7 conditions, 6 proved (6 on a given fact), 1 checked
+$ dovy check given.dovy --facts again
+given.dovy
+  again
+    30  proved   requires Paid  given by the root package
+1 file: 1 condition, 1 proved (1 on a given fact), 0 checked
