@@ -1792,7 +1792,7 @@ fun main() {
 
 - `Point?` is stored inline with a tag and costs no allocation. A nullable class reference uses the null pointer and costs nothing.
 - After a null check the compiler narrows the type, so there is no `!!` operator.
-- Narrowing applies to local bindings and to immutable fields. A `var` field can change between the check and the use, so it must be copied to a local first.
+- Narrowing applies to `let` bindings and parameters. A `var`, and a field of any kind, is copied to a `let` first: a `var` field can change between the check and the use. Narrowing is one kind of fact about a value; [chapter 32](https://dovy.cc/spec/32-facts.md) gives the rules for all of them, and extends them to `var` locals and to fields that cannot change.
 - `T?` is a real sum type, so `T??` is representable. `?.` flattens: a call through `?.` to a method returning `U?` gives `U?`.
 - `T??` is never written by hand in ordinary code; it appears when a generic type is used with a nullable argument, as in `Map<K, V?>.get`, which returns `V??`. Its two absent states are told apart with no extra syntax:
   - `null` is always the outermost absent state of the expected type. A value of type `T?`, null or not, is accepted where `T??` is expected and is then *present*.
@@ -1835,7 +1835,7 @@ type Handler = (Request) -> Response
 type Headers = Map<String, List<String>>
 ```
 
-An alias is another name for the same type. For a distinct type, use a one-field `value`.
+An alias is another name for the same type. For a distinct type, use a one-field `value`. An alias may add a condition its values satisfy, `type Port = Int where 1 <= it and it <= 65535` ([32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition), a design, not built yet).
 
 - An alias may take type parameters, `type Pair<T> = (T, T)`, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an `enum` or a `class`).
 - Calling an alias of a type made by calling it makes that type: `Headers()` with `type Headers = Map<String, List<String>>` is an empty map.

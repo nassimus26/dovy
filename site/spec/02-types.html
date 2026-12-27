@@ -110,6 +110,7 @@
 <li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
 <li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+<li><a href="32-facts.html">32. Facts about values</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -337,11 +338,11 @@ fun main() {
 <ul>
 <li><code>Point?</code> is stored inline with a tag and costs no allocation. A nullable class reference uses the null pointer and costs nothing.</li>
 <li>After a null check the compiler narrows the type, so there is no <code>!!</code> operator.</li>
-<li>Narrowing applies to local bindings and to immutable fields. A <code>var</code> field can change between the check and the use, so it must be copied to a local first.</li>
-<li><code>T?</code> is a real sum type, so <code>T??</code> is representable. <code>?.</code> flattens: a call through <code>?.</code> to a method returning <code>U?</code> gives <code>U?</code>.</li>
+<li>Narrowing applies to <code>let</code> bindings and parameters. A <code>var</code>, and a field of any kind, is copied to a <code>let</code> first: a <code>var</code> field can change between the check and the use. Narrowing is one kind of fact about a value; <a href="32-facts.html">chapter 32</a> gives the rules for all of them, and extends them to <code>var</code> locals and to fields that cannot change.</li>
 </ul>
 <details class="deep"><summary>More details</summary>
 <ul>
+<li><code>T?</code> is a real sum type, so <code>T??</code> is representable. <code>?.</code> flattens: a call through <code>?.</code> to a method returning <code>U?</code> gives <code>U?</code>.</li>
 <li><code>T??</code> is never written by hand in ordinary code; it appears when a generic type is used with a nullable argument, as in <code>Map&lt;K, V?&gt;.get</code>, which returns <code>V??</code>. Its two absent states are told apart with no extra syntax:<ul><li><code>null</code> is always the outermost absent state of the expected type. A value of type <code>T?</code>, null or not, is accepted where <code>T??</code> is expected and is then *present*.</li><li>A null check removes one level. After <code>if x != null</code>, an <code>x</code> of type <code>T??</code> is a <code>T?</code>, which is checked again.</li></ul></li>
 </ul>
 <p><code></code><code>kotlin dovy let cache = Map&lt;String, User?&gt;() let hit = cache.get(id)                  // User?? if hit == null then return load(id)      // no entry if hit == null then return notFound()    // hit is User? here: an entry that records "no such user" show(hit)                                // User </code><code></code></p>
@@ -365,7 +366,7 @@ fun retry&lt;T&gt;(times: Int, action: () -&gt; T): T { ... }</code></pre></div>
 <h2 id="212-type-aliases">2.12 Type aliases</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Handler = (Request) -&gt; Response
 type Headers = Map&lt;String, List&lt;String&gt;&gt;</code></pre></div>
-<p>An alias is another name for the same type. For a distinct type, use a one-field <code>value</code>.</p>
+<p>An alias is another name for the same type. For a distinct type, use a one-field <code>value</code>. An alias may add a condition its values satisfy, <code>type Port = Int where 1 &lt;= it and it &lt;= 65535</code> (<a href="32-facts.html#322-types-with-a-condition">32.2</a>, a design, not built yet).</p>
 <ul>
 <li>An alias may take type parameters, <code>type Pair&lt;T&gt; = (T, T)</code>, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an <code>enum</code> or a <code>class</code>).</li>
 <li>Calling an alias of a type made by calling it makes that type: <code>Headers()</code> with <code>type Headers = Map&lt;String, List&lt;String&gt;&gt;</code> is an empty map.</li>
