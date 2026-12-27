@@ -184,6 +184,8 @@ A release listed by both is one line, with the source shown as "GitHub + dovy.cc
 
 Hovering `@Name` shows the annotation's declaration, with its parameters, and its documentation. Going to the definition opens the declaration, and renaming it changes every place that names it, the imports and `disabling(Name)` in tests included. When a file imports an annotation that has the name of a standard one, the editor follows the imported one and says that it takes the standard one's place.
 
+On an annotation that writes code, a standard one such as `@Data` or your own, hovering shows that code first: the members, the nested types and the declarations it added. An annotation composed of others shows what its parts wrote. **Dovy: Show Generated Code** in VS Code opens everything written for the type at the cursor.
+
 ### Code that `dovy migrate` wrote
 
 A file that `dovy migrate` translated starts with a comment saying so, and each part with its source map, `// ../app/shop.py:12-30`: the original file, from the project's directory, and the lines the part translates. In both editors, hovering the comment shows those lines, and going to its definition (Ctrl or Cmd and click) opens them. **Dovy: Show Original Source** in VS Code, and **Code > Show Original Source** or the gutter icon beside the comment in Android Studio and IntelliJ IDEA, open the original of the part at the cursor beside it, its lines selected. Other editors ask `dovy lsp` with the `dovy/originalSource` request.
