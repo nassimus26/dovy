@@ -12,7 +12,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, NEVER, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
-import hir.{Clause}
+import hir.{AdtKind, Clause, SOURCE_GENERATED}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm}
 import hir.{Linear, constantSum, placeSum, saidOf, saidWith, small, nearest, quotientOf}
 
@@ -39,13 +39,24 @@ const THE_END = -3
 // Where a fact stands that a place's integer type gives.
 const BY_TYPE = -1
 
-value PlaceKey(kind: Int, local: Int, of: Linear? = null, stamps: List<Int> = [], by: Int = 0)
+value PlaceKey(
+    kind: Int,
+    local: Int,
+    of: Linear? = null,
+    stamps: List<Int> = [],
+    by: Int = 0,
+    path: List<Int> = [],
+)
 
 // A place, by its number: the order in which they first appear (32.9, 1).
 // A `let` or a `var` is numbered after its value, where its scope begins.
 // `fixed`: nothing changes it once it has its value, and a lambda keeps
-// its facts.
-value PlaceDef(key: PlaceKey, least: Exact, most: Exact, fixed: Bool)
+// its facts. `seen`: where a field was first read, as the listing writes
+// it.
+value PlaceDef(key: PlaceKey, least: Exact, most: Exact, fixed: Bool, seen: Int = -1)
+
+// A variable, and the fields that lead to a part of it.
+value PartOf(local: Int, path: List<Int>, exact: Bool)
 
 // What is known at a point of the body: whether it can be reached, the
 // facts, for each place a number that is new each time the place changes,
@@ -170,6 +181,7 @@ fun spanOfFact(f: Form, place: Int): NumSet? {
 extend BodyCk {
     // Settles every value of the body that must meet a condition.
     internal fun settleAsks() {
+        self.unpledged()
         let settled = asks.isEmpty and pledges.isEmpty and ends.isEmpty
         if body.root < 0 or (settled and not isListed() and not provesChecks()) {
             return
@@ -281,7 +293,9 @@ extend BodyCk {
         facts: List<(String, Int)>,
         label: String,
     ) {
-        if isListed() {
+        // Code the compiler writes has no line of its own to show.
+        let made = ck.cx.source(func).kind == SOURCE_GENERATED or (selfAdt >= 0 and program.lambdaClasses.contains(selfAdt))
+        if isListed() and not made {
             ck.factsListed.add(
                 FactEntry(file, def.name, start, end, name, needs, proved, facts, label),
             )
@@ -330,24 +344,57 @@ class FactFlow(ck: BodyCk) {
 
     // The variables `e` itself changes, those of its parts left aside.
     fun changedHere(e: Int, out: inout List<Int>) {
+        for x in changedPlaces(e) {
+            addRoot(x, &out)
+        }
+    }
+
+    // The variable a place expression is part of, and the fields that lead
+    // to it: as far as they are known, where a value may be null or of
+    // another type on the way.
+    fun partOf(e: Int): PartOf? {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return PartOf(x.a, [], true)
+        }
+        if x.kind == E_FIELD {
+            let base = partOf(x.a) ?? return null
+            if not base.exact {
+                return base
+            }
+            var path = base.path
+            path.add(x.b)
+            return PartOf(base.local, path, true)
+        }
+        if x.kind == E_NON_NULL or x.kind == E_DOWNCAST or x.kind == E_UPCAST {
+            let of = partOf(x.a) ?? return null
+            return PartOf(of.local, of.path, false)
+        }
+        return null
+    }
+
+    // The places `e` itself changes, as they are written.
+    fun changedPlaces(e: Int): List<Int> {
+        var out: List<Int> = []
         let x = body.exprs[e]
         if x.kind == E_CALL {
             let params = ck.program.funcs[x.a].params
             for i in 0..<x.items.count {
                 if x.places[i] < params.count and params[x.places[i]].isInout {
-                    addRoot(x.items[i], &out)
+                    out.add(x.items[i])
                 }
             }
             if x.b >= 0 and ck.changesReceiver(x.a) {
-                addRoot(x.b, &out)
+                out.add(x.b)
             }
         } else if x.kind == E_BLOCK {
             for s in x.stmts {
                 if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
-                    addRoot(s.a, &out)
+                    out.add(s.a)
                 }
             }
         }
+        return out
     }
 
     fun addRoot(e: Int, out: inout List<Int>) {
@@ -486,9 +533,7 @@ class FactFlow(ck: BodyCk) {
         if temp != null {
             return if still(temp) then temp.sum else null
         }
-        if ck.lazyLocals.contains(l) or captured.contains(l) or (
-            body.locals[l].mutable and l < lambda
-        ) {
+        if not isPlace(l) {
             return null
         }
         if t.kind == TypeKind.Int {
@@ -497,6 +542,52 @@ class FactFlow(ck: BodyCk) {
         return if isListType(t) then placeSum(
             place(PlaceKey(K_COUNT, l), exact(0), exact(9223372036854775807)),
         ) else null
+    }
+
+    // Whether only the code in sight changes `l` (32.1).
+    fun isPlace(l: Int): Bool =
+        not (
+            ck.lazyLocals.contains(l) or captured.contains(l) or (
+                body.locals[l].mutable and l < lambda
+            )
+        )
+
+    // The field `e`, when it is a place here: any field of a value, a `let`
+    // field of a class.
+    fun readField(e: Int, t: Type): Linear? {
+        let list = isListType(t)
+        if not list and t.kind != TypeKind.Int {
+            return null
+        }
+        var path: List<Int> = []
+        var at = e
+        while body.exprs[at].kind == E_FIELD {
+            let x = body.exprs[at]
+            let adt = ck.types.adtOf(body.exprs[x.a].ty)
+            if adt < 0 {
+                return null
+            }
+            let def = ck.program.adts[adt]
+            if def.kind != AdtKind.Value and (x.b >= def.fields.count or def.fields[x.b].mutable) {
+                return null
+            }
+            path.add(x.b)
+            at = x.a
+        }
+        let l = body.exprs[at].a
+        if body.exprs[at].kind != E_LOCAL or isTemp(l) or not isPlace(l) {
+            return null
+        }
+        path = path.reversed()
+        let p = if list then place(
+            PlaceKey(K_COUNT, l, path = path),
+            exact(0),
+            exact(9223372036854775807),
+        ) else placeTyped(PlaceKey(K_LOCAL, l, path = path), t)
+        if places[p].seen < 0 {
+            places[p].seen = e
+        }
+        return placeSum(p)
     }
 
     fun isListType(t: Type): Bool {
@@ -562,7 +653,17 @@ class FactFlow(ck: BodyCk) {
 
     // `l` now holds `v`, where that is known (32.5).
     fun assign(l: Int, v: Linear?) {
-        let at = read(l, body.locals[l].ty) ?? return
+        let at = read(l, body.locals[l].ty)
+        if at != null {
+            assignPlace(at, v)
+        } else {
+            // Another value, with other fields.
+            changed(l, [], null)
+        }
+    }
+
+    // The place `at` now holds `v`.
+    fun assignPlace(at: Linear, v: Linear?) {
         let place = at.places[0]
         // `i += 1` keeps `i < n`, as `i <= n`.
         var by: Exact? = null
@@ -633,15 +734,26 @@ class FactFlow(ck: BodyCk) {
         st.stamps[place] = stamp
     }
 
-    // `l` was changed in place: nothing is known of it, but for its count
-    // when a built-in operation says how that moved.
-    fun changed(l: Int, count: Exact?) {
+    // The variable `l`, or the field of it that `path` leads to, was changed
+    // in place: nothing is known of it, of its parts and of what it is a part
+    // of, but for its count when a built-in operation says how that moved.
+    fun changed(l: Int, path: List<Int>, count: Exact?) {
         for p in 0..<places.count {
             let k = places[p].key
-            if (k.kind == K_LOCAL or k.kind == K_COUNT) and k.local == l {
-                change(p, count)
+            if (k.kind == K_LOCAL or k.kind == K_COUNT) and k.local == l and overlap(k.path, path) {
+                change(p, if k.path.count == path.count then count else null)
             }
         }
+    }
+
+    // Whether one of two parts of a variable is the other, or a part of it.
+    fun overlap(a: List<Int>, b: List<Int>): Bool {
+        for i in 0..<a.count {
+            if i < b.count and a[i] != b[i] {
+                return false
+            }
+        }
+        return true
     }
 
     // ----------------------------------------------------------- branches
@@ -839,6 +951,13 @@ class FactFlow(ck: BodyCk) {
         }
         if k == E_LOCAL {
             return read(x.a, x.ty)
+        }
+        if k == E_FIELD {
+            let v = readField(e, x.ty)
+            if v == null {
+                valueOf(x.a)
+            }
+            return v
         }
         if k == E_NON_NULL {
             let inner = body.exprs[x.a]
@@ -1158,15 +1277,14 @@ class FactFlow(ck: BodyCk) {
 
     // What the call `e` changed in place.
     fun afterCall(e: Int) {
-        var roots: List<Int> = []
-        changedHere(e, &roots)
-        if roots.isEmpty {
+        let parts = changedPlaces(e)
+        if parts.isEmpty {
             return
         }
         let x = body.exprs[e]
         // The operations of a list that say what its count is after them.
         var moved: Exact? = null
-        if x.b >= 0 and body.exprs[x.b].kind == E_LOCAL and isListType(body.exprs[x.b].ty) {
+        if x.b >= 0 and isListType(body.exprs[x.b].ty) {
             let member = memberName(x.a)
             if member == "add" {
                 moved = exact(1)
@@ -1174,8 +1292,9 @@ class FactFlow(ck: BodyCk) {
                 moved = exact(0)
             }
         }
-        for l in roots {
-            changed(l, moved)
+        for part in parts {
+            let of = partOf(part) ?? continue
+            changed(of.local, of.path, if part == x.b then moved else null)
         }
     }
 
@@ -1203,10 +1322,13 @@ class FactFlow(ck: BodyCk) {
             return
         }
         values(children(body, target))
-        let l = rootOf(target)
-        if l >= 0 {
-            changed(l, null)
+        let at = readField(target, body.exprs[target].ty)
+        if at != null {
+            assignPlace(at, v)
+            return
         }
+        let of = partOf(target) ?? return
+        changed(of.local, of.path, null)
     }
 
     // A lambda's body runs later, or never: it knows what names nothing
@@ -1478,6 +1600,13 @@ class FactFlow(ck: BodyCk) {
         while places.count > first {
             places.removeLast()
         }
+        // Another reading numbers the places of the body again.
+        for l in temps.keys() {
+            let temp = temps[l] ?? continue
+            if temp.sum.places.any({ p -> p >= first }) {
+                temps.remove(l)
+            }
+        }
         let known = Known(standing.map { s -> s.form }, standing.map { s -> s.at }, entry.facts.now)
         st = Point(entry.live, known, entry.stamps, first)
         for p in moved {
@@ -1553,7 +1682,7 @@ class FactFlow(ck: BodyCk) {
             if n.param < 0 {
                 each.add(result ?? return null)
             } else {
-                let l = body.params[n.param]
+                let l = ck.ownParams()[n.param]
                 each.add(read(l, body.locals[l].ty) ?? return null)
             }
         }
@@ -1651,7 +1780,7 @@ class FactFlow(ck: BodyCk) {
         for i in 0..<each.count {
             let set = knownSet(allNumbers(), each[i])
             if set.spans.count == 1 and set != allNumbers() {
-                known.add("`${ck.namedText(f, c.named[i])}` is ${spanText(set.spans[0].lo, set.spans[0].hi)}")
+                known.add("`${c.named[i].name}` is ${spanText(set.spans[0].lo, set.spans[0].hi)}")
             }
         }
         let why = if known.isEmpty then "what is known here rules it out" else known.join(", ")
@@ -1678,7 +1807,7 @@ class FactFlow(ck: BodyCk) {
                 }
                 for k in 0..<x.places.count {
                     if x.places[k] == n.param {
-                        found = v[k]
+                        found = v[if x.b >= 0 then k + 1 else k]
                     }
                 }
                 // An argument that is no place: a place no fact names.
@@ -1842,6 +1971,16 @@ class FactFlow(ck: BodyCk) {
         return if k.isNegative() then "$out - ${k.negated().decimal()}" else "$out + ${k.decimal()}"
     }
 
+    // A variable's name, or a field of one as it was first written.
+    fun variableText(p: Int): String {
+        let place = places[p]
+        if place.key.path.isEmpty or place.seen < 0 {
+            return body.locals[place.key.local].name
+        }
+        let e = body.exprs[place.seen]
+        return textBetween(e.start, e.end)
+    }
+
     fun shownPlace(p: Int): String {
         let key = places[p].key
         let of = key.of
@@ -1851,10 +1990,10 @@ class FactFlow(ck: BodyCk) {
             return "$whole ${if key.kind == K_QUOTIENT then "/" else "%"} ${key.by}"
         }
         if key.kind == K_LOCAL {
-            return body.locals[key.local].name
+            return variableText(p)
         }
         if key.kind == K_COUNT {
-            return "${body.locals[key.local].name}.count"
+            return "${variableText(p)}.count"
         }
         if key.local < 0 {
             return if key.local == THE_START then "the start" else "the end"

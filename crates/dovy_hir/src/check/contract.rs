@@ -27,6 +27,17 @@ pub(super) struct Pledge {
 }
 
 impl BodyCk<'_> {
+    /// The clauses of a function expanded for its types are not checked.
+    pub(super) fn refuse_reflective(&mut self, func: FuncId, name: &str, range: TextRange) {
+        if self.cx.hir.contracts.contains_key(&func) {
+            self.error_help(
+                range,
+                format!("`{name}` reads its types while compiling, and its `requires` or `ensures` is not checked yet"),
+                "leave the clauses out, and write `require(...)` in the body (32.16)",
+            );
+        }
+    }
+
     /// Whether `func` has a clause of this kind.
     pub(super) fn has_clause(&self, func: FuncId, ensures: bool) -> bool {
         self.cx.hir.contracts.get(&func).is_some_and(|all| all.iter().any(|c| c.ensures == ensures))
@@ -58,7 +69,18 @@ impl BodyCk<'_> {
     /// The arguments of a call of `func`, which has a `requires`: each is
     /// computed into a temporary, those left out too, and the statement
     /// that checks the clauses comes after them.
-    pub(super) fn pledge(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, inf: &Infer, range: TextRange) {
+    pub(super) fn pledge(
+        &mut self,
+        func: FuncId,
+        receiver: Option<ExprId>,
+        written: &mut Vec<(usize, ExprId)>,
+        inf: &Infer,
+        range: TextRange,
+    ) {
+        self.pledged.insert((func, range));
+        if let Some(r) = receiver {
+            self.hold_receiver(func, r);
+        }
         let params = self.cx.hir.funcs[func.0 as usize].params.clone();
         for (i, p) in params.iter().enumerate() {
             if let Some(d) = p.default
@@ -87,6 +109,34 @@ impl BodyCk<'_> {
         self.pledges.insert(at, Pledge { func, call: range, args });
     }
 
+    /// The receiver of the call is computed before the arguments, and so
+    /// before the temporaries that hold them.
+    fn hold_receiver(&mut self, func: FuncId, receiver: ExprId) {
+        let mut at = receiver;
+        while let ExprKind::Upcast(x) = *self.kind(at) {
+            at = x;
+        }
+        if let ExprKind::Local(l) = *self.kind(at)
+            && !self.body.locals[l.0 as usize].mutable
+        {
+            return;
+        }
+        let mut pre = Vec::new();
+        if self.changes_receiver(func) {
+            // It is changed where it is: only what it is reached through
+            // is computed first.
+            self.settle_base(at, &mut pre);
+        } else {
+            let (ty, range) = (self.ty(at), self.range(at));
+            let local = self.temp(ty);
+            let init = self.alloc(self.kind(at).clone(), ty, range);
+            self.moved(at, init);
+            pre.push(Stmt::Let { local, init: Some(init) });
+            self.body.exprs[at.0 as usize].kind = ExprKind::Local(local);
+        }
+        self.inout_copies.0.extend(pre);
+    }
+
     /// Checks the clauses at `at`, the statement before the call.
     pub(super) fn check_pledge(&mut self, at: ExprId, clauses: &[Clause], pledge: &Pledge) {
         let range = self.range(at);
@@ -99,7 +149,7 @@ impl BodyCk<'_> {
     /// computed, keeping its id.
     pub(super) fn check_ensured(&mut self, value: ExprId, tmp: LocalId, clauses: &[Clause]) {
         let (ty, range) = (self.ty(value), self.range(value));
-        let locals: Vec<Option<LocalId>> = self.body.params.iter().map(|p| Some(*p)).collect();
+        let locals: Vec<Option<LocalId>> = self.own_params().into_iter().map(Some).collect();
         let checks: Vec<Stmt> =
             clauses.iter().filter_map(|c| self.clause_check(self.func, c, &locals, Some(tmp), range)).collect();
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
@@ -109,6 +159,49 @@ impl BodyCk<'_> {
         let whole = Expr { kind: ExprKind::Block { stmts, tail: Some(tail) }, ty, span: self.body.expr(value).span };
         let old = std::mem::replace(&mut self.body.exprs[value.0 as usize], whole);
         self.body.exprs.push(old);
+        self.moved(value, moved);
+    }
+
+    /// The expression `from` is now `to`: a `super.m()` still runs the
+    /// member it names.
+    pub(super) fn moved(&mut self, from: ExprId, to: ExprId) {
+        for e in self.body.direct.iter_mut().filter(|e| **e == from) {
+            *e = to;
+        }
+    }
+
+    /// The parameters written in the signature: a method has `self` before
+    /// them.
+    pub(super) fn own_params(&self) -> Vec<LocalId> {
+        let written = self.cx.hir.funcs[self.func.0 as usize].params.len();
+        let first = self.body.params.len().saturating_sub(written);
+        self.body.params[first..].to_vec()
+    }
+
+    /// Reports the calls of a function with a `requires` that were not made
+    /// by naming it, such as an operator: nothing checks the clauses there.
+    pub(super) fn unpledged(&mut self) {
+        if self.cx.hir.contracts.is_empty() {
+            return;
+        }
+        let mut found = Vec::new();
+        for e in &self.body.exprs {
+            if let ExprKind::Call { func, .. } = e.kind
+                && self.has_clause(func, false)
+                && !self.pledged.contains(&(func, e.span.range))
+                && !found.contains(&(func, e.span.range))
+            {
+                found.push((func, e.span.range));
+            }
+        }
+        for (func, range) in found {
+            let name = self.short_name(func);
+            self.error_help(
+                range,
+                format!("`{name}` has a `requires`, which is not checked yet where it is called in this way"),
+                format!("call it by its name: `{name}(...)`"),
+            );
+        }
     }
 
     /// `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
@@ -130,17 +223,15 @@ impl BodyCk<'_> {
         }
         let test = self.said_test(&c.said, &reads, range);
         let word = if c.ensures { "ensures" } else { "requires" };
-        // One piece of text before each value, as the other compiler has.
-        let mut text = format!("`{}` {word} `{}`", self.short_name(func), c.text);
         let mut parts = Vec::new();
+        let mut before = format!("`{}` {word} `{}`", self.short_name(func), c.text);
         for (k, n) in c.named.iter().enumerate() {
-            let name = self.named_text(func, n);
-            text += &format!("{} {name} is ", if k == 0 { ":" } else { "," });
-            parts.push(InterpPart::Text(std::mem::take(&mut text)));
+            before += &format!("{} {} is ", if k == 0 { ":" } else { "," }, n.name);
+            parts.push(InterpPart::Text(std::mem::take(&mut before)));
             parts.push(InterpPart::Expr(self.read_named(reads[k], range)));
         }
-        if !text.is_empty() {
-            parts.push(InterpPart::Text(text));
+        if !before.is_empty() {
+            parts.push(InterpPart::Text(before));
         }
         let message = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
         Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range)))
@@ -149,12 +240,6 @@ impl BodyCk<'_> {
     pub(super) fn short_name(&self, func: FuncId) -> String {
         let name = &self.cx.hir.funcs[func.0 as usize].name;
         name.rsplit('.').next().unwrap_or(name).to_string()
-    }
-
-    /// `to`, `xs.count` or `result`.
-    pub(super) fn named_text(&self, func: FuncId, n: &crate::contracts::Named) -> String {
-        let name = n.param.map_or("result", |i| self.cx.hir.funcs[func.0 as usize].params[i].name.as_str());
-        if n.count { format!("{name}.count") } else { name.to_string() }
     }
 
     fn read_named(&mut self, (local, count): (LocalId, bool), range: TextRange) -> ExprId {

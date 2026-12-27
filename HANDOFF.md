@@ -96,9 +96,10 @@ fail or park). The decision log has one row for each. Further changes to the cha
 implementation problems, counterexamples or measured costs.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
-`check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility` but for
-contracts (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
-`dovy check --summaries` prints), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
+`check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`
+(33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
+`dovy check --summaries` prints; contracts in `contracts/compat.rs` of `dovy_hir` and
+`hir/implied.dovy`, with the cases of `tests/facts/contracts.txt`), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
 and recorded runs (33.4) are built, and its 24
 cases are the conformance programs to write as the rest is.
@@ -138,7 +139,7 @@ facts along a body, the tests of a value and `dovy check --facts`
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). Not built:
 the lint `unproved-condition`, `--facts --json`,
 the messages of 32.13, conditions on fields, `var`s and `inout` parameters. Of the third stage, `requires` and
-`ensures` of top-level functions are built (`run/contract_*`, `errors/contract_*`,
+`ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
@@ -163,13 +164,13 @@ still to be measured on a quiet machine.
 
 ## Where progress is recorded
 
-- The language evolution (step 8) is part of 0.6 (owner, 2026-12-27: "0.6
+- The language evolution (step 6) is part of 0.6 (owner, 2026-12-27: "0.6
   will include the new specs"). It keeps its own figure, and the site and README
   say that the headline does not count it yet.
 - The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
   much to promise while nobody outside uses the stack): the units done in
-  Phases 0 to 5 and 7 over 115.2, that is every phase but the migration demo
-  (6) and version 0.7 (8). When a row's Done changes, update it with
+  Phases 0 to 5 and 7 over 115.2, that is every phase but version 0.7 (8),
+  without the migration demo. When a row's Done changes, update it with
   the overall figure in `spec/roadmap.md`, the README's "Total to 0.6" row and
   the `overall` line and the `overall-bar` width (the 0.6 figure) of
   `site/index.html` and `site/roadmap.html`.
@@ -178,9 +179,9 @@ still to be measured on a quiet machine.
   2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
-  5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Version 0.6: ready to use
-  Phase 7, the language evolution step 8, version 0.7 Phase 9 (Phase 8 until
-  27 December: older notes below use that number).
+  5.4 Dovy-AI, 5.5 Dovy-UI); the language evolution is step 6, Version 0.6: ready to use
+  Phase 7, version 0.7 Phase 8, and the migration demo has no number for the moment and is not shown
+  on the site or in the README (Phase 6 until 27 December: older notes below use it).
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
   `bench/README.md`.
 - `docs/ai/dovy-essentials.md`: the hand-written guide to the language for
@@ -4513,7 +4514,7 @@ that compares their dumps.
    check from scratch reports. Owner of the incremental checker: fix there.
 
 22. **Dovy-3D, a 3D library** (cloud thread, 22 Dec, branch
-   `claude/pensive-gates-xgo5zm`; `3d/`, roadmap row 7.6, 1 new unit in
+   `claude/pensive-gates-xgo5zm`; `3d/`, roadmap row 7.7, 1 new unit in
    Phase 7). Its own dependency, not std: `3d` is the package `dovy3d`
    (no dependencies), `3d/ui` is `dovy3dui` (`Viewport3D`, depends on
    `dovy3d` and `ui`, dev-dependency `uivulkan`), `3d/examples/viewer` a
