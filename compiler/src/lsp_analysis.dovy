@@ -887,14 +887,87 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
         if o.target.kind != T_ADT {
             return null
         }
+        let ann = if annotation >= 0 and tree.parents[annotation] == decl then annotation else -1
+        // On an annotation, only what that one wrote.
+        let by = if ann >= 0 then makers(file, tree.starts[ann], tree.ends[ann]) else null
         var code: List<String> = []
-        for w in program.written {
-            if w.adt == o.target.a {
-                code.add(w.text)
+        for (name, text) in pieces(o.target.a) {
+            if by == null or by.contains(name) {
+                code.add(text)
             }
         }
-        let ann = if annotation >= 0 and tree.parents[annotation] == decl then annotation else -1
         return (o.target.a, ann, code)
+    }
+
+    // The code written for a type, each piece with the annotation of the
+    // program that wrote it (13.9), or "" for the compiler's own.
+    fun pieces(adt: Int): List<(String, String)> {
+        var out: List<(String, String)> = []
+        for w in program.written {
+            if w.adt != adt {
+                continue
+            }
+            var ann = ""
+            var text = w.text
+            for q in program.quoted {
+                if q.adt == adt and q.text == w.text {
+                    ann = q.ann
+                    if q.isStatic {
+                        text = "static $text"
+                    }
+                    break
+                }
+            }
+            out.add((ann, text))
+        }
+        // The types and the declarations written beside it.
+        let name = short(program.adts[adt].name)
+        for d in program.declared {
+            if d.file == adtFile[adt] and d.on == name {
+                out.add((d.ann, d.text))
+            }
+        }
+        return out
+    }
+
+    // The annotations named in a file between `start` and `end`, in order.
+    fun annotationsIn(file: Int, start: Int, end: Int): List<Int> {
+        let found = program.annotationNames.filter { n -> n.file == file and n.start >= start and n.end <= end }
+        return found.sortedBy { n -> n.start }.map { n -> n.ann }
+    }
+
+    // The annotations that write code where the one between `start` and
+    // `end` is used: itself and those it is composed of. `[""]` for a
+    // standard one, whose code is the compiler's, and null when unknown.
+    fun makers(file: Int, start: Int, end: Int): List<String>? {
+        let used = annotationsIn(file, start, end)
+        if used.isEmpty {
+            return null
+        }
+        if program.annotationDefs[used[0]].builtin {
+            return [""]
+        }
+        var all: List<Int> = [used[0]]
+        var next = 0
+        while next < all.count {
+            let def = program.annotationDefs[all[next]]
+            next += 1
+            if def.file < 0 or def.file >= files.count {
+                continue
+            }
+            let tree = files[def.file].tree
+            let decl = ancestorOf(tree, tokenAt(tree, def.start, false), [Kind.ANNOTATION_DECL])
+            let list = if decl >= 0 then tree.child(decl, Kind.LIST_EXPR) else -1
+            if list < 0 {
+                continue
+            }
+            for part in annotationsIn(def.file, tree.starts[list], tree.ends[list]) {
+                if not all.contains(part) {
+                    all.add(part)
+                }
+            }
+        }
+        return all.map { a -> program.annotationDefs[a].name }
     }
 
     // The name at `offset`: the innermost one around it, or the one that

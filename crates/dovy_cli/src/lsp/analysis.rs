@@ -482,7 +482,7 @@ impl Analysis {
     /// ends there (the cursor just after a name).
     /// The type declared around `offset`, the annotation under it if any,
     /// and the code the compiler wrote for that type (chapter 18.5).
-    pub fn generated_at(&self, file: usize, offset: usize) -> Option<(AdtId, Option<TextRange>, Vec<&str>)> {
+    pub fn generated_at(&self, file: usize, offset: usize) -> Option<(AdtId, Option<TextRange>, Vec<String>)> {
         let root = self.files[file].parse.syntax();
         let at = TextSize::from(offset as u32);
         if at > root.text_range().end() {
@@ -493,9 +493,67 @@ impl Analysis {
         let decl = token.parent_ancestors().find(|n| matches!(n.kind(), VALUE_DECL | CLASS_DECL | ENUM_DECL))?;
         let name = decl.children().find(|n| n.kind() == NAME)?;
         let Target::Adt(adt) = self.occ_at(file, name.text_range().start().into())?.target else { return None };
-        let code: Vec<&str> = self.hir.generated.iter().filter(|(a, _)| *a == adt).map(|(_, t)| t.as_str()).collect();
         let annotation = annotation.filter(|n| n.parent().as_ref() == Some(&decl)).map(|n| n.text_range());
-        Some((adt, annotation, code))
+        // On an annotation, only what that one wrote.
+        let by = annotation.and_then(|r| self.makers(file, r));
+        let code = self.pieces(adt).into_iter().filter(|(ann, _)| match &by {
+            None => true,
+            Some(None) => ann.is_none(),
+            Some(Some(names)) => ann.is_some_and(|a| names.contains(&a)),
+        });
+        Some((adt, annotation, code.map(|(_, text)| text).collect()))
+    }
+
+    /// The code written for a type, each piece with the annotation of the
+    /// program that wrote it (13.9), or none for the compiler's own.
+    fn pieces(&self, adt: AdtId) -> Vec<(Option<&str>, String)> {
+        let mut out: Vec<(Option<&str>, String)> = Vec::new();
+        for (_, text) in self.hir.generated.iter().filter(|(a, _)| *a == adt) {
+            out.push(match self.hir.quoted.iter().find(|(a, _, _, t)| *a == adt && t == text) {
+                Some((_, ann, true, _)) => (Some(ann), format!("static {text}")),
+                Some((_, ann, false, _)) => (Some(ann), text.clone()),
+                None => (None, text.clone()),
+            });
+        }
+        // The types and the declarations written beside it.
+        if let Some((file, _)) = self.adt_decls[adt.0 as usize] {
+            let name = short(&self.hir.adt(adt).name);
+            let beside = self.hir.declared.iter().filter(|(f, _, _, on)| *f == file && on == name);
+            out.extend(beside.map(|(_, ann, code, _)| (Some(ann.as_str()), code.clone())));
+        }
+        out
+    }
+
+    /// The annotations that write code where the one at `range` is used:
+    /// itself and those it is composed of. `Some(None)` for a standard one,
+    /// whose code is the compiler's.
+    fn makers(&self, file: usize, range: TextRange) -> Option<Option<Vec<&str>>> {
+        let inside = |file: usize, range: TextRange| {
+            let names = self.hir.annotation_names.iter();
+            names
+                .filter(move |(s, _)| s.file == file && range.contains_range(s.range))
+                .map(|(s, a)| (s.range.start(), *a))
+        };
+        let (_, used) = inside(file, range).min_by_key(|(at, _)| *at)?;
+        if self.hir.annotation_defs[used.0 as usize].builtin {
+            return Some(None);
+        }
+        let mut all = vec![used];
+        let mut next = 0;
+        while let Some(a) = all.get(next).copied() {
+            next += 1;
+            let span = self.hir.annotation_defs[a.0 as usize].span;
+            let Some(f) = self.files.get(span.file) else { continue };
+            let name = f.parse.syntax().covering_element(span.range);
+            let Some(decl) = name.ancestors().find(|n| n.kind() == ANNOTATION_DECL) else { continue };
+            let Some(list) = decl.children().find(|n| n.kind() == LIST_EXPR) else { continue };
+            for (_, part) in inside(span.file, list.text_range()) {
+                if !all.contains(&part) {
+                    all.push(part);
+                }
+            }
+        }
+        Some(Some(all.iter().map(|a| self.hir.annotation_defs[a.0 as usize].name.as_str()).collect()))
     }
 
     pub fn occ_at(&self, file: usize, offset: usize) -> Option<&Occ> {
