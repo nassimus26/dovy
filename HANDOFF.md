@@ -83,7 +83,11 @@ commit 8c1fa71f): no contract is trusted in release builds, a value of a
 type with a condition meets it at every moment (changes in place proved
 or refused), the compiler adds no pass over a collection, function
 values check their `requires` on entry, and the proof procedure is fixed
-step by step. The decision log has one row for each.
+step by step. A second review (commit e1eb98c0) gave the chapter its one
+rule: a fact holds only while the value in use is the value that was
+checked (no facts on thread-safe collections, on classes, or from the
+annotations of 24.1; changes in place only through callees that cannot
+fail or park). The decision log has one row for each.
 
 ## Where progress is recorded
 
