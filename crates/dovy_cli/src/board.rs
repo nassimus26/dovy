@@ -244,12 +244,37 @@ const BARE: [&str; 11] = [
     "dovy_rt_release_dyn",
 ];
 
-pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Result<(), String> {
-    let chosen = CHOSEN.get().ok_or("no chip was named with `--chip`")?;
+/// Why a program was not linked: what the linker said, and the functions
+/// it did not find.
+pub struct Unlinked {
+    pub message: String,
+    pub missing: Vec<String>,
+}
+
+impl From<String> for Unlinked {
+    fn from(message: String) -> Self {
+        Unlinked { message, missing: Vec::new() }
+    }
+}
+
+/// The functions the linker's messages say it did not find.
+fn missing(said: &str) -> Vec<String> {
+    let mut out: Vec<String> = said
+        .lines()
+        .filter_map(|l| l.split_once("undefined symbol: "))
+        .map(|(_, name)| name.trim().to_string())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Result<(), Unlinked> {
+    let chosen = CHOSEN.get().ok_or_else(|| "no chip was named with `--chip`".to_string())?;
     let layout = object.with_extension("ld");
     std::fs::write(&layout, script(chosen)).map_err(|e| format!("cannot write {}: {e}", layout.display()))?;
     let mut cmd = crate::toolchain::board_ld()?;
-    cmd.arg("--gc-sections").arg("-T").arg(&layout);
+    cmd.args(["--gc-sections", "--error-limit=0"]).arg("-T").arg(&layout);
     if release {
         cmd.arg("--strip-debug");
     }
@@ -271,9 +296,11 @@ pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Resu
                 chosen.chip.ram.1 / K,
                 chosen.chip.name,
                 chosen.stack / K
-            ));
+            )
+            .into());
         }
-        return Err(format!("linking failed\n  command: {shown}\n{}", String::from_utf8_lossy(&out.stderr)));
+        let message = format!("linking failed\n  command: {shown}\n{said}");
+        return Err(Unlinked { message, missing: missing(&said) });
     }
     Ok(())
 }
@@ -289,6 +316,14 @@ mod tests {
         let words = runner().unwrap();
         assert_eq!(words[..3], ["qemu-system-arm", "-M", "mps2-an386"]);
         assert_eq!(words.last().unwrap(), "-kernel");
+    }
+
+    #[test]
+    fn the_linker_says_what_it_did_not_find() {
+        let said = "ld.lld: error: undefined symbol: dovy_rt_b\n>>> referenced by a.o\nld.lld: error: undefined symbol: \
+                    dovy_rt_a\nld.lld: error: undefined symbol: dovy_rt_b\n";
+        assert_eq!(missing(said), ["dovy_rt_a", "dovy_rt_b"]);
+        assert!(missing("ld.lld: error: section '.text' will not fit").is_empty());
     }
 
     #[test]

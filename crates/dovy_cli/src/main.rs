@@ -2301,6 +2301,63 @@ fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
     Ok(libs)
 }
 
+/// Why a program does not link for a microcontroller: for each function of
+/// the project that needs a part of the runtime the chip has not, the way
+/// to it, and otherwise what the linker said.
+fn not_on_a_chip(unit: &project::Unit, program: &dovy_mir::Program, e: board::Unlinked) -> Failure {
+    let reach = dovy_mir::reach::reach(program);
+    let own = |f: &dovy_mir::FuncId| {
+        let loc = program.functions[f.0 as usize].loc;
+        let display = &program.files.get(loc.file as usize)?.display;
+        let file = unit.files.iter().find(|u| u.display == *display && !u.display.starts_with('<'))?;
+        (loc.line > 0).then_some((file, loc))
+    };
+    let mut told = std::collections::HashSet::new();
+    let mut unexplained = false;
+    for symbol in &e.missing {
+        let Some(path) = reach.path_to(symbol) else {
+            unexplained = true;
+            continue;
+        };
+        let Some(at) = path.iter().rposition(|f| own(f).is_some()) else {
+            unexplained = true;
+            continue;
+        };
+        if !told.insert(path[at]) {
+            continue;
+        }
+        let (file, loc) = own(&path[at]).expect("a function of the project");
+        let mut names: Vec<&str> = path[at..].iter().map(|f| program.functions[f.0 as usize].name.as_str()).collect();
+        names.dedup();
+        let start = offset_of(&file.text, loc.line as usize, loc.col as usize);
+        let short = names[0].rsplit('.').next().unwrap_or(names[0]);
+        let named = file.text.get(start..start + short.len()) == Some(short);
+        let end = if named { start + short.len() } else { start };
+        eprint!(
+            "{}",
+            diag::render(&diag::Diagnostic {
+                source: &diag::Source { path: &file.display, text: &file.text },
+                range: dovy_syntax::TextRange::new((start as u32).into(), (end as u32).into()),
+                message: &format!(
+                    "`{}` needs what a microcontroller does not have: {} → `{symbol}` of the runtime",
+                    names[0],
+                    names.join(" → ")
+                ),
+                help: Some(
+                    "files, the network and processes come from an operating system: keep this code \
+                     out of the chip's program with `@When(os != \"none\")`"
+                ),
+            })
+        );
+    }
+    if told.is_empty() || unexplained {
+        return e.message.into();
+    }
+    let errors = told.len();
+    eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
+    Failure::Reported
+}
+
 /// Generate code for `program` and link it into `exe`.
 fn emit(
     unit: &project::Unit,
@@ -2314,7 +2371,8 @@ fn emit(
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     if targets::board(targets::current()) {
-        return Ok(timings::time("link", || board::link(&obj_path, &runtime, exe, release))?);
+        return timings::time("link", || board::link(&obj_path, &runtime, exe, release))
+            .map_err(|e| not_on_a_chip(unit, program, e));
     }
     if targets::web(targets::current()) {
         return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release))?);

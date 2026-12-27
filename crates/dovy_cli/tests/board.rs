@@ -499,3 +499,22 @@ fn a_board_runs_and_tests_a_project() {
     let (_, err, status) = dovy(&["run", "--target", "riscv32imac-none", "--chip", "fe310"]);
     assert!(err.contains("`probe-rs` starts programs on this chip") && status == Some(1), "{status:?}\n{err}");
 }
+
+/// A program that needs a part of the runtime a chip has not is refused,
+/// with the way to it from the project's own function.
+#[test]
+fn what_a_board_lacks_is_named() {
+    let Some(dir) = ready("board-lacks") else { return };
+    let source = dir.join("lacks.dovy");
+    let program = "import fs\nimport net\n\nfun load(path: String): String = fs.readText(path).ok() ?? \"\"\n\n\
+                   fun reaches(): Bool = net.TcpStream.connect(\"example.com\", 80).ok() != null\n\n\
+                   fun main() {\n    print(load(\"a.txt\"))\n    print(reaches())\n}\n";
+    std::fs::write(&source, program).unwrap();
+    let o = build(&source, &dir.join("lacks"), "mps2-an386", false);
+    let err = text(&o.stderr);
+    assert!(!o.status.success() && !err.contains("linking failed"), "{err}");
+    assert!(err.contains("`load` needs what a microcontroller does not have: load → "), "{err}");
+    assert!(err.contains("`reaches` needs what a microcontroller does not have: reaches → "), "{err}");
+    assert!(err.contains("lacks.dovy:4:5") && err.contains("could not compile `lacks`: 2 errors"), "{err}");
+    println!("{err}");
+}
