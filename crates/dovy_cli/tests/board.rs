@@ -72,12 +72,24 @@ fn emulate(program: &Path) -> (String, String, Option<i32>) {
 fn emulate_on(machine: &str, program: &Path) -> (String, String, Option<i32>) {
     let file = |end: &str| program.with_extension(end);
     let riscv = machine == "virt" || machine.starts_with("sifive");
-    let mut child = Command::new(if riscv { "qemu-system-riscv32" } else { "qemu-system-arm" })
-        .args(if riscv { ["-bios", "none"].as_slice() } else { &[] })
+    let mut command = match esp_emulator() {
+        // It starts from its ROM, with the program in its flash.
+        Some(emulator) if machine == "esp32c3" => {
+            std::fs::write(file("flash"), flash_image(program, 4 << 20)).unwrap();
+            let mut c = Command::new(emulator);
+            c.arg("-drive").arg(format!("file={},if=mtd,format=raw", file("flash").display()));
+            c
+        }
+        _ => {
+            let mut c = Command::new(if riscv { "qemu-system-riscv32" } else { "qemu-system-arm" });
+            c.args(if riscv { ["-bios", "none"].as_slice() } else { &[] }).arg("-kernel").arg(program);
+            c
+        }
+    };
+    let mut child = command
         .args(["-M", machine, "-display", "none", "-monitor", "none", "-serial"])
         .arg(format!("file:{}", file("serial").display()))
-        .args(["-semihosting-config", "enable=on,target=native", "-kernel"])
-        .arg(program)
+        .args(["-semihosting-config", "enable=on,target=native"])
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(file("stdout")).unwrap())
         .stderr(std::fs::File::create(file("stderr")).unwrap())
@@ -138,6 +150,76 @@ fn flash(program: &Path) -> usize {
     let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
     let half = |at: usize| usize::from(u16::from_le_bytes(b[at..at + 2].try_into().unwrap()));
     (0..half(44)).map(|i| word(28) + i * half(42)).filter(|&h| word(h) == 1).map(|h| word(h + 16)).sum()
+}
+
+/// The emulator of the ESP32-C3, Espressif's own version of QEMU, which has
+/// the same name as the other: `DOVY_ESP_QEMU` says where it is.
+fn esp_emulator() -> Option<PathBuf> {
+    std::env::var_os("DOVY_ESP_QEMU").map(PathBuf::from)
+}
+
+/// What a flash of `size` bytes holds once the 32-bit ELF file `program` is
+/// written to it.
+fn flash_image(program: &Path, size: usize) -> Vec<u8> {
+    let b = std::fs::read(program).unwrap();
+    let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+    let half = |at: usize| usize::from(u16::from_le_bytes(b[at..at + 2].try_into().unwrap()));
+    let mut image = vec![0xff; size];
+    for h in (0..half(44)).map(|i| word(28) + i * half(42)).filter(|&h| word(h) == 1) {
+        let (from, to, len) = (word(h + 4), word(h + 12), word(h + 16));
+        image[to..to + len].copy_from_slice(&b[from..from + len]);
+    }
+    image
+}
+
+/// The ESP32-C3, whose timer, interrupts and flash are not those of the
+/// other RISC-V chips.
+#[test]
+fn a_program_runs_on_an_esp32c3() {
+    let Some(dir) = ready("board-esp32c3") else { return };
+    let target = "riscv32imc-none";
+    let board = root().join("tests/board");
+    let deep = "fun deep(n: Int): Int = if n == 0 then 0 else deep(n + 1) + n % 7\n\nfun main() {\n    BODY\n}\n";
+    let main = dir.join("deep-main.dovy");
+    std::fs::write(&main, deep.replace("BODY", "print(deep(1))")).unwrap();
+    let task = dir.join("deep-task.dovy");
+    std::fs::write(&task, deep.replace("BODY", "let t = async { deep(1) }\n    print(await t)")).unwrap();
+    let mut wrong = Vec::new();
+    for (source, says, ends) in [
+        (board.join("esp32c3.dovy"), "division by zero", 70),
+        (main, "stack overflow", 70),
+        (task, "stack overflow", 70),
+        (root().join("tests/conformance/run/maps.dovy"), "", 0),
+        (root().join("tests/conformance/run/floats.dovy"), "", 0),
+        (root().join("tests/conformance/run/channels.dovy"), "", 0),
+    ] {
+        let name = source.file_stem().unwrap().to_str().unwrap();
+        // A release turns the calls of `deep` into a loop.
+        let builds: &[bool] = if name.starts_with("deep") { &[false] } else { &[false, true] };
+        for &release in builds {
+            let out = dir.join(format!("{name}-{release}"));
+            let o = build_for(target, &source, &out, "esp32c3", release);
+            if !o.status.success() {
+                wrong.push(format!("{name}: {}", text(&o.stderr)));
+                continue;
+            }
+            if esp_emulator().is_none() {
+                continue;
+            }
+            let want = std::fs::read_to_string(source.with_extension("out")).unwrap_or_default();
+            let (got, err, status) = emulate_on("esp32c3", &out);
+            if got != want || !err.contains(says) || status != Some(ends) {
+                let serial = std::fs::read(out.with_extension("serial")).unwrap_or_default();
+                wrong.push(format!("{name}, release {release}: {status:?}\n{got}{err}\n{}", text(&serial)));
+            }
+        }
+    }
+    let bytes = flash(&bare_for(target, &dir, "lamp", "esp32c3", true));
+    eprintln!("lamp on esp32c3: {bytes} bytes");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+    if esp_emulator().is_none() {
+        eprintln!("skipped: DOVY_ESP_QEMU does not say where Espressif's qemu-system-riscv32 is: built, not run");
+    }
 }
 
 #[test]

@@ -213,7 +213,13 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             let level = if release { "-Oz" } else { "-O1" };
             // A Cortex-M0 reads and writes 32 bits in one step, which LLVM
             // calls a function for unless told.
-            let own: &[&str] = if target.starts_with("riscv32") {
+            // The same goes for a RISC-V with no atomic instructions.
+            let own: &[&str] = if matches!(
+                triple.architecture,
+                target_lexicon::Architecture::Riscv32(target_lexicon::Riscv32Architecture::Riscv32imc)
+            ) {
+                &["-march=rv32imc", "-mabi=ilp32", "-Xclang", "-target-feature", "-Xclang", "+forced-atomics"]
+            } else if target.starts_with("riscv32") {
                 &["-march=rv32imac", "-mabi=ilp32"]
             } else if target.starts_with("thumbv6m") {
                 &["-mfloat-abi=soft", "-Xclang", "-target-feature", "-Xclang", "+atomics-32"]

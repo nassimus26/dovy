@@ -69,6 +69,7 @@ impl Backend for Llvm {
                 "thumbv7em",
                 "thumbv8m.main",
                 "riscv32imac",
+                "riscv32imc",
             ],
             optimizes: true,
         }
