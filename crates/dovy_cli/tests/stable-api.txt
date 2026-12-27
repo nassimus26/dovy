@@ -691,6 +691,7 @@ config/profiles	pub fun profiles ( sources : Sources = Sources ( ) ) : List < St
 config/watch	pub fun watch < T > ( sources : Sources = Sources ( ) ) : Result < Live < T > , ConfigError >
 core/Add	pub trait Add < Rhs = Self , Out = Self >
 core/Add.add	fun add ( other : Rhs ) : Out
+core/AnnotationName	pub value AnnotationName ( internal name : String )
 core/ArgumentText	pub annotation ArgumentText on Parameter
 core/Array	pub ( read ) value Array < T , N : Int > ( ) : MutableIndexed < T >
 core/Array.filled	pub static fun filled ( element : T ) : Array < T , N >
@@ -947,6 +948,7 @@ core/IndexedLanes.iterator	pub fun iterator ( ) : IndexedLanes < T , N >
 core/IndexedLanes.next	pub fun next ( ) : ( Int , Simd < T , N > ) ?
 core/Init	pub annotation Init on Function
 core/Inline	pub annotation Inline on Function
+core/Interrupt	pub annotation Interrupt ( line : Int ) on Function
 core/InverseOf	pub annotation InverseOf ( name : String ) on Function
 core/IpAddress	pub annotation IpAddress ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
 core/Isolation	pub enum Isolation
@@ -1120,6 +1122,7 @@ core/Optimize	pub annotation Optimize on Function
 core/Ord	pub trait Ord
 core/Ord.compare	fun compare ( other : Self ) : Int
 core/Order	pub annotation Order ( n : Int ) on Type
+core/PanicHandler	pub annotation PanicHandler on Function
 core/ParameterUpdater	pub trait ParameterUpdater < G >
 core/ParameterUpdater.begin	fun begin ( )
 core/ParameterUpdater.update	fun update ( index : Int , grad : G )
@@ -1313,6 +1316,7 @@ core/Target	pub value Target ( )
 core/Target.arch	pub static fun arch ( ) : String
 core/Target.cpuHas	pub static fun cpuHas ( name : String ) : Bool
 core/Target.os	pub static fun os ( ) : String
+core/Target.runtime	pub static fun runtime ( ) : String
 core/Task	pub class Task < T > ( )
 core/Task.cancel	pub fun cancel ( )
 core/TaskScope	pub shared class TaskScope ( limit : Int = 0 ) : Closeable
@@ -1407,6 +1411,7 @@ core/collect	pub fun Set < T > . collect < T : Hash , C : Buildable < T > > ( in
 core/contains	pub fun List < T > . contains < T : Eq > ( element : T ) : Bool
 core/context	pub fun Result < T , E > . context < T , E : Error > ( message : String ) : Result < T , any Error >
 core/deterministic	pub fun deterministic < R > ( seed : Int = 1 , explore : Bool = false , body : ( ) -> R ) : R
+core/disabling	pub fun disabling < R > ( annotation : AnnotationName , body : ( ) -> R ) : R
 core/distinct	pub fun List < T > . distinct < T : Hash > ( ) : List < T >
 core/distinctBy	pub fun List < T > . distinctBy < T , K : Hash > ( key : ( T ) -> K ) : List < T >
 core/editDistance	pub fun String . editDistance ( other : String ) : Int
@@ -1431,6 +1436,7 @@ core/race	pub fun race < T > ( first : shared ( ) -> T , second : shared ( ) -> 
 core/raceAll	pub fun raceAll < T > ( bodies : List < shared ( ) -> T > ) : T
 core/raceOk	pub fun raceOk < T , E : Error > ( bodies : List < shared ( ) -> Result < T , E > > ) : Result < T , Errors < E > >
 core/readLine	pub fun readLine ( ) : String ?
+core/replacing	pub fun replacing < R > ( annotation : AnnotationName , with : AnnotationName , body : ( ) -> R ) : R
 core/run	pub fun T . run < T , R > ( block : ( T ) -> R ) : R
 core/scoped	pub fun scoped < T > ( slot : ScopedSlot < T > , make : ( ) -> T ) : T
 core/sleep	pub fun sleep ( duration : Duration )
@@ -2919,11 +2925,16 @@ perf/Measurement	pub value Measurement ( pub runs : Int , pub times : List < Dur
 perf/Measurement.percentile	pub fun percentile ( p : f64 ) : Duration
 perf/Measurement.summary	pub fun summary ( ) : String
 perf/MemoryDelta	pub value MemoryDelta ( pub liveBlocks : Int , pub liveBytes : Int , pub fibers : Int , pub allocatedBlocks : Int , pub allocatedBytes : Int , )
+perf/assertFasterThan	pub fun assertFasterThan ( other : Measurement , m : Measurement , by : f64 = 0.0 )
 perf/assertMaxAllocations	pub fun assertMaxAllocations < T > ( n : Int , body : ( ) -> T ) : T
 perf/assertNoAllocation	pub fun assertNoAllocation < T > ( body : ( ) -> T ) : T
+perf/assertWithin	pub fun assertWithin ( limit : Duration , m : Measurement )
 perf/consume	@ NoInline pub fun consume < T > ( value : T )
 perf/costOf	pub fun costOf < T > ( body : ( ) -> T ) : Costs
+perf/isRelease	pub fun isRelease ( ) : Bool
 perf/measure	pub fun measure < T > ( label : String = " " , runs : Int = 100 , warmup : Int = 10 , body : ( ) -> T ) : Measurement
+perf/measureFibers	pub fun measureFibers < T > ( fibers : Int , runs : Int = 1000 , label : String = " " , warmup : Int = 10 , body : shared ( ) -> T , ) : Measurement
+perf/measureFor	pub fun measureFor < T > ( time : Duration , label : String = " " , warmup : Duration = 200ms , samples : Int = 100 , body : ( ) -> T , ) : Measurement
 perf/memoryDelta	pub fun memoryDelta < T > ( body : ( ) -> T ) : MemoryDelta
 perf/reportTo	pub fun reportTo ( on : Bool )
 proto/decode	pub fun decode < T > ( data : Bytes ) : Result < T , ProtoError >
@@ -3048,12 +3059,13 @@ script/Script.function	pub fun function < F > ( name : String ) : Result < Typed
 script/Script.has	pub fun has ( name : String ) : Bool
 script/Script.run	pub fun run ( inputs : List < ScriptValue > = [ ] , run : RunState = RunState ( ) , ) : Result < ScriptValue , ScriptFailure >
 script/Script.runsInProcess	pub fun runsInProcess ( name : String ) : Bool
-script/ScriptApi	pub value ScriptApi ( pub name : String , pub version : Int = 1 , internal functions : Map < String , HostFunction > = [ : ] , internal types : Map < String , TypeDecl > = [ : ] , )
+script/ScriptApi	pub value ScriptApi ( pub name : String , pub version : Int = 1 , internal functions : Map < String , HostFunction > = [ : ] , internal types : Map < String , TypeDecl > = [ : ] , internal older : Map < Int , ScriptApi > = [ : ] , )
 script/ScriptApi.declarations	pub fun declarations ( ) : String
 script/ScriptApi.encode	pub fun encode < T > ( x : T , type : String ) : ScriptValue
 script/ScriptApi.enumType	pub fun enumType ( name : String , cases : List < String > ) : ScriptApi
 script/ScriptApi.function	pub fun function ( name : String , params : List < String > , result : String = " Unit " , call : shared ( HostCall ) -> Result < ScriptValue , String > , ) : ScriptApi
 script/ScriptApi.record	pub fun record ( name : String , fields : List < String > ) : ScriptApi
+script/ScriptApi.serving	pub fun serving ( old : ScriptApi ) : ScriptApi
 script/ScriptApi.writeDovyi	pub fun writeDovyi ( dir : String , allow : Allow = Allow ( ) ) : Result < String , String >
 script/ScriptError	pub value ScriptError ( pub script : String , pub problems : List < Diagnostic > ) : Error
 script/ScriptFailure	pub value ScriptFailure ( pub kind : FailureKind , pub text : String , pub trace : List < TraceLine > = [ ] , ) : Error
