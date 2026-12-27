@@ -214,7 +214,7 @@ class TodoApi(repo: any TodoRepo) {
 @Derive(Config)
 value AppConfig(port: Int = 8080, databaseUrl: String)
 
-@Provides fun config() = Config.load<AppConfig>()
+@Provides fun appConfig() = config.load<AppConfig>()
 @Provides fun pool(c: AppConfig) = Pool.connect(c.databaseUrl)
 
 fun main(): Result<Unit> = Server(port = 8080, openapi = true).serve(wire<TodoApi>()?)

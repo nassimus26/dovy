@@ -890,7 +890,7 @@ fun load(): Result&lt;Unit&gt; {
     let small = unzip(fs.readBytes("labels.zip")?)?  // Map&lt;String, Bytes&gt;
     unpackZip(fs.readBytes("model.zip")?, "model")?
     fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
-    return Ok(())
+    return Ok(Unit)
 }</code></pre></div>
 <div class="table"><table>
 <tr><th>Function</th><th>What it does</th></tr>
@@ -927,7 +927,7 @@ fun prepare(): Result&lt;Unit&gt; {
     print(ff.info("clip.mp4")?)                         // VideoInfo(width=..., fps=..., ...)
     let frames = ff.frames("clip.mp4", every = 10, size = (224, 224))?
     ff.write("small.mp4", frames, fps = 2.5)?
-    return Ok(())
+    return Ok(Unit)
 }</code></pre></div>
 <details class="deep"><summary>More details</summary>
 <p><strong><code>image</code>.</strong> An <code>Image</code> is a value: <code>width</code>, <code>height</code>, <code>channels</code> (1 gray, 2 gray and alpha, 3 RGB, 4 RGBA) and its bytes row by row, channels interleaved. <code>image.decode(bytes)</code> and <code>image.read(path)</code> tell PNG from JPEG by their first bytes.</p>
