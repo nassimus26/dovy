@@ -1572,6 +1572,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             Statement.Refresh(name) -> return refresh(t, name)
             Statement.AlterConstraints(name, add, drop) -> return alterConstraints(t, name, add, drop)
             Statement.AddColumns(name, columns, add, drop) -> return addColumns(t, name, columns, add, drop)
+            Statement.ChangeColumns(name, changes, rest) -> {
+                self.changeColumns(t, name, changes)?
+                return if rest == null { Ok(ResultSet([], [], [], "ALTER TABLE")) } else { inTxn(t, rest, params) }
+            }
             Statement.Guarded(name, create, text) -> {
                 let there = lift(catalog.find(t, name))? != null or lift(catalog.find(t, matviewName(name)))? != null or (create and keyTable(t, name)? != null)
                 if there == create {
