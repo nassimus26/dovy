@@ -106,14 +106,15 @@ only `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` 
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
 and recorded runs, in part (33.4 says how far), are built, and its 24 review
 cases are the conformance programs to write as the rest is.
-Chapter 34 (effects in function types) is built for parking in both
-compilers: `crates/dovy_hir/src/marks.rs` and
-`compiler/src/check/marks.dovy` prove `@NoSuspend` for functions, trait and
-`open` methods and function types, and `dovy check --effects` without a name
-lists a project. Left: `@NoAlloc` and `@NoFail` in function types and in the
-listing, which belong to `crates/dovy_mir/src/effects.rs` and
-`compiler/src/mir/effects.dovy`, after `@NoCopy` lands there; and the
-known gap of the lock proof at the end of 34.9.
+Chapter 34 (effects in function types) is built in both compilers.
+`crates/dovy_hir/src/marks.rs` and `compiler/src/check/marks.dovy` prove
+`@NoSuspend` on the checked program; `effects.rs` of `dovy_mir` and
+`effects.dovy` of `compiler/src/mir` prove `@NoAlloc` and `@NoFail` on the
+lowered one, from what `lower/marks.rs` and `lower/marks.dovy` note of the
+types of function values and of the methods called through a table
+(`Function::marks`, which no backend reads). `dovy check --effects` joins the
+two (`complete_report`). Left: the known gap of the lock proof at the end of
+34.9.
 GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
 and replay rules; its ninth, which found no design problem left, asked which are
 covered in full. By case number:

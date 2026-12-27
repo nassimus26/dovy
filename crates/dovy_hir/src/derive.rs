@@ -997,11 +997,11 @@ pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
     // A `mut fun` cannot be called through `any`, which is all a lambda
     // gives; `Self` would be the hidden class, which a lambda cannot name.
     // The effects the method is held to are those of the function (34.4).
-    let marked = f.children().filter(|n| n.kind() == ANNOTATION).collect::<Vec<_>>();
-    if marked.iter().any(|a| a.text().to_string().trim() != "@NoSuspend") {
-        return None;
+    let mut marks = String::new();
+    for a in f.children().filter(|n| n.kind() == ANNOTATION) {
+        marks += crate::marks::mark_of(&a)?;
+        marks.push(' ');
     }
-    let marks = if marked.is_empty() { "" } else { "@NoSuspend " };
     if f.children().any(|n| matches!(n.kind(), MODIFIERS | TYPE_PARAMS | WHERE_CLAUSE))
         || f.descendants_with_tokens().any(|t| t.kind() == SELF_TYPE_KW)
     {

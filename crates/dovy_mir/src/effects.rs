@@ -15,10 +15,12 @@
 //! sums of elements proven not to overflow) are not in the MIR, so they
 //! do not count.
 //!
-//! What is not known counts against the function: a call through a
-//! function value or a method table may run anything. A function value a
-//! parameter gives is known where the function is called: `apply { it + 1 }`
-//! does what that lambda does. A C function
+//! The rule is that of chapter 34, as `dovy_hir`'s `marks.rs` has it for
+//! `@NoSuspend`. A call of something marked counts for nothing. A call
+//! through a method table may run each method the program has there. A
+//! function value counts as what it is where the function names it, and
+//! may do anything otherwise. One a parameter gives is known where the
+//! function is called: `apply { it + 1 }` does what that lambda does. A C function
 //! neither allocates on Dovy's heap nor fails; giving up a reference
 //! frees memory and allocates nothing.
 //!
@@ -27,7 +29,7 @@
 //!
 //! The compiler written in Dovy has the same pass (`compiler/src/mir/effects.dovy`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::{
     Base, BinOp, Callee, Const, FuncId, LocalId, Num, Operand, Place, Program, RuntimeFn, Rvalue, Stmt, Terminator,
@@ -67,6 +69,75 @@ pub struct Breach {
     pub help: String,
 }
 
+/// What a function is held to, and what lowering knows of the function
+/// values and methods it calls.
+#[derive(Debug, Clone, Default)]
+pub struct Marks {
+    pub no_alloc: Option<Held>,
+    pub no_fail: Option<Held>,
+    /// Its number in the checked program, for one written there.
+    pub of: Option<u32>,
+    /// By the place that holds the address called, or the function value.
+    pub known: Vec<Known>,
+    /// The variables that may be assigned again: what one holds is not
+    /// known where it is called.
+    pub vars: Vec<LocalId>,
+}
+
+/// Why a function is held to a mark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// It is written on it.
+    Own,
+    /// On this method, which it implements or replaces.
+    As(String),
+    /// In this type, which the lambda is given as.
+    Type(String),
+}
+
+/// What is known of the function at a place.
+#[derive(Debug, Clone)]
+pub struct Known {
+    pub base: Base,
+    pub offset: u32,
+    /// Its type, or the method called, has the mark.
+    pub no_alloc: bool,
+    pub no_fail: bool,
+    pub what: What,
+}
+
+#[derive(Debug, Clone)]
+pub enum What {
+    /// A function value, by the name of what holds it.
+    Value(Option<String>),
+    /// A member of the method table of the trait type with this key.
+    Trait(u32),
+    /// One of these methods of the checked program.
+    Class(Vec<u32>),
+}
+
+impl Marks {
+    fn held(&self, effect: Effect) -> Option<&Held> {
+        match effect {
+            Effect::Alloc => self.no_alloc.as_ref(),
+            Effect::Fail => self.no_fail.as_ref(),
+        }
+    }
+
+    fn at(&self, p: &Place) -> impl Iterator<Item = &Known> {
+        let (base, offset) = (p.base, p.offset);
+        self.known.iter().filter(move |k| k.base == base && k.offset == offset)
+    }
+
+    /// Whether what is at `p` is marked.
+    fn free(&self, p: &Place, effect: Effect) -> bool {
+        self.at(p).any(|k| match effect {
+            Effect::Alloc => k.no_alloc,
+            Effect::Fail => k.no_fail,
+        })
+    }
+}
+
 /// Why a function may have an effect: the first thing found.
 #[derive(Debug, Clone)]
 enum Why {
@@ -77,18 +148,31 @@ enum Why {
     Open(FuncId),
 }
 
-/// What a call gives for a parameter, as far as calling it goes.
-enum Given {
-    /// One of these functions.
-    Known(Vec<FuncId>),
-    /// The caller's own parameter, by its place among them.
-    Param(usize),
+/// Where a function value comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum From {
+    Func(FuncId),
+    /// This parameter of this function, by its place among them.
+    Param(FuncId, usize),
+    /// What this lambda captured, by its offset in the block.
+    Capture(FuncId, u32),
+    /// Its type has the mark, or it is null.
+    Free,
     Any,
 }
 
-/// The functions that call a function value a parameter gives them: which
-/// parameters, and the first such call.
-type Open = HashMap<FuncId, (BTreeSet<usize>, Why)>;
+type Froms = BTreeSet<From>;
+
+/// The function values a function may call that are given to it: the
+/// parameters, its own or those of the function whose lambda it is, each
+/// with the first such call.
+type Open = HashMap<FuncId, BTreeMap<(FuncId, usize), Why>>;
+
+/// What was found for one effect.
+struct Found {
+    why: HashMap<FuncId, Why>,
+    open: Open,
+}
 
 /// The breaches of the program's marked functions, one per function and
 /// effect, in the order of the functions. Instances of one generic
@@ -98,52 +182,16 @@ type Open = HashMap<FuncId, (BTreeSet<usize>, Why)>;
 pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     let mut out = Vec::new();
     for effect in [Effect::Alloc, Effect::Fail] {
-        let marked: Vec<FuncId> = program
-            .functions
-            .iter()
-            .enumerate()
-            .filter(|(i, f)| match effect {
-                Effect::Alloc => f.no_alloc || (bare && program.entry == Some(FuncId(*i as u32))),
-                Effect::Fail => f.no_fail,
-            })
-            .map(|(i, _)| FuncId(i as u32))
+        let bare_main = |f: FuncId| effect == Effect::Alloc && bare && program.entry == Some(f);
+        let marked: Vec<FuncId> = (0..program.functions.len() as u32)
+            .map(FuncId)
+            .filter(|f| program.functions[f.0 as usize].marks.held(effect).is_some() || bare_main(*f))
             .collect();
         if marked.is_empty() {
             continue;
         }
-        let (why, open) = solve(program, effect);
-        for f in marked {
-            if why.contains_key(&f) || open.contains_key(&f) {
-                let name = &program.functions[f.0 as usize].name;
-                if effect == Effect::Alloc && !program.functions[f.0 as usize].no_alloc {
-                    out.push(Breach {
-                        func: f,
-                        effect,
-                        message: format!(
-                            "a `freestanding` program has no heap, but `{name}` may allocate: {}",
-                            path(program, &why, &open, f)
-                        ),
-                        help: "move what allocates out of it, or write `runtime = \"embedded\"` under `[profile]` to have a heap"
-                            .to_string(),
-                    });
-                    continue;
-                }
-                out.push(Breach {
-                    func: f,
-                    effect,
-                    message: format!(
-                        "`{name}` is `@{}`, but may {}: {}",
-                        effect.annotation(),
-                        effect.verb(),
-                        path(program, &why, &open, f)
-                    ),
-                    help: match effect {
-                        Effect::Alloc => "move what allocates out of it, or remove `@NoAlloc`".to_string(),
-                        Effect::Fail => "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`".to_string(),
-                    },
-                });
-            }
-        }
+        let found = solve(program, effect);
+        out.extend(marked.into_iter().filter_map(|f| breach(program, &found, effect, f)));
     }
     out.sort_by_key(|b| (b.func.0, b.effect));
     // Instances of one generic function: one breach for each place.
@@ -155,14 +203,96 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     out
 }
 
-/// `f → g → what`.
-fn path(program: &Program, why: &HashMap<FuncId, Why>, open: &Open, f: FuncId) -> String {
-    let mut parts = vec![program.functions[f.0 as usize].name.clone()];
+fn breach(program: &Program, found: &Found, effect: Effect, f: FuncId) -> Option<Breach> {
+    let path = path(program, found, f)?;
+    let func = &program.functions[f.0 as usize];
+    let (name, mark, verb) = (&func.name, effect.annotation(), effect.verb());
+    let fix = match effect {
+        Effect::Alloc => "move what allocates out of it",
+        Effect::Fail => "handle the case that fails (or use `wrappingAdd` and the like for arithmetic)",
+    };
+    let Some(held) = func.marks.held(effect) else {
+        return Some(Breach {
+            func: f,
+            effect,
+            message: format!("a `freestanding` program has no heap, but `{name}` may allocate: {path}"),
+            help: "move what allocates out of it, or write `runtime = \"embedded\"` under `[profile]` to have a heap"
+                .to_string(),
+        });
+    };
+    let message = match held {
+        Held::Own => format!("`{name}` is `@{mark}`, but may {verb}: {path}"),
+        Held::As(owner) => format!("`{name}` is `@{mark}` as `{owner}` is, but may {verb}: {path}"),
+        Held::Type(ty) => format!("this function is given as `{ty}`, but may {verb}: {path}"),
+    };
+    let own = found.open.get(&f).and_then(|o| o.keys().find(|(g, _)| *g == f));
+    let help = match (held, own) {
+        (Held::Type(_), _) => format!("{fix}, or take `@{mark}` out of the type"),
+        (_, Some((_, k))) if !found.why.contains_key(&f) => {
+            format!("write `@{mark}` before the function type of `{}`, or remove it from `{name}`", param(func, *k))
+        }
+        (Held::As(owner), _) => format!("{fix}, or remove `@{mark}` from `{owner}`"),
+        _ => format!("{fix}, or remove `@{mark}`"),
+    };
+    Some(Breach { func: f, effect, message, help })
+}
+
+/// The name of the parameter at `k`.
+fn param(f: &crate::Function, k: usize) -> &str {
+    let local = f.params.get(k);
+    f.vars.iter().find(|v| Some(&v.local) == local).map_or("self", |v| v.name.as_str())
+}
+
+/// What `dovy check --effects` says of allocating and failing for each of
+/// `asked`, functions of the checked program: `may allocate: f → g → what`,
+/// without the path unless `paths`. `None` for a function the program has
+/// no code of: a generic one that nothing calls.
+pub fn says(program: &Program, asked: &[u32], paths: bool) -> Vec<Option<Vec<String>>> {
+    let mut out: Vec<Option<Vec<String>>> = vec![None; asked.len()];
+    if asked.is_empty() {
+        return out;
+    }
+    for effect in [Effect::Alloc, Effect::Fail] {
+        let found = solve(program, effect);
+        let does = if effect == Effect::Alloc { "allocates" } else { "fails" };
+        for (of, lines) in asked.iter().zip(&mut out) {
+            let instances: Vec<FuncId> = (0..program.functions.len() as u32)
+                .map(FuncId)
+                .filter(|f| program.functions[f.0 as usize].marks.of == Some(*of))
+                .collect();
+            let Some(first) = instances.first() else { continue };
+            let line = if let Some(f) = instances.iter().find(|f| found.why.contains_key(f)) {
+                let path = path(program, &found, *f).filter(|_| paths);
+                format!("may {}{}", effect.verb(), path.map_or(String::new(), |p| format!(": {p}")))
+            } else if let Some(open) = instances.iter().find_map(|f| found.open.get(f)) {
+                let func = &program.functions[first.0 as usize];
+                let names: Vec<String> = open.keys().map(|(_, k)| format!("`{}`", param(func, *k))).collect();
+                format!("{does} as {} {}", names.join(" and "), if names.len() == 1 { "does" } else { "do" })
+            } else {
+                format!("never {does}")
+            };
+            lines.get_or_insert_default().push(line);
+        }
+    }
+    out
+}
+
+/// `f → g → what`, or `None` when `f` is free of the effect. Lambdas have
+/// no name to show.
+fn path(program: &Program, found: &Found, f: FuncId) -> Option<String> {
+    let mut parts = Vec::new();
     let mut at = f;
-    let mut given = !why.contains_key(&f);
+    let mut given = !found.why.contains_key(&f);
     let mut seen = HashSet::new();
-    while seen.insert((at, given)) {
-        match if given { &open[&at].1 } else { &why[&at] } {
+    loop {
+        let name = &program.functions[at.0 as usize].name;
+        if !name.contains(".<lambda:") {
+            parts.push(name.clone());
+        }
+        if !seen.insert((at, given)) {
+            break;
+        }
+        match if given { found.open.get(&at)?.values().next()? } else { found.why.get(&at)? } {
             Why::Here(what) => {
                 parts.push(what.clone());
                 break;
@@ -170,45 +300,55 @@ fn path(program: &Program, why: &HashMap<FuncId, Why>, open: &Open, f: FuncId) -
             Why::Via(g) => at = *g,
             Why::Open(g) => (at, given) = (*g, true),
         }
-        parts.push(program.functions[at.0 as usize].name.clone());
     }
-    parts.join(" → ")
+    Some(parts.join(" → "))
 }
 
-/// What `f` holds in each local whose address, or first word, is that of a
-/// function: known when nothing else is ever stored there.
-fn held(program: &Program, f: &crate::Function) -> HashMap<LocalId, Given> {
-    let mut out: HashMap<LocalId, Given> = HashMap::new();
+/// Where what `f` holds in each local whose first word is the address of a
+/// function comes from.
+fn held(program: &Program, me: FuncId, effect: Effect) -> HashMap<LocalId, Froms> {
+    let f = &program.functions[me.0 as usize];
+    let mut out: HashMap<LocalId, Froms> = HashMap::new();
+    // Copies between locals, and from one to the other.
+    let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
     for (i, p) in f.params.iter().enumerate() {
-        out.insert(*p, if f.by_ref.contains_key(p) { Given::Any } else { Given::Param(i) });
+        out.entry(*p).or_default().insert(if f.by_ref.contains_key(p) { From::Any } else { From::Param(me, i) });
     }
-    let lost = |out: &mut HashMap<LocalId, Given>, p: &Place| {
+    for l in &f.marks.vars {
+        out.entry(*l).or_default().insert(From::Any);
+    }
+    let mut put = |p: &Place, from: From| {
         if let Base::Local(l) = p.base {
-            out.insert(l, Given::Any);
+            out.entry(l).or_default().insert(from);
         }
     };
     for s in f.blocks.iter().flat_map(|b| &b.stmts) {
         match &s.kind {
-            Stmt::Assign(p, Rvalue::Use(Operand::Const(Const::FuncAddr(g)))) if p.offset == 0 => {
-                if let Base::Local(l) = p.base {
-                    match out.entry(l).or_insert_with(|| Given::Known(Vec::new())) {
-                        Given::Known(all) => all.push(*g),
-                        other => *other = Given::Any,
-                    }
-                }
-            }
             Stmt::Assign(p, rv) => {
                 if p.offset == 0 {
-                    lost(&mut out, p);
+                    match rv {
+                        Rvalue::Use(Operand::Const(Const::FuncAddr(g))) => put(p, From::Func(*g)),
+                        Rvalue::Use(Operand::Const(Const::Int(0, _))) => put(p, From::Free),
+                        Rvalue::Use(Operand::Copy(q)) => match (p.base, source(f, me, q, effect)) {
+                            (Base::Local(l), Err(from)) => copies.push((l, from)),
+                            (_, Ok(from)) => put(p, from),
+                            _ => {}
+                        },
+                        _ => put(p, From::Any),
+                    }
                 }
                 if let Rvalue::Use(Operand::Addr(q)) = rv {
-                    lost(&mut out, q);
+                    put(q, From::Any);
                 }
             }
-            Stmt::Copy { dst, .. } => lost(&mut out, dst),
+            Stmt::Copy { dst, src } => match (dst.base, source(f, me, src, effect)) {
+                (Base::Local(l), Err(from)) if dst.offset == 0 => copies.push((l, from)),
+                (_, Ok(from)) if dst.offset == 0 => put(dst, from),
+                _ => {}
+            },
             Stmt::Call { dest, callee, args } => {
                 if let Some(d) = dest {
-                    lost(&mut out, d);
+                    put(d, From::Any);
                 }
                 for (i, a) in args.iter().enumerate() {
                     let Operand::Addr(q) = a else { continue };
@@ -219,56 +359,96 @@ fn held(program: &Program, f: &crate::Function) -> HashMap<LocalId, Given> {
                             let g = &program.functions[g.0 as usize];
                             g.params.get(i).is_some_and(|p| !g.by_ref.contains_key(p))
                         }
+                        // A function value takes no storage.
+                        Callee::Indirect(p) => f.marks.at(p).any(|k| matches!(k.what, What::Value(_))),
                         _ => false,
                     };
                     if !copied {
-                        lost(&mut out, q);
+                        put(q, From::Any);
                     }
                 }
             }
         }
     }
-    out
+    loop {
+        let mut changed = false;
+        for (to, from) in &copies {
+            let all = out.get(from).cloned().unwrap_or_else(|| [From::Any].into());
+            let to = out.entry(*to).or_default();
+            let before = to.len();
+            to.extend(all);
+            changed |= to.len() != before;
+        }
+        if !changed {
+            return out;
+        }
+    }
 }
 
-/// What the call argument `a` gives, from [`held`].
-fn given(held: &HashMap<LocalId, Given>, a: &Operand) -> Given {
-    match a {
-        Operand::Const(Const::FuncAddr(g)) => Given::Known(vec![*g]),
-        Operand::Addr(Place { base: Base::Local(l), offset: 0, .. })
-        | Operand::Copy(Place { base: Base::Local(l), offset: 0, .. }) => match held.get(l) {
-            Some(Given::Known(all)) => Given::Known(all.clone()),
-            Some(Given::Param(i)) => Given::Param(*i),
-            _ => Given::Any,
-        },
-        _ => Given::Any,
+/// Where the function value at `p` comes from, or the local to ask.
+fn source(f: &crate::Function, me: FuncId, p: &Place, effect: Effect) -> Result<From, LocalId> {
+    if f.marks.free(p, effect) {
+        return Ok(From::Free);
     }
+    match p.base {
+        Base::Local(l) if p.offset == 0 => Err(l),
+        // A lambda's first parameter is the block of what it captured.
+        Base::Deref(l) if f.params.first() == Some(&l) => Ok(From::Capture(me, p.offset)),
+        _ => Ok(From::Any),
+    }
+}
+
+/// One thing a function does that may have the effect.
+enum Step {
+    /// Calls this function, giving it what each argument holds.
+    Call(FuncId, Vec<Froms>),
+    /// Calls a function value.
+    Value(Froms, Vec<Froms>, String),
 }
 
 /// Every function that may have the effect, with why, to a fixed point
 /// over the calls.
-fn solve(program: &Program, effect: Effect) -> (HashMap<FuncId, Why>, Open) {
+fn solve(program: &Program, effect: Effect) -> Found {
+    let count = program.functions.len();
     let mut why: HashMap<FuncId, Why> = HashMap::new();
-    let mut open: Open = HashMap::new();
-    // The calls of each function that give it something to call.
-    let mut gives: Vec<Vec<(FuncId, Vec<Given>)>> = Vec::with_capacity(program.functions.len());
-    let mut calls: Vec<Vec<FuncId>> = Vec::with_capacity(program.functions.len());
-    for (me, f) in program.functions.iter().enumerate() {
-        let me = me as u32;
-        let mut callees = Vec::new();
+    let mut steps: Vec<Vec<Step>> = Vec::with_capacity(count);
+    // What each lambda captured, by its offset, over the places that make it.
+    let mut captured: HashMap<(FuncId, u32), Froms> = HashMap::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        let me = FuncId(i as u32);
+        let held = held(program, me, effect);
+        let from = |p: &Place| match source(f, me, p, effect) {
+            Ok(from) => Froms::from([from]),
+            Err(l) => held.get(&l).cloned().unwrap_or_else(|| [From::Any].into()),
+        };
+        for (lambda, env) in closures(f) {
+            for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+                if let Stmt::Copy { dst: Place { base: Base::Deref(e), offset, .. }, src } = &s.kind
+                    && *e == env
+                {
+                    captured.entry((lambda, *offset)).or_default().extend(from(src));
+                }
+            }
+        }
+        let given = |args: &[Operand]| -> Vec<Froms> {
+            let one = |a: &Operand| match a {
+                Operand::Const(Const::FuncAddr(g)) => [From::Func(*g)].into(),
+                Operand::Addr(p) | Operand::Copy(p) => from(p),
+                _ => [From::Any].into(),
+            };
+            args.iter().map(one).collect()
+        };
+        let mut mine = Vec::new();
         let mut here: Option<String> = None;
-        let held = held(program, f);
-        let mut giving = Vec::new();
-        let steps = if effect == Effect::Fail { counted_steps(f) } else { HashSet::new() };
+        let counted = if effect == Effect::Fail { counted_steps(f) } else { HashSet::new() };
         for (b, block) in f.blocks.iter().enumerate() {
             for (k, s) in block.stmts.iter().enumerate() {
                 let at = || at(program, s.loc);
                 match &s.kind {
                     Stmt::Call { callee, args, .. } => match callee {
-                        Callee::Func(g) => {
-                            callees.push(*g);
-                            giving.push((*g, args.iter().map(|a| given(&held, a)).collect()));
-                        }
+                        // What a marked function does is its own affair.
+                        Callee::Func(g) if program.functions[g.0 as usize].marks.held(effect).is_some() => {}
+                        Callee::Func(g) => mine.push(Step::Call(*g, given(args))),
                         // A cleanup on the way of a failure raises it again:
                         // what failed is counted already.
                         Callee::Runtime(RuntimeFn::Rethrow) if matches!(args[..], [Operand::Copy(Place { base: Base::Local(l), .. })] if Some(l) == f.exn) =>
@@ -280,21 +460,27 @@ fn solve(program: &Program, effect: Effect) -> (HashMap<FuncId, Why>, Open) {
                                 here = Some(format!("{what} ({})", at()));
                             }
                         }
-                        Callee::Indirect(p) => {
-                            let text = || format!("a call through a function value or method table ({})", at());
-                            match given(&held, &Operand::Copy(*p)) {
-                                Given::Known(all) => callees.extend(all),
-                                Given::Param(i) => {
-                                    let first = || (BTreeSet::new(), Why::Here(text()));
-                                    open.entry(FuncId(me)).or_insert_with(first).0.insert(i);
-                                }
-                                Given::Any if here.is_none() => here = Some(text()),
-                                Given::Any => {}
+                        Callee::Indirect(p) if f.marks.free(p, effect) => {}
+                        Callee::Indirect(p) => match f.marks.at(p).next().map(|k| &k.what) {
+                            Some(What::Trait(_) | What::Class(_)) => {
+                                let what = f.marks.at(p).next().map(|k| &k.what);
+                                let to = methods(program, what, p.offset);
+                                let args = given(args);
+                                mine.extend(to.into_iter().map(|g| Step::Call(g, args.clone())));
                             }
-                        }
+                            what => {
+                                let name = match what {
+                                    Some(What::Value(Some(name))) => format!("`{name}`"),
+                                    _ => "a function value".to_string(),
+                                };
+                                let mark = effect.annotation();
+                                let text = format!("a call through {name}, whose type is not `@{mark}` ({})", at());
+                                mine.push(Step::Value(from(p), given(args), text));
+                            }
+                        },
                         Callee::IndirectC(_) | Callee::Foreign(_) | Callee::ForeignPtr(..) => {}
                     },
-                    Stmt::Assign(_, rv) if effect == Effect::Fail && here.is_none() && !steps.contains(&(b, k)) => {
+                    Stmt::Assign(_, rv) if effect == Effect::Fail && here.is_none() && !counted.contains(&(b, k)) => {
                         if let Some(what) = failing(rv) {
                             here = Some(format!("{what} ({})", at()));
                         }
@@ -313,63 +499,173 @@ fn solve(program: &Program, effect: Effect) -> (HashMap<FuncId, Why>, Open) {
             }
         }
         if let Some(w) = here {
-            why.insert(FuncId(me), Why::Here(w));
+            why.insert(me, Why::Here(w));
         }
-        calls.push(callees);
-        gives.push(giving);
+        steps.push(mine);
     }
-    // Which parameters each function calls, itself or by giving them to
-    // another, to a fixed point; then what each call makes it run.
+    for s in steps.iter_mut().flatten() {
+        let (Step::Call(_, args) | Step::Value(_, args, _)) = s;
+        args.iter_mut().for_each(|a| uncapture(&captured, a));
+        if let Step::Value(what, ..) = s {
+            uncapture(&captured, what);
+        }
+    }
+    let mut found = Found { why, open: HashMap::new() };
     loop {
-        let mut changed = false;
-        for (i, giving) in gives.iter().enumerate() {
-            let f = FuncId(i as u32);
-            for (g, args) in giving {
-                let Some((called, _)) = open.get(g) else { continue };
-                for k in called.clone() {
-                    if let Some(Given::Param(p)) = args.get(k) {
-                        changed |= open.entry(f).or_insert_with(|| (BTreeSet::new(), Why::Open(*g))).0.insert(*p);
+        let mut opened: Vec<(FuncId, (FuncId, usize), Why)> = Vec::new();
+        let mut may: Vec<(FuncId, Why)> = Vec::new();
+        for (i, mine) in steps.iter().enumerate() {
+            let mut run = Run { program, effect, found: &found, me: FuncId(i as u32), opens: Vec::new(), why: None };
+            for s in mine {
+                match s {
+                    Step::Call(g, args) => run.call(*g, Some(args)),
+                    Step::Value(what, args, text) => {
+                        for w in what {
+                            match w {
+                                From::Func(g) => run.call(*g, Some(args)),
+                                From::Param(f, k) => run.opens.push(((*f, *k), Why::Here(text.clone()))),
+                                From::Free => {}
+                                From::Any | From::Capture(..) => run.may(Why::Here(text.clone())),
+                            }
+                        }
                     }
                 }
             }
-        }
-        if !changed {
-            break;
-        }
-    }
-    for (i, giving) in gives.iter().enumerate() {
-        let f = FuncId(i as u32);
-        for (g, args) in giving {
-            let Some((called, _)) = open.get(g) else { continue };
-            for k in called {
-                match args.get(*k) {
-                    Some(Given::Known(all)) => calls[i].extend(all),
-                    Some(Given::Param(_)) => {}
-                    Some(Given::Any) | None => {
-                        why.entry(f).or_insert(Why::Open(*g));
-                    }
+            let known = found.open.get(&run.me);
+            let mut news: BTreeSet<(FuncId, usize)> = BTreeSet::new();
+            for (k, w) in run.opens {
+                if known.is_none_or(|o| !o.contains_key(&k)) && news.insert(k) {
+                    opened.push((run.me, k, w));
                 }
             }
+            if let Some(w) = run.why
+                && !found.why.contains_key(&run.me)
+            {
+                may.push((run.me, w));
+            }
         }
-        calls[i].sort_by_key(|g| g.0);
-        calls[i].dedup();
+        if opened.is_empty() && may.is_empty() {
+            return found;
+        }
+        for (f, k, w) in opened {
+            found.open.entry(f).or_default().insert(k, w);
+        }
+        found.why.extend(may);
     }
-    loop {
-        let mut changed = false;
-        for (i, callees) in calls.iter().enumerate() {
-            let f = FuncId(i as u32);
-            if why.contains_key(&f) {
+}
+
+/// What the calls of one function make it do, from what is found so far.
+struct Run<'a> {
+    program: &'a Program,
+    effect: Effect,
+    found: &'a Found,
+    me: FuncId,
+    opens: Vec<((FuncId, usize), Why)>,
+    why: Option<Why>,
+}
+
+impl Run<'_> {
+    fn may(&mut self, why: Why) {
+        self.why.get_or_insert(why);
+    }
+
+    /// A call of `g` with these arguments; without them, one that a
+    /// function `g` is given to makes.
+    fn call(&mut self, g: FuncId, args: Option<&[Froms]>) {
+        if self.program.functions[g.0 as usize].marks.held(self.effect).is_some() {
+            return;
+        }
+        if self.found.why.contains_key(&g) {
+            self.may(Why::Via(g));
+        }
+        let Some(open) = self.found.open.get(&g) else { return };
+        for (owner, k) in open.keys() {
+            // A lambda calls what the function that wrote it was given.
+            if *owner != g {
+                self.opens.push(((*owner, *k), Why::Open(g)));
                 continue;
             }
-            if let Some(g) = callees.iter().find(|g| why.contains_key(g)) {
-                why.insert(f, Why::Via(*g));
-                changed = true;
+            let Some(given) = args.and_then(|a| a.get(*k)) else {
+                self.may(Why::Open(g));
+                continue;
+            };
+            for from in given {
+                match from {
+                    From::Func(l) => self.call(*l, None),
+                    From::Param(f, i) => self.opens.push(((*f, *i), Why::Open(g))),
+                    From::Free => {}
+                    From::Any | From::Capture(..) => self.may(Why::Open(g)),
+                }
             }
         }
-        if !changed {
-            return (why, open);
+    }
+}
+
+/// The lambdas `f` makes, each with the local that points to the block of
+/// what it captures.
+fn closures(f: &crate::Function) -> Vec<(FuncId, LocalId)> {
+    let mut code: HashMap<LocalId, FuncId> = HashMap::new();
+    let mut out = Vec::new();
+    for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+        match &s.kind {
+            Stmt::Assign(
+                Place { base: Base::Local(l), offset: 0, .. },
+                Rvalue::Use(Operand::Const(Const::FuncAddr(g))),
+            ) => {
+                code.insert(*l, *g);
+            }
+            Stmt::Assign(
+                Place { base: Base::Local(l), .. },
+                Rvalue::Use(Operand::Copy(Place { base: Base::Local(env), offset: 0, .. })),
+            ) => out.extend(code.get(l).map(|g| (*g, *env))),
+            _ => {}
         }
     }
+    out
+}
+
+/// What lambdas captured, in place of the captures.
+fn uncapture(captured: &HashMap<(FuncId, u32), Froms>, froms: &mut Froms) {
+    let mut seen: BTreeSet<From> = BTreeSet::new();
+    while let Some(c) = froms.iter().find(|x| matches!(x, From::Capture(..))).copied() {
+        froms.remove(&c);
+        let From::Capture(f, at) = c else { continue };
+        if !seen.insert(c) {
+            continue;
+        }
+        match captured.get(&(f, at)) {
+            Some(all) => froms.extend(all.iter().filter(|x| !seen.contains(x))),
+            None => {
+                froms.insert(From::Any);
+            }
+        }
+    }
+}
+
+/// The functions a call through a method table may run: those the tables
+/// of the program have at `offset`.
+fn methods(program: &Program, what: Option<&What>, offset: u32) -> Vec<FuncId> {
+    let word = offset / program.ptr_bytes;
+    let mut out: Vec<FuncId> = match what {
+        Some(What::Trait(key)) => {
+            let slot = (word - crate::VTABLE_HEADER_WORDS) as usize;
+            let tables = program.vtables.iter().filter(|t| t.dyn_key == *key);
+            tables.filter_map(|t| t.funcs.get(slot).copied()).collect()
+        }
+        Some(What::Class(of)) => {
+            let slot = (word - crate::TYPE_INFO_WORDS) as usize;
+            let entries = program.type_infos.iter().filter_map(|t| t.methods.get(slot));
+            let funcs = entries.filter_map(|e| match e {
+                crate::TableEntry::Func(f) => Some(*f),
+                crate::TableEntry::VTable(_) => None,
+            });
+            funcs.filter(|f| program.functions[f.0 as usize].marks.of.is_some_and(|m| of.contains(&m))).collect()
+        }
+        _ => Vec::new(),
+    };
+    out.sort_by_key(|f| f.0);
+    out.dedup();
+    out
 }
 
 /// `file:line` of a position.
@@ -449,9 +745,9 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | HashSeed | HashFinish | WeakRelease | WeakLoad | CatchEnter | CatchLeave | TasksFailing
             | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorExitPair | Rethrow | CheckCancelled
             | IsTimeout | Now | WallNow | CpuNow | ArgCount | SetExitStatus | PrintError | ErrStart | ErrPass
-            | FsStatus | ContextGet | FiberScopeGet | IsA | Poll | MainEnd | Cover | AtomicLoad | AtomicStore
-            | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter | EpochLeave | Stripe | OnceBegin | OnceDone
-            | OnceFailed | OnceValue => None,
+            | FsStatus | ContextGet | FiberScopeGet | IsA | Poll | MainEnd | UseCycles | Cover | AtomicLoad
+            | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter | EpochLeave | Stripe | OnceBegin
+            | OnceDone | OnceFailed | OnceValue => None,
             Concat | ConcatGrow | ConcatGrow4 | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32
             | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrFromBytes | StrAsciiCase | ToC | FromC => {
                 Some("a new string")

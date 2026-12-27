@@ -894,12 +894,6 @@ extend Collector {
                 return null
             }
             let text = marksText(mark).trim()
-            // Proved on the lowered program, which does not know the others
-            // yet: accepted unchecked, they would promise what nobody proved.
-            if mark != NO_SUSPEND {
-                problem(file, tree, a, "`$text` in a function type is not checked here yet", "write `$text` on the functions instead")
-                return null
-            }
             if (out & mark) != 0 {
                 problem(file, tree, a, "`$text` is written twice")
                 return null

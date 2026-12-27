@@ -242,6 +242,7 @@ extend FnLower {
         assign(table, Rvalue.Use(Operand.Copy(fat.field(p, MTy.Ptr))))
         func.vcalls.add(LocalNumber(table.local, key))
         let callee = Place(true, table.local, p * (VTABLE_HEADER_WORDS + slot), MTy.Ptr)
+        self.knowTrait(callee, -1, key)
         var args: List<Operand> = [Operand.Copy(fat.field(0, MTy.Ptr))]
         var i = 1
         while i < func.params.count {

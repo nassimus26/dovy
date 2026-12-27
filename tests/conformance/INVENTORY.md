@@ -106,6 +106,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.12 Owners, the cycle collector and destruction | run/boxed_element.dovy, run/close_failure.dovy, run/context_plain_values.dovy, run/destruction.dovy, run/dying_retain.dovy, run/task_drop_moves.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | errors/must_consume.dovy, errors/must_consume_use.dovy |
+| 10.15 `@NoCount`: no reference counting, proved | none |
 | 11.1 Fibers | run/parallel_loop.dovy, run/preemption.dovy, run/read_line.dovy, run/sleep_beside_work.dovy, run/task_turns.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | run/await_end.dovy, run/par_map_race.dovy |
 | 11.3 Structured concurrency | run/failing_holder_cancels.dovy, run/http_failing_owner.dovy, run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, run/task_drop_moves.dovy, errors/tasks.dovy |
@@ -368,9 +369,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 33.6 What is left out on purpose | none |
 | 33.7 How each addition meets the design rules | none |
 | 34.1 The rule | none |
-| 34.2 Marks on function types | run/function_effects.dovy, errors/function_effect_types.dovy, errors/function_effects_lambdas.dovy |
+| 34.2 Marks on function types | run/function_effects.dovy, run/function_effects_alloc_fail.dovy, errors/function_effect_types.dovy, errors/function_effects_lambdas.dovy |
 | 34.3 A function that takes a function | run/function_effects.dovy |
-| 34.4 Traits and `open` methods | run/function_effects.dovy, errors/function_effects.dovy, errors/function_effects_lambdas.dovy |
+| 34.4 Traits and `open` methods | run/function_effects.dovy, run/function_effects_alloc_fail.dovy, errors/function_effects.dovy, errors/function_effects_lambdas.dovy |
 | 34.5 Packages | none |
 | 34.6 The listing | none |
 | 34.7 What is left out on purpose | none |
@@ -385,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-177 of 378 sections named; 162 programs name no section.
+177 of 379 sections named; 163 programs name no section.

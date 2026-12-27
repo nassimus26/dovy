@@ -744,11 +744,24 @@ internal class LockPass(internal ck: Checker) {
         return out.join(" → ")
     }
 
+    // The marks `f` is held to, as written.
+    fun marksText(held: List<(String, Map<Int, Int>)>, f: Int): String {
+        var out: List<String> = []
+        for (mark, of) in held {
+            if of[f] != null {
+                out.add("@$mark")
+            }
+        }
+        return out.join(" ")
+    }
+
+    fun heldMarks(): List<(String, Map<Int, Int>)> = ["NoSuspend", "NoAlloc", "NoFail"].map { (it, markedBy(program, it)) }
+
     // What each function called `name` (`f`, `Type.f` or the end of a
     // qualified name) may do, with the call path of each effect (chapter
     // 18.2): park, take the locks of other classes, hold its own object's
     // lock.
-    fun effectsReport(name: String): String {
+    fun effectsReport(name: String): EffectsReport {
         var asked: List<Int> = []
         var f = 0
         while f < program.funcs.count {
@@ -760,36 +773,33 @@ internal class LockPass(internal ck: Checker) {
         }
         let marks = Marks(self)
         marks.of(asked)
-        var out = StringBuilder()
-        var any = false
+        let held = heldMarks()
+        let out = EffectsReport(false, name)
         for f in asked {
             if ck.bodies[f] != null {
-                any = true
-                out.append("${program.funcs[f].name}\n")
-                if marks.marked[f] != null {
-                    out.append("  @NoSuspend\n")
-                }
+                let one = EffectsListed(f, program.funcs[f].name, marksText(held, f), true)
                 let own = lockOf(f)
                 if own >= 0 {
-                    out.append("  holds the lock of `${className(own)}`\n")
+                    one.before.add("holds the lock of `${className(own)}`")
                 }
-                out.append("  ${marks.line(f)}\n")
+                one.before.add(marks.line(f))
                 let taken = takes[f]
                 if taken != null {
                     for adt in taken.keys.sorted() {
                         if adt != own {
-                            out.append("  takes the lock of `${className(adt)}`: ${takePath(f, adt)}\n")
+                            one.after.add("takes the lock of `${className(adt)}`: ${takePath(f, adt)}")
                         }
                     }
                 }
+                out.of.add(one)
             }
         }
-        return if any then out.build() else "no function with a body is called `$name`\n"
+        return out
     }
 
     // One line for each function of the project that has a mark or takes a
     // function (34.6).
-    fun projectEffects(): String {
+    fun projectEffects(): EffectsReport {
         var asked: List<Int> = []
         var f = 0
         while f < program.funcs.count {
@@ -803,26 +813,28 @@ internal class LockPass(internal ck: Checker) {
         }
         let marks = Marks(self)
         marks.of(asked)
-        var out = StringBuilder()
+        let held = heldMarks()
+        let out = EffectsReport(true, "")
         for g in asked {
             let def = program.funcs[g]
-            let marked = marks.marked[g] != null
+            let mine = marksText(held, g)
             let body = ck.bodies[g] != null
             var takes = false
             for p in def.params {
                 takes = takes or types.isFunction(types.inner(p.ty) ?? p.ty)
             }
-            if not marked and not (takes and body) {
+            if mine == "" and not (takes and body) {
                 continue
             }
-            // A trait's method without a body: a duty of what implements it.
-            let does = if body then marks.line(g) else ""
-            let mark = if marked then "@NoSuspend" else ""
-            let sep = if mark == "" or does == "" then "" else ", "
-            out.append("${def.name}: $mark$sep$does\n")
+            let one = EffectsListed(g, def.name, mine, body)
+            // The path is for the report of one name. A trait's method
+            // without a body: a duty of what implements it.
+            if body {
+                one.before.add(marks.line(g).split(": ")[0])
+            }
+            out.of.add(one)
         }
-        let text = out.build()
-        return if text != "" then text else "no function of this project has a mark or takes a function\n"
+        return out
     }
 
     // `fetch → Connection.read → \`sleep\``: how `n` comes to park.
