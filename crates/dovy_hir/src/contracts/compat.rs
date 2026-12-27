@@ -14,6 +14,7 @@ use std::rc::Rc;
 use smallvec::smallvec;
 
 use dovy_syntax::SyntaxKind::*;
+use smallvec::smallvec;
 
 use super::{Named, Reader, Said, form_of};
 use crate::check::known::Linear;

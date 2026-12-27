@@ -1328,6 +1328,8 @@ impl Flow<'_, '_> {
         }
         let head = |flow: &mut Self, standing: &[(Rc<Fact>, bool)]| {
             flow.places.truncate(first);
+            // Another reading numbers the places of the body again.
+            flow.temps.retain(|_, (v, _)| v.terms.iter().all(|t| t.0 < first));
             flow.st = State {
                 live: entry.live,
                 facts: Facts { list: standing.iter().map(|s| s.0.clone()).collect(), now: entry.facts.now },
