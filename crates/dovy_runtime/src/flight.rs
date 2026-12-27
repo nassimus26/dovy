@@ -11,14 +11,19 @@
 //! `dovy profile dump`, and written to a file when a program that ran for a
 //! while ends with a failure or a crash.
 //!
-//! `DOVY_FLIGHT_RECORDER=off` turns it off, as `DOVY_DIAGNOSTICS=off` does.
+//! `[profile] flight-recorder` in `dovy.toml` turns it off or says how often
+//! it looks and how much it keeps. `DOVY_FLIGHT_RECORDER=off` turns it off
+//! for one run, as `DOVY_DIAGNOSTICS=off` does, and `on` turns it back on.
 
 use crate::diag::{DEPTH, Text};
 use crate::{fiber, sys};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// Nanoseconds between two looks at the stacks.
-const EVERY: u64 = 50_000_000;
+/// Nanoseconds between two looks at the stacks, unless `rate` says another
+/// number of looks a second.
+static EVERY: AtomicU64 = AtomicU64::new(50_000_000);
+/// The longest time between two looks.
+const SECOND_LONG: u64 = 1_000_000_000;
 /// The shortest wait noted.
 pub(crate) const WAIT: u64 = 1_000_000;
 /// The most waits noted in a second: past it they are only counted, so that
@@ -28,7 +33,7 @@ const WAITS_A_SECOND: u64 = 1000;
 /// says enough.
 const WORTH: u64 = 10_000_000_000;
 
-/// The words of the ring, 2 MiB, a power of two.
+/// The words of the ring, 2 MiB unless `size` says another power of two.
 const ROOM: usize = 1 << 18;
 
 /// What an event is; the kinds of waits follow those of `watch`.
@@ -41,7 +46,7 @@ const KINDS: [&[u8]; 8] = [b"cpu", b"lock", b"channel", b"condition", b"task", b
 static ON: AtomicBool = AtomicBool::new(false);
 /// Guards the ring; held for a few hundred instructions.
 static BUSY: AtomicBool = AtomicBool::new(false);
-static mut RING: Ring = Ring { words: core::ptr::null_mut(), first: 0, end: 0, dropped: 0 };
+static mut RING: Ring = Ring { words: core::ptr::null_mut(), room: ROOM, first: 0, end: 0, dropped: 0 };
 static STARTED: AtomicU64 = AtomicU64::new(0);
 /// The second of the last wait, and how many waits it had.
 static SECOND: AtomicU64 = AtomicU64::new(0);
@@ -49,9 +54,10 @@ static WAITS: AtomicU64 = AtomicU64::new(0);
 
 /// Events one after the other: a word with the length and the kind, the
 /// time, a value, then the words of a stack or more figures. `first` and
-/// `end` count words since the start and are taken modulo [`ROOM`].
+/// `end` count words since the start and are taken modulo `room`.
 struct Ring {
     words: *mut u64,
+    room: usize,
     first: usize,
     end: usize,
     dropped: u64,
@@ -61,25 +67,25 @@ const HEAD: usize = 3;
 
 impl Ring {
     fn word(&self, at: usize) -> u64 {
-        // SAFETY: `words` holds `ROOM` words.
-        unsafe { *self.words.add(at & (ROOM - 1)) }
+        // SAFETY: `words` holds `room` words.
+        unsafe { *self.words.add(at & (self.room - 1)) }
     }
 
     fn set(&mut self, at: usize, v: u64) {
         // SAFETY: as above.
-        unsafe { *self.words.add(at & (ROOM - 1)) = v };
+        unsafe { *self.words.add(at & (self.room - 1)) = v };
     }
 
     fn add(&mut self, kind: usize, value: u64, rest: &[usize]) {
         if self.words.is_null() {
-            self.words = sys::alloc(ROOM * 8).cast();
+            self.words = sys::alloc(self.room * 8).cast();
             if self.words.is_null() {
                 ON.store(false, Ordering::Relaxed);
                 return;
             }
         }
         let len = HEAD + rest.len();
-        while self.end + len - self.first > ROOM {
+        while self.end + len - self.first > self.room {
             self.first += (self.word(self.first) >> 8) as usize;
         }
         self.set(self.end, (len as u64) << 8 | kind as u64);
@@ -92,9 +98,24 @@ impl Ring {
     }
 }
 
-/// Start with the program, unless the environment says `off`.
+/// Start with the program, unless the environment or `dovy.toml` says not to.
 pub(crate) fn init() {
-    if sys::env_value(b"DOVY_FLIGHT_RECORDER\0") != Some(b"off") {
+    // As `dovy_codegen::recorder` packs them.
+    let settings = crate::trace::recorder();
+    let (off, rate, size) = (settings & 1 != 0, settings >> 1 & 127, settings >> 8 & 7);
+    let wanted = match sys::env_value(b"DOVY_FLIGHT_RECORDER\0") {
+        Some(b"off") => false,
+        Some(b"on") => true,
+        _ => !off,
+    };
+    if wanted {
+        if rate != 0 {
+            EVERY.store(SECOND_LONG / rate as u64, Ordering::Relaxed);
+        }
+        if size != 0 {
+            // SAFETY: nothing else uses the ring yet.
+            unsafe { (*(&raw mut RING)).room = 1 << (16 + size) };
+        }
         STARTED.store(sys::now(), Ordering::Relaxed);
         ON.store(true, Ordering::Relaxed);
         crate::watch::least();
@@ -176,7 +197,7 @@ pub(crate) fn tick(now: u64, stacks: bool) {
     // A program that waits is soon left alone: each look that finds it
     // idle, after the first two, doubles the time to the next, up to a
     // second.
-    c.next = now + (EVERY << c.idle.saturating_sub(2).min(5)).min(20 * EVERY);
+    c.next = now + (EVERY.load(Ordering::Relaxed) << c.idle.saturating_sub(2).min(7)).min(SECOND_LONG);
     if now >= c.figures && c.idle < 60 {
         c.figures = now + 1_000_000_000;
         let mem = crate::pool::totals();
@@ -207,7 +228,7 @@ pub(crate) fn read(out: &mut Text) {
             out.push(b"\n");
         });
     } else {
-        out.push(b"!the flight recorder is off (DOVY_FLIGHT_RECORDER)\n");
+        out.push(b"!the flight recorder is off (DOVY_FLIGHT_RECORDER, or flight-recorder in dovy.toml)\n");
     }
 }
 

@@ -67,32 +67,32 @@ that new software be written in memory-
 safe languages.
 
 15
-00:00:59,126 --> 00:01:01,657
+00:00:59,123 --> 00:01:01,842
 In Dovy, safety is the language, not a
 tool.
 
 16
-00:01:02,107 --> 00:01:04,751
+00:01:02,105 --> 00:01:04,748
 The same mistake stops at the write, and
 nothing else is touched.
 
 17
-00:01:05,239 --> 00:01:07,001
+00:01:05,255 --> 00:01:07,092
 A use after free cannot be written.
 
 18
-00:01:07,320 --> 00:01:12,438
-Using a value that may be null, a data
-race, a value read before it is set: none
-of them compiles.
+00:01:07,317 --> 00:01:12,529
+A null value, a data race, or a value read
+before it is set: all of them are stopped
+by the compiler.
 
 19
-00:01:12,963 --> 00:01:15,251
+00:01:13,111 --> 00:01:15,342
 Integer overflow is checked in every
 build.
 
 20
-00:01:15,513 --> 00:01:22,094
+00:01:15,660 --> 00:01:22,279
 All of it with no garbage collector and no
 borrow checker, and your C and C++
 libraries stay, behind the word unsafe.

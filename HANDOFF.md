@@ -3815,7 +3815,10 @@ that compares their dumps.
      Test `cargo test -p dovy_cli --test monitor`.
    - `profile wall` is the tool's own (it asks `stacks` again and again);
      `waits` also records `carrier` (ready to running) and `holder`.
-   - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
+   - `[profile] flight-recorder` (27 Dec) is packed by both manifests
+    (`Manifest.recorder`), carried in the last header word of every trace
+    table and read by `trace::recorder()`; it is in dovyc's cache keys.
+  - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
      takes a `shared` lock again at once starves the one that waits (no
      hand-over after a time).
    - The scheduler's ticker wakes the sleepers of a carrier whose fiber
@@ -3844,7 +3847,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 91% on 27 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 94% on 27 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. When
