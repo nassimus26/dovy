@@ -12,8 +12,9 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, NEVER, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
+import hir.{Clause, Named}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm}
-import hir.{Linear, constantSum, placeSum, saidOf, small, nearest, quotientOf}
+import hir.{Linear, constantSum, placeSum, saidOf, saidWith, small, nearest, quotientOf}
 
 // The candidates a loop keeps at most, the rounds that strike them, and
 // how deep a loop is that still has any (32.4).
@@ -107,7 +108,7 @@ class LoopRead(pub candidates: List<Standing>) {
     pub var continues: List<Point> = []
 }
 
-fun typeLeast(t: Type): Exact {
+internal fun typeLeast(t: Type): Exact {
     if not intSigned(t.id) {
         return exact(0)
     }
@@ -116,7 +117,7 @@ fun typeLeast(t: Type): Exact {
     ).plus(exact(-1)) else exact(leastOf(t))
 }
 
-fun typeMost(t: Type): Exact {
+internal fun typeMost(t: Type): Exact {
     if intBits(t.id) < 64 {
         return exact(mostOf(t))
     }
@@ -169,7 +170,8 @@ fun spanOfFact(f: Form, place: Int): NumSet? {
 extend BodyCk {
     // Settles every value of the body that must meet a condition.
     internal fun settleAsks() {
-        if body.root < 0 or (asks.isEmpty and not isListed()) {
+        let settled = asks.isEmpty and pledges.isEmpty and ends.isEmpty
+        if body.root < 0 or (settled and not isListed()) {
             return
         }
         let flow = FactFlow(self)
@@ -185,6 +187,7 @@ extend BodyCk {
         for p in body.params {
             flow.declare(p, null)
         }
+        flow.required()
         flow.valueOf(body.root)
         // Code kept beside the body, which was not read, is checked as it
         // runs.
@@ -199,6 +202,7 @@ extend BodyCk {
             }
         }
         asks = []
+        checkTheRest()
     }
 
     // Where the function's name is written.
@@ -226,9 +230,22 @@ extend BodyCk {
         proved: Bool,
         facts: List<(String, Int)>,
     ) {
+        listedAt(e.start, e.end, name, needs, proved, facts, "")
+    }
+
+    // The same of `start..end` of the file, shown as `label` if it is one.
+    internal fun listedAt(
+        start: Int,
+        end: Int,
+        name: String,
+        needs: String,
+        proved: Bool,
+        facts: List<(String, Int)>,
+        label: String,
+    ) {
         if isListed() {
             ck.factsListed.add(
-                FactEntry(file, def.name, e.start, e.end, name, needs, proved, facts),
+                FactEntry(file, def.name, start, end, name, needs, proved, facts, label),
             )
         }
     }
@@ -756,6 +773,10 @@ class FactFlow(ck: BodyCk) {
                 }
             }
         }
+        let end = ck.ends[e]
+        if end != null {
+            v = ensured(e, end, v)
+        }
         if body.exprs[e].ty == NEVER {
             st.live = false
         }
@@ -766,6 +787,13 @@ class FactFlow(ck: BodyCk) {
         let x = body.exprs[e]
         let k = x.kind
         let isInt = x.ty.kind == TypeKind.Int
+        if k == E_BLOCK {
+            let pledge = ck.pledges[e]
+            if pledge != null {
+                pledged(e, pledge)
+                return null
+            }
+        }
         if k == E_LIT and x.lit.kind == L_INT and isInt {
             return constantSum(literalOf(x.lit))
         }
@@ -828,6 +856,13 @@ class FactFlow(ck: BodyCk) {
         let onList = x.b >= 0 and isListType(body.exprs[x.b].ty)
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(x, v[0], v[1])
+        }
+        if ck.hasClause(x.a, true) {
+            // An argument is the value it had: one whose place the call
+            // changed is known no more.
+            let had = v.map { n -> if n == null then null else stamped(n) }
+            afterCall(e)
+            return promised(e, x, had.map { h -> if h != null and still(h) then h.sum else null })
         }
         afterCall(e)
         return if onList and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null
@@ -1334,7 +1369,7 @@ class FactFlow(ck: BodyCk) {
     fun settle(ask: Ask, v: Linear?): Linear? {
         let count = ck.program.conds[ask.cond].count
         let t = if count then UNIT else body.exprs[ask.target].ty
-        let what = v ?? ownPlace(ask, count, t)
+        let what = v ?? ownPlace(ask.target, count, t)
         let goal = asked(ask.cond, what)
         let proved = goal != null and st.facts.prove(goal).proved
         if trying == 0 and ck.isListed() {
@@ -1357,9 +1392,9 @@ class FactFlow(ck: BodyCk) {
 
     // A value that is no sum of places is one of its own, with what a
     // call's result type says.
-    fun ownPlace(ask: Ask, count: Bool, t: Type): Linear {
-        let at = placeSum(placeTyped(PlaceKey(K_VALUE, ask.target), t))
-        let x = body.exprs[ask.target]
+    fun ownPlace(e: Int, count: Bool, t: Type): Linear {
+        let at = placeSum(placeTyped(PlaceKey(K_VALUE, e), t))
+        let x = body.exprs[e]
         if x.kind == E_CALL {
             let c = ck.program.retConds[x.a]
             if c != null and ck.program.conds[c].count == count {
@@ -1367,6 +1402,179 @@ class FactFlow(ck: BodyCk) {
             }
         }
         return at
+    }
+
+    // ---------------------------------------------------------- contracts
+
+    // The value of `e`, an integer or the count of a list, as a place of
+    // its own.
+    fun unnamed(e: Int, t: Type): Linear = ownPlace(e, t.kind != TypeKind.Int, t)
+
+    // What the function requires is a fact in its body.
+    pub fun required() {
+        for c in ck.clausesOf(ck.func, false) {
+            here(c.start)
+            learn(saidWith(c.form, parameters(c, null) ?? continue))
+        }
+    }
+
+    // What a clause of the function names, read in its body.
+    fun parameters(c: Clause, result: Linear?): List<Linear>? {
+        var each: List<Linear> = []
+        for n in c.named {
+            if n.param < 0 {
+                each.add(result ?? return null)
+            } else {
+                let l = body.params[n.param]
+                each.add(read(l, body.locals[l].ty) ?? return null)
+            }
+        }
+        return each
+    }
+
+    // The statement `at`, before a call whose arguments are computed: the
+    // clauses the callee requires are proved, refused or checked here.
+    fun pledged(at: Int, p: Pledge) {
+        var unproved: List<Clause> = []
+        for c in ck.clausesOf(p.func, false) {
+            var each: List<Linear> = []
+            for n in c.named {
+                let l = p.locals[n.param]
+                let t = body.locals[l].ty
+                if temps[l] == null {
+                    temps[l] = stamped(unnamed(p.values[n.param], t))
+                }
+                each.add(read(l, t) ?? continue)
+            }
+            let goal = if each.count == c.named.count then saidWith(c.form, each) else null
+            if not settled(c, p.func, goal, each, p.start, p.end, "") {
+                unproved.add(c)
+            }
+        }
+        if trying == 0 {
+            if not unproved.isEmpty {
+                ck.checkPledge(at, unproved, p)
+            }
+            ck.pledges.remove(at)
+        }
+    }
+
+    // `e` was computed and is what the function gives: it meets what the
+    // function ensures.
+    fun ensured(e: Int, tmp: Int, v: Linear?): Linear? {
+        let x = body.exprs[e]
+        var what = v
+        if x.ty.kind != TypeKind.Int and not isListType(x.ty) {
+            what = null
+        } else if v == null {
+            what = unnamed(e, x.ty)
+        }
+        var unproved: List<Clause> = []
+        for c in ck.clausesOf(ck.func, true) {
+            let each = parameters(c, what)
+            let goal = if each == null then null else saidWith(c.form, each)
+            if not settled(c, ck.func, goal, each ?? [], x.start, x.end, "ensures ${c.text}") {
+                unproved.add(c)
+            }
+        }
+        if trying == 0 {
+            if not unproved.isEmpty {
+                ck.checkEnsured(e, tmp, unproved)
+            }
+            ck.ends.remove(e)
+        }
+        return what
+    }
+
+    // Whether the clause `c`, which says `goal` here, needs no check: it is
+    // proved, or it cannot hold and that is said. It is a fact after.
+    fun settled(
+        c: Clause,
+        f: Int,
+        goal: Form?,
+        each: List<Linear>,
+        start: Int,
+        end: Int,
+        label: String,
+    ): Bool {
+        if trying == 0 and ck.isListed() {
+            let (proved, facts) = reasons(goal)
+            ck.listedAt(start, end, "", c.text, proved, facts, label)
+        }
+        if goal == null {
+            return false
+        }
+        if st.facts.prove(goal).proved {
+            return true
+        }
+        if st.facts.prove(contraryOf(goal)).proved {
+            if trying == 0 {
+                neverHolds(c, f, each, start, end)
+            }
+            return true
+        }
+        st.facts.add(goal)
+        return false
+    }
+
+    // Reports a clause that cannot hold, with what is known of its places.
+    fun neverHolds(c: Clause, f: Int, each: List<Linear>, start: Int, end: Int) {
+        var known: List<String> = []
+        for i in 0..<each.count {
+            let set = knownSet(allNumbers(), each[i])
+            if set.spans.count == 1 and set != allNumbers() {
+                known.add("`${ck.namedText(f, c.named[i])}` is ${spanText(set.spans[0].lo, set.spans[0].hi)}")
+            }
+        }
+        let why = if known.isEmpty then "what is known here rules it out" else known.join(", ")
+        let word = if c.ensures then "ensures" else "requires"
+        let help = if c.ensures then "give a result that meets the clause, or change the clause" else "test the values before the call, or pass others"
+        ck.error(
+            start,
+            "`${ck.shortName(f)}` $word `${c.text}`, which never holds here: $why",
+            end,
+            help,
+        )
+    }
+
+    // The result of the call `e`, with what the callee ensures of it; `v`
+    // are the values of its arguments.
+    fun promised(e: Int, x: Expr, v: List<Linear?>): Linear? {
+        let result = if x.ty.kind == TypeKind.Int or isListType(x.ty) then unnamed(e, x.ty) else null
+        for c in ck.clausesOf(x.a, true) {
+            var each: List<Linear> = []
+            for n in c.named {
+                var found: Linear? = null
+                if n.param < 0 {
+                    found = result
+                }
+                for k in 0..<x.places.count {
+                    if x.places[k] == n.param {
+                        found = v[k]
+                    }
+                }
+                // An argument that is no place: a place no fact names.
+                let t = if n.param < 0 then x.ty else ck.program.funcs[x.a].params[n.param].ty
+                each.add(found ?? placeSum(placeTyped(PlaceKey(K_VALUE, e), t)))
+            }
+            learn(saidWith(c.form, each))
+        }
+        return result
+    }
+
+    // The numbers of `all` that the facts about `what` alone leave it.
+    fun knownSet(all: NumSet, what: Linear): NumSet {
+        if what.isConstant() {
+            let n = nearest(what.k)
+            return between(n, n)
+        }
+        var known = all
+        if what.coeffs == [1] and what.k == exact(0) {
+            for f in st.facts.facts {
+                known = known.intersect(spanOfFact(f, what.places[0]) ?? continue)
+            }
+        }
+        return known
     }
 
     // ------------------------------------------------------------ listing
@@ -1531,15 +1739,7 @@ class FactFlow(ck: BodyCk) {
     fun knownOf(t: Type, what: Linear, c: Int): String {
         let cond = ck.program.conds[c]
         let all = if t.kind == TypeKind.Int then between(leastOf(t), mostOf(t)) else between(0, MOST)
-        var known = all
-        if what.isConstant() {
-            let n = nearest(what.k)
-            known = between(n, n)
-        } else if what.coeffs == [1] and what.k == exact(0) {
-            for f in st.facts.facts {
-                known = known.intersect(spanOfFact(f, what.places[0]) ?? continue)
-            }
-        }
+        let known = knownSet(all, what)
         let name = if cond.count then "its count" else "it"
         if not known.intersect(cond.set).isEmpty() {
             return "what is known here about $name rules it out"

@@ -30,6 +30,8 @@ fun divided(a: Int): Int requires a / 2 > 0 = a
 
 fun large(a: Int): Int requires a * 2000000000 > 0 = a
 
+fun far(a: Int): Int requires a > 3 * 4000000000000000000 = a
+
 fun plain(a: Int): Int requires a = a
 
 fun one(a: Int): Int requires a > 0 = a

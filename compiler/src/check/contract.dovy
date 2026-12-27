@@ -1,0 +1,326 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The contracts of the functions a body calls, and its own (chapter 32.6).
+// A call of a function with a `requires` computes its arguments first; a
+// statement before the call, empty where every clause is proved, then
+// holds the checks. An `ensures` is checked where the function gives its
+// result, as a type's condition is. `flow.dovy` settles both, and takes
+// what a callee ensures as facts. It follows
+// crates/dovy_hir/src/check/contract.rs of the compiler written in Rust.
+
+import types.{Type, TypeKind, UNIT, BOOL, STR, INT, intBits, intSigned}
+import hir.{Clause, Named, ClauseSaid, Comparing, Linear, exact, small, constantSum}
+
+// The clauses a call must meet, settled where its statement stands: for
+// each parameter the temporary that holds its argument, and the argument,
+// or -1.
+internal value Pledge(
+    internal func: Int,
+    internal start: Int,
+    internal end: Int,
+    internal locals: List<Int>,
+    internal values: List<Int>,
+)
+
+fun comparisonOp(op: Comparing): Int = match op {
+    Comparing.Less    -> B_LT
+    Comparing.AtMost  -> B_LE
+    Comparing.More    -> B_GT
+    Comparing.AtLeast -> B_GE
+    Comparing.Same    -> B_EQ
+    Comparing.Differs -> B_NE
+}
+
+fun isUnsigned64(t: Type): Bool =
+    t.kind == TypeKind.Int and intBits(t.id) == 64 and not intSigned(t.id)
+
+extend BodyCk {
+    // The clauses of `f` of one kind, in the order written.
+    internal fun clausesOf(f: Int, ensures: Bool): List<Clause> {
+        let all = program.contracts[f] ?? return []
+        return all.filter { c -> c.ensures == ensures }
+    }
+
+    // Whether `f` has a clause of this kind.
+    internal fun hasClause(f: Int, ensures: Bool): Bool {
+        let all = program.contracts[f] ?? return false
+        return all.any { c -> c.ensures == ensures }
+    }
+
+    // The clauses of code kept beside the body, which was not read, are
+    // checked as it runs.
+    internal fun checkTheRest() {
+        for at in pledges.keys.sorted() {
+            let p = pledges[at] ?? continue
+            checkPledge(at, clausesOf(p.func, false), p)
+        }
+        pledges = [:]
+        let clauses = clausesOf(func, true)
+        for value in ends.keys.sorted() {
+            let tmp = ends[value] ?? continue
+            checkEnsured(value, tmp, clauses)
+        }
+        ends = [:]
+    }
+
+    // The arguments of a call of `f`, which has a `requires`: each is
+    // computed into a temporary, those left out too, and the statement
+    // that checks the clauses comes after them.
+    internal fun pledge(f: Int, written: Written, inf: Infer, start: Int, end: Int): Written {
+        let params = program.funcs[f].params
+        var items = written.items
+        var places = written.places
+        for i in 0..<params.count {
+            let d = params[i].fallback
+            if d >= 0 and not places.contains(i) {
+                let targs = self.defaultTargs(d, inf)
+                let c = alloc(E_CALL, inf.apply(types, params[i].ty), start, end)
+                c.a = d
+                c.tys = targs
+                items.add(body.exprs.count - 1)
+                places.add(i)
+            }
+        }
+        var locals = params.map { _ -> -1 }
+        var values = params.map { _ -> -1 }
+        for k in 0..<items.count {
+            let i = places[k]
+            if params[i].isInout {
+                continue
+            }
+            let t = ty(items[k])
+            let local = temp(t)
+            inoutPre.add(Stmt(S_LET, local, items[k], -1))
+            locals[i] = local
+            values[i] = items[k]
+            let read = alloc(E_LOCAL, t, start, end)
+            read.a = local
+            items[k] = body.exprs.count - 1
+        }
+        alloc(E_BLOCK, UNIT, start, end)
+        let at = body.exprs.count - 1
+        inoutPre.add(exprStmt(at))
+        pledges[at] = Pledge(f, start, end, locals, values)
+        return Written(items, places)
+    }
+
+    // Checks the clauses at `at`, the statement before the call.
+    internal fun checkPledge(at: Int, clauses: List<Clause>, p: Pledge) {
+        let x = body.exprs[at]
+        var stmts: List<Stmt> = []
+        for c in clauses {
+            stmts.add(clauseCheck(p.func, c, p.locals, -1, x.start, x.end) ?? continue)
+        }
+        body.exprs[at].stmts = stmts
+    }
+
+    // Checks the clauses of the function on its result, where `value` is
+    // computed, keeping its number.
+    internal fun checkEnsured(value: Int, tmp: Int, clauses: List<Clause>) {
+        let old = body.exprs[value]
+        let start = old.start
+        let end = old.end
+        var checks: List<Stmt> = []
+        for c in clauses {
+            checks.add(clauseCheck(func, c, body.params, tmp, start, end) ?? continue)
+        }
+        let tail = alloc(E_LOCAL, old.ty, start, end)
+        tail.a = tmp
+        let tailId = body.exprs.count - 1
+        let whole = Expr(E_BLOCK, old.ty, start, end)
+        whole.stmts = [Stmt(S_LET, tmp, body.exprs.count, -1)]
+        for s in checks {
+            whole.stmts.add(s)
+        }
+        whole.a = tailId
+        body.exprs[value] = whole
+        body.exprs.add(old)
+    }
+
+    // `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
+    fun clauseCheck(
+        f: Int,
+        c: Clause,
+        params: List<Int>,
+        result: Int,
+        start: Int,
+        end: Int,
+    ): Stmt? {
+        var reads: List<Int> = []
+        for n in c.named {
+            let local = if n.param < 0 then result else params[n.param]
+            if local < 0 {
+                return null
+            }
+            reads.add(local)
+        }
+        let test = saidTest(c.said, c.named, reads, start, end)
+        let word = if c.ensures then "ensures" else "requires"
+        var texts: List<String> = []
+        var items: List<Int> = []
+        var before = "`${shortName(f)}` $word `${c.text}`"
+        for k in 0..<c.named.count {
+            before += if k == 0 then ": " else ", "
+            before += "${namedText(f, c.named[k])} is "
+            texts.add(before)
+            items.add(-1)
+            before = ""
+            texts.add("")
+            items.add(readNamed(reads[k], c.named[k].count, start, end))
+        }
+        if before != "" {
+            texts.add(before)
+            items.add(-1)
+        }
+        let message = alloc(E_INTERP, STR, start, end)
+        message.items = items
+        message.texts = texts
+        let messageId = body.exprs.count - 1
+        let check = alloc(E_BUILTIN, UNIT, start, end)
+        check.a = BI_REQUIRE
+        check.items = [test, messageId]
+        return exprStmt(body.exprs.count - 1)
+    }
+
+    internal fun shortName(f: Int): String {
+        let parts = program.funcs[f].name.split(".")
+        return parts[parts.count - 1]
+    }
+
+    // `to`, `xs.count` or `result`.
+    internal fun namedText(f: Int, n: Named): String {
+        let name = if n.param < 0 then "result" else program.funcs[f].params[n.param].name
+        return if n.count then "$name.count" else name
+    }
+
+    fun readNamed(local: Int, count: Bool, start: Int, end: Int): Int {
+        let read = alloc(E_LOCAL, body.locals[local].ty, start, end)
+        read.a = local
+        let id = body.exprs.count - 1
+        return if count then memberOf(id, "count", start, start, end) else id
+    }
+
+    fun saidTest(
+        said: ClauseSaid,
+        named: List<Named>,
+        reads: List<Int>,
+        start: Int,
+        end: Int,
+    ): Int =
+        match said {
+            ClauseSaid.All(a, b)         -> bothTests(0, a, b, named, reads, start, end)
+            ClauseSaid.Any(a, b)         -> bothTests(1, a, b, named, reads, start, end)
+            ClauseSaid.Not(a)            -> {
+                let test = saidTest(a, named, reads, start, end)
+                let no = alloc(E_UNARY, BOOL, start, end)
+                no.b = U_NOT
+                no.a = test
+                body.exprs.count - 1
+            }
+            ClauseSaid.Compare(op, a, b) -> compareSums(op, a, b, named, reads, start, end)
+        }
+
+    fun bothTests(
+        logic: Int,
+        a: ClauseSaid,
+        b: ClauseSaid,
+        named: List<Named>,
+        reads: List<Int>,
+        start: Int,
+        end: Int,
+    ): Int {
+        let first = saidTest(a, named, reads, start, end)
+        let second = saidTest(b, named, reads, start, end)
+        let both = alloc(E_LOGIC, BOOL, start, end)
+        both.c = logic
+        both.a = first
+        both.b = second
+        return body.exprs.count - 1
+    }
+
+    fun clauseNumber(n: Int, t: Type, start: Int, end: Int): Int {
+        let e = alloc(E_LIT, t, start, end)
+        e.lit = Lit(L_INT, n, "")
+        return body.exprs.count - 1
+    }
+
+    fun comparedBy(op: Comparing, a: Int, b: Int, start: Int, end: Int): Int {
+        let e = alloc(E_BINARY, BOOL, start, end)
+        e.c = comparisonOp(op)
+        e.a = a
+        e.b = b
+        return body.exprs.count - 1
+    }
+
+    // Whether a side of a comparison is one place or one constant.
+    fun isPlain(s: Linear): Bool = s.isConstant() or (s.coeffs == [1] and s.k == exact(0))
+
+    // `a op b` in exact integers (32.1): as it stands when each side is a
+    // place or a constant of the same type, else by the sign of `a - b`,
+    // added up in two halves.
+    fun compareSums(
+        op: Comparing,
+        a: Linear,
+        b: Linear,
+        named: List<Named>,
+        reads: List<Int>,
+        start: Int,
+        end: Int,
+    ): Int {
+        let typeAt = { p: Int -> if named[p].count then INT else body.locals[reads[p]].ty }
+        if isPlain(a) and isPlain(b) {
+            let t =
+                if not a.isConstant() then typeAt(a.places[0]) else if not b.isConstant() then typeAt(b.places[0]) else INT
+            let fits = { s: Linear ->
+                if s.isConstant() then typeLeast(t).atMost(s.k) and s.k.atMost(typeMost(t)) else typeAt(s.places[0]) == t
+            }
+            if t.kind == TypeKind.Int and fits(a) and fits(b) {
+                let sides = [a, b].map { s ->
+                    if s.isConstant() then clauseNumber(small(s.k) ?? 0, t, start, end) else readNamed(
+                        reads[s.places[0]],
+                        named[s.places[0]].count,
+                        start,
+                        end,
+                    )
+                }
+                return comparedBy(op, sides[0], sides[1], start, end)
+            }
+        }
+        // The clause was read with room for the difference.
+        let diff = a.minus(b) ?? constantSum(exact(0))
+        var sum = exactCall("__exact", [clauseNumber(small(diff.k) ?? 0, INT, start, end)], start, end)
+        for i in 0..<diff.places.count {
+            let p = diff.places[i]
+            let read = readNamed(reads[p], named[p].count, start, end)
+            let unsigned = isUnsigned64(typeAt(p))
+            var value = read
+            if not unsigned and typeAt(p) != INT {
+                let whole = alloc(E_BUILTIN, INT, start, end)
+                whole.a = BI_CONVERT
+                whole.items = [read]
+                value = body.exprs.count - 1
+            }
+            let by = clauseNumber(diff.coeffs[i], INT, start, end)
+            sum = exactCall(if unsigned then "__exactPlusBits" else "__exactPlus", [sum, by, value], start, end)
+        }
+        let sign = exactCall("__exactSign", [sum], start, end)
+        let zero = clauseNumber(0, INT, start, end)
+        return comparedBy(op, sign, zero, start, end)
+    }
+
+    // A call of a function of the prelude.
+    fun exactCall(name: String, args: List<Int>, start: Int, end: Int): Int {
+        let f = self.preludeFunc(name)
+        if f < 0 {
+            return errorExpr(start, end)
+        }
+        let t = self.retOf(f, start, end) ?? return errorExpr(start, end)
+        let e = alloc(E_CALL, t, start, end)
+        e.a = f
+        e.b = -1
+        e.items = args
+        e.places = List.generate(args.count) { i -> i }
+        return body.exprs.count - 1
+    }
+}

@@ -154,7 +154,7 @@ impl Reader<'_> {
                         let (lo, hi) = (self.whole(&lo)?, self.whole(&hi)?);
                         let last = if open { BinOp::Lt } else { BinOp::Le };
                         let within =
-                            Said::All(vec![Said::Compare(BinOp::Le, lo, it.clone()), Said::Compare(last, it, hi)]);
+                            Said::All(vec![compare(node, BinOp::Le, lo, it.clone())?, compare(node, last, it, hi)?]);
                         Ok(if ops.contains(&NOT_KW) { Said::Not(Box::new(within)) } else { within })
                     }
                     LT | LTEQ | GT | GTEQ | EQ2 | NEQ => {
@@ -166,7 +166,7 @@ impl Reader<'_> {
                             EQ2 => BinOp::Eq,
                             _ => BinOp::Ne,
                         };
-                        Ok(Said::Compare(op, self.whole(&l)?, self.whole(&r)?))
+                        compare(node, op, self.whole(&l)?, self.whole(&r)?)
                     }
                     _ => refuse(format!("`{}` is not a condition", one_line(&node.text().to_string()))),
                 }
@@ -222,7 +222,7 @@ impl Reader<'_> {
                         if !a.sum.terms.is_empty() && self.names_both(&l, &r) {
                             return refuse(format!("`{}` multiplies two places", text()));
                         }
-                        let size = a.size.checked_mul(by.abs()).filter(|s| *s < COEFF_END).ok_or_else(large)?;
+                        let size = a.size.checked_mul(by.checked_abs().filter(|n| *n <= i64::MAX as i128).ok_or_else(large)?).filter(|s| *s < COEFF_END).ok_or_else(large)?;
                         return Ok(Sum { sum: a.sum.times(by).ok_or_else(large)?, size });
                     }
                 };
@@ -295,6 +295,15 @@ impl Reader<'_> {
         });
         Ok(Sum { sum: Linear::place(at), size: 1 })
     }
+}
+
+/// `a op b`, where a check adds up `a - b`, whose constant is an `Int`.
+fn compare(node: &SyntaxNode, op: BinOp, a: Linear, b: Linear) -> Result<Said, Refused> {
+    let fits = a.minus(&b).is_some_and(|d| d.k.unsigned_abs() <= i64::MAX as u128);
+    if !fits {
+        return Err((node.text_range(), "a number of this clause is too large".into(), HELP.into()));
+    }
+    Ok(Said::Compare(op, a, b))
 }
 
 /// The member a `FIELD_EXPR` reads.

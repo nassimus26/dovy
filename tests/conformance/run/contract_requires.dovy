@@ -41,7 +41,7 @@ fun said(what: String, n: Int): Int {
 
 fun failed(block: () -> Unit) {
     match catchFailure(block) {
-        Ok(_) -> print("no failure")
+        Ok(_)  -> print("no failure")
         Err(e) -> print(e.message)
     }
 }

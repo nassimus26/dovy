@@ -23,4 +23,4 @@ listing.dovy
     28  proved   xs: NonEmpty  1 <= xs.count or xs.count <= -1 (line 28)
 1 file: 3 conditions, 3 proved, 0 checked
 $ dovy check listing.dovy --facts nope
-no index, and no value of a type with a condition, in a function called `nope`
+no index, no clause of a function, and no value of a type with a condition, in a function called `nope`

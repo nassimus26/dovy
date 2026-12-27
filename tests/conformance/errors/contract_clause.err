@@ -89,32 +89,39 @@ error: a number of this clause is too large
    |                                 ^^^^^^^^^^^^^^
    |
 help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
-error: `a` is not a condition a clause can state
-  --> contract_clause.dovy:33:33
+error: a number of this clause is too large
+  --> contract_clause.dovy:33:31
    |
-33 | fun plain(a: Int): Int requires a = a
+33 | fun far(a: Int): Int requires a > 3 * 4000000000000000000 = a
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: `a` is not a condition a clause can state
+  --> contract_clause.dovy:35:33
+   |
+35 | fun plain(a: Int): Int requires a = a
    |                                 ^
    |
 help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
 error: `requires` is checked for now only on a top-level function with a body and no annotation
-  --> contract_clause.dovy:38:26
+  --> contract_clause.dovy:40:26
    |
-38 |     fun up(by: Int): Int requires by > 0 = x + by
+40 |     fun up(by: Int): Int requires by > 0 = x + by
    |                          ^^^^^^^^^^^^^^^
    |
 help: write `require(...)` in the body (32.16)
 error: `one` has a `requires`, which a call through a function value does not check yet
-  --> contract_clause.dovy:42:13
+  --> contract_clause.dovy:44:13
    |
-42 |     let f = one
+44 |     let f = one
    |             ^^^
    |
 help: call it in a lambda: `{ ... -> one(...) }`
 error: a local function cannot have a `requires` or an `ensures`
-  --> contract_clause.dovy:43:28
+  --> contract_clause.dovy:45:28
    |
-43 |     fun inner(a: Int): Int requires a > 0 = a
+45 |     fun inner(a: Int): Int requires a > 0 = a
    |                            ^^^^^^^^^^^^^^
    |
 help: declare it at the top level of the file
-error: could not compile `contract_clause`: 17 errors
+error: could not compile `contract_clause`: 18 errors
