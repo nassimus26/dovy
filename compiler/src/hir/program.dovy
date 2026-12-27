@@ -261,6 +261,8 @@ pub class Program {
     pub var conds: List<TypeCond> = []
     pub var paramConds: Map<Int, Int> = [:]
     pub var retConds: Map<Int, Int> = [:]
+    // The `requires` and `ensures` of functions (32.6), in the order written.
+    pub var contracts: Map<Int, List<Clause>> = [:]
     pub var params: List<GenericParam> = []
     pub var lateShared: List<LateShared> = []
     pub var traits: List<TraitDef> = []

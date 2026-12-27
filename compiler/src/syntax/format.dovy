@@ -70,7 +70,9 @@ fun formatWith(text: String, snippet: Bool): Result<String, String> {
 fun verified(input: String, out: String, snippet: Bool): Result<String, String> {
     let again = parseWith(out, snippet)
     if again.errors.count > 0 {
-        return Err("internal formatter error: the result does not parse (${again.errors[0].message}); please report it")
+        return Err(
+            "internal formatter error: the result does not parse (${again.errors[0].message}); please report it",
+        )
     }
     let a = significant(parseWith(input, snippet))
     let b = significant(again)
@@ -530,7 +532,7 @@ fun continues(prev: Item, t: Item, inList: Bool): Bool {
     if inList {
         return prev.kind != Kind.COMMA and prev.kind != Kind.L_PAREN and prev.kind != Kind.L_BRACK and prev.kind != Kind.QUESTION_BRACK and not isComment(prev.kind)
     }
-    return (continuesPreviousLine(t.kind) and t.kind != Kind.R_BRACE) or t.kind == Kind.WHERE_KW or assignOp(prev.kind) or (binaryOp(prev.kind) and prev.parent == Kind.BIN_EXPR) or prev.kind == Kind.DOT or prev.kind == Kind.QUESTION_DOT or prev.kind == Kind.AND_KW or prev.kind == Kind.OR_KW
+    return (continuesPreviousLine(t.kind) and t.kind != Kind.R_BRACE) or t.kind == Kind.WHERE_KW or t.kind == Kind.REQUIRES_KW or t.kind == Kind.ENSURES_KW or assignOp(prev.kind) or (binaryOp(prev.kind) and prev.parent == Kind.BIN_EXPR) or prev.kind == Kind.DOT or prev.kind == Kind.QUESTION_DOT or prev.kind == Kind.AND_KW or prev.kind == Kind.OR_KW
 }
 
 // Whether the list a closer ends takes a trailing comma.

@@ -516,7 +516,7 @@ fn continues(prev: &Item, t: &Item, in_list: bool) -> bool {
         return !matches!(prev.kind, COMMA | L_PAREN | L_BRACK | QUESTION_BRACK) && !is_comment(prev.kind);
     }
     t.kind.continues_previous_line() && t.kind != R_BRACE
-        || t.kind == WHERE_KW
+        || matches!(t.kind, WHERE_KW | REQUIRES_KW | ENSURES_KW)
         || assign_op(prev.kind)
         || (binary_op(prev.kind) && prev.parent == BIN_EXPR)
         || matches!(prev.kind, DOT | QUESTION_DOT | AND_KW | OR_KW)

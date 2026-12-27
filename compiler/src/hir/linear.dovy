@@ -128,22 +128,28 @@ pub fun quotientOf(a: Exact, by: Exact): (Exact, Exact) {
 }
 
 // `form`, a condition over place 0, said of `it`.
-pub fun saidOf(form: Form, it: Linear): Form? {
+pub fun saidOf(form: Form, it: Linear): Form? = saidWith(form, [it])
+
+// `form`, a condition over the places 0, 1 and on, said of `each`.
+pub fun saidWith(form: Form, each: List<Linear>): Form? {
     match form {
         Form.One(i)     -> {
-            let c = if i.coeffs.isEmpty then 0 else i.coeffs[0]
-            let sum = it.times(c) ?? return null
+            var sum = constantSum(exact(0))
+            for k in 0..<i.places.count {
+                let part = each[i.places[k]].times(i.coeffs[k]) ?? return null
+                sum = sum.plus(part) ?? return null
+            }
             return sum.atMost(constantSum(i.k), 0)
         }
-        Form.All(parts) -> { return Form.All(allSaid(parts, it) ?? return null) }
-        Form.Any(parts) -> { return Form.Any(allSaid(parts, it) ?? return null) }
+        Form.All(parts) -> { return Form.All(allSaid(parts, each) ?? return null) }
+        Form.Any(parts) -> { return Form.Any(allSaid(parts, each) ?? return null) }
     }
 }
 
-fun allSaid(parts: List<Form>, it: Linear): List<Form>? {
+fun allSaid(parts: List<Form>, each: List<Linear>): List<Form>? {
     var out: List<Form> = []
     for p in parts {
-        out.add(saidOf(p, it) ?? return null)
+        out.add(saidWith(p, each) ?? return null)
     }
     return out
 }

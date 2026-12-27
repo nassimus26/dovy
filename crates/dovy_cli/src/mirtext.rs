@@ -180,6 +180,9 @@ fn function(out: &mut String, f: &Function) {
             let _ = writeln!(out, "byrefslot {} {}", l.0, slot(r));
         }
     }
+    for l in &f.given {
+        let _ = writeln!(out, "given {}", l.0);
+    }
     for (l, fixed) in &f.fields {
         let _ = writeln!(out, "fields {} {}", l.0, flag(*fixed));
     }

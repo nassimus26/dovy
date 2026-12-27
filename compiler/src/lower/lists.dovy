@@ -1007,6 +1007,21 @@ extend FnLower {
         return true
     }
 
+    // Whether `r` is a variable of this function that no lambda captures
+    // and that none of `exprs` names.
+    internal fun isApart(r: Int, exprs: List<Int>): Bool {
+        if body.exprs[r].kind != E_LOCAL {
+            return false
+        }
+        let root = body.exprs[r].a
+        let rd = body.locals[root]
+        if rd.boxed or rd.isInout or rd.isSelf or cells[root] {
+            return false
+        }
+        let none = Flag(false)
+        return exprs.all { usesOnly(it, root, false, none) }
+    }
+
     // The receiver of `e` when it is `xs[i]` with `xs` a variable of
     // this function that no lambda captures, `i` only computing, and no
     // other argument of the call naming `xs`; -1 otherwise. The callee is
@@ -1419,6 +1434,17 @@ extend FnLower {
             let f = l.field(elem, 1)
             if place != null and f != null {
                 replace(Place(place.deref, place.local, place.offset + f.offset, f.ty), at(params[1]), second)
+            }
+        } else if name == "__exchange" {
+            // Two elements that exist exchanged, each with its references.
+            reserve(slot, lt, 0)
+            let a = elemPlace(current, Operand.Copy(params[0]), elem)
+            let b = elemPlace(current, Operand.Copy(params[1]), elem)
+            if a != null and b != null {
+                let t = temp(a.ty)
+                store(t, at(a))
+                store(a, at(b))
+                store(b, at(t))
             }
         } else if name == "__takeSecond" {
             // The second component moved out, with its reference.

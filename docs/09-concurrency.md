@@ -637,6 +637,7 @@ shared class Cache {
     let entries = Entries()
 
     // Reads no `var` of Cache, so it takes no lock of its own.
+    @Suppress("check-then-act")
     pub fun get(key: String): String {
         let hit = entries.find(key)
         if hit != null {
@@ -665,6 +666,8 @@ fun main() {
 [page for /a, page for /b, page for /a, page for /a]
 page for /b
 ```
+
+Two fibers that ask for the same missing page can both fetch it, and the second one stores it again. Here that costs some time and changes no result, so `@Suppress("check-then-act")` says it is intended. Without it the compiler warns, because the page is looked up in one call and stored in another.
 
 A method that must wait under its lock, for a reason the author has weighed, is marked `@ParksLocked`.
 

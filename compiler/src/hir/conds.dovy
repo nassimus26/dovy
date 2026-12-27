@@ -340,7 +340,7 @@ pub class CondReader(pub tree: Tree) {
     }
 
     // An integer constant: a literal, with its sign.
-    fun number(e: Int): Int? {
+    pub fun number(e: Int): Int? {
         if tree.kinds[e] == Kind.PAREN_EXPR {
             let inner = tree.firstNode(e)
             return if inner >= 0 then number(inner) else null

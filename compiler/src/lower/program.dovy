@@ -394,7 +394,7 @@ extend Lower {
         let named = naming(f, targs)
         let body = recognisedBody(f) ?? bodyOf(f)
         if body == null {
-            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingRecv, makingRet != null), ck.unported[f] ?? "no body")
+            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingGiven, makingRecv, makingRet != null), ck.unported[f] ?? "no body")
         }
         let file = funcFile(f)
         gap = ""
@@ -420,7 +420,7 @@ extend Lower {
             fl.cells.add(x.boxed)
         }
         fl.retTy = tys.subst(def.ret, fl.subst)
-        let func = Function(hexOf(named.name), hexOf(named.symbol + shimSuffix(makingQuiet, makingRecv, makingRet != null)))
+        let func = Function(hexOf(named.name), hexOf(named.symbol + shimSuffix(makingQuiet, makingGiven, makingRecv, makingRet != null)))
         let shimRet = makingRet
         func.ret = mty(shimRet ?? fl.retTy)
         func.blocks.add(Block(null, Loc(0, 0, 0)))
@@ -475,6 +475,9 @@ extend Lower {
         } else if cx.source(f).kind == SOURCE_LAZY_GETTER {
             fl.lazyGetter(f - 1)
         } else if body.root >= 0 and isIntrinsic(body, body.root) and def.owner == list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) {
+            if makingGiven {
+                fl.ownGiven(givenTo(f, targs))
+            }
             fl.listIntrinsic(def.name)
         } else if body.root >= 0 and isIntrinsic(body, body.root) and def.kind == FuncKind.Member and (def.owner == hashTrait or def.owner == showTrait or def.owner == ordTrait) {
             if def.owner == hashTrait {
@@ -509,6 +512,9 @@ extend Lower {
             // may replace.
             fl.forwardToTable(forward, targs[hir.traits[def.owner].generics.count].id)
         } else if body.root >= 0 {
+            if makingGiven {
+                fl.holdGiven(givenTo(f, targs))
+            }
             fl.lowerBody()
             if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and hir.adts[def.owner].shared {
                 fl.holdLock(def.owner)
@@ -518,7 +524,7 @@ extend Lower {
             fl.why = gap
         }
         if fl.why != "" {
-            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingRecv, makingRet != null), fl.why)
+            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingGiven, makingRecv, makingRet != null), fl.why)
         }
         fl.finish()
         return func
@@ -527,8 +533,8 @@ extend Lower {
 
 // What follows the symbol of a version of a function made for a table
 // or for a call that drops the result.
-internal fun shimSuffix(quiet: Bool, recv: Bool, ret: Bool): String =
-    if recv and ret then "\$boxed\$dyn" else if recv then "\$boxed" else if ret then "\$dyn" else if quiet then "\$quiet" else ""
+internal fun shimSuffix(quiet: Bool, given: Bool, recv: Bool, ret: Bool): String =
+    if recv and ret then "\$boxed\$dyn" else if recv then "\$boxed" else if ret then "\$dyn" else if quiet then "\$quiet" else if given then "\$given" else ""
 
 internal value Target2(pub name: String, pub symbol: String)
 
@@ -982,7 +988,8 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         let library = src.file >= 0 and src.file != l.preludeFile and loweredOnUse(cx.pkgName(cx.pkgOf(src.file)))
         let lazy = library and f != l.hir.entry
         if def.generics.count == 0 and src.file != l.preludeFile and not cx.isForeign(f) and not rawCtor and not lazy {
-            l.funcId(f, [])
+            // As its calls want it: a constructor is in no table.
+            _ = if l.givenTo(f, []).isEmpty then l.funcId(f, []) else l.givenId(f, [])
         }
         f += 1
     }
@@ -1003,17 +1010,19 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             // leaves the others to be compared.
             var made: List<Function> = []
             l.makingQuiet = work.quiet
+            l.makingGiven = work.given
             l.makingRecv = work.recv
             l.makingRet = work.ret
             let failed = catchFailure { made.add(l.lowerFn(work.func, work.targs)) }
             l.makingQuiet = false
+            l.makingGiven = false
             l.makingRecv = false
             l.makingRet = null
             match failed {
                 Ok(_) -> l.program.functions.add(made[0])
                 Err(failure) -> {
                     let named = l.naming(work.func, work.targs)
-                    l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol + shimSuffix(work.quiet, work.recv, work.ret != null))))
+                    l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol + shimSuffix(work.quiet, work.given, work.recv, work.ret != null))))
                 }
             }
         } else if work.kind == WORK_LAMBDA {

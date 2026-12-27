@@ -64,14 +64,23 @@ pub value Params(
     pub evalMetric: String = "",
     pub extra: Map<String, String> = [:],
 ) {
+    // `num_class` is first, since XGBoost 3.5 refuses a `multi:` objective
+    // before it.
     pub fun toMap(): Map<String, dyn> {
-        var m: Map<String, dyn> = [
+        var m: Map<String, dyn> = [:]
+        let classes = extra["num_class"]
+        if classes != null {
+            m["num_class"] = classes
+        } else if numClass > 0 {
+            m["num_class"] = numClass
+        }
+        let common: Map<String, dyn> = [
             "objective": objective, "max_depth": maxDepth, "eta": eta, "subsample": subsample,
             "colsample_bytree": colsampleByTree, "min_child_weight": minChildWeight, "lambda": lambda,
             "alpha": alpha, "tree_method": treeMethod, "seed": seed,
         ]
-        if numClass > 0 {
-            m["num_class"] = numClass
+        for (k, v) in common.entries {
+            m[k] = v
         }
         if not evalMetric.isEmpty {
             m["eval_metric"] = evalMetric

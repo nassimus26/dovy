@@ -373,10 +373,11 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     pub mut fun swap(i: Int, j: Int) {
         require(i >= 0 and i < count, "index $i is out of range for a list of $count")
         require(j >= 0 and j < count, "index $j is out of range for a list of $count")
-        let held = get(i)
-        set(i, get(j))
-        set(j, held)
+        __exchange(i, j)
     }
+
+    // Exchanges two elements that exist, counting neither.
+    mut fun __exchange(i: Int, j: Int): Unit = intrinsic()
 
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
     pub override mut fun removeAt(index: Int): T {
@@ -2820,16 +2821,21 @@ pub value Map<K: Hash, V>(
         slots = table
     }
 
-    // Drops the removed entries.
+    // Drops the removed entries. The others are exchanged into place, so
+    // that none is copied.
     mut fun compact() {
-        var kept: List<(K, V)> = []
-        kept.reserve(live)
+        var kept = 0
         for i in 0..<pairs.count {
             if isLive(i) {
-                kept.add(pairs[i])
+                if kept < i {
+                    pairs.swap(kept, i)
+                }
+                kept += 1
             }
         }
-        pairs = kept
+        while pairs.count > kept {
+            _ = pairs.removeLast()
+        }
         entryLive = []
     }
 
@@ -5645,6 +5651,24 @@ fun __saturate_i64(n: Int): i64 = n
 
 fun __wrap_u64(n: Int): u64 = u64(n & 0x7FFF_FFFF_FFFF_FFFF) | (u64((n >> 63) & 1) << 63)
 fun __saturate_u64(n: Int): u64 = if n < 0 { 0 } else { u64(n) }
+
+// An exact sum of integers, `hi * 2^32 + lo`: what a check of a `requires`
+// or an `ensures` adds up when a clause compares sums (32.1), so that it
+// never overflows. The coefficients `c` of a sum add up to less than 2^30.
+value __Exact(hi: Int, lo: Int)
+
+fun __exact(n: Int): __Exact = __Exact(n >> 32, n & 0xFFFF_FFFF)
+
+// `s + c * n`.
+fun __exactPlus(s: __Exact, c: Int, n: Int): __Exact = __exactSum(s.hi + c * (n >> 32), s.lo + c * (n & 0xFFFF_FFFF))
+fun __exactPlusBits(s: __Exact, c: Int, n: u64): __Exact =
+    __exactSum(s.hi + c * Int(n >> 32), s.lo + c * Int(n & 0xFFFF_FFFF))
+
+// `lo` back between 0 and 2^32.
+fun __exactSum(hi: Int, lo: Int): __Exact = __Exact(hi + (lo >> 32), lo & 0xFFFF_FFFF)
+
+// -1, 0 or 1, as the sum is below, at or above zero.
+fun __exactSign(s: __Exact): Int = if s.hi < 0 { -1 } else if s.hi == 0 and s.lo == 0 { 0 } else { 1 }
 
 // Integer arithmetic that says what happens past the ends of the type
 // (2.2): the operators fail on overflow; these wrap around, give null or
