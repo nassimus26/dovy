@@ -167,15 +167,16 @@ fn stops_at(name: &str, program: &str, whole: &str, before: &str, what: &str) {
 }
 
 #[test]
-fn a_file_ends_the_recording_and_the_replay_stops_there() {
-    let program = "import fs
+fn a_foreign_call_ends_the_recording_and_the_replay_stops_there() {
+    let program = "@Foreign(\"abs\")
+unsafe fun cAbs(n: c.Int): c.Int
 
 fun main() {
     print(\"clock ${__monotonicNanos() > 0}\")
-    print(\"read ${fs.readText(\"t.dovy\").isOk()}\")
+    print(\"abs ${unsafe { cAbs(-3) }}\")
 }
 ";
-    stops_at("file", program, "clock true\nread true\n", "clock true\n", "an operation on a file (fs)");
+    stops_at("foreign", program, "clock true\nabs 3\n", "clock true\n", "a foreign call");
 }
 
 #[test]
