@@ -948,7 +948,12 @@ impl Cx {
                 cond.text = format!("{} and {}", first.text, cond.text);
             }
         }
-        if cond.set.is_empty() {
+        // What the base type can hold: `i8 where it > 200` has no value either.
+        let reach = match (subject, t) {
+            (Subject::It, Ty::Int(int)) => crate::conds::Set::between(int.min(), int.max()),
+            _ => crate::conds::Set::between(0, crate::conds::MOST),
+        };
+        if cond.set.intersect(&reach).is_empty() {
             self.error(
                 file,
                 expr.text_range(),
@@ -1135,11 +1140,7 @@ impl Cx {
                                     file,
                                     node.text_range(),
                                     format!("`{name}` has a condition, which is not checked here yet"),
-                                    Some(
-                                        "for now a type with a condition is the whole type of a parameter or of the \
-                                         result of a top-level function, or of a `let` that is given its value (32.16)"
-                                            .into(),
-                                    ),
+                                    Some(crate::conds::UNCHECKED.into()),
                                 );
                             }
                         }
@@ -4006,8 +4007,13 @@ pub(crate) fn fun_signature(
     let (mut param_conds, mut ret_cond) = (Vec::new(), None);
     // A condition is checked at the calls of a function the caller names:
     // a top-level function with a body. A method, an operator, a member of
-    // a trait or a `@Foreign` function is reached in other ways (32.16).
-    let conditioned = kind == FuncKind::Free && fun.body().is_some() && !crate::foreign::is_foreign_decl(decl);
+    // a trait or a `@Foreign` function is reached in other ways, and so is
+    // `main` and a function with an annotation, which the compiler may
+    // call itself: a route, a test, an export to C (32.16).
+    let conditioned = kind == FuncKind::Free
+        && fun.body().is_some()
+        && name != "main"
+        && !decl.children().any(|n| n.kind() == ANNOTATION);
     let outer_some = cx.some_params.replace(Vec::new());
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
