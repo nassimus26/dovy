@@ -1108,10 +1108,7 @@ fn a_test_whose_answer_is_known_is_shown() {
     c.open(&doc, KNOWN_TESTS);
     c.diagnostics("tests whose answer is known", &doc);
     let text = format!("// Ports.\n\n{}", KNOWN_TESTS.replace("port > 0", "port > 1"));
-    c.notify(
-        "textDocument/didChange",
-        json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": text }] }),
-    );
+    c.change(&doc, 2, &text);
     c.diagnostics("the same after an edit", &doc);
     c.finish();
 }
