@@ -543,7 +543,7 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | `dovy check --facts` (32.12) | Every condition of a program | Built for the conditions of types and for the indexes of lists (`check/flow.rs`, `facts_report.rs`), without `--json`. An index it proves keeps its check until the removal of 32.10 is built | The same (`check/flow.dovy`, `check/factsreport.dovy`) |
 | The rest of this chapter: the other conditions of 32.1, facts about fields and strings, `requires`, `ensures`, opaque conditions, the removal of proved checks, `unproved-condition` | This chapter | Not built | Not built |
 
-**Status:** conditions on a type alias and the facts that prove them are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
+**Status:** conditions on a type alias, their tests, the facts that prove them and their listing are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
 
 ## 32.17 What it costs to compile
 
