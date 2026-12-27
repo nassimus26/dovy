@@ -11,47 +11,99 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of every program: 2026-12-27, 18:30 Paris time, on `841a63d1c` (main) with `dovy`, and at 18:25 on `eeb364108` with both compilers. The commits named are those on which each bug was seen.
+Last run of every program: 2026-12-27, 18:45 Paris time, on `841a63d1c` (main), with both compilers. The commits named are those on which each bug was seen.
 
 # Still there
 
 | # | Bug | How serious | Area |
 |---|---|---|---|
-| 1 | An arm that names a condition misses large numbers that meet it | High | facts (32.2, 32.16) |
-| 2 | An object lock is held while `show()`, a `lazy let` or `close()` parks | High | effects and locks (11.6, 34) |
-| 3 | `@NoSuspend` accepts a function whose `show()` parks | High | effects (11.6, 34) |
-| 4 | `@NoSuspend` accepts reading a `lazy let` whose initializer parks | High | effects (11.6, 34) |
-| 5 | `@NoSuspend` accepts letting go of an object whose `close()` parks | High | effects (11.6, 34) |
-| 6 | `@NoAlloc` accepts letting go of an object whose `close()` allocates | High | effects (11.6, 34) |
-| 7 | `dovy check --compatibility` accepts a trait method that lost its default body | High | compatibility (33.5) |
-| 8 | The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point | Medium | cancellation (11.4) |
-| 9 | `@NoAlloc` refuses a function that must check a condition | Medium | facts and effects (32.1, 11.6) |
-| 10 | `x is NonEmpty<Int>` does not parse | Medium | facts (32.2) |
-| 11 | A mark before the function type that a function gives does not parse | Medium | effects in function types (34.2) |
-| 12 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
-| 13 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
-| 14 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
-| 15 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
-| 16 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
-| 17 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
-| 18 | The two compilers print different `--costs` for a value that is shown | Low | costs (33.1) |
-| 19 | `dovyc` marks too much code in the error of a call that parks under a lock | Low | effects and locks (11.6) |
+| 1 | In a lambda, the check of a `requires` on an `inout` parameter reads 0 in place of the variable | Critical | facts (32.6) |
+| 2 | An arm that names a condition misses large numbers that meet it | High | facts (32.2, 32.16) |
+| 3 | An object lock is held while `show()`, a `lazy let` or `close()` parks | High | effects and locks (11.6, 34) |
+| 4 | `@NoSuspend` accepts a function whose `show()` parks | High | effects (11.6, 34) |
+| 5 | `@NoSuspend` accepts reading a `lazy let` whose initializer parks | High | effects (11.6, 34) |
+| 6 | `@NoSuspend` accepts letting go of an object whose `close()` parks | High | effects (11.6, 34) |
+| 7 | `@NoAlloc` accepts letting go of an object whose `close()` allocates | High | effects (11.6, 34) |
+| 8 | `dovy check --compatibility` accepts a trait method that lost its default body | High | compatibility (33.5) |
+| 9 | The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point | Medium | cancellation (11.4) |
+| 10 | `@NoAlloc` refuses a function that must check a condition | Medium | facts and effects (32.1, 11.6) |
+| 11 | `x is NonEmpty<Int>` does not parse | Medium | facts (32.2) |
+| 12 | A mark before the function type that a function gives does not parse | Medium | effects in function types (34.2) |
+| 13 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
+| 14 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
+| 15 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
+| 16 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
+| 17 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
+| 18 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
+| 19 | The two compilers print different `--costs` for a value that is shown | Low | costs (33.1) |
+| 20 | `dovyc` marks too much code in the error of a call that parks under a lock | Low | effects and locks (11.6) |
 
 # Fixed on main since they were found
 
 | # | Bug | How serious | Area | Fixed by |
 |---|---|---|---|---|
-| 20 | In a loop, a call with a `requires` and an `ensures` proves a false fact | Critical | facts (32.6, 32.9) | `c90ee5071` |
-| 21 | An `ensures` of a function that gives no value is never checked, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
-| 22 | An `ensures` is not checked where `?` leaves the function, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
-| 23 | A recorded run holds the hidden settings of the `.env` file in clear | High | recorded runs (33.4) | `ae8c63e75` |
-| 24 | `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording | High | recorded runs and configuration (33.4, 24.3) | `ae8c63e75` |
-| 25 | A recorded run holds a `${env:...}` in an entry of a `@Hidden` map | High | recorded runs (33.4) | `ae8c63e75` |
-| 26 | The error of a hidden setting shows its value | Medium | configuration (24.3) | `ae8c63e75` |
+| 21 | In a loop, a call with a `requires` and an `ensures` proves a false fact | Critical | facts (32.6, 32.9) | `c90ee5071` |
+| 22 | An `ensures` of a function that gives no value is never checked, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
+| 23 | An `ensures` is not checked where `?` leaves the function, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
+| 24 | A recorded run holds the hidden settings of the `.env` file in clear | High | recorded runs (33.4) | `ae8c63e75` |
+| 25 | `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording | High | recorded runs and configuration (33.4, 24.3) | `ae8c63e75` |
+| 26 | A recorded run holds a `${env:...}` in an entry of a `@Hidden` map | High | recorded runs (33.4) | `ae8c63e75` |
+| 27 | The error of a hidden setting shows its value | Medium | configuration (24.3) | `ae8c63e75` |
 
 Also fixed: `@NoCount` refused a function that makes a map and returns it, `[:]` and `Map()` alike, on `566bebc37` ([bughunt/no_count_map_made.dovy](bughunt/no_count_map_made.dovy)); it runs on `eeb364108`.
 
-## 1. An arm that names a condition misses large numbers that meet it
+## 1. In a lambda, the check of a `requires` on an `inout` parameter reads 0 in place of the variable
+
+**How serious:** Critical. A right call fails, and a call that breaks the `requires` runs. New with the clauses about `inout` parameters. **Commit:** `841a63d1c`. **Compilers:** both, dev and release.
+
+[bughunt/requires_inout_in_lambda.dovy](bughunt/requires_inout_in_lambda.dovy):
+
+```kotlin
+// 32.6: in a lambda, the check of a `requires` that names an `inout`
+// parameter reads 0 in place of the variable.
+fun lower(n: inout Int, by: Int)
+    requires n >= by
+{
+    print("  lower: n is $n, by is $by")
+    n -= by
+}
+
+fun differ(n: inout Int, from: Int)
+    requires n != from
+{
+    print("  differ: n is $n, from is $from")
+}
+
+fun attempt(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(n) -> print("Ok($n)")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    attempt {
+        var n = "5".toInt() ?? 0
+        lower(&n, 2)
+        n
+    }
+    attempt {
+        var n = "5".toInt() ?? 0
+        differ(&n, 5)
+        n
+    }
+}
+```
+
+**Command:** `dovy run bughunt/requires_inout_in_lambda.dovy`
+
+**Expected:** `  lower: n is 5, by is 2` and `Ok(3)`, then the failure ``` `differ` requires `n != from`: n is 5, from is 5 ```. The same calls outside a lambda give this.
+
+**Real:** the failure ``` `lower` requires `n >= by`: n is 0, by is 2 ```, then `  differ: n is 5, from is 5` and `Ok(5)`. `dovy check --facts` lists both as checked. With an `inout` list, `xs.count` reads 0 as well.
+
+**Where:** `check_pledge` (`crates/dovy_hir/src/check/contract.rs`) makes the temporary that holds the variable once the whole body is read, so its number is outside those of the lambda (`locals` of `ExprKind::Lambda`). `Ask.tmp` in `check/known.rs` is made with the locals of the lambda for this reason.
+
+## 2. An arm that names a condition misses large numbers that meet it
 
 **How serious:** High. A wrong result, with no error, for an `Int` below -2^62 or a `u64` above 2^62, such as a hash. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -104,7 +156,7 @@ fun main() {
 
 **Where:** an open end of a condition is held as -2^62 or 2^62 (`LEAST` and `MOST` in `crates/dovy_hir/src/conds.rs`). `is` leaves an open end out of its test (`test_of`); the arm is made a range with these two numbers as its ends.
 
-## 2. An object lock is held while `show()`, a `lazy let` or `close()` parks
+## 3. An object lock is held while `show()`, a `lazy let` or `close()` parks
 
 **How serious:** High. The proof that rules out this kind of deadlock at compile time has three holes. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -158,7 +210,7 @@ fun main() {
 
 **Where:** the parking analysis (`crates/dovy_hir/src/effects.rs`, `compiler/src/check/effects.dovy`) walks the checked program, where these three calls are not written. `@NoAlloc` and `@NoFail` read the lowered program and do see `show()` and the `lazy let`.
 
-## 3. `@NoSuspend` accepts a function whose `show()` parks
+## 4. `@NoSuspend` accepts a function whose `show()` parks
 
 **How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -188,7 +240,7 @@ fun main() {
 
 **Real:** accepted; it prints `slow` after parking. `dovy check --effects text` says `never parks`, and two lines below `may fail: text → Slow.show → sleep → ...`. The same with `print(q)`, `xs.join(",")`, `xs.show()` on a `List<Slow>`, a `value` with a `Slow` field, `any Show`, and a lambda given to a `@NoSuspend () -> String`.
 
-## 4. `@NoSuspend` accepts reading a `lazy let` whose initializer parks
+## 5. `@NoSuspend` accepts reading a `lazy let` whose initializer parks
 
 **How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -218,7 +270,7 @@ fun main() {
 
 **Real:** accepted; it prints `3` after parking. `dovy check --effects limit` says `never parks`.
 
-## 5. `@NoSuspend` accepts letting go of an object whose `close()` parks
+## 6. `@NoSuspend` accepts letting go of an object whose `close()` parks
 
 **How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -258,7 +310,7 @@ fun main() {
 
 **Real:** accepted; both functions park in `close()`.
 
-## 6. `@NoAlloc` accepts letting go of an object whose `close()` allocates
+## 7. `@NoAlloc` accepts letting go of an object whose `close()` allocates
 
 **How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -299,7 +351,7 @@ fun main() {
 
 **Real:** accepted. The program prints `closed 1 400` and `allocated true`: the runtime counted new blocks during `drop`. `dovy check --effects drop` says `never allocates`.
 
-## 7. `dovy check --compatibility` accepts a trait method that lost its default body
+## 8. `dovy check --compatibility` accepts a trait method that lost its default body
 
 **How serious:** High. A breaking change is reported as none, so `dovy release` lets it out in a minor version. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -334,7 +386,7 @@ cat src/lib.dovy
 
 **Real:** `no breaking change since v1.0.0`.
 
-## 8. The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point
+## 9. The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point
 
 **How serious:** Medium. The warning is missing in the case the chapter names. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -382,7 +434,7 @@ fun main() {
 
 **Where:** `crates/dovy_hir/src/lints.rs`, in the calls of `Meets::ways`: `to.iter().all(...)`, where one implementation is enough.
 
-## 9. `@NoAlloc` refuses a function that must check a condition
+## 10. `@NoAlloc` refuses a function that must check a condition
 
 **How serious:** Medium. `@NoAlloc` code cannot call a function with a condition or a `requires` unless the condition is proved. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -409,7 +461,7 @@ fun main() {
 
 **Real:** ``` `send` is `@NoAlloc`, but may allocate: send → a new string ```: the text of the failure. The same for a call of a function with `requires n > 0`.
 
-## 10. `x is NonEmpty<Int>` does not parse
+## 11. `x is NonEmpty<Int>` does not parse
 
 **How serious:** Medium. The type of the chapter's own examples cannot be tested. `x is Box<Int>`, without a condition, does not parse either. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -434,7 +486,7 @@ fun main() {
 
 **Real:** `comparisons do not chain; combine them with `and``. `xs as? NonEmpty<Int>` works, and so does `is` with an alias that has no parameter.
 
-## 11. A mark before the function type that a function gives does not parse
+## 12. A mark before the function type that a function gives does not parse
 
 **How serious:** Medium. A valid program is refused, with five messages that name something else. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -460,7 +512,7 @@ fun main() {
 
 **Where:** an annotation after the `:` of a result is read as a constraint of the result (24.1).
 
-## 12. A program with a `compare` or a `hash` that parks does not compile
+## 13. A program with a `compare` or a `hash` that parks does not compile
 
 **How serious:** Medium. A valid program is refused, with an error in a file the user does not have. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -506,7 +558,7 @@ fun main() {
 
 **Where:** a call of a bound's method counts every implementation in the program, also in the prelude's own shared classes, whose type arguments are known.
 
-## 13. `f(a < b)` does not parse when the next statement has a `>` before a `(`
+## 14. `f(a < b)` does not parse when the next statement has a `>` before a `(`
 
 **How serious:** Medium. Found while testing facts; not new in 0.6. A valid program is refused, with a message that names something else. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -531,7 +583,7 @@ fun main() {
 
 **Where:** the search for the matching `>` goes past the closing `)` and the end of the statement.
 
-## 14. A condition in code that cannot run is refused as "never", with an empty reason
+## 15. A condition in code that cannot run is refused as "never", with an empty reason
 
 **How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -567,7 +619,7 @@ fun main() {
 
 **Where:** the goal has 4 cases and the pattern 3, which passes the limit of 8 cases, so the goal is "not proved"; then its contrary, asked in two parts, is proved from the same contradiction. The contradiction should be looked for before a value is called impossible.
 
-## 15. `@NoCount` refuses `xs[i] = v` of an object made there
+## 16. `@NoCount` refuses `xs[i] = v` of an object made there
 
 **How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -597,7 +649,7 @@ fun main() {
 
 **Real:** ``` `put` is `@NoCount`, but must count a reference: put → List.set<Node> → it keeps a reference that something else still holds (<prelude>:170) ```. `dovy check --costs put --counts` lists no count for `put`.
 
-## 16. `@NoCount` refuses `?` on a `Result` that a call gave
+## 17. `@NoCount` refuses `?` on a `Result` that a call gave
 
 **How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -633,7 +685,7 @@ fun main() {
 
 **Real:** ``` `read` is `@NoCount`, but must count a reference: it keeps `this value`, which something else still holds ```. Nothing else holds it, and the name is not one of the program.
 
-## 17. `@NoCount` refuses to read through an element of a map
+## 18. `@NoCount` refuses to read through an element of a map
 
 **How serious:** Low. Refused although only a list's element would be accepted, and not among the cases the chapter lists as refused. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -662,7 +714,7 @@ fun main() {
 
 **Real:** ``` `ofMap` is `@NoCount`, but must count a reference: ofMap → Map.get<Int, Node> → it keeps `this value`, which something else still holds (<prelude>:2573) ```. `ofList` is accepted.
 
-## 18. The two compilers print different `--costs` for a value that is shown
+## 19. The two compilers print different `--costs` for a value that is shown
 
 **How serious:** Low. A report of a tool; no program is accepted or refused on it. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
 
@@ -695,7 +747,7 @@ fun main() {
 
 **Real:** `dovyc` prints these four; `dovy` prints none of them, and leaves lines 12 and 14 out. For a class with its own `show`, lines 15 and 16, both say `see Named.show`.
 
-## 19. `dovyc` marks too much code in the error of a call that parks under a lock
+## 20. `dovyc` marks too much code in the error of a call that parks under a lock
 
 **How serious:** Low. The message and the line are right; an editor underlines more than the call. **Commit:** `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** `dovyc` only.
 
@@ -724,7 +776,7 @@ fun main() {
 
 **Real:** `slow(n) ?? 0` marked.
 
-## 20. In a loop, a call with a `requires` and an `ensures` proves a false fact
+## 21. In a loop, a call with a `requires` and an `ensures` proves a false fact
 
 **How serious:** Critical. A condition is reported as proved, its check is gone, and a value that breaks it runs through the program. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `c90ee5071`. **Compilers:** both, dev and release.
 
@@ -764,7 +816,7 @@ fun main() {
 
 **Where:** `crates/dovy_hir/src/check/flow.rs`, `pledged`. The body of a loop is read more than once, and the numbers of its places are given again each time. The argument `number("7")` is no sum of places, so the first reading gives its temporary a place in `temps`; the last reading finds the temporary there (`if !self.temps.contains_key(&l)`) and keeps the old number, which is now the number of the result.
 
-## 21. An `ensures` of a function that gives no value is never checked, and callers believe it
+## 22. An `ensures` of a function that gives no value is never checked, and callers believe it
 
 **How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `0ab53530e`. **Compilers:** both, dev and release.
 
@@ -798,7 +850,7 @@ fun main() {
 
 **Where:** `hold_result` (`check/known.rs`) notes the check on the value of the body or of a `return`, and there is none here.
 
-## 22. An `ensures` is not checked where `?` leaves the function, and callers believe it
+## 23. An `ensures` is not checked where `?` leaves the function, and callers believe it
 
 **How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `0ab53530e`. **Compilers:** both, dev and release.
 
@@ -833,7 +885,7 @@ fun main() {
 
 **Real:** it prints `Err(no number in a)` and `a Positive: 0`.
 
-## 23. A recorded run holds the hidden settings of the `.env` file in clear
+## 24. A recorded run holds the hidden settings of the `.env` file in clear
 
 **How serious:** High. A secret that the chapter promises to leave out is in the recording, in a program as the guide writes them, with one configuration type for each part. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `ae8c63e75`. **Compilers:** both, dev and release.
 
@@ -880,7 +932,7 @@ rm -f .env t.dovytrace t.dovytrace.key
 
 **Where:** `gatherKeys` in `std/config/config.dovy` reads `.env` as a secret only when the type being loaded has a hidden setting itself. The load of `Server` has none.
 
-## 24. `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording
+## 25. `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording
 
 **How serious:** High. A password is printed by `--config-explain`, which programs run in production. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `ae8c63e75`. **Compilers:** both, dev and release.
 
@@ -935,7 +987,7 @@ rm -f t.dovytrace t.dovytrace.key
 
 **Where:** `keys` in `std/config/config.dovy` does not hand `hidden` on to the settings inside.
 
-## 25. A recorded run holds a `${env:...}` in an entry of a `@Hidden` map
+## 26. A recorded run holds a `${env:...}` in an entry of a `@Hidden` map
 
 **How serious:** High. A secret that the chapter promises to leave out is in the recording. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `ae8c63e75`. **Compilers:** both, dev and release.
 
@@ -991,7 +1043,7 @@ rm -f t.dovytrace t.dovytrace.key
 
 **Where:** `hides` in `std/config/config.dovy` looks for the exact path, `keys.a`, among the hidden ones, where only `keys` is.
 
-## 26. The error of a hidden setting shows its value
+## 27. The error of a hidden setting shows its value
 
 **How serious:** Medium. Found while testing recordings. The value goes to the log of any program that prints the error. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `ae8c63e75`. **Compilers:** both, dev and release.
 
@@ -1023,8 +1075,14 @@ fun main() {
 
 ## Tried, with no bug found
 
-- Facts: about 640 programs of 14 random functions each (loops, labels, `match`, divisions, `inout`, lambdas, lists), about 200 of them with contracts outside loops, where each value of a type with a condition was tested again at run time. No false proof besides the ones above; on about 60 of them `dovy` and `dovyc` were compared, and gave the same listing and the same output.
+- Facts: about 1,400 programs of 14 random functions each (loops, labels, `match`, divisions, `inout`, lambdas, lists, on `Int` and on `i8`), about 250 of them with `requires`, `ensures` and `old(...)` in loops too, where each value of a type with a condition and each `requires` was tested again at run time. No false proof besides the ones above; on about 60 of them `dovy` and `dovyc` were compared, and gave the same listing and the same output.
 - `@NoFail`: about 45 functions that can fail, each in another way. All refused, but for a stack overflow, which 11.6 does not count.
 - Marks on function types: every way to store, pass or give back a function that breaks the mark was refused.
 - Recordings: programs with eight fibers over the thread-safe collections, `select`, timeouts, `race`, file and process operations, in dev and release builds. Each replay gave the same lines and the same status.
 - Transactions: a timeout with a swallowed cancellation, in a joined call, inside another timeout, around a task; and 1,200 transactions of 8 fibers on an embedded Dovy-DB, with phantoms, write skews and lost updates. No level was weaker than asked.
+
+## Next
+
+- The random programs with contracts of methods and traits, and with `dovyc` for `old(...)`.
+- `@NoCopy` and `--costs` of maps and strings; `@Live` once it is on main.
+- PostgreSQL and MySQL for isolation and timeout: only Dovy-DB, SQLite and the database in memory were tried.

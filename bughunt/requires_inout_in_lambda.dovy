@@ -1,0 +1,34 @@
+// 32.6: in a lambda, the check of a `requires` that names an `inout`
+// parameter reads 0 in place of the variable.
+fun lower(n: inout Int, by: Int)
+    requires n >= by
+{
+    print("  lower: n is $n, by is $by")
+    n -= by
+}
+
+fun differ(n: inout Int, from: Int)
+    requires n != from
+{
+    print("  differ: n is $n, from is $from")
+}
+
+fun attempt(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(n) -> print("Ok($n)")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    attempt {
+        var n = "5".toInt() ?? 0
+        lower(&n, 2)
+        n
+    }
+    attempt {
+        var n = "5".toInt() ?? 0
+        differ(&n, 5)
+        n
+    }
+}
