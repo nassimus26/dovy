@@ -422,9 +422,10 @@ fn place(file: &[u8], line: u64, out: &mut Text) {
     }
 }
 
-/// How long the stacks of running fibers are waited for, in nanoseconds: a
-/// carrier the system does not run now answers no signal.
-const PATIENCE: u64 = 20_000_000;
+/// How long the stacks of running fibers are waited for at most, in
+/// nanoseconds: a carrier answers its signal once the system runs it, which
+/// a busy machine may do tens of milliseconds later.
+const PATIENCE: u64 = 200_000_000;
 
 /// The stack of every fiber, as a failure prints one.
 pub(crate) fn stacks(out: &mut Text) {

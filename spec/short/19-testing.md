@@ -102,6 +102,8 @@ Dovy tries many random values. When one breaks the rule, it finds the simplest o
 | `dovy test --release` | The same, on the fast build |
 | `dovy test --fail-fast` | Until the first failure |
 
+A test may take 60 seconds. `@Timeout(d)` changes that for one test, and `[test] timeout` in `dovy.toml` for the project. One that does not stop is ended, and the tests it interrupted run again.
+
 ## 19.14
 
 A test can also check what the code costs: its time, and its memory.

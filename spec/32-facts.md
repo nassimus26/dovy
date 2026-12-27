@@ -66,7 +66,7 @@ Everything else is refused in a condition, with an error at the condition that n
 
 ## 32.2 Types with a condition
 
-```kotlin dovy design
+```kotlin dovy
 type Port = Int where 1 <= it and it <= 65535
 type Percent = Int where it in 0..100
 type Probability = f64 where 0.0 <= it and it <= 1.0
@@ -93,7 +93,7 @@ type Name = String where it.byteCount in 1..200
   - *A broken condition of a type is never noted and passed over.* Inside `validation.collecting`, where a broken constraint is noted so that every violation is reported, a value with a field whose type's condition is broken is not built. The violation is noted and the constructor call does not return: control leaves to the end of the decoder's field being read, or of the block when the program called the constructor itself, as a failure caught there would. The decoder goes on reading the other fields to report theirs, and no value is made: `T.checked` and a decoder give their `Err`, and `validation.decoded` gives the violations without a value. No `Port` holding 0 exists, even for a moment.
   - *The annotations of 24.1 give no fact.* `@Range`, `@NotEmpty` and the others stay checks made where a value is built or changed. A value they reject can still exist as an ordinary value of its type, inside `validation.collecting`, returned by `validation.decoded`, in a field whose type names a type parameter, or in a group that was not run, and a function that takes that type cannot know how its argument was made. So reading a field with `@NotEmpty` says nothing about its count; a field of type `NonEmpty<Int>` does. A rule a program relies on is a type.
 
-```kotlin dovy design
+```kotlin dovy
 var port: Port = 8080
 port = next                      // proved, or checked before the write
 reset(&port)                     // error when `reset` takes an `inout Int`: it could store 0
@@ -134,14 +134,14 @@ A fact is in force from the point that establishes it to the end of the scope of
 | `while c { }` | `c` in the body; `not c` after a loop that has no `break` |
 | `for i in a..<b`, `for i in a..b` | `a <= i and i < b`, or `i <= b`, where the ends are two new places that hold the values of `a` and `b` on entry: a body that changes `b` does not change them |
 | `for i in xs.indices` | `0 <= i and i < xs.count`, while `xs` is unchanged |
-| `match` | In each arm, what its pattern says: a literal, a range (`in 1..9`), an enum case, a type, `null`, and its guard. A later arm also knows that the earlier arms without a guard did not match |
+| `match` | In each arm, what its pattern says: a literal, a range (`1..9`), an enum case, a type, `null`, and its guard. A later arm also knows that the earlier arms without a guard did not match |
 | `require(c)`, `assert c` | `c`, from the next statement on. `check(c, ...)` of 24.1 gives none: where violations are collected it notes the failure and goes on |
 | A conversion | After `u16(x)`, `x in 0..65535`, and the result equals `x` |
 | A call | The callee's `ensures` (32.6), and its result type's condition |
 
 `debugAssert(c)` gives no fact: it is not checked in release builds, and a fact is the same in every build.
 
-```kotlin dovy design
+```kotlin dovy
 fun average(xs: NonEmpty<f64>): f64 = xs.sum() / f64(xs.count)
 
 fun report(xs: List<f64>) {
@@ -155,19 +155,22 @@ No wrapper is built and nothing is converted: the `if` the program needed anyway
 
 ## 32.4 Loops
 
-A loop's body is read once, in the order of its text; only the small proofs about candidates below are repeated. At its head the compiler keeps the facts that hold on entry and that the body cannot break:
+A loop's body is read in the order of its text. At its head the compiler keeps the facts that hold on entry and that the body cannot break:
 
 - a fact that names no `var` the body assigns is kept;
-- a fact recorded on entry (not one that could be derived) that names such a `var` is a candidate, each inequality on its own, the first 32 in the order they were established: from `lo == 0` on entry, `lo >= 0` and `lo <= 0` are two candidates. Every assignment to a `var` of a candidate must be proved to keep it, taking as given the candidates still standing. A candidate that fails is struck, and the proofs are made again without it, until a round strikes none. So a fact is never kept on the strength of one that was dropped: with `x = y` and then `y = -1` in the body, `y >= 0` is struck first, and `x >= 0`, which leaned on it, in the next round. The rounds are at most as many as the candidates;
+- a fact recorded on entry (not one that could be derived) that names such a `var` is a candidate, each inequality on its own, the first 32 in the order they were established: from `lo == 0` on entry, `lo >= 0` and `lo <= 0` are two candidates. A candidate is kept when it is proved at the end of the body and at each `continue`, taking as given the candidates still standing. One that fails is struck, and the body is read again without it, until a round strikes none. So a fact is never kept on the strength of one that was dropped: with `x = y` and then `y = -1` in the body, `y >= 0` is struck first, and `x >= 0`, which leaned on it, in the next round. After four rounds that each struck one, every candidate left is dropped, and a loop inside three others has none;
+- an assignment `x = e` in the body keeps a candidate that names `x` when the candidate is proved of `e` just before it, so `lo = mid + 1` keeps `lo >= 0` because `mid + 1 >= 0`;
 - a fact that is not an inequality (`x != null`, a type, `a or b`, a predicate) and names a `var` the body assigns is dropped at the head;
 - "assigns" means any change of 32.2: an assignment to the `var`, to a part of it (`p.x += 1`) or to an `inout` parameter, passing it `inout`, a `mut fun` on it, with what the callee ensures. The ends of a `for` range are computed once, before the loop (32.3);
 - every other fact is dropped at the head, and found again from the loop's condition.
+
+After the loop, the facts of its head hold with the contrary of its condition; where it has a `break`, only what that and the facts at each `break` have in common (32.5).
 
 There are no loop invariants to write. Where the body needs a fact the head does not have, `assert c` states it: it is proved or checked there like any condition, and is a fact after it.
 
 The example proves that every index is in range, and nothing more: for the answer to be right the list must be ordered, which is the `requires` of `search` in 32.14.
 
-```kotlin dovy design
+```kotlin dovy
 fun indexOf(xs: List<Int>, target: Int): Int? {
     var lo = 0
     var hi = xs.count
@@ -200,7 +203,7 @@ A fact is lost when a place it names may have changed. Because a place is someth
 
 | Event | Effect |
 |---|---|
-| Assignment to a `var` | Numeric facts naming it are rewritten when the new value is the old one plus or minus a constant (`i += 1` turns `i < n` into `i <= n`); every other fact naming it is dropped. Then `x == e` applies, when `e` does not name `x` (32.3) |
+| Assignment to a `var` | Numeric facts naming it are rewritten when the new value is the old one plus or minus a constant (`i += 1` turns `i < n` into `i <= n`); every other fact naming it is dropped, but for the candidates of a loop (32.4). Then `x == e` applies, when `e` does not name `x` (32.3) |
 | Any other change (32.2): to a part of a place, by `inout`, by a `mut fun` | Facts naming the place, a part of it, or a value that contains it are dropped: after `f(&p.x)`, those about `p.x` and those about `p`, such as `isValid(p)`. What was known of the place passes to a new place that stands for its value before the call, one for each call, and `old(e)` in the callee's `ensures` is read on it: with `count > 1` known, `removeLast` gives `old > 1` and so `count == old - 1`, which is above 0. The condition of a containing place's type is not such a fact: it is kept by the rule of 32.2 |
 | A lambda, or a `lazy` argument | Its body runs later, perhaps never, perhaps after the function went on. It starts with the facts that name only `let`s, parameters that cannot change and the quotients and `for` ends made from them, and the conditions of types; a fact about a `var` does not enter it. A fact established inside it ends with it: `catchFailure { require(i < n) }` proves nothing after the block. A `var` that a lambda changes is not a place anywhere in the function; if its type has a condition it still gives that, at each read |
 | A call | Nothing else. A call cannot change a caller's locals, values are copied, and class `var` fields carry no facts to lose |
@@ -315,8 +318,8 @@ Beside its outcome each condition has its **evidence**, which the listing gives:
 
 Whether a condition is proved does not depend on the compiler, the machine or the time allowed. It is defined by this procedure, which both compilers implement step for step and the conformance suite fixes:
 
-1. **Places are numbered** in the order they first appear in the function's text; a field or a count of a place is numbered where that expression first appears. The two ends of a `for` are numbered at the `for`, the lower first. The quotient and the remainder of a division are places numbered where the division is written, the quotient first; the same dividend and divisor share them for as long as no place of the dividend has changed, and after a change the division has new places. A loop head counts as a change of every `var` its body changes, and a join as a change of every `var` a branch changed. A division inside a type's condition or a callee's contract is numbered where that condition is used, in the order of the condition's text. In the function's own body, `old(e)` is numbered at the signature; for a caller it is the place of 32.5, one for each call. Where a callee's contract is used, its parameters stand for the values the arguments had when they were evaluated; an argument that is not a place, or whose place a later argument or the call itself changes, is a new place numbered at the call.
-2. **Facts are kept in a normal form.** Each integer condition is a set of inequalities `c1*p1 + ... + cn*pn <= k` over places, with integer coefficients, terms in the order of their places, divided by the greatest common divisor of the coefficients with `k` rounded down. `x == y` is two inequalities; `x != y` is the two cases `x < y or x > y`. Two inequalities with the same left side are one, with the smaller `k`. An inequality with no place left is `0 <= k`: a contradiction when `k` is negative, and dropped otherwise.
+1. **Places are numbered** in the order they first appear in the function's text; a `let` is numbered after its value, where its scope begins, and a field or a count of a place is numbered where that expression first appears. The two ends of a `for` are numbered at the `for`, the lower first. The quotient and the remainder of a division are places numbered where the division is written, the quotient first; the same dividend and divisor share them for as long as no place of the dividend has changed, and after a change the division has new places. A loop head counts as a change of every `var` its body changes, and a join as a change of every `var` a branch changed. A division inside a type's condition or a callee's contract is numbered where that condition is used, in the order of the condition's text. In the function's own body, `old(e)` is numbered at the signature; for a caller it is the place of 32.5, one for each call. Where a callee's contract is used, its parameters stand for the values the arguments had when they were evaluated; an argument that is not a place, or whose place a later argument or the call itself changes, is a new place numbered at the call.
+2. **Facts are kept in a normal form.** Each integer condition is a set of inequalities `c1*p1 + ... + cn*pn <= k` over places, with integer coefficients, terms in the order of their places, divided by the greatest common divisor of the coefficients with `k` rounded down. `x == y` is two inequalities; `x != y` is the two cases `x < y or x > y`. Two inequalities with the same left side are one, with the smaller `k`. A choice (`or`) that is already recorded is not recorded again. An inequality with no place left is `0 <= k`: a contradiction when `k` is negative, and dropped otherwise.
 3. **Numbers.** Coefficients are below 2^31 in size and constants below 2^100, held exactly, both tested on the normal form. That holds the bounds of every built-in integer type, which are facts of the type: `-2^63 <= x and x <= 2^63 - 1` for an `Int`. An inequality that passes either bound is dropped, which can only lose a proof; in a fact with `or`, the case stays and loses only that inequality. A division by a constant of 2^31 or more gives no fact.
 4. **Division.** `q = a / k` and `r = a % k`, for a constant `k > 0`, give `a == k*q + r` and two cases: `a >= 0 and 0 <= r and r <= k - 1`, or `a <= -1 and 1 - k <= r and r <= 0`. The equation keeps the remainder tied to what was divided. When the division is established, one case alone is recorded if the sign of `a` is settled by lookup: `a` is a place of an unsigned type, or an expression of ordinary code whose type is unsigned (its own operations were checked), or `a >= 0` or `a <= -1` is a recorded fact in normal form. Otherwise both are, as one fact with `or`. In a stated condition, which is read in exact integers, `x - y` of two `u32` can be negative and has both cases. A division's facts are established again wherever the division is written.
 5. **Lookup first.** A goal is taken one `and` part at a time, each a query of its own. A part whose inequalities, in normal form, are all recorded facts is proved without a query, and so is a part with `or` or `!=` when the same disjunction is recorded: a condition identical to a test the program made is always proved.
@@ -364,7 +367,7 @@ A compiler must not prove more. The optimizer may still remove more checks in a 
 - **`@NoFail`.** A proved condition cannot fail, so it does not count against `@NoFail`. This replaces the present rule, where what counts depends on what lowering happened to remove.
 - **Null and type.** `x.name` after `x != null`, and a member of `Circle` after `x is Circle`, as today.
 
-```kotlin dovy design
+```kotlin dovy
 fun listen(port: Port) {
     let wire = u16(port)         // proved: 1..65535 fits a u16
     let low = u8(port)           // checked at run time: a port can be up to 65535
@@ -400,6 +403,7 @@ src/net.dovy
 3 files: 212 conditions, 197 proved (1 on a given fact), 15 checked
 ```
 
+- Each line has the place, the outcome, the value with the type it must be, and why: the facts of the proof with the lines that gave them, or what is needed and what is known of the value. A value known while compiling needs no fact.
 - `dovy check --facts NAME` lists the functions called `NAME`; `--facts --json` gives the same as data, with each condition's place, kind (`index`, `conversion`, `division`, `overflow`, `requires`, `ensures`, `type`), outcome, evidence (`proved`, `checked` or `given`, with the package), the facts the proof used with their lines, and the limit reached when there is one.
 - The editor shows the facts in force at the cursor, and marks each checked condition.
 - `dovy build --release --explain` (27.4) stays the report of what the optimizer did with the checks that remain.
@@ -533,10 +537,13 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | Integer ranges | Literals that do not fit are errors; conversions and arithmetic are checked at run time | Built. No range is known to the type checker | The same |
 | Checks removed in loops ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | One test before the loop, then a copy without checks; element ranges of local lists; counters | Built in lowering (`dovy_mir/src/lower/affine.rs`, `small.rs`, `counter.rs`, `range.rs`), for release speed. Nothing is proved for the language: a dev build keeps the checks | The same (`lower/affine.dovy`, `small.dovy`, `range.dovy`) |
 | `--explain` ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | Checks left in loops after optimization | Built (`dovy_codegen_llvm/src/residue.rs`) | Built (`codegen/residue.dovy`) |
-| Conditions on a type alias, first stage (32.2, 32.3, 32.8) | `where` on an alias of an integer type or of a `List`, comparing `it` or `it.count` with integer constants; facts from `if` conditions and early exits; proved, refused or checked | Built (`dovy_hir/src/conds.rs`, `check/known.rs`) for the parameters and results of top-level functions, their default values, and a `let` given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet" | The same (`hir/conds.dovy`, `check/known.dovy`) |
-| The rest of this chapter: the other conditions of 32.1, the other sources of facts, `x is Port`, `requires`, `ensures`, opaque conditions, the removal of proved checks, `dovy check --facts`, `unproved-condition` | This chapter | Not built | Not built |
+| Conditions on a type alias, first stage (32.2, 32.3, 32.8) | `where` on an alias of an integer type or of a `List`, comparing `it` or `it.count` with integer constants; proved, refused or checked | Built (`dovy_hir/src/conds.rs`, `check/known.rs`) for the parameters and results of top-level functions, their default values, and a `let` given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet" | The same (`hir/conds.dovy`, `check/known.dovy`) |
+| Facts along a body (32.3 to 32.5, 32.9) | Facts about integers and counts from conditions, arithmetic, assignments, `match`, loops, `require` and `assert`; the fixed proof procedure and its limits | Built, for the conditions of the row above (`check/flow.rs`, `check/prove.rs`): variables that change, sums, quotients and remainders by a constant, and facts that relate several names | The same (`check/flow.dovy`, `hir/prove.dovy`, `hir/linear.dovy`). `tests/facts/prove.txt` holds queries that both answer alike |
+| Tests of a type with a condition (32.2) | `x is Port`, `x as Port`, `x as? Port`, `Port(x)`, and `Port ->` as an arm | Built (`check/typetest.rs`, `check/pattern.rs`). An arm names a condition on an integer, not one on a count, and `x as? Port` gives an `Int?` with no fact | The same (`check/pattern.dovy`, `check/known.dovy`) |
+| `dovy check --facts` (32.12) | Every condition of a program | Built for the conditions of types and for the indexes of lists (`check/flow.rs`, `facts_report.rs`), without `--json`. An index it proves keeps its check until the removal of 32.10 is built | The same (`check/flow.dovy`, `check/factsreport.dovy`) |
+| The rest of this chapter: the other conditions of 32.1, facts about fields and strings, `requires`, `ensures`, opaque conditions, the removal of proved checks, `unproved-condition` | This chapter | Not built | Not built |
 
-**Status:** the first stage is built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
+**Status:** conditions on a type alias, their tests, the facts that prove them and their listing are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
 
 ## 32.17 What it costs to compile
 

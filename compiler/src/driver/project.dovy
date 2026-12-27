@@ -85,6 +85,9 @@ pub class BuildUnit(pub name: String) {
     pub var runners: List<(String, List<String>)> = []
     // `[test.recursive-comparison]` of the manifest (19.3).
     pub var compared: String = ""
+    // `[test] timeout` and `grace` of the manifest, in nanoseconds (19.12).
+    pub var testTimeout: Int = TEST_TIMEOUT
+    pub var testGrace: Int = TEST_GRACE
     pub var graph: Graph? = null
     // The `.sql` files of `migrations/`, sorted by name, as
     // `sql.Database.migrate` applies them: names (`migrations/001.sql`)
@@ -419,6 +422,8 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.releaseDeps = top.releaseDeps
     unit.runners = top.runners
     unit.compared = top.compared
+    unit.testTimeout = top.testTimeout
+    unit.testGrace = top.testGrace
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
     unit.runtime = top.runtime ?? ""

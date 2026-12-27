@@ -17,6 +17,9 @@ pub class EffectsListed(pub func: Int, pub name: String, pub marks: String, pub 
 // called `name`.
 pub class EffectsReport(pub project: Bool, pub name: String) {
     pub var of: List<EffectsListed> = []
+    // What `dovy check --compatibility` reads (33.5), before what the list
+    // adds to it.
+    pub var summaries: String? = null
 
     // The functions with a body, which the lowered program may have.
     pub fun asked(): List<Int> = of.filter { it.body }.map { it.func }
@@ -28,7 +31,7 @@ pub class EffectsReport(pub project: Bool, pub name: String) {
         for one in of {
             if one.body {
                 one.lowered = said[i]
-                if said[i].isEmpty and not project {
+                if said[i].isEmpty and not project and summaries == null {
                     one.lowered = ["allocating and failing are known once the program calls it"]
                 }
                 i += 1
@@ -37,6 +40,20 @@ pub class EffectsReport(pub project: Bool, pub name: String) {
     }
 
     pub fun text(): String {
+        let given = summaries
+        if given != null {
+            var all = StringBuilder()
+            all.append(given)
+            for one in of {
+                if one.lowered.count > 0 {
+                    all.append("${one.name}\n")
+                    for line in one.lowered {
+                        all.append("does\t$line\n")
+                    }
+                }
+            }
+            return all.build()
+        }
         var out = StringBuilder()
         for one in of {
             var lines: List<String> = []

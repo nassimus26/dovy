@@ -36,12 +36,12 @@
 import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
 import driver.{linkWasm, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
-import check.{clusterManifest, CostPart, costLine, costsText, Session}
+import check.{clusterManifest, CostPart, costLine, costsText, factsText, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
 import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperList, routeList, annotationList, Quoted, Switch}
 import syntax
-import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
+import driver.{compatibilityReport, summariesWithPaths, render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
 import syntax.Tree
 import mir.{countsReport, cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
@@ -1434,8 +1434,8 @@ fun functionNames(program: Program): List<(String, String)> {
 }
 
 // What `dovyc check` is asked to say of the functions of a name:
-// `--effects NAME`, and `--costs NAME` with `--deep` and `--counts`.
-internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false, internal counts: Bool = false)
+// `--effects NAME`, `--costs NAME` with `--deep` and `--counts`, and `--facts [NAME]`.
+internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false, internal counts: Bool = false, internal factsOf: String? = null)
 
 // Check `unit` without lowering it, printing what checking found, as
 // `dovy test` checks the program without its tests first.
@@ -1450,12 +1450,19 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     saved.layout.effectsOf = asked.effectsOf
     saved.layout.costsOf = asked.costsOf
     saved.layout.costsDeep = asked.deep
+    saved.layout.factsOf = asked.factsOf
     saved.layout.costsCounts = asked.counts
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, lower)
     // `--effects NAME`: what the lock proofs found, when they ran.
     let effects = checked.checker?.effectsReport?.text()
     if effects != null {
-        let _ = fs.stdout().write(effects)
+        var paths: List<String> = []
+        if asked.effectsOf == "=" {
+            for f in unit.files {
+                paths.add(f.path)
+            }
+        }
+        let _ = fs.stdout().write(if asked.effectsOf == "=" then summariesWithPaths(effects, unit.root, paths) else effects)
     }
     // The warnings shown are kept with the cache's record of the build,
     // to be shown again when it is linked again unchanged.
@@ -1483,6 +1490,15 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
             out
         }
         let _ = fs.stdout().write(costsText(costs, saved.displays, asked.costsOf, counted))
+    }
+    // `--facts [NAME]`: which conditions are proved, and by what.
+    let factsOf = asked.factsOf
+    if factsOf != null {
+        var names: List<String> = []
+        for f in unit.files {
+            names.add(shownOf(f))
+        }
+        let _ = fs.stdout().write(factsText(checked.checker?.factsListed ?? [], names, texts, factsOf))
     }
     if types {
         var texts: List<(String, String)> = []
@@ -1638,10 +1654,31 @@ internal fun checkCommand(args: List<String>): Int {
     var asked = Reports()
     var watching = false
     var types = false
+    // `--compatibility TAG` (33.5).
+    var compatibility = ""
     var pathAt = 1
     var i = 1
     while i < args.count {
         let a = args[i]
+        if a == "--summaries" {
+            asked.effectsOf = "="
+            i += 1
+            continue
+        }
+        if a == "--compatibility" or a.startsWith("--compatibility=") {
+            if a.contains("=") {
+                compatibility = a.__slice(16, a.byteCount)
+            } else if i + 1 < args.count {
+                i += 1
+                compatibility = args[i]
+            }
+            if compatibility == "" {
+                printError("error: usage: dovyc check [PATH] --compatibility TAG")
+                return 2
+            }
+            i += 1
+            continue
+        }
         if a == "--python-types" {
             types = true
             i += 1
@@ -1662,6 +1699,18 @@ internal fun checkCommand(args: List<String>): Int {
             i += 1
             continue
         }
+        if a == "--facts" or a.startsWith("--facts=") {
+            var name = ""
+            if a.contains("=") {
+                name = a.__slice(8, a.byteCount)
+            } else if i + 1 < args.count and not args[i + 1].startsWith("-") {
+                i += 1
+                name = args[i]
+            }
+            asked.factsOf = name
+            i += 1
+            continue
+        }
         if a == "--effects" or a.startsWith("--effects=") or a == "--costs" or a.startsWith("--costs=") {
             let costs = a.startsWith("--costs")
             var name = ""
@@ -1676,7 +1725,7 @@ internal fun checkCommand(args: List<String>): Int {
                 name = "*"
             }
             if name == "" {
-                printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep] [--counts]]")
+                printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep] [--counts]] [--facts [NAME]]")
                 return 2
             }
             if costs {
@@ -1696,6 +1745,23 @@ internal fun checkCommand(args: List<String>): Int {
             pathAt = build.count - 1
         }
         i += 1
+    }
+    if compatibility != "" {
+        let path = if named then build[pathAt] else "."
+        build.removeAt(0)
+        if named {
+            build.removeAt(pathAt - 1)
+        }
+        match compatibilityReport(path, compatibility, build) {
+            Ok(text) -> {
+                let _ = fs.stdout().write(text)
+                return 0
+            }
+            Err(e)   -> {
+                printError("error: $e")
+                return 1
+            }
+        }
     }
     if not named {
         build.insert(1, ".")

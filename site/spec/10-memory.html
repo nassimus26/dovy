@@ -479,6 +479,7 @@ fun transfer(flag: Bool) {
 <p>A local bound by <code>use</code> is held as one bound by <code>let</code> is: its implicit <code>close</code> at the end of the block does not consume it, unless the type's <code>close</code> is itself <code>@Consumes</code>.</p>
 </details></li>
 </ul>
+<p>The other mistake, using an object after it was consumed, is refused for the methods marked <code>@Live</code> (<a href="33-costs-states-compatibility.html#332-a-method-that-needs-a-live-object">33.2</a>).</p>
 <p><code>@MustConsume</code> is a compile-time rule only: it changes neither the layout nor the destruction of the type.</p>
 </details>
 <h2 id="1015-nocount-no-reference-counting-proved">10.15 <code>@NoCount</code>: no reference counting, proved</h2>

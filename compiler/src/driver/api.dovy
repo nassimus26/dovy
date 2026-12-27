@@ -11,29 +11,41 @@
 
 import syntax.{parse, Kind, Tree}
 
-// Each public declaration, by its path (`json/Parser.parse`), with its
-// signatures (several for overloads), in the order of the paths.
+// A public declaration: its signature, whether it is a trait's function
+// with no body, which an implementation must have, its file, relative to
+// `src/`, and where its name starts in it.
+internal value Decl(
+    internal signature: String,
+    internal required: Bool,
+    internal file: String,
+    internal start: Int,
+    // The condition of a type (32.2) as it is written, or nothing.
+    internal cond: String = "",
+)
+
+// Each public declaration, by its path (`json/Parser.parse`): several for
+// overloads, in the order of the paths.
 internal class Surface {
     pub var paths: List<String> = []
-    pub var signatures: List<List<String>> = []
+    pub var decls: List<List<Decl>> = []
     var places: Map<String, Int> = [:]
 
-    pub fun add(path: String, signature: String) {
+    pub fun add(path: String, decl: Decl) {
         let at = places[path]
         if at != null {
-            var all = signatures[at]
-            all.add(signature)
-            signatures[at] = all
+            var all = decls[at]
+            all.add(decl)
+            decls[at] = all
         } else {
             places[path] = paths.count
             paths.add(path)
-            signatures.add([signature])
+            decls.add([decl])
         }
     }
 
-    pub fun of(path: String): List<String>? {
+    pub fun of(path: String): List<Decl>? {
         let at = places[path] ?? return null
-        return signatures[at]
+        return decls[at]
     }
 
     // Paths and each one's signatures in byte order.
@@ -46,15 +58,15 @@ internal class Surface {
         }
         let sorted = order.sortedWith { a, b -> compareBytes(paths[a], paths[b]) }
         var newPaths: List<String> = []
-        var newSignatures: List<List<String>> = []
+        var newDecls: List<List<Decl>> = []
         places = [:]
         for o in sorted {
             places[paths[o]] = newPaths.count
             newPaths.add(paths[o])
-            newSignatures.add(signatures[o].sortedWith { a, b -> compareBytes(a, b) })
+            newDecls.add(decls[o].sortedWith { a, b -> compareBytes(a.signature, b.signature) })
         }
         paths = newPaths
-        signatures = newSignatures
+        decls = newDecls
     }
 }
 
@@ -66,7 +78,7 @@ internal fun apiSurface(files: List<(String, String)>): Surface {
         let cut = rsplitOnce(f.0, "/")
         let prefix = if cut != null and cut.0 != "" then "${cut.0}/" else ""
         let tree = parse(f.1)
-        surfaceWalk(tree, 0, prefix, false, out)
+        surfaceWalk(tree, 0, f.0, prefix, null, out)
     }
     out.sort()
     return out
@@ -74,7 +86,7 @@ internal fun apiSurface(files: List<(String, String)>): Surface {
 
 fun isDeclaration(kind: Kind): Bool {
     let k = kind.name
-    return k.endsWith("_DECL") or k == "BODY_FIELD" or k == "TYPE_ALIAS" or k == "VARIANT"
+    return k.endsWith("_DECL") or k == "BODY_FIELD" or k == "PROPERTY" or k == "SETTER" or k == "TYPE_ALIAS" or k == "VARIANT"
 }
 
 fun isTrivia(kind: Kind): Bool =
@@ -89,7 +101,8 @@ fun isPublic(tree: Tree, n: Int): Bool {
     return false
 }
 
-fun apiName(tree: Tree, n: Int): String? {
+// The node of a declaration's name, or -1.
+fun apiName(tree: Tree, n: Int): Int {
     var name = tree.child(n, Kind.NAME)
     if name < 0 {
         let bind = tree.child(n, Kind.BIND_PAT)
@@ -97,7 +110,7 @@ fun apiName(tree: Tree, n: Int): String? {
             name = tree.child(bind, Kind.NAME)
         }
     }
-    return if name < 0 then null else tree.textOf(name)
+    return name
 }
 
 // The declaration's text without its body, its initial value, comments,
@@ -132,51 +145,61 @@ fun signatureOf(tree: Tree, n: Int): String {
     return parts.join(" ")
 }
 
-fun surfaceWalk(tree: Tree, node: Int, prefix: String, allPublic: Bool, out: Surface) {
+// What a type alias writes after `where`, on one line.
+fun conditionOf(tree: Tree, n: Int): String {
+    let clause = if tree.kinds[n] == Kind.TYPE_ALIAS then tree.child(n, Kind.WHERE_CLAUSE) else -1
+    let first = if clause >= 0 then tree.firstNode(clause) else -1
+    return if first >= 0 then tree.textOf(first).replace("\n", " ").split(" ").filter { it != "" }.join(" ") else ""
+}
+
+// The public declarations of `node`, the body of a declaration of kind
+// `of` or a file.
+fun surfaceWalk(tree: Tree, node: Int, file: String, prefix: String, of: Kind?, out: Surface) {
+    // A trait's members and an enum's variants are as public as it is.
+    let allPublic = of == Kind.TRAIT_DECL or of == Kind.ENUM_DECL
     for c in tree.nodes(node) {
         let kind = tree.kinds[c]
         if not isDeclaration(kind) {
             // Variants sit in a list inside an enum's body.
             if kind == Kind.VARIANT_LIST {
-                surfaceWalk(tree, c, prefix, allPublic, out)
+                surfaceWalk(tree, c, file, prefix, of, out)
+            }
+            continue
+        }
+        // The members of `extend List<Int> { ... }`, as `List<Int>.name`.
+        if kind == Kind.EXTEND_DECL {
+            let body = tree.child(c, Kind.BODY)
+            for t in tree.nodes(c) {
+                if tree.kinds[t] != Kind.ANNOTATION and tree.kinds[t] != Kind.TYPE_PARAMS {
+                    if body >= 0 and t != body {
+                        let ty = tree.textOf(t).replace(" ", "").replace("\n", "")
+                        surfaceWalk(tree, body, file, "$prefix$ty.", kind, out)
+                    }
+                    break
+                }
             }
             continue
         }
         if not (allPublic or isPublic(tree, c)) {
             continue
         }
-        let name = apiName(tree, c) ?? continue
-        out.add("$prefix$name", signatureOf(tree, c))
+        let at = apiName(tree, c)
+        if at < 0 {
+            continue
+        }
+        let name = tree.textOf(at)
+        let required = of == Kind.TRAIT_DECL and (kind == Kind.FUN_DECL or kind == Kind.PROPERTY) and tree.child(c, Kind.FUN_BODY) < 0
+        out.add("$prefix$name", Decl(signatureOf(tree, c), required, file, tree.starts[at], conditionOf(tree, c)))
         let body = tree.child(c, Kind.BODY)
         if body >= 0 {
-            // A trait's members and an enum's variants are as public as it is.
-            surfaceWalk(tree, body, "$prefix$name.", kind == Kind.TRAIT_DECL or kind == Kind.ENUM_DECL, out)
+            surfaceWalk(tree, body, file, "$prefix$name.", kind, out)
         }
     }
-}
-
-// What `new` breaks of `old`: each declaration removed, or whose
-// signature changed, as a line.
-internal fun apiBreaking(old: Surface, new: Surface): List<String> {
-    var out: List<String> = []
-    var i = 0
-    while i < old.paths.count {
-        let path = old.paths[i]
-        let now = new.of(path)
-        if now == null {
-            out.add("removed: $path")
-        } else {
-            for s in old.signatures[i] {
-                if not now.contains(s) {
-                    out.add("changed: $path: `$s`${if now.count == 1 then " is now `${now[0]}`" else ""}")
-                }
-            }
-        }
-        i += 1
-    }
-    return out
 }
 
 // Whether going from `old` to `new` allows a breaking change: a new major
 // version, or before 1.0 a new minor one.
 internal fun apiMayBreak(old: Version, new: Version): Bool = if old.major == 0 then new.major > 0 or new.minor > old.minor else new.major > old.major
+
+// The first version after `last` that may break it.
+internal fun nextBreaking(last: Version): String = if last.major == 0 then "0.${last.minor + 1}.0" else "${last.major + 1}.0.0"

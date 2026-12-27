@@ -19,7 +19,7 @@ const PACKAGE: String = "std.validation"
 // own type.
 value Constrained(base: Type, ty: Type)
 
-fun fieldKey(adt: Int, index: Int): Int = adt * 65536 + index
+internal fun fieldKey(adt: Int, index: Int): Int = adt * 65536 + index
 
 extend Checker {
     // The function `name` of the `validation` package, when the program

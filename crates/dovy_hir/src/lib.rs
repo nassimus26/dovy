@@ -35,6 +35,7 @@ pub mod effects;
 pub mod embed;
 mod exhaust;
 pub mod facts;
+pub mod facts_report;
 mod finished;
 pub mod foreign;
 mod formats;
@@ -49,6 +50,7 @@ mod init_cycles;
 pub mod inject;
 pub mod kernel;
 pub mod libm;
+mod lints;
 pub mod live;
 pub mod manifest;
 mod mapper;
@@ -2539,6 +2541,8 @@ fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
         cx.hir.warnings.extend(finished::lint(&cx.hir, all));
+        let found = lints::check(&cx.hir, all, layout.file_scope);
+        cx.hir.warnings.extend(found);
     }
     cx.hir.warnings
 }
@@ -2817,6 +2821,8 @@ pub(crate) fn check_parses(
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
         cx.hir.warnings.extend(finished::lint(&cx.hir, all));
+        let found = lints::check(&cx.hir, all, layout.file_scope);
+        cx.hir.warnings.extend(found);
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)

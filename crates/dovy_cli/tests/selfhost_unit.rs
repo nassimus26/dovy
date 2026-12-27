@@ -2018,7 +2018,7 @@ fn dovyc_releases_and_publishes_as_dovy_does() {
         git(&side.join("greet"), &["commit", "-q", "-am", "louder"]);
     });
     let broken = step(&["release", "0.1.1"]);
-    assert!(broken.1.contains("would break the public API of 0.1.0, which needs version 0.2.0 or later:\n  changed: hello: `pub fun hello ( name : String ) : String` is now"), "{broken:?}");
+    assert!(broken.1.contains("would break the public API of 0.1.0, which needs version 0.2.0 or later:\n  hello: `pub fun hello ( name : String ) : String` is now"), "{broken:?}");
     let second = step(&["release", "0.2.0"]);
     assert!(
         second.0 == Some(0)
@@ -2039,6 +2039,197 @@ fn dovyc_releases_and_publishes_as_dovy_does() {
             && shown.1.contains("by pull request"),
         "{shown:?}"
     );
+}
+
+/// `check --compatibility` says the same of two versions in both compilers
+/// (33.5), and `release` refuses, notes and takes the author's word as it
+/// says.
+#[test]
+fn dovyc_compares_versions_as_dovy_does() {
+    if cfg!(windows) || Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    // A package in a directory of its repository.
+    let pkg = base.join("repo/shop");
+    let git = |args: &[&str]| {
+        let who =
+            ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"];
+        let out = Command::new("git").current_dir(base.join("repo")).args(who).args(args).output().expect("runs git");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let run = |program: &Path, args: &[&str]| {
+        let mut c = Command::new(program);
+        c.current_dir(&pkg).args(args);
+        c.env("DOVY_STD", root.join("std")).env("DOVY_PRELUDE", root.join("crates/dovy_hir/src"));
+        for who in ["AUTHOR", "COMMITTER"] {
+            c.env(format!("GIT_{who}_NAME"), "t").env(format!("GIT_{who}_EMAIL"), "t@t");
+        }
+        let out = c.output().expect("runs");
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let rust = Path::new(env!("CARGO_BIN_EXE_dovy"));
+    let both = |args: &[&str]| {
+        let (want, got) = (run(rust, args), run(&exe, args));
+        assert_eq!(want, got, "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        want
+    };
+    let v1 = r#"
+pub shared class Stock(var left: Int) {
+    pub fun take(n: Int): Bool {
+        if left < n then return false
+        left -= n
+        return true
+    }
+}
+
+pub shared class Ledger(var total: Int) {
+    pub fun add(n: Int) {
+        total += n
+    }
+}
+
+@NoSuspend
+pub fun price(n: Int): Int = n * 2
+
+pub fun sell(stock: Stock, n: Int): Bool = stock.take(n)
+
+pub fun note(ledger: Ledger, stock: Stock) {
+    ledger.add(1)
+}
+
+pub fun twice(f: () -> Unit) {}
+
+pub enum State { Open, Closed }
+
+pub type Dozen = Int where it in 1..12
+
+pub type Pack = Int where it in 1..99
+
+pub trait Shape {
+    fun area(): Int
+}
+
+pub class Box(pub var n: Int) {
+    pub get double: Int = n * 2
+}
+
+extend List<Int> {
+    pub fun second(): Int = 2
+}
+"#;
+    write(&pkg, "dovy.toml", "[package]\nname = \"shop\"\nversion = \"1.4.0\"\n");
+    write(&pkg, "src/shop.dovy", v1);
+    write(&base.join("repo"), ".gitignore", "target\n");
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "one"]);
+    git(&["tag", "shop/v1.4.0"]);
+    let same = "no breaking change since shop/v1.4.0\ncompared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute\n";
+    assert_eq!(both(&["check", "--compatibility", "1.4.0"]), (Some(0), same.to_string()));
+    let unknown = both(&["check", "--compatibility", "v9"]);
+    assert_eq!(unknown, (Some(1), "error: the repository has no tag `v9`; `git tag` lists those it has\n".to_string()));
+
+    let v2 = v1
+        .replace(
+            "        total += n\n    }\n",
+            "        total += n\n    }\n\n    pub fun move(s: Stock) {\n        if s.take(1) { total += 1 }\n    }\n",
+        )
+        .replace("@NoSuspend\n", "@NoFail\n")
+        .replace("n * 2\n\n", "2\n\n")
+        .replace("Bool = stock.take(n)", "Bool {\n    sleep(1ms)\n    return stock.take(n)\n}")
+        .replace("    ledger.add(1)\n", "    ledger.add(1)\n    let _ = stock.take(1)\n")
+        .replace("twice(f: () -> Unit) {}", "twice(f: () -> Unit) {\n    f()\n    f()\n}")
+        .replace("Closed }", "Closed, Lost }")
+        .replace("fun area(): Int\n", "fun area(): Int\n    fun name(): String\n")
+        .replace("get double: Int = n", "get double: Int? = n")
+        .replace("in 1..12", ">= 1 and it < 13")
+        .replace("in 1..99", "in 10..99")
+        .replace("fun second()", "fun third()");
+    write(&pkg, "src/shop.dovy", &v2);
+    let (code, told) = both(&["check", "--compatibility", "shop/v1.4.0"]);
+    assert_eq!(code, Some(0), "{told}");
+    let want = "\
+breaking     Box.double: `pub get double : Int` is now `pub get double : Int ?`
+breaking     List<Int>.second: removed
+breaking     Pack: the condition changed from `it in 1..99` to `it in 10..99`
+             a caller that passes 1 compiled and is now refused
+breaking     Shape.name: added to a trait, with no body
+             what implements the trait must now have it
+breaking     Stock: its lock is now taken while that of `Ledger` is held: Ledger.move holds Ledger and calls Stock.take
+             a caller that takes them the other way round now has a cycle
+breaking     note: now takes the lock of `Stock`: note → Stock.take
+             a caller's own locks can now form a cycle with it
+breaking     price: is no longer `@NoSuspend`
+             a caller marked `@NoSuspend` stops compiling
+breaking     sell: may now park: sell → `sleep`
+             a caller that holds a lock, or is marked `@NoSuspend`, stops compiling
+breaking     twice: now parks as `f` does
+             a caller that holds a lock, or is marked `@NoSuspend`, stops compiling
+note         State.Lost: added
+             a `match` that names every case, with no `else`, stops compiling
+note         sell: may now allocate: sell → sleep → __clockDrift → a new block (<prelude>:N)
+             a caller marked `@NoAlloc` stops compiling
+note         twice: now allocates as `f` does
+             a caller marked `@NoAlloc` stops compiling
+note         twice: now fails as `f` does
+             a caller marked `@NoFail` stops compiling
+compatible   Dozen: the condition changed from `it in 1..12` to `it >= 1 and it < 13`
+             the two hold the same values
+compatible   Ledger.move: added
+compatible   List<Int>.third: added
+compatible   price: is now `@NoFail`
+             it promises that it never fails
+9 breaking changes: the next version is 2.0.0
+compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute
+";
+    // The prelude's lines move as it is edited.
+    let (before, after) = told.split_once("(<prelude>:").expect("a place in the prelude");
+    let told = format!("{before}(<prelude>:N{}", after.trim_start_matches(|c: char| c.is_ascii_digit()));
+    assert_eq!(told, want);
+    git(&["commit", "-q", "-a", "-m", "two"]);
+    let refused = both(&["release", "1.5.0"]);
+    assert_eq!(refused.0, Some(1));
+    assert!(refused.1.contains("which needs version 2.0.0 or later:\n  Box.double: `pub get"), "{refused:?}");
+
+    // A note goes into the tag's message, and refuses nothing.
+    write(&pkg, "src/shop.dovy", &v1.replace("Closed }", "Closed, Lost }"));
+    git(&["commit", "-q", "-a", "-m", "three"]);
+    // Each compiler releases from the same commit.
+    let release = |args: &[&str], tag: &str| {
+        let mut left = Vec::new();
+        for program in [rust, &exe] {
+            let said = run(program, args);
+            left.push((said, git(&["tag", "--list", "--format=%(contents)", tag]), git(&["log", "-1", "--format=%s"])));
+            git(&["tag", "-d", tag]);
+            git(&["reset", "-q", "--hard", "HEAD~1"]);
+        }
+        assert_eq!(left[0], left[1], "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        left.pop().unwrap()
+    };
+    let noted = release(&["release", "1.5.0"], "shop/v1.5.0");
+    let note = "Note: State.Lost: added; a `match` that names every case, with no `else`, stops compiling";
+    assert!(noted.0.1.contains(note) && noted.1.trim_end().ends_with(note), "{noted:?}");
+
+    // An old version that no longer compiles is not decided, until its
+    // author answers for it.
+    write(&pkg, "src/shop.dovy", &v1.replace("Int = n * 2\n\n", "Int = nn * 2\n\n"));
+    git(&["commit", "-q", "-a", "-m", "four"]);
+    git(&["tag", "shop/v1.6.0"]);
+    write(&pkg, "src/shop.dovy", v1);
+    git(&["commit", "-q", "-a", "-m", "five"]);
+    let (_, told) = both(&["check", "--compatibility", "1.6.0"]);
+    assert!(
+        told.starts_with("not decided  shop: whether its functions newly park or take a lock: shop/v1.6.0 does not compile here\n             cannot find `nn`\nno breaking change since"),
+        "{told}"
+    );
+    assert!(both(&["release", "1.6.1"]).1.contains("answer for it with `--compatible NAME`:\n  shop: whether"));
+    let word = release(&["release", "1.6.1", "--compatible", "shop"], "shop/v1.6.1");
+    assert!(word.1.contains("\nCompatible, by its author's word: shop: whether"), "{word:?}");
 }
 
 /// `sign` and `verify` read each other's keys and signatures, and
@@ -3843,6 +4034,14 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     }
     for name in ["append", "all", "trims", "tell", "keyed", "List.map", "String.split"] {
         assert_eq!(same(&["costly.dovy", "--counts", "--costs", name]).0, Some(0), "{name}");
+    }
+    // And which conditions are proved, and by what (32.12).
+    let listing = include_str!("facts/listing.dovy");
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "listing.dovy", listing);
+    }
+    for args in [&["listing.dovy", "--facts"][..], &["listing.dovy", "--facts", "sort"], &["--facts=nope", "listing.dovy"]] {
+        assert_eq!(same(args).0, Some(0), "{args:?}");
     }
     // Each says in its own words how the command is used.
     assert_eq!(run("rust", &["--costs"]).0, Some(2));

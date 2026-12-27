@@ -59,6 +59,11 @@ pub struct Manifest {
     /// `usingRecursiveComparison()` of the project's tests starts with, as
     /// the arguments of the prelude's `__comparedAs`; empty without one.
     pub compared: String,
+    /// `[test] timeout`, the limit of a test with no `@Timeout`, and
+    /// `grace`, what one past its limit has to stop in, in nanoseconds
+    /// (19.12).
+    pub test_timeout: i64,
+    pub test_grace: i64,
     /// `[package] prefer-native = false` (15.10): Python packages are used
     /// even where a library of Dovy's own replaces them.
     pub prefer_native: bool,
@@ -313,12 +318,35 @@ fn pools(name: &str, t: &toml::Table) -> Result<Vec<(u32, u32)>, String> {
     Ok(out)
 }
 
+/// 60 seconds, and 10 to stop in.
+pub const TEST_TIMEOUT: i64 = 60_000_000_000;
+pub const TEST_GRACE: i64 = 10_000_000_000;
+
+/// `[test] timeout` or `grace`, in nanoseconds.
+fn test_time(table: &toml::Table, key: &str, otherwise: i64) -> Result<i64, String> {
+    let Some(v) = table.get("test").and_then(|t| t.get(key)) else { return Ok(otherwise) };
+    let nanos = v.as_str().and_then(|x| {
+        let unit = x.trim_start_matches(|c: char| c.is_ascii_digit());
+        let scale: i64 = match unit {
+            "ns" => 1,
+            "us" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "min" => 60_000_000_000,
+            "h" => 3_600_000_000_000,
+            _ => return None,
+        };
+        x[..x.len() - unit.len()].parse::<i64>().ok()?.checked_mul(scale)
+    });
+    nanos.filter(|n| *n > 0).ok_or_else(|| format!("[test] {key} is a duration, like \"30s\""))
+}
+
 /// `[test.recursive-comparison]` as the arguments of `__comparedAs`.
 fn compared(test: &toml::Value) -> Result<String, String> {
     const AT: &str = "[test.recursive-comparison]";
     let test = test.as_table().ok_or("[test] must be a table")?;
-    if let Some(k) = test.keys().find(|k| *k != "recursive-comparison") {
-        return Err(format!("[test]: unknown key `{k}`; [test] takes `recursive-comparison`"));
+    if let Some(k) = test.keys().find(|k| !["recursive-comparison", "timeout", "grace"].contains(&k.as_str())) {
+        return Err(format!("[test]: unknown key `{k}`; [test] takes `recursive-comparison`, `timeout` and `grace`"));
     }
     let Some(t) = test.get("recursive-comparison") else { return Ok(String::new()) };
     let t = t.as_table().ok_or_else(|| format!("{AT} must be a table, like `ignore-types = [\"Instant\"]`"))?;
@@ -1297,6 +1325,8 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             Some(t) => compared(t)?,
             None => String::new(),
         },
+        test_timeout: test_time(&table, "timeout", TEST_TIMEOUT)?,
+        test_grace: test_time(&table, "grace", TEST_GRACE)?,
         embed_sbom,
         description,
         repository,
@@ -1762,6 +1792,20 @@ mod tests {
             script_manifest("tool", &twice, Path::new("/work")).unwrap_err(),
             "line 2: the dependency `a` is declared twice"
         );
+    }
+
+    #[test]
+    fn the_time_limits_of_tests_parse() {
+        let m = |extra: &str| parse(&format!("[package]\nname = \"a\"\n{extra}"), Path::new("/p"));
+        let given = m("[test]\ntimeout = \"2min\"\ngrace = \"500ms\"").unwrap();
+        assert_eq!((given.test_timeout, given.test_grace), (120_000_000_000, 500_000_000));
+        let none = m("").unwrap();
+        assert_eq!((none.test_timeout, none.test_grace), (TEST_TIMEOUT, TEST_GRACE));
+        for bad in ["5", "\"\"", "\"5\"", "\"0s\"", "\"-1s\"", "\"9999999999h\""] {
+            let e = m(&format!("[test]\ntimeout = {bad}")).unwrap_err();
+            assert_eq!(e.split_once("[test] ").map(|x| x.1), Some("timeout is a duration, like \"30s\""), "{e}");
+        }
+        assert!(m("[test]\nlimit = \"1s\"").unwrap_err().contains("unknown key `limit`"));
     }
 
     #[test]

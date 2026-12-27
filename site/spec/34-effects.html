@@ -140,7 +140,7 @@
 <p>An effect is something a call may do besides giving its result. Three matter enough to be proved absent: a call may <strong>park</strong> its fiber, <strong>allocate</strong> on Dovy's heap, or <strong>fail</strong>. <a href="11-concurrency.html#116-shared-class">11.6</a> gives a mark for each, written on a function: <code>@NoSuspend</code>, <code>@NoAlloc</code>, <code>@NoFail</code>.</p>
 <p>This chapter lets the same three marks be written on a function type, and states one rule for all of them.</p>
 </details>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun onSample(f: @NoSuspend @NoAlloc (f32) -&gt; f32) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun onSample(f: @NoSuspend @NoAlloc (f32) -&gt; f32) {
     ...
 }
 
@@ -182,7 +182,7 @@ onSample { log(it) }                   // error: this lambda may park</code></pr
 </details>
 <h2 id="342-marks-on-function-types">34.2 Marks on function types</h2>
 <p>Write the mark before the function type:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">class Player(pub let mix: @NoAlloc @NoSuspend (f32) -&gt; f32)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Player(pub let mix: @NoAlloc @NoSuspend (f32) -&gt; f32)
 
 let gain: @NoAlloc (f32) -&gt; f32 = { it * 0.5 }   // proved here
 let plain: (f32) -&gt; f32 = gain                   // the mark is dropped
@@ -207,7 +207,7 @@ let back: @NoAlloc (f32) -&gt; f32 = plain          // error: expected `@NoAlloc
 </details>
 <h2 id="343-a-function-that-takes-a-function">34.3 A function that takes a function</h2>
 <p><code>map</code>, <code>filter</code> and the others need no mark: the compiler looks at the function you give them.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun twice(f: () -&gt; Unit) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun twice(f: () -&gt; Unit) {
     f()
     f()
 }
@@ -223,7 +223,7 @@ fun tick(): Int {
 <p>A function without a mark needs nothing. Its summary says which of its parameters it may call, itself or by handing them on, and each call answers for the function value it gives:</p>
 <p>So <code>map</code>, <code>filter</code>, <code>forEach</code> and the rest of the library serve marked and unmarked code alike, with one declaration and no annotation. This is what other languages write with effect variables; here it is inferred.</p>
 <p>A function <strong>with</strong> a mark makes a promise to every caller, whatever they give it. So a parameter it calls must have the mark in its type:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">@NoSuspend
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@NoSuspend
 fun twiceQuick(f: () -&gt; Unit) {   // error: `twiceQuick` is `@NoSuspend`, but may park:
     f()                           //   twiceQuick → a call through `f`, whose type is not `@NoSuspend`
     f()
@@ -235,7 +235,7 @@ fun twiceQuick(f: () -&gt; Unit) {   // error: `twiceQuick` is `@NoSuspend`, but
 </details>
 <h2 id="344-traits-and-open-methods">34.4 Traits and <code>open</code> methods</h2>
 <p>A mark on a method of a trait is a duty for every type that implements it:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">trait Sink {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Sink {
     @NoSuspend
     fun put(x: Int)
 }

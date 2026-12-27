@@ -2,13 +2,13 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, and `@Live` (33.2) and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, `@Live` with the lint `maybe-finished` (33.2), the lint `check-then-act` (33.3) and `dovy check --compatibility` without contracts (33.5), all built in both, and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
 
 | Section | What it adds | Kind |
 |---|---|---|
 | 33.1 | `dovy check --costs`, `@NoCopy` | A report, and one annotation that checks |
 | 33.2 | A method that needs a live object is not called on a finished one | A compile error, and one annotation for the author of a type |
-| 33.3 | The lint `check-then-act` of 11.6, made exact | A warning |
+| 33.3 | The lint `check-then-act` | A warning |
 | 33.4 | `dovy run --record`, `dovy replay` | A tool |
 | 33.5 | `dovy check --compatibility` | A report, and what `dovy release` refuses |
 
@@ -48,7 +48,7 @@ Every line of the report says three separate things: **when** the cost is paid (
 
 They combine: `copy of the buffer if shared, grows with data.count`.
 
-```kotlin dovy design
+```kotlin dovy
 fun append(record: Record) {
     var data = loadRecords()
     let backup = data
@@ -95,7 +95,7 @@ append (store.dovy:12)
 
 ### `@NoCopy`
 
-```kotlin dovy design
+```kotlin dovy
 @NoCopy
 fun normalize(samples: inout List<f32>, gain: f32) {
     for i in 0..<samples.count {
@@ -115,7 +115,7 @@ fun normalize(samples: inout List<f32>, gain: f32) {
 
 [9.7](09-errors.md#97-deterministic-cleanup) promises that using an object after its `use` block is "a compile error where the compiler can see it and a failure otherwise". This section says where the compiler sees it. Most things remain correct on a closed object: reading what it holds, asking whether it failed, comparing it, removing it from a pool, calling `close()` or `finish()` again (9.7 defines both). So nothing is refused by default. The author of a type says which methods cannot work once the object is finished, with one annotation, and programs that use the type write nothing.
 
-```kotlin dovy design
+```kotlin dovy
 class File : Closeable {
     @Live pub fun readAll(): Result<Bytes> { ... }
     @Live pub fun write(data: Bytes): Result<Unit> { ... }
@@ -140,7 +140,10 @@ fun reply(response: Response, a: Page, b: Page) {
 fun settle(tx: Tx): Result<Unit> {
     match tx.commit() {
         Ok(_) -> Ok(Unit)
-        Err(e) -> { tx.rollback(); Err(e) }     // accepted: nothing here says the commit succeeded
+        Err(e) -> {
+            tx.rollback()     // accepted: nothing here says the commit succeeded
+            Err(e)
+        }
     }
 }
 ```
@@ -172,9 +175,9 @@ warning: maybe-finished: `write` needs a live `File`, and `file` may have been c
 
 ## 33.3 A test and an action in two steps
 
-[11.6](11-concurrency.md#116-shared-class) already has this lint: "two calls on the same `shared class` instance where the result of the first decides the second". [32.1](32-facts.md#321-conditions) refuses for the same reason to treat `account.balance >= n` as a fact. This section makes the lint exact, so that both compilers report the same places, and extends it to the thread-safe collections. It stays a **warning**: the compiler does not know the meaning of the test, and some of these are intended.
+Each call on a `shared class` is atomic, and two calls are not one ([11.6](11-concurrency.md#116-shared-class)): between a test and the action it decides, another fiber can change the object. The compiler warns where it sees the two. It stays a **warning**: the compiler does not know the meaning of the test, and some of these are intended.
 
-```kotlin dovy design
+```kotlin dovy
 shared class Account(pub(read) var balance: Int) {
     pub fun withdraw(n: Int) { balance -= n }
     pub fun withdrawIfCovered(n: Int): Bool {
@@ -192,24 +195,25 @@ fun pay(account: Account, n: Int) {
 ```
 
 ```text
-warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 3;
-  another fiber can change `account` between the two.
-  do both in one method of `Account`, or hold its lock over both: locked(account) { ... }
+warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 12; another fiber can change `account` between the two
+help: do both in one method of `Account`, or hold its lock over both: `locked(account, account) { ... }`; `@Suppress("check-then-act")` on the function keeps it as it is
 ```
 
-**What a method reads and writes.** The summary of a method of a `shared class` (11.6) holds two sets of the class's fields: those it may read and those it may write, through any call. A `let` field of a plain type is in neither, since it cannot change. An operation on a field that is an atomic or a thread-safe collection counts as a read or a write of that field, as 28.4 classes the operation.
+**What a method reads and writes.** The compiler keeps for each method of a `shared class` two sets of the class's `var` fields: those it may read and those it may write, through any call, on this object or another of its class. An operation on a field that is an atomic or a thread-safe collection counts as a read or a write of that field, as [28.4](28-collections-and-streams.md#284-thread-safe-collections) classes the operation.
 
 **When it is reported.** All of these hold:
 
-1. a value is read from a `shared class` instance or a thread-safe collection ([28.4](28-collections-and-streams.md#284-thread-safe-collections)) through a name: a `var` field, a method with an empty write set, or a reading operation of 28.4 (`count`, `isEmpty`, `contains`, `get`, `first`, `peek`);
-2. that value decides whether a later call runs: it is the condition of an `if`, a `while`, a `require` or a `match`, or part of it, directly or through a `let` it was stored in (`let b = account.balance; if b >= n { ... }`);
-3. the call that it guards is made through the same name and may write something the first read: for a `shared class`, its write set meets the read set of the test; for a thread-safe collection, it is a writing operation of 28.4;
-4. the call does not itself report whether it acted. It does when it is an operation of 28.4 whose result says so (`pop`, `push` on a bounded queue, `putIfAbsent`, `remove`, `compareAndSet`), or a method whose result is a `Bool`, a `T?` or a `Result`, and that result is tested: in a condition, a `match`, `?` or `??`. `let job = queue.pop()` and then a test of `job` is the correct way to write it. A method that returns something else, a receipt for instance, is reported like one that returns nothing. The lint does not know what a result means: a method that always acts and returns a `Bool` about something else (`withdrawAndIsEmpty`) escapes it when that result is tested, a false negative that is accepted for a lint;
-5. the lock of the object that is read is not held over both: the two are not inside `locked(x) { ... }` for that same name, and not inside a locked method of its class called on it. Holding the lock of another instance of the class does not count.
+1. A value is read from a `shared class` instance or a thread-safe collection of 28.4 (the atomics included) through a name: a `var` field, a method that writes nothing, or a reading operation of 28.4 (`count`, `isEmpty`, `contains`, `get`, `first`, `peek`, `load`). A name is a local that is never assigned, a parameter, `self` or a `lazy let`, followed by fields that cannot change: `jobs.waiting` is one, and so always the same object.
+2. That value decides whether a later call runs. It is the condition of an `if`, a `while`, a `require` or a `match`, or part of it, directly or through a `let` it was stored in (`let b = account.balance; if b >= n { ... }`). The call is inside what the condition guards, or after it when a branch leaves (`if not account.covers(n) then return`). What a loop's body decides ends with the turn. An `assert` states what is already true and is not a test here.
+3. The call is made through the same name and may write something the test read: for a `shared class`, the fields it writes meet the fields read; for a thread-safe collection, it is a writing operation of 28.4.
+4. The call does not itself say whether it acted. It does when its result is a `Bool`, a `T?` or a `Result`, and that result is tested (in a condition, a `match`, `?` or `??`) or returned to the caller, who can test it: `pop`, `push` on a bounded queue, `putIfAbsent`, `compareAndSet`, `withdrawIfCovered`. `let job = queue.pop()` and then a test of `job` is the correct way to write it. The compiler does not know what a result means, so a method that always acts and returns a `Bool` about something else escapes the warning.
+5. The lock of the object that is read is not held over both: the two are not inside `locked(x, y) { ... }` with that name, nor inside a method of its class that holds the lock. An object reached through one whose lock is held (`account.history` inside `locked(account, account)`) counts as held too. Holding the lock of another instance of the class does not count, and a task started inside holds none of them.
 
-**What it suggests.** For a thread-safe collection, the single operation of 28.4 that does both: `putIfAbsent`, `getOrPut`, `compute`, `replace(k, old, new)`, `compareAndSet`, or `pop` and a test of its result. For a `shared class`, a method of the class, or `locked`.
+There is one warning for a test and one for a call, however many of the others there are. Only the project being checked is looked at, not its dependencies.
 
-It is silenced with `@Suppress("check-then-act")`, like any lint ([18.4](18-tooling.md#184-lints)). It does not look for deadlocks: lock-order cycles are already compile errors (11.6), and waits that never end are outside it.
+**What it suggests.** For a thread-safe collection, the single operation of 28.4 that does both: `putIfAbsent`, `getOrPut`, `compute`, `compareAndSet`, or `pop` and a test of its result. For a `shared class`, a method of the class, or `locked`, which takes two objects: `locked(account, account)` holds the lock of one.
+
+`@Suppress("check-then-act")` on the function or its type silences it, like any lint ([18.4](18-tooling.md#184-lints)). It does not look for deadlocks: lock-order cycles are already compile errors (11.6), and waits that never end are outside it.
 
 ## 33.4 Recorded runs
 
@@ -282,21 +286,66 @@ unsafe fun cAbs(n: c.Int): c.Int
 
 ## 33.5 Compatibility checked by the compiler
 
-`dovy release` already compares a package's public API with its previous version tag and refuses a breaking change without the version that chapter 12 asks for, the major one, or the minor one before 1.0 ([26.1](26-evolution.md#261-what-is-versioned), [12](12-modules-and-packages.md)). That comparison is of signatures: a removed declaration or a changed signature is breaking, and this section leaves it as it is, types and nullability included. With chapter 32 a signature also carries conditions and contracts, and 11.6 already makes a function's summary part of the interface. `dovy check --compatibility TAG` prints the whole comparison without releasing anything, and this section says what counts for conditions, contracts, summaries and the annotations that check. A changed signature stays breaking; what the table adds is when a changed condition or contract is not.
+`dovy check --compatibility TAG` compares a package's public API with an earlier version, given by its tag or its number (`1.4.0`), and gives each difference a verdict. Nothing is changed or released. `dovy release` makes the same comparison with the last version, and refuses a breaking change without the version that chapter 12 asks for: the major one, or the minor one before 1.0 ([26.1](26-evolution.md#261-what-is-versioned), [12](12-modules-and-packages.md)).
 
-```kotlin dovy design
+```kotlin dovy
 // 1.4.0
-pub type Port = Int where it in 1..65535
+pub fun price(n: Int): String = "${n * 2} EUR"
 
-// 1.5.0
-pub type Port = Int where it in 1024..65535
+pub fun top(a: Int, b: Int): Int = if a > b then a else b
+
+pub enum State { Open, Closed }
+```
+
+```kotlin dovy
+// now
+pub fun price(n: Int): String {
+    sleep(1ms)
+    return "${n * 2} EUR"
+}
+
+pub fun top(a: Int, b: Int): Int {
+    require(a >= 0)
+    return if a > b then a else b
+}
+
+pub enum State { Open, Closed, Lost }
+
+@NoAlloc
+pub fun half(n: Int): Int = n / 2
 ```
 
 ```text
-$ dovy check --compatibility v1.4.0
-breaking  net.Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
-          a caller that passes 1 compiled and is now refused
+$ dovy check --compatibility 1.4.0
+breaking     price: may now park: price → `sleep`
+             a caller that holds a lock, or is marked `@NoSuspend`, stops compiling
+note         State.Lost: added
+             a `match` that names every case, with no `else`, stops compiling
+note         top: may now fail: top → a failed `require` (src/shop.dovy:8)
+             a caller marked `@NoFail` stops compiling
+compatible   half: added
 1 breaking change: the next version is 2.0.0
+compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute
+```
+
+**What is compared.** Every `pub` and `protected` declaration under `src/`, tests left out: functions, types and their members, properties, constants, and the members of `extend` blocks. A type removed is one difference, not one for each of its members. Three things are read of each:
+
+- **Its signature**, types and nullability included. A declaration removed or with another signature is breaking.
+- **The annotations that promise or ask something**, by the table below. Another annotation that differs is a changed signature. `@Deprecated` and `@Suppress` are always compatible.
+- **What its body may do** ([11.6](11-concurrency.md#116-shared-class)): park, take a lock, allocate, fail, or do one of these as a parameter does. Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.
+
+**What is built.** All of the above, in both compilers, and the condition of a `pub` type, for the conditions that [32.16](32-facts.md#3216-what-is-built) reads today: comparisons of `it` or `it.count` with constants. The rows of the table on contracts and predicates are a design, and come with the contracts of [chapter 32](32-facts.md). Of the row of notes, a function that newly may allocate or fail is told; one that newly may copy a buffer, and what 32's summaries say of parameters and results, are not told yet. Allocating and failing are known of a function the lowered program holds code of: a generic one that nothing in the package calls is left out. An `extend` block that no longer implements a trait is not reported yet.
+
+**Conditions and contracts.** With chapter 32 a signature also carries conditions, and a changed one is not always breaking:
+
+```kotlin dovy
+// 1.4.0
+pub type Port = Int where it in 1..65535
+```
+
+```text
+breaking     net/Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
+             a caller that passes 1 compiled and is now refused
 ```
 
 **The rule for a condition.** Let *old* and *new* be the two conditions on the same thing. "*a* implies *b*" is decided by the procedure of [32.9](32-facts.md#329-what-is-proved), so every compiler gives the same answer, and it has three outcomes: proved, disproved, and not decided.
@@ -330,13 +379,13 @@ With no proof and no witness the outcome is not decided.
 | `@Live` on a method (33.2) | Adding it is breaking: a caller can now be refused. Removing it is compatible |
 | `@MustConsume` on a type, `@Consumes` on a method | Adding `@MustConsume` is breaking. Removing `@Consumes` from a method of a `@MustConsume` type is breaking. Adding `@Consumes` is breaking when the type has a `@Live` method, since a call after it can now be refused, and compatible otherwise. Removing `@MustConsume` is compatible |
 | A method added to a `pub` trait with no default body | Breaking: every implementation in another package stops compiling |
+| A case added to a `pub` enum | A **note**: a `match` in another package that names every case, with no `else`, stops compiling ([8.2](08-control-flow.md#82-match)). It is not breaking, so that an enum can grow in a minor version, as it could before |
+| Any other declaration added | Compatible |
 | Anything else that differs | Breaking, as chapter 12 says of a changed signature |
 
-**Three verdicts, and notes.** Each difference is `compatible`, `breaking`, or `not decided` with the reason (the procedure reached a limit; a predicate's body changed; a declaration the build cannot see). `dovy release` refuses `breaking` without the version bump. Notes are printed and written into the release notes, and refuse nothing. It treats `not decided` as breaking too, unless the release names the declaration with `--compatible NAME`, which is written into the release notes: the author's word, visible to users, never the tool's silence.
+**Three verdicts, and notes.** Each difference is `breaking`, `compatible`, or `not decided` with the reason, such as an old version that does not compile here. `dovy release` refuses `breaking` without the version it needs. It refuses `not decided` too, unless the release answers for it with `--compatible NAME`, where NAME is the one the report gives: the author's word, which goes into the message of the version's tag for users to read. A note refuses nothing, and goes into the tag's message too.
 
-**What it does not check.** Behaviour that no condition states: a function that returns different values within its `ensures` is compatible as far as the tool can tell, and the report says "no behavioural change is checked beyond contracts". Performance and layout are outside the guarantee already (26.3).
-
-The comparison reads the two versions' package metadata (signatures, conditions, contracts, summaries). Where the old tag has none, or one written by a compiler whose summaries are computed differently, the old version is checked again from its source to produce it. No new syntax is needed.
+**What it does not check.** What a function computes: one that returns different values is compatible as far as the tool can tell, and the report says so on its last line. Performance and layout are outside the guarantee already (26.3).
 
 ## 33.6 What is left out on purpose
 

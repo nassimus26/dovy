@@ -1,195 +1,209 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What is known about numbers (chapter 32), first stage: a `let` or a
-//! parameter of an integer type, and the count of one that holds a list,
-//! lie in a set that `if` conditions, their declared type and earlier
-//! checks narrow. Where a value takes a type with a condition, the
-//! condition is proved from that set, refused when it cannot hold, or
-//! checked there as `require` would.
+//! Where a value takes a type with a condition (chapter 32.8). While a
+//! body is checked each such place is noted; once it is whole, `flow.rs`
+//! settles them: proved, refused, or checked as `require` would by the
+//! code made here. The sums of places both work with are here too.
 
 use dovy_syntax::TextRange;
 
 use super::BodyCk;
-use crate::conds::{LEAST, MOST, Set, Subject, named};
-use crate::{BinOp, Builtin, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty, UnOp};
+use super::prove::{Exact, Form, Ineq};
+use crate::conds::{LEAST, MOST, Set, Subject};
+use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
 
-/// A local, or the count of the list it holds.
-pub(super) type Place = (LocalId, bool);
+/// A sum of places, each with its coefficient, and a constant: the places
+/// in order, no coefficient zero.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct Linear {
+    pub terms: Vec<(usize, i64)>,
+    pub k: i128,
+}
 
-/// What a condition says when it holds, or when it does not.
-#[derive(Debug, Default, Clone)]
-pub(super) struct Known {
-    /// Locals that are not null, or of a narrower type.
-    pub types: Vec<(LocalId, Ty)>,
-    /// Numbers that lie in a set.
-    pub sets: Vec<(Place, Set)>,
+impl Linear {
+    pub(super) fn constant(k: i128) -> Linear {
+        Linear { terms: Vec::new(), k }
+    }
+
+    pub(super) fn place(p: usize) -> Linear {
+        Linear { terms: vec![(p, 1)], k: 0 }
+    }
+
+    /// `None` when a number passes what the procedure holds.
+    pub(super) fn times(&self, n: i128) -> Option<Linear> {
+        if n == 0 {
+            return Some(Linear::default());
+        }
+        let small = i64::try_from(n).ok()?;
+        let terms = self.terms.iter().map(|&(p, c)| Some((p, c.checked_mul(small)?))).collect::<Option<_>>()?;
+        Some(Linear { terms, k: self.k.checked_mul(n)? })
+    }
+
+    pub(super) fn plus(&self, o: &Linear) -> Option<Linear> {
+        let mut terms = self.terms.clone();
+        for &(p, c) in &o.terms {
+            match terms.binary_search_by_key(&p, |t| t.0) {
+                Ok(i) => terms[i].1 = terms[i].1.checked_add(c)?,
+                Err(i) => terms.insert(i, (p, c)),
+            }
+        }
+        terms.retain(|t| t.1 != 0);
+        Some(Linear { terms, k: self.k.checked_add(o.k)? })
+    }
+
+    pub(super) fn minus(&self, o: &Linear) -> Option<Linear> {
+        self.plus(&o.times(-1)?)
+    }
+
+    /// `self <= 0`.
+    fn at_most_zero(self) -> Form {
+        Form::One(Ineq { terms: self.terms, k: Exact::new(-self.k) })
+    }
+
+    /// `self <= o + n`.
+    pub(super) fn at_most(&self, o: &Linear, n: i128) -> Option<Form> {
+        Some(self.minus(o)?.plus(&Linear::constant(-n))?.at_most_zero())
+    }
+
+    /// `self <= o` and then `self >= o`.
+    pub(super) fn equals(&self, o: &Linear) -> Option<Form> {
+        Some(Form::All(vec![self.at_most(o, 0)?, o.at_most(self, 0)?]))
+    }
+}
+
+/// `form`, a condition over place 0, said of `it`.
+pub(super) fn said_of(form: &Form, it: &Linear) -> Option<Form> {
+    let all = |parts: &[Form]| parts.iter().map(|p| said_of(p, it)).collect::<Option<Vec<_>>>();
+    Some(match form {
+        Form::One(i) => {
+            let c = i.terms.first().map_or(0, |t| t.1);
+            it.times(c.into())?.at_most(&Linear::constant(i.k.number()?), 0)?
+        }
+        Form::All(parts) => Form::All(all(parts)?),
+        Form::Any(parts) => Form::Any(all(parts)?),
+    })
+}
+
+/// The numbers a fact about `place` alone leaves it.
+pub(super) fn span(f: &Form, place: usize) -> Option<Set> {
+    match f {
+        Form::One(i) => match (i.terms.as_slice(), i.k.number()?) {
+            (&[(p, 1)], k) if p == place => Some(Set::between(LEAST, k)),
+            (&[(p, -1)], k) if p == place => Some(Set::between(-k, MOST)),
+            _ => None,
+        },
+        Form::All(parts) => parts.iter().try_fold(Set::all(), |s, p| Some(s.intersect(&span(p, place)?))),
+        Form::Any(parts) => parts.iter().try_fold(Set::default(), |s, p| Some(s.union(&span(p, place)?))),
+    }
+}
+
+/// A value that must meet a condition where it is computed.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Ask {
+    pub value: ExprId,
+    pub cond: u32,
+    /// The temporary its check uses, made with the locals of the lambda
+    /// the value is in.
+    pub tmp: LocalId,
 }
 
 impl BodyCk<'_> {
-    /// What is known about numbers when `cond` is `positive`.
-    pub(super) fn sets_of(&self, cond: ExprId, positive: bool) -> Vec<(Place, Set)> {
-        match *self.kind(cond) {
-            ExprKind::Logic(Logic::And, a, b) if positive => {
-                let mut f = self.sets_of(a, true);
-                f.extend(self.sets_of(b, true));
-                f
-            }
-            ExprKind::Logic(Logic::Or, a, b) if !positive => {
-                let mut f = self.sets_of(a, false);
-                f.extend(self.sets_of(b, false));
-                f
-            }
-            ExprKind::Unary(UnOp::Not, a) => self.sets_of(a, !positive),
-            ExprKind::Binary(op, a, b) => {
-                // `x < 5`, or `5 > x` turned around.
-                let (place, n, op) =
-                    match (self.counted_place(a), self.constant(b), self.constant(a), self.counted_place(b)) {
-                        (Some(p), Some(n), _, _) => (p, n, op),
-                        (_, _, Some(n), Some(p)) => {
-                            let turned = match op {
-                                BinOp::Lt => BinOp::Gt,
-                                BinOp::Le => BinOp::Ge,
-                                BinOp::Gt => BinOp::Lt,
-                                BinOp::Ge => BinOp::Le,
-                                other => other,
-                            };
-                            (p, n, turned)
-                        }
-                        _ => return Vec::new(),
-                    };
-                let set = match op {
-                    BinOp::Lt => Set::between(LEAST, n - 1),
-                    BinOp::Le => Set::between(LEAST, n),
-                    BinOp::Gt => Set::between(n + 1, MOST),
-                    BinOp::Ge => Set::between(n, MOST),
-                    BinOp::Eq => Set::between(n, n),
-                    BinOp::Ne => Set::between(n, n).complement(),
-                    _ => return Vec::new(),
-                };
-                vec![(place, if positive { set } else { set.complement() })]
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// The place `e` reads: a `let` or a parameter of an integer type, or
-    /// the count of one that holds a list. Neither can change.
-    fn counted_place(&self, e: ExprId) -> Option<Place> {
-        match self.kind(e) {
-            ExprKind::Local(l) if !self.body.locals[l.0 as usize].mutable && matches!(self.ty(e), Ty::Int(_)) => {
-                Some((*l, false))
-            }
-            ExprKind::Call { func, receiver: Some(r), args, .. }
-                if args.is_empty() && self.cx.hir.funcs[func.0 as usize].name.ends_with(".count") =>
-            {
-                match *self.kind(*r) {
-                    ExprKind::Local(l) if !self.body.locals[l.0 as usize].mutable && self.is_list(self.ty(*r)) => {
-                        Some((l, true))
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    fn is_list(&self, ty: Ty) -> bool {
-        self.cx.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.cx.hir.list)
-    }
-
-    /// The integer constant `e` is.
-    fn constant(&self, e: ExprId) -> Option<i128> {
-        let n = match *self.kind(e) {
-            ExprKind::Lit(Lit::Int(n)) => n,
-            ExprKind::Unary(UnOp::Neg, a) => match *self.kind(a) {
-                ExprKind::Lit(Lit::Int(n)) => -n,
-                _ => return None,
-            },
-            _ => return None,
-        };
-        Some(n).filter(|n| named(*n))
-    }
-
-    /// Every number `place` can be here.
-    fn known_place(&self, place: Place, ty: Ty) -> Set {
-        let mut set = match (place.1, ty) {
-            (true, _) => Set::between(0, MOST),
-            (false, Ty::Int(t)) => Set::between(t.min(), t.max()),
-            _ => Set::all(),
-        };
-        for (p, s) in &self.known {
-            if *p == place {
-                set = set.intersect(s);
-            }
-        }
-        set
-    }
-
-    /// Every number that `subject` of the value `e` can be.
-    fn known_of(&self, e: ExprId, subject: Subject) -> Set {
-        let ty = self.ty(e);
-        let all = match (subject, ty) {
-            (Subject::Count, _) => Set::between(0, MOST),
-            (Subject::It, Ty::Int(t)) => Set::between(t.min(), t.max()),
-            _ => Set::all(),
-        };
-        match (self.kind(e), subject) {
-            (ExprKind::ListLit(items), Subject::Count) => Set::between(items.len() as i128, items.len() as i128),
-            (ExprKind::Local(l), _) if !self.body.locals[l.0 as usize].mutable => {
-                self.known_place((*l, subject == Subject::Count), ty)
-            }
-            (ExprKind::Call { func, .. }, _) => match self.cx.hir.ret_conds.get(func) {
-                Some(&c) if self.cx.hir.conds[c as usize].subject == subject => {
-                    all.intersect(&self.cx.hir.conds[c as usize].set)
-                }
-                _ => all,
-            },
-            (_, Subject::It) => match self.constant(e) {
-                Some(n) => Set::between(n, n),
-                None => all,
-            },
-            _ => all,
-        }
-    }
-
-    /// From here to the end of the block, `local` meets the condition `c`.
+    /// `local` meets the condition `c` for as long as it is in scope.
     pub(super) fn meets(&mut self, local: LocalId, c: u32) {
-        let cond = &self.cx.hir.conds[c as usize];
-        self.known.push(((local, cond.subject == Subject::Count), cond.set.clone()));
+        self.met.push((local, c));
     }
 
-    /// `value` where the condition `c` must hold: itself when the
-    /// condition is proved, an error when it cannot hold, and otherwise
-    /// the value once checked.
-    pub(super) fn hold(&mut self, value: ExprId, c: u32) -> ExprId {
+    /// `value` must meet the condition `c`.
+    pub(super) fn hold(&mut self, value: ExprId, c: u32) {
         let ty = self.ty(value);
-        if matches!(ty, Ty::Error | Ty::Never) {
-            return value;
+        if !matches!(ty, Ty::Error | Ty::Never) {
+            let tmp = self.temp(ty);
+            self.asks.push(Ask { value, cond: c, tmp });
         }
+    }
+
+    /// `value is Port`: whether it meets the condition.
+    pub(super) fn meets_test(&mut self, value: ExprId, c: u32, range: TextRange) -> ExprId {
+        let (tmp, test) = self.kept_test(value, c, range);
+        let stmts = vec![Stmt::Let { local: tmp, init: Some(value) }];
+        self.alloc(ExprKind::Block { stmts, tail: Some(test) }, Ty::Bool, range)
+    }
+
+    /// `value as? Port`: the value where it meets the condition, or null.
+    pub(super) fn met_or_null(&mut self, value: ExprId, c: u32, range: TextRange) -> ExprId {
+        let ty = self.ty(value);
+        let (tmp, test) = self.kept_test(value, c, range);
+        let held = self.cx.hir.nullable(ty);
+        let read = self.alloc(ExprKind::Local(tmp), ty, range);
+        let then = self.alloc(ExprKind::Lift(read), held, range);
+        let none = self.alloc(ExprKind::Lit(Lit::Null), held, range);
+        let whole = self.alloc(ExprKind::If { cond: test, then, els: Some(none) }, held, range);
+        let stmts = vec![Stmt::Let { local: tmp, init: Some(value) }];
+        self.alloc(ExprKind::Block { stmts, tail: Some(whole) }, held, range)
+    }
+
+    /// A temporary for `value`, and the test that it meets the condition.
+    fn kept_test(&mut self, value: ExprId, c: u32, range: TextRange) -> (LocalId, ExprId) {
+        let ty = self.ty(value);
+        let tmp = self.temp(ty);
         let cond = self.cx.hir.conds[c as usize].clone();
-        let range = self.range(value);
-        let known = self.known_of(value, cond.subject);
-        if known.within(&cond.set) {
-            return value;
+        (tmp, self.test_of(tmp, ty, &cond.set, cond.subject, range))
+    }
+
+    /// Whether a value of the type `from` can be tested for the condition
+    /// `c` of a type `to`: it has the base type itself. Reports why not.
+    pub(super) fn condition_fits(&mut self, from: Ty, to: Ty, c: u32, range: TextRange) -> bool {
+        if from == Ty::Error || to == Ty::Error {
+            return false;
         }
+        if from != to {
+            let name = self.cx.hir.conds[c as usize].name.clone();
+            let (from, to) = (self.show(from), self.show(to));
+            self.error_help(
+                range,
+                format!("`{name}` is a condition on `{to}`, and this is {} `{from}`", article(&from)),
+                format!("test a value of the type `{to}`"),
+            );
+        }
+        from == to
+    }
+
+    /// `value` cannot meet the condition: `why` says what is known.
+    pub(super) fn never_meets(&mut self, value: ExprId, c: u32, why: &str) {
+        let cond = self.cx.hir.conds[c as usize].clone();
+        let a = article(&cond.name);
+        self.error_help(
+            self.range(value),
+            format!("this is never {a} `{}`: {why}", cond.name),
+            format!("{a} `{}` meets `{}`", cond.name, cond.text),
+        );
+    }
+
+    /// A line of the listing of `dovy check --facts`: the code at `range`,
+    /// with the type `name` it must be, if it is one.
+    pub(super) fn entry(
+        &self,
+        range: TextRange,
+        name: &str,
+        needs: String,
+        proved: bool,
+        facts: Vec<(String, u32)>,
+    ) -> crate::facts_report::Entry {
+        let func = self.cx.hir.funcs[self.func.0 as usize].name.clone();
+        crate::facts_report::Entry { file: self.file, func, range, name: name.into(), needs, proved, facts }
+    }
+
+    /// Checks the condition where the value is computed, keeping its id:
+    /// `let tmp = value; require(test, "..."); tmp`.
+    pub(super) fn check_here(&mut self, ask: Ask) {
+        let Ask { value, cond, tmp } = ask;
+        let (ty, range) = (self.ty(value), self.range(value));
+        let cond = self.cx.hir.conds[cond as usize].clone();
         let what = match cond.subject {
             Subject::It => "it",
             Subject::Count => "its count",
         };
-        if known.intersect(&cond.set).is_empty() {
-            // Each interval the value can lie in: `0`, `from 1 to 9`, `at least 3`.
-            let spans: Vec<String> = known.0.iter().map(|&(lo, hi)| span_text(lo, hi)).collect();
-            let a = article(&cond.name);
-            self.error_help(
-                range,
-                format!("this is never {a} `{}`: {what} is {}", cond.name, spans.join(" or ")),
-                format!("{a} `{}` meets `{}`", cond.name, cond.text),
-            );
-            return value;
-        }
-        // let tmp = value; require(test, "..."); tmp
-        let tmp = self.temp(ty);
         let test = self.test_of(tmp, ty, &cond.set, cond.subject, range);
         let read = self.read_subject(tmp, ty, cond.subject, range);
         let text =
@@ -198,8 +212,11 @@ impl BodyCk<'_> {
             self.alloc(ExprKind::Interp(vec![InterpPart::Text(text), InterpPart::Expr(read)]), Ty::Str, range);
         let check = self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range);
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
-        let stmts = vec![Stmt::Let { local: tmp, init: Some(value) }, Stmt::Expr(check)];
-        self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range)
+        let moved = ExprId(self.body.exprs.len() as u32);
+        let stmts = vec![Stmt::Let { local: tmp, init: Some(moved) }, Stmt::Expr(check)];
+        let whole = Expr { kind: ExprKind::Block { stmts, tail: Some(tail) }, ty, span: self.body.expr(value).span };
+        let old = std::mem::replace(&mut self.body.exprs[value.0 as usize], whole);
+        self.body.exprs.push(old);
     }
 
     /// `tmp`, or its count.
@@ -248,13 +265,13 @@ impl BodyCk<'_> {
 
     /// The arguments written in a call of `func` meet the conditions of
     /// its parameters.
-    pub(super) fn hold_arguments(&mut self, func: FuncId, written: &mut [(usize, ExprId)]) {
+    pub(super) fn hold_arguments(&mut self, func: FuncId, written: &[(usize, ExprId)]) {
         if self.cx.hir.param_conds.is_empty() {
             return;
         }
-        for (i, arg) in written.iter_mut() {
-            if let Some(&c) = self.cx.hir.param_conds.get(&(func, *i)) {
-                *arg = self.hold(*arg, c);
+        for &(i, arg) in written {
+            if let Some(&c) = self.cx.hir.param_conds.get(&(func, i)) {
+                self.hold(arg, c);
             }
         }
     }
@@ -262,22 +279,14 @@ impl BodyCk<'_> {
     /// What the function gives meets the condition of its result type:
     /// each branch of an `if` and the last value of a block on their own,
     /// so a constant is proved where another branch is checked.
-    pub(super) fn hold_result(&mut self, e: ExprId) -> ExprId {
-        let Some(&c) = self.cx.hir.ret_conds.get(&self.func) else { return e };
-        if self.ty(e) == Ty::Never {
-            return e;
-        }
-        match self.kind(e).clone() {
-            ExprKind::If { cond, then, els: Some(els) } => {
-                let (then, els) = (self.hold_result(then), self.hold_result(els));
-                self.body.exprs[e.0 as usize].kind = ExprKind::If { cond, then, els: Some(els) };
-                e
+    pub(super) fn hold_result(&mut self, e: ExprId) {
+        let Some(&c) = self.cx.hir.ret_conds.get(&self.func) else { return };
+        match *self.kind(e) {
+            ExprKind::If { then, els: Some(els), .. } => {
+                self.hold_result(then);
+                self.hold_result(els);
             }
-            ExprKind::Block { stmts, tail: Some(tail) } => {
-                let tail = self.hold_result(tail);
-                self.body.exprs[e.0 as usize].kind = ExprKind::Block { stmts, tail: Some(tail) };
-                e
-            }
+            ExprKind::Block { tail: Some(tail), .. } => self.hold_result(tail),
             _ => self.hold(e, c),
         }
     }
@@ -289,7 +298,7 @@ pub(super) fn article(name: &str) -> &'static str {
 }
 
 /// `5`, `from 1 to 9`, `at most 9`, `at least 1`.
-fn span_text(lo: i128, hi: i128) -> String {
+pub(super) fn span_text(lo: i128, hi: i128) -> String {
     match (lo <= LEAST, hi >= MOST) {
         _ if lo == hi => lo.to_string(),
         (true, true) => "any number".to_string(),

@@ -1,0 +1,164 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy check --facts` (chapter 32.12), as facts_report.rs makes it: each
+// index, and each place where a value must meet the condition of a type,
+// whether it is proved or checked, and the facts that decide it.
+
+// One condition of the listing: the value is at `start..end` of the file,
+// the type is `name`, empty for an index, and `needs` is what is needed.
+// `facts` are those of the proof, or those known of the value, with where
+// each was established.
+pub value FactEntry(
+    pub file: Int,
+    pub function: String,
+    pub start: Int,
+    pub end: Int,
+    pub name: String,
+    pub needs: String,
+    pub proved: Bool,
+    pub facts: List<(String, Int)>,
+)
+
+// How much of a value is shown.
+const VALUE_WIDTH: Int = 30
+
+// Stands for the text of the program at `start..end`, until the report is
+// made.
+internal fun textBetween(start: Int, end: Int): String = "\u{1}$start-$end\u{1}"
+
+// Whether the listing for `asked`, empty for every function, has `name`.
+internal fun listsFunction(asked: String, name: String): Bool =
+    asked == "" or name == asked or name.endsWith(".$asked")
+
+fun shortened(text: String): String {
+    var words: List<String> = []
+    var word = StringBuilder()
+    for c in text.chars() {
+        if c.isWhitespace {
+            if word.byteCount > 0 {
+                words.add(word.build())
+                word = StringBuilder()
+            }
+        } else {
+            word.append("$c")
+        }
+    }
+    if word.byteCount > 0 {
+        words.add(word.build())
+    }
+    let line = words.join(" ")
+    if line.charCount() <= VALUE_WIDTH {
+        return line
+    }
+    var out = StringBuilder()
+    for c in line.chars().take(VALUE_WIDTH) {
+        out.append("$c")
+    }
+    return "${out.build()}..."
+}
+
+// `text` with the program's own text where `textBetween` stands.
+fun withSources(text: String, source: String): String {
+    var out = StringBuilder()
+    var i = 0
+    for piece in text.split("\u{1}") {
+        let ends = piece.split("-")
+        if i % 2 == 1 and ends.count == 2 {
+            out.append(shortened(source.__slice(ends[0].toInt() ?? 0, ends[1].toInt() ?? 0)))
+        } else {
+            out.append(piece)
+        }
+        i += 1
+    }
+    return out.build()
+}
+
+fun counted(n: Int, what: String): String = if n == 1 then "1 $what" else "$n ${what}s"
+
+// Whether `a` stands before `b` in the listing.
+fun standsBefore(a: FactEntry, b: FactEntry): Bool {
+    if a.file != b.file {
+        return a.file < b.file
+    }
+    return if a.start != b.start then a.start < b.start else a.end < b.end
+}
+
+// The entries in order, those found first staying first, and each once.
+fun inOrder(all: List<FactEntry>): List<FactEntry> {
+    var at = all.map { _ -> 0 }
+    for i in 0..<all.count {
+        at[i] = i
+    }
+    at.sortWith { i, j -> if standsBefore(all[i], all[j]) then -1 else if standsBefore(all[j], all[i]) then 1 else i - j }
+    var out: List<FactEntry> = []
+    for i in at {
+        let e = all[i]
+        if not out.isEmpty {
+            let last = out[out.count - 1]
+            if last.file == e.file and last.start == e.start and last.end == e.end and last.name == e.name {
+                continue
+            }
+        }
+        out.add(e)
+    }
+    return out
+}
+
+// The report as printed. `displays` and `texts` are the names and the texts
+// of the program's files; `name` is what was asked for.
+pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<String>, name: String): String {
+    // The standard library is not the program's, and the code of a member an
+    // annotation makes stands after the text of the file.
+    let found = inOrder(all.filter { e -> e.file < displays.count and not displays[e.file].startsWith("<") and e.end <= texts[e.file].byteCount })
+    if found.isEmpty {
+        if name == "" {
+            return "nothing to prove: no index, and no value of a type with a condition\n"
+        }
+        return "no index, and no value of a type with a condition, in a function called `$name`\n"
+    }
+    let shown = found.map { e ->
+        let text = shortened(texts[e.file].__slice(e.start, e.end))
+        if e.name == "" then text else "$text: ${e.name}"
+    }
+    var width = 0
+    for s in shown {
+        width = max(width, s.charCount())
+    }
+    var out = StringBuilder()
+    var file = -1
+    var function = ""
+    var files = 0
+    var proved = 0
+    for i in 0..<found.count {
+        let e = found[i]
+        let source = texts[e.file]
+        if e.file != file {
+            out.append("${displays[e.file]}\n")
+            file = e.file
+            function = ""
+            files += 1
+        }
+        if e.function != function {
+            out.append("  ${e.function}\n")
+            function = e.function
+        }
+        var facts: List<String> = []
+        for (text, at) in e.facts {
+            facts.add("${withSources(text, source)} (line ${lineAt(source, at)})")
+        }
+        let known = facts.join(", ")
+        let needs = withSources(e.needs, source)
+        let why = match {
+            e.proved and facts.isEmpty -> "known while compiling"
+            e.proved                   -> known
+            facts.isEmpty              -> "needs $needs"
+            else                       -> "needs $needs; known: $known"
+        }
+        proved += if e.proved then 1 else 0
+        let how = if e.proved then "proved " else "checked"
+        out.append("  ${"${lineAt(source, e.start)}".padStart(4)}  $how  ${shown[i].padEnd(width)}  $why\n")
+    }
+    out.append("${counted(files, "file")}: ${counted(found.count, "condition")}, $proved proved, ${found.count - proved} checked\n")
+    return out.build()
+}

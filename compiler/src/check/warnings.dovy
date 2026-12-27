@@ -73,6 +73,9 @@ pub fun finishWarnings(ck: Checker, errors: Int): List<Problem> {
         for w in maybeFinished(ck) {
             cx.program.warnings.add(w)
         }
+        for w in lints(ck) {
+            cx.program.warnings.add(w)
+        }
     }
     return cx.program.warnings
 }
@@ -179,7 +182,6 @@ fun deprecations(ck: Checker): List<Problem> {
         let here = f
         f += 1
         let body = ck.bodies[here] ?? continue
-        let def = program.funcs[here]
         let home = funcAdt(ck, here)
         if lintSuppressed(ck, here, "deprecation") {
             continue
@@ -220,12 +222,16 @@ class DeprecationWriter(cx: Collected, here: Int, home: Int, file: Int) {
     }
 }
 
-// Whether `@Suppress("lint")` is written on the function or on its type.
+// Whether `@Suppress(lint)` is written on the function or on its type.
 internal fun lintSuppressed(ck: Checker, f: Int, lint: String): Bool {
-    let cx = ck.cx
     let home = funcAdt(ck, f)
+    return suppressed(ck.cx, ON_FUNC, f, 0, lint) or (home >= 0 and suppressed(ck.cx, ON_ADT, home, 0, lint))
+}
+
+// Whether `@Suppress(lint)` is written on a declaration.
+internal fun suppressed(cx: Collected, on: Int, id: Int, index: Int, lint: String): Bool {
     for u in cx.program.annotations {
-        if u.index != 0 or not ((u.on == ON_FUNC and u.id == f) or (u.on == ON_ADT and u.id == home)) {
+        if u.on != on or u.id != id or u.index != index {
             continue
         }
         let def = cx.program.annotationDefs[u.ann]

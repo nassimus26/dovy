@@ -15,6 +15,7 @@ mod cbuild;
 mod changed;
 mod cimport;
 mod clib;
+mod compat;
 mod config;
 mod confine;
 mod coverage;
@@ -66,6 +67,7 @@ mod svd;
 mod targets;
 mod task;
 mod test;
+mod testrun;
 mod timings;
 mod toolchain;
 mod toolchains;
@@ -201,6 +203,11 @@ enum Command {
         /// With `--costs`, the functions it calls as well.
         #[arg(long, requires = "costs")]
         deep: bool,
+        /// Print each place where a value must meet the condition of a
+        /// type, whether it is proved or checked, and why (chapter 32.12):
+        /// in the functions of this name, or in all of them.
+        #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
+        facts: Option<String>,
         /// With `--costs`, the reference counts and the copies of large
         /// values this compiler leaves.
         #[arg(long, requires = "costs")]
@@ -209,6 +216,14 @@ enum Command {
         /// and where their types would come from (chapter 15.3).
         #[arg(long)]
         python_types: bool,
+        /// Compare the public API with an earlier version, given by its tag
+        /// or its number, and say of each difference whether it breaks who
+        /// uses the package (chapter 33.5).
+        #[arg(long, value_name = "TAG", conflicts_with_all = ["group", "package", "watch", "json", "effects", "costs"])]
+        compatibility: Option<String>,
+        /// What `--compatibility` compares of the bodies.
+        #[arg(long, hide = true)]
+        summaries: bool,
         /// Print every problem as JSON, with its fixes and their class
         /// (`proven` or `compiles`) and the problem it shares a cause with.
         #[arg(long)]
@@ -779,6 +794,8 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
+        Command::Check { path, compatibility: Some(tag), .. } => done(compat::check(path.as_deref(), &tag)),
+        Command::Check { path, summaries: true, .. } => summaries(path.as_deref()),
         Command::Check {
             path,
             group,
@@ -789,9 +806,11 @@ fn command(cli: Cli) -> ExitCode {
             effects,
             costs,
             deep,
+            facts,
             counts,
             python_types,
             json,
+            ..
         } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
             check(
@@ -800,6 +819,7 @@ fn command(cli: Cli) -> ExitCode {
                 watch,
                 effects.as_deref(),
                 costs.as_deref().map(|c| (c, deep, counts)),
+                facts.as_deref(),
                 python_types,
                 json,
             )
@@ -1938,6 +1958,15 @@ fn cache_dir(unit: &project::Unit) -> PathBuf {
     shared.unwrap_or_else(|| unit.out_dir.clone())
 }
 
+/// `dovy check --summaries`: what `--compatibility` compares of the bodies.
+fn summaries(path: Option<&Path>) -> Result<ExitCode, Failure> {
+    dovy_hir::effects::request_report(dovy_hir::effects::SUMMARIES);
+    let (unit, _) = frontend(path, &std::env::temp_dir())?;
+    let text = dovy_hir::effects::take_report().unwrap_or_default();
+    print!("{}", compat::with_paths(&text, &unit));
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `dovy check`: one project or file, or the selected members of a
 /// workspace (12.6), each checked as if by `dovy check <member>` and
 /// named on standard error before its problems. `--watch` and `--json`
@@ -1948,6 +1977,7 @@ fn check(
     watching: bool,
     effects: Option<&str>,
     costs: Option<(&str, bool, bool)>,
+    facts: Option<&str>,
     python_types: bool,
     json: bool,
 ) -> Result<ExitCode, Failure> {
@@ -1963,6 +1993,9 @@ fn check(
         }
         if let Some((name, deep, counts)) = costs {
             dovy_hir::costs_report::request_report(name, deep, counts);
+        }
+        if let Some(name) = facts {
+            dovy_hir::facts_report::request_report(name);
         }
         if python_types {
             dovy_hir::request_python_used();
@@ -1988,6 +2021,10 @@ fn check(
             |f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()),
             |name, file, line| dovy_mir::counts::report(&program, name, file, line, |l| source(file, l)),
         ) {
+            print!("{text}");
+        }
+        let named: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
+        if let Some(text) = dovy_hir::facts_report::take_report(&named) {
             print!("{text}");
         }
         if let Some(used) = dovy_hir::take_python_used() {

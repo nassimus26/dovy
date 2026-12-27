@@ -222,7 +222,11 @@ fn spec_examples() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = vec![root.join("SPEC.md"), root.join("README.md")];
     for entry in std::fs::read_dir(root.join("spec")).unwrap() {
-        files.push(entry.unwrap().path());
+        let path = entry.unwrap().path();
+        // `short/` holds the short versions, for the site.
+        if path.is_file() {
+            files.push(path);
+        }
     }
     files.sort();
     let mut failures = Vec::new();

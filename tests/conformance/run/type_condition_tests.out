@@ -1,0 +1,16 @@
+-5: no port, other, null, true
+0: no port, none, null, false
+80: low 80, low 80, 80, false
+1024: port 1024, port 1024, 1024, false
+65536: no port, none, null, false
+3
+4
+80 as Port: 80
+0 as Port: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+Port(8080): 8080
+Port(70000): this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 70000
+Low(1024): this is not a `Low`, which meets `1 <= it and it <= 65535 and it < 1024`: it is 1024
+Small(99): 99
+Small(200): this is not a `Small`, which meets `it < 100`: it is 200
+Small(300): the number does not fit in the type it is converted to: it is outside its range or has a fraction
+Pair([1]): this is not a `Pair`, which meets `it.count == 2`: its count is 1

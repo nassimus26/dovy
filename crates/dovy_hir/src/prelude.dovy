@@ -3536,7 +3536,7 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0,
 
     /// Sets this key to `value` for the rest of the running test, in it and
     /// the tasks it starts (19.7): how a package gives a test a fake of its
-    /// own, as `test.fs` does. A `with` inside the test still hides it;
+    /// own, as `test.disk` does. A `with` inside the test still hides it;
     /// null takes it away. It fails outside `dovy test`.
     pub fun setForTest(value: T?) {
         let frame = __testFrame() ?? fail("`setForTest` sets a context value for a test: it is for code that `dovy test` runs")

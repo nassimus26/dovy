@@ -2117,7 +2117,7 @@ impl BodyCk<'_> {
                     );
                 }
                 let inner = if else_node.is_none() { Expect::Discard } else { expect };
-                let e = self.branch(&n, &Default::default(), inner);
+                let e = self.branch(&n, &[], inner);
                 if else_node.is_none() && self.ty(e) != Ty::Never {
                     return self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(e)], tail: None }, Ty::Unit, range);
                 }
