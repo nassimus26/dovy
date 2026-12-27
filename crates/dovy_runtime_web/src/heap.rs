@@ -11,9 +11,11 @@ use core::alloc::{GlobalAlloc, Layout};
 
 #[cfg(target_arch = "wasm32")]
 const PAGE: usize = 1 << 16;
-/// A microcontroller has as much memory as two of a page's pages.
+/// A microcontroller has as little as 16 KB of memory, and each class in
+/// use takes a page: the smallest that holds two blocks of the compiler's
+/// largest class. A task's stack starts at a page, as its guard needs.
 #[cfg(not(target_arch = "wasm32"))]
-const PAGE: usize = 1 << 11;
+const PAGE: usize = 1 << 9;
 /// Classes 1 to 16 are the compiler's (`dovy_mir::size_class`): steps of
 /// 16 bytes up to 256. Classes 17 to 44 go up to 32 KB, four per doubling.
 const SMALL: usize = 16;

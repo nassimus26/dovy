@@ -563,7 +563,7 @@ fn guard(stack: usize) {
     const BASE: *mut u32 = 0xe000_ed9c as *mut u32;
     const SIZE: *mut u32 = 0xe000_eda0 as *mut u32;
     // SAFETY: the memory protection unit's registers; a stack starts at a
-    // multiple of 2 KB. The rest of the memory stays as it is.
+    // multiple of 512 bytes. The rest of the memory stays as it is.
     unsafe {
         if KIND.read_volatile() >> 8 & 0xff == 0 {
             return;

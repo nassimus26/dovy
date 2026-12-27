@@ -17,8 +17,8 @@ This guide covers the targets, building for another platform, what the language 
 | `wasm32-web` | WebAssembly for the browser | 🔄 Runs, from a release after 0.5.0 or a `dovy` built with its runtime |
 | `wasm32-wasi` | WebAssembly for WASI runtimes | 🎯 Next |
 | iOS, Android | Mobile, with Dovy-UI | 🎯 Planned |
-| `thumbv7em-none` | Cortex-M4 microcontrollers, with no operating system | 🔄 Runs in QEMU, from a `dovy` built with its runtime |
-| Other embedded targets | Cortex-M0, Cortex-M33 and RISC-V | 🎯 Planned |
+| `thumbv6m-none`, `thumbv7m-none`, `thumbv7em-none`, `thumbv8m-none` | Cortex-M0, M3, M4 and M33 microcontrollers, with no operating system | 🔄 Runs in QEMU, from a `dovy` built with its runtime |
+| Other embedded targets | RISC-V | 🎯 Planned |
 
 ## Building for another platform
 
@@ -44,7 +44,7 @@ A `dovy` built from source carries the runtime of the machine it was built on; b
 
 ## A program for a microcontroller
 
-`dovy build --target thumbv7em-none --chip stm32f405` writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.
+`dovy build --target thumbv7em-none --chip stm32f405` writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. Each processor has its target: `thumbv6m-none` for a Cortex-M0 (`stm32g071`), `thumbv7m-none` for an M3 (`stm32f103`), `thumbv7em-none` for an M4 and `thumbv8m-none` for an M33 (`stm32u575`). A wrong pair is an error that names the right target. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.
 
 The `board` package reaches the hardware. `Volatile<u32>(address)` is a register: each `read` and `write` reaches the device once, in order, and is `unsafe`, since only the chip's manual says what an address does. `Interrupt(line).wait()` parks a task until the device asks, while the others go on:
 

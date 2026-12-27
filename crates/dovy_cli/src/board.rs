@@ -244,7 +244,8 @@ mod tests {
         assert!(other.contains("--target thumbv7em-none"), "{other}");
         let large = Board { chip: Some("stm32f401".into()), stack: Some(48 * K), task_stack: None };
         assert!(select("thumbv7em-none-eabi", None, &large).unwrap_err().contains("more than half of the 64 KB"));
-        let chosen = Chosen { chip: &CHIPS[1], stack: 16 * K, task_stack: 4 * K };
+        let chip = CHIPS.iter().find(|c| c.name == "stm32f405").unwrap();
+        let chosen = Chosen { chip, stack: 16 * K, task_stack: 4 * K };
         assert!(script(&chosen).contains("__task_stack = 4096;"));
         assert!(script(&chosen).contains("ORIGIN = 0x20004000, LENGTH = 0x1c000"));
     }
