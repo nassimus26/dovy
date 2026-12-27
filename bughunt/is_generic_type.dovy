@@ -1,0 +1,10 @@
+// 32.2: `x is Port` tests a condition. For an alias with a type parameter,
+// such as the `NonEmpty<T>` of the chapter, it does not parse; `as?` does.
+type NonEmpty<T> = List<T> where it.count > 0
+
+fun main() {
+    let xs: List<Int> = []
+    print(xs as? NonEmpty<Int>)
+    let some = xs is NonEmpty<Int>
+    print(some)
+}

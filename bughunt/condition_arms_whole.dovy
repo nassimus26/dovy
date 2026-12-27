@@ -1,0 +1,12 @@
+// 32.2: the two conditions cover every `Int`, and the `match` is refused.
+type Low = Int where it <= 5
+type High = Int where it > 5
+
+fun name(n: Int): String = match n {
+    Low -> "low"
+    High -> "high"
+}
+
+fun main() {
+    print(name(3))
+}

@@ -29,14 +29,15 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 | 14 | The error of a hidden setting shows its value | Medium | configuration (24.3) |
 | 15 | The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point | Medium | cancellation (11.4) |
 | 16 | `@NoAlloc` refuses a function that must check a condition | Medium | facts and effects (32.1, 11.6) |
-| 17 | A mark before the function type that a function gives does not parse | Medium | effects in function types (34.2) |
-| 18 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
-| 19 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
-| 20 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
-| 21 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
-| 22 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
-| 23 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
-| 24 | The two compilers print different `--costs` for a value that is shown | Low | costs (33.1) |
+| 17 | `x is NonEmpty<Int>` does not parse | Medium | facts (32.2) |
+| 18 | A mark before the function type that a function gives does not parse | Medium | effects in function types (34.2) |
+| 19 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
+| 20 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
+| 21 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
+| 22 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
+| 23 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
+| 24 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
+| 25 | The two compilers print different `--costs` for a value that is shown | Low | costs (33.1) |
 
 ## 1. In a loop, a call with a `requires` and an `ensures` proves a false fact
 
@@ -175,11 +176,28 @@ fun main() {
 }
 ```
 
-**Command:** `dovy run bughunt/condition_arm_ends.dovy`
+[bughunt/condition_arms_whole.dovy](bughunt/condition_arms_whole.dovy):
 
-**Expected:** `true`, `Low`, `true`, `Large`: 32.2 gives `x is Port` and the arm `Port ->` the same condition.
+```kotlin
+// 32.2: the two conditions cover every `Int`, and the `match` is refused.
+type Low = Int where it <= 5
+type High = Int where it > 5
 
-**Real:** `true`, `not Low`, `true`, `not Large`.
+fun name(n: Int): String = match n {
+    Low -> "low"
+    High -> "high"
+}
+
+fun main() {
+    print(name(3))
+}
+```
+
+**Command:** `dovy run bughunt/condition_arm_ends.dovy` and `dovy run bughunt/condition_arms_whole.dovy`
+
+**Expected:** `true`, `Low`, `true`, `Large`: 32.2 gives `x is Port` and the arm `Port ->` the same condition. The second program prints `low`.
+
+**Real:** `true`, `not Low`, `true`, `not Large`. The second is refused: ``` `match` does not handle every case: `-4611686018427387905` is missing ```. For a `u64` the two compilers name different numbers there, `4611686018427387905` and `9223372036854775808`.
 
 **Where:** an open end of a condition is held as -2^62 or 2^62 (`LEAST` and `MOST` in `crates/dovy_hir/src/conds.rs`). `is` leaves an open end out of its test (`test_of`); the arm is made a range with these two numbers as its ends.
 
@@ -671,7 +689,32 @@ fun main() {
 
 **Real:** ``` `send` is `@NoAlloc`, but may allocate: send → a new string ```: the text of the failure. The same for a call of a function with `requires n > 0`.
 
-## 17. A mark before the function type that a function gives does not parse
+## 17. `x is NonEmpty<Int>` does not parse
+
+**How serious:** Medium. The type of the chapter's own examples cannot be tested. `x is Box<Int>`, without a condition, does not parse either. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
+
+[bughunt/is_generic_type.dovy](bughunt/is_generic_type.dovy):
+
+```kotlin
+// 32.2: `x is Port` tests a condition. For an alias with a type parameter,
+// such as the `NonEmpty<T>` of the chapter, it does not parse; `as?` does.
+type NonEmpty<T> = List<T> where it.count > 0
+
+fun main() {
+    let xs: List<Int> = []
+    print(xs as? NonEmpty<Int>)
+    let some = xs is NonEmpty<Int>
+    print(some)
+}
+```
+
+**Command:** `dovy run bughunt/is_generic_type.dovy`
+
+**Expected:** `null` and `false`. 32.2: "`x is Port` tests the condition and gives the fact in the branch where it holds", and "An alias with a condition may take type parameters (`NonEmpty<T>`)" (32.11).
+
+**Real:** `comparisons do not chain; combine them with `and``. `xs as? NonEmpty<Int>` works, and so does `is` with an alias that has no parameter.
+
+## 18. A mark before the function type that a function gives does not parse
 
 **How serious:** Medium. A valid program is refused, with five messages that name something else. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -697,7 +740,7 @@ fun main() {
 
 **Where:** an annotation after the `:` of a result is read as a constraint of the result (24.1).
 
-## 18. A program with a `compare` or a `hash` that parks does not compile
+## 19. A program with a `compare` or a `hash` that parks does not compile
 
 **How serious:** Medium. A valid program is refused, with an error in a file the user does not have. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -743,7 +786,7 @@ fun main() {
 
 **Where:** a call of a bound's method counts every implementation in the program, also in the prelude's own shared classes, whose type arguments are known.
 
-## 19. `f(a < b)` does not parse when the next statement has a `>` before a `(`
+## 20. `f(a < b)` does not parse when the next statement has a `>` before a `(`
 
 **How serious:** Medium. Found while testing facts; not new in 0.6. A valid program is refused, with a message that names something else. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -768,7 +811,7 @@ fun main() {
 
 **Where:** the search for the matching `>` goes past the closing `)` and the end of the statement.
 
-## 20. A condition in code that cannot run is refused as "never", with an empty reason
+## 21. A condition in code that cannot run is refused as "never", with an empty reason
 
 **How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -804,7 +847,7 @@ fun main() {
 
 **Where:** the goal has 4 cases and the pattern 3, which passes the limit of 8 cases, so the goal is "not proved"; then its contrary, asked in two parts, is proved from the same contradiction. The contradiction should be looked for before a value is called impossible.
 
-## 21. `@NoCount` refuses `xs[i] = v` of an object made there
+## 22. `@NoCount` refuses `xs[i] = v` of an object made there
 
 **How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -834,7 +877,7 @@ fun main() {
 
 **Real:** ``` `put` is `@NoCount`, but must count a reference: put → List.set<Node> → it keeps a reference that something else still holds (<prelude>:170) ```. `dovy check --costs put --counts` lists no count for `put`.
 
-## 22. `@NoCount` refuses `?` on a `Result` that a call gave
+## 23. `@NoCount` refuses `?` on a `Result` that a call gave
 
 **How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -870,7 +913,7 @@ fun main() {
 
 **Real:** ``` `read` is `@NoCount`, but must count a reference: it keeps `this value`, which something else still holds ```. Nothing else holds it, and the name is not one of the program.
 
-## 23. `@NoCount` refuses to read through an element of a map
+## 24. `@NoCount` refuses to read through an element of a map
 
 **How serious:** Low. Refused although only a list's element would be accepted, and not among the cases the chapter lists as refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -899,7 +942,7 @@ fun main() {
 
 **Real:** ``` `ofMap` is `@NoCount`, but must count a reference: ofMap → Map.get<Int, Node> → it keeps `this value`, which something else still holds (<prelude>:2573) ```. `ofList` is accepted.
 
-## 24. The two compilers print different `--costs` for a value that is shown
+## 25. The two compilers print different `--costs` for a value that is shown
 
 **How serious:** Low. A report of a tool; no program is accepted or refused on it. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -934,7 +977,7 @@ fun main() {
 
 ## Seen on the way, outside the 0.6 features
 
-- `debugAssert`, in the tables of 9.6 and 12 and in 32.3, does not exist in either compiler: ``cannot find `debugAssert` ``.
+- `debugAssert`, in the tables of 9.6 and 12 and in 32.3, does not exist in either compiler: `cannot find `debugAssert` ``.
 - A parameter `f: ((Int) -> Int)?` that `if f == null { return 0 }` has narrowed cannot be called: `` `f` is not a function ``. `let g = f ?? return 0` works.
 
 ## Tried, with no bug found
