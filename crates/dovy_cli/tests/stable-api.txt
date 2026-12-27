@@ -691,6 +691,7 @@ config/profiles	pub fun profiles ( sources : Sources = Sources ( ) ) : List < St
 config/watch	pub fun watch < T > ( sources : Sources = Sources ( ) ) : Result < Live < T > , ConfigError >
 core/Add	pub trait Add < Rhs = Self , Out = Self >
 core/Add.add	fun add ( other : Rhs ) : Out
+core/Allocate	pub annotation Allocate on Function
 core/AnnotationName	pub value AnnotationName ( internal name : String )
 core/ArgumentText	pub annotation ArgumentText on Parameter
 core/Array	pub ( read ) value Array < T , N : Int > ( ) : MutableIndexed < T >
@@ -849,6 +850,7 @@ core/CreatedBy	pub annotation CreatedBy on Field
 core/Data	pub annotation Data on Type
 core/Deadline	pub value Deadline ( internal at : Int )
 core/Deadline.current	pub static fun current ( ) : Deadline ?
+core/Deallocate	pub annotation Deallocate on Function
 core/DefaultKey	pub shared class DefaultKey < T > ( default : T , key : ContextKey < T > ? = null ) : ContextBound
 core/DefaultKey.get	pub fun get ( ) : T
 core/DefaultKey.isBound	pub fun isBound ( ) : Bool
