@@ -1639,7 +1639,22 @@ let users = carts.scan("user:", limit = 50)?
 - **One order everywhere.** Keys are compared byte by byte in each database, so case matters and `scan` gives the same pages. A prefix is a range of the primary key.
 - **Compared as JSON.** `compareAndSet` compares the encoded value, so a type whose encoding changed is not equal to what was kept.
 
-Status: written in Dovy, in `packages/kv`: run on the in-memory database, PostgreSQL 17 and MySQL 8.4. The `KeyValueRepository` trait of 24.6, with derived queries, is not built on it yet.
+Status: written in Dovy, in `packages/kv`: run on the in-memory database, SQLite, a Dovy-DB server, PostgreSQL 17 and MySQL 8.4. The `KeyValueRepository` trait of 24.6, with derived queries, is not built on it yet.
+
+### Vectors, places, graphs and time series in a SQL database
+
+Four packages give Dovy-DB's other models over any `sql.Database`, in the caller's transaction, with ordinary tables and no extension of the server:
+
+| Package | Keeps | Finds | How |
+|---|---|---|---|
+| `vector` | `Vectors<T>(db, space, dims, metric)` | `nearest(to, k, among)` by squared Euclidean distance, cosine or dot product | Exact: measured in SQL on PostgreSQL, in the program elsewhere |
+| `geo` | `Places<T>(db, space)` | `within`, `nearest`, `inBox`, `inPolygon`, on a sphere | Each point has the number of its cell, indexed; a search reads at most 32 ranges of cells, then measures |
+| `graph` | `Graph<N, E>(db, space)` | `edges`, `neighbours`, `reachable`, `shortestPath`, by direction and edge type | One query for each step from the start and 500 nodes; no node is met twice, so cycles end |
+| `timeseries` | `TimeSeries(db, space)` | `range`, `latest`, `aggregate` by buckets of time, `downsample`, `dropBefore` | One value for an instant; buckets counted from 1970 in UTC |
+
+They differ from Dovy-DB's own models where the server matters: no approximate vector index, one edge of a type between two nodes, no patterns, and no rollups kept by themselves.
+
+Status: written in Dovy, in `packages/`: run on the in-memory database, SQLite, a Dovy-DB server, PostgreSQL 17 and MySQL 8.4. On Dovy-DB, whose SQL takes no query inside `from`, `aggregate` folds the points in the program. **Not yet:** an index through `pgvector` where the server has it, and the repository traits of 24.6 over these packages.
 
 ## 24.8 Observability
 

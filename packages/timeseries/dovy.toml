@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Time series in a SQL database (chapter 24).
+[package]
+name = "timeseries"
+version = "0.1.0"
+description = "Series of measured points kept in PostgreSQL or another SQL database: ranges, buckets of time, downsampling and retention"
+keywords = ["timeseries", "metrics", "postgres", "database"]
+license = "MIT OR Apache-2.0"

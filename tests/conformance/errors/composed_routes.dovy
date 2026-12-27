@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A composed annotation cannot bring a route to a client (chapter 24.6):
+// the client is written from the annotations on the members of its trait.
+
+import http
+import json
+import web
+
+annotation Read(path: String) = [Get(path)]
+
+@HttpClient
+trait Api {
+    @Read("/x")
+    fun x(): Result<String>
+}
+
+fun main() {
+    print(1)
+}
