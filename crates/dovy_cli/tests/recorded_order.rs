@@ -31,8 +31,12 @@ fn finish(mut command: Command) -> Output {
 }
 
 fn dovy(dir: &Path, words: &[&str]) -> Output {
+    dovy_with(dir, words, &[])
+}
+
+fn dovy_with(dir: &Path, words: &[&str], env: &[(&str, &str)]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
-    c.args(words).current_dir(dir).env("NO_COLOR", "1");
+    c.args(words).current_dir(dir).env("NO_COLOR", "1").envs(env.iter().copied());
     finish(c)
 }
 
@@ -51,16 +55,82 @@ fn project(name: &str, program: &str) -> PathBuf {
 /// Record the program, then replay it twice: the same lines, in the same
 /// order, and the same status. The recorded lines.
 fn replays(dir: &Path, status: i32) -> String {
-    let first = dovy(dir, &["run", "--record", "t.dovytrace", "t.dovy"]);
+    replays_with(dir, status, &[])
+}
+
+fn replays_with(dir: &Path, status: i32, env: &[(&str, &str)]) -> String {
+    let first = dovy_with(dir, &["run", "--record", "t.dovytrace", "t.dovy"], env);
     let (out, err) = (text(&first.stdout), text(&first.stderr));
     assert_eq!(first.status.code(), Some(status), "{err}");
     assert!(err.contains("Recorded ") && !err.contains("which stops"), "the recording is whole: {err}");
     for _ in 0..2 {
-        let again = dovy(dir, &["replay", "t.dovytrace"]);
+        let again = dovy_with(dir, &["replay", "t.dovytrace"], env);
         let err = text(&again.stderr);
         assert_eq!(again.status.code(), Some(status), "{err}");
         assert_eq!(text(&again.stdout), out, "{err}");
         assert!(err.contains("Replayed "), "{err}");
+    }
+    out
+}
+
+/// The kinds of ordered operation the tests look for, as
+/// `crates/dovy_runtime/src/record.rs` numbers them.
+const CANCEL: u8 = 0x45;
+const FAILED: u8 = 0x46;
+const DEADLOCK: u8 = 0x61;
+const ARM: u8 = 0x68;
+const DISARM: u8 = 0x69;
+const FIRE: u8 = 0x6A;
+
+/// An ordered operation of a recording, with its number, from 1.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    number: usize,
+    kind: u8,
+    fiber: u64,
+    object: u64,
+    value: u64,
+}
+
+/// The ordered operations of the recording, which say what a run did where
+/// its output does not. The inputs are counted and left out.
+fn steps(dir: &Path) -> Vec<Step> {
+    let bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
+    // The magic, the format, the stage, the hash keys, the key's digest.
+    let mut at = 10 + 8 + 40;
+    let number = |at: &mut usize| {
+        let (mut value, mut shift) = (0u64, 0);
+        loop {
+            let byte = bytes[*at];
+            *at += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+    };
+    // The build, the target, the arguments.
+    for _ in 0..2 {
+        at += number(&mut at) as usize;
+    }
+    for _ in 0..number(&mut at) {
+        at += number(&mut at) as usize;
+    }
+    let mut out = Vec::new();
+    let mut count = 0;
+    while at < bytes.len() {
+        let kind = bytes[at];
+        at += 1;
+        count += 1;
+        let (fiber, object) = (number(&mut at), number(&mut at));
+        if (0x40..0xf0).contains(&kind) {
+            let value = number(&mut at);
+            out.push(Step { number: count, kind, fiber, object, value });
+        } else {
+            at += 8;
+            at += number(&mut at) as usize;
+        }
     }
     out
 }
@@ -330,34 +400,50 @@ fn timeouts_fire_in_a_replay_where_they_fired_in_the_recorded_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Waits whose outcome arrival does not decide, and a timeout nobody sees:
-/// eight fibers wait for different amounts of one balance, so that the one
-/// woken is often not the first that came, and a `timeout` passes while its
-/// block computes, whose value then comes late.
-const CHOSEN: &str = "import time.*
-
-shared class Pot {
+/// Waits whose outcome arrival does not decide. First two waiters, each
+/// known to wait before the next step, since the count changes under the
+/// lock that the wait lets go: the first needs more than the balance gets,
+/// so the second is the one woken. Then eight fibers that wait for
+/// different amounts, woken in an order that changes from run to run.
+const CHOSEN: &str = "shared class Pot {
     var balance = 0
+    var arrived = 0
 
     pub fun put(n: Int) {
         balance += n
     }
 
     pub fun take(n: Int): Int {
+        arrived += 1
         waitUntil { balance >= n }
         balance -= n
         return balance
     }
+
+    pub get waiting: Int = arrived
 }
 
-fun compute(d: Duration): Int {
-    let end = Instant.now() + d
-    while Instant.now() < end {
+fun until(pot: Pot, n: Int) {
+    while pot.waiting < n {
+        sleep(1ms)
     }
-    return 42
 }
 
 fun main() {
+    let two = Pot()
+    let large = async {
+        print(\"large leaves ${two.take(100)}\")
+    }
+    until(two, 1)
+    let small = async {
+        print(\"small leaves ${two.take(10)}\")
+    }
+    until(two, 2)
+    two.put(20)
+    await small
+    two.put(90)
+    await large
+
     let pot = Pot()
     var takers: List<Task<Unit>> = []
     for i in 0..<8 {
@@ -375,23 +461,75 @@ fun main() {
     for t in takers {
         await t
     }
-    print(\"late ${timeout(5ms) { compute(30ms) } ?? -1}\")
-    checkCancelled()
-    print(\"done\")
 }
 ";
 
 #[test]
-fn the_chosen_waiter_and_a_timeout_nobody_sees_replay() {
+fn the_waiter_chosen_replays() {
     let dir = project("chosen", CHOSEN);
     let out = replays(&dir, 0);
-    assert_eq!(out.matches(" leaves ").count(), 40, "{out}");
-    assert!(out.ends_with("late 42\ndone\n"), "{out}");
+    assert!(out.starts_with("small leaves 10\nlarge leaves 0\n"), "{out}");
+    assert_eq!(out.matches("taker ").count(), 40, "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The conformance program of late cancellations, whose output alone does
+/// not say that a request nobody sees was made: a runtime that never made
+/// it would print the same. Its recording says it. On one carrier, where
+/// the program's other fiber makes the scheduler run while a block
+/// computes, each request is made inside the block it is meant for, and
+/// the replay makes it there again.
+#[test]
+fn cancellations_seen_late_or_never_are_recorded_and_replayed() {
+    let dir = project("late", include_str!("../../../tests/conformance/run/late_cancellation.dovy"));
+    let env = [("DOVY_THREADS", "1")];
+    let out = replays_with(&dir, 0, &env);
+    let expected = include_str!("../../../tests/conformance/run/late_cancellation.out").replace("\r\n", "\n");
+    assert_eq!(out, expected);
+
+    let all = steps(&dir);
+    let shown: Vec<Step> =
+        all.iter().filter(|s| [CANCEL, FAILED, ARM, DISARM, FIRE].contains(&s.kind)).copied().collect();
+    let find = |after: usize, what: &str, wanted: &dyn Fn(&Step) -> bool| {
+        *shown.iter().find(|s| s.number > after && wanted(s)).unwrap_or_else(|| panic!("no {what}: {shown:?}"))
+    };
+    // A timeout that nobody sees fires on `main` before it is disarmed.
+    let armed = find(0, "timeout", &|s| s.kind == ARM);
+    let unseen = find(armed.number, "firing of the first timeout", &|s| s.kind == FIRE && s.value == armed.value);
+    let left = find(armed.number, "end of the first timeout", &|s| s.kind == DISARM);
+    assert!(unseen.object == 0 && unseen.number < left.number, "{shown:?}");
+
+    // The outer timeout fires inside the inner one.
+    let outer = find(left.number, "outer timeout", &|s| s.kind == ARM);
+    let inner = find(outer.number, "inner timeout", &|s| s.kind == ARM);
+    let fired = find(outer.number, "firing of the outer timeout", &|s| s.kind == FIRE && s.value == outer.value);
+    let left = find(inner.number, "end of the inner timeout", &|s| s.kind == DISARM);
+    assert!(inner.number < fired.number && fired.number < left.number, "{shown:?}");
+
+    // `cancel()` comes while the task is inside its timeout.
+    let nested = find(left.number, "timeout of a task", &|s| s.kind == ARM && s.fiber != 0);
+    let asked = find(nested.number, "cancellation of that task", &|s| s.kind == CANCEL && s.object == nested.fiber);
+    let left = find(nested.number, "end of its timeout", &|s| s.kind == DISARM && s.fiber == nested.fiber);
+    assert!(asked.fiber == 0 && asked.number < left.number, "{shown:?}");
+
+    // The task that fails has failed when `main` cancels it.
+    let failed = find(left.number, "failure of a task", &|s| s.kind == FAILED);
+    let asked = find(0, "cancellation of that task", &|s| s.kind == CANCEL && s.object == failed.fiber);
+    assert!(asked.fiber == 0 && failed.number < asked.number, "{shown:?}");
+
+    // The replay makes the request nobody sees, as that operation.
+    let n = unseen.number.to_string();
+    let part = dovy_with(&dir, &["replay", "t.dovytrace", "--until", &n], &env);
+    let err = text(&part.stderr);
+    assert!(part.status.success(), "{err}");
+    assert!(err.contains(&format!("dovy replay: reached operation {n}: a timeout firing")), "{err}");
+    assert!(part.stdout.is_empty(), "the block has not ended: {}", text(&part.stdout));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Every fiber waits and no lock is held in a cycle: the replay fails as
-/// the recorded run did, with the same message.
+/// the recorded run did, with the same message, said once. Two carriers
+/// could both find the deadlock, about one run in ten: hence several runs.
 #[test]
 fn a_program_where_every_fiber_waits_replays_its_deadlock() {
     let program = "fun main() {
@@ -404,17 +542,31 @@ fn a_program_where_every_fiber_waits_replays_its_deadlock() {
 }
 ";
     let dir = project("deadlock", program);
-    let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"]);
-    let failure = |err: &str| err.lines().find(|l| l.contains("deadlock")).map(str::to_string);
-    let err = text(&first.stderr);
-    assert_eq!(first.status.code(), Some(70), "{err}");
-    let message = failure(&err);
-    assert!(message.is_some(), "{err}");
-    let again = dovy(&dir, &["replay", "t.dovytrace"]);
-    let err = text(&again.stderr);
-    assert_eq!(again.status.code(), Some(70), "{err}");
-    assert_eq!(text(&again.stdout), text(&first.stdout));
-    assert_eq!(failure(&err), message, "{err}");
+    // What the program wrote, without the line `dovy` adds after it.
+    let failure = |err: &str| {
+        let lines = err.lines().filter(|l| !l.starts_with("Recorded ") && !l.starts_with("Replayed "));
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    for _ in 0..20 {
+        let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"]);
+        let err = text(&first.stderr);
+        assert_eq!(first.status.code(), Some(70), "{err}");
+        assert_eq!(text(&first.stdout), "both wait\n");
+        assert!(err.contains("Recorded ") && !err.contains("which stops"), "the recording is whole: {err}");
+        let message = failure(&err);
+        assert_eq!(message, "failure: deadlock: every fiber is waiting, and nothing can wake one");
+        // The deadlock is the last thing the recording holds, once.
+        let all = steps(&dir);
+        assert_eq!(all.iter().filter(|s| s.kind == DEADLOCK).count(), 1, "{all:?}");
+        assert_eq!(all.last().unwrap().kind, DEADLOCK, "{all:?}");
+
+        let again = dovy(&dir, &["replay", "t.dovytrace"]);
+        let err = text(&again.stderr);
+        assert_eq!(again.status.code(), Some(70), "{err}");
+        assert_eq!(text(&again.stdout), "both wait\n");
+        assert!(err.contains("Replayed "), "{err}");
+        assert_eq!(failure(&err), message, "{err}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

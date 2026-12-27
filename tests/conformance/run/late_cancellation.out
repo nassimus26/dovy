@@ -3,7 +3,9 @@ nothing left behind
 inner 42
 outer timed out
 in the task 42
-the task was cancelled
+the task: cancelled
 late 42
 early 7
-failed: broken by itself
+cancelled after its failure
+the owner: broken by itself
+the task: broken by itself
