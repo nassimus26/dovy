@@ -1163,10 +1163,16 @@ No semicolons, no class around `main`, no `new`.
 ## Bindings ([chapter 3](https://dovy.cc/spec/03-bindings-and-functions.md))
 
 ```kotlin dovy
-let name = "Ada"          // immutable
-var count = 0             // mutable
-count += 1
-print("$name has $count items, total ${count * 2}")
+fun main() {
+    let name = "Ada"          // cannot change
+    var count = 0             // can change
+    count += 1
+    print("$name has $count item, twice that is ${count * 2}")
+}
+```
+
+```text
+Ada has 1 item, twice that is 2
 ```
 
 ## Functions ([chapter 3](https://dovy.cc/spec/03-bindings-and-functions.md))
@@ -1174,33 +1180,70 @@ print("$name has $count items, total ${count * 2}")
 ```kotlin dovy
 fun area(width: f64, height: f64) = width * height
 
-fun connect(host: String, port: Int = 5432, timeout: Duration = 5s): Connection { ... }
+fun connect(host: String, port: Int = 5432, tries: Int = 3): String =
+    "$host:$port, $tries tries"
 
-connect("db", timeout = 2s)
+fun main() {
+    print(area(3, 4))
+    print(connect("db"))
+    print(connect("db", tries = 5))         // name the argument you change
+}
+```
+
+```text
+12
+db:5432, 3 tries
+db:5432, 5 tries
 ```
 
 ## Values and classes ([chapter 2](https://dovy.cc/spec/02-types.md))
 
 ```kotlin dovy
-value Point(x: f64, y: f64)                // no identity, stored inline, copied on assignment
-class Account(id: Int, pub var balance: Money) // identity, shared by reference; members are private unless marked
+value Point(x: f64, y: f64)                       // copied
+class Account(id: Int, pub var balance: Int)      // shared
 
-var p = Point(1, 2)
-var q = p
-q.x = 10               // p is unchanged
+fun main() {
+    let p = Point(1, 2)
+    var q = p
+    q.x = 10
+    print("p is $p, q is $q")                     // p did not change
 
-let a = Account(1, Money(100))
-let b = a
-b.balance = Money(50)  // a sees it
+    let a = Account(1, 100)
+    let b = a
+    b.balance = 50
+    print("a has ${a.balance}")                   // a and b are the same account
+}
+```
+
+```text
+p is Point(x=1, y=2), q is Point(x=10, y=2)
+a has 50
 ```
 
 ## Null safety ([chapter 9](https://dovy.cc/spec/09-errors.md))
 
 ```kotlin dovy
+value Address(pub city: String?)
+value User(pub name: String, pub address: Address?)
+
 fun city(user: User?): String = user?.address?.city ?? "unknown"
 
-let port = config["port"]?.toInt() ?? 8080
-let user = repo.find(id) ?? return Response.notFound()
+fun main() {
+    print(city(User("Ada", Address("London"))))
+    print(city(User("Alan", null)))
+    print(city(null))
+
+    let config = ["port": "9000"]
+    let port = config["port"]?.toInt() ?? 8080
+    print("port $port")
+}
+```
+
+```text
+London
+unknown
+unknown
+port 9000
 ```
 
 ## Enums and pattern matching ([chapter 8](https://dovy.cc/spec/08-control-flow.md))
@@ -1211,34 +1254,91 @@ enum Shape {
     Rect(width: f64, height: f64)
 }
 
-fun area(shape: Shape) = match shape {
-    Circle(r)  -> PI * r ** 2
+fun area(shape: Shape): f64 = match shape {
+    Circle(r)  -> 3.14 * r * r
     Rect(w, h) -> w * h
 }
+
+fun main() {
+    print(area(Circle(2)))
+    print(area(Rect(3, 4)))
+}
+```
+
+```text
+12.56
+12
 ```
 
 ## Errors ([chapter 9](https://dovy.cc/spec/09-errors.md))
 
 ```kotlin dovy
-fun loadConfig(path: Path): Result<Config> {
-    use file = File.open(path)?        // closed automatically; `?` passes the error up
-    let text = file.readAll()?
-    Config.parse(text)
+enum ConfigError : Error {
+    Missing(key: String)
+    NotANumber(text: String)
+
+    get message = match self {
+        Missing(key)     -> "missing: $key"
+        NotANumber(text) -> "not a number: $text"
+    }
 }
 
-let config = loadConfig(Path("app.toml")).ok() ?? Config.default()   // drop the error on purpose
+fun port(config: Map<String, String>): Result<Int, ConfigError> {
+    let text = config["port"] ?? return Err(Missing("port"))
+    let n = text.toInt() ?? return Err(NotANumber(text))
+    Ok(n)
+}
+
+fun next(config: Map<String, String>): Result<Int, ConfigError> {
+    let n = port(config)?              // `?` passes the error up
+    Ok(n + 1)
+}
+
+fun main() {
+    for config in [["port": "80"], ["port": "abc"], ["host": "db"]] {
+        match next(config) {
+            Ok(n)  -> print("next port: $n")
+            Err(e) -> print(e.message)
+        }
+    }
+}
+```
+
+```text
+next port: 81
+not a number: abc
+missing: port
 ```
 
 ## Collections and lambdas ([chapter 17](https://dovy.cc/spec/17-standard-library.md))
 
 ```kotlin dovy
-let names = users
-    .filter { it.active }
-    .sortedBy { it.name }
-    .map { it.name.upper() }
+value User(pub name: String, pub city: String, pub active: Bool)
 
-let byCity = users.groupBy { it.city }
-let total = orders.sumOf { it.price * it.quantity }
+fun main() {
+    let users = [
+        User("Grace", "New York", true),
+        User("Alan", "London", false),
+        User("Ada", "London", true),
+    ]
+
+    let names = users
+        .filter { it.active }
+        .sortedBy { it.name }
+        .map { it.name.upper() }
+    print(names)
+
+    let byCity = users.groupBy { it.city }
+    for (city, people) in byCity {
+        print("$city: ${people.count}")
+    }
+}
+```
+
+```text
+[ADA, GRACE]
+New York: 1
+London: 2
 ```
 
 ## Traits ([chapter 5](https://dovy.cc/spec/05-traits-and-inheritance.md))
@@ -1252,8 +1352,23 @@ trait Shape {
 
 value Square(side: f64) : Shape {
     get name = "square"
-    fun area() = side ** 2
+    fun area() = side * side
 }
+
+value Circle(radius: f64) : Shape {
+    get name = "circle"
+    fun area() = 3.14 * radius * radius
+}
+
+fun main() {
+    print(Square(3).describe())
+    print(Circle(1).describe())
+}
+```
+
+```text
+square with area 9
+circle with area 3.14
 ```
 
 A trait is both an interface and an abstract class: it may also carry fields.
@@ -1262,23 +1377,48 @@ A trait is both an interface and an abstract class: it may also carry fields.
 
 ```kotlin dovy
 value Rect(width: f64, height: f64) {
-    pub get area: f64 = width * height             // members are private unless marked
+    pub get area: f64 = width * height
     pub static fun square(side: f64): Rect = Rect(side, side)
 }
 
 fun String.shout() = upper() + "!"
+
+fun main() {
+    print(Rect(2, 3).area)
+    print(Rect.square(4).area)
+    print("hello".shout())
+}
+```
+
+```text
+6
+16
+HELLO!
 ```
 
 ## Concurrency ([chapter 11](https://dovy.cc/spec/11-concurrency.md))
 
 ```kotlin dovy
-fun dashboard(id: Int): Dashboard {
-    let user   = async { fetchUser(id) }
-    let orders = async { fetchOrders(id) }
-    Dashboard(await user, await orders)
+fun load(name: String, wait: Duration): String {
+    sleep(wait)                              // as if it came from the network
+    return "$name loaded"
 }
 
-let pages = urls.parMap(limit = 8) { fetch(it) }
+fun main() {
+    let user = async { load("user", 30ms) }      // both start now
+    let orders = async { load("orders", 10ms) }
+    print(await user)
+    print(await orders)
+
+    let pages = ["home", "news", "help"].parMap(limit = 2) { load(it, 5ms) }
+    print(pages)
+}
+```
+
+```text
+user loaded
+orders loaded
+[home loaded, news loaded, help loaded]
 ```
 
 Every call may block; blocking parks a fiber, not a thread. There are no `async` functions.
@@ -1286,19 +1426,43 @@ Every call may block; blocking parks a fiber, not a thread. There are no `async`
 ## Generics ([chapter 2](https://dovy.cc/spec/02-types.md))
 
 ```kotlin dovy
-value Page<T>(items: List<T>, next: String?)
+value Page<T>(pub items: List<T>, pub next: String?)
 
 fun largest<T: Ord>(items: List<T>): T? = items.max()
+
+fun main() {
+    let page = Page([3, 9, 4], next = null)
+    print(largest(page.items))
+    print(largest(["pear", "apple"]))
+}
+```
+
+```text
+9
+pear
 ```
 
 ## Annotations and compile-time code ([chapter 13](https://dovy.cc/spec/13-annotations-and-comptime.md))
 
 ```kotlin dovy
-@Derive(Json, Row)
+import json
+
+@Derive(Json)
 value Todo(id: Int, title: String, done: Bool = false)
 
-@Route("GET", "/todos/:id")
-fun getTodo(id: Int): Todo? = repo.find(id)
+fun main(): Result<Unit> {
+    let text = json.encode(Todo(1, "Learn Dovy"))
+    print(text)
+
+    let todo = json.decode<Todo>(text)?
+    print(todo)
+    Ok(Unit)
+}
+```
+
+```text
+{"id":1,"title":"Learn Dovy","done":false}
+Todo(id=1, title=Learn Dovy, done=false)
 ```
 
 ## Mathematics ([chapter 14](https://dovy.cc/spec/14-numerics-and-ai.md))

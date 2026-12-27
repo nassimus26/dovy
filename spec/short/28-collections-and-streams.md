@@ -60,7 +60,26 @@ Reading takes no lock. Some writes take a very short lock on a small part of the
 
 Chain the operations. The compiler turns the chain into a single loop, with no list in between:
 
-{example}
+```kotlin dovy
+value Order(pub customer: String, pub total: Int, pub paid: Bool)
+
+fun main() {
+    let orders = [
+        Order("Ada", 30, true),
+        Order("Alan", 20, false),
+        Order("Ada", 12, true),
+    ]
+    let revenue = orders
+        .filter { it.paid }
+        .map { it.total }
+        .sum()
+    print(revenue)
+}
+```
+
+```text
+42
+```
 
 ## 28.6
 

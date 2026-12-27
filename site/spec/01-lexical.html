@@ -241,12 +241,18 @@ seq     blocking    field    any    some    dyn    out     read</code></pre></di
 <li>the next line starts with <code>.</code> or <code>?.</code>;</li>
 <li>you are inside <code>()</code> or <code>[]</code>.</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let names = users
-    .filter { it.active }
-    .map { it.name }
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let names = ["Ada", "Alan", "Grace"]
+        .filter { it.charCount() &gt; 3 }
+        .map { it.upper() }
+    print(names)
 
-let total = price +
-    tax</code></pre></div>
+    let total = 40 +
+        2
+    print(total)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[ALAN, GRACE]
+42</div></div>
 <details class="deep"><summary>Read more</summary>
 <p>There are no semicolons. A line break ends a statement unless one of these holds:</p>
 <ul>
@@ -254,6 +260,12 @@ let total = price +
 <li>the next line starts with <code>.</code>, <code>?.</code>, a closing bracket, or a binary operator that cannot also begin an expression or a pattern (so not <code>-</code>, <code>..</code>, <code>..&lt;</code> or <code>is</code>);</li>
 <li>the break is inside <code>()</code> or <code>[]</code>.</li>
 </ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let names = users
+    .filter { it.active }
+    .map { it.name }
+
+let total = price +
+    tax</code></pre></div>
 <p>A line starting with <code>-</code> always begins a new statement, so that <code>-x</code> on its own line is never read as a subtraction from the previous line.</p>
 <p>Since <code>let x = 100 + 20</code> followed by <code>- 5</code> on the next line would then silently give <code>120</code>, an expression statement whose value is dropped (an operator, a literal or a name, such as <code>- 5</code> or <code>x == 1</code>) is warned about, and the warning says how to continue the line before: end it with the operator, or put the expression in parentheses.</p>
 <p><code>_ = ...</code> drops a value on purpose. The same holds for <code>..</code> and <code>..&lt;</code> (an open range) and for <code>is</code> (a type-test pattern in a <code>match</code> arm). A line starting with <code>@</code> is always an annotation; the matrix product <code>@</code> must have its left operand on the same line.</p>

@@ -24,7 +24,26 @@ There is one OS thread per core. An idle thread takes work from a busy one, and 
 
 ## 11.2
 
-{example}
+```kotlin dovy
+fun load(name: String, wait: Duration): String {
+    sleep(wait)
+    return "$name loaded"
+}
+
+fun main() {
+    let user = async { load("user", 30ms) }
+    let orders = async { load("orders", 10ms) }
+    print("both have started")
+    print(await user)
+    print(await orders)
+}
+```
+
+```text
+both have started
+user loaded
+orders loaded
+```
 
 - `async { ... }` starts a task and gives a `Task<T>` at once.
 - `await task` waits for its result.
@@ -35,7 +54,24 @@ A function that calls one of these stays an ordinary function.
 
 A task never outlives the block that started it. When the block ends, its tasks have ended too: nothing is left running behind.
 
-{example}
+```kotlin dovy
+fun work() {
+    async {
+        sleep(20ms)
+        print("the task ends")
+    }
+}                                     // waits here for its task
+
+fun main() {
+    work()
+    print("after work()")
+}
+```
+
+```text
+the task ends
+after work()
+```
 
 ## Who owns a task
 
@@ -49,7 +85,24 @@ A task never outlives the block that started it. When the block ends, its tasks 
 
 `await` in a loop does one thing after the other:
 
-{example}
+```kotlin dovy
+fun load(page: Int): String {
+    sleep(10ms)
+    return "page $page"
+}
+
+fun main() {
+    for n in 1..3 { print(load(n)) }                   // one after the other
+    print([4, 5, 6].parMap(limit = 3) { load(it) })     // all at once
+}
+```
+
+```text
+page 1
+page 2
+page 3
+[page 4, page 5, page 6]
+```
 
 To run the turns at once, use `parMap` with a limit on how many run together.
 
@@ -79,7 +132,21 @@ Unlike in Java, Python or Dart, forgetting to wait for a task is not possible, a
 
 ## 11.4
 
-{example}
+```kotlin dovy
+fun slow(): String {
+    sleep(5s)
+    return "the answer"
+}
+
+fun main() {
+    let answer = timeout(50ms) { slow() } ?? "too late"
+    print(answer)
+}
+```
+
+```text
+too late
+```
 
 - `timeout(2s) { ... }` stops the work after a delay, and `task.cancel()` stops one task.
 - A task stops at its next wait, not in the middle of a computation, and its `use` blocks close.
@@ -99,7 +166,27 @@ Only data that is safe to share can go to another fiber. The compiler works it o
 
 A `shared class` is an object that several fibers can use. Each method that touches a `var` field takes the object's lock for you.
 
-{example}
+```kotlin dovy
+shared class Counter {
+    var count = 0
+
+    pub fun increment() {
+        count += 1
+    }
+
+    pub get value: Int = count
+}
+
+fun main() {
+    let counter = Counter()
+    (1..100).toList().parMap(limit = 8) { counter.increment() }
+    print(counter.value)
+}
+```
+
+```text
+100
+```
 
 - Fields that never change are read without a lock.
 - `counter.n += 1` from outside is one step, under the lock.
@@ -117,7 +204,25 @@ Two classic mistakes do not compile:
 
 A channel passes values from one fiber to another.
 
-{example}
+```kotlin dovy
+fun main() {
+    let jobs = Channel<Int>(capacity = 2)
+
+    async {
+        for n in 1..4 { jobs.send(n) }
+        jobs.close()
+    }
+
+    for n in jobs { print("job $n") }        // ends when the channel is closed and empty
+}
+```
+
+```text
+job 1
+job 2
+job 3
+job 4
+```
 
 {table}
 
@@ -125,7 +230,28 @@ A channel passes values from one fiber to another.
 
 A context value is seen by the code inside a `with` block and by the tasks it starts, without passing it through every call. Use it for a request id, a deadline or a transaction.
 
-{example}
+```kotlin dovy
+lazy let requestId = ContextKey<String>()
+
+fun log(text: String) {
+    print("[${requestId.get() ?? "none"}] $text")
+}
+
+fun main() {
+    requestId.with("req-42") {
+        log("start")
+        let task = async { log("in a task") }
+        await task
+    }
+    log("outside")
+}
+```
+
+```text
+[req-42] start
+[req-42] in a task
+[none] outside
+```
 
 It ends with the block, so it never leaks into the next request.
 

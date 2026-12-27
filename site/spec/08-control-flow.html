@@ -161,18 +161,39 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
     warn("large circle")
 }</code></pre></div>
 <h2 id="82-match">8.2 <code>match</code></h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let description = match shape {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Shape {
+    Circle(radius: Int)
+    Rect(width: Int, height: Int)
+    Empty
+}
+
+fun describe(shape: Shape): String = match shape {
     Circle(r) if r &gt; 100 -&gt; "huge circle"
     Circle(r)            -&gt; "circle of radius $r"
     Rect(w, h)           -&gt; "rectangle $w by $h"
     Empty                -&gt; "nothing"
-}</code></pre></div>
+}
+
+fun main() {
+    print(describe(Circle(5)))
+    print(describe(Circle(500)))
+    print(describe(Rect(2, 3)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+circle of radius 5
+huge circle
+rectangle 2 by 3</div></div>
 <ul>
 <li>The arms are tried from top to bottom, and the first that matches is taken.</li>
 <li><strong>Every case must be covered.</strong> Add a variant to an enum, and the compiler shows each <code>match</code> to update.</li>
 <li>For types with too many values, such as text, end with <code>else -&gt;</code>.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let description = match shape {
+    Circle(r) if r &gt; 100 -&gt; "huge circle"
+    Circle(r)            -&gt; "circle of radius $r"
+    Rect(w, h)           -&gt; "rectangle $w by $h"
+    Empty                -&gt; "nothing"
+}</code></pre></div>
 <ul>
 <li>Arms are tried top to bottom. The first that matches is taken.</li>
 <li>An arm is <code>pattern -&gt; expression</code> or <code>pattern -&gt; { block }</code>.</li>
@@ -189,6 +210,30 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
 }</code></pre></div>
 <p>Each arm is a <code>Bool</code> condition, tried top to bottom. An <code>else</code> arm is required. This replaces chains of <code>else if</code> that compute a value.</p>
 <h3 id="patterns">Patterns</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun describe(n: Int): String = match n {
+    0          -&gt; "zero"
+    1..9       -&gt; "one digit"
+    10 | 20    -&gt; "ten or twenty"
+    x if x &lt; 0 -&gt; "negative"
+    else       -&gt; "something else"
+}
+
+fun main() {
+    for n in [0, 7, 20, -3, 99] {
+        print("$n: ${describe(n)}")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+0: zero
+7: one digit
+20: ten or twenty
+-3: negative
+99: something else</div></div>
+<ul>
+<li>A lowercase name takes the value; an uppercase one names a type, a variant or a constant.</li>
+<li>Patterns nest: <code>Ok(Point(x, 0))</code>, <code>[first, ...rest]</code>.</li>
+<li><code>a | b</code> matches either, and <code>1..9</code> a range.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match value {
     0                       -&gt; "zero"                      // literal
     1..9                    -&gt; "one digit"                 // range
@@ -206,12 +251,6 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
     u is User               -&gt; "user ${u.name}"            // type test with a binding
     else                    -&gt; "something else"
 }</code></pre></div>
-<ul>
-<li>A lowercase name takes the value; an uppercase one names a type, a variant or a constant.</li>
-<li>Patterns nest: <code>Ok(Point(x, 0))</code>, <code>[first, ...rest]</code>.</li>
-<li><code>a | b</code> matches either, and <code>1..9</code> a range.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Case decides, never scope.</strong> A name that starts with a lowercase letter or <code>_</code> always binds a new variable.<details class="more"><summary>Read more</summary>
 <p>A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a <code>const</code> or a type, and is a compile error otherwise.</p>
@@ -302,8 +341,24 @@ use lock = mutex.lock()</code></pre></div>
     }
 }
 
-fibonacci().take(10).toList()</code></pre></div>
+fun main() {
+    print(fibonacci().take(10).toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]</div></div>
 <p><code>seq { ... }</code> makes elements one at a time: each <code>yield(x)</code> gives one, then waits until the next is asked for. The block can read a file or a database, so pages of results become an ordinary loop:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun fibonacci(): Seq&lt;Int&gt; = seq {
+    var (a, b) = (0, 1)
+    while true {
+        yield(a)
+        (a, b) = (b, a + b)
+    }
+}
+
+fibonacci().take(10).toList()</code></pre></div>
+<details class="deep"><summary>Read more</summary>
+<p><code>seq { ... }</code> builds a lazy <code>Seq&lt;T&gt;</code>, or a <code>Seq&lt;T, E&gt;</code> when it uses <code>?</code> on a <code>Result</code> (<a href="28-collections-and-streams.html#286-sequences-lazy-pull-based-streams">28.6</a>). Each <code>yield(x)</code> produces one element and suspends until the next is requested.</p>
+<p>The compiler turns the block into a state machine, so a sequence costs no fiber and no allocation per element.</p>
+<p>A <code>seq</code> block may call functions that park, such as reading a socket or querying a database. The consumer's fiber parks with it, so a paged API or a stream of rows is an ordinary <code>Seq</code> read with <code>for</code>, with no separate asynchronous stream type:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun allCustomers(api: CrmApi) = seq {
     var page = api.customers(page = 1)?
     while true {
@@ -311,10 +366,6 @@ fibonacci().take(10).toList()</code></pre></div>
         page = api.customers(page = page.next ?? break)?
     }
 }</code></pre></div>
-<details class="deep"><summary>Read more</summary>
-<p><code>seq { ... }</code> builds a lazy <code>Seq&lt;T&gt;</code>, or a <code>Seq&lt;T, E&gt;</code> when it uses <code>?</code> on a <code>Result</code> (<a href="28-collections-and-streams.html#286-sequences-lazy-pull-based-streams">28.6</a>). Each <code>yield(x)</code> produces one element and suspends until the next is requested.</p>
-<p>The compiler turns the block into a state machine, so a sequence costs no fiber and no allocation per element.</p>
-<p>A <code>seq</code> block may call functions that park, such as reading a socket or querying a database. The consumer's fiber parks with it, so a paged API or a stream of rows is an ordinary <code>Seq</code> read with <code>for</code>, with no separate asynchronous stream type:</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>seq { ... }</code> blocks are in:</p>

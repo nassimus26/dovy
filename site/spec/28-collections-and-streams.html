@@ -468,10 +468,21 @@ shared class Sessions {
 </details>
 <h2 id="285-pipelines-on-collections">28.5 Pipelines on collections</h2>
 <p>Chain the operations. The compiler turns the chain into a single loop, with no list in between:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let revenue = orders
-    .filter { it.paid }
-    .groupBy { it.customer }
-    .mapValues { os -&gt; os.sumOf { it.total } }        // one pass over orders, one Map built</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Order(pub customer: String, pub total: Int, pub paid: Bool)
+
+fun main() {
+    let orders = [
+        Order("Ada", 30, true),
+        Order("Alan", 20, false),
+        Order("Ada", 12, true),
+    ]
+    let revenue = orders
+        .filter { it.paid }
+        .map { it.total }
+        .sum()
+    print(revenue)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+42</div></div>
 <details class="deep"><summary>Read more</summary>
 <p>Operations on a collection are eager: <code>orders.filter { it.paid }.map { it.total }</code> returns a <code>List</code>. They are also fused.</p>
 <p>In every build mode, a chain of operations on a collection compiles to one loop with no intermediate collection, when its lambdas have no side effect that another stage could observe, which is the case for nearly every pipeline.</p>
@@ -479,6 +490,10 @@ shared class Sessions {
 <p>A failure is such an effect: a chain fails as its stages fail one after the other, so the first stage that fails on any element ends the chain, even when a later stage would fail on an earlier element.</p>
 <p>A fused chain keeps this without giving up its loop: when at most one of its parts can fail, the loop meets the same failure; when several can, a failure in the loop is dropped and the chain runs again stage by stage from the source it already computed, which fails as written.</p>
 <p>No action of <code>forEach</code> runs before a stage that fails.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let revenue = orders
+    .filter { it.paid }
+    .groupBy { it.customer }
+    .mapValues { os -&gt; os.sumOf { it.total } }        // one pass over orders, one Map built</code></pre></div>
 <p>Lambdas passed to collection operations are inlined, so there are no closure objects and no indirect calls. <code>sum</code>, <code>min</code>, <code>max</code> and other reductions over numbers are vectorized.</p>
 <p>Results are collected with <code>toList</code>, <code>toSet</code>, <code>toMap</code>, <code>groupBy</code>, <code>partition</code>, <code>associate</code>, <code>join</code>, or <code>collect(into = T())</code> for any <code>Buildable</code> type.</p>
 <p><strong>Status (collecting).</strong></p>

@@ -61,7 +61,25 @@ The usual rules need no import. Those that depend on a country, such as `@Phone`
 
 Name the formats in `@Derive`, and the type can be written and read in each of them:
 
-{example}
+```kotlin dovy
+import json
+
+@Derive(Json)
+@Naming(Snake)
+value Order(id: Int, @Name("customer") customerId: Int, paidInFull: Bool)
+
+fun main(): Result<Unit> {
+    let text = json.encode(Order(1, 7, true))
+    print(text)
+    print(json.decode<Order>(text)?)
+    Ok(Unit)
+}
+```
+
+```text
+{"id":1,"customer":7,"paid_in_full":true}
+Order(id=1, customerId=7, paidInFull=true)
+```
 
 {table}
 

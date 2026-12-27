@@ -461,6 +461,32 @@ shared class UsernameFree(users: UserRepository) : Check&lt;SignUp&gt; {
 </details>
 <h2 id="242-serialization">24.2 Serialization</h2>
 <p>Name the formats in <code>@Derive</code>, and the type can be written and read in each of them:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+
+@Derive(Json)
+@Naming(Snake)
+value Order(id: Int, @Name("customer") customerId: Int, paidInFull: Bool)
+
+fun main(): Result&lt;Unit&gt; {
+    let text = json.encode(Order(1, 7, true))
+    print(text)
+    print(json.decode&lt;Order&gt;(text)?)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+{"id":1,"customer":7,"paid_in_full":true}
+Order(id=1, customerId=7, paidInFull=true)</div></div>
+<div class="table"><table>
+<tr><th>Annotation</th><th>Effect</th></tr>
+<tr><td><code>@Name("x")</code></td><td>The field's name in the format</td></tr>
+<tr><td><code>@Naming(Snake)</code> on a type</td><td>Names every field: <code>Snake</code>, <code>Kebab</code>, <code>Camel</code>, <code>Pascal</code>, <code>ScreamingSnake</code></td></tr>
+<tr><td><code>@Skip</code></td><td>Neither written nor read; the field must have a default</td></tr>
+<tr><td><code>@Flatten</code></td><td>The fields of a nested value appear at this level</td></tr>
+<tr><td><code>@Tagged("type")</code> on an enum</td><td>A variant is written as an object with a <code>type</code> member. Without it, a variant with fields is written as <code>{"Card": {...}}</code></td></tr>
+<tr><td><code>@Strict</code> on a type</td><td>Unknown fields are an error. By default they are ignored</td></tr>
+<tr><td><code>@AsObject</code> on a value of one field</td><td>Written as an object of that field, not as the field itself</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<p><code>@Derive(Json)</code>, <code>Toml</code>, <code>Yaml</code>, <code>Csv</code>, <code>Xml</code>, <code>Binary</code>, <code>Avro</code>, <code>Proto</code>, <code>Row</code> (<a href="#246-databases">24.6</a>), <code>Args</code> (<a href="17-standard-library.html">chapter 17</a>) and <code>Config</code> (<a href="#243-configuration">24.3</a>) all read the same field annotations, so a type is described once for every format.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Json)
 @Naming(Snake)
 value Order(
@@ -483,18 +509,6 @@ enum Payment {
 let text = json.encode(order)                       // {"id":7,"customer":42,"placed_at":"2026-12-06T09:00:00Z",...}
 let order = json.decode&lt;Order&gt;(text)?               // Result&lt;Order, DecodeError&gt;
 let pretty = json.encode(order, pretty = true)</code></pre></div>
-<div class="table"><table>
-<tr><th>Annotation</th><th>Effect</th></tr>
-<tr><td><code>@Name("x")</code></td><td>The field's name in the format</td></tr>
-<tr><td><code>@Naming(Snake)</code> on a type</td><td>Names every field: <code>Snake</code>, <code>Kebab</code>, <code>Camel</code>, <code>Pascal</code>, <code>ScreamingSnake</code></td></tr>
-<tr><td><code>@Skip</code></td><td>Neither written nor read; the field must have a default</td></tr>
-<tr><td><code>@Flatten</code></td><td>The fields of a nested value appear at this level</td></tr>
-<tr><td><code>@Tagged("type")</code> on an enum</td><td>A variant is written as an object with a <code>type</code> member. Without it, a variant with fields is written as <code>{"Card": {...}}</code></td></tr>
-<tr><td><code>@Strict</code> on a type</td><td>Unknown fields are an error. By default they are ignored</td></tr>
-<tr><td><code>@AsObject</code> on a value of one field</td><td>Written as an object of that field, not as the field itself</td></tr>
-</table></div>
-<details class="deep"><summary>Read more</summary>
-<p><code>@Derive(Json)</code>, <code>Toml</code>, <code>Yaml</code>, <code>Csv</code>, <code>Xml</code>, <code>Binary</code>, <code>Avro</code>, <code>Proto</code>, <code>Row</code> (<a href="#246-databases">24.6</a>), <code>Args</code> (<a href="17-standard-library.html">chapter 17</a>) and <code>Config</code> (<a href="#243-configuration">24.3</a>) all read the same field annotations, so a type is described once for every format.</p>
 <ul>
 <li>A missing field takes its default from the header, and a missing <code>T?</code> field is null. Anything else missing is a <code>DecodeError</code> naming the path.</li>
 <li>An enum without fields is written as its variant name. A one-field <code>value</code> is written as its field, so <code>OrderId(7)</code> is <code>7</code>. A tuple is written as an array of its items: <code>(7, "seven")</code> is <code>[7,"seven"]</code>.</li>
