@@ -1992,6 +1992,14 @@ impl<'a> Prover<'a> {
                 }
                 _ => return self.fail(pos, "makes a list unique without the address of its slot".into()),
             },
+            // Borrowed, as what is read from a block is.
+            R::WeakPeek => {
+                let d = dest.expect("the runtime function has a result");
+                let (r, off) = self.resolve(st, d, pos, born)?;
+                let s = self.new_sym(st, Origin::Heap, born);
+                self.write(st, r, off, MTy::Ptr, Av::Sym(s));
+                return Ok(true);
+            }
             R::Alloc | R::WeakLoad | R::TaskFailure | R::OnceFailure => {
                 let d = dest.expect("the runtime function has a result");
                 let (r, off) = self.resolve(st, d, pos, born)?;

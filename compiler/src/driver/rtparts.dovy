@@ -107,6 +107,7 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_weak_retain core",
     "dovy_rt_weak_release core",
     "dovy_rt_weak_load core",
+    "dovy_rt_weak_peek core",
     "dovy_rt_identity core",
     "dovy_rt_retain_str core",
     "dovy_rt_release_str core",
