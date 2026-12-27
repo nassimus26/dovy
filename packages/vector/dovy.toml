@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Nearest vectors in a SQL database (chapter 24), without an extension.
+[package]
+name = "vector"
+version = "0.1.0"
+description = "Embeddings kept in PostgreSQL or another SQL database, with exact nearest-neighbour search and no extension to install"
+keywords = ["vectors", "embeddings", "search", "postgres", "database"]
+license = "MIT OR Apache-2.0"

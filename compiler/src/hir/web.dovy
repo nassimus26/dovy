@@ -11,7 +11,7 @@
 import syntax.Kind
 import types.{Type, UNIT}
 
-const ROUTE_VERBS: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
+internal const ROUTE_VERBS: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
 const ROUTE_METHODS: List<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 // What starts the names of the fields holding a controller's checks.
