@@ -47,6 +47,10 @@ struct Body {
     given: HashMap<LocalId, Vec<(u32, bool, From)>>,
     /// The locals whose object the fiber was given to hold.
     held: HashSet<LocalId>,
+    /// The locals null is written to, as a `T?` made from `null`, and those
+    /// whose address is given away: something else may write to them.
+    emptied: HashSet<LocalId>,
+    shown: HashSet<LocalId>,
     /// The parameters whose references the caller keeps.
     lent: HashSet<LocalId>,
 }
@@ -147,7 +151,8 @@ impl<'a> LetGo<'a> {
                 return false;
             }
         }
-        any
+        // Nothing but null was ever written there.
+        any || body.emptied.contains(&l) && !body.shown.contains(&l)
     }
 }
 
@@ -209,10 +214,24 @@ impl Body {
                 given.entry(l).or_default().push((to.offset, whole, from));
             }
         };
+        let (mut emptied, mut shown) = (HashSet::new(), HashSet::new());
         for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+            let used = match &s.kind {
+                Stmt::Assign(_, rv) => crate::moved::operands(rv),
+                Stmt::Call { args, .. } => args.iter().collect(),
+                Stmt::Copy { .. } => Vec::new(),
+            };
+            shown.extend(used.into_iter().filter_map(|o| match o {
+                Operand::Addr(Place { base: Base::Local(l), .. }) => Some(*l),
+                _ => None,
+            }));
             match &s.kind {
                 // Null holds nothing.
-                Stmt::Assign(_, Rvalue::Use(Operand::Const(Const::Int(0, _)))) => {}
+                Stmt::Assign(to, Rvalue::Use(Operand::Const(Const::Int(0, _)))) => {
+                    if let Base::Local(l) = to.base {
+                        emptied.insert(l);
+                    }
+                }
                 Stmt::Assign(to, Rvalue::Use(Operand::Copy(from))) => put(to, true, From::Place(*from)),
                 Stmt::Assign(to, _) => put(to, true, From::New),
                 Stmt::Copy { dst, src } => put(dst, false, From::Place(*src)),
@@ -258,7 +277,7 @@ impl Body {
             }
         }
         let lent = f.params.iter().filter(|p| !f.given.contains(p)).copied().collect();
-        Body { from: OnceCell::new(), failing, kept, given, held, lent }
+        Body { from: OnceCell::new(), failing, kept, given, held, emptied, shown, lent }
     }
 }
 

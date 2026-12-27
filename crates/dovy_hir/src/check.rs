@@ -315,6 +315,7 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 exports: exports(cx, id),
                 word: cx.hir.inferred.get(&id).cloned(),
                 words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned())).collect(),
+                left: cx.callers.get(&id).cloned(),
                 diags,
                 reads: reads.iter().map(|g| (*g, exports(cx, *g))).collect(),
                 // A default value is checked against its function's
@@ -380,7 +381,8 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     if old != id || !cx.incr.prior_ids.is_empty() {
         let new_of: std::collections::HashMap<FuncId, FuncId> =
             cx.incr.old_of.as_ref().map(|m| m.iter().map(|(n, o)| (*o, *n)).collect()).unwrap_or_default();
-        if incremental::remap_ids(&mut c.body, &new_of).is_none() {
+        let left = c.left.as_mut().map_or(Some(()), |l| l.remap(&new_of));
+        if left.is_none() || incremental::remap_ids(&mut c.body, &new_of).is_none() {
             return false;
         }
         for g in c.reads.iter_mut().map(|r| &mut r.0).chain(c.words.iter_mut().map(|w| &mut w.0)) {
@@ -422,6 +424,10 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     let (_, extent) = incremental::extent(&cx.sources[i], cx.hir.funcs[i].span);
     let delta = u32::from(extent.start()) as i64 - u32::from(c.start) as i64;
     incremental::shift(&mut c.body, &mut c.diags, delta);
+    if let Some(left) = &mut c.left {
+        left.shift(delta);
+        cx.callers.insert(id, left.clone());
+    }
     for u in &mut c.dyn_uses {
         u.2 = incremental::move_range(u.2, delta);
     }

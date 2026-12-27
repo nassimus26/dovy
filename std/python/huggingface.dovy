@@ -10,7 +10,9 @@
 // such as its `.onnx` export, for `python.onnx` to run without PyTorch.
 //
 // `tokenizers`, `transformers` (with PyTorch for pipelines) and
-// `huggingface_hub` come from the project's `[python-dependencies]`. A
+// `huggingface_hub` come from the project's `[python-dependencies]`.
+// `tokenizers` is a version from 0.19 up to 0.23, `">=0.19,<1"`: 1.0 has
+// neither training nor offsets, and says so as the error of a call here. A
 // model that cannot be found or downloaded returns a `Result` with the
 // library's error.
 
@@ -20,21 +22,31 @@ import python.numpy
 import python.numpy.NdArray
 
 pub fun ready(): Result<Unit, PyError> {
-    _ = python.module("tokenizers")?
+    _ = library()?
     return Ok(())
 }
 
 // --- Tokenizers ---
 
+// The `tokenizers` module, of a version this package can use.
+fun library(): Result<PyObject, PyError> {
+    let tk = python.module("tokenizers")?
+    let version = (tk.attr("__version__")?).show()
+    if not version.startsWith("0.") {
+        return Err(PyError("ImportError", "python.huggingface needs tokenizers 0.19 to 0.23, and $version is installed: 1.0 has no training and no offsets; write tokenizers = \">=0.19,<1\" in [python-dependencies]", ""))
+    }
+    return Ok(tk)
+}
+
 // A pretrained tokenizer of the Hub by name (`bert-base-uncased`, ...), downloaded once.
 pub fun tokenizer(name: String): Result<Tokenizer, PyError> {
-    let t = (python.module("tokenizers")?).attr("Tokenizer")?
+    let t = (library()?).attr("Tokenizer")?
     return Ok(Tokenizer(t.invoke("from_pretrained", name)?))
 }
 
 // A tokenizer from its `tokenizer.json`.
 pub fun tokenizerFile(path: String): Result<Tokenizer, PyError> {
-    let t = (python.module("tokenizers")?).attr("Tokenizer")?
+    let t = (library()?).attr("Tokenizer")?
     return Ok(Tokenizer(t.invoke("from_file", path)?))
 }
 
@@ -42,7 +54,7 @@ pub fun tokenizerFile(path: String): Result<Tokenizer, PyError> {
 // and punctuation first, with `vocabSize` entries at most and `special`
 // tokens first (`[UNK]`, `[CLS]`, ...).
 pub fun trainBpe(texts: List<String>, vocabSize: Int, special: List<String> = ["[UNK]"]): Result<Tokenizer, PyError> {
-    let tk = python.module("tokenizers")?
+    let tk = library()?
     let models = python.module("tokenizers.models")?
     let model = named(models, "BPE", [], ["unk_token": special[0]])?
     let t = tk.invoke("Tokenizer", model)?
