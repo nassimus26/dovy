@@ -520,7 +520,7 @@ impl Reader<'_> {
 /// What `old(...)` holds, when the call `node` is one.
 fn old_of(node: &SyntaxNode) -> Option<SyntaxNode> {
     let mut parts = node.children();
-    let callee = parts.next().filter(|c| c.kind() == PATH_EXPR && c.text().to_string() == "old");
+    let callee = parts.next().filter(|c| c.kind() == PATH_EXPR && c.text() == "old");
     let (_, args) = (callee?, parts.next().filter(|a| a.kind() == ARG_LIST)?);
     let mut args = args.children();
     let arg = args.next().filter(|a| a.kind() == ARG && a.children().count() == 1)?;
