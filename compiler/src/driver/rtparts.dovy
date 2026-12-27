@@ -62,6 +62,7 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_task_cancel fiber",
     "dovy_rt_task_failed fiber",
     "dovy_rt_tasks_failing fiber",
+    "dovy_rt_shield fiber",
     "dovy_rt_catch_enter fiber",
     "dovy_rt_catch_leave fiber",
     "dovy_rt_monitor_enter_pair fiber",

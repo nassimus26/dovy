@@ -908,7 +908,7 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | OrderStrs | StrCuts | SplitInto | Rehash | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain
             | Release | ReleaseInto | ReleaseExact | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix
             | HashStr | HashF64 | HashSeed | HashFinish | WeakRelease | WeakLoad | CatchEnter | CatchLeave
-            | TasksFailing | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorExitPair | Rethrow
+            | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorExitPair | Rethrow
             | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount | SetExitStatus | PrintError
             | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll | MainEnd | UseCycles | Cover
             | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter | EpochLeave | Stripe

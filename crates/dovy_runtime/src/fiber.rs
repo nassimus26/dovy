@@ -370,7 +370,8 @@ pub struct Fiber {
     /// wait (`await`), or null: set and cleared under that fiber's
     /// [`wlock`], and read by whoever cancels this one.
     awaited: AtomicPtr<Fiber>,
-    /// How many `close()` calls of dying objects this fiber is inside: a
+    /// How many `close()` calls of dying objects, and of `use` bindings of
+    /// failing blocks, this fiber is inside: a
     /// cancellation from outside them waits until they end, so that a
     /// cleanup that waits (for its tasks, its connections) finishes
     /// instead of failing at its first wait and leaving work running on a
@@ -1819,8 +1820,9 @@ pub extern "C" fn dovy_rt_sim_leave() {
     park_locked();
 }
 
-/// Enter (`by` 1) or leave (`by` -1) the `close()` of a dying object on
-/// the current fiber: cancellation waits meanwhile.
+/// Enter (`by` 1) or leave (`by` -1) the `close()` of a dying object, or
+/// of a `use` binding of a failing block, on the current fiber:
+/// cancellation waits meanwhile.
 pub fn shield(by: i32) {
     if INIT.load(Ordering::Acquire) != 2 || worker().is_null() {
         return;
@@ -5081,6 +5083,13 @@ pub extern "C" fn dovy_rt_tasks_failing(v: i64) -> i64 {
         let v = if v < 0 { i64::from((*me).shield) + 1 } else { v };
         core::mem::replace(&mut (*me).failing, v)
     }
+}
+
+/// Around the `close()` of a `use` binding of a failing block: 1 before,
+/// -1 after ([`shield`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_shield(by: i64) {
+    shield(by as i32);
 }
 
 /// `runCaught` starts: a new catch region; the one it was in.
