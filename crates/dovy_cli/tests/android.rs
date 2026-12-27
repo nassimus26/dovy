@@ -100,7 +100,12 @@ fn programs_and_c_libraries_build_for_android() {
             let to = "/data/local/tmp/dovy-hi";
             assert!(Command::new("adb").arg("push").arg(&exe).arg(to).output().unwrap().status.success());
             let run = Command::new("adb").args(["shell", &format!("chmod 755 {to} && {to}")]).output().unwrap();
-            assert_eq!(text(&run.stdout).trim(), "hello from android, 3 words, 4950", "{target}: {}", text(&run.stderr));
+            assert_eq!(
+                text(&run.stdout).trim(),
+                "hello from android, 3 words, 4950",
+                "{target}: {}",
+                text(&run.stderr)
+            );
         } else {
             eprintln!("not run on {target}: adb sees no {abi} device or emulator");
         }
