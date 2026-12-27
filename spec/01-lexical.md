@@ -57,7 +57,7 @@ Contextual words, which are keywords only in the position where they are meaning
 value   type   shared   open   by   use   get   set   init   it
 lazy    test   bench    comptime    annotation    on    select    after    from
 seq     blocking    field    any    some    dyn    out     read
-requires    ensures
+requires    ensures     fact     depends
 ```
 
 `value` is contextual on purpose: it is one of the most common variable names in real code. There is no `interface` and no `abstract` keyword: `trait` covers both ([chapter 5](05-traits-and-inheritance.md)).

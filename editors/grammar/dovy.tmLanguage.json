@@ -164,7 +164,7 @@
           }
         },
         {
-          "match": "\\b(class|value|enum|trait|annotation|type|extend)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(class|value|enum|trait|annotation|fact|type|extend)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "keyword.declaration.type.dovy" },
             "2": { "name": "entity.name.type.dovy" }
