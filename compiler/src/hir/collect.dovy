@@ -1769,8 +1769,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         def.recv = recv
         def.owner = selfAdt
         def.known = known
+        let contract = self.contractOf(file, tree, decl, conditioned, params, if known then ret else null)
         let id = addFunc(def)
         funcSpots[id] = Spot(file, tree, decl)
+        if not contract.isEmpty {
+            program.contracts[id] = contract
+        }
         var pc = 0
         while pc + 1 < paramConds.count {
             program.paramConds[id * 4096 + paramConds[pc]] = paramConds[pc + 1]

@@ -24,6 +24,7 @@ pub mod comptime;
 pub mod conds;
 mod constraints;
 mod consume;
+mod contracts;
 pub mod costs;
 pub mod costs_report;
 mod declared;
@@ -363,6 +364,8 @@ pub struct Hir {
     pub conds: Vec<conds::Cond>,
     pub param_conds: std::collections::HashMap<(FuncId, usize), u32>,
     pub ret_conds: std::collections::HashMap<FuncId, u32>,
+    /// The `requires` and `ensures` of functions (32.6), in the order written.
+    pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
     pub adts: Vec<AdtDef>,
     pub traits: Vec<TraitDef>,
     pub funcs: Vec<FuncDef>,
@@ -2789,6 +2792,9 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
         let files = costs::Files::new(all);
         costs::check(&cx.hir, &files, diags);
         costs_report::make(&cx.hir, &files);
+    }
+    if diags.is_empty() {
+        effects::complete_summaries(|funcs| costs::lines(&cx.hir, &costs::Files::new(all), funcs));
     }
     // What generic code hands to other fibers (chapter 11.5).
     if diags.is_empty() {

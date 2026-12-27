@@ -1,0 +1,16 @@
+holds
+`apart` requires `a - b >= least`: a is -9223372036854775808, b is 9223372036854775807, least is -9223372036854775808
+`apart` requires `a - b >= least`: a is -9223372036854775808, b is 9223372036854775807, least is 0
+holds
+`apart` requires `a - b >= least`: a is 5, b is 3, least is 3
+holds
+holds
+`scaled` requires `3 * a + 5 <= 2 * b`: a is 9223372036854775807, b is 13835058055282163712
+holds
+`scaled` requires `3 * a + 5 <= 2 * b`: a is -1, b is 0
+holds
+holds
+`small` requires `a == b or -b > a`: a is 3, b is -3
+holds
+4
+`above` ensures `result >= a and result + 1 > b + 1`: result is 2, a is 2, b is 4

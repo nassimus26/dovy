@@ -66,7 +66,7 @@ Everything else is refused in a condition, with an error at the condition that n
 
 ## 32.2 Types with a condition
 
-```kotlin dovy
+```kotlin dovy unbuilt
 type Port = Int where 1 <= it and it <= 65535
 type Percent = Int where it in 0..100
 type Probability = f64 where 0.0 <= it and it <= 1.0
@@ -93,7 +93,7 @@ type Name = String where it.byteCount in 1..200
   - *A broken condition of a type is never noted and passed over.* Inside `validation.collecting`, where a broken constraint is noted so that every violation is reported, a value with a field whose type's condition is broken is not built. The violation is noted and the constructor call does not return: control leaves to the end of the decoder's field being read, or of the block when the program called the constructor itself, as a failure caught there would. The decoder goes on reading the other fields to report theirs, and no value is made: `T.checked` and a decoder give their `Err`, and `validation.decoded` gives the violations without a value. No `Port` holding 0 exists, even for a moment.
   - *The annotations of 24.1 give no fact.* `@Range`, `@NotEmpty` and the others stay checks made where a value is built or changed. A value they reject can still exist as an ordinary value of its type, inside `validation.collecting`, returned by `validation.decoded`, in a field whose type names a type parameter, or in a group that was not run, and a function that takes that type cannot know how its argument was made. So reading a field with `@NotEmpty` says nothing about its count; a field of type `NonEmpty<Int>` does. A rule a program relies on is a type.
 
-```kotlin dovy
+```kotlin dovy unbuilt
 var port: Port = 8080
 port = next                      // proved, or checked before the write
 reset(&port)                     // error when `reset` takes an `inout Int`: it could store 0
@@ -219,7 +219,7 @@ Where two branches meet, a fact of one branch is kept when 32.9 proves it from t
 
 A parameter type with a condition is the first tool, and usually enough. A condition that relates several parameters, or the result to them, is written after the signature:
 
-```kotlin dovy design
+```kotlin dovy
 pub fun slice<T>(xs: List<T>, from: Int, to: Int): List<T>
     requires 0 <= from and from <= to and to <= xs.count
     ensures result.count == to - from
@@ -242,7 +242,7 @@ Each clause starts with its word, on the line of the signature or on a line of i
 - **Traits and `open` methods.** A trait's method, and an `open` method of a class, state the contract. Every implementation and override is held to it: it has the same `requires` and cannot write one, its body is proved or checked against the stated `ensures`, and it may add `ensures`. Nothing is inferred for an `open` method, whatever its visibility. A call through the trait or the parent proves or checks the stated `requires` at the call.
 - **Function values.** A function type keeps the conditions of its parameter and result types: a `(Port) -> Int` is called with a `Port`, proved or checked at the call, and is not accepted where an `(Int) -> Int` is expected; an `(Int) -> Int` is accepted as a `(Port) -> Int`. A `requires` clause is not part of a function type. What a function with `requires` clauses becomes as a value depends on the work a clause needs. A clause the compiler decides (numbers, null, enum cases, flags, and types whose own conditions are decided) is a bounded test: the function is used as its **checked entry**, where such clauses are tested on entry, in every build, and a failure names the function and where it became a value; a call of such a value can fail, and `@NoFail` counts it ([11.6](11-concurrency.md#116-shared-class)). A function with an opaque `requires` (32.7) cannot be used as a value: a predicate would run at every call through it, and a named fact has nothing to run. The program writes the lambda, where the fact about a captured `let` is still in force: `let lookup = { t -> search(table, t) }`.
 
-```kotlin dovy design
+```kotlin dovy
 fun half(x: Int): Int
     requires x > 0
 {
@@ -435,7 +435,7 @@ note: this is an error because `unproved-condition` is denied in dovy.toml
 
 A contract that says only "the result is ordered and as long as the input" is met by a function that returns a list of zeros. The contract of a sort has three parts, and the third is the one that is easy to forget:
 
-```kotlin dovy design
+```kotlin dovy
 fun isOrdered(xs: List<Int>): Bool {
     for i in 1..<xs.count {
         if xs[i - 1] > xs[i] then return false
@@ -540,10 +540,11 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | Conditions on a type alias, first stage (32.2, 32.3, 32.8) | `where` on an alias of an integer type or of a `List`, comparing `it` or `it.count` with integer constants; proved, refused or checked | Built (`dovy_hir/src/conds.rs`, `check/known.rs`) for the parameters and results of top-level functions, their default values, and a `let` given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet" | The same (`hir/conds.dovy`, `check/known.dovy`) |
 | Facts along a body (32.3 to 32.5, 32.9) | Facts about integers and counts from conditions, arithmetic, assignments, `match`, loops, `require` and `assert`; the fixed proof procedure and its limits | Built, for the conditions of the row above (`check/flow.rs`, `check/prove.rs`): variables that change, sums, quotients and remainders by a constant, and facts that relate several names | The same (`check/flow.dovy`, `hir/prove.dovy`, `hir/linear.dovy`). `tests/facts/prove.txt` holds queries that both answer alike |
 | Tests of a type with a condition (32.2) | `x is Port`, `x as Port`, `x as? Port`, `Port(x)`, and `Port ->` as an arm | Built (`check/typetest.rs`, `check/pattern.rs`). An arm names a condition on an integer, not one on a count, and `x as? Port` gives an `Int?` with no fact | The same (`check/pattern.dovy`, `check/known.dovy`) |
-| `dovy check --facts` (32.12) | Every condition of a program | Built for the conditions of types and for the indexes of lists (`check/flow.rs`, `facts_report.rs`), without `--json`. An index it proves keeps its check until the removal of 32.10 is built | The same (`check/flow.dovy`, `check/factsreport.dovy`) |
-| The rest of this chapter: the other conditions of 32.1, facts about fields and strings, `requires`, `ensures`, opaque conditions, the removal of proved checks, `unproved-condition` | This chapter | Not built | Not built |
+| `dovy check --facts` (32.12) | Every condition of a program | Built for the conditions of types, for the clauses of functions and for the indexes of lists (`check/flow.rs`, `facts_report.rs`), without `--json`. An index it proves keeps its check until the removal of 32.10 is built | The same (`check/flow.dovy`, `check/factsreport.dovy`) |
+| `requires` and `ensures` (32.6) | Clauses after a signature, proved or checked at each call and at each `return`, and facts on the other side | Built (`contracts.rs`, `check/contract.rs`, `check/flow.rs`) for top-level functions with a body and no annotation. A clause compares sums of the integer parameters, of the counts of lists and of `result`, with `+`, `-` and a constant factor, joined by `and`, `or`, `not` and `in`. Not built: `old(...)`, `inout` parameters in a clause, `/` and `%`, methods and traits, the checked entry of a function used as a value (an error names the lambda to write), what is inferred for private functions, and the clauses of the standard library | The same (`hir/contracts.dovy`, `check/contract.dovy`, `check/flow.dovy`) |
+| The rest of this chapter: the other conditions of 32.1, facts about fields and strings, opaque conditions, the removal of proved checks, `unproved-condition` | This chapter | Not built | Not built |
 
-**Status:** conditions on a type alias, their tests, the facts that prove them and their listing are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
+**Status:** conditions on a type alias and their tests, the `requires` and `ensures` of top-level functions, the facts that prove them and their listing are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
 
 ## 32.17 What it costs to compile
 

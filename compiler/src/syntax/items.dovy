@@ -29,7 +29,8 @@ const HEAD_GETTER: Int = 13
 const HEAD_SETTER: Int = 14
 const HEAD_INIT: Int = 15
 
-const MODIFIER_KEYWORDS: TokenSet = setOf([Kind.STATIC_KW, Kind.OVERRIDE_KW, Kind.MUT_KW, Kind.UNSAFE_KW, Kind.WEAK_KW])
+const MODIFIER_KEYWORDS: TokenSet =
+    setOf([Kind.STATIC_KW, Kind.OVERRIDE_KW, Kind.MUT_KW, Kind.UNSAFE_KW, Kind.WEAK_KW])
 
 // The contextual word that is a modifier at the token `n` ahead, or `IDENT`.
 fun modifierWord(p: Parser, n: Int): Kind {
@@ -394,8 +395,20 @@ fun funDecl(p: Parser): Kind {
     if p.at(Kind.WHERE_KW) {
         whereClause(p)
     }
+    contracts(p)
     funBody(p)
     return Kind.FUN_DECL
+}
+
+// `requires 0 <= from and from <= to`, `ensures result >= 0` (32.6): each
+// on the line of the signature or on one of its own.
+fun contracts(p: Parser) {
+    while p.atWord(Kind.REQUIRES_KW) or p.atWord(Kind.ENSURES_KW) {
+        let m = p.start()
+        p.bumpAs(if p.atWord(Kind.REQUIRES_KW) then Kind.REQUIRES_KW else Kind.ENSURES_KW)
+        headExpr(p)
+        p.complete(m, Kind.CONTRACT)
+    }
 }
 
 // `= expr`, a block, or nothing (a required method in a trait).
@@ -549,7 +562,13 @@ fun typeTail(p: Parser) {
 }
 
 const FIELD_FIRST: TokenSet = setOf([
-    Kind.IDENT, Kind.AT, Kind.VAR_KW, Kind.LET_KW, Kind.PUB_KW, Kind.INTERNAL_KW, Kind.PROTECTED_KW,
+    Kind.IDENT,
+    Kind.AT,
+    Kind.VAR_KW,
+    Kind.LET_KW,
+    Kind.PUB_KW,
+    Kind.INTERNAL_KW,
+    Kind.PROTECTED_KW,
 ])
 
 fun header(p: Parser) {

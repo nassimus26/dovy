@@ -6,8 +6,9 @@
 // unchanged, and its dialect: the live schema read from the catalog, since
 // Dovy-DB has no `information_schema`.
 
-import sql.{Driver, DbError, DbErrorKind, SqlValue, Rows, Exec}
-import dovydb.{Datum, packedText, Catalog, Tables, Isolation}
+import dovydb
+import sql.{levelText, Driver, DbError, DbErrorKind, SqlValue, Rows, Exec}
+import dovydb.{Datum, packedText, Catalog, Tables}
 import dovydb_sql.{Session, SqlError, ResultSet}
 import migrate.{Dialect, LockRow}
 
@@ -28,6 +29,18 @@ pub class EmbeddedDriver(pub session: Session) : Driver {
     override fun keepsVersions(): Bool = true
 
     override fun dialect(): String = "dovydb"
+
+    // The engine has the three levels of SQL from `read committed` up,
+    // which is also the one a session starts at. It never shows a row that
+    // is not committed: `read uncommitted` runs as `read committed`.
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        if isolation == Isolation.Default {
+            execute("begin", [])?
+            return Ok(Isolation.ReadCommitted)
+        }
+        execute("begin isolation level ${levelText(isolation)}", [])?
+        return Ok(if isolation == Isolation.ReadUncommitted { Isolation.ReadCommitted } else { isolation })
+    }
 
     fun run(text: String, params: List<SqlValue>): Result<ResultSet, DbError> {
         var data: List<Datum> = []
@@ -117,7 +130,7 @@ pub class EmbeddedDialect(driver: EmbeddedDriver) : Dialect {
     pub fun transactionalDdl(): Bool = true
 
     pub fun liveSchema(d: any Driver): Result<Map<String, List<String>>, DbError> {
-        let t = driver.session.db.beginTxn(Isolation.ReadCommitted)
+        let t = driver.session.db.beginTxn(dovydb.Isolation.ReadCommitted)
         let catalog = Catalog([Tables()])
         var out: Map<String, List<String>> = Map()
         let entries = match catalog.list(t) {

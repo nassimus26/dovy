@@ -5260,7 +5260,7 @@ InitBlock     = "init" Block ;
 FunDecl       = { FunModifier } "fun" [ Type "." ] Ident [ TypeParams ]
                 "(" [ Param { "," Param } [ "," ] ] ")" [ ":" Type ] [ Where ]
                 { Contract } [ "=" Expr | Block ] ;
-Contract      = ( "requires" | "ensures" ) Expr ;            (* 32.6; a design, not built *)
+Contract      = ( "requires" | "ensures" ) Expr ;            (* 32.6 *)
 FunModifier   = "static" | "open" | "override" | "mut" | "unsafe" | "comptime" ;
 Param         = { Annotation } Ident ":" [ "inout" | "lazy" ] Type [ "..." ] [ "=" Expr ] ;
 

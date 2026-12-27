@@ -2118,6 +2118,14 @@ pub class Box(pub var n: Int) {
     pub get double: Int = n * 2
 }
 
+pub trait Sized {
+    fun size(): Int
+}
+
+extend Box: Sized {
+    fun size(): Int = n
+}
+
 extend List<Int> {
     pub fun second(): Int = 2
 }
@@ -2129,7 +2137,7 @@ extend List<Int> {
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "one"]);
     git(&["tag", "shop/v1.4.0"]);
-    let same = "no breaking change since shop/v1.4.0\ncompared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute\n";
+    let same = "no breaking change since shop/v1.4.0\ncompared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n";
     assert_eq!(both(&["check", "--compatibility", "1.4.0"]), (Some(0), same.to_string()));
     let unknown = both(&["check", "--compatibility", "v9"]);
     assert_eq!(unknown, (Some(1), "error: the repository has no tag `v9`; `git tag` lists those it has\n".to_string()));
@@ -2149,11 +2157,15 @@ extend List<Int> {
         .replace("get double: Int = n", "get double: Int? = n")
         .replace("in 1..12", ">= 1 and it < 13")
         .replace("in 1..99", "in 10..99")
-        .replace("fun second()", "fun third()");
+        .replace("fun second()", "fun third()")
+        .replace("extend Box: Sized", "extend<T> List<T>: Sized")
+        .replace("fun size(): Int = n", "fun size(): Int = 1");
     write(&pkg, "src/shop.dovy", &v2);
     let (code, told) = both(&["check", "--compatibility", "shop/v1.4.0"]);
     assert_eq!(code, Some(0), "{told}");
     let want = "\
+breaking     Box: no longer implements `Sized`
+             what uses one as `Sized` stops compiling
 breaking     Box.double: `pub get double : Int` is now `pub get double : Int ?`
 breaking     List<Int>.second: removed
 breaking     Pack: the condition changed from `it in 1..99` to `it in 10..99`
@@ -2174,6 +2186,10 @@ note         State.Lost: added
              a `match` that names every case, with no `else`, stops compiling
 note         sell: may now allocate: sell → sleep → __clockDrift → a new block (<prelude>:N)
              a caller marked `@NoAlloc` stops compiling
+note         sell: may now copy a buffer: it calls a function value, which may copy anything (sell → sleep → ContextKey.get)
+             a caller marked `@NoCopy` stops compiling
+note         twice: may now copy a buffer: it calls a function value, which may copy anything
+             a caller marked `@NoCopy` stops compiling
 note         twice: now allocates as `f` does
              a caller marked `@NoAlloc` stops compiling
 note         twice: now fails as `f` does
@@ -2182,10 +2198,11 @@ compatible   Dozen: the condition changed from `it in 1..12` to `it >= 1 and it 
              the two hold the same values
 compatible   Ledger.move: added
 compatible   List<Int>.third: added
+compatible   List<T>: now implements `Sized`
 compatible   price: is now `@NoFail`
              it promises that it never fails
-9 breaking changes: the next version is 2.0.0
-compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute
+10 breaking changes: the next version is 2.0.0
+compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute
 ";
     // The prelude's lines move as it is edited.
     let (before, after) = told.split_once("(<prelude>:").expect("a place in the prelude");
@@ -2194,7 +2211,12 @@ compared: signatures, annotations, and which functions park, take a lock, alloca
     git(&["commit", "-q", "-a", "-m", "two"]);
     let refused = both(&["release", "1.5.0"]);
     assert_eq!(refused.0, Some(1));
-    assert!(refused.1.contains("which needs version 2.0.0 or later:\n  Box.double: `pub get"), "{refused:?}");
+    assert!(
+        refused.1.contains(
+            "which needs version 2.0.0 or later:\n  Box: no longer implements `Sized`\n  Box.double: `pub get"
+        ),
+        "{refused:?}"
+    );
 
     // A note goes into the tag's message, and refuses nothing.
     write(&pkg, "src/shop.dovy", &v1.replace("Closed }", "Closed, Lost }"));
@@ -4040,7 +4062,9 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     for who in ["rust", "dovyc"] {
         write(&base.join(format!("by-{who}")), "listing.dovy", listing);
     }
-    for args in [&["listing.dovy", "--facts"][..], &["listing.dovy", "--facts", "sort"], &["--facts=nope", "listing.dovy"]] {
+    for args in
+        [&["listing.dovy", "--facts"][..], &["listing.dovy", "--facts", "sort"], &["--facts=nope", "listing.dovy"]]
+    {
         assert_eq!(same(args).0, Some(0), "{args:?}");
     }
     // Each says in its own words how the command is used.

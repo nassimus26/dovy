@@ -52,7 +52,11 @@ extend Collector {
         }
     }
 
-    // The text of the argument `name` of a use of `@Retry`, or `fallback`.
+    // The text of the argument `name` of a use of `@Transactional`, or "".
+    fun transactionArg(u: AnnotationUse, name: String): String = retryArg(u, name, "")
+
+    // The text of the argument `name` of a use of an annotation, or
+    // `fallback`.
     fun retryArg(u: AnnotationUse, name: String, fallback: String): String {
         let p = program.annotationDefs[u.ann].position(name)
         if p >= 0 and p < u.args.count {
@@ -106,11 +110,30 @@ extend Collector {
         if propagation.endsWith("RequiresNew") {
             return "`RequiresNew` needs a connection of its own, which this driver does not have yet; use `Nested`"
         }
+        // `isolation` and `timeout` go to the runner only when they are
+        // given, so that the text made names nothing the file may have
+        // hidden.
+        var asked = ""
+        let level = transactionArg(u, "isolation")
+        if level != "" and level != "Default" and not level.endsWith(".Default") {
+            asked = ", isolation = $level"
+        }
+        let limit = transactionArg(u, "timeout")
+        if limit != "" and limit != "null" {
+            asked = "$asked, timeout = $limit"
+        }
+        if asked != "" {
+            for none in ["Supports", "NotSupported", "Never"] {
+                if propagation.endsWith(none) {
+                    return "`isolation` and `timeout` are for a transaction, and `$none` starts none; use `Required`, `Nested` or `Mandatory`"
+                }
+            }
+        }
         // `@Retry` with it retries the whole transaction, a new one each
         // time, rather than the body again inside the failed one: the
         // method runs through `runRetrying`, and the annotation's own
         // wrapping is dropped.
-        var runner = "run($propagation, $readOnly)"
+        var runner = "run($propagation, $readOnly$asked)"
         var k = 0
         while k < program.annotations.count {
             let u2 = program.annotations[k]
@@ -120,7 +143,7 @@ extend Collector {
                 let delay = retryArg(u2, "delay", "200ms")
                 let backoff = retryArg(u2, "backoff", "2.0")
                 let on = retryArg(u2, "on", "[]")
-                runner = "runRetrying($propagation, $readOnly, $times, $delay, $backoff, $on)"
+                runner = "runRetrying($propagation, $readOnly, $times, $delay, $backoff, $on$asked)"
                 program.annotations.removeAt(k)
                 break
             }

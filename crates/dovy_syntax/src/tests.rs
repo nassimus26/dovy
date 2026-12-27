@@ -216,7 +216,9 @@ fn errors_recover() {
 /// code in the examples, so it is replaced before parsing; the lists of
 /// literals in chapter 1 are illustrations, not code. A block tagged
 /// `kotlin dovy design` shows syntax that is designed but not parsed yet:
-/// it must still fail to parse, so that the tag is dropped once it does.
+/// it must still fail to parse, so that the tag is changed once it does. A
+/// block tagged `kotlin dovy unbuilt` parses, but the compiler refuses it
+/// until the feature is built.
 #[test]
 fn spec_examples() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -228,6 +230,8 @@ fn spec_examples() {
             files.push(path);
         }
     }
+    // `spec/short` holds the short versions of the chapters.
+    files.retain(|f| f.is_file());
     files.sort();
     let mut failures = Vec::new();
     let mut count = 0;
@@ -240,7 +244,12 @@ fn spec_examples() {
         for (n, line) in text.lines().enumerate() {
             // Dovy blocks are tagged `kotlin dovy`: GitHub highlights them as
             // Kotlin, the closest language it knows, and `dovy` marks them.
-            if !in_block && matches!(line.trim_start(), "```dovy" | "```kotlin dovy" | "```kotlin dovy design") {
+            if !in_block
+                && matches!(
+                    line.trim_start(),
+                    "```dovy" | "```kotlin dovy" | "```kotlin dovy design" | "```kotlin dovy unbuilt"
+                )
+            {
                 in_block = true;
                 design = line.trim_start().ends_with("design");
                 block.clear();
@@ -258,7 +267,7 @@ fn spec_examples() {
                 if design {
                     if p.errors().is_empty() {
                         failures.push(format!(
-                            "{name}:{start_line}: this `kotlin dovy design` block parses now; tag it `kotlin dovy`"
+                            "{name}:{start_line}: this `kotlin dovy design` block parses now; tag it `kotlin dovy` if it is built, or `kotlin dovy unbuilt`"
                         ));
                     }
                 } else if let Some(e) = p.errors().first() {
@@ -332,11 +341,16 @@ fn formatter_is_stable_on_the_repository() {
     let mut examples = 0;
     for entry in std::fs::read_dir(root.join("spec")).unwrap() {
         let path = entry.unwrap().path();
+        if !path.is_file() {
+            continue;
+        }
         let text = std::fs::read_to_string(&path).unwrap();
         let mut block: Option<String> = None;
         for line in text.lines() {
             match &mut block {
-                None if matches!(line.trim_start(), "```dovy" | "```kotlin dovy") => block = Some(String::new()),
+                None if matches!(line.trim_start(), "```dovy" | "```kotlin dovy" | "```kotlin dovy unbuilt") => {
+                    block = Some(String::new())
+                }
                 Some(b) if line.trim_start() == "```" => {
                     let code = elide(b);
                     block = None;
@@ -485,4 +499,47 @@ fn files_parsed_together_are_those_parsed_alone() {
         assert_eq!(p.text(), *text);
         assert_eq!(p.debug_tree(), alone.debug_tree());
     }
+}
+
+/// `requires` and `ensures` after a signature (32.6), and nowhere else.
+#[test]
+fn contracts_follow_a_signature() {
+    let text = "\
+fun half(x: Int): Int requires x > 0 = x / 2
+
+pub fun slice<T>(xs: List<T>, from: Int, to: Int): List<T>
+    requires 0 <= from and
+    from <= to
+    requires (to <= xs.count)
+    ensures result.count == to - from
+{
+    let requires = from
+    let ensures = requires + 1
+    return xs
+}
+
+trait Shape {
+    fun area(): Int ensures result >= 0
+    fun name(): String
+}
+";
+    let p = crate::parse(text);
+    assert!(p.errors().is_empty(), "{:?}", p.errors());
+    let clauses: Vec<String> = p
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::CONTRACT)
+        .map(|n| n.text().to_string().split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        clauses,
+        [
+            "requires x > 0",
+            "requires 0 <= from and from <= to",
+            "requires (to <= xs.count)",
+            "ensures result.count == to - from",
+            "ensures result >= 0"
+        ]
+    );
+    assert_eq!(crate::format::format(text).unwrap(), text);
 }

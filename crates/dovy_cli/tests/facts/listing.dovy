@@ -35,3 +35,18 @@ fun main() {
     let low = given as Low
     print(wire(low))
 }
+
+fun between(xs: List<Int>, from: Int, to: Int): Int
+    requires 0 <= from and from < to and to <= xs.count
+    ensures result == to - from
+{
+    print(xs[from])
+    return to - from
+}
+
+fun spans(xs: List<Int>, n: Int): Int {
+    if xs.count > 3 and n > 0 {
+        return between(xs, 1, 3) + between(xs, 0, n)
+    }
+    return 0
+}

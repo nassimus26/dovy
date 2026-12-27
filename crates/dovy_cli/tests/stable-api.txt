@@ -1163,6 +1163,7 @@ core/Int.saturatingSub	pub fun saturatingSub ( other : Int ) : Int
 core/Int.wrappingAdd	pub fun wrappingAdd ( other : Int ) : Int
 core/Int.wrappingMul	pub fun wrappingMul ( other : Int ) : Int
 core/Int.wrappingSub	pub fun wrappingSub ( other : Int ) : Int
+core/Int: Mul<Duration,Duration>	extend Int : Mul < Duration , Duration >
 core/Interrupt	pub annotation Interrupt ( line : Int ) on Function
 core/InverseOf	pub annotation InverseOf ( name : String ) on Function
 core/IpAddress	pub annotation IpAddress ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
@@ -1608,6 +1609,10 @@ core/Sub	pub trait Sub < Rhs = Self , Out = Self >
 core/Sub.sub	fun sub ( other : Rhs ) : Out
 core/Subscription	pub annotation Subscription on Function
 core/Suppress	pub annotation Suppress ( lint : String )
+core/T: Add<Simd<T,N>,Simd<T,N>>	extend < T , N : Int > T : Add < Simd < T , N > , Simd < T , N > >
+core/T: Div<Simd<T,N>,Simd<T,N>>	extend < T , N : Int > T : Div < Simd < T , N > , Simd < T , N > >
+core/T: Mul<Simd<T,N>,Simd<T,N>>	extend < T , N : Int > T : Mul < Simd < T , N > , Simd < T , N > >
+core/T: Sub<Simd<T,N>,Simd<T,N>>	extend < T , N : Int > T : Sub < Simd < T , N > , Simd < T , N > >
 core/Table	pub annotation Table ( name : String ) on Type
 core/Tagged	pub annotation Tagged ( field : String ) on Type
 core/Target	pub annotation Target on Parameter
@@ -1662,7 +1667,7 @@ core/TestKit.realClock	pub fun realClock ( )
 core/TestNetwork	pub shared class TestNetwork ( )
 core/TestNetwork.allow	pub fun allow ( target : String )
 core/TestNetwork.refuse	pub fun refuse ( target : String )
-core/Transactional	pub annotation Transactional ( propagation : Propagation = Propagation . Required , isolation : Isolation = Isolation . Default , readOnly : Bool = false ) on Function
+core/Transactional	pub annotation Transactional ( propagation : Propagation = Propagation . Required , isolation : Isolation = Isolation . Default , readOnly : Bool = false , timeout : Duration ? = null ) on Function
 core/TypeKind	pub enum TypeKind
 core/TypeKind.Class	Class
 core/TypeKind.Enum	Enum
@@ -3086,6 +3091,12 @@ math/Decimal.parse	pub static fun parse ( text : String ) : Decimal ?
 math/Decimal.round	pub fun round ( digits : Int , rounding : Rounding = Rounding . HalfEven ) : Decimal
 math/Decimal.show	pub fun show ( ) : String
 math/E	pub const E : f64 = 2.718281828459045
+math/Int: Add<BigInt,BigInt>	extend Int : Add < BigInt , BigInt >
+math/Int: Add<Decimal,Decimal>	extend Int : Add < Decimal , Decimal >
+math/Int: Mul<BigInt,BigInt>	extend Int : Mul < BigInt , BigInt >
+math/Int: Mul<Decimal,Decimal>	extend Int : Mul < Decimal , Decimal >
+math/Int: Sub<BigInt,BigInt>	extend Int : Sub < BigInt , BigInt >
+math/Int: Sub<Decimal,Decimal>	extend Int : Sub < Decimal , Decimal >
 math/LN10	pub const LN10 : f64 = 2.302585092994046
 math/LN2	pub const LN2 : f64 = 0.6931471805599453
 math/PI	pub const PI : f64 = 3.141592653589793
@@ -4159,8 +4170,8 @@ sql/Database.now	pub fun now ( ) : Instant
 sql/Database.pipeline	pub fun pipeline ( statements : List < Statement > ) : Result < List < Done > , DbError >
 sql/Database.primary	pub fun primary ( ) : any Driver
 sql/Database.query	pub fun query ( given : String , params : List < SqlValue > = [ ] ) : Result < Rows , DbError >
-sql/Database.run	pub fun run < R > ( propagation : Propagation , readOnly : Bool , body : ( ) -> Result < R > ) : Result < R >
-sql/Database.runRetrying	pub fun runRetrying < R > ( propagation : Propagation , readOnly : Bool , times : Int , delay : Duration , backoff : f64 , on : List < String > , body : ( ) -> Result < R > ) : Result < R >
+sql/Database.run	pub fun run < R > ( propagation : Propagation , readOnly : Bool , isolation : Isolation = Isolation . Default , timeout : Duration ? = null , body : ( ) -> Result < R > ) : Result < R >
+sql/Database.runRetrying	pub fun runRetrying < R > ( propagation : Propagation , readOnly : Bool , times : Int , delay : Duration , backoff : f64 , on : List < String > , isolation : Isolation = Isolation . Default , timeout : Duration ? = null , body : ( ) -> Result < R > ) : Result < R >
 sql/Database.transaction	@ Binds ( openTransaction ) pub fun transaction < R > ( body : ( ) -> Result < R > ) : Result < R >
 sql/Database.without	pub fun without < R > ( name : String , body : ( ) -> R ) : R
 sql/DbError	pub value DbError ( pub kind : DbErrorKind , pub detail : String ) : Error
@@ -4176,8 +4187,10 @@ sql/DbErrorKind.NotFound	NotFound
 sql/DbErrorKind.NotUnique	NotUnique
 sql/DbErrorKind.Schema	Schema
 sql/DbErrorKind.Syntax	Syntax
+sql/DbErrorKind.TimedOut	TimedOut
 sql/Done	pub value Done ( pub changed : Int , pub rows : Rows )
 sql/Driver	pub trait Driver
+sql/Driver.begin	fun begin ( isolation : Isolation ) : Result < Isolation , DbError >
 sql/Driver.dialect	fun dialect ( ) : String
 sql/Driver.execute	fun execute ( text : String , params : List < SqlValue > ) : Result < Exec , DbError >
 sql/Driver.keepsVersions	fun keepsVersions ( ) : Bool
@@ -4252,6 +4265,7 @@ sql/exactlyOne	pub fun exactlyOne < T > ( db : Database , text : String , params
 sql/exists	pub fun exists ( db : Database , text : String , params : List < SqlValue > ) : Result < Bool , DbError >
 sql/fromValue	pub fun fromValue < T > ( v : SqlValue , column : String ) : Result < T , DbError >
 sql/inserted	pub fun inserted ( db : Database , text : String , params : List < SqlValue > , key : String = " id " ) : Result < Int , DbError >
+sql/levelText	pub fun levelText ( isolation : Isolation ) : String
 sql/list	pub fun list < T > ( db : Database , text : String , params : List < SqlValue > ) : Result < List < T > , DbError >
 sql/loaded	pub fun loaded < T > ( value : T ) : Rel < T >
 sql/memory	pub fun memory ( ) : Database
@@ -4554,6 +4568,7 @@ text/compat/GroupKey	pub trait GroupKey
 text/compat/GroupKey.of	internal fun of ( m : RegexMatch ) : String ?
 text/compat/I	pub const I : Int = 2
 text/compat/IGNORECASE	pub const IGNORECASE : Int = 2
+text/compat/Int: GroupKey	extend Int : GroupKey
 text/compat/M	pub const M : Int = 8
 text/compat/MULTILINE	pub const MULTILINE : Int = 8
 text/compat/Match	pub class Match ( pub re : Pattern , pub string : String , found : RegexMatch )
@@ -4578,6 +4593,7 @@ text/compat/Pattern.sub	pub fun sub ( repl : String , string : String , count : 
 text/compat/Pattern.subWith	pub fun subWith ( string : String , count : Int = 0 , repl : ( Match ) -> String ) : String
 text/compat/Pattern.subn	pub fun subn ( repl : String , string : String , count : Int = 0 ) : ( String , Int )
 text/compat/S	pub const S : Int = 16
+text/compat/String: GroupKey	extend String : GroupKey
 text/compat/U	pub const U : Int = 32
 text/compat/UNICODE	pub const UNICODE : Int = 32
 text/compat/VERBOSE	pub const VERBOSE : Int = 64

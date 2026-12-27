@@ -568,6 +568,16 @@ impl<'h> Interp<'h> {
                     }
                     V::Unit
                 }
+                "__exchange" => {
+                    let l = Rc::make_mut(list);
+                    let one =
+                        |v: &Option<V>| usize::try_from(v.as_ref().map_or(-1, index)).ok().filter(|i| *i < l.len());
+                    let (Some(i), Some(j)) = (one(&arg1), one(&arg2)) else {
+                        return self.fail(at, "index out of range");
+                    };
+                    l.swap(i, j);
+                    V::Unit
+                }
                 "__takeSecond" => {
                     let i = arg1.as_ref().map_or(-1, index);
                     let l = Rc::make_mut(list);

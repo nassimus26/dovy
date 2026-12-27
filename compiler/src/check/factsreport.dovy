@@ -6,7 +6,8 @@
 // whether it is proved or checked, and the facts that decide it.
 
 // One condition of the listing: the value is at `start..end` of the file,
-// the type is `name`, empty for an index, and `needs` is what is needed.
+// the type is `name`, empty for an index or a call, and `needs` is what is
+// needed. `label` is shown in place of the value: `ensures result >= 0`.
 // `facts` are those of the proof, or those known of the value, with where
 // each was established.
 pub value FactEntry(
@@ -18,6 +19,7 @@ pub value FactEntry(
     pub needs: String,
     pub proved: Bool,
     pub facts: List<(String, Int)>,
+    pub label: String = "",
 )
 
 // How much of a value is shown.
@@ -96,7 +98,7 @@ fun inOrder(all: List<FactEntry>): List<FactEntry> {
         let e = all[i]
         if not out.isEmpty {
             let last = out[out.count - 1]
-            if last.file == e.file and last.start == e.start and last.end == e.end and last.name == e.name {
+            if last.file == e.file and last.start == e.start and last.end == e.end and last.name == e.name and last.needs == e.needs {
                 continue
             }
         }
@@ -113,12 +115,12 @@ pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<Stri
     let found = inOrder(all.filter { e -> e.file < displays.count and not displays[e.file].startsWith("<") and e.end <= texts[e.file].byteCount })
     if found.isEmpty {
         if name == "" {
-            return "nothing to prove: no index, and no value of a type with a condition\n"
+            return "nothing to prove: no index, no clause of a function, and no value of a type with a condition\n"
         }
-        return "no index, and no value of a type with a condition, in a function called `$name`\n"
+        return "no index, no clause of a function, and no value of a type with a condition, in a function called `$name`\n"
     }
     let shown = found.map { e ->
-        let text = shortened(texts[e.file].__slice(e.start, e.end))
+        let text = shortened(if e.label != "" then e.label else texts[e.file].__slice(e.start, e.end))
         if e.name == "" then text else "$text: ${e.name}"
     }
     var width = 0

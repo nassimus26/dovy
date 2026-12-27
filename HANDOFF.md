@@ -138,7 +138,11 @@ facts along a body, the tests of a value and `dovy check --facts`
 (`run/type_condition*`, `errors/type_condition*`, `tests/facts`). The proofs are in
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). Not built:
 the removal of proved checks (32.10), the lint `unproved-condition`, `--facts --json`,
-the messages of 32.13, conditions on fields, `var`s and `inout` parameters, and stage 3.
+the messages of 32.13, conditions on fields, `var`s and `inout` parameters. Of the third stage, `requires` and
+`ensures` of top-level functions are built (`run/contract_*`, `errors/contract_*`,
+`contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
+32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
+its companions in the prelude.
 
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`
@@ -159,7 +163,7 @@ still to be measured on a quiet machine.
 
 ## Where progress is recorded
 
-- The language evolution (step 9) is part of 0.6 (owner, 2026-12-27: "0.6
+- The language evolution (step 8) is part of 0.6 (owner, 2026-12-27: "0.6
   will include the new specs"). It keeps its own figure, and the site and README
   say that the headline does not count it yet.
 - The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
@@ -175,7 +179,8 @@ still to be measured on a quiet machine.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Version 0.6: ready to use
-  Phase 7, 1.0 Phase 8.
+  Phase 7, the language evolution step 8, version 0.7 Phase 9 (Phase 8 until
+  27 December: older notes below use that number).
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
   `bench/README.md`.
 - `docs/ai/dovy-essentials.md`: the hand-written guide to the language for
@@ -4171,7 +4176,10 @@ that compares their dumps.
    annotations, object expressions, `for ... where`, validation forms,
    multi-key `with`, `bench` with a parameter) are tagged
    `kotlin dovy design`: `spec_examples` checks that they still fail to
-   parse, and says to drop the tag once one parses (22 Dec).
+   parse, and says to change the tag once one parses (22 Dec). An example
+   that parses but that the compiler refuses is tagged
+   `kotlin dovy unbuilt`; whoever builds the feature makes it
+   `kotlin dovy` (27 Dec, two examples of 32.2).
    Next in the row: `addNestedType` (a type must exist at declaration
    time, as `builder_decl` does, so it needs an early syntactic pass),
    `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),

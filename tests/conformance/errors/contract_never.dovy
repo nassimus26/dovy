@@ -1,0 +1,29 @@
+// A clause that cannot hold where it must is an error (32.6, 32.8).
+
+type Small = Int where 0 <= it and it <= 9
+
+fun half(x: Int): Int
+    requires x > 0
+{
+    return x / 2
+}
+
+fun between(low: Int, high: Int): Int
+    requires low <= high
+    ensures low <= result and result <= high
+{
+    return high + 1
+}
+
+fun atLeastTwo(xs: List<Int>): Int requires xs.count >= 2 = xs[1]
+
+fun main() {
+    print(half(0))
+    print(between(9, 3))
+    print(atLeastTwo([1]))
+    for n in 1..5 {
+        print(half(n - 5))
+    }
+}
+
+fun small(s: Small): Int = half(s - 20)
