@@ -15,7 +15,7 @@
 
 import types.{Type, TypeKind, BOOL, NEVER, UNIT}
 import hir.{Clause, ClauseArg, ClauseCall, ClauseSaid, Form, Ineq, Known, Linear, Exact, exact, small}
-import hir.{CALLED, PURE_HELP, article, lasts, placesIn, saidTrue, saidWith}
+import hir.{CALLED, PURE_HELP, article, lasts, placesIn, saidTrue}
 
 // The variable that stands for what an `if` or a `match` gives, where its
 // branches meet.
@@ -242,7 +242,7 @@ extend FactFlow {
     // program did not write there.
     internal fun pledgedOpaque(c: Clause, p: Pledge, each: List<Linear>?) {
         let calls = callsOf(c, { i -> if i < 0 or p.locals[i] < 0 then null else heldAt(p.locals[i], []) })
-        let goal = if each == null or calls == null then null else saidWith(c.form, each, calls)
+        let goal = if each == null or calls == null then null else self.saidOfAll(c, each, calls)
         let known = not st.live or (goal != null and st.knows(goal))
         if self.trying > 0 {
             return
@@ -267,7 +267,7 @@ extend FactFlow {
                 each = one.named.map { _ -> what }
             }
             let isWhole = each.count == one.named.count
-            out.add(if calls == null or not isWhole then null else saidWith(one.form, each, calls))
+            out.add(if calls == null or not isWhole then null else self.saidOfAll(one, each, calls))
         }
         return out
     }

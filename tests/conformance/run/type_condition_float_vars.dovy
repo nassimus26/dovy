@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Variables and `inout` parameters of a type with a condition on a float or
+// on the length of a string (32.2), with clauses that name what they held
+// on entry (32.6): a proved change has no check, and the others are checked
+// before the write.
+
+type Prob = f64 where it >= 0.0 and it <= 1.0
+type Name = String where it.byteCount >= 1 and it.byteCount <= 8
+type Half = f16 where it >= 0.0
+
+fun prob(x: Prob): f64 = x
+fun name(s: Name): Int = s.byteCount
+
+fun walk(from: Prob, step: f64): f64 {
+    var p = from
+    var q: Prob = from
+    q = 0.25
+    let kept = prob(q)
+    q = p
+    p += step
+    if p >= 0.0 and p <= 1.0 {
+        q = p
+    }
+    return prob(q) + kept
+}
+
+fun raise(p: inout Prob, by: f64)
+    ensures p >= 0.0
+{
+    if by >= 0.0 and by <= 1.0 {
+        p = by
+    }
+}
+
+fun keep(p: inout f64): f64
+    requires p >= 0.0
+    ensures p >= 0.0
+    ensures result >= 0.0
+{
+    let was = p
+    p = p + 1.0
+    require(p >= 0.0)
+    return was
+}
+
+fun label(s: inout Name) {
+    s = "x"
+}
+
+fun grow(s: inout String)
+    requires s.byteCount <= 4
+    ensures s.byteCount == old(s.byteCount) + 1
+{
+    let n = s.byteCount
+    s += "!"
+    require(s.byteCount == n + 1)
+}
+
+fun scaled(p: Prob, s: Name): Int = s.byteCount + 1
+
+fun refused<T>(f: () -> T) {
+    match catchFailure(f) {
+        Ok(_)    -> print("accepted")
+        Err(why) -> print(why.message)
+    }
+}
+
+fun main() {
+    print(walk(0.5, 0.25))
+    print(walk(0.5, 7.5))
+    var p: Prob = 0.5
+    raise(&p, 0.75)
+    print(prob(p))
+    var f = 2.0
+    print(keep(&f))
+    print(f)
+    var s: Name = "abc"
+    label(&s)
+    print(name(s))
+    var t = "abc"
+    grow(&t)
+    print(t.byteCount)
+    var h: Half = 0.5
+    h = 1.5
+    print(h)
+    print(scaled(p, s))
+    let below = 0.0 - f
+    let long = t + t
+    refused {
+        var low = below
+        keep(&low)
+    }
+    refused {
+        var twice = long
+        grow(&twice)
+    }
+    refused {
+        var q: Prob = 0.5
+        q += 1.0
+        print(q)
+    }
+    refused {
+        var q: Name = long
+        q += "é!"
+        print(q)
+    }
+    refused {
+        var q: Half = 0.5
+        q -= 1.0
+        print(q)
+    }
+}

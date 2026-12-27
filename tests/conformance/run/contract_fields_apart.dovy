@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A field of a parameter is not the parameter: two of them compared in a
+// private function say nothing false to its callers (32.6).
+
+value Span(lo: Int, hi: Int)
+
+fun middle(s: Span, n: Int): Int {
+    if n > s.lo and n < s.hi {
+        return n + 0
+    }
+    return fail("outside")
+}
+
+fun other(s: Span, xs: List<Int>, i: Int): Int {
+    let m = xs.count
+    if m > s.lo and m < s.hi {
+        return m
+    }
+    return fail("outside")
+}
+
+fun main() {
+    let xs = [1, 2, 3]
+    let m = other(Span(0, 9), xs, 1)
+    print(xs[m + 5])
+    let n = middle(Span(0, 9), 4)
+    print(xs[n])
+}

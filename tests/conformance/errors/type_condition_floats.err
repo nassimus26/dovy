@@ -1,0 +1,148 @@
+error: this part of the condition of `NotAbove` is not a bound on a float
+ --> type_condition_floats.dovy:8:27
+  |
+8 | type NotAbove = f64 where not (it > 1.0)
+  |                           ^^^^^^^^^^^^^^
+  |
+help: a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: this part of the condition of `NotZero` is not a bound on a float
+ --> type_condition_floats.dovy:9:26
+  |
+9 | type NotZero = f64 where it != 0.0
+  |                          ^^^^^^^^^
+  |
+help: a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: this part of the condition of `Zero` is not a bound on a float
+  --> type_condition_floats.dovy:10:23
+   |
+10 | type Zero = f64 where it == 0.0
+   |                       ^^^^^^^^^
+   |
+help: a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: this part of the condition of `Within` is not a bound on a float
+  --> type_condition_floats.dovy:11:25
+   |
+11 | type Within = f64 where it in 0.0..1.0
+   |                         ^^^^^^^^^^^^^^
+   |
+help: a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: this part of the condition of `Twice` is not a bound on a float
+  --> type_condition_floats.dovy:12:24
+   |
+12 | type Twice = f64 where it * 2.0 < 1.0
+   |                        ^^^^^^^^
+   |
+help: a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: this part of the condition of `Whole` is not read yet
+  --> type_condition_floats.dovy:13:24
+   |
+13 | type Whole = Int where it < 1.5
+   |                        ^^^^^^^^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: no value meets the condition of `Nothing`
+  --> type_condition_floats.dovy:14:26
+   |
+14 | type Nothing = f64 where it > 1.0 and it <= 1.0
+   |                          ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a type nothing can have is not useful; check the bounds
+error: the condition of `Long` compares `it.count` with numbers, and `String` is not a `List`, a `Map` or a `Set`
+  --> type_condition_floats.dovy:16:26
+   |
+16 | type Long = String where it.count > 3
+   |                          ^^^^^^^^^^^^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: this part of the condition of `Letters` is not read yet
+  --> type_condition_floats.dovy:17:49
+   |
+17 | type Letters = String where it.byteCount > 0 or it.count > 0
+   |                                                 ^^^^^^^^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: this part of the condition of `Same` is not read yet
+  --> type_condition_floats.dovy:18:26
+   |
+18 | type Same = String where it == "a"
+   |                          ^^^^^^^^^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: the condition of `Text` compares `it.byteCount` with numbers, and `List<Int>` is not a `String`
+  --> type_condition_floats.dovy:20:29
+   |
+20 | type Text = List<Int> where it.byteCount > 0
+   |                             ^^^^^^^^^^^^^^^^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: this is never a `Probability`: it is 1.5
+  --> type_condition_floats.dovy:28:18
+   |
+28 |     print(chance(1.5) + chance(-0.1) + chance(-0.0) + chance(1.0000000000000002))
+   |                  ^^^
+   |
+help: a `Probability` meets `0.0 <= it and it <= 1.0`
+error: this is never a `Probability`: it is -0.1
+  --> type_condition_floats.dovy:28:32
+   |
+28 |     print(chance(1.5) + chance(-0.1) + chance(-0.0) + chance(1.0000000000000002))
+   |                                ^^^^
+   |
+help: a `Probability` meets `0.0 <= it and it <= 1.0`
+error: this is never a `Probability`: it is 1.0000000000000002
+  --> type_condition_floats.dovy:28:62
+   |
+28 |     print(chance(1.5) + chance(-0.1) + chance(-0.0) + chance(1.0000000000000002))
+   |                                                              ^^^^^^^^^^^^^^^^^^
+   |
+help: a `Probability` meets `0.0 <= it and it <= 1.0`
+error: this is never a `Fine`: it is 0.1
+  --> type_condition_floats.dovy:29:30
+   |
+29 |     print(chance(0.1) + fine(0.1))
+   |                              ^^^
+   |
+help: a `Fine` meets `it > 0.1 and it <= 0.1000000000000001`
+error: this is never a `Probability`: what is known here about it rules it out
+  --> type_condition_floats.dovy:31:22
+   |
+31 |         print(chance(x))
+   |                      ^
+   |
+help: a `Probability` meets `0.0 <= it and it <= 1.0`
+error: this is never a `Probability`: what is known here about it rules it out
+  --> type_condition_floats.dovy:34:22
+   |
+34 |         print(chance(x))
+   |                      ^
+   |
+help: a `Probability` meets `0.0 <= it and it <= 1.0`
+error: this is never a `Probability`: what is known here about it rules it out
+  --> type_condition_floats.dovy:40:22
+   |
+40 |         print(chance(x))
+   |                      ^
+   |
+help: a `Probability` meets `0.0 <= it and it <= 1.0`
+error: this is never a `Name`: its byteCount is 0
+  --> type_condition_floats.dovy:42:17
+   |
+42 |     print(hello(""))
+   |                 ^^
+   |
+help: a `Name` meets `it.byteCount in 1..5`
+error: this is never a `Name`: its byteCount is 6
+  --> type_condition_floats.dovy:43:17
+   |
+43 |     print(hello("ééé"))
+   |                 ^^^^^
+   |
+help: a `Name` meets `it.byteCount in 1..5`
+error: this is never a `Name`: its byteCount is at least 10
+  --> type_condition_floats.dovy:46:21
+   |
+46 |         print(hello(s))
+   |                     ^
+   |
+help: a `Name` meets `it.byteCount in 1..5`
+error: could not compile `type_condition_floats`: 21 errors

@@ -2,15 +2,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Conditions on types (chapter 32.2): `type Port = Int where 1 <= it and
-// it <= 65535`. The first stage reads a condition that compares `it`, an
-// integer, or `it.count`, of a list, with integer constants. Such a
-// condition is a set of integers, kept as intervals: what is known about
-// a value is a set too, so a condition is proved when the known set lies
-// inside it, and disproved when the two do not meet. It follows
+// it <= 65535`. A condition compares `it`, a number, `it.count`, of a list,
+// or `it.byteCount`, of a string, with constants. Such a condition is a set
+// of integers, kept as intervals: what is known about a value is a set
+// too, so a condition is proved when the known set lies inside it, and
+// disproved when the two do not meet. It follows
 // crates/dovy_hir/src/conds.rs of the compiler written in Rust.
+//
+// A float is an integer here as well, its rank (`rankOf`): the floats in
+// order, 0 for both zeros. NaN has none, and meets no bound, so what is
+// known of a float is held by two places (32.9): its rank from above,
+// which `<` and `<=` speak of, and its rank from below, which `>` and `>=`
+// speak of. They are equal for a number. For NaN the first is above every
+// rank and the second below every one.
 
 import syntax.{Tree, Kind, parse}
-import types.{Type, TypeKind, intBits, intSigned}
+import types.{Type, TypeKind, F16, F32, F64, intBits, intSigned}
 
 // The ends of a set that has none: every number a condition names lies
 // strictly between them, so `LEAST` reads as "however small" and `MOST`
@@ -109,40 +116,132 @@ pub fun between(lo: Int, hi: Int): NumSet {
     return NumSet([NumSpan(a, b)])
 }
 
+// What a condition speaks of: `it`, an integer; `it.count`, of a list;
+// `it.byteCount`, of a string; `it`, a float, whose numbers are ranks.
+pub const OF_IT: Int = 0
+pub const OF_COUNT: Int = 1
+pub const OF_BYTES: Int = 2
+pub const OF_FLOAT: Int = 3
+
+// The type a condition is about, as far as reading it depends on it: a
+// list, a string, a float of the type `float`, or another.
+pub const BASE_OTHER: Int = 0
+pub const BASE_LIST: Int = 1
+pub const BASE_STRING: Int = 2
+pub const BASE_FLOAT: Int = 3
+
+pub value CondBase(pub kind: Int, pub float: Int = -1)
+
+const MOST_RANK = 0x7ff0000000000000
+
+// The rank of `x`, which is not NaN: a float is below another when its
+// rank is, and the next float has the next rank.
+pub fun rankOf(x: f64): Int {
+    let size = __f64Bits(x) & 0x7fffffffffffffff
+    return if __f64Bits(x) < 0 then -size else size
+}
+
+// The float of the rank `n`, if there is one.
+pub fun ofRank(n: Int): f64? {
+    let size = if n < 0 then -n else n
+    if size > MOST_RANK {
+        return null
+    }
+    let x = __f64FromBits(size)
+    return if n < 0 then -x else x
+}
+
+// Every rank, those of the infinities too.
+pub fun allRanks(): NumSet = NumSet([NumSpan(-MOST_RANK, MOST_RANK)])
+
+// `x` rounded to the float type `t`.
+pub fun roundTo(x: f64, t: Int): f64 {
+    if x != x or t == F64 {
+        return x
+    }
+    let a = if x < 0.0 then -x else x
+    let inf = 1.0 / 0.0
+    if a > 1.7976931348623157e308 {
+        return x
+    }
+    if t == F32 {
+        if a >= 3.4028235677973366e38 {
+            return if x < 0.0 then -inf else inf
+        }
+        return f64(f32(x))
+    }
+    if t == F16 {
+        if a >= 65520.0 {
+            return if x < 0.0 then -inf else inf
+        }
+        return f64(f16(x))
+    }
+    if a >= 3.3961775292304e38 {
+        return if x < 0.0 then -inf else inf
+    }
+    return f64(bf16(x))
+}
+
+// A condition on a float as it is tested, `it` on the left. The operator
+// is `<`, `<=`, `>` or `>=`.
+pub enum Bounds {
+    One(op: Kind, than: f64)
+    All(parts: List<Bounds>)
+    Any(parts: List<Bounds>)
+}
+
 // The condition of a type alias: its name as messages give it, the
-// condition as written, whether it speaks of `it.count` (of a list) and
-// not of `it` (an integer), the numbers that meet it, and the condition as
-// the proof procedure takes it (32.9), in the order written; place 0 is
-// what it speaks of. `ty` is the type it is a condition on, and `opaque`
-// are the conditions that call a predicate, `isOrdered(it)`, each over `it`
-// as its one parameter: the type is then entered only by a test the program
-// writes (32.7).
+// condition as written, what it speaks of, the numbers that meet it, and
+// the condition as the proof procedure takes it (32.9), in the order
+// written; place 0 is what it speaks of, and of a float the rank from
+// above, with place 1 the rank from below. `bounds` is how a condition on a
+// float is tested.
+// `ty` is the type it is a condition on, and `opaque` are the conditions that
+// call a predicate, `isOrdered(it)`, each over `it` as its one parameter: the
+// type is then entered only by a test the program writes (32.7).
 pub class TypeCond(
     pub name: String,
     pub text: String,
-    pub count: Bool,
+    pub subject: Int,
     pub set: NumSet,
     pub form: Form,
     pub ty: Type,
-    pub opaque: List<Clause>,
+    pub bounds: Bounds? = null,
+    pub opaque: List<Clause> = [],
 ) {
     // Whether it says something of numbers on its own.
     pub fun isNumeric(): Bool = opaque.isEmpty or not sameForm(form, Form.All([]))
+
+    // Whether it speaks of how much the value holds.
+    pub get counts: Bool = subject == OF_COUNT or subject == OF_BYTES
 }
 
 // What a written condition says, both ways.
-pub value CondRead(pub set: NumSet, pub form: Form)
+pub value CondRead(pub set: NumSet, pub form: Form, pub bounds: Bounds? = null)
 
 fun nothingRead(): CondRead = CondRead(noNumbers(), Form.All([]))
 
-// `place 0 <= n`, and `n <= place 0`.
-fun placeAtMost(n: Int): Form = Form.One(Ineq([0], [1], exact(n)))
+// `place <= n`, and `n <= place`.
+internal fun placeAtMost(place: Int, n: Int): Form = Form.One(Ineq([place], [1], exact(n)))
 
-fun placeAtLeast(n: Int): Form = Form.One(Ineq([0], [-1], exact(-n)))
+internal fun placeAtLeast(place: Int, n: Int): Form = Form.One(Ineq([place], [-1], exact(-n)))
+
+// `5 > it` as `it < 5`.
+internal fun turned(op: Kind): Kind = match op {
+    Kind.LT   -> Kind.GT
+    Kind.LTEQ -> Kind.GTEQ
+    Kind.GT   -> Kind.LT
+    Kind.GTEQ -> Kind.LTEQ
+    else      -> op
+}
 
 // What a condition that this stage does not read is told.
 pub const UNREAD: String =
-    "for now a type's condition compares `it`, an integer, or `it.count`, of a collection, with integer constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)"
+    "for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)"
+
+// What a condition on a float that is not made of bounds is told (32.1).
+pub const NOT_BOUNDS: String =
+    "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)"
 
 // What a type with a condition is told where this stage does not check it.
 pub const UNCHECKED: String = "for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` or `var` that is given its value (32.16)"
@@ -169,13 +268,17 @@ pub fun article(name: String): String =
     if name.startsWith("A") or name.startsWith("E") or name.startsWith("I") or name.startsWith("O") or name.startsWith("U") then "an" else "a"
 
 // Reads a written condition: the set it describes, its form, and what it speaks of.
-pub class CondReader(pub tree: Tree) {
+pub class CondReader(pub tree: Tree, pub base: CondBase = CondBase(BASE_OTHER)) {
     // The first part that is not read, or -1.
     pub var failed = -1
-    // 0 for `it`, 1 for `it.count`, -1 before either is named.
+    // `OF_IT` and the others, or -1 before one is named.
     pub var subject = -1
 
     pub fun read(node: Int): CondRead {
+        if base.kind == BASE_FLOAT {
+            subject = OF_FLOAT
+            return boundsOf(node)
+        }
         let set = setOf(node)
         if failed < 0 and subject < 0 {
             failed = node
@@ -206,6 +309,16 @@ pub class CondReader(pub tree: Tree) {
             }
             let set = setOf(inner)
             return if failed >= 0 then nothingRead() else CondRead(set.set.complement(), contraryOf(set.form))
+        }
+        // `it.isEmpty` is `it.count == 0`, or `it.byteCount == 0`.
+        if kind == Kind.FIELD_EXPR and ["isEmpty", "isNotEmpty"].contains(memberOf(node)) {
+            if not names(node) {
+                return nothingRead()
+            }
+            return if memberOf(node) == "isEmpty" then CondRead(
+                between(0, 0),
+                Form.All([placeAtMost(0, 0), placeAtLeast(0, 0)]),
+            ) else CondRead(between(1, MOST), placeAtLeast(0, 1))
         }
         if kind != Kind.BIN_EXPR {
             return fail(node)
@@ -244,7 +357,7 @@ pub class CondReader(pub tree: Tree) {
             }
             let range = inRange(r) ?? return fail(r)
             let set = between(range.lo, range.hi)
-            let form = Form.All([placeAtLeast(range.lo), placeAtMost(range.hi)])
+            let form = Form.All([placeAtLeast(0, range.lo), placeAtMost(0, range.hi)])
             return if negated then CondRead(set.complement(), contraryOf(form)) else CondRead(set, form)
         }
         if op != Kind.LT and op != Kind.LTEQ and op != Kind.GT and op != Kind.GTEQ and op != Kind.EQ2 and op != Kind.NEQ {
@@ -264,34 +377,139 @@ pub class CondReader(pub tree: Tree) {
                 return nothingRead()
             }
             n = ln
-            if op == Kind.LT {
-                op = Kind.GT
-            } else if op == Kind.LTEQ {
-                op = Kind.GTEQ
-            } else if op == Kind.GT {
-                op = Kind.LT
-            } else if op == Kind.GTEQ {
-                op = Kind.LTEQ
-            }
+            op = turned(op)
         } else {
             return fail(node)
         }
         if op == Kind.LT {
-            return CondRead(between(LEAST, n - 1), placeAtMost(n - 1))
+            return CondRead(between(LEAST, n - 1), placeAtMost(0, n - 1))
         }
         if op == Kind.LTEQ {
-            return CondRead(between(LEAST, n), placeAtMost(n))
+            return CondRead(between(LEAST, n), placeAtMost(0, n))
         }
         if op == Kind.GT {
-            return CondRead(between(n + 1, MOST), placeAtLeast(n + 1))
+            return CondRead(between(n + 1, MOST), placeAtLeast(0, n + 1))
         }
         if op == Kind.GTEQ {
-            return CondRead(between(n, MOST), placeAtLeast(n))
+            return CondRead(between(n, MOST), placeAtLeast(0, n))
         }
         if op == Kind.EQ2 {
-            return CondRead(between(n, n), Form.All([placeAtMost(n), placeAtLeast(n)]))
+            return CondRead(between(n, n), Form.All([placeAtMost(0, n), placeAtLeast(0, n)]))
         }
-        return CondRead(between(n, n).complement(), Form.Any([placeAtMost(n - 1), placeAtLeast(n + 1)]))
+        return CondRead(between(n, n).complement(), Form.Any([placeAtMost(0, n - 1), placeAtLeast(0, n + 1)]))
+    }
+
+    // A condition on a float: the ranks that meet it, its form over the
+    // rank from above and the rank from below, and the test. It has no
+    // `not`, no `==` and no `!=`, which NaN could meet.
+    fun boundsOf(node: Int): CondRead {
+        if tree.kinds[node] == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(node)
+            return if inner >= 0 then boundsOf(inner) else fail(node)
+        }
+        let sides = tree.nodes(node)
+        if tree.kinds[node] != Kind.BIN_EXPR or sides.count < 2 {
+            return fail(node)
+        }
+        var op = Kind.ERROR
+        var at = tree.first(node)
+        while at >= 0 {
+            if tree.isToken(at) and tree.kinds[at].raw > 3 {
+                op = tree.kinds[at]
+            }
+            at = tree.next(at)
+        }
+        if op == Kind.AND_KW or op == Kind.OR_KW {
+            let a = boundsOf(sides[0])
+            if failed >= 0 {
+                return nothingRead()
+            }
+            let b = boundsOf(sides[1])
+            let x = a.bounds ?? return nothingRead()
+            let y = b.bounds ?? return nothingRead()
+            return if op == Kind.AND_KW then CondRead(
+                a.set.intersect(b.set),
+                Form.All([a.form, b.form]),
+                Bounds.All([x, y]),
+            ) else CondRead(a.set.union(b.set), Form.Any([a.form, b.form]), Bounds.Any([x, y]))
+        }
+        let l = float(sides[0], base.float)
+        let r = float(sides[1], base.float)
+        if (l == null) == (r == null) {
+            return fail(node)
+        }
+        let n = l ?? r ?? 0.0
+        let it = if l == null then sides[0] else sides[1]
+        if l != null {
+            op = turned(op)
+        }
+        if not isIt(it) {
+            return fail(it)
+        }
+        let k = rankOf(n)
+        if op == Kind.LT or op == Kind.LTEQ {
+            let last = if op == Kind.LT then k - 1 else k
+            return CondRead(
+                NumSet([NumSpan(-MOST_RANK, last)]),
+                placeAtMost(0, last),
+                Bounds.One(op, n),
+            )
+        }
+        if op == Kind.GT or op == Kind.GTEQ {
+            let first = if op == Kind.GT then k + 1 else k
+            return CondRead(
+                NumSet([NumSpan(first, MOST_RANK)]),
+                placeAtLeast(1, first),
+                Bounds.One(op, n),
+            )
+        }
+        return fail(node)
+    }
+
+    // `it`, in parentheses or not.
+    fun isIt(node: Int): Bool {
+        if tree.kinds[node] == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(node)
+            return inner >= 0 and isIt(inner)
+        }
+        return tree.kinds[node] == Kind.PATH_EXPR and tree.textOf(node) == "it"
+    }
+
+    // A float constant of the type `t`: a literal, with its sign, as the
+    // program computes it.
+    pub fun float(e: Int, t: Int): f64? {
+        var at = e
+        var negative = false
+        while tree.kinds[at] == Kind.PAREN_EXPR {
+            at = tree.firstNode(at)
+            if at < 0 {
+                return null
+            }
+        }
+        if tree.kinds[at] == Kind.PREFIX_EXPR and firstKind(at) == Kind.MINUS {
+            negative = true
+            at = tree.child(at, Kind.LITERAL)
+        }
+        if at < 0 or tree.kinds[at] != Kind.LITERAL {
+            return null
+        }
+        let kind = firstKind(at)
+        var x = 0.0
+        if kind == Kind.FLOAT_NUMBER {
+            x = tree.textOf(firstToken(tree, at)).replace("_", "").toFloat() ?? return null
+        } else if kind == Kind.INT_NUMBER {
+            x = f64(intLiteral(tree, at) ?? return null)
+        } else {
+            return null
+        }
+        x = roundTo(if negative then -x else x, t)
+        return if x - x == 0.0 then x else null
+    }
+
+    // The member a `FIELD_EXPR` reads.
+    fun memberOf(node: Int): String {
+        let parts = tree.nodes(node)
+        return if parts.count >= 2 and tree.kinds[parts[1]] == Kind.NAME_REF then tree.textOf(parts[1]) else ""
     }
 
     // The kind of the first token under `node`.
@@ -322,16 +540,22 @@ pub class CondReader(pub tree: Tree) {
         return NumSpan(lo, if open then hi - 1 else hi)
     }
 
-    // `it` or `it.count`: every part of a condition names the same one.
+    // `it`, or its count: every part of a condition names the same one.
     fun names(node: Int): Bool {
         let kind = tree.kinds[node]
         var found = -1
-        if kind == Kind.PATH_EXPR and tree.textOf(node) == "it" {
-            found = 0
+        if kind == Kind.PATH_EXPR and isIt(node) {
+            found = OF_IT
         } else if kind == Kind.FIELD_EXPR {
-            let parts = tree.nodes(node)
-            if parts.count >= 2 and tree.kinds[parts[0]] == Kind.PATH_EXPR and tree.textOf(parts[0]) == "it" and tree.kinds[parts[1]] == Kind.NAME_REF and tree.textOf(parts[1]) == "count" {
-                found = 1
+            let of = tree.firstNode(node)
+            if of >= 0 and tree.kinds[of] == Kind.PATH_EXPR and isIt(of) {
+                let member = memberOf(node)
+                let empty = member == "isEmpty" or member == "isNotEmpty"
+                if member == "count" or (empty and base.kind == BASE_LIST) {
+                    found = OF_COUNT
+                } else if member == "byteCount" or (empty and base.kind == BASE_STRING) {
+                    found = OF_BYTES
+                }
             }
         } else if kind == Kind.PAREN_EXPR {
             let inner = tree.firstNode(node)
@@ -362,9 +586,17 @@ pub class CondReader(pub tree: Tree) {
 pub fun oneLine(text: String): String =
     text.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ").filter { p -> p != "" }.join(" ")
 
-// What a condition given as text describes: whether it speaks of
-// `it.count`, and its numbers. Null when this stage does not read it.
-pub fun writtenCond(text: String): (Bool, NumSet)? {
+// What a condition given as text, on the type `base` as it is written,
+// describes: what it speaks of, and its numbers. Null when this stage does
+// not read it.
+pub fun writtenCond(text: String, base: String): (Int, NumSet)? {
+    let on = match {
+        base == "String"          -> CondBase(BASE_STRING)
+        base == "f64"             -> CondBase(BASE_FLOAT, F64)
+        base == "f32"             -> CondBase(BASE_FLOAT, F32)
+        base.startsWith("List <") or base.startsWith("Map <") or base.startsWith("Set <") -> CondBase(BASE_LIST)
+        else                      -> CondBase(BASE_OTHER)
+    }
     let tree = parse("type T = Int where $text\n")
     for n in 0..<tree.kinds.count {
         if tree.kinds[n] == Kind.WHERE_CLAUSE {
@@ -372,9 +604,9 @@ pub fun writtenCond(text: String): (Bool, NumSet)? {
             if first < 0 {
                 return null
             }
-            let reader = CondReader(tree)
+            let reader = CondReader(tree, on)
             let found = reader.read(first)
-            return if reader.failed >= 0 then null else (reader.subject == 1, found.set)
+            return if reader.failed >= 0 then null else (reader.subject, found.set)
         }
     }
     return null

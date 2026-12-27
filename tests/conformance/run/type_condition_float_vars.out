@@ -1,0 +1,14 @@
+1
+0.75
+0.75
+2
+3
+1
+4
+1.5
+2
+`keep` requires `p >= 0.0`: p is -3
+`grow` requires `s.byteCount <= 4`: s.byteCount is 8
+this is not a `Prob`, which meets `it >= 0.0 and it <= 1.0`: it is 1.5
+this is not a `Name`, which meets `it.byteCount >= 1 and it.byteCount <= 8`: its byteCount is 11
+this is not a `Half`, which meets `it >= 0.0`: it is -0.5

@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 32.1, 32.7. A condition on a float or on a string can call a
+// predicate too, beside its bounds or alone.
+
+fun isHalf(x: f64): Bool = x == 0.5 or x == 1.0 or x == 2.5 or x == 5.0
+
+fun isWord(s: String): Bool = not s.contains(" ")
+
+type Half = f64 where it >= 0.0 and it <= 10.0 and isHalf(it)
+
+type Share = f64 where it >= 0.0 and it <= 1.0
+
+type HalfShare = Share where isHalf(it)
+
+type SmallHalf = HalfShare where it < 0.75
+
+type Word = String where it.byteCount > 0 and isWord(it)
+
+type Plain = String where isWord(it)
+
+type ShortPlain = Plain where it.byteCount <= 4
+
+fun twice(x: Half): Half {
+    let y = x * 2.0
+    return if y is Half then y else x
+}
+fun double(x: Half): f64 = x * 2.0
+
+fun shout(w: Word): String = "$w!"
+
+fun scaled(x: f64, by: f64): f64 requires isHalf(x) and by > 0.0 = x * by
+
+fun failed(block: () -> Unit) {
+    match catchFailure(block) {
+        Ok(_)  -> print("no failure")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    for x in [2.5, 0.3, 11.0, -1.0, 0.0 / 0.0] {
+        if x is Half {
+            print("half ${double(x)} ${twice(x)}")
+        } else {
+            print("$x is no half")
+        }
+    }
+    for x in [0.5, 1.0, 1.5] {
+        if x is SmallHalf {
+            let y: HalfShare = x
+            let z: Share = y
+            print("small half $z")
+        } else if x is HalfShare {
+            print("half share $x")
+        } else {
+            print("neither $x")
+        }
+    }
+    for s in ["abc", "", "a b", "abcdef"] {
+        if s is Word {
+            print(shout(s))
+        }
+        if s is ShortPlain {
+            print("short $s")
+        }
+    }
+    let n = 2.5
+    if isHalf(n) {
+        print(scaled(n, 3.0))
+        let by = n - 2.5
+        if by > 0.0 {
+            print(scaled(n, by))
+        }
+    }
+    failed { print(Half(0.3)) }
+    failed { print(Word("a b")) }
+}

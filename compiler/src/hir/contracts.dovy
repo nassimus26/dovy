@@ -4,19 +4,24 @@
 // The contract of a function (chapter 32.6): `requires from <= to` and
 // `ensures result.count == to - from`, as written after its signature. A
 // clause is read here into comparisons of sums, whose places are the
-// parameters it names, or their counts, and `result`. `check/contract.dovy`
+// parameters it names, or their counts, and `result`, and into bounds of
+// its floats, which `conds.dovy` makes integers of. `check/contract.dovy`
 // says it of the arguments of a call and of what a `return` gives. It
 // follows crates/dovy_hir/src/contracts.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, intBits}
+import types.{Type, TypeKind, STR, intBits}
 
 // The coefficients of a comparison add up to less than this, so that a
 // check adds two halves of 32 bits in an `Int` each.
 const SIZE_END: Int = 1073741824
 
 const CLAUSE_HELP: String =
-    "for now a clause compares sums of the function's integers and of the counts of its collections, joined by `and`, `or` and `not` (32.16)"
+    "for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)"
+
+// What a comparison of a float that is not a bound is told (32.1).
+internal const CLAUSE_BOUNDS: String =
+    "a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)"
 
 const CALL_HELP: String =
     "a predicate is a function that returns a `Bool`, called on parameters, `result` and integers: `isOrdered(xs)` (32.7)"
@@ -32,9 +37,10 @@ pub enum Comparing {
 }
 
 // What a clause names: a parameter, by its position, or the result, -1;
-// `count` for the count of a list, `old` for what an `inout` parameter held
-// on entry, `by` for what is divided by a positive constant, whose
-// remainder it is when `isRest`, and `name` as a message writes it: `to`,
+// `count` for the count of a list, or the `byteCount` of a string, `old` for
+// what an `inout` parameter held on entry, `by` for what is divided by a
+// positive constant, whose remainder it is when `isRest`, `float` for the
+// type of the float it is, or -1, and `name` as a message writes it: `to`,
 // `xs.count`, `old(n)`, `result` or `n / 2`. What is divided is named too.
 pub value ClauseName(
     pub param: Int,
@@ -43,6 +49,7 @@ pub value ClauseName(
     pub name: String,
     pub by: Int = 0,
     pub isRest: Bool = false,
+    pub float: Int = -1,
 )
 
 // What a clause gives a predicate: a parameter, by its position, the
@@ -72,10 +79,15 @@ pub enum ClauseSaid {
     Any(a: ClauseSaid, b: ClauseSaid)
     Not(a: ClauseSaid)
     Compare(op: Comparing, a: Linear, b: Linear)
+    // One of the calls of its `Clause`.
     Call(k: Int)
+    // A float, by its position, and a constant.
+    Bound(op: Comparing, at: Int, than: f64)
 }
 
-// `text` is the condition as written, at `start..end`.
+// `text` is the condition as written, at `start..end`. The places of `form`
+// are those of `named`; then, in the same order, the rank from below of
+// each that is a float (32.9).
 pub class Clause(
     pub ensures: Bool,
     pub text: String,
@@ -100,12 +112,32 @@ pub fun comparedSums(op: Comparing, a: Linear, b: Linear): Form? = match op {
 fun apart(a: Linear, b: Linear): Form? =
     Form.Any([a.atMost(b, -1) ?? return null, b.atMost(a, -1) ?? return null])
 
-internal fun clauseForm(said: ClauseSaid): Form? = match said {
-    ClauseSaid.All(a, b)         -> Form.All([clauseForm(a) ?? return null, clauseForm(b) ?? return null])
-    ClauseSaid.Any(a, b)         -> Form.Any([clauseForm(a) ?? return null, clauseForm(b) ?? return null])
-    ClauseSaid.Not(a)            -> contraryOf(clauseForm(a) ?? return null)
-    ClauseSaid.Compare(op, a, b) -> comparedSums(op, a, b)
-    ClauseSaid.Call(k)           -> saidTrue(CALLED + k)
+// What `said`, which names `count` places, says of them.
+internal fun clauseForm(said: ClauseSaid, count: Int): Form? = match said {
+    ClauseSaid.All(a, b)           -> Form.All([clauseForm(a, count) ?? return null, clauseForm(b, count) ?? return null])
+    ClauseSaid.Any(a, b)           -> Form.Any([clauseForm(a, count) ?? return null, clauseForm(b, count) ?? return null])
+    ClauseSaid.Not(a)              -> contraryOf(clauseForm(a, count) ?? return null)
+    ClauseSaid.Compare(op, a, b)   -> comparedSums(op, a, b)
+    ClauseSaid.Bound(op, at, than) -> boundForm(op, at, count + at, rankOf(than))
+    ClauseSaid.Call(k)             -> saidTrue(CALLED + k)
+}
+
+// What a bound says of the rank from above of a float, or of its rank from
+// below.
+fun boundForm(op: Comparing, above: Int, below: Int, k: Int): Form = match op {
+    Comparing.Less   -> placeAtMost(above, k - 1)
+    Comparing.AtMost -> placeAtMost(above, k)
+    Comparing.More   -> placeAtLeast(below, k + 1)
+    else             -> placeAtLeast(below, k)
+}
+
+fun hasBound(said: ClauseSaid): Bool = match said {
+    ClauseSaid.All(a, b)        -> hasBound(a) or hasBound(b)
+    ClauseSaid.Any(a, b)        -> hasBound(a) or hasBound(b)
+    ClauseSaid.Not(a)           -> hasBound(a)
+    ClauseSaid.Compare(_, _, _) -> false
+    ClauseSaid.Call(_)          -> false
+    ClauseSaid.Bound(_, _, _)   -> true
 }
 
 // A sum, and the size its coefficients have before any cancels another.
@@ -160,10 +192,11 @@ internal class ClauseReader(
         named = []
         calls = []
         let said = condition(cond) ?? return null
-        if named.count > MOST_PLACES {
+        // A float counts for two.
+        if named.count + named.filter({ n -> n.float >= 0 }).count > MOST_PLACES {
             return none(cond, "a clause names at most $MOST_PLACES places")
         }
-        let form = clauseForm(said) ?? return none(cond, "a number of this clause is too large")
+        let form = clauseForm(said, named.count) ?? return none(cond, "a number of this clause is too large")
         return Clause(ensures, oneLine(tree.textOf(cond)), tree.starts[cond], tree.ends[cond], named, said, form, calls)
     }
 
@@ -222,7 +255,12 @@ internal class ClauseReader(
             if parts.isEmpty {
                 return notSaid(node, "this is not a condition")
             }
-            return ClauseSaid.Not(condition(parts[0]) ?? return null)
+            let a = condition(parts[0]) ?? return null
+            if hasBound(a) {
+                refuse(node, "`not` over a comparison of floats is not a condition: NaN would meet it", CLAUSE_BOUNDS)
+                return null
+            }
+            return ClauseSaid.Not(a)
         }
         if kind == Kind.FIELD_EXPR and ["isEmpty", "isNotEmpty"].contains(member(node)) {
             let count = countOf(node) ?? return null
@@ -246,6 +284,9 @@ internal class ClauseReader(
         }
         if op == Kind.OR_KW {
             return ClauseSaid.Any(condition(l) ?? return null, condition(r) ?? return null)
+        }
+        if floatOf(l) >= 0 or floatOf(r) >= 0 {
+            return bound(node, l, op, r)
         }
         if op == Kind.IN_KW and tree.kinds[r] == Kind.RANGE_EXPR and tree.nodes(r).count == 2 {
             let ends = tree.nodes(r)
@@ -322,6 +363,42 @@ internal class ClauseReader(
         return ClauseSaid.Call(calls.count - 1)
     }
 
+    // The type of the float the parameter or the result `node` is, or -1.
+    fun floatOf(node: Int): Int {
+        if node >= 0 and tree.kinds[node] == Kind.PAREN_EXPR {
+            return floatOf(tree.firstNode(node))
+        }
+        if node >= 0 and tree.kinds[node] == Kind.CALL_EXPR {
+            return floatOf(oldOf(node))
+        }
+        if node < 0 or tree.kinds[node] != Kind.PATH_EXPR {
+            return -1
+        }
+        let name = tree.textOf(node)
+        var ty = if name == "result" then result else null
+        for p in params {
+            if p.name == name {
+                ty = p.ty
+                break
+            }
+        }
+        let t = ty ?? return -1
+        return if t.kind == TypeKind.Float then t.id else -1
+    }
+
+    // `l op r`, one of which is a float.
+    fun bound(node: Int, l: Int, op: Kind, r: Int): ClauseSaid? {
+        let left = floatOf(l) >= 0
+        let how = comparing(if left then op else turned(op))
+        let than = numbers.float(if left then r else l, floatOf(if left then l else r))
+        if how == null or how == Comparing.Same or how == Comparing.Differs or than == null {
+            refuse(node, "`${written(node)}` is not a bound on a float", CLAUSE_BOUNDS)
+            return null
+        }
+        let at = bounded(if left then l else r)
+        return if at < 0 then null else ClauseSaid.Bound(how, at, than)
+    }
+
     fun comparing(op: Kind): Comparing? = match {
         op == Kind.LT   -> Comparing.Less
         op == Kind.LTEQ -> Comparing.AtMost
@@ -372,9 +449,9 @@ internal class ClauseReader(
             return SizedSum(a.sum.times(-1) ?? return tooLarge(node), a.size)
         }
         if kind == Kind.PATH_EXPR {
-            return place(node, node, false)
+            return place(node, node, "")
         }
-        if kind == Kind.FIELD_EXPR and member(node) == "count" {
+        if kind == Kind.FIELD_EXPR and ["count", "byteCount"].contains(member(node)) {
             return countOf(node)
         }
         if kind == Kind.CALL_EXPR {
@@ -459,14 +536,41 @@ internal class ClauseReader(
         return tree.firstNode(args[0])
     }
 
-    // `old(inner)`: each place of `inner` is what it held on entry.
-    fun onEntry(node: Int, inner: Int): SizedSum? {
+    // Whether `node`, which is `old(inner)`, says something here.
+    fun mayBeOld(node: Int, inner: Int): Bool {
         if not ensures {
             refuse(node, "a `requires` is read on entry, where `old` says nothing more", "write `${written(inner)}`")
-            return null
+            return false
         }
         if isOld {
             refuse(node, "`old` inside `old` says nothing more", "write it once")
+            return false
+        }
+        return true
+    }
+
+    // The float `node` names, in parentheses, in `old(...)` or alone, by its
+    // position in `named`, or -1.
+    fun bounded(node: Int): Int {
+        if tree.kinds[node] == Kind.PAREN_EXPR {
+            return bounded(tree.firstNode(node))
+        }
+        let inner = if tree.kinds[node] == Kind.CALL_EXPR then oldOf(node) else -1
+        if inner < 0 {
+            return placeAt(node, node, "", true)
+        }
+        if not mayBeOld(node, inner) {
+            return -1
+        }
+        isOld = true
+        let at = bounded(inner)
+        isOld = false
+        return at
+    }
+
+    // `old(inner)`: each place of `inner` is what it held on entry.
+    fun onEntry(node: Int, inner: Int): SizedSum? {
+        if not mayBeOld(node, inner) {
             return null
         }
         isOld = true
@@ -499,17 +603,29 @@ internal class ClauseReader(
         return false
     }
 
-    // The count of the list `node` reads a member of.
+    // The count of the list, or of the string, `node` reads a member of.
     fun countOf(node: Int): SizedSum? {
         let base = tree.firstNode(node)
         if base < 0 or tree.kinds[base] != Kind.PATH_EXPR {
             return notSum(node, "`${written(node)}` is not a sum a clause can state")
         }
-        return place(base, node, true)
+        return place(base, node, member(node))
     }
 
-    // The parameter or the result `node` names, in `whole`.
-    fun place(node: Int, whole: Int, count: Bool): SizedSum? {
+    fun place(node: Int, whole: Int, member: String): SizedSum? {
+        let at = placeAt(node, whole, member, false)
+        return if at < 0 then null else SizedSum(placeSum(at), 1)
+    }
+
+    fun notPlace(node: Int, what: String, how: String = CLAUSE_HELP): Int {
+        refuse(node, what, how)
+        return -1
+    }
+
+    // The parameter or the result `node` names, in `whole`, or the count its
+    // `member` is, by its position in `named`, or -1. A `bound` is one of a
+    // float.
+    fun placeAt(node: Int, whole: Int, member: String, bound: Bool): Int {
         let name = tree.textOf(node)
         var param = -1
         for i in 0..<params.count {
@@ -521,26 +637,22 @@ internal class ClauseReader(
         if param >= 0 {
             let p = params[param]
             if p.isLazy {
-                refuse(whole, "`$name` is `lazy`: a clause that names it would evaluate it", "name a parameter that is not `lazy`")
-                return null
+                return notPlace(whole, "`$name` is `lazy`: a clause that names it would evaluate it", "name a parameter that is not `lazy`")
             }
             if isOld and not p.isInout {
-                refuse(whole, "`$name` never changes, so `old` says nothing of it", "`old` is for an `inout` parameter: write the name alone")
-                return null
+                return notPlace(whole, "`$name` never changes, so `old` says nothing of it", "`old` is for an `inout` parameter: write the name alone")
             }
             ty = p.ty
         } else if name == "result" {
             if isOld {
-                refuse(whole, "`result` has no value on entry", "write it outside `old(...)`")
-                return null
+                return notPlace(whole, "`result` has no value on entry", "write it outside `old(...)`")
             }
             if result == null {
-                refuse(whole, "`result` is what the function gives, which a `requires` cannot name", "state it in an `ensures`")
-                return null
+                return notPlace(whole, "`result` is what the function gives, which a `requires` cannot name", "state it in an `ensures`")
             }
             ty = result
         }
-        let t = ty ?? return notSum(whole, "a clause names the function's parameters, and `$name` is not one")
+        let t = ty ?? return notPlace(whole, "a clause names the function's parameters, and `$name` is not one")
         let adt = adtOf(t)
         var kind = -1
         for i in 0..<counted.count {
@@ -548,22 +660,40 @@ internal class ClauseReader(
                 kind = i
             }
         }
+        // The member that is the count of a value of this type.
+        let itsCount = if t == STR then "byteCount" else if kind >= 0 then "count" else ""
+        // `isEmpty` compares the count.
+        let its =
+            if not member.startsWith("is") then member else if itsCount == "" then "count" else itsCount
         if t.kind != TypeKind.Error {
-            if count and kind < 0 {
-                return notSum(whole, "`$name` is not a list, a map or a set")
+            if its != "" and its != itsCount {
+                return notPlace(
+                    whole,
+                    if its == "count" then "`$name` is not a list, a map or a set" else "`$name` is not a string",
+                )
             }
-            if not count and kind >= 0 {
-                refuse(whole, "`$name` is a ${COUNTED[kind].lower()}", "compare its count: `$name.count`")
-                return null
+            if its == "" and itsCount != "" {
+                let what = if kind >= 0 then COUNTED[kind].lower() else "string"
+                return notPlace(whole, "`$name` is a $what", "compare its count: `$name.$itsCount`")
             }
-            if not count and t.kind != TypeKind.Int {
-                return notSum(whole, "`$name` is not an integer")
+            if its == "" and t.kind == TypeKind.Float and not bound {
+                return notPlace(whole, "`$name` is a float", CLAUSE_BOUNDS)
+            }
+            if its == "" and t.kind != TypeKind.Int and t.kind != TypeKind.Float {
+                return notPlace(whole, "`$name` is not an integer")
             }
         }
         let old = isOld or (entry and param >= 0 and params[param].isInout)
-        let shown = if count then "$name.count" else name
-        let one = ClauseName(param, count, old, if old then "old($shown)" else shown)
-        return SizedSum(placeSum(numbered(one)), 1)
+        let shown = if its == "" then name else "$name.$its"
+        return numbered(
+            ClauseName(
+                param,
+                its != "",
+                old,
+                if old then "old($shown)" else shown,
+                float = if t.kind == TypeKind.Float then t.id else -1,
+            ),
+        )
     }
 }
 
@@ -764,5 +894,6 @@ fun sameSaid(a: ClauseSaid, b: ClauseSaid): Bool = match (a, b) {
     (ClauseSaid.Not(p), ClauseSaid.Not(r))                     -> sameSaid(p, r)
     (ClauseSaid.Compare(o, p, q), ClauseSaid.Compare(u, r, s)) -> o == u and p == r and q == s
     (ClauseSaid.Call(j), ClauseSaid.Call(k))                   -> j == k
+    (ClauseSaid.Bound(o, p, x), ClauseSaid.Bound(u, q, y))     -> o == u and p == q and x == y
     else                                                       -> false
 }

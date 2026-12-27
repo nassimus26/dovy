@@ -8,7 +8,8 @@
 // written in Rust.
 
 import types.{Type, TypeKind, NEVER, UNIT, BOOL, STR, INT}
-import hir.{NumSet, TypeCond, LEAST, MOST, leastOf, mostOf, article}
+import hir.{Bounds, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, leastOf, mostOf, article}
+import syntax.{Kind}
 
 // `5`, `from 1 to 9`, `at most 9`, `at least 1`.
 internal fun spanText(lo: Int, hi: Int): String {
@@ -25,6 +26,13 @@ internal fun spanText(lo: Int, hi: Int): String {
         return "at least $lo"
     }
     return "from $lo to $hi"
+}
+
+// What a condition speaks of, in a message.
+internal fun subjectName(subject: Int): String = match subject {
+    OF_COUNT -> "its count"
+    OF_BYTES -> "its byteCount"
+    else     -> "it"
 }
 
 // A value that must meet the condition `cond` where it is computed. `tmp`
@@ -161,7 +169,7 @@ extend BodyCk {
     fun testOf(tmp: Int, t: Type, cond: TypeCond, start: Int, end: Int): Int {
         var test = -1
         if cond.isNumeric() {
-            test = setTest(tmp, t, cond.set, cond.count, start, end)
+            test = numbersTest(tmp, t, cond, start, end)
         }
         for c in cond.opaque {
             let reads = c.named.map { n -> NamedRead(tmp, n.count) }
@@ -219,13 +227,13 @@ extend BodyCk {
         let start = old.start
         let end = old.end
         let cond = program.conds[ask.cond]
-        let what = if cond.count then "its count" else "it"
+        let what = subjectName(cond.subject)
         let test = testOf(ask.tmp, t, cond, start, end)
         let text = "this is not ${article(cond.name)} `${cond.name}`, which meets `${cond.text}`"
         var items = [-1]
         var texts = [text]
         if cond.isNumeric() {
-            items.add(readSubject(ask.tmp, t, cond.count, start, end))
+            items.add(readSubject(ask.tmp, t, cond.subject, start, end))
             texts = ["$text: $what is ", ""]
         }
         let message = alloc(E_INTERP, STR, start, end)
@@ -248,17 +256,61 @@ extend BodyCk {
     }
 
     // `tmp`, or its count.
-    fun readSubject(tmp: Int, t: Type, count: Bool, start: Int, end: Int): Int {
+    fun readSubject(tmp: Int, t: Type, subject: Int, start: Int, end: Int): Int {
         let read = alloc(E_LOCAL, t, start, end)
         read.a = tmp
         let id = body.exprs.count - 1
-        return if count then memberOf(id, "count", start, start, end) else id
+        return match subject {
+            OF_COUNT -> memberOf(id, "count", start, start, end)
+            OF_BYTES -> memberOf(id, "byteCount", start, start, end)
+            else     -> id
+        }
     }
 
-    // Whether `tmp`, or its count, is in `set`: an `or` of its intervals,
-    // each written with the ends its type does not already give.
-    fun setTest(tmp: Int, t: Type, set: NumSet, count: Bool, start: Int, end: Int): Int {
-        let onIt = not count and t.kind == TypeKind.Int
+    // Whether the float `tmp` is within `bounds`, as they are written.
+    fun boundsTest(tmp: Int, t: Type, bounds: Bounds, start: Int, end: Int): Int {
+        match bounds {
+            Bounds.One(op, than) -> {
+                let read = alloc(E_LOCAL, t, start, end)
+                read.a = tmp
+                let lit = alloc(E_LIT, t, start, end)
+                lit.lit = Lit(L_FLOAT, 0, "$than")
+                let test = alloc(E_BINARY, BOOL, start, end)
+                test.c = match op {
+                    Kind.LT   -> B_LT
+                    Kind.LTEQ -> B_LE
+                    Kind.GT   -> B_GT
+                    else      -> B_GE
+                }
+                test.a = body.exprs.count - 3
+                test.b = body.exprs.count - 2
+                return body.exprs.count - 1
+            }
+            Bounds.All(parts)    -> { return joinedTest(tmp, t, parts, 0, start, end) }
+            Bounds.Any(parts)    -> { return joinedTest(tmp, t, parts, 1, start, end) }
+        }
+    }
+
+    // Both of `parts`, or with `logic` 1 one of them.
+    fun joinedTest(tmp: Int, t: Type, parts: List<Bounds>, logic: Int, start: Int, end: Int): Int {
+        let a = boundsTest(tmp, t, parts[0], start, end)
+        let b = boundsTest(tmp, t, parts[1], start, end)
+        let both = alloc(E_LOGIC, BOOL, start, end)
+        both.c = logic
+        both.a = a
+        both.b = b
+        return body.exprs.count - 1
+    }
+
+    // Whether `tmp` meets what `cond` says of numbers: an `or` of the
+    // intervals, each written with the ends its type does not already give.
+    fun numbersTest(tmp: Int, t: Type, cond: TypeCond, start: Int, end: Int): Int {
+        let bounds = cond.bounds
+        if bounds != null {
+            return boundsTest(tmp, t, bounds, start, end)
+        }
+        let set = cond.set
+        let onIt = not cond.counts and t.kind == TypeKind.Int
         let least = if onIt then leastOf(t) else 0
         let most = if onIt then mostOf(t) else MOST
         let number = if onIt then t else INT
@@ -286,7 +338,7 @@ extend BodyCk {
             var part = -1
             var k = 0
             while k < ops.count {
-                let read = readSubject(tmp, t, count, start, end)
+                let read = readSubject(tmp, t, cond.subject, start, end)
                 let lit = alloc(E_LIT, number, start, end)
                 lit.lit = Lit(L_INT, ends[k], "")
                 let litId = body.exprs.count - 1

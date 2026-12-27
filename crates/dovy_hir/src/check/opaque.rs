@@ -21,7 +21,7 @@ use super::BodyCk;
 use super::contract::Pledge;
 use super::flow::{Flow, State};
 use super::infer::Infer;
-use super::known::{Linear, said_with};
+use super::known::Linear;
 use super::prove::{Exact, Fact, Facts, Form, Ineq};
 use super::typetest::a;
 use crate::collect::{Cx, Item, RetState};
@@ -253,7 +253,7 @@ impl Flow<'_, '_> {
     /// program did not write there.
     pub(super) fn pledged_opaque(&mut self, c: &Clause, pledge: &Pledge, each: Option<Vec<Linear>>) {
         let calls = self.calls_of(c, |f, i| f.st.values.get(&(pledge.args[i?]?.0, Vec::new())).copied());
-        let goal = each.zip(calls).and_then(|(each, calls)| said_with(&c.form, &each, &calls));
+        let goal = each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls));
         let known = !self.st.live || goal.as_ref().is_some_and(|g| self.st.knows(g));
         if self.trying > 0 {
             return;
@@ -278,7 +278,7 @@ impl Flow<'_, '_> {
         for c in &clauses {
             let each = c.named.iter().map(|_| what.cloned()).collect::<Option<Vec<_>>>();
             let calls = self.calls_of(c, |_, _| v);
-            out.push(each.zip(calls).and_then(|(each, calls)| said_with(&c.form, &each, &calls)));
+            out.push(each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls)));
         }
         out
     }

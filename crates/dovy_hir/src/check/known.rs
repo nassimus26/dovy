@@ -12,7 +12,7 @@ use smallvec::smallvec;
 use super::BodyCk;
 use super::opaque::CALLED;
 use super::prove::{Exact, Form, Ineq, Terms};
-use crate::conds::{Cond, LEAST, MOST, Set, Subject};
+use crate::conds::{Bounds, Cond, LEAST, MOST, Set, Subject};
 use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
 
 /// A sum of places, each with its coefficient, and a constant: the places
@@ -89,13 +89,17 @@ pub(crate) fn compared(op: BinOp, a: &Linear, b: &Linear) -> Option<Form> {
 
 /// `form`, a condition over place 0, said of `it`.
 pub(super) fn said_of(form: &Form, it: &Linear) -> Option<Form> {
-    said_with(form, std::slice::from_ref(it), &[])
+    said_with(form, std::slice::from_ref(it))
 }
 
-/// `form`, a condition over the places 0, 1 and on, said of `each`, and its
-/// calls of predicates of `calls`.
-pub(super) fn said_with(form: &Form, each: &[Linear], calls: &[usize]) -> Option<Form> {
-    let all = |parts: &[Form]| parts.iter().map(|p| said_with(p, each, calls)).collect::<Option<Vec<_>>>();
+/// `form`, a condition over the places 0, 1 and on, said of `each`.
+pub(super) fn said_with(form: &Form, each: &[Linear]) -> Option<Form> {
+    said_with_calls(form, each, &[])
+}
+
+/// The same, and its calls of predicates said of `calls`.
+pub(super) fn said_with_calls(form: &Form, each: &[Linear], calls: &[usize]) -> Option<Form> {
+    let all = |parts: &[Form]| parts.iter().map(|p| said_with_calls(p, each, calls)).collect::<Option<Vec<_>>>();
     Some(match form {
         Form::One(i) => {
             let mut sum = Linear::default();
@@ -317,8 +321,9 @@ impl BodyCk<'_> {
         let (ty, range) = (self.ty(value), self.range(value));
         let cond = self.cx.hir.conds[cond as usize].clone();
         let what = match cond.subject {
-            Subject::It => "it",
+            Subject::It | Subject::Float => "it",
             Subject::Count => "its count",
+            Subject::Bytes => "its byteCount",
         };
         let test = self.test_of(tmp, ty, &cond, range);
         let text = format!("this is not {} `{}`, which meets `{}`", article(&cond.name), cond.name, cond.text);
@@ -343,14 +348,15 @@ impl BodyCk<'_> {
     fn read_subject(&mut self, tmp: LocalId, ty: Ty, subject: Subject, range: TextRange) -> ExprId {
         let read = self.alloc(ExprKind::Local(tmp), ty, range);
         match subject {
-            Subject::It => read,
+            Subject::It | Subject::Float => read,
             Subject::Count => self.member_of(read, "count", range, range),
+            Subject::Bytes => self.member_of(read, "byteCount", range, range),
         }
     }
 
     /// Whether `tmp` meets `cond`: its numbers first, then its predicates.
     fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
-        let mut test = cond.numeric().then(|| self.set_test(tmp, ty, &cond.set, cond.subject, range));
+        let mut test = cond.numeric().then(|| self.numbers_test(tmp, ty, cond, range));
         for c in &cond.opaque {
             let reads: Vec<_> = c.named.iter().map(|n| (tmp, n.count)).collect();
             let Some(one) = self.clause_test(c, &reads, &|_| Some(tmp), range) else { continue };
@@ -362,9 +368,13 @@ impl BodyCk<'_> {
         test.unwrap_or_else(|| self.error_expr(range))
     }
 
-    /// Whether the subject of `tmp` is in `set`: an `or` of its intervals,
-    /// each written with the ends its type does not already give.
-    fn set_test(&mut self, tmp: LocalId, ty: Ty, set: &Set, subject: Subject, range: TextRange) -> ExprId {
+    /// Whether `tmp` meets what `cond` says of numbers: an `or` of the intervals of its
+    /// numbers, each written with the ends its type does not already give.
+    fn numbers_test(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
+        if let Some(bounds) = &cond.bounds {
+            return self.bounds_test(tmp, ty, bounds, range);
+        }
+        let (set, subject) = (&cond.set, cond.subject);
         let (least, most, number) = match (subject, ty) {
             (Subject::It, Ty::Int(t)) => (t.min().max(LEAST), t.max().min(MOST), ty),
             _ => (0, MOST, Ty::INT),
@@ -395,6 +405,22 @@ impl BodyCk<'_> {
             });
         }
         test.unwrap_or_else(|| self.alloc(ExprKind::Lit(Lit::Bool(false)), Ty::Bool, range))
+    }
+
+    /// Whether the float `tmp` is within `bounds`, as they are written.
+    fn bounds_test(&mut self, tmp: LocalId, ty: Ty, bounds: &Bounds, range: TextRange) -> ExprId {
+        let (parts, logic) = match bounds {
+            Bounds::One(op, x) => {
+                let read = self.alloc(ExprKind::Local(tmp), ty, range);
+                let lit = self.alloc(ExprKind::Lit(Lit::Float(*x)), ty, range);
+                return self.alloc(ExprKind::Binary(*op, read, lit), Ty::Bool, range);
+            }
+            Bounds::All(parts) => (parts, Logic::And),
+            Bounds::Any(parts) => (parts, Logic::Or),
+        };
+        let a = self.bounds_test(tmp, ty, &parts[0], range);
+        let b = self.bounds_test(tmp, ty, &parts[1], range);
+        self.alloc(ExprKind::Logic(logic, a, b), Ty::Bool, range)
     }
 
     /// The arguments written in a call of `func` meet the conditions of
