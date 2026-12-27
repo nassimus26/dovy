@@ -1891,7 +1891,7 @@ fn the_validators_package_passes_its_tests() {
 #[test]
 fn the_service_packages_pass_their_tests() {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages").canonicalize().unwrap();
-    for name in ["batch", "outbox", "flags", "gateway", "hypermedia"] {
+    for name in ["batch", "outbox", "kv", "flags", "gateway", "hypermedia"] {
         let tmp = tempfile::tempdir().unwrap();
         let read = |f: &str| std::fs::read_to_string(packages.join(name).join(f)).unwrap();
         write_tree(

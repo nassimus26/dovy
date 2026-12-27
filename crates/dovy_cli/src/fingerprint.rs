@@ -97,6 +97,7 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
         args.release,
         exe.display()
     );
+    let _ = writeln!(text, "recorder {}", dovy_codegen::recorder());
     // The profile the program is built for (24.3, 24.4): its components
     // and providers depend on it.
     let _ = writeln!(text, "profile {:?}", dovy_hir::inject::profile());

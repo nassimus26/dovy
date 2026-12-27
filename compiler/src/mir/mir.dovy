@@ -323,6 +323,9 @@ pub class Program(pub var ptrBytes: Int) {
     // Whether it is a library that a process holding the runtime loads: a
     // cell of a notebook (chapter 18.7).
     pub var hosted: Bool = false
+    // `[profile] flight-recorder` (chapter 20.9), which every object's trace
+    // table carries.
+    pub var recorder: Int = 0
 
     pub fun sizeOf(ty: MTy): Int = match ty {
         MTy.I8           -> 1
