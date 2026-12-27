@@ -97,13 +97,17 @@ Unlike `add column`, both write every row again, in the statement's transaction 
 
 `nextval('s')`, `currval('s')` (the last value this session took, 55000 before any) and `setval('s', n)` work in `values`, defaults, `set` and a `select` without `from`. A sequence's value belongs to the transaction that took it: unlike PostgreSQL, a rolled-back `nextval` gives its value again, and two transactions taking values wait for each other.
 
-A view runs its query each time it is read and can be joined, filtered and read by other views; it cannot be written. A materialized view keeps the rows its query gave when it was created or last refreshed; `refresh materialized view` replaces them in one transaction. A table or view that a view reads, or a table another table's foreign key points at, cannot be dropped (2BP01).
+A view runs its query each time it is read and can be joined, filtered and read by other views. A materialized view keeps the rows its query gave when it was created or last refreshed; `refresh materialized view` replaces them in one transaction. A table or view that a view reads, or a table another table's foreign key points at, cannot be dropped (2BP01).
+
+`insert`, `update` and `delete` on a view that shows the rows of one table, or of one such view, become the same statement on the table: its defaults, constraints, indexes and history apply as they are, and a column the view leaves out gets its default. `update` and `delete` reach only the rows the view shows, and `where`, `set` and `returning` name the view's columns only. A column computed by the view can be read and not written (0A000). A view with a join, `distinct`, `group by`, `having`, an aggregate, `limit` or `offset` cannot be written (55000), nor can a materialized view (42809). `on conflict do nothing` works on every view that can be written, `do update` on one without a `where` (0A000).
+
+A row written through a view may be one it does not show. `create view ... with check option` refuses that with 44000: the row must pass the view's `where` and those of the views below it (`cascaded`, the default), or with `local` the view's own and those of the views below that have the option themselves.
 
 `create unique index i on t (c, ...)` is a unique constraint named `i` (multi-column; a plain index takes one column), and `drop index i` drops it. `if not exists` and `if exists` skip the statement when the object is already there, or missing.
 
 `on conflict` acts on a unique or primary key: with columns, only that key's conflict is handled; `excluded.c` names the proposed row in `do update`. Columns that are not a unique or primary key's are refused with 42P10, and `do update` without columns with 42601, as in PostgreSQL. `returning` gives the rows written, after defaults, constraints and updates.
 
-Not yet: deferrable unique constraints, `drop column ... cascade`, changing a column's type to one of an extension's, updatable views, triggers, stored functions and procedures.
+Not yet: deferrable unique constraints, `drop column ... cascade`, changing a column's type to one of an extension's, triggers, stored functions and procedures.
 
 ## Live queries
 

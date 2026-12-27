@@ -989,6 +989,86 @@ test "alter table add column: constraints, serial and generated columns, and wha
     db.close()
 }
 
+test "writes through a view reach its table" {
+    let db = open("viewwrite")
+    let s = Session(db)
+    ok(s, "create table staff (id int primary key, name text not null, team text default 'none', pay int check (pay > 0), secret text)")
+    ok(s, "insert into staff values (1, 'Ada', 'db', 10, 's'), (2, 'Bo', 'ui', 20, 't')")
+    ok(s, "create view dbs as select id, name as who, team, pay, pay * 2 as twice from staff m where m.team = 'db'")
+    assert q(s, "insert into dbs (id, who, team, pay) values (3, 'Cy', 'db', 30) returning *") == ["3|Cy|db|30|60"]
+    assert q(s, "select id, name, secret from staff where id = 3") == ["3|Cy|null"]
+    // Only what the view shows is changed or deleted.
+    assert q(s, "update dbs set pay = pay + 1 returning id, twice") == ["1|22", "3|62"]
+    assert q(s, "update dbs set who = 'x' where id = 2 returning id") == []
+    ok(s, "delete from dbs where id = 2")
+    ok(s, "delete from dbs where twice = 62")
+    assert q(s, "select id, pay from staff order by id") == ["1|11", "2|20"]
+    // The table's own constraints hold.
+    assert code(s, "insert into dbs (id, who) values (1, 'again')") == "23505"
+    assert code(s, "insert into dbs (id, pay) values (9, 1)") == "23502"
+    assert code(s, "update dbs set pay = 0") == "23514"
+    ok(s, "insert into dbs (id, who) values (1, 'again') on conflict (id) do nothing")
+    assert code(s, "insert into dbs (id, who) values (1, 'z') on conflict (id) do update set who = excluded.who") == "0A000"
+    ok(s, "create view plain as select id, name as who from staff")
+    ok(s, "insert into plain values (1, 'Eve') on conflict (id) do update set who = excluded.who where plain.who <> excluded.who")
+    assert q(s, "select name, team from staff where id = 1") == ["Eve|db"]
+    // Without `with check option` a row may leave the view.
+    ok(s, "insert into plain values (5, 'Flo')")
+    assert q(s, "select team from staff where id = 5") == ["none"]
+    ok(s, "update dbs set team = 'ops' where id = 1")
+    assert q(s, "select count(*) from dbs") == ["0"]
+    // What is not a column of the table cannot be written.
+    assert code(s, "update dbs set twice = 1") == "0A000"
+    assert code(s, "insert into dbs values (7, 'G', 'db', 1, 2)") == "0A000"
+    assert code(s, "update dbs set name = 'x'") == "42703"
+    assert code(s, "update dbs set who = 'x' where secret = 's'") == "42703"
+    assert code(s, "delete from dbs where secret = 's'") == "42703"
+    assert code(s, "update dbs set who = 'x' returning secret") == "42703"
+    db.close()
+}
+
+test "views that cannot be written, and with check option" {
+    let db = open("viewcheck")
+    let s = Session(db)
+    ok(s, "create table n (id int, v int)")
+    ok(s, "insert into n values (1, 1), (2, 2)")
+    ok(s, "create view grouped as select v, count(*) as c from n group by v")
+    ok(s, "create view one as select id from n order by id limit 1")
+    ok(s, "create view uniq as select distinct v from n")
+    ok(s, "create view pair as select a.id from n a join n b on a.id = b.id")
+    ok(s, "create view total as select sum(v) as t from n")
+    for view in ["grouped", "one", "uniq", "pair", "total"] {
+        assert code(s, "delete from $view") == "55000"
+    }
+    assert code(s, "create view bad as select distinct v from n with check option") == "0A000"
+    assert code(s, "select * from bad") == "42P01"
+    ok(s, "create materialized view mat as select * from n")
+    ok(s, "create view overmat as select * from mat")
+    assert code(s, "delete from mat") == "42809"
+    assert code(s, "delete from overmat") == "42809"
+
+    ok(s, "create view low as select * from n where v > 0")
+    ok(s, "create view mid as select id, v as w from low where v < 100 with check option")
+    ok(s, "create view loc as select * from low where v < 100 with local check option")
+    ok(s, "insert into mid values (3, 3)")
+    assert code(s, "insert into mid values (4, 100)") == "44000"
+    // Cascaded: the filter of the view below holds too; local: it does not.
+    assert code(s, "insert into mid values (4, 0)") == "44000"
+    assert code(s, "update mid set w = w - 3 where id = 3") == "44000"
+    ok(s, "insert into loc values (4, 0)")
+    assert code(s, "insert into loc values (5, 100)") == "44000"
+    ok(s, "update mid set w = 50 where id = 3")
+    assert q(s, "select * from n order by id") == ["1|1", "2|2", "3|50", "4|0"]
+    // Through a view over the one with the option.
+    ok(s, "create view top as select w, id from mid")
+    assert code(s, "insert into top values (200, 9)") == "44000"
+    assert q(s, "insert into top values (7, 9) returning id, w") == ["9|7"]
+    assert q(s, "delete from top where w = 7 returning *") == ["7|9"]
+    // The parameters keep their places.
+    assert q(s, "update top set w = \$1 where id = \$2 returning w", [Datum.I(8), Datum.I(1)]) == ["8"]
+    db.close()
+}
+
 test "alter table drop column: the rows, indexes and constraints left" {
     let db = open("dropcolumn")
     let s = Session(db)

@@ -255,7 +255,9 @@ pub enum Statement {
     CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, expiry: ExpiryRule?)
     CreateSequence(name: String, start: Int, step: Int)
     DropSequence(name: String)
-    CreateView(name: String, query: Select, text: String, materialized: Bool)
+    // `option` is `cascaded` or `local` for a view created `with check
+    // option`, "" for one without.
+    CreateView(name: String, query: Select, text: String, materialized: Bool, option: String)
     DropView(name: String, materialized: Bool)
     Refresh(name: String)
     CreateIndex(name: String, table: String, column: String)
@@ -663,7 +665,17 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             let from = p.at
             p.expectWord("select")?
             let query = select(p)?
-            return Ok(Statement.CreateView(name, query, p.textFrom(from), materialized))
+            let text = p.textFrom(from)
+            var option = ""
+            if not materialized and p.eatWord("with") {
+                option = if p.eatWord("local") { "local" } else { "cascaded" }
+                if option == "cascaded" {
+                    _ = p.eatWord("cascaded")
+                }
+                p.expectWord("check")?
+                p.expectWord("option")?
+            }
+            return Ok(Statement.CreateView(name, query, text, materialized, option))
         }
         p.expectWord("table")?
         let name = p.name()?

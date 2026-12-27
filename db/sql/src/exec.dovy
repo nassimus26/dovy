@@ -892,7 +892,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return r
     }
 
-    internal fun describeIn(t: any StoreTxn, statement: Statement): Result<Description, SqlError> {
+    internal fun describeIn(t: any StoreTxn, given: Statement): Result<Description, SqlError> {
+        // A write through a view is described as the one it becomes.
+        let statement = (self.throughViews(t, given)?).statement
         match statement {
             Statement.Query(given) -> {
                 let (s, _) = self.extendedSelect(t, given, null)?
@@ -1561,7 +1563,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 lift(catalog.drop(t, name))?
                 return Ok(ResultSet([], [], [], "DROP SEQUENCE"))
             }
-            Statement.CreateView(name, query, text, materialized) -> return createView(t, name, query, text, materialized)
+            Statement.CreateView(name, query, text, materialized, option) -> return createView(t, name, query, text, materialized, option)
             Statement.CreateReplication(name, target, local, table, key, query, options) -> return self.createReplicationIn(t, name, target, local, table, key, query, options)
             Statement.AlterReplication(name, query, options, pause) -> return self.alterReplicationIn(t, name, query, options, pause)
             Statement.RefreshReplication(name) -> return self.refreshReplicationIn(t, name)
@@ -1713,17 +1715,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 _ = tableNamed(t, name)?
                 return Ok(ResultSet([], [], [], "LOCK TABLE"))
             }
-            Statement.Insert(name, columns, rows, conflict, ret) -> {
+            Statement.Insert(_, _, _, _, _) | Statement.Update(_, _, _, _) | Statement.Delete(_, _, _) -> {
                 self.changedBy(t)?
-                return insert(t, name, columns, rows, params, conflict, ret)
-            }
-            Statement.Update(name, sets, filter, ret) -> {
-                self.changedBy(t)?
-                return update(t, name, sets, filter, params, ret)
-            }
-            Statement.Delete(name, filter, ret) -> {
-                self.changedBy(t)?
-                return delete(t, name, filter, params, ret)
+                return self.write(t, statement, params)
             }
             Statement.Query(select) -> {
                 if select.from != null {
@@ -1787,7 +1781,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         }
     }
 
-    internal fun insert(t: any StoreTxn, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>, conflict: OnConflict? = null, returning: List<SelectItem> = []): Result<ResultSet, SqlError> {
+    internal fun insert(t: any StoreTxn, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>, conflict: OnConflict? = null, returning: List<SelectItem> = [], checks: List<ViewCheck> = []): Result<ResultSet, SqlError> {
         let coll = collectionNamed(t, name)?
         if coll != null {
             if conflict != null or not returning.isEmpty {
@@ -1854,6 +1848,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
         }
         let empty = Scope([])
+        let views = self.boundViewChecks(t, name, tbl, checks, params)?
         var written = List<List<Datum>>()
         var count = 0
         for exprs in rows {
@@ -1869,6 +1864,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 values[positions[i]] = stored(checked, tbl.columns[positions[i]], v)?
             }
             if checked == null {
+                self.shown(views, values, rowScope, params)?
                 let w = lift(tbl.writer(t, values))?
                 let id = lift(tbl.insertWith(w, values))?
                 for ix in indexes {
@@ -1924,6 +1920,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 count += 1
                 continue
             }
+            self.shown(views, values, rowScope, params)?
             let w = lift(tbl.writer(t, values))?
             let id = lift(tbl.insertWith(w, values))?
             for ix in indexes {
@@ -2045,7 +2042,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(rows)
     }
 
-    internal fun update(t: any StoreTxn, name: String, sets: List<(String, Expr)>, given: Expr?, params: List<Datum>, returning: List<SelectItem> = []): Result<ResultSet, SqlError> {
+    internal fun update(t: any StoreTxn, name: String, sets: List<(String, Expr)>, given: Expr?, params: List<Datum>, returning: List<SelectItem> = [], checks: List<ViewCheck> = []): Result<ResultSet, SqlError> {
         writable(t, name)?
         let tbl = tableFor(t, name, TableLock.RowExclusive)?
         let (indexes, others) = self.allIndexes(t, name, true)?
@@ -2065,6 +2062,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
             targets.add((at, binder.expression(e)?))
         }
+        let views = self.boundViewChecks(t, name, tbl, checks, params)?
         var count = 0
         var written = List<List<Datum>>()
         let picked = self.chosen(t, tbl, name, filter, params)?
@@ -2087,6 +2085,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 values[col] = stored(checked, tbl.columns[col], evalPacked(bind(t, e, params)?, current, scope, params)?)?
             }
             values = generate(checked, tbl, scope, values)?
+            self.shown(views, values, scope, params)?
             _ = writeRow(t, name, tbl, indexes, checked, id, current, values, changes)? ?? continue
             written.add(values)
             count += 1
@@ -2951,6 +2950,18 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok((labels, types))
     }
 
+    // The keys of the tokens that `table`'s unique constraints on encrypted
+    // columns hold, by constraint.
+    internal fun blindKeys(t: any StoreTxn, table: String, tbl: Table, meta: TableMeta): Result<List<(String, FieldKey)>, SqlError> {
+        var blind = List<(String, FieldKey)>()
+        for k in meta.keys {
+            if blindKeyed(t, table, tbl, k)? {
+                blind.add((k.name, lift(fieldKey(t, constraintsName(table), k.name))?))
+            }
+        }
+        return Ok(blind)
+    }
+
     // The constraints of `table`, parsed once per definition.
     internal fun checkedFor(t: any StoreTxn, table: String, tbl: Table): Result<Checked?, SqlError> {
         let e = lift(catalog.find(t, constraintsName(table)))? ?? return Ok(null)
@@ -2958,15 +2969,12 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let cacheKey = "$table\n${tbl.name}\n$text"
         let cached = metaCache[cacheKey]
         if cached != null {
-            return Ok(cached)
+            // The keys of the tokens are read each time: constraints written
+            // again with the same text, by any session, have new ones.
+            return Ok(if cached.blind.isEmpty { cached } else { Checked(table, cached.meta, cached.notNull, cached.defaults, cached.checks, cached.keys, cached.fks, cached.always, blindKeys(t, table, tbl, cached.meta)?, cached.generated) })
         }
         let meta = decodeMeta(text)
-        var blind = List<(String, FieldKey)>()
-        for k in meta.keys {
-            if blindKeyed(t, table, tbl, k)? {
-                blind.add((k.name, lift(fieldKey(t, constraintsName(table), k.name))?))
-            }
-        }
+        let blind = blindKeys(t, table, tbl, meta)?
         let plain = checkedOf(table, meta, tbl.columns, blind)?
         let made = if extended.none { plain } else { self.boundChecks(plain, tbl)? }
         metaCache[cacheKey] = made
@@ -3799,7 +3807,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok((cols, rs.rows))
     }
 
-    internal fun createView(t: any StoreTxn, name: String, s: Select, text: String, materialized: Bool): Result<ResultSet, SqlError> {
+    internal fun createView(t: any StoreTxn, name: String, s: Select, text: String, materialized: Bool, option: String): Result<ResultSet, SqlError> {
         // The query runs once now, so a missing relation or column fails here.
         let (cols, rows) = viewRows(t, s)?
         var seen = Set<String>()
@@ -3810,7 +3818,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             seen.add(c.name)
         }
         if not materialized {
-            _ = lift(catalog.create(t, name, "view", "v\n$text".bytes()))?
+            let kind = if option == "" { "v" } else { option.__slice(0, 1) }
+            _ = lift(catalog.create(t, name, "view", "$kind\n$text".bytes()))?
+            if option != "" and self.viewShape(t, name).isErr() {
+                return Err(SqlError("WITH CHECK OPTION is supported only on views that can be written", "0A000"))
+            }
             return Ok(ResultSet([], [], [], "CREATE VIEW"))
         }
         let tbl = lift(catalog.createTable(t, name, cols))?

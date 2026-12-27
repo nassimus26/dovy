@@ -5111,6 +5111,10 @@ compiles and is always null (`is` likewise).
       indexes and keys on the other columns stay as they are. Left:
       `cascade`, types of extensions, and tables that keep their history or
       feed a replication (0A000).
+    - Dovy-DB's updatable views (27 Dec): `db/sql/src/updatable.dovy`,
+      `Session.throughViews` turns a write on a view into one on its table,
+      `with check option` is the first letter of the view's definition
+      (`v`, `c` cascaded, `l` local; `m` is a materialized view).
     - The spec no longer promises a lint on star imports: the guide, the
       databases and the examples use them (`import ui.*`, `import dovydb.*`),
       so it would warn on what the documentation teaches.
