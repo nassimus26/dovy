@@ -167,7 +167,7 @@
 <ul>
 <li>a parameter, a <code>let</code>, <code>self</code>, a <code>var</code> local that no lambda changes (32.5), <code>it</code> in a type's condition (32.2), <code>result</code> in <code>ensures</code> (32.6);</li>
 <li>a place followed by a field: any field when the place holds a value type, a <code>let</code> field when it holds a class;</li>
-<li>a place followed by <code>count</code> when it holds a plain collection, which is a value (<a href="28-collections-and-streams.html">28.1</a>), by <code>byteCount</code> (<code>String</code>, <code>Bytes</code>), or by <code>start</code> and <code>end</code> of a range.</li>
+<li>a place followed by <code>count</code> when it holds a plain collection, which is a value (<a href="28-collections-and-streams.html">28.1</a>), by <code>byteCount</code> (<code>String</code>, <code>Bytes</code>), or by <code>lower</code> and <code>upper</code> of a range, each once it is known not to be null.</li>
 </ul>
 <p>What makes a place is a stable observation: two reads of it give the same answer unless the function being read changed it in between.</p>
 <p>A number, a string, a plain collection and a value type are such, and so is a <code>let</code> field of a class, which is read through a reference that cannot be re-pointed.</p>
@@ -181,7 +181,7 @@
 <tr><td>Emptiness</td><td><code>xs.isEmpty</code> and <code>xs.isNotEmpty</code>, read as <code>xs.count == 0</code> and <code>xs.count &gt; 0</code>, or <code>byteCount</code> for a <code>String</code></td></tr>
 <tr><td>Float bounds</td><td>A float place compared with a float constant: <code>0.0 &lt;= it and it &lt;= 1.0</code>. No arithmetic on floats</td></tr>
 <tr><td>Null and type</td><td><code>x == null</code>, <code>x != null</code>, <code>x is T</code>, <code>x is not T</code></td></tr>
-<tr><td>Enum cases</td><td><code>x == Color.red</code>, <code>x is Shape.circle</code>, and their negations</td></tr>
+<tr><td>Enum cases</td><td><code>x == Color.Red</code>, <code>x is Shape.Circle</code>, and their negations</td></tr>
 <tr><td>Flags</td><td>A <code>Bool</code> place, alone or negated</td></tr>
 <tr><td>Logic</td><td><code>and</code>, <code>or</code>, <code>not</code>, parentheses</td></tr>
 <tr><td>Opaque conditions</td><td>A call of a predicate function on places (32.7), or a named fact of <a href="13-annotations-and-comptime.html#136-annotations-that-act">13.6</a></td></tr>
@@ -323,7 +323,7 @@ fun report(xs: List&lt;f64&gt;) {
 <tr><td>A constant</td><td>Its value. A list literal has its count: <code>["Ada"]</code> has <code>count == 1</code>. An <code>Array&lt;T, N&gt;</code> has <code>count == N</code></td></tr>
 <tr><td><code>let y = e</code>, with <code>e</code> built from the arithmetic of 32.1</td><td><code>y == e</code>, for as long as the places of <code>e</code> are unchanged. <code>let b = a</code> gives <code>b</code> every fact of <code>a</code></td></tr>
 <tr><td><code>x = e</code> on a <code>var</code></td><td><code>x == e</code>, when <code>e</code> does not name <code>x</code></td></tr>
-<tr><td><code>if c { A } else { B }</code>, <code>c ? a : b</code>, <code>if c then</code></td><td><code>c</code> in <code>A</code>, <code>not c</code> in <code>B</code>. After an <code>if</code> whose branch never completes (<code>return</code>, <code>break</code>, <code>continue</code>, <code>fail</code>), the other branch's fact</td></tr>
+<tr><td><code>if c { A } else { B }</code>, <code>if c then a else b</code></td><td><code>c</code> in <code>A</code>, <code>not c</code> in <code>B</code>. After an <code>if</code> whose branch never completes (<code>return</code>, <code>break</code>, <code>continue</code>, <code>fail</code>), the other branch's fact</td></tr>
 <tr><td><code>a and b</code>, <code>a or b</code></td><td><code>b</code> is checked knowing <code>a</code>, or knowing <code>not a</code></td></tr>
 <tr><td><code>while c { }</code></td><td><code>c</code> in the body; <code>not c</code> after a loop that has no <code>break</code></td></tr>
 <tr><td><code>for i in a..&lt;b</code>, <code>for i in a..b</code></td><td><code>a &lt;= i and i &lt; b</code>, or <code>i &lt;= b</code>, where the ends are two new places that hold the values of <code>a</code> and <code>b</code> on entry: a body that changes <code>b</code> does not change them</td></tr>
@@ -408,6 +408,8 @@ fun report(xs: List&lt;f64&gt;) {
 }</code></pre></div>
 <details class="deep"><summary>Read more</summary>
 <p>A parameter type with a condition is the first tool, and usually enough. A condition that relates several parameters, or the result to them, is written after the signature:</p>
+<p>Each clause starts with its word, on the line of the signature or on a line of its own, and ends with that line under the rules of <a href="01-lexical.html#17-statement-termination">1.7</a>. The body follows the last clause: a <code>{</code> there, on the same line or the next, starts the body and is never a trailing lambda.</p>
+<p><code>requires</code> and <code>ensures</code> are keywords only there. In a function with an <code>ensures</code>, no parameter is named <code>result</code> or <code>old</code>.</p>
 <ul>
 <li><strong><code>requires</code></strong> is the caller's duty. It is proved or checked at each call, so a failure names the call that broke it, and it is a fact in the body.<details class="more"><summary>Read more</summary>
 <p>A parameter stands for the value its argument had when it was evaluated: in <code>bump(i, &amp;i)</code>, with <code>ensures b == a + 1</code>, <code>a</code> is the old <code>i</code>, a place of its own, and no fact says <code>i == i + 1</code>; in <code>at(i, zero(&amp;i))</code>, <code>k</code> is the <code>i</code> read first, not the <code>i</code> that <code>zero</code> left.</p>
@@ -604,7 +606,7 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 <li><strong>Conversions.</strong> <code>u16(port)</code> on a <code>Port</code> has no check. <code>u8(port)</code> keeps its check, and the listing says why: a port can be up to 65535.</li>
 <li><strong>Division and remainder.</strong> No zero test where <code>b != 0</code> is a fact.</li>
 <li><strong>Overflow.</strong> <code>a + b</code> has no check where the facts bound the sum inside the type.</li>
-<li><strong><code>match</code>.</strong> A <code>match</code> over an integer is exhaustive without <code>else</code> when 32.9 proves that its arms cover what the facts allow: <code>match percent { in 0..49 -&gt; ..., in 50..100 -&gt; ... }</code>.</li>
+<li><strong><code>match</code>.</strong> A <code>match</code> over an integer is exhaustive without <code>else</code> when 32.9 proves that its arms cover what the facts allow: <code>match percent { 0..49 -&gt; ..., 50..100 -&gt; ... }</code>.</li>
 <li><strong><code>@NoFail</code>.</strong> A proved condition cannot fail, so it does not count against <code>@NoFail</code>. This replaces the present rule, where what counts depends on what lowering happened to remove.</li>
 <li><strong>Null and type.</strong> <code>x.name</code> after <code>x != null</code>, and a member of <code>Circle</code> after <code>x is Circle</code>, as today.</li>
 </ul>
@@ -782,11 +784,12 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 <tr><td>Integer ranges</td><td>Literals that do not fit are errors; conversions and arithmetic are checked at run time</td><td>Built. No range is known to the type checker</td><td>The same</td></tr>
 <tr><td>Checks removed in loops (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>)</td><td>One test before the loop, then a copy without checks; element ranges of local lists; counters</td><td>Built in lowering (<code>dovy_mir/src/lower/affine.rs</code>, <code>small.rs</code>, <code>counter.rs</code>, <code>range.rs</code>), for release speed. Nothing is proved for the language: a dev build keeps the checks</td><td>The same (<code>lower/affine.dovy</code>, <code>small.dovy</code>, <code>range.dovy</code>)</td></tr>
 <tr><td><code>--explain</code> (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>)</td><td>Checks left in loops after optimization</td><td>Built (<code>dovy_codegen_llvm/src/residue.rs</code>)</td><td>Built</td></tr>
-<tr><td>Conditions, <code>where</code>, facts from integer comparisons, <code>requires</code>, <code>ensures</code>, opaque conditions, <code>dovy check --facts</code>, <code>unproved-condition</code></td><td>This chapter</td><td>Not built</td><td>Not built</td></tr>
+<tr><td>Conditions on a type alias, first stage (32.2, 32.3, 32.8)</td><td><code>where</code> on an alias of an integer type or of a <code>List</code>, comparing <code>it</code> or <code>it.count</code> with integer constants; facts from <code>if</code> conditions and early exits; proved, refused or checked</td><td>Built (<code>dovy_hir/src/conds.rs</code>, <code>check/known.rs</code>) for the parameters and results of top-level functions, their default values, and a <code>let</code> given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet"</td><td>The same</td></tr>
+<tr><td>The rest of this chapter: the other conditions of 32.1, the other sources of facts, <code>x is Port</code>, <code>requires</code>, <code>ensures</code>, opaque conditions, the removal of proved checks, <code>dovy check --facts</code>, <code>unproved-condition</code></td><td>This chapter</td><td>Not built</td><td>Not built</td></tr>
 </table></div>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> a design. The order of work is in the <a href="../roadmap.html">roadmap</a>.</p>
+<p><strong>Status:</strong> the first stage is built, the rest is a design. The order of work is in the <a href="../roadmap.html">roadmap</a>.</p>
 </details>
 <h2 id="3217-what-it-costs-to-compile">32.17 What it costs to compile</h2>
 <p>The time to check a function is limited by design, so facts must not make your builds slow.</p>
