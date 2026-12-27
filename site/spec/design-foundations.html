@@ -141,20 +141,30 @@
 <tr><td>F1</td><td>How programs run</td><td>Compiled ahead of time to machine code. No bytecode, no virtual machine, no JIT in shipped programs</td><td>A virtual machine with bytecode and a JIT; an interpreter; compiling to another platform's bytecode</td><td>Instant startup, low memory, one self-contained binary, predictable speed. These are the gains migration must demonstrate</td><td>Locked</td></tr>
 <tr><td>F2</td><td>Runtime</td><td>A small library linked into each binary: allocator, reference counting, cycle collector, fiber scheduler, I/O</td><td>No runtime at all, as in C and Rust; a full managed runtime</td><td>Fibers and automatic memory management need runtime support; keeping it a library keeps binaries small and startup instant</td><td>Locked</td></tr>
 <tr><td>F3</td><td>Targets</td><td>Native code for macOS, Linux and Windows on x64 and arm64, and WebAssembly for browsers and server-side runtimes</td><td>Native only; WebAssembly through a later port</td><td>WebAssembly is where a language runs in the browser, at the edge and as a sandboxed plugin. Designing for it from the start avoids features it cannot express</td><td>Locked</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F4</td><td>Linking</td><td>Static by default: one executable containing the program, its dependencies and the runtime. Any dependency can instead be linked dynamically, or loaded lazily on first use, by one line in <code>dovy.toml</code></td><td>Dynamic linking by default; a shared runtime installed on the machine</td><td>Deployment is copying one file, and whole-program optimization needs to see everything. Dynamic and lazy linking remain available for sharing, splitting and on-demand loading (<a href="23-targets-and-execution.html#239-libraries-dynamic-linking-and-plugins">chapter 23</a>)</td><td>Locked</td></tr>
 <tr><td>F5</td><td>Compilation unit</td><td>The whole program, incrementally. Packages are distributed as source</td><td>Separate compilation of binary packages with a stable ABI</td><td>Enables specialization of generics, devirtualization and dead-code removal. Incremental caching recovers build speed</td><td>Locked</td></tr>
 <tr><td>F6</td><td>Backends</td><td>Three, behind one interface and fed by one MIR: Cranelift for fast dev builds, the REPL and JIT; LLVM for optimized release builds, WebAssembly and embedded targets; MLIR for tensor graphs and GPU kernels (revised 2026-12-08)</td><td>LLVM only; Cranelift only; a custom backend</td><td>LLVM alone makes edit-run cycles slow; Cranelift alone does not optimize enough, has no GPU or WebAssembly output; neither represents tensor operations, which fusion and tiling need</td><td>Locked</td></tr>
 <tr><td>F7</td><td>Stable binary interface</td><td>None for Dovy code in general: Dovy dynamic libraries match only the compiler that built them.<details class="more"><summary>Read more</summary><ul><li>Two stable boundaries exist: the C ABI, used by <code>@Export</code>, <code>@Layout(C)</code> and every binding, and versioned plugin interfaces with a fixed layout for boundary types</li></ul></details></td><td>A stable Dovy ABI for everything, as Swift has</td><td>A general stable ABI freezes layout and calling conventions and blocks optimizations. Plugin interfaces give stability exactly where it is needed. A general one can be added later; it cannot be removed</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="2-memory">2. Memory</h2>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F8</td><td>Memory management</td><td>Automatic, by compile-time-optimized reference counting, with a per-fiber backup collector for cycles</td><td>A tracing garbage collector (Go, C#); ownership and borrowing checked by the compiler (Rust); manual (C)</td><td>No pauses and prompt release, without asking every developer to satisfy a borrow checker. A tracing collector costs memory headroom and pauses; ownership costs learnability and makes automatic migration of garbage-collected code impractical</td><td>Locked</td></tr>
 <tr><td>F9</td><td>Data layout</td><td>Value types stored inline, guaranteed; classes on the heap</td><td>Everything a heap object; layout left to the optimizer</td><td>Flat data is where most of the memory and cache gain over virtual-machine languages comes from. A guarantee lets developers rely on it</td><td>Locked</td></tr>
 <tr><td>F10</td><td>Two kinds of type</td><td><code>value</code> (no identity, copied) and <code>class</code> (identity, shared). The developer chooses; there is no default</td><td>Values only; classes only; a default kind</td><td>Some things need identity, some are plain data. Migration needs both</td><td>Locked</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F11</td><td>Value mutation</td><td>Mutable value semantics: a mutation affects only the copy it is made on</td><td>Immutable values rebuilt on change</td><td><code>p.x = 3</code> is what people write; aliasing bugs are impossible by construction</td><td>Locked</td></tr>
 <tr><td>F12</td><td>Memory safety</td><td>Safe by default: no use after free, no null dereference, no out-of-bounds access, no data races. <code>unsafe</code> blocks opt out locally</td><td>Unsafe by default (C, C++); no escape hatch</td><td>Safety without a way out makes bindings and the lowest library layers impossible to write in the language</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="3-type-system">3. Type system</h2>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
@@ -162,6 +172,10 @@
 <tr><td>F14</td><td>Dynamic typing</td><td>A <code>dyn</code> type, opt-in, for migrated code and interop</td><td>None; dynamic by default</td><td>Dynamically typed languages cannot be migrated automatically without it. Keeping it opt-in keeps new code fast and checked</td><td>Locked</td></tr>
 <tr><td>F15</td><td>Null</td><td>Types are non-null by default; <code>T?</code> is explicit and checked</td><td>Null in every reference type (C#, Go); an <code>Option</code> type without syntax support</td><td>Removes the most common runtime failure with the least syntax</td><td>Locked</td></tr>
 <tr><td>F16</td><td>Generics</td><td>Reified and specialized per type. No erasure</td><td>Type erasure; boxed generics (Go before 1.18)</td><td><code>List&lt;Point&gt;</code> must be flat and calls direct. Types are available to compile-time reflection</td><td>Locked</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F17</td><td>Abstraction</td><td>One abstract construct, <code>trait</code>, covering interfaces and abstract classes, with optional state</td><td>Separate <code>interface</code> and <code>abstract class</code> (C#, PHP); type classes without state (Rust, Haskell)</td><td>One concept instead of two that differ only by fields</td><td>Locked</td></tr>
 <tr><td>F18</td><td>Inheritance</td><td>Many traits, one line of inherited state, classes closed unless <code>open</code>. Delegation built in</td><td>Multiple inheritance of state (C++); no inheritance (Rust, Go)</td><td>Covers what object-oriented programs do, without the diamond problem, and keeps field access fast</td><td>Locked</td></tr>
 <tr><td>F19</td><td>Dispatch</td><td>Static by default; dynamic only through a trait used as a type, always written <code>any Trait</code>, or an <code>open</code> member</td><td>Virtual by default</td><td>Direct calls inline. Whole-program knowledge removes most remaining dynamic calls</td><td>Locked</td></tr>
@@ -170,6 +184,7 @@
 <tr><td>F22</td><td>Arithmetic</td><td>Checked: overflow, division by zero and lossy conversion fail. No implicit numeric conversion</td><td>Wrapping (Go, C#); undefined behaviour (C); checks only in dev builds (Rust)</td><td>Silent wrong numbers are worse than a failure. The same behaviour in dev and release</td><td>Locked</td></tr>
 <tr><td>F23</td><td>Evaluation</td><td>Strict and left to right. Laziness is explicit (<code>Seq</code>, <code>lazy let</code>)</td><td>Lazy by default (Haskell)</td><td>Predictable cost and order of effects</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="4-errors-and-control">4. Errors and control</h2>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
@@ -190,11 +205,16 @@
 <tr><td>F30</td><td>Metaprogramming</td><td>Compile-time evaluation, compile-time reflection and annotations. Runtime reflection only for types that opt in with <code>@Derive(Reflect)</code>, from tables generated at build time; no syntax macros</td><td>Runtime reflection; macros (Rust, Lisp)</td><td>Checked at build time, free at run time, and readable. Runtime reflection is what makes ahead-of-time compilation of reflection-based frameworks hard</td><td>Locked</td></tr>
 <tr><td>F31</td><td>Modules</td><td>A directory is a package; everything is private (to its type, or its file) by default, <code>internal</code> opens it to the package and <code>pub</code> exports it; the packages of one project may import each other, and libraries may not depend on each other in a cycle (<a href="12-modules-and-packages.html#122-imports">12.2</a>)</td><td>Package-level by default; public by default</td><td>Exposure is always a written decision, every unmarked declaration has its users in one place, and library APIs are explicit</td><td>Locked</td></tr>
 <tr><td>F32</td><td>Language evolution</td><td>Editions: each package declares the language version it is written in, and editions interoperate</td><td>Never break anything; break freely</td><td>Mistakes can be corrected without stranding existing code</td><td>Locked</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F33</td><td>Standard library</td><td>Batteries included for services: HTTP, JSON, SQL, logging, testing, concurrency</td><td>A minimal core with everything else third-party</td><td>A new language has no ecosystem; migrated services must run on day one</td><td>Locked</td></tr>
 <tr><td>F34</td><td>Tooling</td><td>One official tool: build, test, format, lint, document, debug, migrate</td><td>Separate tools chosen by each project</td><td>No setup, no style debates, one way to do each thing</td><td>Locked</td></tr>
 <tr><td>F35</td><td>Syntax family</td><td>Braces, expression-oriented, no semicolons, words for logic (<code>and</code>, <code>or</code>, <code>not</code>), symbols only for frequent operations</td><td>Significant indentation; C-style with semicolons</td><td>Familiar to Kotlin, Rust, Swift and C# developers; migration output reads naturally</td><td>Locked</td></tr>
 <tr><td>F36</td><td>Text</td><td>Strings are immutable UTF-8</td><td>UTF-16 (JavaScript, C#); byte strings</td><td>Compact, and the encoding of files, networks and every other modern language</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="7-interoperability-and-adoption">7. Interoperability and adoption</h2>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>

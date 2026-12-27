@@ -160,7 +160,7 @@ server.serve(router)</code></pre></div>
 <p><strong>Which address it listens on.</strong> <code>host = "0.0.0.0"</code> accepts connections from every network the machine is on, which is what a container or a server behind a load balancer needs. It is also what <code>Server(port = 8080)</code> does when no <code>host</code> is given. On your own computer, while you develop or run an exercise, write <code>host = "127.0.0.1"</code>: the server then answers this machine only, and nobody on the same Wi-Fi can reach it.</p>
 <h3 id="stopping-in-order">Stopping in order</h3>
 <p>A deploy, <code>docker stop</code>, Kubernetes and Ctrl-C all ask a program to end before they force it (<code>SIGTERM</code>, <code>SIGINT</code>). A server that ignores the request is cut off in the middle of its answers. <code>serveUntilShutdown</code> hears it: the server stops accepting connections, answers the requests it has, and the call returns what asked.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import http.{HttpError, Router, Server}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import http.{HttpError, Router, Server}
 import os.{Shutdown}
 
 fun main(): Result&lt;Unit, HttpError&gt; {
@@ -169,7 +169,7 @@ fun main(): Result&lt;Unit, HttpError&gt; {
     return Ok(Unit)
 }</code></pre></div>
 <p>When more than the server has to end (a scheduler, a consumer, a pool of connections), wait for the request yourself and close each piece:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let listening = Server(port = 8080).bind()?
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">let listening = Server(port = 8080).bind()?
 let stop = async {
     os.awaitShutdown()      // parks this fiber until Ctrl-C or SIGTERM
     listening.close()       // requests being answered are answered
@@ -179,7 +179,7 @@ jobs.close()
 db.close()</code></pre></div>
 <p>A second Ctrl-C or <code>SIGTERM</code> ends the program at once, so a shutdown that hangs can still be stopped. A program that never calls <code>os.awaitShutdown</code> or <code>os.shutdownAsked</code> ends on the first request, as before.</p>
 <p>A service is also told things while it keeps running. <code>os.signals(Signal.Hangup)</code> gives the arrivals of <code>SIGHUP</code>, which <code>kill -HUP</code> and <code>systemctl reload</code> send to say "read the configuration again":</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let reloads = os.signals(Signal.Hangup)      // from here SIGHUP no longer ends the program
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">let reloads = os.signals(Signal.Hangup)      // from here SIGHUP no longer ends the program
 let reloading = async {
     while true {
         reloads.next()                       // parks until the signal comes

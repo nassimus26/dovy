@@ -136,7 +136,7 @@
 <tr><td>Release</td><td><code>dovy build --release</code></td><td>LLVM</td><td>Speed: inlining, vectorization, link-time optimization</td></tr>
 </table></div>
 <p>A dev build can be ten times slower than a release build, so never time one. Build once, then time the binary, so the compile time is not counted:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release app.dovy -o app
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release app.dovy -o app
 time ./app &lt; typical-input.txt</code></pre></div>
 <p>Run it a few times and take the best: the first run pays for a cold disk cache. Compare against <code>DOVY_THREADS=1</code> to see how much parallelism helps, and measure with the input sizes production sees, since a quadratic algorithm hides behind small inputs.</p>
 <h2 id="what-the-optimizer-did-explain">What the optimizer did: <code>--explain</code></h2>
@@ -167,7 +167,7 @@ fun main() {
     print(saxpy(2.0, x, x)[10])
     print(sumSquares(n))
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release --explain saxpy.dovy -o saxpy
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release --explain saxpy.dovy -o saxpy
 What the optimizer did to `f2`, by source line (chapter 27.3).
 5 calls inlined, 3 loops or blocks vectorized.
 Left in loops: 5 checks, 0 reference-count operations, 2 allocations.
@@ -205,7 +205,7 @@ f2.dovy:25  in main
 </ul>
 <h2 id="which-tensor-operations-dovytensorprofile">Which tensor operations: <code>DOVY_TENSOR_PROFILE</code></h2>
 <p>A profiler shows the loop a model spends its time in, not which product or which layer's shape ran it. Set <code>DOVY_TENSOR_PROFILE=1</code> when running a compiled program that uses <code>tensor</code> or <code>ml</code>, and it writes to standard error, as it ends, what each operation took, by kind and shape; <code>DOVY_TENSOR_PROFILE=path</code> writes that to a file. No rebuild is needed, and without the variable an operation only looks at one flag.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">operation             shape                               calls   total ms    ms/call   share   parts  GMAC/s
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">operation             shape                               calls   total ms    ms/call   share   parts  GMAC/s
 a.t @ b               312x3840 by 104                        20      50.29     2.5145   10.5%   11.0    49.5
 a * b                 2496 in rows of 104, rank 2         20800      42.96     0.0020    9.0%    1.0</code></pre></div>
 <p>A product reads <code>rows x inner by columns</code> (<code>96 of ...</code> for a batch), and <code>.t</code> marks an operand read across its rows. <code>parts</code> is how many pieces the parallel loop shared out for a call: <code>1.0</code> means it ran on one thread, which is worth a look when the operation is large.</p>
@@ -229,7 +229,7 @@ a * b                 2496 in rows of 104, rank 2         20800      42.96     0
 <tr><td><code>--size-report</code></td><td>Lists what the binary contains, by package and function, and what made each part reachable</td></tr>
 <tr><td><code>--timings</code></td><td>Says how long each phase of the build took</td></tr>
 </table></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release --pgo record app.dovy      # the program writes its profile into app.pgo/
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release --pgo record app.dovy      # the program writes its profile into app.pgo/
 ./app &lt; typical-input.txt
 dovy build --release --pgo app.pgo app.dovy</code></pre></div>
 <p>PGO helps most where the hot paths depend on the data (parsers, interpreters, routers), by laying out and inlining for the paths the profile saw. <code>--cpu native</code> helps numeric loops most, by letting them use AVX2 or AVX-512; do not use it for binaries you ship to other machines.</p>

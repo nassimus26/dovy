@@ -143,10 +143,10 @@
 <li><strong>Location-transparent communication, visible failure.</strong> Sending on a channel, calling a method of a remote object and starting a task are written the same way whether the other end is local or remote.<details class="more"><summary>Read more</summary>
 <p>What changes is what can go wrong: a machine can disappear, so every operation that crosses a machine has a failure that the types show (<a href="#296-failure">29.6</a>).</p>
 </details></li>
+<li><strong>Only data crosses machines.</strong> A value sent to another node is copied in a canonical wire format. Objects with identity, locks and references to local memory never cross; the compiler checks it (<a href="#293-what-may-cross-machines">29.3</a>).</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><strong>Only data crosses machines.</strong> A value sent to another node is copied in a canonical wire format. Objects with identity, locks and references to local memory never cross; the compiler checks it (<a href="#293-what-may-cross-machines">29.3</a>).</li>
 <li><strong>Locks stay local.</strong> An object lock is held only on the node of its object, and the parking proof of 11.6 forbids holding one across a remote call, except in a method marked <code>@ParksLocked</code>.<details class="more"><summary>Read more</summary>
 <p>Outside such methods no deadlock through object locks ever spans machines (<a href="#295-remote-objects">29.5</a>); inside them, the runtime's wait graph, which spans the cluster, reports one.</p>
 </details></li>
@@ -168,7 +168,7 @@ fun main() {
 <h2 id="292-nodes-and-the-cluster">29.2 Nodes and the cluster</h2>
 <p><strong>Deployment warning.</strong> The current transport uses unauthenticated plaintext TCP. Use an isolated, trusted network. The certificate configuration and mutual authentication below are design requirements (<a href="25-semantics.html#2510-conformance-suite">25.10</a>).</p>
 <p>A program becomes a node by calling <code>cluster.join()</code>, which returns a <code>Node</code> handle for itself and closes its membership when the handle is closed. The configuration comes from the <code>[cluster]</code> table of <code>dovy.toml</code> (<a href="12-modules-and-packages.html">chapter 12</a>) and may be overridden by the environment, like any configuration (<a href="24-conveniences.html#243-configuration">24.3</a>):</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[cluster]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[cluster]
 name = "billing"
 discovery = "dns:billing-nodes.internal"     # or "static", "kubernetes", "mdns" for development
 transport = "quic"                           # "tcp", "quic"; "shm" is chosen automatically between nodes on one host
@@ -211,13 +211,16 @@ identity = "certs/node.pem"                  # mutual TLS is required outside `d
 <tr><td>Values, enums, tuples, <code>Array&lt;T, N&gt;</code> and collections of transferable types</td><td>Yes. They are copied</td></tr>
 <tr><td><code>Remote&lt;T&gt;</code>, <code>Node</code>, a <code>Channel&lt;T&gt;</code> of a transferable <code>T</code></td><td>Yes. They are addresses, not the things they name (<a href="#295-remote-objects">29.5</a>, <a href="#297-channels-across-machines">29.7</a>)</td></tr>
 <tr><td>Host tensors of transferable elements</td><td>Yes. A <code>DeviceTensor</code> names local device storage. Use <code>toCpu()</code> before transfer and <code>to(dev)</code> at the destination. See <a href="#tensors-and-training-on-many-machines">29.10</a></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Type</th><th>Transferable?</th></tr>
 <tr><td>A lambda</td><td>Only if everything it captures is transferable. Its code is not sent: an identifier of code compiled into every node is (<a href="#298-code-identity-and-rolling-upgrades">29.8</a>)</td></tr>
 <tr><td>An instance of a plain <code>class</code></td><td>No. It belongs to one fiber</td></tr>
 <tr><td>An instance of a <code>shared class</code></td><td>Not by value. It is reached through <code>Remote&lt;T&gt;</code></td></tr>
 <tr><td><code>Lock</code>, <code>Mutex</code>, <code>RwLock</code>, <code>Atomic</code>, <code>Condition</code>, the concurrent collections, <code>Task</code>, <code>TaskScope</code></td><td>No. They synchronize memory of one machine</td></tr>
 <tr><td><code>weak</code> references, <code>Ptr</code>, foreign handles, files, sockets, anything that holds one</td><td>No. They name local resources</td></tr>
 </table></div>
-<details class="deep"><summary>Read more</summary>
 <p>What the compiler checks:</p>
 <ul>
 <li>A block run on another node (<code>run</code>, <code>spawn(on = ...)</code>, <code>parMap(on = ...)</code>, distributed pipelines) may capture only transferable values.</li>
@@ -225,7 +228,7 @@ identity = "certs/node.pem"                  # mutual TLS is required outside `d
 <li>What is sent on a channel that may cross machines must be transferable. A <code>Channel&lt;T&gt;</code> with a shareable but not transferable <code>T</code> stays usable locally, and the compiler rejects only the point where it would leave the node.</li>
 </ul>
 <p>The error names the field that stops a type from crossing:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: `Order` cannot cross machines: field `customer` is a `Customer`, a class
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: `Order` cannot cross machines: field `customer` is a `Customer`, a class
   --&gt; billing.dovy:12:24
    |  w.run { price(order) }
    |                ^^^^^ captured here
@@ -321,6 +324,9 @@ let ok = remote.reserve(sku, 2)?                        // Result&lt;Bool, Remot
 <ul>
 <li><code>Remote&lt;T&gt;</code> exposes every <code>pub</code> method and property of <code>T</code> whose parameters and result are transferable. Each returns <code>Result&lt;R, RemoteError&gt;</code>, or <code>Result&lt;R, RemoteCallError&lt;E&gt;&gt;</code> for a method that already returns <code>Result&lt;R, E&gt;</code>, which keeps the method's own error apart from what the network did (29.6).</li>
 <li><strong>A call runs as a local call on the home node</strong>, on a fiber there, holding the object's lock there for the duration of the method, as in <a href="11-concurrency.html#116-shared-class">11.6</a>. Calls from one caller fiber to one object arrive in the order they were made.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Locks never span nodes.</strong> A remote call parks, so a method that holds its object's lock cannot make one: the parking proof of 11.6 rejects it at compile time, with the remote call on the path it shows.<details class="more"><summary>Read more</summary>
 <p>The lock-order proof therefore never needs to reason about other machines.</p>
 <p>The one exception is a <code>@ParksLocked</code> method, which may call a remote object under its lock; a cycle through such calls is found at run time by the cluster's wait graph, which fails the fiber that would close it with a <code>deadlock</code> failure listing the nodes.</p>
@@ -335,6 +341,7 @@ let ok = remote.reserve(sku, 2)?                        // Result&lt;Bool, Remot
 </details></li>
 <li><strong>Custom placement.</strong> <code>cluster.sharded(name, placement = p)</code> takes any implementation of the <code>Placement</code> trait instead of consistent hashing: <code>cluster.RangePlacement</code> partitions an ordered key space into ranges that split when they grow, merge when they shrink and move by load.</li>
 </ul>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (2026-12-11).</strong> Remote objects and sharded objects are in.</p>
 <ul>
@@ -381,7 +388,6 @@ enum RemoteCallError&lt;E&gt; : Error {
     App(error: E)                              // the method ran and returned its own error
     Remote(error: RemoteError)                 // the call did not complete as a call: transport, bug or cancellation
 }</code></pre></div>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Four kinds, never mixed.</strong> An application error is <code>App(e)</code>, and only the method itself can produce it.<details class="more"><summary>Read more</summary>
 <p>Transport failures are <code>NodeLost</code>, <code>Unreachable</code>, <code>TimedOut</code>, <code>Rejected</code>, <code>Gone</code> and <code>Incompatible</code>; a remote bug is <code>Failed</code>; cancellation from the other side is <code>Cancelled</code>.</p>
@@ -391,6 +397,7 @@ enum RemoteCallError&lt;E&gt; : Error {
 <p><code>call.app()</code> gives <code>Result&lt;Result&lt;R, E&gt;, RemoteError&gt;</code> for code that handles the network first and the method's error second.</p>
 </details></li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>What a lost reply means.</strong> If a node is lost during a call, the call returns <code>NodeLost</code>, and the caller cannot know whether the work was done. Remote calls are at most once: the runtime never retries one on its own.</li>
 <li><strong>Retrying.</strong> <code>@Idempotent</code> declares that repeating a remote operation is safe. <code>@Retry</code> selects the retry policy for such an operation.<details class="more"><summary>Read more</summary>
@@ -420,6 +427,9 @@ for order in incoming { orders.send(order) }</code></pre></div>
 <ul>
 <li><strong>Backpressure crosses the network.</strong> Flow control is by credit: a sender gets credit for the free space in the receiving buffer, and <code>send</code> parks while it has none, exactly as on a full local channel. A slow consumer slows its producers on other machines, never a queue that grows without bound.</li>
 <li><strong>Order.</strong> Items from one sending fiber are received in the order sent. Items from several senders interleave.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Loss is visible at the receive.</strong> A channel with a remote end has a second receive form, <code>receiveResult(): Result&lt;T?, RemoteError&gt;</code>, and its <code>for</code> loop is <code>for order in orders? { }</code>, which ends normally on a normal close and passes <code>NodeLost</code> on as an error, as <code>?</code> does on a stream (28.6).<details class="more"><summary>Read more</summary>
 <p>Plain <code>receive()</code> and plain <code>for</code> stay available, and then the compiler requires the end of the loop or a null from <code>receive</code> to be followed by a check of <code>channel.closedBy</code> (<code>Normal</code>, <code>NodeLost(node)</code> or <code>Failed(error)</code>) in the same function, or reports <code>unchecked-remote-close</code>, so that a lost producer is never read as the end of the data.</p>
 <p>A <code>send</code> on a channel closed by loss returns <code>Err(NodeLost)</code> from <code>sendResult</code>, and fails as it does locally from <code>send</code>; <code>trySend</code> returns false.</p>
@@ -435,11 +445,12 @@ for order in incoming { orders.send(order) }</code></pre></div>
 </details></li>
 <li><code>select</code> works over channels with remote ends, local ends and timers in one statement.</li>
 </ul>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (2026-12-11).</strong></p>
 <p>In <code>std/cluster/channel.dovy</code>: <code>cluster.channel&lt;T&gt;(on, name, capacity)</code> makes a channel whose buffer is on <code>on</code>, and <code>cluster.openChannel&lt;T&gt;(on, name)</code> gives an end of it on any node; both are a <code>ClusterChannel&lt;T&gt;</code> with <code>send</code>, <code>sendResult</code>, <code>trySend</code>, <code>receive</code>, <code>receiveResult</code>, <code>for</code> loops, <code>close</code> and <code>closedBy</code> (<code>Open</code>, <code>Normal</code>, <code>NodeLost</code>).</p>
 <p>A sending end asks the owner for credit, a batch of reserved slots, before it sends, and parks while none is free; a receiving end on another node polls the owner, which holds each poll briefly.</p>
-<p>A lost owner closes the channel for every end as <code>NodeLost</code> (<code>run/cluster_channels.dovy</code>).</p>
+<p>A lost owner closes the channel for every end as <code>NodeLost</code>.</p>
 <p>Not yet: one <code>Channel&lt;T&gt;</code> type for local and remote ends, sending a channel inside a message, the <code>unchecked-remote-close</code> check, <code>closeWhen</code>, <code>ends</code>, credit given back when a sending node is lost, and <code>Acknowledged</code> delivery.</p>
 <p><code>select</code> takes ends of channels across machines with local channels and <code>after</code>: an end selected on fetches its next item ahead into a local buffer of one, through which all its receives then go, so items keep their order.</p>
 </details>
@@ -465,12 +476,16 @@ for order in incoming { orders.send(order) }</code></pre></div>
 <li><strong>The cluster manifest.</strong> The compiler writes identities, schemas and fingerprints into the binary.<details class="more"><summary>Read more</summary>
 <p>When two nodes connect, they exchange manifests, and each call is checked against the receiver's schema for that entry point in that direction. Two builds of the same source always agree, on every target and architecture.</p>
 </details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Rolling upgrades are checked before deployment.</strong> <code>dovy cluster check old new</code> compares the manifests of two builds and reports every entry point and type the two would not agree on, with the reason and the direction.<details class="more"><summary>Read more</summary>
 <p>What it checks is the shapes: field ids, defaults, variants and signatures. It does not check that a method still means what it meant, which no compiler can know: a change of meaning behind an unchanged signature needs a new entry point, such as <code>reserveV2</code>.</p>
 <p>The report says which changes need a two-step rollout, and in which order.</p>
 </details></li>
 <li><strong>Different programs.</strong> Two programs may form one cluster if they share a package that defines their remote interface. Only the entry points of that package are callable between them.</li>
 </ul>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (2026-12-11).</strong> The manifest and its checks are in.</p>
 <ul>
@@ -632,14 +647,12 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state</code>
 <li><strong>Tracing.</strong> Every remote call, task and channel hop carries the trace context, so a request is one trace across every node it touched (<a href="24-conveniences.html#248-observability">24.8</a>).</li>
 <li><strong>Stack traces cross machines.</strong> A failure in a remote task shows its own stack followed by the logical stack of the caller on the other node, as the logical stack of <a href="20-debugging.html#203-fibers-in-the-debugger">20.3</a> does across fibers.</li>
 <li><strong>The debugger attaches to several nodes</strong> at once and shows one task tree for the cluster, with each remote task under the scope that started it. <code>dovy cluster status</code> shows the members, their load, the published objects and the remote tasks of a running cluster.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
 <li><strong>The flight recorder</strong> of each node records the cluster's messages with the fiber events, so a recording from several nodes replays as one timeline.</li>
 <li><strong>Deterministic simulation.</strong> In tests, <code>test.cluster(nodes = 5)</code> runs a whole cluster inside the test process, with a simulated network, the virtual clock of <a href="19-testing.html#199-concurrency-in-tests">19.9</a> and one seeded random source.<details class="more"><summary>Read more</summary>
 <p>Faults are injected by policy: lost and reordered messages, slow links, partitions, nodes that crash and restart, and storage faults on each node's simulated disk (<a href="19-testing.html#199-concurrency-in-tests">19.9</a>). A failure prints its seed, and the same seed replays the same run exactly:</p>
 </details></li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "a reservation survives the loss of the home node" {
     let net = test.cluster(nodes = 5, faults = Faults.random(seed = 42))
     net.run { deployInventory() }

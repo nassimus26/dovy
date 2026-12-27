@@ -155,7 +155,7 @@ cd hello &amp;&amp; docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run<
 <p>Use it in CI, or as the base of your own build image (<code>FROM ghcr.io/nassimus26/dovy:0.5.2</code>).</p>
 <h2 id="your-program-on-an-empty-image">Your program on an empty image</h2>
 <p>A program built on <code>dovy:alpine</code> is static, so its own image needs nothing else:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">FROM ghcr.io/nassimus26/dovy:alpine AS build
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dockerfile</em></div><pre><code class="conf">FROM ghcr.io/nassimus26/dovy:alpine AS build
 WORKDIR /work
 COPY . .
 RUN dovy build --release -o /app

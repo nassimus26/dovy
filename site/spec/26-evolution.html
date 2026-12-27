@@ -132,7 +132,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>26. Versions, evolution and governance</h1>
-<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+<p class="hero-lead"></p>
 </header>
 <h2 id="261-what-is-versioned">26.1 What is versioned</h2>
 <div class="table"><table>
@@ -170,8 +170,6 @@
 <p>An API is marked <code>@Experimental("feature")</code>: calling it, building it or reading it is an error outside the project that declares it, unless the package lists the feature or what uses it is marked the same way.</p>
 <p>An experimental feature is either stabilized or removed within four releases.</p>
 </details></li>
-</ul>
-<ul>
 <li><strong>The specification moves with the implementation.</strong> A change is complete only when the chapters, the conformance suite (25.10) and the decision log are updated in the same change.</li>
 </ul>
 <h2 id="266-security-process">26.6 Security process</h2>
@@ -192,8 +190,8 @@
 <p>Commercial use of these texts needs a commercial licence with a 12% royalty (<code>COMMERCIAL-LICENSE.md</code>). Code examples in the specification may be used in programs under the code licence.</p>
 </details></li>
 </ul>
-<details class="deep"><summary>Read more</summary>
 <p><strong>Attribution.</strong> The standard notice requirements of both licences apply: the copyright notice and the licence text are kept in copies and substantial portions of Dovy, and under the Apache licence the <code>NOTICE</code> file is kept as well.</p>
+<details class="deep"><summary>Read more</summary>
 <p><strong>Programs built with Dovy.</strong> A program's source code belongs to its author, under any licence. The compiled program is different: it contains parts of the runtime and the standard library, which are substantial portions of Dovy.</p>
 <p>Whoever distributes a compiled program (a binary, a library, a container image, a WebAssembly module, firmware) must include Dovy's copyright notice and licence text with it. There is no runtime exception, by decision of the copyright holder.</p>
 <p>Running a program on one's own machines or serving it over a network is not distribution and needs nothing. To make this one step:</p>

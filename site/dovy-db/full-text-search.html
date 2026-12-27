@@ -176,7 +176,7 @@ let byLang = posts.facets(r, matchAny("backup"), "lang")?</code></pre></div>
 <p><code>posts.live(db, query)</code> gives the ids that match now, then each document that <code>Entered</code>, <code>Changed</code> or <code>Left</code> with each commit. Every changed document is run through the query in memory, so following a query costs what is written, not what the index holds. It tells which documents match, not their scores, which move with every document written. See the <a href="reactive.html">Reactive API</a>.</p>
 <h2 id="in-sql-as-in-postgresql">In SQL, as in PostgreSQL</h2>
 <p>A session or server given the extension <code>TextSearch()</code> has PostgreSQL's types and functions; the <code>dovy-db</code> server has it already.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table docs (
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table docs (
   id int primary key, title text, body text,
   tsv tsvector generated always as (to_tsvector('english', title || ' ' || body)) stored);
 create index docs_tsv on docs using gin (tsv);
@@ -205,7 +205,7 @@ order by rank desc limit 10;</code></pre></div>
 </ul>
 <h2 id="in-sql-ranked-by-bm25">In SQL, ranked by BM25</h2>
 <p>PostgreSQL's <code>ts_rank</code> does not know how rare a word is. An index of the method <code>search</code> ranks by BM25, over any number of columns:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create index posts_search on posts using search (title, body, lang)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create index posts_search on posts using search (title, body, lang)
   with (analyzer = english, title_boost = 2, lang_analyzer = keyword);
 
 -- a condition among others, with its score
@@ -227,7 +227,7 @@ select value, count from search_facets('posts_search', 'backup', 'lang', 5);</co
 <p>Other conditions of the <code>where</code> are applied to the rows the index finds. <code>search_match</code> is answered only by its index: once for a table in a query, and not under <code>or</code>; elsewhere it fails with <code>0A000</code>. <code>search</code> also reads the indexes made in Dovy with <code>createSearchIndex</code>.</p>
 <h2 id="with-vectors">With vectors</h2>
 <p><code>dovydb_hybrid</code> (<code>db/hybrid</code>) makes one ranking of a text query and a vector by reciprocal rank fusion: a document at place <code>r</code> of a list gets <code>weight / (60 + r)</code>, so scores of different kinds are never compared.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select p.title, h.score, h.text_rank, h.vector_rank
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select p.title, h.score, h.text_rank, h.vector_rank
 from hybrid_search('posts_search', 'hot backup', 'posts_vectors', '[0.1, 0.7, 0.2]', 10) h
 join posts p on p.id = h.id::int
 order by h.score desc;</code></pre></div>

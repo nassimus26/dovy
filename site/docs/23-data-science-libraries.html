@@ -151,7 +151,7 @@
 </details>
 <h2 id="installing-the-libraries">Installing the libraries</h2>
 <p>Each binding uses the library from the project's <code>[python-dependencies]</code> (12.11), which <code>dovy</code> installs into the project's own environment:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[python-dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[python-dependencies]
 numpy = "&gt;=2.0"
 pandas = "&gt;=2.2"
 polars = "&gt;=1.0"
@@ -187,7 +187,7 @@ fun main() {
         .collect()
     print(sizes.ok()?.col("size").toStrings())
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[30, 40]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">[30, 40]
 [[city: Paris, avg: 11, n: 5], [city: Lyon, avg: 8, n: 5], [city: Nice, avg: 20, n: 7]]
 [small, small, big]</code></pre></div>
 <p>pandas reads the same way: <code>df.filter(df.col("temp").gt(10.0) &amp; df.col("city").ne("Nice"))</code>, <code>df.groupBy(["city"]).agg(["temp": "mean", "sold": "sum"])</code>, <code>df.withColumn("revenue", df.col("sold") * 2.5)</code>, <code>df.query("sold &gt; 2")</code>, and <code>pandas.readCsv(path)</code>, which returns a <code>Result</code>.</p>

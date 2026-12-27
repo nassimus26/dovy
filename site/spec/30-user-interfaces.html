@@ -140,13 +140,15 @@
 <li><strong>Native where the platform is the product.</strong> What users expect from their system stays the system's…<details class="more"><summary>Read more</summary>
 <p>…text input methods, the clipboard, drag and drop, file and print dialogs, notifications, the menu bar on macOS, keyboard shortcuts (<code>Cmd</code> on Apple systems, <code>Ctrl</code> elsewhere), scrolling physics, accessibility and system settings such as dark mode, contrast, reduced motion and text size.</p>
 </details></li>
-</ul>
-<ul>
 <li><strong>Responsive by construction.</strong> Layout works from the space a component is given, not from the screen it runs on, so a component adapts wherever it is placed (<a href="#304-responsive-layout">30.4</a>).</li>
 <li><strong>Reactive state, fine-grained updates.</strong> A change redraws only what reads the changed state. There is no virtual tree diffed on every change.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Ahead of time, no interpreter.</strong> Components are ordinary Dovy functions compiled like any other code (<a href="23-targets-and-execution.html#231-execution-model-no-virtual-machine">23.1</a>); styles and layouts are values. Development builds reload changed functions into the running program (<a href="#308-tooling">30.8</a>).</li>
 <li><strong>Accessible by default.</strong> Every component carries semantics (role, label, value, state, actions), exposed to each platform's accessibility interface. A component without a label for assistive technology is a lint warning.</li>
 </ul>
+</details>
 <h2 id="302-components-and-state">30.2 Components and state</h2>
 <p>A component is a function marked <code>@View</code>. It describes what to show; Dovy-UI calls it again when the state it read changes.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
@@ -171,6 +173,9 @@ fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
 <p>A <code>task</code> runs on the UI fiber, between frames, unless it says otherwise (<code>task(on = Pool.Default) { }</code>); work that must not delay a frame leaves the UI fiber that way, and comes back through state.</p>
 </details></li>
 <li><strong>The UI thread.</strong> Components and their state run on one fiber pinned to the platform's UI thread. Other fibers change what the interface shows through shareable models or channels; the compiler's shareability checks (<a href="11-concurrency.html">11.5</a>) make a race with the interface a compile error.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Lists.</strong> <code>LazyColumn</code>, <code>LazyRow</code> and <code>LazyGrid</code> build only the items on screen, keyed by an identity the program gives, so a list of a million rows scrolls as fast as one of ten.</li>
 <li><strong>Ambient values.</strong> <code>ambient&lt;T&gt;()</code> reads a value provided by an enclosing component with <code>provide(value) { }</code>.<details class="more"><summary>Read more</summary>
 <p>A <code>@View</code> that reads an ambient without a default <em>requires</em> it: the requirement is part of its signature, inferred by the compiler and shown by the IDE; a caller either provides it or requires it in turn, and <code>ui.run</code>, <code>render { }</code> and <code>@Preview</code> must discharge every requirement.</p>
@@ -180,12 +185,14 @@ fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
 <p>Without one, the failing component alone is replaced, by a marked placeholder in development builds and by nothing in release builds; the rest of the window keeps working, and the error is logged with the component path and source line first.</p>
 </details></li>
 </ul>
+</details>
 <h3 id="identity">Identity</h3>
 <p>Everything that persists across a rebuild (state, focus, scroll positions, handles, overrides, saved state, live reload) belongs to an element's <strong>identity</strong>, and identity is defined once:</p>
 <ul>
 <li>An element's identity is the path of (call site, key) pairs from the window to it. The call site is a constant the compiler gives each component call in the source; the key is optional, given with <code>key = x</code> on any component call, or with <code>key(x) { }</code> around any block, not only in lazy lists.</li>
 <li>Two calls from the same call site under the same parent, as in a loop, are told apart by key. A loop that builds components without a key is a compile error, as it is for lazy lists.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Moves keep the element.</strong> Inside one identity scope (a <code>@View</code> body), an element whose key is found at another place after a rebuild is moved with its state, focus, scroll position, handles and overrides, not rebuilt.<details class="more"><summary>Read more</summary>
 <p>The arms of an <code>if</code>, a <code>match</code> or an <code>Adaptive</code> belong to one identity scope: a component called with the same type and the same key, or with no key the only call of that component in each arm, is the same element in every arm.</p>
@@ -193,6 +200,7 @@ fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
 </details></li>
 <li>Live reload matches state by the same identity, so adding a line above a <code>state(...)</code> does not move state to another component (30.8).</li>
 </ul>
+</details>
 <h3 id="how-a-change-updates-the-interface">How a change updates the interface</h3>
 <ul>
 <li><strong>Rerun with skip.</strong> The unit that runs again is the smallest enclosing <strong>scope</strong> that read the changed state: a <code>@View</code> body or a content lambda (<code>Row { ... }</code>).<details class="more"><summary>Read more</summary>
@@ -200,8 +208,6 @@ fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
 <p>No virtual tree is built or diffed.</p>
 </details></li>
 <li><strong>Reads in layout and drawing.</strong> State read only while laying out or drawing (inside <code>Modifier.offset { }</code>, <code>draw { }</code>, or an <code>animate</code> value) makes only that phase run again, with no rerun of any scope.</li>
-</ul>
-<ul>
 <li><strong>The frame's phases</strong>, in order: events (input, timers, model changes, finished tasks, and their handlers), rebuild, layout, <code>onLayout</code>, focus, semantics, drawing.<details class="more"><summary>Read more</summary>
 <p>Handle properties (<code>bounds</code>, <code>focused</code>, <code>visible</code>) are observable state: read in a body, they subscribe it.</p>
 <p>A state write or a handle action during rebuild is a compile error where the compiler sees it, and a diagnostic of the inspector and <code>ui.test</code> otherwise; they belong in handlers, effects, tasks and <code>onLayout</code>. <code>ui.find</code> during rebuild sees the last complete frame.</p>
@@ -266,10 +272,12 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
         }
     }
 }</code></pre></div>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Container queries, not screen queries.</strong> <code>Adaptive</code> reads the space its own parent gives, so the same component lays itself out in a phone screen, in a side panel of a desktop window, or in a split view, without knowing which.</li>
 <li><strong>Units that follow the user.</strong> Lengths are in density-independent <code>dp</code>, text in <code>sp</code>, which follows the system's text size; layouts are tested at 200% text size by <code>dovy test</code> (30.8).</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Device facts as state.</strong> Orientation, safe areas (notches, rounded corners, the keyboard), the pointer kind (touch, mouse, pen), hover, the text size and the window's size are state, read through the <code>Device</code> ambient (<code>device()</code>), so a change re-lays out only what reads it. Touch targets grow to 48 dp under touch.</li>
 <li><strong>Adaptive components.</strong> The standard components adapt by themselves: navigation (<code>NavigationSuite</code>) shows as a bottom bar, a rail or a drawer; dialogs become full-screen sheets on compact widths; menus become bottom sheets under touch; tables become lists of cards.</li>
 <li><strong>Right-to-left</strong> layouts mirror automatically from the locale (<a href="17-standard-library.html">17.6</a>).</li>
@@ -283,8 +291,6 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <p>…text input (<code>TextField</code>, <code>SecureField</code>, <code>TextArea</code>), actions (<code>Button</code>, <code>IconButton</code>, <code>Link</code>, <code>MenuButton</code>), choices (<code>Checkbox</code>, <code>Switch</code>, <code>RadioGroup</code>, <code>Select</code>, <code>Slider</code>, <code>Chip</code>, <code>DatePicker</code>), entries (<code>InputChip</code>), navigation (<code>Tabs</code>, <code>NavigationRail</code>, <code>NavigationBar</code>, <code>NavigationSuite</code>, the router), data (<code>DataTable</code>, lazy lists and grids), surfaces (<code>Card</code>, <code>Dialog</code>, popups, tooltips, toasts) and status (<code>ProgressBar</code>, <code>Spinner</code>, <code>Badge</code>, <code>Avatar</code>, <code>Icon</code>).</p>
 <p>Each carries its role, label and state for assistive technology, answers its platform's keys, and is a type for <code>byType&lt;T&gt;()</code> (30.10).</p>
 </details></li>
-</ul>
-<ul>
 <li><strong>Animation</strong> is declared on state: <code>animate(value, spec)</code> interpolates a change with springs or curves, at the display's refresh rate, and respects reduced motion.</li>
 </ul>
 <h2 id="306-platforms">30.6 Platforms</h2>
@@ -297,9 +303,8 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <tr><td>Android</td><td><code>SurfaceView</code> in an activity, built by the Gradle plugin (18.5)</td><td>Vulkan</td><td>Android accessibility</td></tr>
 <tr><td>Web (<code>wasm32-web</code>)</td><td>A <code>&lt;canvas&gt;</code> with a hidden DOM layer (30.7)</td><td>WebGPU, WebGL 2 fallback</td><td>ARIA through the DOM layer</td></tr>
 </table></div>
-<p>On Wayland the window draws at the compositor's scale, whole or fractional (wp-fractional-scale-v1, the frame shown at the window's size through wp-viewporter), and where the compositor draws no borders (GNOME), the window draws its own title bar…</p>
 <details class="deep"><summary>Read more</summary>
-<p>…its title and buttons to minimize, maximize and close, a press on the bar moving the window and a double press maximizing it (<code>Window.drawTitleBar</code>, whose <code>WindowAction</code>s the shell turns into the compositor's requests).</p>
+<p>On Wayland the window draws at the compositor's scale, whole or fractional (wp-fractional-scale-v1, the frame shown at the window's size through wp-viewporter), and where the compositor draws no borders (GNOME), the window draws its own title bar: its title and buttons to minimize, maximize and close, a press on the bar moving the window and a double press maximizing it (<code>Window.drawTitleBar</code>, whose <code>WindowAction</code>s the shell turns into the compositor's requests).</p>
 <p><code>Window.onCloseRequest</code> is asked when the person closes the window (its button, the menu, the system): <code>false</code> keeps it open, for a program that must finish or ask first and closes the window itself later.</p>
 <p><code>Window.minWidth</code> and <code>minHeight</code> are the smallest content the person may shrink it to (macOS, Linux).</p>
 <p><code>Modifier.pointer(shape)</code> gives the mouse pointer its shape over an element (<code>PointerShape</code>: the arrow, text, the two resizes), kept while a drag that began there lasts (macOS, Windows, X11; not yet on Wayland).</p>
@@ -310,11 +315,13 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 </details>
 <h2 id="307-the-web">30.7 The web</h2>
 <p>The web build is the <code>wasm32-web</code> target (<a href="23-targets-and-execution.html">23</a>): the application compiles to WebAssembly and draws into a canvas with WebGPU, through the same renderer as every other platform.</p>
-<details class="deep"><summary>Read more</summary>
+<details class="more"><summary>Read more</summary>
 <p>Because a canvas alone is invisible to assistive technology, to the browser's find and to text input, Dovy-UI keeps a <strong>semantic DOM layer</strong> over it: a tree of transparent, positioned HTML elements mirroring the semantics of what is on screen (roles, labels, links, headings), so screen readers, browser find, links that open in a new tab and keyboard navigation work; and real <code>&lt;input&gt;</code> and <code>&lt;textarea&gt;</code> elements under focused text fields, so input methods, autofill, spell checking and the mobile keyboard behave natively.</p>
 <p>Text in the semantic layer is selectable and copyable.</p>
 <p>The layer must not bring back the cost that rules out DOM rendering: each scroll container is one DOM element moved by a single transform per frame, semantic nodes are created and updated in one batched call per frame off the scroll path, and both budgets are gated: one call into JavaScript per frame while scrolling, and no more DOM nodes than the semantic nodes on screen plus a margin.</p>
+</details>
 <p>For pages that must be indexed by search engines or shown before the WebAssembly loads, <code>dovy build --target wasm32-web --prerender</code> runs the components at build time (or on the server, from the same code) and emits static HTML of the first frame, which the application takes over when it starts.</p>
+<details class="deep"><summary>Read more</summary>
 <p>The frame is drawn in a window of 1280 by 800, or of the size given (<code>--prerender=390x844</code>); the program is built for the building machine too, and run once for it.</p>
 <p>The page side is the package <code>uiweb</code> (<code>ui/shell-web</code>): its script draws the frames into the canvas, one changed box at a time, keeps the semantic DOM layer from the changes the program sends (elements put and removed, tree order, focus, title), and sends pointer, wheel, keys, text, composition, the page's size, density and pointer kind back as the toolkit's events.</p>
 <p><code>uiweb.run(title) { … }</code> shows the program: built for <code>wasm32-web</code>, in the page itself, the program calling the script and the script the program; built natively, on a server (<code>uiweb.serve</code>), one window per tab, over a WebSocket, with the same messages.</p>
@@ -338,8 +345,6 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <p><code>dovy run --watch --target T</code> runs a program of another system under the program that runs its tests there (19.12), Wine for Windows.</p>
 </details></li>
 <li><strong>Previews.</strong> A function marked <code>@Preview</code> renders in the IDE plugins (18.5) at chosen size classes, themes, text sizes and locales, side by side.</li>
-</ul>
-<ul>
 <li><strong>Tests.</strong> Component tests, run headlessly on the CPU rasterizer without the application, and application tests, which launch the real application on each platform and use it as a person would (<a href="#3012-testing-component-tests-and-application-tests">30.12</a>).</li>
 <li><strong>Inspector.</strong> <code>dovy dap</code> shows the component tree, each component's state, layout bounds and redraw counts, and the frame timeline.</li>
 </ul>
@@ -362,9 +367,6 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <p>Components with a composite role (<code>Role.Grid</code>, <code>Role.List</code>, <code>Role.Tree</code>, <code>Role.Toolbar</code>, <code>Role.Tabs</code>, <code>Role.RadioGroup</code>, <code>Role.Menu</code>) are <code>Tab.Single</code> by default, those from packages included, because the rule follows the declared role; leaving a grid of a million rows takes one Tab.</p>
 <p>Inside a grid cell that holds several controls, Enter goes into the cell and Escape comes back out; Home, End, Page Up, Page Down and type-ahead belong to the same structural navigation.</p>
 </details></li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
 <li><strong>Local numbering.</strong> A member of a group is a direct focus stop of it: a focusable component or a nested group, looking through components that are neither.<details class="more"><summary>Read more</summary>
 <p><code>Modifier.focusOrder(n)</code> may sit on any component, which then moves as a unit with its own inner order; the numbers are local to the group, never compared with numbers in other groups. Members without a number keep their source order after the numbered ones.</p>
 <p>Two members with the same number is a compile error when the numbers are constants and a diagnostic of the inspector and <code>ui.test</code> otherwise.</p>
@@ -377,6 +379,9 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <p>Each container kind implements one function, <code>navigate(from, direction)</code>, so a package's custom layout takes part by writing it and gets tree order if it does not.</p>
 <p>Geometry is used as the rule only inside <code>FocusGroup(directional = Directional.Spatial)</code>, chosen by the program, and then with fixed tie-breaks: overlap on the axis first, then distance, then tree order.</p>
 </details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Geometry checks the order, never sets it.</strong> Where named grid areas, <code>Adaptive</code> arms, a <code>Stack</code> or transforms make the source order visibly different from the reading order, <code>ui.test</code> (<code>toHaveFocusOrderMatchingLayout()</code>, and every audit) and the inspector report where the Tab order runs against the visual reading order by more than a tolerance, per size class and for right-to-left, and name the <code>FocusGroup</code> or <code>focusOrder</code> that fixes it.</li>
 <li><strong>Focus belongs to identity, not to an object.</strong> There is no focus node to create or dispose.<details class="more"><summary>Read more</summary>
 <p>Focus is held by a component's identity (its place in the tree, or its key in a lazy list), so it survives a redraw, a reordering of the list and a move between containers with the same key.</p>
@@ -430,9 +435,10 @@ test "login tab order" {
 </details>
 <h2 id="3010-direct-manipulation-of-any-element">30.10 Direct manipulation of any element</h2>
 <p>Any element can be found and acted on, in one line, from any code of the window, whoever wrote the element and whether or not it is built yet (built: laid out in the window's tree now; a lazy item off screen, a closed tab or another route is not built).</p>
-<details class="deep"><summary>Read more</summary>
+<details class="more"><summary>Read more</summary>
 <p>A declarative description stays the main way to build an interface, but a program is never forced to plan, before an element is built, every way it will ever act on it.</p>
 <p>That planning is what makes Flutter hard to work with: its tree is hidden behind <code>build()</code>, so each action on a widget needs a controller, a <code>GlobalKey</code> or a lifted piece of state prepared in advance, and acting on a widget that comes from a package means changing the package's code.</p>
+</details>
 <ul>
 <li><strong>Find.</strong> <code>ui.find(...)</code> returns a <code>Query</code>, by <code>byId</code> (a name given with <code>Modifier.id("save")</code>), <code>byRole</code>, <code>byLabel</code>, <code>byText</code>, <code>byType&lt;T&gt;()</code>, <code>byPart</code>, or a predicate, combined with <code>and</code>, <code>inside</code> and <code>near</code>; the same finders as the tests.<details class="more"><summary>Read more</summary>
 <p>A <code>Query</code> is lazy and evaluated again each time it is used; <code>.first()</code>, <code>.last()</code>, <code>.at(n)</code> and <code>.all()</code> resolve it to <code>Handle</code>s.</p>
@@ -446,6 +452,7 @@ test "login tab order" {
 <p>A closed tab, a collapsed section or another route is reached through what shows it (<code>router.go(...)</code>, <code>tabs.select(...)</code>), never by <code>find</code>.</p>
 </details></li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Into every package.</strong> Queries and handles reach through the whole tree of the window, into elements built by other packages, with no cooperation from their authors and no change to their code; a package cannot hide its elements from <code>ui.find</code>.<details class="more"><summary>Read more</summary>
 <p>Structure is found by semantics, not by a package's own types: what accessibility already requires (a role, a label, the rows and columns of a grid, the items of a list) is what queries read, so an element that fails the accessibility check of <code>ui.test</code> is the only kind that cannot be found this way.</p>
@@ -511,6 +518,10 @@ test "login tab order" {
 <tr><td>Focus</td><td>Order computed from geometry; explicit order holds only inside its group; focus jumps or is lost on rebuild</td><td><a href="#309-focus-and-the-keyboard">30.9</a>: tree order, local numbering in groups, structural arrow keys, focus held by identity, defined fallbacks</td><td>Compiler, <code>ui.test</code> <code>tabOrder()</code>, inspector</td></tr>
 <tr><td>Learning curve</td><td>Widgets, elements, render objects, <code>BuildContext</code>, keys, slivers, controllers and mixins all needed early</td><td>Three ideas carry an application: <code>@View</code> functions, state, and modifiers; nothing else is required until a program needs it</td><td>The tutorial path of <a href="../docs/19-user-interfaces.html">the guide</a></td></tr>
 <tr><td>Manipulating the interface</td><td>No way to find a widget and act on it; every action planned before the build with controllers and keys; a widget from a package can only be changed by changing the package</td><td>Any element found and acted on in one line, from anywhere, into every package, built or not (<a href="#3010-direct-manipulation-of-any-element">30.10</a>)</td><td>Runtime</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Area</th><th>The failure in Flutter</th><th>The rule in Dovy-UI</th><th>Kept by</th></tr>
 <tr><td>Nesting</td><td>Padding, alignment, size and decoration are wrapper widgets, so a few lines of design become deep trees</td><td>Padding, size, alignment, background, border, clip and transforms are modifiers or parameters of the component they style</td><td>API design</td></tr>
 <tr><td>Layout errors</td><td>"RenderFlex overflowed", "unbounded height", "Incorrect use of ParentDataWidget": found at run time, as a red screen</td><td>Child modifiers are typed by their parent (<code>weight</code> exists only in a <code>Row</code> or <code>Column</code>), so misuse does not compile<details class="more"><summary>Read more</summary><ul><li>an unbounded child in a scroll is a compile error where the types show it, and otherwise a diagnostic naming the component path and the fix, while the frame still draws (clipped, with a marker in development builds)</li></ul></details></td><td>Compiler, runtime diagnostics</td></tr>
 <tr><td>Measuring</td><td>Getting a widget's size needs keys and post-frame callbacks; intrinsic sizes are slow (<code>IntrinsicHeight</code>)</td><td><code>onLayout</code>, <code>handle.bounds</code> and <code>measure</code> in custom layouts; intrinsic sizes are cached with the layout</td><td>Runtime</td></tr>
@@ -541,7 +552,6 @@ test "login tab order" {
 <tr><td>Gestures and scrolling</td><td>Gesture-arena conflicts; nested scrolling through slivers and <code>NestedScrollView</code></td><td>One scroll model in which nested scrolls hand over to each other by default; collapsing headers are a parameter of <code>Scroll</code>; gesture priority is declared (<code>Modifier.gesturePriority</code>)</td><td>Runtime, <code>ui.test</code></td></tr>
 <tr><td>Animation</td><td><code>AnimationController</code>, <code>Tween</code>, <code>Ticker</code> and mixins for anything not implicit</td><td><code>animate(value, spec)</code> on state, and <code>Timeline</code> for sequences; nothing to dispose</td><td>Runtime</td></tr>
 </table></div>
-<details class="deep"><summary>Read more</summary>
 <p>The compiler's checks of this table, in detail:</p>
 <ul>
 <li><strong>Keys in loops.</strong> A component called by each turn of a <code>for</code> or <code>while</code> loop needs <code>key = ...</code> or a <code>key(...) { }</code> around it inside the loop.</li>
@@ -611,6 +621,9 @@ test "a new user signs up and sees the welcome screen" {
 <p>…system permission dialogs, notifications, the share sheet and file pickers, the back button and gesture, sending the application to the background and back, killing and restoring it, rotation, dark mode, text size, locale, the network going away, deep links, the clipboard and biometric prompts (simulated where the platform has a simulator).</p>
 <p>Flutter's <code>integration_test</code> runs inside the application and cannot touch any of these without another tool.</p>
 </details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Fakes or the real world.</strong> <code>launch(fakes = ...)</code> starts the application with the fakes of 19.7 (HTTP, clock, file system, database, network, environment) controlled from the test; without them it talks to whatever its configuration names, such as a staging server.<details class="more"><summary>Read more</summary>
 <p>A fake clock follows real time until the test calls <code>test.clock.pause()</code>, <code>advance(d)</code> or <code>set(...)</code>; <code>launch(paused = true)</code> holds the application before <code>main</code> until the test has set its fakes up.</p>
 </details></li>
@@ -631,6 +644,7 @@ test "a new user signs up and sees the welcome screen" {
 </details></li>
 <li><strong>Recorded from use.</strong> <code>dovy test --record</code> opens the application and writes the test as a person uses it, with semantic finders (<code>byLabel</code>, <code>byRole</code>), never screen positions, ready to add <code>expect</code> lines to.</li>
 </ul>
+</details>
 <h3 id="what-is-taken-from-flutters-test-apis">What is taken from Flutter's test APIs</h3>
 <p>Flutter's testing is the part of it worth keeping. Its APIs were studied (<code>flutter_test</code> with <code>WidgetTester</code>, its finders and matchers, <code>integration_test</code>, the older <code>flutter_driver</code>, golden files, the accessibility guidelines, and Patrol, the community tool that adds what <code>integration_test</code> lacks), and their good ideas are kept here, in one API for both kinds of test:</p>
 <div class="table"><table>
@@ -640,6 +654,10 @@ test "a new user signs up and sees the welcome screen" {
 <tr><td>Patrol's short finders, <code>$('Sign in').tap()</code></td><td><code>app("Sign in").click()</code>: a string finds by label, then by text</td></tr>
 <tr><td><code>findsOneWidget</code>, <code>findsNothing</code>, <code>findsNWidgets(n)</code>, <code>findsAtLeastNWidgets(n)</code></td><td><code>toFindOne()</code>, <code>toFindNone()</code>, <code>toFind(n)</code>, <code>toFindAtLeast(n)</code>, with the near misses listed on failure</td></tr>
 <tr><td><code>tap</code>, <code>longPress</code>, <code>enterText</code>, <code>drag</code>, <code>fling</code>, <code>scrollUntilVisible</code>, <code>ensureVisible</code></td><td><code>click</code>, <code>longPress</code>, <code>type</code>, <code>drag</code>, <code>fling</code>, <code>scrollIntoView</code> (done by every action first)</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>In Flutter</th><th>Kept in Dovy-UI as</th></tr>
 <tr><td><code>TestGesture</code> (pointer down, move, up), multi-touch</td><td><code>pointer.down</code>, <code>moveTo</code>, <code>up</code>; <code>touch.pinch</code>, <code>touch.rotate</code>, several fingers</td></tr>
 <tr><td><code>sendKeyEvent</code>, <code>simulateKeyDownEvent</code></td><td><code>keyboard.press(Mod + Key.S)</code>, <code>keyboard.type("...")</code>, with the platform's modifier</td></tr>
 <tr><td><code>pump()</code>, <code>pump(duration)</code>, <code>pumpAndSettle()</code></td><td>Waiting by default; for exact animation tests, <code>screen.frame()</code> and <code>screen.advance(300ms)</code> step the clock frame by frame; nothing waits for "settled"</td></tr>
@@ -656,6 +674,7 @@ test "a new user signs up and sees the welcome screen" {
 <tr><td>Firebase Test Lab and other device farms</td><td>A runner program per platform (19.12) that sends the build to a farm and passes the results back</td></tr>
 </table></div>
 <p><code>dovy test</code> runs component tests by default, <code>dovy test --app</code> the application tests, and <code>dovy test --all</code> both; reports are the same JUnit XML and TeamCity formats as the other tests (19.12).</p>
+</details>
 <h2 id="3013-memory">30.13 Memory</h2>
 <p>Direct access to every element (30.10), semantics that are always on (30.1) and application tests (30.12) must not make applications heavy.</p>
 <p>Flutter applications are: a widget tree, an element tree, a render tree and, when accessibility is on, a semantics tree, all objects on a traced heap, rebuilt and collected by a garbage collector that needs headroom above what is live.</p>

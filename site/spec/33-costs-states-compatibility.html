@@ -187,13 +187,13 @@
 <tr><td><code>grows with</code></td><td>Its size is not constant, and the report names what it grows with</td><td>A copy of the buffer: <code>data.count</code> elements</td></tr>
 </table></div>
 <p>Here <code>backup</code> still holds the list, so adding to <code>data</code> copies it first:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun append(record: Record) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun append(record: Record) {
     var data = loadRecords()
     let backup = data
     data.add(record)
     save(data, backup)
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy check --costs append
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy check --costs append
 append (store.dovy:12)
   13  loadRecords()      see loadRecords
   14  let backup = data  no copy: the buffer is now shared
@@ -264,7 +264,7 @@ append (store.dovy:12)
 </details>
 <h3 id="nocopy"><code>@NoCopy</code></h3>
 <p>Write <code>@NoCopy</code> on a function to have the compiler refuse any hidden copy of a buffer in it, or in anything it calls.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@NoCopy
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">@NoCopy
 fun normalize(samples: inout List&lt;f32&gt;, gain: f32) {
     for i in 0..&lt;samples.count {
         samples[i] = samples[i] * gain
@@ -295,7 +295,7 @@ fun normalize(samples: inout List&lt;f32&gt;, gain: f32) {
 </details>
 <h2 id="332-a-method-that-needs-a-live-object">33.2 A method that needs a live object</h2>
 <p>The author of a type marks with <code>@Live</code> the methods that need an object still in use. Calling one after the object was certainly closed is then a compile error.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class File : Closeable {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">class File : Closeable {
     @Live pub fun readAll(): Result&lt;Bytes&gt; { ... }
     @Live pub fun write(data: Bytes): Result&lt;Unit&gt; { ... }
     pub fun path(): Path { ... }
@@ -356,7 +356,7 @@ fun settle(tx: Tx): Result&lt;Unit&gt; {
 </details>
 <h2 id="333-a-test-and-an-action-in-two-steps">33.3 A test and an action in two steps</h2>
 <p>Testing a shared object and then changing it takes two steps, and another fiber can act between them. The compiler warns about it.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">shared class Account(pub(read) var balance: Int) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">shared class Account(pub(read) var balance: Int) {
     pub fun withdraw(n: Int) { balance -= n }
     pub fun withdrawIfCovered(n: Int): Bool {
         if balance &lt; n then return false
@@ -370,7 +370,7 @@ fun pay(account: Account, n: Int) {
         account.withdraw(n)
     }
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 3;
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 3;
   another fiber can change `account` between the two.
   do both in one method of `Account`, or hold its lock over both: locked(account) { ... }</code></pre></div>
 <p><strong>How to fix it:</strong> do both in one method of the class, hold the lock with <code>locked(account) { ... }</code>, or use an operation that does both at once, such as <code>putIfAbsent</code> or <code>pop</code>.</p>
@@ -396,7 +396,7 @@ fun pay(account: Account, n: Int) {
 </details>
 <h2 id="334-recorded-runs">33.4 Recorded runs</h2>
 <p>Record a run that fails, then replay it as often as you like, under the debugger. Your code does not change, and a run that is not recorded costs nothing extra.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy run --record              # writes app.dovytrace
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy run --record              # writes app.dovytrace
 $ dovy replay app.dovytrace      # runs the same build again, the same way</code></pre></div>
 <div class="table"><table>
 <tr><th></th><th>What happens</th></tr>
@@ -501,12 +501,12 @@ $ dovy replay app.dovytrace      # runs the same build again, the same way</code
 </details>
 <h2 id="335-compatibility-checked-by-the-compiler">33.5 Compatibility checked by the compiler</h2>
 <p><code>dovy check --compatibility TAG</code> compares your package with an earlier version and tells you whether the next one must be a major version.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">// 1.4.0
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">// 1.4.0
 pub type Port = Int where it in 1..65535
 
 // 1.5.0
 pub type Port = Int where it in 1024..65535</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy check --compatibility v1.4.0
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy check --compatibility v1.4.0
 breaking  net.Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
           a caller that passes 1 compiled and is now refused
 1 breaking change: the next version is 2.0.0</code></pre></div>

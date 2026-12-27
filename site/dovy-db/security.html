@@ -162,7 +162,7 @@ let db = Database.open("/data/shop", Options(encryption = Encryption([master])))
     [Column("id", ColumnType.Integer), Column("owner", ColumnType.Text, encrypted = Sealing.Deterministic), Column("pan", ColumnType.Text, encrypted = Sealing.Randomized)],
     encrypted = true)?
 let people = createCollection(catalog, t, "people", fields = [EncryptedField("ssn"), EncryptedField("contact.email", Sealing.Deterministic)])?</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table cards (id int, owner text encrypted deterministic, pan text encrypted) with (encrypted = true)</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table cards (id int, owner text encrypted deterministic, pan text encrypted) with (encrypted = true)</code></pre></div>
 <ul>
 <li><strong>Randomized</strong> sealing (the default) uses a fresh random nonce per value: equal values look different.</li>
 <li><strong>Deterministic</strong> sealing derives the nonce from the value with HMAC-SHA-256 under the field's key, so equal values seal identically and equality lookups, <code>in</code>, joins and unique indexes work, at the cost of revealing which values are equal.<details class="more"><summary>Read more</summary>

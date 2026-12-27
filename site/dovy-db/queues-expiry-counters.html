@@ -134,7 +134,7 @@
 <tr><td>Increments of one row queue on its lock</td><td>Increments are merged in memory and committed in groups</td><td>Works</td></tr>
 </table></div>
 <h2 id="rows-that-expire">Rows that expire</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table sessions (id text primary key, person text)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table sessions (id text primary key, person text)
   with (expire_after = '30 min');          -- since the row was last written
 
 create table offers (name text, until timestamptz)
@@ -196,7 +196,7 @@ c.add("views:42")?                    // returns at once; on disk within about 5
 c.addExact("credits:ada", 10)?        // returns once it is on disk
 c.addIn(tx, "orders", 1)?             // with the transaction's other writes, or not at all
 let n = c.value("views:42")?</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select counter_add('views:42', 1, false);   -- at once
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select counter_add('views:42', 1, false);   -- at once
 select counter_add('credits:ada', 10);      -- on disk when it answers
 select counter_get('views:42');
 select name, value from counters('views:');  -- those whose names start so</code></pre></div>
@@ -224,7 +224,7 @@ select name, value from counters('views:');  -- those whose names start so</code
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let node = cluster.join(ClusterConfig(name = "side-1", seeds = seeds, labels = databaseLabels(4, group = "side")))?</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">db.keepOn(QUEUE_KEYS.bytes(), after(QUEUE_KEYS.bytes()), "side")?       // every queue
 db.keepOn(COUNTER_KEYS.bytes(), after(COUNTER_KEYS.bytes()), "side")?   // every counter</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">alter table sessions set node_group = 'side';   -- a table and its indexes; '' brings them back</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">alter table sessions set node_group = 'side';   -- a table and its indexes; '' brings them back</code></pre></div>
 <p>The ranges move while they are in use. From then on repairs, rebalancing and draining place them only on nodes of <code>side</code>, and place nothing else there. Give the group three nodes, so that it survives the loss of one.</p>
 <div class="table"><table>
 <tr><th>When</th><th>Still works</th><th>Fails</th></tr>

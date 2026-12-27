@@ -166,7 +166,7 @@
 </ul>
 <h2 id="one-example">One example</h2>
 <p>This C program compiles without a warning. It writes outside its array: what happens next depends on what was stored there.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">int seats[4] = {1, 2, 3, 4};
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>c</em></div><pre><code class="code">int seats[4] = {1, 2, 3, 4};
 int seat = 7;
 seats[seat] = 0;            // a write outside the array</code></pre></div>
 <p>The same mistake in Dovy stops at the write. The list is unchanged, nothing else in memory was touched, and the caller decides what to do with the failure:</p>
@@ -214,7 +214,7 @@ fun deposits(): Int {
     let second = async { account.balance += 20 }
     ...
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: this may be null (its type is `Account?`)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: this may be null (its type is `Account?`)
 help: check it first (`if x != null`), or use `?.` or `??`
 error: `total` is read before it is assigned
 error: an `async` block can use only what is safe to share between fibers, and `account` is a `Account`

@@ -592,7 +592,7 @@ added: must be in the past or present
 shop: must be a host name
 origin: must be an IP address</div></div>
 <p>The compiler checks the constraints themselves. A constraint on a type it cannot check, a pattern that is not a regular expression, and bounds that no value can meet are errors at the annotation:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">value Wrong(
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">value Wrong(
     @Email pub age: Int,              // `@Email` is written on a `String`, not on `Int`
     @Pattern("[a-z") pub code: String,
     @Range(10..1) pub stars: Int,     // no value meets this `@Range`: its `min` is above its `max`
@@ -655,7 +655,7 @@ Booking(guest=Ada Lovelace, people=4, firstNight=9, lastNight=14, wishes=[sea vi
 Err(guest: length must be at least 3; people: must be at least 1; lastNight: must not be before the first night)
 Err($.lastNight: must not be before the first night)</div></div>
 <p>The compiler checks the constants it can see, so a mistake in code is found before the program runs:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Booking("Al", 2, 10, 12)          // this breaks a constraint of `Booking`: guest: length must be at least 3
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">Booking("Al", 2, 10, 12)          // this breaks a constraint of `Booking`: guest: length must be at least 3
 desk.booking.people = 12          // this breaks a constraint of `Booking`: people: must be at most 8
 desk.booking.lastNight = 20       // `lastNight` cannot change on its own: a rule of `Booking`'s `init` reads it</code></pre></div>
 <ul>
@@ -1048,9 +1048,9 @@ codes[]: must match `[A-Z]{3}` (pattern)
 </ul>
 <h3 id="phone-numbers-bank-accounts-and-national-identifiers">Phone numbers, bank accounts and national identifiers</h3>
 <p>What depends on a country changes when the country changes it, so it is in a package of its own, <code>validators</code>, and not in the language:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 validators = { path = "../dovy/packages/validators" }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import validators.{Iban, Phone, PostalCode, VatId}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import validators.{Iban, Phone, PostalCode, VatId}
 
 value Supplier(
     @Iban pub account: String,
@@ -1179,14 +1179,14 @@ Err(database_url: missing, and no source sets it)</div></div>
 </ul>
 <h3 id="checked-in-the-editor-and-at-build-time">Checked in the editor and at build time</h3>
 <p>Mark a configuration type <code>@Derive(Config)</code> and the compiler knows its settings. <code>dovy check</code>, <code>dovy build</code> and <code>dovy test</code> read every file of <code>config/</code> against them, and the language server shows the same problems in the editor as you type, completes keys and values (with each field's <code>///</code> documentation, type and default) and goes from a key to its field. With <code>config/app.toml</code> holding</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">port = 70000
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">port = 70000
 api-key = "plain"
 mode = "Fast"
 
 [pool]
 max-sise = 3</code></pre></div>
 <p><code>dovy check</code> stops on the mistakes before the program ever runs:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: must be at most 65535
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: must be at most 65535
  --&gt; config/app.toml:1:8
 warning: `api-key` is a secret (`@Hidden`), written here in plain text
 help: read it from the environment or a file: "${env:SHOP_API_KEY}" or "${file:/run/secrets/api-key}"
@@ -1211,7 +1211,7 @@ let features = flags.of&lt;Feature&gt;({ live.current.flags })
 if features.isOn(Feature.NewCheckout, user.id) {
     newCheckout()
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># config/app.toml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>config/app.toml</em></div><pre><code class="conf"># config/app.toml
 [flags]
 new-checkout = { on = true, percent = 10, users = ["ada"] }</code></pre></div>
 <p><code>ada</code> has the new checkout, and so does one user in ten of the others, always the same ones. Raise <code>percent</code> to 30 and those who had it keep it. A feature the file does not name is off. With <code>live.follow(scope)</code> the file is read again when it changes, and the flags follow; a file with a mistake in it changes nothing.</p>
@@ -1293,7 +1293,7 @@ a counter
 mail to bob from shop@example.org</div></div>
 <h2 id="aspects">Aspects</h2>
 <p>What Spring AOP does with <code>@Around</code> advice, Dovy does with an annotation whose <code>apply</code> wraps the function at compile time. <code>call.proceed()</code> runs the original, and code before and after it is the advice:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Audited on Function {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Audited on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call -&gt;
         log.info("enter ${target.qualifiedName}")
         let result = call.proceed()
@@ -1304,12 +1304,12 @@ mail to bob from shop@example.org</div></div>
 <p><code>@Transactional</code>, <code>@Cached</code>, <code>@Retry</code>, <code>@Timed</code> and <code>@Traced</code> are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.</p>
 <p>The block also reads <code>call.args</code>, calls the original with others (<code>call.proceedWith(args)</code>), and knows the object it is called on (<code>call.receiver</code>) and its type (<code>target.declaringType</code>). It wraps methods, static functions, extensions and generic functions alike.</p>
 <p>An annotation marked <code>@Switchable</code> can be turned off by the program's configuration, by profile. <code>@Cached</code> is one, so a developer sees fresh results while production keeps its cache:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># config/app.dev.toml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>config/app.dev.toml</em></div><pre><code class="conf"># config/app.dev.toml
 [annotations]
 "cache.Cached" = false</code></pre></div>
 <p>The switch is read when the program is compiled: a use that is off leaves nothing in the binary, and <code>dovy explain wrappers src/orders.dovy</code> shows it as off, with the file that did it. <code>dovy explain annotations</code> lists every switch of the project with its value in each profile, and the methods an annotation on their class leaves out. A test turns any wrapping annotation off, or replaces it, for a block of code (<a href="14-testing.html#turning-an-annotation-off-in-a-test">Testing</a>).</p>
 <p>Written on a whole class, or on an <code>extend</code> block, the same annotation wraps each of its public methods (<code>only</code>, <code>except</code>, and <code>@Unwrapped</code> to opt one out), and a composed annotation bundles several, as Spring's <code>@Service</code> does (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6, <em>Aspects</em></a>):</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Service = [Component, Transactional, Timed, Traced]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Service = [Component, Transactional, Timed, Traced]
 
 @Service
 class OrderService(repo: OrderRepository) { ... }</code></pre></div>

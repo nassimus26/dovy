@@ -153,7 +153,7 @@
 <p>Over the PostgreSQL wire protocol, <code>LISTEN channel</code>, <code>UNLISTEN channel</code> (or <code>*</code>) and <code>NOTIFY channel, 'payload'</code> work as in PostgreSQL in the simple query protocol: a notification sent inside a transaction block is sent when it commits and dropped when it rolls back, and a listening connection receives it (a <code>NotificationResponse</code>) between transactions, before its next ready message. Channel names are lowercased unless quoted.</p>
 <h2 id="subscribe-over-the-wire">SUBSCRIBE over the wire</h2>
 <p>A client of the PostgreSQL wire protocol follows a live query with <code>SUBSCRIBE</code>, in the simple query protocol and outside a transaction block:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">SUBSCRIBE (select id, state from jobs where state = 'ready');
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">SUBSCRIBE (select id, state from jobs where state = 'ready');
 SUBSCRIBE TO jobs UP TO 120;
 COPY (SUBSCRIBE (select id, state from jobs where state = 'ready')) TO STDOUT;</code></pre></div>
 <p>The answer is a <code>COPY</code> out in the text format, one line per row: the commit token, <code>1</code> for a row that comes in or <code>-1</code> for one that goes, then the row's columns.</p>

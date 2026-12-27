@@ -262,7 +262,7 @@ test "a wrong expectation, to see the report" {
     assert restockNeeded(4, 5) == 5
 }</code></pre></div>
 <p><code>dovy test</code> runs every test of the project, one per core, and reports each failure with the assertion, both sides and the line:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">FAIL test "a wrong expectation, to see the report" (src/stock/holds.dovy, 0 ms)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">FAIL test "a wrong expectation, to see the report" (src/stock/holds.dovy, 0 ms)
   assertion failed: restockNeeded(4, 5) == 5
     left:  6
     right: 5
@@ -303,14 +303,14 @@ test result: ok. 5 passed, 0 failed</div></div>
 <p><code>test.clock</code> is a <code>TestClock</code> already in place for the whole test, from the first time the test asks for it, so <code>let clock = test.clock</code> at the top does what <code>TestClock().run { }</code> does without the block; <code>test.realClock()</code> puts the real one back.</p>
 <p>A test that never asks keeps the real clock.</p>
 <p>With <code>import sql.{database, conflict}</code>, <code>test.database()</code> gives the test a database of its own, in memory, with the project's migrations applied, and <code>test.conflict(db)</code> makes the next write through it fail with a conflict, so the code that retries or reports it is tested:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "a lapsed hold frees the stock" {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">test "a lapsed hold frees the stock" {
     let clock = test.clock
     let db = test.database()
     // ... hold stock, then:
     clock.advance(16min)
 }</code></pre></div>
 <p><code>test.env</code> changes the environment the test sees: <code>set</code>, <code>remove</code> and <code>clear</code> hide the process's variables from <code>os.env</code>, configuration sources and the programs the test starts, for this test alone. <code>test.random(seed = 42)</code> makes the test's randomness repeat: <code>math.Random()</code> without a seed, <code>Uuid.v4()</code> and <code>Uuid.v7()</code> draw from one sequence started by the seed (and <code>crypto.random</code> too with <code>crypto = true</code>), so a test that fails fails the same way next time:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "the port comes from the environment" {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">test "the port comes from the environment" {
     test.env.set("PORT", "9090")
     test.random(seed = 42)
     assert loadSettings().port == 9090
@@ -318,7 +318,7 @@ test result: ok. 5 passed, 0 failed</div></div>
 <p>A test never reaches another machine by accident: connections and name lookups for anything but the test's own machine are refused unless <code>test.network.allow("host:port")</code> lets them through, and <code>test.network.refuse(...)</code> takes down one more, to test what happens when a service is gone.</p>
 <p><code>test.http.on(method, url)</code> answers HTTP requests in place of the server, for <code>http.send</code>, <code>http.Client</code> and the typed clients of <code>@HttpClient</code>, and <code>test.http.requests</code> lists what the code sent.</p>
 <p>With <code>import fs.{disk, realDisk}</code>, <code>test.disk</code> gives the test an empty disk in memory, so files it writes are its own:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "rates come from the provider" {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">test "rates come from the provider" {
     test.http.on("GET", "https://rates.example.com/eur").returns(200, "{\"usd\": 1.1}")
     test.disk.write("conf/app.toml", "currency = \"EUR\"\n")
     assert currentRate()? == 1.1
@@ -365,7 +365,7 @@ test "VAT on books" {
 }</code></pre></div>
 <p><code>--changed</code> asks Git which files have uncommitted changes, new files included, and runs the tests of the packages that can see them: a test runs when a changed file is in its package, or in a package its package imports, directly or through others. A change to anything else in the project, such as <code>dovy.toml</code> or a data file, runs every test; Markdown files and <code>target/</code> are left out. It needs the project to be in a Git repository.</p>
 <p><code>--watch</code> keeps the tests beside the work. It runs them, waits, and runs them again whenever a source file, <code>dovy.toml</code> or a file under <code>config/</code> or <code>migrations/</code> changes, with the options it was given:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy test --watch pricing
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy test --watch pricing
 
 test result: ok. 12 passed, 0 failed; 0.03 s
 [tests] passed; waiting for a change
@@ -377,7 +377,7 @@ test result: ok. 12 passed, 0 failed; 0.03 s
     assertSnapshot(render(invoice))
 }</code></pre></div>
 <p>The file is in <code>__snapshots__/</code>, beside the test. <code>dovy test --update-snapshots</code> writes it, you read it once and commit it. When the output changes, the test fails with the lines that differ:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">the value differs from the snapshot `src/__snapshots__/invoice_test.the_invoice_page.snap` (- stored, + now):
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">the value differs from the snapshot `src/__snapshots__/invoice_test.the_invoice_page.snap` (- stored, + now):
     &lt;h1&gt;Invoice 42&lt;/h1&gt;
   - &lt;p&gt;Total: 10.00&lt;/p&gt;
   + &lt;p&gt;Total: 12.00&lt;/p&gt;
@@ -393,7 +393,7 @@ test result: ok. 12 passed, 0 failed; 0.03 s
 /// assert withTax(0, percent = 20) == 0
 /// ```
 pub fun withTax(cents: Int, percent: Int): Int = cents + cents * percent / 100</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy test --doc
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy test --doc
 test result: ok. 1 passed, 0 failed, 5 filtered out</code></pre></div>
 <p>The example is named after what it documents (<code>doc: withTax</code>, then <code>doc: withTax #2</code> for a second one), so <code>dovy test "doc: withTax"</code> runs it alone.</p>
 <details class="more"><summary>Read more</summary>
@@ -434,7 +434,7 @@ test result: ok. 5 passed, 0 failed</div></div>
 <p>Mocks, spies and stubs generated by the compiler (<code>mock&lt;PaymentGateway&gt;()</code>), property tests, snapshot tests and benchmarks in <code>bench</code> blocks are specified in <a href="../spec/19-testing.html">chapter 19 of the specification</a> and arrive next. Until then, a small hand-written implementation of a trait is the fake: a test passes <code>FakeGateway()</code> where the code takes <code>any PaymentGateway</code>.</p>
 <h2 id="fluent-assertions">Fluent assertions</h2>
 <p><code>assert</code> checks one condition and shows the value of each part. For longer checks, <code>assertThat</code> reads as AssertJ does, with no import (<a href="../spec/19-testing.html#fluent-assertions-assertthat">spec 19.3</a>):</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">assertThat(order.lines).hasSize(3).extracting { it.sku }.containsExactly("A-1", "B-2", "C-3")
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">assertThat(order.lines).hasSize(3).extracting { it.sku }.containsExactly("A-1", "B-2", "C-3")
 assertThat(users).filteredOn { it.active }.allSatisfy { assertThat(it.email).endsWith("@example.com") }
 assertThat(saved).usingRecursiveComparison().ignoringFields("id", "customer.createdAt").withTolerance(0.001).isEqualTo(expected)
 assertThat { stock.take(3) }.failsWith("out of stock")
@@ -461,7 +461,7 @@ softly {
 </ul>
 <h2 id="turning-an-annotation-off-in-a-test">Turning an annotation off in a test</h2>
 <p>A test sometimes needs the plain function under <code>@Cached</code>, <code>@Retry</code> or a wrapping annotation of yours. <code>disabling</code> runs a block without it, and <code>replacing</code> puts another annotation in its place (<a href="../spec/13-annotations-and-comptime.html#changing-what-an-annotation-does">spec 13.6</a>):</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import cache.{Cached}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import cache.{Cached}
 
 annotation Failing on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call -&gt; fail("no connection") }
@@ -482,7 +482,7 @@ test "the page survives a failing service" {
 <p>Both return the value of their block, hold for the tasks the block starts and no other, and can be nested: the innermost decides. A replacement takes the arguments of the use for the parameters it shares with the annotation it replaces, by name and type. They work in tests only, and the program you ship has no trace of them. A service already running when the block starts keeps its annotations: start it inside the block.</p>
 <h2 id="testing-your-own-annotations">Testing your own annotations</h2>
 <p>An annotation is tested by compiling code that uses it, in a test block (<a href="../spec/13-annotations-and-comptime.html#testing-an-annotation">spec 13.9</a>). The compiler compiles the snippet while it checks the test, with the declarations of the test's package in scope, so the annotation's checks and the code it generates run as they would in a program:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "a nullable @Id is refused" {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">test "a nullable @Id is refused" {
     assertCompileError("""
         @Entity("users") value User(@Id id: Int?, name: String)
     """, contains = "cannot be nullable", at = "id")
@@ -502,7 +502,7 @@ test "an entity gets its table name" {
 </ul>
 <h2 id="performance-tests-and-benchmarks">Performance tests and benchmarks</h2>
 <p>Benchmarks and performance checks are tests like the others, with no harness to set up (<a href="../spec/19-testing.html#1914-performance-and-profiling-tests">spec 19.14</a>). Their numbers come from the runtime's own counters, so allocation counts are exact and the same in every build. <code>measure</code>, <code>consume</code> and the assertions come from the <code>perf</code> package:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
 
 test "the hot path does not allocate" {
     let xs = squares(100)
@@ -527,7 +527,7 @@ bench "making lists" {
     measure("1000 squares", runs = 50) { consume(squares(1000)) }
 }</code></pre></div>
 <p><code>dovy bench</code> builds the <code>bench</code> blocks in release mode and runs them one after the other; <code>dovy test</code> leaves them out. Each <code>measure</code> gives a row:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">bench "making lists" (src/main_test.dovy)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">bench "making lists" (src/main_test.dovy)
                 runs   median     mean  ± spread      p99  allocations/run  bytes/run
   100 squares    200   585 ns   597 ns     28 ns   710 ns               10       3712
   1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26120</code></pre></div>
@@ -542,7 +542,7 @@ bench "making lists" {
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy bench --save baseline      # writes target/bench/baseline.tsv
 dovy bench --compare baseline   # shows what changed
 dovy bench --check              # fails when something got worse</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">against `baseline`
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">against `baseline`
                               before    after   change
   making lists: 100 squares   585 ns   702 ns   +20.0%  slower
   making lists: 1000 squares  1.34 µs  1.33 µs   -0.7%  same</code></pre></div>

@@ -414,7 +414,7 @@ false
     await producer
     print(total)
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">failure: deadlock: every fiber is waiting, and nothing can wake one</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">failure: deadlock: every fiber is waiting, and nothing can wake one</code></pre></div>
 <p>The rules that avoid it:</p>
 <ul>
 <li>Exactly one place closes a channel: the producer when there is one, or the task that awaits all producers when there are several.</li>

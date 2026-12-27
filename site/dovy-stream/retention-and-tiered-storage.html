@@ -132,7 +132,7 @@
 <tr><td><code>min.compaction.lag.ms</code></td><td>Batches younger than this are not cleaned (0)</td></tr>
 <tr><td><code>delete.retention.ms</code></td><td>How long a tombstone stays once written, so slow consumers still see the delete (one day)</td></tr>
 </table></div>
-<p>How the cleaner works (<code>stream/broker/src/compact.dovy</code>), as often as retention is checked:</p>
+<p>How the cleaner works, as often as retention is checked:</p>
 <ul>
 <li>It looks at the batches below the last stable offset (so no open transaction is cleaned), finds the newest offset of each key among them, and rewrites each batch with only the records that are still the newest of their key.<details class="more"><summary>Read more</summary>
 <p>A rewritten batch keeps its base offset, its last offset, its timestamps and its producer, so offsets never move: consumers see gaps, as with Kafka. A batch left empty is deleted.</p>

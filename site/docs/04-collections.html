@@ -152,7 +152,7 @@ let sessions = ConcurrentMap&lt;String, Int&gt;()   // thread-safe: shared, chan
 <p>In the source, each thread-safe collection has its own file (<code>std/sync/concurrent_map.dovy</code>, <code>std/sync/spsc_queue.dovy</code>, ...), and the plain ones are grouped by family (<code>std/collections/sorted.dovy</code> holds <code>SortedMap</code>, <code>SortedSet</code>, <code>SortedMultiMap</code> and <code>SortedMultiSet</code>). Only the package name appears in an <code>import</code>, so the files can move without changing a program.</p>
 <h2 id="3-the-trait-tree">3. The trait tree</h2>
 <p>Each kind of collection (lists, sets, maps, queues) has a <strong>read-only</strong> trait and a <strong>mutable</strong> trait under it. The thread-safe collections implement the same traits, and thread-safe maps add one more:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Iterable&lt;T&gt;                          for x in c
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>text</em></div><pre><code class="plain">Iterable&lt;T&gt;                          for x in c
 └── Collection&lt;T&gt;                    count, isEmpty
     │
     │   READ-ONLY                    MUTABLE (adds)                          THREAD-SAFE (adds)

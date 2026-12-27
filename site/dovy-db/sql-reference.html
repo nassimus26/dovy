@@ -127,7 +127,7 @@
 <p class="hero-lead">Dovy-DB speaks a subset of PostgreSQL's SQL, through <code>Session(db).execute(sql, params)</code> when embedded and through the PostgreSQL wire protocol when run as a server. Unquoted names are case-insensitive; <code>"Quoted"</code> names keep their case. Parameters are written <code>$1</code>, <code>$2</code>, ...</p>
 </header>
 <h2 id="statements">Statements</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table t (c type [column constraint ...], ... [, table constraint ...])
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table t (c type [column constraint ...], ... [, table constraint ...])
   [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, fillfactor = n, ...])]
 alter table t set storage = rows | columns
 alter table t set history = on | off

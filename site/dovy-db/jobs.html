@@ -154,7 +154,7 @@ fun main(): Result&lt;Unit&gt; {
 <p>The order and its email are saved together or not at all. <code>Workers.run</code> serves every queue a <code>@Job</code> of the program names, until <code>stop()</code> is called from another fiber. Run it in the program that adds the jobs, or, on a <a href="clusters.html">cluster</a>, in as many programs as you like. A database directory is for one program at a time; a second one is refused.</p>
 <p>The packages are <code>dovydb_jobs</code> (<code>db/jobs</code>) and <code>jobs</code> (<code>packages/jobs</code>).</p>
 <p><a href="https://github.com/nassimus26/dovy/blob/main/db/examples/jobs/src/main.dovy">db/examples/jobs</a> is a whole program: an order saved with its jobs, a mail that fails once and is sent on its second try, points given exactly once, sessions that expire and a counter. <code>dovy run</code> in its folder ends with:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">mail to ada@example.com, attempt 2: Your order
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">mail to ada@example.com, attempt 2: Your order
 jobs done: 2, failed attempts: 1
 points of ada: 25
 sessions: 1, then 0
@@ -206,7 +206,7 @@ workers.run()</code></pre></div>
 <p>During an upgrade, old and new programs run side by side. A worker that meets a job whose function it does not have puts it back for 5 seconds, without counting the attempt, so a newer one takes it. Renaming a job's function changes its name in the queue: keep the old function until its jobs are gone.</p>
 <h2 id="from-sql">From SQL</h2>
 <p>Programs in other languages use the same queues over PostgreSQL's protocol. Each step is a table function, and runs in the statement's transaction, so a job added in a <code>begin</code> block exists only if it commits:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">begin;
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">begin;
 insert into orders values (42, 'ada@example.com');
 select id from queue_add('mail', 'sendMail', '{"to":"ada@example.com"}');
 commit;

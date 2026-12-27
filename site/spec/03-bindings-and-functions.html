@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>3. Bindings and functions · Dovy specification</title>
-<meta name="description" content="Everything in this chapter is Locked.">
+<meta name="description" content="Variables with let and var, constants, functions and their arguments, lambdas, and where a program starts.">
 <link rel="canonical" href="https://dovy.cc/spec/03-bindings-and-functions.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/03-bindings-and-functions.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="3. Bindings and functions · Dovy specification">
-<meta property="og:description" content="Everything in this chapter is Locked.">
+<meta property="og:description" content="Variables with let and var, constants, functions and their arguments, lambdas, and where a program starts.">
 <meta property="og:url" content="https://dovy.cc/spec/03-bindings-and-functions.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "3. Bindings and functions",
-  "description": "Everything in this chapter is Locked.",
+  "description": "Variables with let and var, constants, functions and their arguments, lambdas, and where a program starts.",
   "url": "https://dovy.cc/spec/03-bindings-and-functions.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -132,7 +132,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>3. Bindings and functions</h1>
-<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>.</p>
+<p class="hero-lead">Variables with <code>let</code> and <code>var</code>, constants, functions and their arguments, lambdas, and where a program starts.</p>
 </header>
 <h2 id="31-local-bindings">3.1 Local bindings</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let name = "Ada"                 // immutable
@@ -147,10 +147,11 @@ let _ = compute()                // discard the result on purpose</code></pre></
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let label: String
 if score &gt; 90 { label = "A" } else { label = "B" }</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>Such a <code>let</code> has a written type.<details class="more"><summary>Read more</summary>
 <p>Every read must follow an assignment on every path that reaches it, and no path may assign it twice: an assignment in a loop is allowed only when the loop is left (<code>break</code>, <code>return</code>) before its next turn, and a lambda or an <code>async</code> block cannot assign it, though it may read it once it is assigned.</p>
-<p>A path that leaves the scope without assigning it is fine. A <code>var</code> always has a starting value. Status: implemented (<code>run/deferred_let.dovy</code>).</p>
+<p>A path that leaves the scope without assigning it is fine. A <code>var</code> always has a starting value.</p>
 </details></li>
 </ul>
 <ul>
@@ -158,6 +159,7 @@ if score &gt; 90 { label = "A" } else { label = "B" }</code></pre></div>
 <li>A binding may shadow one from an outer scope. Declaring the same name twice in one scope is an error.</li>
 <li>An unused binding is a warning. Prefix the name with <code>_</code> to silence it.</li>
 </ul>
+</details>
 <h2 id="32-constants-and-top-level-bindings">3.2 Constants and top-level bindings</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const MAX_RETRIES = 3
 const DEFAULT_TIMEOUT = 30s
@@ -165,18 +167,23 @@ const PRIMES = [2, 3, 5, 7, 11]
 
 lazy let config = loadConfig()   // top-level: computed once, on first use</code></pre></div>
 <ul>
+<li><code>const</code> is computed when the program is compiled.</li>
+<li><code>lazy let</code> is computed once, the first time it is used, safely from any fiber.</li>
+<li>There is no global <code>var</code>. Put state that changes in a <code>shared class</code> or an <code>Atomic</code>.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><code>const</code> is evaluated by the compiler. Its initializer may call any function that can run at compile time (<a href="13-annotations-and-comptime.html">chapter 13</a>).</li>
 <li>A top-level binding computed at run time is written <code>lazy let</code>. It is initialized on first use, exactly once, safely from any fiber. Its type must be shareable between fibers: a value type or a <code>shared class</code>. A plain top-level <code>let</code> is an error whose fix-it offers <code>const</code> or <code>lazy let</code>.</li>
 <li>The word is required because run-time global initialization is where hidden costs and hidden order live: the first request that touches <code>config</code> pays for loading it, and a failure in <code>loadConfig</code> surfaces wherever that first use happens to be.<details class="more"><summary>Read more</summary>
 <p><code>lazy</code> puts that fact at the declaration, with the same meaning it has on a field (<a href="04-type-members.html#body-fields">4.1</a>). A failure in the initializer fails the first use, and every later use fails with the same message; it is never retried.</p>
 </details></li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
 <li>There is no top-level <code>var</code>. Global mutable state is a <code>shared class</code> instance or an <code>Atomic&lt;T&gt;</code> held in a top-level <code>lazy let</code>, so every access is synchronized by construction.</li>
 <li>Fibers that read a <code>lazy let</code> while another computes it wait for it. An initializer that reads its own binding, directly or through another <code>lazy let</code>, fails at run time naming it. Values still held when <code>main</code> returns are released then, so their <code>close()</code> runs.</li>
-<li>Status: <code>const</code> and <code>lazy let</code> are implemented. A cycle between <code>lazy let</code>s is found at run time, not yet at compile time; reading one while holding an object's lock is not yet counted as a possible park by the lock proofs of 11.6.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: <code>const</code> and <code>lazy let</code> are implemented. A cycle between <code>lazy let</code>s is found at run time, not yet at compile time; reading one while holding an object's lock is not yet counted as a possible park by the lock proofs of 11.6.</p>
 </details>
 <h2 id="33-functions">3.3 Functions</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64): f64 {
@@ -196,7 +203,7 @@ fun log(message: String) {                               // returns Unit
 <li>Recursion is allowed. Tail calls are optimized in release builds but not guaranteed.</li>
 </ul>
 <h2 id="34-parameters-and-arguments">3.4 Parameters and arguments</h2>
-<h3 id="how-arguments-are-passed-locked">How arguments are passed *(Locked)*</h3>
+<h3 id="how-arguments-are-passed-locked">How arguments are passed</h3>
 <p>What a function receives depends only on the parameter's type and on <code>inout</code>, never on size, and never on what the compiler can prove:</p>
 <div class="table"><table>
 <tr><th>Parameter</th><th>The function receives</th><th>Can the function change the caller's data?</th><th>Call site</th></tr>
@@ -204,6 +211,7 @@ fun log(message: String) {                               // returns Unit
 <tr><td>A class</td><td>The reference: the same object as the caller's</td><td>Yes, through the object's <code>var</code> fields, as every holder of the reference can</td><td><code>f(obj)</code></td></tr>
 <tr><td><code>inout</code> of any type</td><td>The caller's variable itself</td><td>Yes. Every change is visible to the caller</td><td><code>f(&amp;x)</code></td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(x: Int, y: Int)
 class Counter(pub var n: Int)
 
@@ -225,7 +233,6 @@ fun main() {
     reset(&amp;origin)                 // origin is (0, 0): `&amp;` says so at the call
     print("${moved.x} ${counter.n} ${origin.x}")   // 11 1 0
 }</code></pre></div>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>A value argument is always a copy, as far as any program can observe.</strong> A value parameter is immutable inside the function, like a <code>let</code>.<details class="more"><summary>Read more</summary>
 <p>The compiler may avoid the physical copy, by passing a pointer to the caller's storage or by sharing a copy-on-write buffer (<a href="10-memory.html#103-copies">10.3</a>), but only when no program can tell the difference: it passes a pointer only when the caller's storage cannot change for the duration of the call.</p>
@@ -248,9 +255,11 @@ connect(host = "db", tls = false)</code></pre></div>
 <li>Any parameter may be passed by name.</li>
 <li>Positional arguments come first. After the first named argument, the rest are named.</li>
 <li>A default value is an expression evaluated at each call. It may refer to earlier parameters.</li>
-<li>Status: implemented. A default that names an earlier parameter gets the values of the earlier arguments, each computed once and in order before it (<code>run/default_earlier.dovy</code>), in both compilers. A default does not yet read the fields of <code>self</code>.</li>
 </ul>
 <p>This replaces builders and most overloads.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: implemented. A default that names an earlier parameter gets the values of the earlier arguments, each computed once and in order before it, in both compilers. A default does not yet read the fields of <code>self</code>.</p>
+</details>
 <h3 id="variable-arguments">Variable arguments</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun sum(numbers: Int...): Int = numbers.sum()
 
@@ -260,8 +269,10 @@ sum(...list)            // spread a list</code></pre></div>
 <ul>
 <li>With no arguments it is the empty list. A variadic parameter has no default value and cannot be <code>inout</code>.</li>
 <li><code>...list</code> spreads a list among the arguments, alone or mixed with single values: <code>sum(1, ...rest, 9)</code>. Passed by name, it takes the list itself: <code>sum(numbers = list)</code>.</li>
-<li>Status: implemented.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: implemented.</p>
+</details>
 <h3 id="inout-parameters"><code>inout</code> parameters</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun normalize(p: inout Point) {
     let len = p.length
@@ -271,7 +282,10 @@ sum(...list)            // spread a list</code></pre></div>
 
 var v = Point(3, 4)
 normalize(&amp;v)</code></pre></div>
-<p>An <code>inout</code> parameter lets a function mutate the caller's value. The call site marks it with <code>&amp;</code>, so mutation is always visible where it happens. The argument must be a <code>var</code>, a <code>var</code> field reached through one, an element of a collection held in one, or a <code>var</code> field of a class.</p>
+<p><code>inout</code> lets a function change the caller's variable. The call shows it with <code>&amp;</code>, so you always see where a change can happen. While the function runs, nothing else can touch that variable: <code>swap(&amp;a, &amp;a)</code> is refused.</p>
+<details class="deep"><summary>Read more</summary>
+<p>An <code>inout</code> parameter lets a function mutate the caller's value. The call site marks it with <code>&amp;</code>, so mutation is always visible where it happens.</p>
+<p>The argument must be a <code>var</code>, a <code>var</code> field reached through one, an element of a collection held in one, or a <code>var</code> field of a class.</p>
 <p><strong>Exclusive access.</strong> For the whole duration of the call, the <code>inout</code> argument is reachable only through the parameter. Nothing else may read or write the same storage until the call returns:</p>
 <ul>
 <li>The same storage cannot be passed to two <code>inout</code> parameters of one call, and cannot be passed both <code>inout</code> and as another argument of that call that is evaluated later: <code>swap(&amp;a, &amp;a)</code> and <code>swap(&amp;list[i], &amp;list[j])</code> with possibly equal indices are rejected. <code>list.swap(i, j)</code> is the method for the second.</li>
@@ -281,9 +295,10 @@ normalize(&amp;v)</code></pre></div>
 <p>Release builds remove the check wherever the compiler proves that no other path exists.</p>
 </details></li>
 </ul>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> a <code>var</code> and its value fields are passed by pointer.</p>
-<p>An element of a collection (<code>&amp;xs[i]</code>, <code>&amp;ps[i].x</code> on a value element) and a <code>var</code> field of a class (<code>&amp;account.balance</code>) are copied into a temporary that is passed, then stored back when the call returns, with the index computed once; two elements of one collection in one call are refused, and <code>list.swap(i, j)</code> exchanges them (<code>run/inout_places.dovy</code>, <code>errors/inout_places.dovy</code>).</p>
+<p>An element of a collection (<code>&amp;xs[i]</code>, <code>&amp;ps[i].x</code> on a value element) and a <code>var</code> field of a class (<code>&amp;account.balance</code>) are copied into a temporary that is passed, then stored back when the call returns, with the index computed once; two elements of one collection in one call are refused, and <code>list.swap(i, j)</code> exchanges them.</p>
 <p>Not yet: the run-time check of a second access to a class field while it is passed <code>inout</code>, in both compilers.</p>
 <p>This is what lets the compiler pass an <code>inout</code> argument as a plain pointer, keep it in a register and reorder its loads and stores, and it is why an <code>inout</code> parameter can never observe a change it did not make.</p>
 </details>
@@ -293,16 +308,20 @@ normalize(&amp;v)</code></pre></div>
 }
 
 debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug logging is on</code></pre></div>
-<p>A <code>lazy</code> parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call. This is how <code>require</code>, <code>assert</code> messages, <code>??</code>-like helpers and the logging functions avoid work that is not needed. A <code>lazy</code> parameter cannot be <code>inout</code> or variadic.</p>
+<p>A <code>lazy</code> argument is computed only if the function reads it, and at most once. Logging and <code>require</code> use it to avoid building a message nobody reads.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A <code>lazy</code> parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call.</p>
+<p>This is how <code>require</code>, <code>assert</code> messages, <code>??</code>-like helpers and the logging functions avoid work that is not needed. A <code>lazy</code> parameter cannot be <code>inout</code> or variadic.</p>
 <p>This is the one place where a call does not show how an argument is treated, while <code>inout</code> shows itself with <code>&amp;</code>. The difference is deliberate. An <code>inout</code> argument lets the callee change the caller's variable, so the caller must see it.</p>
-<details class="more"><summary>Read more</summary>
 <p>A <code>lazy</code> argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says <code>lazy</code>, and the editor and the generated documentation show it.</p>
 <p>The wording of principle 3 was narrowed to this case (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decision of 2026-12-27</a>).</p>
-</details>
 <ul>
 <li>The argument may be passed on to another <code>lazy</code> parameter, which stays unevaluated, and a lambda may keep the parameter and read it later. A <code>lazy</code> parameter has no default value.</li>
-<li>Status: implemented. The call allocates the argument's closure and its cache; removing that allocation when the callee does not let the parameter escape is a later optimization.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: implemented. The call allocates the argument's closure and its cache; removing that allocation when the callee does not let the parameter escape is a later optimization.</p>
+</details>
 <h3 id="function-typed-parameters-and-trailing-lambdas">Function-typed parameters and trailing lambdas</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun retry&lt;T&gt;(times: Int, delay: Duration = 1s, action: () -&gt; T): T
 
@@ -319,16 +338,19 @@ users.filter { it.active }                       // `it` is the single implicit 
 users.sortedBy { u -&gt; u.name }
 orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
 <ul>
-<li>A lambda is <code>{ parameters -&gt; body }</code>. Parameter types are inferred when the expected type is known.</li>
-<li>A lambda with one parameter may omit it and use <code>it</code>.</li>
-<li><code>{ ... }</code> without <code>-&gt;</code> is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding, a <code>return</code>. Anywhere else it is a block, evaluated on the spot (<a href="07-expressions.html#71-everything-useful-is-an-expression">7.1</a>). <code>{ -&gt; body }</code> is a lambda without parameters anywhere: <code>let tick = { -&gt; count += 1 }</code>.</li>
-<li>A parameter may be a pattern: <code>map.forEach { (key, value) -&gt; ... }</code>, <code>points.map { Point(x, y) -&gt; x + y }</code>. The pattern must always match, as in a <code>let</code> (3.1), and its type comes from the function type expected there. Status: implemented (<code>run/function_values.dovy</code>).</li>
+<li><code>{ x -&gt; x + 1 }</code> is a lambda. With one parameter, you may leave it out and use <code>it</code>.</li>
+<li>A parameter can be taken apart: <code>map.forEach { (key, value) -&gt; ... }</code>.</li>
+<li><code>{ -&gt; ... }</code> is a lambda without parameters.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
+<li>A lambda is <code>{ parameters -&gt; body }</code>. Parameter types are inferred when the expected type is known.</li>
+<li>A lambda with one parameter may omit it and use <code>it</code>.</li>
+<li><code>{ ... }</code> without <code>-&gt;</code> is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding, a <code>return</code>. Anywhere else it is a block, evaluated on the spot (<a href="07-expressions.html#71-everything-useful-is-an-expression">7.1</a>). <code>{ -&gt; body }</code> is a lambda without parameters anywhere: <code>let tick = { -&gt; count += 1 }</code>.</li>
+<li>A parameter may be a pattern: <code>map.forEach { (key, value) -&gt; ... }</code>, <code>points.map { Point(x, y) -&gt; x + y }</code>. The pattern must always match, as in a <code>let</code> (3.1), and its type comes from the function type expected there.</li>
 <li>A top-level function is a value where its name is used without a call: <code>xs.map(twice)</code>, <code>let f = add</code>. It is the lambda that calls it, <code>{ a, b -&gt; add(a, b) }</code>, of the function's type.<details class="more"><summary>Read more</summary>
-<p>A generic function, or one with an <code>inout</code>, lazy or variadic parameter, is used through a lambda that says how to call it; using it as a value is a compile error that shows the lambda. Status: implemented.</p>
-<p><code>print</code> and the conversions (<code>f64</code>, <code>Int</code>, <code>Char</code>, ...) are values too, where the context gives the parameter's type: <code>names.forEach(print)</code>, <code>counts.map(f64)</code>. <code>require</code>, <code>fail</code> and <code>waitUntil</code> are used only in calls. Status: implemented (<code>run/function_values.dovy</code>).</p>
+<p>A generic function, or one with an <code>inout</code>, lazy or variadic parameter, is used through a lambda that says how to call it; using it as a value is a compile error that shows the lambda.</p>
+<p><code>print</code> and the conversions (<code>f64</code>, <code>Int</code>, <code>Char</code>, ...) are values too, where the context gives the parameter's type: <code>names.forEach(print)</code>, <code>counts.map(f64)</code>. <code>require</code>, <code>fail</code> and <code>waitUntil</code> are used only in calls.</p>
 </details></li>
 <li>The value of a lambda is its last expression.</li>
 <li><code>return</code> inside a lambda returns from the lambda, not from the enclosing function.</li>
@@ -336,7 +358,7 @@ orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
 </ul>
 </details>
 <h2 id="37-closures">3.7 Closures</h2>
-<p>A lambda or local function may use bindings from the enclosing scope.</p>
+<p>A lambda or a local function can use the variables around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun report(prices: List&lt;Int&gt;, tax: Int) {
     fun withTax(p: Int): Int = p + p * tax / 100
     fun line(label: String, p: Int) {
@@ -345,15 +367,17 @@ orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
     line("first", prices[0])
     print(prices.map(withTax))
 }</code></pre></div>
+<p>A local function is declared with <code>fun</code> inside another one. If it must call itself, declare it at the top level of the file.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A lambda or local function may use bindings from the enclosing scope.</p>
 <ul>
 <li>A local function is declared with <code>fun</code> inside a body.<details class="more"><summary>Read more</summary>
 <p>It is a <code>let</code> of a lambda with the written parameter and return types: it is in scope from the next statement to the end of the block, it captures like a lambda, and its name alone is its function value.</p>
 <p>Without a return type, a block body returns <code>Unit</code> and an <code>= expr</code> body has the type of the expression, as at the top level (3.3).</p>
 </details></li>
 <li>A local function's parameters are plain and typed: no default value, <code>inout</code>, lazy or variadic parameter, and no type parameters, receiver, modifiers or annotations. Each is a compile error that says to declare the function at the top level.</li>
-<li>A local function cannot call itself, since a closure that holds itself would keep itself alive: a recursive helper is declared at the top level of the file. Status: implemented (<code>run/local_functions.dovy</code>).</li>
+<li>A local function cannot call itself, since a closure that holds itself would keep itself alive: a recursive helper is declared at the top level of the file.</li>
 </ul>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li>A captured <code>let</code> is captured by value: a copy for value types, the reference for classes.</li>
 <li>A captured <code>var</code> is shared with the enclosing scope, so a <code>forEach { sum += it.price }</code> can add to a <code>var sum</code> declared before it (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q18">Q18</a>). The compiler places the variable on the heap only if the closure outlives the scope.</li>
@@ -362,17 +386,18 @@ orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
 </ul>
 </details>
 <h2 id="38-extension-functions">3.8 Extension functions</h2>
+<p>An extension adds a method to a type you did not write.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun String.shout() = upper() + "!"
 fun List&lt;T&gt;.second&lt;T&gt;(): T? = self?[1]
 
 "hello".shout()</code></pre></div>
+<p>Inside, <code>self</code> is the value it is called on. It sees only the public members of the type, and it never replaces a method the type already has.</p>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>Type parameters follow the function's name, as on every generic function, and may be used in the receiver type before it: <code>fun List&lt;T&gt;.second&lt;T&gt;()</code>.</li>
 <li>An extension function adds a method to an existing type without modifying it. Inside, <code>self</code> is the receiver and its visible members are in scope.</li>
 <li>It is resolved statically from the declared type of the receiver. It cannot be overridden and it cannot access private members.</li>
 <li>A member of the type always wins over an extension of the same name, so declaring an extension on a type that already has a member of that name is an error, not dead code.</li>
-</ul>
-<ul>
 <li>An extension is visible where it is imported, like any other function. Without <code>pub</code> or <code>internal</code> it is visible in its own file only.</li>
 <li>A trait is not a receiver type. An extension for every type that implements a trait takes a bounded receiver: <code>fun T.report&lt;T: Shape&gt;() = "$name: ${area()}"</code>.</li>
 <li>When several extensions of one name apply, the most specific receiver wins: <code>Int</code> over <code>T</code>, <code>String</code> over <code>String?</code>. A tie is an error at the call that names both. A non-null receiver is accepted by an extension on <code>T?</code>.</li>
@@ -381,6 +406,7 @@ fun List&lt;T&gt;.second&lt;T&gt;(): T? = self?[1]
 <p>Two extensions on every type are in the prelude:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let user = repo.find(id)?.also { log.info("loaded ${it.name}") }   // runs the block, returns the receiver
 let label = user?.run { "${it.name} &lt;${it.email}&gt;" } ?? "guest"     // returns the block's result</code></pre></div>
+</details>
 <h2 id="39-program-entry">3.9 Program entry</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
     print("Hello")
@@ -391,13 +417,18 @@ fun main(args: List&lt;String&gt;): Result&lt;Unit&gt; {
     process(path)?
     Ok(Unit)
 }</code></pre></div>
+<p>A program starts at <code>fun main</code> in <code>src/main.dovy</code>. It can take the command-line arguments as a <code>List&lt;String&gt;</code>, and return a <code>Result&lt;Unit&gt;</code> or an <code>Int</code>. An <code>Err</code> prints the error and exits with status 1.</p>
+<details class="deep"><summary>Read more</summary>
 <p>A program starts at <code>fun main</code> in <code>src/main.dovy</code>. It may take the command-line arguments and may return <code>Result&lt;Unit&gt;</code> or <code>Int</code>. An <code>Err</code> prints the error, with its causes for an <code>Error</code>, and its error return trace (<a href="09-errors.html#error-return-traces">9.4</a>) and exits with status 1.</p>
 <ul>
-<li>The arguments are a <code>List&lt;String&gt;</code> without the program's name. An <code>Int</code> result is the exit status. An <code>Err</code> prints <code>error: </code> and the error's <code>message</code> on the standard error; an error of a built-in type, such as <code>Result&lt;Unit, String&gt;</code>, is printed as its text (<code>run/main_result_string.dovy</code>).</li>
+<li>The arguments are a <code>List&lt;String&gt;</code> without the program's name. An <code>Int</code> result is the exit status. An <code>Err</code> prints <code>error: </code> and the error's <code>message</code> on the standard error; an error of a built-in type, such as <code>Result&lt;Unit, String&gt;</code>, is printed as its text.</li>
 <li><code>main</code> writes its result type when it returns a value, since that value becomes the exit status: <code>fun main() = 3</code> is an error.</li>
 <li><code>Unit</code> is also the name of the one value of the type <code>Unit</code>, as <code>()</code> is: <code>Ok(Unit)</code>.</li>
-<li>Status: implemented.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: implemented.</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

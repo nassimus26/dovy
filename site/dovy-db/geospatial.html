@@ -128,7 +128,7 @@
 </header>
 <h2 id="in-sql">In SQL</h2>
 <p>A session or server given the extension <code>Gis()</code> has the types <code>geometry</code> and <code>geography</code>; the <code>dovy-db</code> server has it already, and answers <code>create extension if not exists postgis</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table places (
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table places (
   id int primary key, name text,
   at geography(Point, 4326),
   zone geometry(Polygon, 4326));

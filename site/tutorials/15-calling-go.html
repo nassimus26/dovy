@@ -203,7 +203,7 @@ func Root(x float64) float64 {
 Added go example.com/geom go/geom
   use  import go "example.com/geom"</div></div>
 <p>It wrote <code>[go-dependencies]</code> into <code>dovy.toml</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[go-dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[go-dependencies]
 "example.com/geom" = { path = "go/geom" }</code></pre></div>
 <p>The program imports the package by its path, and calls it by its last element, <code>geom</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shapes/src/main.dovy</em></div><pre><code class="dovy">import go "example.com/geom"
@@ -334,7 +334,7 @@ dovy add --go golang.org/x/text/language@v0.21.0</code></pre></div>
 <p>Generic Go functions and types are bound for the instances you name in <code>[go] instantiate</code>: <code>instantiate = ["slices.Max[[]int]", "slices.Index[[]string] as IndexOf"]</code> gives <code>slices.Max_ints([3, 9, 2])</code> and <code>slices.IndexOf(names, "y")</code>. A type argument Go would infer, such as the <code>E</code> of <code>S ~[]E</code>, may be left out.</p>
 <h2 id="dovy-from-go">Dovy from Go</h2>
 <p>The other way works too. A Dovy C library (<a href="../spec/15-interop.html#152-c">15.2</a>) whose manifest names a Go module path also writes a Go package:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[lib]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[lib]
 type = "c"
 go = "example.com/mathlib"</code></pre></div>
 <p><code>dovy build</code> writes <code>go/mathlib/</code> beside the library: a <code>go.mod</code>, the archive and a <code>mathlib.go</code> with a Go function for each <code>@Export</code> function, <code>mathlib_add</code> becoming <code>mathlib.Add</code>. A Go program requires it with a <code>replace</code> to that folder and calls Dovy from any goroutine.</p>
