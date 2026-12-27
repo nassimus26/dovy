@@ -1,0 +1,20 @@
+2
+false
+3
+2
+-1
+1
+14
+103
+3
+not ordered
+0
+[small]
+9
+7
+above
+4
+4
+`wrong` ensures `isOrdered(result)`
+`half` ensures `not isOdd(result) or n > 100`: n is 6
+requirement failed

@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a clause cannot call (32.7), and types whose content can change (32.5).
+
+class Account(pub var balance: Int)
+
+class Fixed(pub let limit: Int)
+
+trait Shape { fun area(): Int }
+
+fun size(n: Int): Int = n
+
+fun isRich(a: Account): Bool = a.balance > 1000
+
+fun isWide(a: Fixed): Bool = a.limit > 10
+
+fun isBig(s: any Shape): Bool = true
+
+fun isSorted<T: Ord>(xs: List<T>): Bool = true
+
+fun isNow(n: Int): Bool = n > 0
+
+fun isAsked(n: Int): Bool requires n > 0 = true
+
+fun wide(a: Fixed): Int requires isWide(a) = 1
+
+fun rich(a: Account): Int requires isRich(a) = 1
+
+fun big(s: any Shape): Int requires isBig(s) = 1
+
+fun find<T: Ord>(xs: List<T>): Int requires isSorted(xs) = 1
+
+fun richest(all: List<Account>): Int requires isSorted(all) = 1
+
+fun number(n: Int): Int requires size(n) = 1
+
+fun unknown(n: Int): Int requires isGood(n) = 1
+
+fun few(n: Int): Int requires isNow() = 1
+
+fun text(s: String): Int requires isNow(s) = 1
+
+fun member(xs: List<Int>): Int requires xs.contains(1) = 1
+
+fun sum(n: Int): Int requires isNow(n + 1) = 1
+
+fun early(n: Int): Int requires isNow(result) = 1
+
+fun asked(n: Int): Int requires isAsked(n) = 1
+
+fun type(n: Int): Int requires Fixed(n) = 1
+
+fun main() {}

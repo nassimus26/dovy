@@ -1,0 +1,15 @@
+half 5 5
+0.3 is no half
+11 is no half
+-1 is no half
+NaN is no half
+small half 0.5
+half share 1
+neither 1.5
+abc!
+short abc
+short 
+abcdef!
+7.5
+this is not a `Half`, which meets `it >= 0.0 and it <= 10.0 and isHalf(it)`
+this is not a `Word`, which meets `it.byteCount > 0 and isWord(it)`

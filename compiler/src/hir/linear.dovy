@@ -130,26 +130,43 @@ pub fun quotientOf(a: Exact, by: Exact): (Exact, Exact) {
 // `form`, a condition over place 0, said of `it`.
 pub fun saidOf(form: Form, it: Linear): Form? = saidWith(form, [it])
 
-// `form`, a condition over the places 0, 1 and on, said of `each`.
-pub fun saidWith(form: Form, each: List<Linear>): Form? {
+// The first number of the places that stand for a call of a predicate
+// (32.7).
+pub const CALLED: Int = 4294967296
+
+// That the call at `place` gave `true`.
+pub fun saidTrue(place: Int): Form = Form.One(Ineq([place], [-1], exact(-1)))
+
+// Whether a part of `f` is a call of a predicate.
+pub fun isOpaque(f: Form): Bool = match f {
+    Form.One(i)     -> i.places.any { p -> p >= CALLED }
+    Form.All(parts) -> parts.any { p -> isOpaque(p) }
+    Form.Any(parts) -> parts.any { p -> isOpaque(p) }
+}
+
+// `form`, a condition over the places 0, 1 and on, said of `each`, and its
+// calls of predicates of `calls`.
+pub fun saidWith(form: Form, each: List<Linear>, calls: List<Int> = []): Form? {
     match form {
         Form.One(i)     -> {
             var sum = constantSum(exact(0))
             for k in 0..<i.places.count {
-                let part = each[i.places[k]].times(i.coeffs[k]) ?? return null
+                let p = i.places[k]
+                let of = if p >= CALLED then placeSum(calls[p - CALLED]) else each[p]
+                let part = of.times(i.coeffs[k]) ?? return null
                 sum = sum.plus(part) ?? return null
             }
             return sum.atMost(constantSum(i.k), 0)
         }
-        Form.All(parts) -> { return Form.All(allSaid(parts, each) ?? return null) }
-        Form.Any(parts) -> { return Form.Any(allSaid(parts, each) ?? return null) }
+        Form.All(parts) -> { return Form.All(allSaid(parts, each, calls) ?? return null) }
+        Form.Any(parts) -> { return Form.Any(allSaid(parts, each, calls) ?? return null) }
     }
 }
 
-fun allSaid(parts: List<Form>, each: List<Linear>): List<Form>? {
+fun allSaid(parts: List<Form>, each: List<Linear>, calls: List<Int>): List<Form>? {
     var out: List<Form> = []
     for p in parts {
-        out.add(saidWith(p, each) ?? return null)
+        out.add(saidWith(p, each, calls) ?? return null)
     }
     return out
 }

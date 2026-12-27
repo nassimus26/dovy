@@ -461,7 +461,9 @@ fun impureName(name: String): String = match name {
 }
 
 // What the expression `e` does that a constraint may not, itself, or "".
-fun impure(it: Interp, e: Expr): String {
+fun impure(it: Interp, e: Expr): String = impureIn(it.ck, e)
+
+internal fun impureIn(ck: Checker, e: Expr): String {
     if e.kind == E_BUILTIN {
         return if e.a == BI_PRINT then "prints" else if e.a == BI_WAIT_UNTIL then "waits" else ""
     }
@@ -474,13 +476,13 @@ fun impure(it: Interp, e: Expr): String {
     if e.kind != E_CALL {
         return ""
     }
-    if it.cx.isForeign(e.a) {
+    if ck.cx.isForeign(e.a) {
         return "calls C code"
     }
-    if not it.cx.isPrelude(it.fileOf(e.a)) {
+    if not ck.cx.isPrelude(ck.cx.source(e.a).file) {
         return ""
     }
-    let parts = it.program.funcs[e.a].name.split(".")
+    let parts = ck.cx.program.funcs[e.a].name.split(".")
     return impureName(parts[parts.count - 1])
 }
 
