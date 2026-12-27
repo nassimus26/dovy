@@ -313,20 +313,22 @@ breaking     price: may now park: price → `sleep`
              a caller that holds a lock, or is marked `@NoSuspend`, stops compiling
 note         State.Lost: added
              a `match` that names every case, with no `else`, stops compiling
+note         price: may now copy a buffer: it calls a function value, which may copy anything (price → sleep → ContextKey.get)
+             a caller marked `@NoCopy` stops compiling
 note         top: may now fail: top → a failed `require` (src/shop.dovy:8)
              a caller marked `@NoFail` stops compiling
 compatible   half: added
 1 breaking change: the next version is 2.0.0
-compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute
+compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute
 ```
 
 **What is compared.** Every `pub` and `protected` declaration under `src/`, tests left out: functions, types and their members, properties, constants, and the members of `extend` blocks. A type removed is one difference, not one for each of its members. Three things are read of each:
 
 - **Its signature**, types and nullability included. A declaration removed or with another signature is breaking.
 - **The annotations that promise or ask something**, by the table below. Another annotation that differs is a changed signature. `@Deprecated` and `@Suppress` are always compatible.
-- **What its body may do** ([11.6](11-concurrency.md#116-shared-class)): park, take a lock, allocate, fail, or do one of these as a parameter does. Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.
+- **What its body may do** ([11.6](11-concurrency.md#116-shared-class)): park, take a lock, allocate, fail, copy a buffer that `@NoCopy` would refuse, or do one of these as a parameter does. Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.
 
-**What is built.** All of the above, in both compilers, and the condition of a `pub` type, for the conditions that [32.16](32-facts.md#3216-what-is-built) reads today: comparisons of `it` or `it.count` with constants. The rows of the table on contracts and predicates are a design, and come with the contracts of [chapter 32](32-facts.md). Of the row of notes, a function that newly may allocate or fail is told; one that newly may copy a buffer, and what 32's summaries say of parameters and results, are not told yet. Allocating and failing are known of a function the lowered program holds code of: a generic one that nothing in the package calls is left out. An `extend` block that no longer implements a trait is not reported yet.
+**What is built.** All of the above, in both compilers, and the condition of a `pub` type, for the conditions that [32.16](32-facts.md#3216-what-is-built) reads today: comparisons of `it` or `it.count` with constants. The rows of the table on contracts and predicates are a design, and come with the contracts of [chapter 32](32-facts.md). Of the row of notes, a function that newly may allocate, fail or copy a buffer is told; what newly happens to a parameter or a result is told only where it makes the function itself copy. Allocating and failing are known of a function the lowered program holds code of: a generic one that nothing in the package calls is left out. An `extend` block that no longer implements a trait is not reported yet.
 
 **Conditions and contracts.** With chapter 32 a signature also carries conditions, and a changed one is not always breaking:
 
