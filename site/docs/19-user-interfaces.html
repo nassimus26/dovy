@@ -380,7 +380,7 @@ wrote phone.png, tablet.png, desktop.png and dark.png</div></div>
 <tr><td>Linux</td><td><code>ui/shell-linux</code></td><td>X11, Wayland next</td><td>AT-SPI next</td><td>Runs</td></tr>
 <tr><td>Windows</td><td><code>ui/shell-windows</code></td><td>GDI</td><td>UI Automation next</td><td>Runs</td></tr>
 <tr><td>macOS</td><td>Metal</td><td>NSAccessibility</td><td>Next</td></tr>
-<tr><td>The web</td><td><code>--target wasm32-web</code></td><td>WebGPU in a canvas</td><td>ARIA through a semantic DOM layer</td><td>Next</td></tr>
+<tr><td>The web</td><td><code>--target wasm32-web</code>, with <code>--prerender</code> for a page that shows its first frame before the program loads</td><td>WebGPU, or WebGL 2, in a canvas</td><td>ARIA through a semantic DOM layer</td><td>Tested in Chrome</td></tr>
 <tr><td>iOS, Android</td><td>Metal, Vulkan</td><td>the platform's</td><td>Later</td></tr>
 </table></div>
 <h2 id="performance-targets">Performance targets</h2>
