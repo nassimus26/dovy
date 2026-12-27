@@ -121,7 +121,9 @@ which releases may end an object: not one of a reference something else holds,
 nor of what a method takes out of a field and gives back. Locks of the
 prelude's own classes and of the generic classes of `std` are not reported on.
 A real wait under a lock is marked `@ParksLocked`; closing a socket is
-`__fsNow`, which never counts as waiting. Left: lock-order edges through these
+`__fsNow`, which never counts as waiting. A trait's method called on a type
+parameter is left to that proof too (`Pass::bound`, `LockPass.bound`): the
+checked program would count every type's method. Left: lock-order edges through these
 calls, what a lambda holds, `close()` for `@NoFail`.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:

@@ -244,7 +244,7 @@ struct Found {
 /// effect, in the order of the functions. Instances of one generic
 /// function share its position and are reported once. With `bare`, the
 /// program has no heap (`freestanding`, chapter 23.8): its `main` is held
-/// to `@NoAlloc` too.
+/// to `@NoAlloc` too, and has no task to give way to.
 pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     let mut out = Vec::new();
     // A program shown as it was lowered, whose references were not moved.
@@ -259,7 +259,7 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
         if raw && effect == Effect::Count {
             continue;
         }
-        let bare_main = |f: FuncId| effect == Effect::Alloc && bare && program.entry == Some(f);
+        let bare_main = |f: FuncId| matches!(effect, Effect::Alloc | Effect::Park) && bare && program.entry == Some(f);
         let marked: Vec<FuncId> = (0..program.functions.len() as u32)
             .map(FuncId)
             .filter(|f| program.functions[f.0 as usize].marks.held(effect).is_some() || bare_main(*f))
@@ -300,6 +300,16 @@ fn breach(program: &Program, found: &Found, effect: Effect, f: FuncId) -> Option
         Effect::Park => "move the call that parks out of it",
     };
     let Some(held) = func.marks.held(effect) else {
+        if effect == Effect::Park {
+            return Some(Breach {
+                func: f,
+                effect,
+                message: format!("a `freestanding` program has no tasks, but `{name}` may park: {path}"),
+                help: "wait with `board.rest()`, or write `runtime = \"embedded\"` under `[profile]` to have tasks"
+                    .to_string(),
+                at: None,
+            });
+        }
         return Some(Breach {
             func: f,
             effect,

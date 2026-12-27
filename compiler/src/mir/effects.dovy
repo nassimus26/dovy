@@ -63,7 +63,7 @@ fun heldTo(f: Function, effect: Effect): Held? = match effect {
 pub fun effectsToProve(program: Program, bare: Bool): Bool = bare or program.functions.any { f -> f.lockOf != "" or f.noAlloc != null or f.noFail != null or f.noCount or f.noSuspend != null }
 
 // With `bare`, the program has no heap (`freestanding`, chapter 23.8): its
-// `main` is held to `@NoAlloc` too.
+// `main` is held to `@NoAlloc` too, and has no task to give way to.
 pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
     var out: List<Breach> = []
     if not effectsToProve(program, bare) {
@@ -75,7 +75,7 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
         var marked: List<Int> = []
         var i = 0
         while i < program.functions.count {
-            if heldTo(program.functions[i], effect) != null or (effect == Effect.Alloc and bare and program.entry == i) {
+            if heldTo(program.functions[i], effect) != null or ((effect == Effect.Alloc or effect == Effect.Park) and bare and program.entry == i) {
                 marked.add(i)
             }
             i += 1
@@ -130,6 +130,14 @@ fun effectBreach(program: Program, found: EffectsFound, effect: Effect, f: Int):
     let mark = annotationOf(effect)
     let verb = verbOf(effect)
     let held = heldTo(func, effect)
+    if held == null and effect == Effect.Park {
+        return Breach(
+            f,
+            effect,
+            "a `freestanding` program has no tasks, but `$name` may park: $path",
+            "wait with `board.rest()`, or write `runtime = \"embedded\"` under `[profile]` to have tasks",
+        )
+    }
     if held == null {
         return Breach(
             f,

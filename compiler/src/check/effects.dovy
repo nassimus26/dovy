@@ -51,7 +51,12 @@ internal fun hereWhy(what: String): Why = Why(what, -1)
 
 internal fun viaWhy(n: Int): Why = Why("", n)
 
-value CallFact(internal callees: List<Int>, internal recv: Int)
+// `bound` is the trait's method called on a type parameter, or -1: see
+// `LockPass.bound`.
+value CallFact(internal callees: List<Int>, internal recv: Int, internal bound: Int = -1) {
+    // The callees whose parking counts here.
+    internal fun parking(): List<Int> = if bound >= 0 then [bound] else callees
+}
 
 class Facts {
     // Parking primitives other than `waitUntil` on its own object.
@@ -263,6 +268,7 @@ internal class LockPass(internal ck: Checker) {
     // `any`: may park at all.
     internal var strict: Map<Int, Why> = [:]
     internal var anyPark: Map<Int, Why> = [:]
+    internal var widePark: Set<Int>? = null
     // The classes whose lock a node may take, with why.
     internal var takes: Map<Int, Map<Int, Why>> = [:]
     internal var lockedFn = -1
@@ -368,6 +374,13 @@ internal class LockPass(internal ck: Checker) {
         }
         return unique
     }
+
+    // Whether a call of `f` is of a trait's method on a type parameter
+    // (`T : Ord`). Which method runs depends on the type `T` stands for in
+    // each use of the function, which the lowered program knows: whether
+    // that one parks is proved there, not from every type of the program.
+    internal fun bound(f: Int, b: Body, receiver: Int, direct: Bool): Bool =
+        not direct and receiver >= 0 and b.exprs[receiver].ty.kind == TypeKind.Param and program.funcs[f].kind == FuncKind.Member
 
     // The receiver `e` of a call in `f`. One that holds no lock calls its
     // own object as anything else does.
@@ -524,7 +537,7 @@ internal class LockPass(internal ck: Checker) {
             for h in places.given(x, to) {
                 into.hands.add(h)
             }
-            into.calls.add(CallFact(to, recv(f, b, x.b)))
+            into.calls.add(CallFact(to, recv(f, b, x.b), if bound(g, b, x.b, b.direct.contains(e)) then g else -1))
             for d in x.more {
                 let params = program.funcs[g].params
                 if d < params.count and params[d].fallback >= 0 {
@@ -681,7 +694,7 @@ internal class LockPass(internal ck: Checker) {
                 if strict[n] == null {
                     var why = f.parks
                     for c in f.calls {
-                        for g in c.callees {
+                        for g in c.parking() {
                             let known = if c.recv == R_SELF then strict[g] != null else anyPark[g] != null
                             if why == null and known {
                                 why = viaWhy(g)
@@ -984,6 +997,24 @@ internal class LockPass(internal ck: Checker) {
         return joined(out)
     }
 
+    // Whether `n` comes to take the lock of `adt` through a function that
+    // is not the prelude's.
+    fun takesOutside(n: Int, adt: Int): Bool {
+        var cur = n
+        for _ in 0..<64 {
+            if not inPrelude(nodeFunc(cur)) {
+                return true
+            }
+            let t = takes[cur] ?? break
+            let w = t[adt] ?? break
+            if w.via < 0 {
+                break
+            }
+            cur = w.via
+        }
+        return false
+    }
+
     // ------------------------------------------------------------ the walk
 
     fun className(adt: Int): String = program.adts[adt].name
@@ -1084,6 +1115,10 @@ internal class LockPass(internal ck: Checker) {
                 return
             }
             let to = targets(f, body, x.b, body.direct.contains(e))
+            let bound = bound(f, body, x.b, body.direct.contains(e))
+            // The prelude's own objects never run a program's code under
+            // their lock: a `hash` it reaches here is that of another map.
+            let prelude = inPrelude(func)
             for g in to {
                 let gname = program.funcs[g].name
                 let adt = lockOf(g)
@@ -1091,6 +1126,9 @@ internal class LockPass(internal ck: Checker) {
                     edge(held, adt, start, "calls $gname")
                 }
                 for a in takenBy(g) {
+                    if prelude and takesOutside(g, a) {
+                        continue
+                    }
                     edge(held, a, start, "calls ${takePath(g, a)}")
                 }
                 // A re-entered lock is given back by a `waitUntil` the
@@ -1099,7 +1137,7 @@ internal class LockPass(internal ck: Checker) {
                 let parks = if onlyReentered then strict[g] != null else anyPark[g] != null
                 // `sleep` is reported as itself below.
                 let leaf = gname == "sleep" and inPrelude(g)
-                if parks and not leaf {
+                if parks and not leaf and (not bound or g == f) {
                     park(held, start, "`$gname`", parkPath(g, onlyReentered))
                 }
             }
@@ -1594,11 +1632,35 @@ extend LockPass {
         return self.reaches(f, allowed)
     }
 
+    // What may park where a call on a type parameter may reach every type's
+    // method.
+    internal fun wide(): Set<Int> {
+        let known = self.widePark
+        if known != null {
+            return known
+        }
+        var out: Set<Int> = Set()
+        for n in anyPark.keys {
+            _ = out.add(n)
+        }
+        var before = -1
+        while out.count != before {
+            before = out.count
+            for (n, f) in facts {
+                if not out.contains(n) and (f.calls.any({ c -> c.callees.any({ g -> out.contains(g) }) }) or f.inline.any({ l -> out.contains(l) })) {
+                    _ = out.add(n)
+                }
+            }
+        }
+        self.widePark = out
+        return out
+    }
+
     internal fun reaches(n: Int, allowed: Map<Int, Bool>): Bool {
         if n < LAMBDA_BASE and allowed[n] != null {
             return false
         }
-        if anyPark[n] == null or reachSeen[n] != null {
+        if not self.wide().contains(n) or reachSeen[n] != null {
             return false
         }
         reachSeen[n] = true
@@ -1683,6 +1745,9 @@ extend LockPass {
             }
             for c in x.calls {
                 out.append(" c${c.recv}:${c.callees.join(",")}")
+                if c.bound >= 0 {
+                    out.append("b${c.bound}")
+                }
             }
             for i in x.inline {
                 out.append(" i$i")
