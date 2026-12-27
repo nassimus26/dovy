@@ -2129,7 +2129,7 @@ extend List<Int> {
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "one"]);
     git(&["tag", "shop/v1.4.0"]);
-    let same = "no breaking change since shop/v1.4.0\ncompared: signatures, annotations, and which functions park or take a lock; not what they compute\n";
+    let same = "no breaking change since shop/v1.4.0\ncompared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute\n";
     assert_eq!(both(&["check", "--compatibility", "1.4.0"]), (Some(0), same.to_string()));
     let unknown = both(&["check", "--compatibility", "v9"]);
     assert_eq!(unknown, (Some(1), "error: the repository has no tag `v9`; `git tag` lists those it has\n".to_string()));
@@ -2172,6 +2172,12 @@ breaking     twice: now parks as `f` does
              a caller that holds a lock, or is marked `@NoSuspend`, stops compiling
 note         State.Lost: added
              a `match` that names every case, with no `else`, stops compiling
+note         sell: may now allocate: sell → sleep → __clockDrift → a new block (<prelude>:N)
+             a caller marked `@NoAlloc` stops compiling
+note         twice: now allocates as `f` does
+             a caller marked `@NoAlloc` stops compiling
+note         twice: now fails as `f` does
+             a caller marked `@NoFail` stops compiling
 compatible   Dozen: the condition changed from `it in 1..12` to `it >= 1 and it < 13`
              the two hold the same values
 compatible   Ledger.move: added
@@ -2179,8 +2185,11 @@ compatible   List<Int>.third: added
 compatible   price: is now `@NoFail`
              it promises that it never fails
 9 breaking changes: the next version is 2.0.0
-compared: signatures, annotations, and which functions park or take a lock; not what they compute
+compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute
 ";
+    // The prelude's lines move as it is edited.
+    let (before, after) = told.split_once("(<prelude>:").expect("a place in the prelude");
+    let told = format!("{before}(<prelude>:N{}", after.trim_start_matches(|c: char| c.is_ascii_digit()));
     assert_eq!(told, want);
     git(&["commit", "-q", "-a", "-m", "two"]);
     let refused = both(&["release", "1.5.0"]);
@@ -4025,6 +4034,14 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     }
     for name in ["append", "all", "trims", "tell", "keyed", "List.map", "String.split"] {
         assert_eq!(same(&["costly.dovy", "--counts", "--costs", name]).0, Some(0), "{name}");
+    }
+    // And which conditions are proved, and by what (32.12).
+    let listing = include_str!("facts/listing.dovy");
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "listing.dovy", listing);
+    }
+    for args in [&["listing.dovy", "--facts"][..], &["listing.dovy", "--facts", "sort"], &["--facts=nope", "listing.dovy"]] {
+        assert_eq!(same(args).0, Some(0), "{args:?}");
     }
     // Each says in its own words how the command is used.
     assert_eq!(run("rust", &["--costs"]).0, Some(2));

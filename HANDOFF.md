@@ -132,9 +132,12 @@ covered in full. By case number:
   whose lines ending in `// warned` `tests/lints.rs` checks, with those of `check_then_act.dovy`.
 - **In part.** 12 compares the whole message, which does not name the fibers yet.
 
-The first stage of chapter 32 is on `main` in both compilers
-(`run/type_condition*`, `errors/type_condition*`). The proof procedure of 32.9,
-which the second stage needs, is written for both compilers but is not on `main` yet.
+The first stage of chapter 32 is on `main` in both compilers, and of the second the
+facts along a body, the tests of a value and `dovy check --facts`
+(`run/type_condition*`, `errors/type_condition*`, `tests/facts`). The proofs are in
+`check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). Not built:
+the removal of proved checks (32.10), the lint `unproved-condition`, `--facts --json`,
+the messages of 32.13, conditions on fields, `var`s and `inout` parameters, and stage 3.
 
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`

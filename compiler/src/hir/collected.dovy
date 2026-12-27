@@ -1811,6 +1811,7 @@ pub class Collected(c: Collector) {
 
     pub get costsDeep: Bool = c.layout.costsDeep
 
+    pub get factsOf: String? = c.layout.factsOf
     pub get costsCounts: Bool = c.layout.costsCounts
 
     // Whether the build enables the feature `name` (chapter 12.7).

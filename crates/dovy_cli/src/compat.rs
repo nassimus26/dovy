@@ -330,6 +330,10 @@ pub struct Summary {
     params: BTreeSet<String>,
     /// Each class whose lock it takes, with the path.
     locks: BTreeMap<String, String>,
+    /// What `--effects` says of allocating, then of failing, where the
+    /// program holds code of the function: `may fail: PATH`, `fails as `f`
+    /// does`, `never fails`.
+    does: [Option<String>; 2],
 }
 
 /// The summaries of a package: its functions, by file and by where their
@@ -360,6 +364,10 @@ impl Summaries {
                 ["lock", class, path] => {
                     at.locks.insert(class.to_string(), path.to_string());
                 }
+                ["does", said] => {
+                    let fails = ["may fail", "never fails", "fails "].iter().any(|w| said.starts_with(w));
+                    at.does[usize::from(fails)] = Some(said.to_string());
+                }
                 ["order", from, to, how] => {
                     out.orders.entry((from.to_string(), to.to_string())).or_insert_with(|| how.to_string());
                 }
@@ -379,6 +387,11 @@ impl Summaries {
         for (class, path) in one.locks {
             all.locks.entry(class).or_insert(path);
         }
+        for (to, said) in all.does.iter_mut().zip(one.does) {
+            if to.is_none() || said.as_ref().is_some_and(|s| s.starts_with("may ")) {
+                *to = said.or(to.take());
+            }
+        }
     }
 
     fn of(&self, d: &Decl) -> Option<&Summary> {
@@ -393,11 +406,12 @@ impl Summaries {
 
 /// The differences of what the public functions do.
 pub fn inferred(old: (&Surface, &Summaries), new: (&Surface, &Summaries)) -> Vec<Change> {
-    use Verdict::{Breaking, Compatible};
+    use Verdict::{Breaking, Compatible, Note};
     let mut out = Vec::new();
     for (path, decls) in old.0 {
         let Some(now) = new.0.get(path) else { continue };
         for (was, is) in pairs(decls, now) {
+            let marked = |m: &str| annotations(&was.signature).0.iter().any(|a| a[2..] == *m);
             let Some((was, is)) = is.and_then(|is| Some((old.1.of(was)?, new.1.of(is)?))) else { continue };
             let held = "a caller that holds a lock, or is marked `@NoSuspend`, stops compiling";
             match (&was.parks, &is.parks) {
@@ -416,6 +430,15 @@ pub fn inferred(old: (&Surface, &Summaries), new: (&Surface, &Summaries)) -> Vec
             }
             for class in was.locks.keys().filter(|c| !is.locks.contains_key(*c)) {
                 out.push(change(Compatible, path, format!("no longer takes the lock of `{class}`"), ""));
+            }
+            // A mark that is gone was told with the annotations.
+            for ((mark, before), after) in ["NoAlloc", "NoFail"].iter().zip(&was.does).zip(&is.does) {
+                let (Some(before), Some(after)) = (before, after) else { continue };
+                let more = |s: &str| if s.starts_with("may ") { 2 } else { usize::from(!s.starts_with("never ")) };
+                if more(after) > more(before) && !marked(mark) {
+                    let what = after.strip_prefix("may ").map_or(format!("now {after}"), |s| format!("may now {s}"));
+                    out.push(change(Note, path, what, format!("a caller marked `@{mark}` stops compiling")));
+                }
             }
         }
     }
@@ -536,7 +559,7 @@ pub fn report(changes: &[Change], tag: &str, last: Option<&dovy_pkg::version::Ve
     if count(Verdict::NotDecided) > 0 {
         out += "what is not decided counts as breaking, unless `dovy release` is given `--compatible NAME`\n";
     }
-    out + "compared: signatures, annotations, and which functions park or take a lock; not what they compute\n"
+    out + "compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute\n"
 }
 
 /// `dovy check --compatibility TAG`.

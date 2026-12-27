@@ -113,6 +113,13 @@ impl BodyCk<'_> {
         let value = self.expr(&subject, Expect::Infer);
         let ty = self.ty(value);
         let Some(pnode) = node.children().nth(1) else { return self.error_expr(range) };
+        if let Some((to, c)) = self.condition_named(&pnode) {
+            if !self.condition_fits(ty, to, c, pnode.text_range()) {
+                return self.error_expr(range);
+            }
+            let test = self.meets_test(value, c, range);
+            return if negated { self.alloc(ExprKind::Unary(UnOp::Not, test), Ty::Bool, range) } else { test };
+        }
         let mut binds = pattern::Binds::default();
         let pat = self.pattern(&pnode, ty, &mut binds);
         if let Some((name, ..)) = binds.first_bound() {
@@ -137,6 +144,20 @@ impl BodyCk<'_> {
         self.alloc(kind, Ty::Bool, range)
     }
 
+    /// The type a pattern names and its condition, when it has one:
+    /// `x is Port`, `x is NonEmpty<Int>`.
+    fn condition_named(&mut self, node: &SyntaxNode) -> Option<(Ty, u32)> {
+        if node.kind() == TYPE_PAT {
+            let target = node.children().find(|n| crate::collect::is_type_node(n.kind()))?;
+            let (to, cond) = self.cx.resolve_with_cond(self.file, &target, self.self_adt);
+            return Some((to, cond?));
+        }
+        let (name, _) = name_of(node).filter(|_| node.kind() == BIND_PAT && token(node, IS_KW).is_none())?;
+        let Some(Item::Alias(id)) = self.cx.lookup(self.file, &name) else { return None };
+        let to = self.cx.alias_type(id);
+        Some((to, self.cx.aliases[id].cond.filter(|_| self.cx.aliases[id].generics.is_empty())?))
+    }
+
     /// `x as T` and `x as? T`.
     pub(super) fn cast_expr(&mut self, node: &SyntaxNode) -> ExprId {
         let range = node.text_range();
@@ -148,15 +169,16 @@ impl BodyCk<'_> {
         let value = self.expr(&subject, Expect::Infer);
         let from = self.ty(value);
         let (to, cond) = self.cx.resolve_with_cond(self.file, &tnode, self.self_adt);
-        // `x as Port`, `x as? Port`: the test of 32.2, not built yet.
+        // `x as Port` fails where the condition does; `x as? Port` is null.
         if let Some(c) = cond {
-            let name = self.cx.hir.conds[c as usize].name.clone();
-            self.error_help(
-                tnode.text_range(),
-                format!("`{name}` has a condition, which is not checked here yet"),
-                crate::conds::UNCHECKED,
-            );
-            return self.error_expr(range);
+            if !self.condition_fits(from, to, c, tnode.text_range()) {
+                return self.error_expr(range);
+            }
+            if optional {
+                return self.met_or_null(value, c, range);
+            }
+            self.hold(value, c);
+            return value;
         }
         if from == Ty::Error || to == Ty::Error {
             return self.error_expr(range);

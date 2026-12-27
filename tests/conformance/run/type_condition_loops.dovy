@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Facts along the way a function runs (32.3 to 32.5): a `var` keeps what
+// its assignments leave true, a loop what every turn leaves true, and
+// branches that meet what both prove.
+
+type Index = Int where it in 0..9
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty<T> = List<T> where it.count > 0
+
+fun index(i: Index): Int = i
+fun port(p: Port): Int = p
+fun head(xs: NonEmpty<Int>): Int = xs[0]
+
+// `i >= 0` holds at each turn, and the loop's condition gives the rest.
+fun counted(): Int {
+    var i = 0
+    var sum = 0
+    while i < 10 {
+        sum += index(i)
+        i += 1
+    }
+    return sum
+}
+
+fun ranges(): Int {
+    var sum = 0
+    for i in 0..<10 {
+        sum += index(i)
+    }
+    for i in 1..3 {
+        sum += index(i * 3)
+    }
+    return sum
+}
+
+// The end is computed once, but what was known of it is said of `n`, which
+// the body changes: checked.
+fun once(): Int {
+    var n = 3
+    var sum = 0
+    for i in 0..n {
+        n = 100
+        sum += index(i)
+    }
+    return sum + n
+}
+
+// The midpoint of 32.4: `lo >= 0` and `hi <= 10` hold at each turn.
+fun search(target: Int): Int {
+    var lo = 0
+    var hi = 10
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if index(mid) == target then return mid
+        if mid < target { lo = mid + 1 } else { hi = mid }
+    }
+    return -1
+}
+
+// Both branches leave `x` in range.
+fun met(c: Bool): Int {
+    var x = 0
+    if c { x = 1 } else { x = 9 }
+    return port(x) + index(x)
+}
+
+fun matched(n: Int): Int = match n {
+    0 -> -1
+    1..9 -> index(n) + port(n)
+    k if k < 0 -> 0
+    else -> index(n % 5)
+}
+
+// Checked: the arm with a guard leaves 100000 in `x`.
+fun guarded(n: Int): Int {
+    var x = 80
+    match n {
+        k if k > 3 -> { x = 100000 }
+        else -> { x = 5 }
+    }
+    return port(x)
+}
+
+fun required(n: Int): Int {
+    require(n > 0, "n is $n")
+    assert n < 10
+    return port(n) + index(n)
+}
+
+fun left(limit: Int): Int {
+    var n = 20
+    while true {
+        if n < 10 and n > 0 then break
+        n -= limit
+    }
+    return index(n)
+}
+
+fun lists(): Int {
+    var xs: List<Int> = []
+    var i = 0
+    while i < 3 {
+        xs.add(i)
+        i += 1
+        print(head(xs))
+    }
+    xs[0] = 7
+    return xs.count
+}
+
+// Checked: `i` may be anything after the loop has added `step` to it.
+fun unknown(step: Int): Int {
+    var i = 0
+    var turns = 0
+    while turns < 3 {
+        print(index(i))
+        i += step
+        turns += 1
+    }
+    return i
+}
+
+// Checked: a lambda changes `n`, so no test of it lasts.
+fun captured(): Int {
+    var n = 5
+    let grow = { -> n += 10 }
+    if n < 10 {
+        grow()
+        return index(n)
+    }
+    return n
+}
+
+fun attempt(what: String, body: () -> Int) {
+    match catchFailure(body) {
+        Ok(n) -> print("$what: $n")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
+
+fun main() {
+    print(counted())
+    print(ranges())
+    print(once())
+    print(search(7))
+    print(search(12))
+    print(met(true) + met(false))
+    for n in [-3, 0, 4, 12] {
+        print(matched(n))
+    }
+    attempt("guarded 1") { guarded(1) }
+    attempt("guarded 9") { guarded(9) }
+    attempt("required 0") { required(0) }
+    attempt("required 9") { required(9) }
+    print(left(11))
+    print(lists())
+    attempt("unknown 4") { unknown(4) }
+    attempt("unknown 5") { unknown(5) }
+    attempt("captured") { captured() }
+}
