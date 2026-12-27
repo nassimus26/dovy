@@ -224,6 +224,8 @@ impl BodyCk<'_> {
             needs,
             proved,
             facts,
+            kind: if name.is_empty() { "index" } else { "type" },
+            limit: "",
         }
     }
 
@@ -316,7 +318,8 @@ impl BodyCk<'_> {
     pub(super) fn hold_result(&mut self, e: ExprId) {
         let c = self.cx.hir.ret_conds.get(&self.func).copied();
         let ensures = self.has_clause(self.func, true);
-        if c.is_none() && !ensures {
+        let infers = self.infers_word(self.ty(e));
+        if c.is_none() && !ensures && !infers {
             return;
         }
         match *self.kind(e) {
@@ -334,6 +337,9 @@ impl BodyCk<'_> {
                     self.hold(e, c);
                 }
                 let ty = self.ty(e);
+                if infers {
+                    self.gives.insert(e);
+                }
                 if ensures && !matches!(ty, Ty::Error | Ty::Never) {
                     let tmp = self.temp(ty);
                     self.ends.insert(e, Some(tmp));

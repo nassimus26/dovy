@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The count of a map or of a set in a clause (32.6), and in the condition
+// of a type (32.2), as that of a list.
+type Known = Map<String, Int> where it.count > 0
+type Few = Set<Int> where it.count in 1..3
+
+fun put(m: inout Map<String, Int>, key: String, n: Int)
+    ensures m.count >= old(m.count) and m.count > 0
+{
+    m[key] = n
+}
+
+fun oldest(ages: Map<String, Int>): Int
+    requires ages.count > 0
+{
+    var most = 0
+    for (_, n) in ages {
+        most = max(most, n)
+    }
+    return most
+}
+
+fun evens(xs: List<Int>): Set<Int>
+    ensures result.count <= xs.count
+{
+    var out: Set<Int> = Set()
+    for x in xs {
+        if x % 2 == 0 {
+            out.add(x)
+        }
+    }
+    return out
+}
+
+fun total(few: Few): Int = few.toList().fold(0) { a, b -> a + b }
+
+fun size(m: Known): Int = m.count
+
+internal fun read(n: Int): Map<String, Int> {
+    var m: Map<String, Int> = [:]
+    for i in 0..<n {
+        m["k$i"] = i
+    }
+    return m
+}
+
+fun failed(f: () -> Unit) {
+    let r = catchFailure { f() }
+    match r {
+        Ok(_)  -> print("ok")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    var ages: Map<String, Int> = [:]
+    put(&ages, "Ada", 36)
+    print(oldest(ages))
+    print(size(ages))
+    put(&ages, "Alan", 41)
+    print(oldest(ages))
+    failed { print(oldest(read(0))) }
+    failed { print(size(read(0))) }
+    print(size(read(2)))
+    let two = evens([2, 3, 4])
+    print(two.count)
+    print(total(two))
+    failed { print(total(evens([1, 3]))) }
+    failed { print(total(evens([2, 4, 6, 8]))) }
+    let some = read(3)
+    if some is Known {
+        print(size(some))
+    }
+    ages.clear()
+    print(ages.isEmpty)
+}

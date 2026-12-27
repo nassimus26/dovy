@@ -410,13 +410,13 @@ fn a_changed_inferred_result_type_checks_its_readers_again() {
     let before = "fun size() = 3\n\nfun twice(): Int = size() * 2\n\nfun main() {\n    print(twice())\n}\n";
     let mut s = Session::new();
     s.check(&[before]);
-    // Still an `Int`: early cut-off, `twice` is reused.
-    let same = before.replace("= 3", "= 4");
+    // Still an `Int`, and still 3: early cut-off, `twice` is reused.
+    let same = before.replace("= 3", "= 2 + 1");
     let (_, diags) = s.check(&[&same]);
     assert!(diags.is_empty());
     assert_eq!(s.stats().checked, 1 + afresh(), "{:?}", s.stats());
     // Now a `String`: `twice` reads it and is checked again, and fails.
-    let changed = same.replace("= 4", "= \"4\"");
+    let changed = same.replace("= 2 + 1", "= \"4\"");
     let (_, diags) = s.check(&[&changed]);
     assert_eq!(s.stats().checked, 2 + afresh(), "{:?}", s.stats());
     assert!(!diags.is_empty());
@@ -528,6 +528,35 @@ fn a_changed_condition_checks_the_bodies_that_name_it_again() {
         before.replace("first(): Int", "first(): Port"),
         before.replace("65535", "9"),
         before.replace("listen(p: Int)", "listen(p: Port)").replace("65535", "9"),
+        before.to_string(),
+    ];
+    for (n, text) in steps.iter().enumerate() {
+        let (hir, diags) = s.check(&[text]);
+        let got = summary(&hir, &diags);
+        let (hir, diags) = s.check_from_scratch(&[text]);
+        assert_eq!(got, summary(&hir, &diags), "step {n}");
+    }
+}
+
+/// What a private function's body says of its result is read by its callers
+/// (32.6): one whose body says something else has them checked again, and
+/// one whose body says the same does not.
+#[test]
+fn what_a_body_says_of_its_result_checks_its_callers_again() {
+    let before = "type Port = Int where 1 <= it and it <= 65535\n\nfun first(n: Int): Int {\n    if n < 80 {\n        return 80\n    }\n    return if n > 90 then 90 else n\n}\n\nfun second(n: Int): Int = first(n)\n\nfun low(n: Int): Port = second(n)\n\nfun main() {\n    print(low(3))\n}\n";
+    let mut s = Session::new();
+    s.check(&[before]);
+    let (_, diags) = s.check(&[&before.replace("return 80", "return 81 - 1")]);
+    assert!(diags.is_empty(), "{diags:?}");
+    assert_eq!(s.stats().checked, 1 + afresh(), "{:?}", s.stats());
+    let steps = [
+        before.to_string(),
+        before.replace("return 80", "return 0"),
+        before.replace("return 80", "return low(n)"),
+        before.replace("= first(n)", "= first(n) - 80"),
+        before.replace("fun first", "pub fun first"),
+        before.replace("n > 90 then 90", "n > 90000 then 90000"),
+        before.replace("return 80", "return 0").replace("then 90 else n", "then 0 else 0"),
         before.to_string(),
     ];
     for (n, text) in steps.iter().enumerate() {

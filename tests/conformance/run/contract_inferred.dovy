@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a private function's own body says of its result is known where it
+// is called, with no `ensures` written (32.6). Each value given to a
+// `Percent` or an index here needs no check, but for those of `open` ones.
+type Percent = Int where 0 <= it and it <= 100
+type NonEmpty = List<Int> where it.count > 0
+
+fun percent(p: Percent): Int = p
+
+fun first(xs: NonEmpty): Int = xs[0]
+
+// Every `return` says it is from 0 to 100.
+fun share(part: Int, whole: Int): Int {
+    if whole <= 0 {
+        return 0
+    }
+    let p = part * 100 / whole
+    if p < 0 {
+        return 0
+    }
+    if p > 100 {
+        return 100
+    }
+    return p
+}
+
+fun smaller(a: Int, b: Int): Int = if a < b then a else b
+
+fun next(n: Int): Int = n + 1
+
+fun digits(n: Int): List<Int> {
+    var out = [n % 10]
+    var left = n / 10
+    while left > 0 {
+        out.add(left % 10)
+        left = left / 10
+    }
+    return out
+}
+
+// Its callers are told what this one is told.
+fun half(part: Int): Int = share(part, 200)
+
+// They call each other: nothing is known of what they give.
+fun even(n: Int): Int {
+    return if n == 0 then 1 else odd(n - 1)
+}
+
+fun odd(n: Int): Int {
+    return if n == 0 then 0 else even(n - 1)
+}
+
+// What it writes is what is known, and no more.
+fun stated(n: Int): Int
+    ensures result >= 0
+{
+    return if n < 0 then 0 else 7
+}
+
+fun always(n: Int): Int {
+    fail("nothing is given for $n")
+}
+
+class Level(var at: Int) {
+    fun clipped(n: Int): Int = if n < 0 then 0 else if n > 100 then 100 else n
+
+    pub fun shown(): Int = percent(clipped(at))
+}
+
+fun find(xs: List<Int>, x: Int): Int {
+    for i in 0..<xs.count {
+        if xs[i] == x {
+            return i
+        }
+    }
+    return -1
+}
+
+fun main() {
+    print(percent(share(3, 4)))
+    print(percent(share(9, 4)))
+    print(percent(half(50)))
+    print(first(digits(907)))
+    let n = "42".toInt() ?? 0
+    if n >= 0 and n < 50 {
+        print(percent(smaller(n, 1000)))
+        print(percent(next(n)))
+    }
+    print(percent(even(10)))
+    print(percent(odd(7)))
+    print(percent(stated(3)))
+    print(Level(140).shown())
+    let xs = [4, 5, 6]
+    let i = find(xs, 6)
+    if i >= 0 {
+        print(xs[i])
+    }
+    print(catchFailure { percent(always(3)) }.ok())
+    print(catchFailure { percent(smaller(700, 600)) }.ok())
+}

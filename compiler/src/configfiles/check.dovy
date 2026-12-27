@@ -489,6 +489,9 @@ class Found {
     }
 }
 
+// Whether `name` is a variant of `kind` that holds values.
+fun holdsVariant(kind: SettingKind, name: String): Bool = kind.holding.any { norm(it) == norm(name) }
+
 // Whether value `v` can be read as `kind`, or why not.
 fun checkValue(kind: SettingKind, v: Value, p: Prop?, out: Found) {
     if v.kind == VKind.Null {
@@ -568,6 +571,13 @@ fun checkValue(kind: SettingKind, v: Value, p: Prop?, out: Found) {
             }
         }
         KindTag.Enum     -> {
+            if v.kind == VKind.Table and not kind.holding.isEmpty {
+                return
+            }
+            if isText(v) and holdsVariant(kind, v.text) {
+                out.error(v.start, v.end, "`${v.text}` holds values: it is written as a table of one key, `${v.text}`")
+                return
+            }
             var ok = false
             if isText(v) {
                 for n in kind.names {
@@ -658,6 +668,80 @@ fun keysFrom(path: List<String>, from: Int): String {
     return out.join(".")
 }
 
+// Whether a file may write the setting as several tables: the items of a
+// list, whose keys are then written once for each.
+fun holdsItems(kind: SettingKind): Bool {
+    if kind.tag == KindTag.Map {
+        let e = kind.elem ?? return false
+        return holdsItems(e)
+    }
+    return kind.tag == KindTag.List or kind.tag == KindTag.Other or not kind.holding.isEmpty
+}
+
+// An entry of the map `p`, a key of the items of the list `p` or of its
+// variant that holds values.
+fun checkInside(p: Prop, e: Entry, out: Found) {
+    let none = kindOf(KindTag.Other)
+    var kind = p.kind
+    var at = p.path.count
+    while kind.tag != KindTag.Other {
+        if kind.tag == KindTag.List {
+            kind = kind.elem ?? none
+        } else if kind.tag == KindTag.Map {
+            kind = kind.elem ?? none
+            at += 1
+            if at == e.path.count {
+                if e.value.kind != VKind.Table {
+                    checkValue(kind, e.value, null, out)
+                }
+                break
+            }
+            if kind.tag != KindTag.List and kind.tag != KindTag.Map and kind.tag != KindTag.Enum {
+                break
+            }
+        } else if not kind.holding.isEmpty {
+            let name = e.path[at]
+            if not holdsVariant(kind, name) {
+                if at + 1 == e.path.count {
+                    let known = kind.holding.map { "`$it`" }.join(", ")
+                    out.error(e.keyStart, e.keyEnd, "`${p.kebab()}` has no variant `$name` that holds values: $known")
+                }
+                return
+            }
+            break
+        } else {
+            out.error(e.keyStart, e.keyEnd, "`${p.kebab()}` is ${p.kind.describe()}, so it has no key `${keysFrom(e.path, p.path.count)}`")
+            return
+        }
+    }
+    warnPlain(p, e, out)
+}
+
+// A secret written in plain text: the setting `p`, or a part of it.
+fun warnPlain(p: Prop, e: Entry, out: Found) {
+    if not p.hides(e.path) {
+        return
+    }
+    var name = p.kebab()
+    var env = p.env
+    for k in e.path.drop(p.path.count) {
+        name = "$name.$k"
+        env = "${env}_${rename(k, "ScreamingSnake").replace("-", "_").replace(".", "_")}"
+    }
+    for v in if e.value.kind == VKind.Array then e.value.items else [e.value] {
+        if not isText(v) or v.text == "" or v.text.contains("\${") {
+            continue
+        }
+        out.warning(
+            v.start,
+            v.end,
+            "`$name` is a secret (`@Hidden`), written here in plain text",
+            "read it from the environment or a file: \"\${env:$env}\" or \"\${file:/run/secrets/$name}\"",
+        )
+        out.fixLast("Read it from `$env`", v.start, v.end, quotedLike(v, "\${env:$env}"))
+    }
+}
+
 fun checkEntry(meta: Meta, e: Entry, ignore: List<String>, out: Found) {
     if ignored(ignore, e.path) {
         return
@@ -667,10 +751,16 @@ fun checkEntry(meta: Meta, e: Entry, ignore: List<String>, out: Found) {
     if e.path.count > 0 and e.path[0] == "annotations" and meta.prop(["annotations"]) == null {
         return
     }
+    // The databases that `@Published(to = [...])` may name, which the compiler
+    // checks too, unless the program has settings there.
+    if e.path.count > 0 and norm(e.path[0]) == "subscribers" and not meta.leadsToSettings(["subscribers"]) and meta.prop(["subscribers"]) == null {
+        return
+    }
     let written = e.path.join(".")
     let p = meta.prop(e.path)
     if p != null {
-        if e.value.kind == VKind.Table and p.kind.tag != KindTag.Map and p.kind.tag != KindTag.Other {
+        let holds = p.kind.tag == KindTag.Map or p.kind.tag == KindTag.Other or (p.kind.tag == KindTag.Enum and not p.kind.holding.isEmpty)
+        if e.value.kind == VKind.Table and not holds {
             // A list may be written on the lines that follow.
             if p.kind.tag != KindTag.List {
                 out.error(e.keyStart, e.keyEnd, "`${p.kebab()}` is ${p.kind.describe()}, not a table")
@@ -682,15 +772,7 @@ fun checkEntry(meta: Meta, e: Entry, ignore: List<String>, out: Found) {
         if reason != null {
             out.warning(e.keyStart, e.keyEnd, if reason == "" then "`${p.kebab()}` is deprecated" else "`${p.kebab()}` is deprecated: $reason")
         }
-        if p.hidden and isText(e.value) and e.value.text != "" and not e.value.text.contains("\${") {
-            out.warning(
-                e.value.start,
-                e.value.end,
-                "`${p.kebab()}` is a secret (`@Hidden`), written here in plain text",
-                "read it from the environment or a file: \"\${env:${p.env}}\" or \"\${file:/run/secrets/${p.kebab()}}\"",
-            )
-            out.fixLast("Read it from `${p.env}`", e.value.start, e.value.end, quotedLike(e.value, "\${env:${p.env}}"))
-        }
+        warnPlain(p, e, out)
         return
     }
     let old = meta.renamed(e.path)
@@ -711,17 +793,9 @@ fun checkEntry(meta: Meta, e: Entry, ignore: List<String>, out: Found) {
         }
         return
     }
-    let m = meta.mapHolding(e.path)
-    if m != null {
-        let elem = m.kind.elem
-        if e.path.count == m.path.count + 1 and elem != null and e.value.kind != VKind.Table {
-            checkValue(elem, e.value, null, out)
-        }
-        return
-    }
-    let above = meta.scalarAbove(e.path)
+    let above = meta.above(e.path)
     if above != null {
-        out.error(e.keyStart, e.keyEnd, "`${above.kebab()}` is ${above.kind.describe()}, so it has no key `${keysFrom(e.path, above.path.count)}`")
+        checkInside(above, e, out)
         return
     }
     // A table on the way to known keys (`a` of `a.b.c`).
@@ -819,7 +893,9 @@ pub fun check(meta: Meta, text: String, format: Format, otherKeys: List<List<Str
         if e.value.kind != VKind.Table {
             // No key holds a NUL character, so it separates the keys.
             let n = normPath(e.path).join("\u{0}")
-            if seen.contains(n) and format != Format.Toml {
+            let above = meta.above(e.path)
+            let item = above != null and holdsItems(above.kind)
+            if seen.contains(n) and format != Format.Toml and not item {
                 out.warning(e.keyStart, e.keyEnd, "`${e.path.join(".")}` is set twice in this file")
             }
             seen.add(n)

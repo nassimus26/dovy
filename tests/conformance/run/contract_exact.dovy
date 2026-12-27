@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A clause is read in exact integers (32.1): a sum in it never overflows,
 // and a check fails only where the clause does not hold.
 

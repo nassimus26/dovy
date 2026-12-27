@@ -4094,6 +4094,13 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     {
         assert_eq!(same(args).0, Some(0), "{args:?}");
     }
+    // The same as data.
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "data.dovy", include_str!("facts/data.dovy"));
+    }
+    for args in [&["data.dovy", "--facts", "--json"][..], &["data.dovy", "--facts=half", "--json"]] {
+        assert_eq!(same(args).0, Some(0), "{args:?}");
+    }
     // Each says in its own words how the command is used.
     assert_eq!(run("rust", &["--costs"]).0, Some(2));
     assert_eq!(run("dovyc", &["--costs"]).0, Some(2));

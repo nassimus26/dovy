@@ -497,7 +497,7 @@ fun tomlValue(text: String, from: Int, path: List<String>, out: Sink): Ended {
                 i += 1
                 break
             }
-            let item = tomlValue(text, i, path, Sink())
+            let item = tomlValue(text, i, path, out)
             if item.end <= i {
                 i += 1
                 continue
@@ -729,6 +729,13 @@ fun yamlKey(line: String, start: Int): YamlKey? {
 // An open mapping: its indentation and key.
 value Open(indent: Int, key: String)
 
+// The first key of the mapping that a list's item is, without the blanks
+// before it, or none.
+fun yamlItemKey(item: String): String? {
+    let t = item.trimStart()
+    return if t.startsWith("[") or t.startsWith("{") or yamlKey(t, 0) == null then null else t
+}
+
 fun yamlRead(text: String): Read {
     let out = Read()
     var entries: List<Entry> = []
@@ -741,8 +748,8 @@ fun yamlRead(text: String): Read {
     var block = -1
     for l in linesOf(text) {
         let line = l.text
-        let trimmed = line.trimStart()
-        let indent = line.byteCount - trimmed.byteCount
+        var trimmed = line.trimStart()
+        var indent = line.byteCount - trimmed.byteCount
         if block >= 0 {
             if trimmed == "" or indent > block {
                 continue
@@ -757,12 +764,16 @@ fun yamlRead(text: String): Read {
             listEntry = -1
             continue
         }
-        let start = l.at + indent
+        var start = l.at + indent
         if trimmed.startsWith("- ") or trimmed == "-" {
             let item = if trimmed == "-" then "" else trimmed.__slice(2, trimmed.byteCount)
+            let key = yamlItemKey(item)
             if listEntry >= 0 and indent >= listIndent {
                 let off = start + (trimmed.byteCount - item.byteCount)
-                let v = yamlScalar(item, off)
+                var v = yamlScalar(item, off)
+                if key != null {
+                    v = valueAt(VKind.Table, "", v.start, v.end)
+                }
                 let held = entries[listEntry].value
                 if held.kind == VKind.Table {
                     held.kind = VKind.Array
@@ -771,7 +782,14 @@ fun yamlRead(text: String): Read {
                     held.items.add(v)
                 }
             }
-            continue
+            if key == null {
+                continue
+            }
+            // `- key: value` opens a mapping, the item: its keys are
+            // indented as this first one.
+            indent += trimmed.byteCount - key.byteCount
+            start = l.at + indent
+            trimmed = key
         }
         while stack.count > 0 and stack[stack.count - 1].indent >= indent {
             let _ = stack.removeLast()

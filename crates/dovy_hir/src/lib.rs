@@ -445,6 +445,9 @@ pub struct Hir {
     pub virtuals: std::collections::HashSet<FuncId>,
     /// Each `override` of a superclass member, and the member it replaces.
     pub overrides: std::collections::HashMap<FuncId, FuncId>,
+    /// What each private function was found to say of its result, place 0,
+    /// and of its parameters, from place 1 (32.6).
+    pub(crate) inferred: std::collections::HashMap<FuncId, check::prove::Form>,
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
