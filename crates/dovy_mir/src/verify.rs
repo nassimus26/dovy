@@ -43,8 +43,8 @@ use std::fmt;
 
 use crate::lower::unwind::may_raise;
 use crate::{
-    Abi, Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, GuardTest, LayoutId, MTy, Num, Operand, Place,
-    Program, RcKind, RefSlot, RuntimeFn, Rvalue, STRING, Stmt, Terminator,
+    Abi, Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, GuardTest, LayoutId, LocalId, MTy, Num, Operand,
+    Place, Program, RcKind, RefSlot, RuntimeFn, Rvalue, STRING, Stmt, Terminator,
 };
 
 /// A broken invariant: a compiler bug, found before code generation.
@@ -890,7 +890,11 @@ impl<'a> Prover<'a> {
     /// Explore every path. `Ok(false)` when the state limit stopped it.
     fn run(&mut self) -> Res<bool> {
         let mut seen: HashSet<(u32, Canon)> = HashSet::new();
-        let mut work: Vec<(u32, State, Vec<u32>)> = vec![(0, State::default(), Vec::new())];
+        let mut start = State::default();
+        for l in &self.func.given {
+            self.make_owned(&mut start, Region::Local(l.0), 0, &self.given_refs(self.func, *l), (0, 0));
+        }
+        let mut work: Vec<(u32, State, Vec<u32>)> = vec![(0, start, Vec::new())];
         while let Some((b, mut st, mut path)) = work.pop() {
             // A path into a block lowering marked as never reached (the
             // arm after an exhaustive `match`) ends there.
@@ -1577,7 +1581,20 @@ impl<'a> Prover<'a> {
             pos.stmt = Some(si);
             let born = (b, si as u32);
             if may_raise(&s.kind) && !matches!(s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::Rethrow), .. }) {
-                self.raise(&st, s.unwind, &pos, &mut out)?;
+                match &s.kind {
+                    Stmt::Call { callee: Callee::Func(id), args, .. }
+                        if !self.program.function(*id).given.is_empty() =>
+                    {
+                        let mut left = st.clone();
+                        let mut vals = Vec::new();
+                        for a in args {
+                            vals.push(self.operand(&mut left, a, &pos, born)?);
+                        }
+                        self.give_args(&mut left, self.program.function(*id), args, &vals, &pos, born)?;
+                        self.raise(&left, s.unwind, &pos, &mut out)?;
+                    }
+                    _ => self.raise(&st, s.unwind, &pos, &mut out)?,
+                }
             }
             if !self.stmt(&mut st, &s.kind, s.unwind, &pos, born, &mut out)? {
                 return Ok(out);
@@ -1809,6 +1826,36 @@ impl<'a> Prover<'a> {
         Ok(())
     }
 
+    /// The references of the parameter `p` of `f`, which `f` owns.
+    fn given_refs(&self, f: &Function, p: LocalId) -> Vec<RefSlot> {
+        match f.locals[p.0 as usize] {
+            MTy::Agg(l) => self.layout_refs(l).to_vec(),
+            _ => {
+                f.local_refs.get(&p).map(|k| RefSlot { offset: 0, kind: *k, guards: Vec::new() }).into_iter().collect()
+            }
+        }
+    }
+
+    /// `callee` owns what it is given, whether it returns or raises.
+    fn give_args(
+        &self,
+        st: &mut State,
+        callee: &Function,
+        args: &[Operand],
+        vals: &[Av],
+        pos: &Pos,
+        born: (u32, u32),
+    ) -> Res<()> {
+        for (i, p) in callee.params.iter().enumerate().filter(|(_, p)| callee.given.contains(p)) {
+            let refs = self.given_refs(callee, *p);
+            match (vals[i], &args[i]) {
+                (Av::Ptr(r, off), Operand::Addr(_)) => self.give_refs(st, r, off, &refs, false, pos, born)?,
+                (v, _) => self.give(st, v, RcKind::Strong, false, pos)?,
+            }
+        }
+        Ok(())
+    }
+
     fn call_func(
         &self,
         st: &mut State,
@@ -1844,6 +1891,7 @@ impl<'a> Prover<'a> {
                 _ => {}
             }
         }
+        self.give_args(st, callee, args, vals, pos, born)?;
         match dest {
             Some(d) => self.result(st, d, &callee.ret_refs, pos, born)?,
             None => {

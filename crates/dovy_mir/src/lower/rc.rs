@@ -198,6 +198,7 @@ impl Lower<'_> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            given: Vec::new(),
             optimize: false,
             inline: crate::Inline::Default,
             hot: false,
@@ -1173,6 +1174,26 @@ impl FnLower<'_, '_> {
         }
     }
 
+    /// The same for a body the compiler writes, which stores them whole.
+    pub(super) fn own_given(&mut self, given: &[bool]) {
+        for (p, _) in self.params.clone().into_iter().zip(given).filter(|(_, g)| **g) {
+            let Some(l) = self.locals[p.0 as usize] else { continue };
+            self.func.given.push(l);
+            self.own(at(Place::local(l, self.func.locals[l.0 as usize])), self.local_tys[p.0 as usize]);
+        }
+    }
+
+    /// The parameters that own what they are given: let go of when the
+    /// function ends, however it ends.
+    pub(super) fn hold_given(&mut self, given: &[bool]) {
+        for (p, _) in self.params.clone().into_iter().zip(given).filter(|(_, g)| **g) {
+            let Some(l) = self.locals[p.0 as usize] else { continue };
+            let ty = self.local_tys[p.0 as usize];
+            self.func.given.push(l);
+            self.add_var(l, ty);
+        }
+    }
+
     /// Zero the variables that will own references, and take a reference
     /// to each `var` parameter, which the body may replace.
     pub(super) fn start_ownership(&mut self) {
@@ -1186,6 +1207,9 @@ impl FnLower<'_, '_> {
             let ty = self.local_tys[i];
             let param = self.params.contains(&hir::LocalId(i as u32));
             if !self.l.managed(ty) || self.by_ref(hir::LocalId(i as u32)) {
+                continue;
+            }
+            if self.func.given.contains(&l) {
                 continue;
             }
             let p = Place::local(l, self.func.locals[l.0 as usize]);
@@ -1270,6 +1294,7 @@ impl Lower<'_> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            given: Vec::new(),
             optimize: false,
             inline: crate::Inline::Default,
             hot: false,

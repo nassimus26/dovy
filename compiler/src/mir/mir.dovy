@@ -341,6 +341,9 @@ pub class Function(pub name: String, pub symbol: String) {
     // The maps below are kept in the order of their locals.
     pub var localRefs: List<LocalKind> = []
     pub var byRef: List<ByRef> = []
+    // The parameters whose references the function owns: the caller gives
+    // them with the call, whether it returns or raises.
+    pub var given: List<Int> = []
     // Pointer locals that name a class instance: whether through a `let`.
     pub var fields: List<LocalFlag> = []
     pub var fieldAt: List<LocalNumber> = []
