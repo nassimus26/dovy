@@ -134,6 +134,9 @@ internal class Direct(internal conn: Connection, internal wire: Wire, request: R
 
     internal get isLost: Bool = lost
 
+    // Whether the client may still send a body no one reads.
+    internal get isCutOff: Bool = not lost and not body.isEnded
+
     internal fun receive(): Bytes? {
         if lost {
             return null
