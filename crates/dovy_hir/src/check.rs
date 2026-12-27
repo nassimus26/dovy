@@ -639,8 +639,8 @@ struct BodyCk<'a> {
     /// The `?`s that may end the function, which has an `ensures`.
     tries: std::collections::HashSet<ExprId>,
     /// What the checks of an `ensures` read of an `inout` parameter on
-    /// entry: its index, whether it is its count, and the temporary.
-    olds: Vec<(usize, bool, LocalId)>,
+    /// entry: its name, and the temporary.
+    olds: Vec<(crate::contracts::Named, LocalId)>,
     /// The expressions given another number, in order: from, to.
     moves: Vec<(ExprId, ExprId)>,
     /// The calls whose clauses are checked, by the function and where.

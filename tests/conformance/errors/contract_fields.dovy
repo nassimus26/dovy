@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a clause cannot read of a parameter (chapter 32.6).
+
+value Span(lo: Int, hi: Int, name: String) {
+    pub get size: Int = hi - lo
+}
+
+class Box(let secret: Int, pub var level: Int, pub let kept: Int)
+
+value Holder<T>(held: T, xs: List<Int>)
+
+pub fun a(s: Span): Int requires s.size > 0 { return 1 }
+
+pub fun b(s: Span): Int requires s.nope > 0 { return 1 }
+
+pub fun c(s: Span): Int requires s.name > 0 { return 1 }
+
+pub fun d(b: Box): Int requires b.secret > 0 { return 1 }
+
+pub fun e(b: Box): Int requires b.level > 0 { return 1 }
+
+pub fun f(h: Holder<Int>): Int requires h.held > 0 { return 1 }
+
+pub fun g(h: Holder<Int>): Int requires h.xs > 0 { return 1 }
+
+pub fun h(s: Span): Int requires s.lo.count > 0 { return 1 }
+
+pub fun i(s: Span): Int ensures old(s.lo) == result { return s.lo }
+
+pub fun j(b: Box): Int requires b.kept > 0 { return b.kept }
+
+pub fun k(s: Span): Int requires s.lo < s.hi { return s.lo }
+
+fun main() {
+    print(k(Span(4, 4, "a")))
+    print(j(Box(1, 2, 0)))
+}

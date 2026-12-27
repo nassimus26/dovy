@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` over the fields that are floats or strings
+// (chapter 32.6), proved or checked: NaN meets no bound.
+
+value Span(lo: f64, hi: f64)
+
+value Named(name: String, share: f32, n: Int)
+
+class Gauge(pub level: f64, pub label: String)
+
+fun ratio(s: Span): f64
+    requires s.lo > 0.0
+    requires s.hi >= 0.0 and s.hi < 100.0
+{
+    return s.hi / s.lo
+}
+
+fun label(n: Named): String
+    requires n.name.byteCount > 0
+    requires n.share <= 1.0
+    requires n.name.byteCount + n.n < 100
+{
+    return n.name
+}
+
+fun made(x: f64): Span
+    requires x >= 1.0
+    ensures result.lo >= 1.0
+    ensures result.hi <= 50.0
+{
+    return Span(x, 50.0)
+}
+
+fun read(g: Gauge): Int
+    requires g.level >= 0.5 and g.label.isNotEmpty
+{
+    return g.label.byteCount - 1
+}
+
+fun shrink(s: inout Named)
+    requires s.name.byteCount > 0
+    ensures s.name.byteCount <= old(s.name.byteCount)
+    ensures s.share >= 0.0
+{
+    s = Named(s.name, 0.5, s.n)
+}
+
+fun some(x: f64): f64 = x
+
+fun report(what: String, f: () -> Unit) {
+    match catchFailure(f) {
+        Ok(_) -> print("$what: ok")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+fun main() {
+    print(ratio(Span(2.0, 4.0)))
+    let s = made(3.0)
+    print(s.lo)
+    print(label(Named("ab", 0.25, 3)))
+    print(read(Gauge(1.0, "abc")))
+    var n = Named("xyz", 2.0, 1)
+    shrink(&n)
+    print(label(Named(n.name, 0.5, n.n)))
+    print(n.share)
+    report("negative") { print(ratio(Span(some(-1.0), 1.0))) }
+    report("level") { print(read(Gauge(some(0.0), "abc"))) }
+    let nan = some(0.0) / some(0.0)
+    report("nan") { print(ratio(Span(1.0, nan))) }
+    report("changed") {
+        var bad = Named("", 0.5, 1)
+        bad = bad.copy(name = "a".repeat(Int(some(0.0))))
+        shrink(&bad)
+    }
+}

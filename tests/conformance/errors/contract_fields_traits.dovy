@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Two traits whose clauses name different fields of one parameter do not say
+// the same (chapter 32.6).
+
+value Span(lo: Int, hi: Int)
+
+trait Low {
+    fun at(s: Span): Int
+        requires s.lo > 0
+}
+
+trait High {
+    fun at(s: Span): Int
+        requires s.hi > 0
+}
+
+trait AlsoLow {
+    fun at(span: Span): Int
+        requires span.lo > 0
+}
+
+value Both(x: Int) : Low, High {
+    fun at(s: Span): Int = x
+}
+
+value Same(x: Int) : Low, AlsoLow {
+    fun at(s: Span): Int = x
+}
+
+fun main() {
+    print(Same(1).at(Span(1, 0)))
+}

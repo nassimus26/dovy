@@ -1,0 +1,398 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The fields a clause names (chapter 32.6): `s.lo`, `table.rows.count`,
+// `result.lo`. A field of a variable is a place (32.1). What a constructor
+// is given, and what a callee ensures of the fields of its result, is known
+// of the value they make, and of the variable it is stored in. It follows
+// crates/dovy_hir/src/check/flow/parts.rs of the compiler written in Rust.
+
+import syntax.{Kind}
+import types.{Type, TypeKind, INT, UNIT}
+import hir.{AdtKind, ClauseName, FuncKind, Linear, SOURCE_CTOR, exact, placeSum}
+
+// A part of a value, a number or a count, that is known.
+internal value KnownPart(path: List<Int>, count: Bool, held: StampedSum)
+
+// A part a clause or the body reads.
+internal value AskedPart(path: List<Int>, count: Bool, ty: Type)
+
+// A variable, and the fields that lead to a place in it.
+internal value PlacePath(internal local: Int, internal path: List<Int>)
+
+// What a name of a clause was, before a call or on entry.
+internal value NamedSum(internal name: ClauseName, internal held: StampedSum)
+
+internal class FactParts {
+    // What is known of the values some expressions gave.
+    internal var made: Map<Int, List<KnownPart>> = [:]
+    // What each of the compiler's temporaries holds.
+    internal var temps: Map<Int, Int> = [:]
+    internal var asked: Map<Int, List<AskedPart>> = [:]
+
+    internal fun ask(l: Int, a: AskedPart) {
+        if a.path.isEmpty {
+            return
+        }
+        var all = asked[l] ?? []
+        if not all.contains(a) {
+            all.add(a)
+            asked[l] = all
+        }
+    }
+}
+
+fun joinedPath(a: List<Int>, b: List<Int>): List<Int> {
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+// What `n` reads of a parameter given the part at `path` of a variable.
+fun partBelow(path: List<Int>, n: ClauseName): AskedPart = AskedPart(joinedPath(path, n.path), n.count, n.ty)
+
+// Whether an `init` of these words may change the field `name`: it assigns
+// it or a part of it, gives it with `&`, or calls a method on it.
+fun setsField(words: List<String>, name: String): Bool {
+    let at = { i: Int -> if i < words.count then words[i] else "" }
+    let assigns = { w: String -> w.endsWith("=") and not ["==", "!=", "<=", ">="].contains(w) }
+    for i in 0..<words.count {
+        if words[i] == ")" and assigns(at(i + 1)) {
+            return true
+        }
+        if words[i] != name {
+            continue
+        }
+        var next = i + 1
+        while at(next) == "." {
+            next += 2
+        }
+        if (i > 0 and words[i - 1] == "&") or at(next) == "(" or assigns(at(next)) {
+            return true
+        }
+    }
+    return false
+}
+
+extend BodyCk {
+    // The parts of its variables that the body, or a clause, reads.
+    internal fun partsRead(): FactParts {
+        let out = FactParts()
+        for e in 0..<body.exprs.count {
+            let x = body.exprs[e]
+            if x.kind == E_FIELD {
+                let count = x.ty.kind != TypeKind.Int and x.ty.kind != TypeKind.Float
+                let of = placePath(e) ?? continue
+                out.ask(of.local, AskedPart(of.path, count, if count then INT else x.ty))
+            } else if x.kind == E_CALL {
+                for c in program.contracts[x.a] ?? [] {
+                    for n in c.named {
+                        for k in 0..<x.items.count {
+                            if n.param < 0 or x.places[k] != n.param {
+                                continue
+                            }
+                            let of = placePath(x.items[k]) ?? break
+                            out.ask(of.local, partBelow(of.path, n))
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        for at in pledges.keys.sorted() {
+            let p = pledges[at] ?? continue
+            for c in program.contracts[p.func] ?? [] {
+                for n in c.named {
+                    if n.param < 0 or p.locals[n.param] < 0 {
+                        continue
+                    }
+                    out.ask(p.locals[n.param], partBelow([], n))
+                    let of = placePath(p.values[n.param]) ?? continue
+                    out.ask(of.local, partBelow(of.path, n))
+                }
+            }
+        }
+        let own = clausesOf(func, true)
+        for c in own {
+            for n in c.named {
+                if n.param >= 0 {
+                    out.ask(ownParams()[n.param], partBelow([], n))
+                }
+            }
+        }
+        for e in ends.keys.sorted() {
+            let of = placePath(e) ?? continue
+            for c in own {
+                for n in c.named {
+                    if n.param < 0 {
+                        out.ask(of.local, partBelow(of.path, n))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // The variable `e` is, or is a field of, where each field on the way is
+    // a place: any field of a value, a `let` field of a class.
+    internal fun placePath(e: Int): PlacePath? {
+        var path: List<Int> = []
+        var at = e
+        while body.exprs[at].kind == E_FIELD {
+            let x = body.exprs[at]
+            let adt = types.adtOf(body.exprs[x.a].ty)
+            if adt < 0 {
+                return null
+            }
+            let def = program.adts[adt]
+            if def.kind != AdtKind.Value and (x.b >= def.fields.count or def.fields[x.b].mutable) {
+                return null
+            }
+            path.add(x.b)
+            at = x.a
+        }
+        return if body.exprs[at].kind == E_LOCAL then PlacePath(body.exprs[at].a, path.reversed()) else null
+    }
+
+    // The words of each `init` of the constructor `f`.
+    fun initWords(f: Int): List<List<String>> {
+        var out: List<List<String>> = []
+        let of = ck.cx.source(f)
+        if of.kind != SOURCE_CTOR or of.node < 0 {
+            return out
+        }
+        let tree = of.tree
+        let block = tree.child(of.node, Kind.BODY)
+        if block < 0 {
+            return out
+        }
+        for n in tree.nodes(block) {
+            if tree.kinds[n] != Kind.INIT_BLOCK {
+                continue
+            }
+            var words: List<String> = []
+            for at in (n + 1)..<tree.afters[n] {
+                if tree.isToken(at) and tree.kinds[at].raw > 3 {
+                    words.add(tree.textOf(at))
+                }
+            }
+            out.add(words)
+        }
+        return out
+    }
+}
+
+extend FactFlow {
+    // The part of the variable `l` that `n` names of what is at `path`.
+    internal fun part(l: Int, path: List<Int>, n: ClauseName): Linear? {
+        if path.isEmpty and n.path.isEmpty {
+            return read(l, body.locals[l].ty)
+        }
+        let a = partBelow(path, n)
+        let from = parts.temps[l]
+        if from != null {
+            return knownPart(from, a.path, a.count) ?? newPart(from, a.path, n)
+        }
+        return fieldPlace(l, a)
+    }
+
+    fun fieldPlace(l: Int, a: AskedPart): Linear? {
+        if not isPlace(l) or isTemp(l) {
+            return null
+        }
+        let p = if a.count then place(
+            PlaceKey(K_COUNT, l, path = a.path),
+            exact(0),
+            exact(9223372036854775807),
+        ) else placeTyped(PlaceKey(K_LOCAL, l, path = a.path), a.ty)
+        if places[p].seen < 0 and places[p].named == "" {
+            places[p].named = partText(body.locals[l].name, body.locals[l].ty, a.path, a.count)
+        }
+        return placeSum(p)
+    }
+
+    // The part of the value of `e` that `n` names.
+    internal fun partIn(e: Int, n: ClauseName): Linear? {
+        let of = ck.placePath(e)
+        if of != null {
+            return part(of.local, of.path, n)
+        }
+        let x = body.exprs[e]
+        return if x.kind == E_BLOCK and x.a >= 0 then partIn(x.a, n) else knownPart(e, n.path, n.count)
+    }
+
+    // The same, or a place of its own when nothing is known of it.
+    internal fun partOrNew(e: Int, n: ClauseName): Linear =
+        partIn(e, n) ?? knownPart(e, n.path, n.count) ?? newPart(e, n.path, n)
+
+    fun knownPart(e: Int, path: List<Int>, count: Bool): Linear? {
+        for k in parts.made[e] ?? [] {
+            if k.path == path and k.count == count {
+                return if still(k.held) then k.held.sum else null
+            }
+        }
+        return null
+    }
+
+    // The part `n` names of the value of `e`, at `path`, as a place no
+    // other names.
+    fun newPart(e: Int, path: List<Int>, n: ClauseName): Linear {
+        let p = placeTyped(PlaceKey(K_VALUE, e), if n.count then UNIT else n.ty)
+        if not path.isEmpty or n.count {
+            let x = body.exprs[e]
+            places[p].named = partText(textBetween(x.start, x.end), x.ty, path, n.count)
+        }
+        let sum = placeSum(p)
+        learnPart(e, path, n.count, sum)
+        return sum
+    }
+
+    // The part at `path` of the value of `e` is `sum`.
+    fun learnPart(e: Int, path: List<Int>, count: Bool, sum: Linear) {
+        var all = (parts.made[e] ?? []).filter { k -> k.path != path or k.count != count }
+        all.add(KnownPart(path, count, stamped(sum)))
+        parts.made[e] = all
+    }
+
+    // `base`, of the type `t`, then the fields of `path`, or its
+    // count.
+    fun partText(base: String, t: Type, path: List<Int>, count: Bool): String {
+        var out = base
+        var ty = t
+        for i in path {
+            let adt = ck.types.adtOf(ty)
+            if adt < 0 or i >= ck.program.adts[adt].fields.count {
+                break
+            }
+            let f = ck.program.adts[adt].fields[i]
+            out = "$out.${f.name}"
+            ty = f.ty
+        }
+        return if count then "$out.${countName(ck.strip(ty))}" else out
+    }
+
+    // `l` begins with the value of `init`, just computed.
+    internal fun began(l: Int, init: Int) {
+        if not isTemp(l) {
+            keepParts(l, [], init)
+            return
+        }
+        if captured.contains(l) {
+            return
+        }
+        parts.temps[l] = init
+        for a in parts.asked[l] ?? [] {
+            let v = partOrNew(init, ClauseName(-1, a.count, false, "", a.ty, a.path))
+            learnPart(init, a.path, a.count, v)
+        }
+    }
+
+    // The part at `path` of `l` now holds the value of `e`: what is known of
+    // the fields that are read somewhere is known of them there.
+    internal fun keepParts(l: Int, path: List<Int>, e: Int) {
+        var from = e
+        while body.exprs[from].kind == E_BLOCK and body.exprs[from].a >= 0 {
+            from = body.exprs[from].a
+        }
+        let all = parts.asked[l] ?? return
+        for k in parts.made[from] ?? [] {
+            let full = joinedPath(path, k.path)
+            for a in all {
+                if a.path != full or a.count != k.count {
+                    continue
+                }
+                if still(k.held) {
+                    let at = fieldPlace(l, a)
+                    if at != null {
+                        learn(at.equals(k.held.sum))
+                        if keepsFloat(a.ty) {
+                            learn(lowOf(at).equals(lowOf(k.held.sum)))
+                        }
+                    }
+                }
+                break
+            }
+        }
+    }
+
+    // The call `e` made a value of its arguments, whose numbers are `v`.
+    internal fun constructed(e: Int, x: Expr, v: List<Linear?>) {
+        parts.made.remove(e)
+        let def = ck.program.funcs[x.a]
+        if def.kind != FuncKind.Ctor {
+            return
+        }
+        let id = ck.types.adtOf(x.ty)
+        if id < 0 {
+            return
+        }
+        let adt = ck.program.adts[id]
+        let inits = ck.initWords(x.a)
+        for k in 0..<x.items.count {
+            let name = def.params[x.places[k]].name
+            var at = -1
+            for i in 0..<adt.fields.count {
+                if at < 0 and adt.fields[i].name == name {
+                    at = i
+                }
+            }
+            if at < adt.inherited or (adt.kind != AdtKind.Value and adt.fields[at].mutable) or inits.any({ w -> setsField(w, name) }) {
+                continue
+            }
+            let a = x.items[k]
+            let given = v[k]
+            if given != null {
+                learnPart(e, [at], hasCount(body.exprs[a].ty), given)
+                continue
+            }
+            for p in parts.made[a] ?? [] {
+                if still(p.held) {
+                    learnPart(e, joinedPath([at], p.path), p.count, p.held.sum)
+                }
+            }
+        }
+    }
+
+    // Before the arguments of the call `x` are computed: the fields of them
+    // that its `ensures` name, as they are now.
+    internal fun fieldsGiven(x: Expr): List<NamedSum> {
+        var out: List<NamedSum> = []
+        for c in ck.clausesOf(x.a, true) {
+            for n in c.named {
+                if n.param < 0 or n.path.isEmpty or ck.program.funcs[x.a].params[n.param].isInout or out.any({ o -> o.name.same(n) }) {
+                    continue
+                }
+                for k in 0..<x.items.count {
+                    if x.places[k] != n.param {
+                        continue
+                    }
+                    if ck.placePath(x.items[k]) != null {
+                        let v = partIn(x.items[k], n)
+                        if v != null {
+                            out.add(NamedSum(n, stamped(v)))
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    // The part `n` names of the argument `a`, after the call; `given` is
+    // what `fieldsGiven` found.
+    internal fun fieldAfter(a: Int, n: ClauseName, isInout: Bool, given: List<NamedSum>): Linear? {
+        if ck.placePath(a) == null {
+            return if isInout then null else knownPart(a, n.path, n.count)
+        }
+        if isInout {
+            return partIn(a, n)
+        }
+        for g in given {
+            if g.name.same(n) {
+                return if still(g.held) then g.held.sum else null
+            }
+        }
+        return null
+    }
+}
