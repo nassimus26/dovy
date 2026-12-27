@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What a private function's own body says of its result is known where it
 // is called, with no `ensures` written (32.6). Each value given to a
 // `Percent` or an index here needs no check, but for those of `open` ones.
