@@ -145,6 +145,68 @@ impl BodyCk<'_> {
         }
     }
 
+    /// The condition of the variable `target`, which is assigned.
+    pub(super) fn assigned_cond(&self, target: ExprId) -> Option<u32> {
+        match *self.kind(target) {
+            ExprKind::Local(l) => self.kept_cond(l),
+            _ => None,
+        }
+    }
+
+    /// The condition a variable that can change meets at every moment.
+    pub(super) fn kept_cond(&self, l: LocalId) -> Option<u32> {
+        let mutable = self.body.locals[l.0 as usize].mutable;
+        self.met.iter().find(|m| mutable && m.0 == l).map(|m| m.1)
+    }
+
+    /// `value` is about to be assigned to `target`.
+    pub(super) fn hold_assigned(&mut self, target: ExprId, value: ExprId) {
+        if let Some(c) = self.assigned_cond(target) {
+            self.hold(value, c);
+        }
+    }
+
+    /// A change of `l` in place could break its condition `c` (32.2).
+    /// `tested`: a test before it could prove that it does not.
+    pub(super) fn may_break(&mut self, call: ExprId, func: FuncId, l: LocalId, c: u32, tested: bool) {
+        let cond = self.cx.hir.conds[c as usize].clone();
+        let name = self.cx.hir.funcs[func.0 as usize].name.clone();
+        let (by, of) = (name.rsplit('.').next().unwrap_or(&name), self.body.locals[l.0 as usize].name.clone());
+        let a = article(&cond.name);
+        self.error_help(
+            self.range(call),
+            format!("`{by}` could leave in `{of}` what is not {a} `{}`", cond.name),
+            format!(
+                "{a} `{}` meets `{}`: {}change a copy and assign it back",
+                cond.name,
+                cond.text,
+                if tested { "test first that it still will, or " } else { "" }
+            ),
+        );
+    }
+
+    /// The variable `a` is passed to an `inout` parameter with the
+    /// condition `c`, which it does not have.
+    pub(super) fn not_declared(&mut self, a: ExprId, c: u32) {
+        let name = self.cx.hir.conds[c as usize].name.clone();
+        let art = article(&name);
+        self.error_help(
+            self.range(a),
+            format!("the parameter is an `inout` of {art} `{name}`, and this is not declared {art} `{name}`"),
+            format!("declare the variable with the type `{name}`, so that it meets the condition before and after"),
+        );
+    }
+
+    /// `target` is changed by code that does not check the condition `c`.
+    pub(super) fn not_checked(&mut self, target: ExprId, c: u32) {
+        let name = self.cx.hir.conds[c as usize].name.clone();
+        self.error_help(
+            self.range(target),
+            format!("this change of {} `{name}` is not checked yet", article(&name)),
+            "assign the whole value with `=`",
+        );
+    }
+
     /// `value is Port`: whether it meets the condition.
     pub(super) fn meets_test(&mut self, value: ExprId, c: u32, range: TextRange) -> ExprId {
         let (tmp, test) = self.kept_test(value, c, range);
@@ -305,7 +367,9 @@ impl BodyCk<'_> {
             return;
         }
         for &(i, arg) in written {
-            if let Some(&c) = self.cx.hir.param_conds.get(&(func, i)) {
+            // A variable passed `inout` keeps its own condition.
+            let inout = self.cx.hir.funcs[func.0 as usize].params[i].inout;
+            if let Some(&c) = self.cx.hir.param_conds.get(&(func, i)).filter(|_| !inout) {
                 self.hold(arg, c);
             }
         }
