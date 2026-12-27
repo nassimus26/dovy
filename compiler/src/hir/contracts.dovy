@@ -964,7 +964,7 @@ fun sameClause(a: Clause, b: Clause): Bool {
     }
     for (i, n) in a.named.indexed() {
         let o = b.named[i]
-        if n.param != o.param or n.count != o.count or n.old != o.old or n.by != o.by or n.isRest != o.isRest {
+        if not n.same(o) or n.old != o.old or n.by != o.by or n.isRest != o.isRest {
             return false
         }
     }

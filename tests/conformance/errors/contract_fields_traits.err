@@ -1,0 +1,8 @@
+error: `Both.at` stands for both `Low.at` and `High.at`, which do not have the same `requires`
+  --> contract_fields_traits.dovy:25:9
+   |
+25 |     fun at(s: Span): Int = x
+   |         ^^
+   |
+help: write the same clauses on both
+error: could not compile `contract_fields_traits`: 1 error

@@ -683,7 +683,7 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
         cx.error(span.file, own.range, what, Some(help));
     }
     let same = |a: &Clause, b: &Clause| {
-        let places = |c: &Clause| c.named.iter().map(|n| (n.param, n.count, n.old, n.part)).collect::<Vec<_>>();
+        let places = |c: &Clause| c.named.iter().map(|n| (n.param, n.path.clone(), n.count, n.old, n.part)).collect::<Vec<_>>();
         a.said == b.said && places(a) == places(b)
     };
     for g in &of[1..] {
