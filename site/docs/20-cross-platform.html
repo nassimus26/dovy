@@ -204,7 +204,7 @@ stack = "8 KB"        # of `main`
 task-stack = "4 KB"   # of each task, a multiple of 2 KB
 heap = "32 KB"        # what the program may allocate, all the memory left otherwise</code></pre></div>
 <p><code>dovy run --target thumbv7em-none</code> starts the program, and <code>dovy test --target thumbv7em-none</code> runs the project's tests on the chip. A real chip needs a debug probe and <code>probe-rs</code>, or the program you name as <code>runner</code> in the same table. With the chip <code>mps2-an386</code>, a board QEMU emulates, you need no hardware.</p>
-<p>The same project builds and runs its tests on your computer. A package says what it can run on with <code>runtime = ["embedded", "hosted"]</code> under <code>[package]</code>, and a build stops at one that does not run on its target.</p>
+<p>The same project builds and runs its tests on your computer. A package says what it can run on with <code>runtime = ["embedded", "hosted"]</code> under <code>[package]</code>, and a build stops at one that does not run on its target. It also stops at a function that needs files, the network or other programs, and shows how the program gets there; keep such a function for the computer with <code>@When(os != "none")</code>.</p>
 <p>The smallest programs need no heap and no tasks. With <code>runtime = "freestanding"</code>, the compiler proves that <code>main</code> neither allocates nor waits, and names what does. The scheduler and the heap then stay out of the program. <code>main</code> waits for its interrupt functions with <code>rest()</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Volatile, rest}
 
