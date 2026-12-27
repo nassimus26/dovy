@@ -590,6 +590,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     dovy_hir::facts::set_features(features[0].clone());
     let board = crate::board::of(&graph, triple)?;
     dovy_hir::facts::set_runtime(graph.packages[0].manifest.runtime.clone(), !deps.dev);
+    dovy_codegen::set_recorder(graph.packages[0].manifest.recorder);
     let name = package_name(&graph.packages[0].manifest.name);
 
     let src = root.join("src");

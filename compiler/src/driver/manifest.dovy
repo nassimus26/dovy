@@ -97,6 +97,11 @@ internal class Manifest(pub name: String) {
     // `[package] runtime`, what the package can run on: `hosted`,
     // `embedded` or `freestanding`; null where the manifest does not say.
     pub var runtime: String? = null
+    // `[profile] flight-recorder` (chapter 20.9), as every object of the
+    // program carries it: bit 0 when it is off, then in 7 bits the looks a
+    // second, then in 3 bits the size, 1 for 1 MB, 2 for 2 MB, 3 for 4 MB
+    // up to 7 for 64 MB; 0 for what is not given.
+    pub var recorder: Int = 0
     pub var runtimes: List<String>? = null
     // `[target.NAME] runner` (19.12): the program that runs the tests
     // built for another target, with its arguments, by target.
@@ -573,7 +578,44 @@ pub fun blankSeparated(text: String): List<String> {
     return words
 }
 
-// Only `keys` may be in table `t`, which is named `name` in messages.
+// `[profile] flight-recorder`: `false`, or a table with `rate` and `size`;
+// packed as `Manifest.recorder` says.
+fun recorderOf(v: JsonValue): Result<Int, String> {
+    let on = boolOf(v)
+    if on != null {
+        return Ok(if on then 0 else 1)
+    }
+    let t = tableOf(v) ?? return Err("[profile] flight-recorder = ${shown(v)}: write false, or a table with `rate` and `size`")
+    onlyKeys(t, ["rate", "size"], "[profile.flight-recorder]", "`rate` and `size`")?
+    var packed = 0
+    let rate = memberOf(t, "rate")
+    if rate != null {
+        let n = match rate {
+            JsonValue.Integer(n) -> n
+            else                 -> 0
+        }
+        if n < 1 or n > 100 {
+            return Err("[profile.flight-recorder] rate = ${shown(rate)}: write how many times a second it looks at the stacks, from 1 to 100")
+        }
+        packed += n * 2
+    }
+    let size = memberOf(t, "size")
+    if size != null {
+        let bytes = parseSize(stringOf(size) ?? "") ?? 0
+        var step = 0
+        for k in 1..<8 {
+            if bytes == 524288 * (1 << k) {
+                step = k
+            }
+        }
+        if step == 0 {
+            return Err("[profile.flight-recorder] size = ${shown(size)}: write \"1 MB\", \"2 MB\", \"4 MB\" and so on up to \"64 MB\"")
+        }
+        packed += step * 256
+    }
+    return Ok(packed)
+}
+
 // What a program may run on (chapter 23.8).
 fun runtimeNamed(ctx: String, v: JsonValue): Result<String, String> {
     let name = stringOf(v) ?? ""
@@ -614,6 +656,7 @@ fun checkPools(name: String, t: List<JsonMember>): Result<Unit, String> {
     return if sizes.count > 8 then Err(wrong) else Ok(Unit)
 }
 
+// Only `keys` may be in table `t`, which is named `name` in messages.
 fun onlyKeys(t: List<JsonMember>, keys: List<String>, name: String, takes: String): Result<Unit, String> {
     for m in sortedMembers(t) {
         if not keys.contains(m.key) {
@@ -1144,8 +1187,12 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         if runtime != null {
             m.runtime = runtimeNamed("[profile] runtime", runtime)?
         }
+        let recorder = memberOf(t, "flight-recorder")
+        if recorder != null {
+            m.recorder = recorderOf(recorder)?
+        }
         for p in sortedMembers(t) {
-            if p.key != "dev" and p.key != "release" and p.key != "runtime" {
+            if not ["dev", "release", "runtime", "flight-recorder"].contains(p.key) {
                 return Err("[profile.${p.key}]: unknown profile; the profiles are `dev` and `release`")
             }
         }

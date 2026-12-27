@@ -1621,6 +1621,26 @@ Work for the program itself is a background job (above); the outbox is for syste
 
 Status: written in Dovy, in `packages/outbox`, over any `sql.Database`: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.
 
+### Keys and values in a SQL database
+
+The `kv` package gives the operations of a key-value store over any `sql.Database`, for a program that has a database and does not want a second store:
+
+```kotlin dovy
+import kv
+
+let carts = kv.KeyValues<Cart>(db, "carts")
+carts.put("ada", cart, ttl = 30min)?
+carts.compareAndSet("ada", cart, bigger)?
+let users = carts.scan("user:", limit = 50)?
+```
+
+- **In the caller's transaction.** A value is kept or undone with the rows changed beside it.
+- **Expiry on read.** An expired key is missing for every operation from the instant it ends; `kv.purge` frees the rows.
+- **One order everywhere.** Keys are compared byte by byte in each database, so case matters and `scan` gives the same pages. A prefix is a range of the primary key.
+- **Compared as JSON.** `compareAndSet` compares the encoded value, so a type whose encoding changed is not equal to what was kept.
+
+Status: written in Dovy, in `packages/kv`: run on the in-memory database, PostgreSQL 17 and MySQL 8.4. The `KeyValueRepository` trait of 24.6, with derived queries, is not built on it yet.
+
 ## 24.8 Observability
 
 | Annotation | Effect |
