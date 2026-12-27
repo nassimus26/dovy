@@ -239,8 +239,9 @@ extend BodyCk {
         needs: String,
         proved: Bool,
         facts: List<(String, Int)>,
+        limit: String = "",
     ) {
-        listedAt(e.start, e.end, name, needs, proved, facts, "")
+        listedAt(e.start, e.end, name, needs, proved, facts, "", if name == "" then "index" else "type", limit)
     }
 
     // The same of `start..end` of the file, shown as `label` if it is one.
@@ -252,6 +253,8 @@ extend BodyCk {
         proved: Bool,
         facts: List<(String, Int)>,
         label: String,
+        kind: String,
+        limit: String,
     ) {
         // Code the compiler writes has no line of its own to show.
         let made = ck.cx.source(func).kind == SOURCE_GENERATED or (
@@ -259,7 +262,7 @@ extend BodyCk {
         )
         if isListed() and not made {
             ck.factsListed.add(
-                FactEntry(file, def.name, start, end, name, needs, proved, facts, label),
+                FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit),
             )
         }
     }
@@ -1076,7 +1079,7 @@ class FactFlow(ck: BodyCk) {
             let (proved, facts) = reasons(within)
             let needed = within
             let needs = if needed == null then "an index of the list" else shown(needed)
-            ck.listed(x, "", needs, proved, facts)
+            ck.listed(x, "", needs, proved, facts, limitOf(within))
         }
         learn(within)
     }
@@ -1733,7 +1736,7 @@ class FactFlow(ck: BodyCk) {
     ): Bool {
         if trying == 0 and ck.isListed() {
             let (proved, facts) = reasons(goal)
-            ck.listedAt(start, end, "", c.text, proved, facts, label)
+            ck.listedAt(start, end, "", c.text, proved, facts, label, if label == "" then "requires" else "ensures", limitOf(goal))
         }
         if goal == null {
             return false
@@ -1897,8 +1900,11 @@ class FactFlow(ck: BodyCk) {
     fun list(ask: Ask, goal: Form?) {
         let (proved, facts) = reasons(goal)
         let c = ck.program.conds[ask.cond]
-        ck.listed(body.exprs[ask.target], c.name, c.text, proved, facts)
+        ck.listed(body.exprs[ask.target], c.name, c.text, proved, facts, limitOf(goal))
     }
+
+    // The limit that stopped the proof of `goal`, or empty.
+    fun limitOf(goal: Form?): String = if goal == null then "" else st.facts.prove(goal).limit
 
     // Whether `goal` is proved, with the facts of the proof, or those that
     // are known where there is none, and where each was learned.

@@ -30,12 +30,12 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.15 The `dyn` type *(Locked as a feature)* | none |
 | 2.16 Type tests and casts | none |
 | 2.17 Type inference | none |
-| 3.1 Local bindings | run/function_values.dovy |
+| 3.1 Local bindings | none |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
 | 3.4 Parameters and arguments | none |
 | 3.5 Overloading | none |
-| 3.6 Lambdas | run/function_values.dovy, run/lambda_inferred_exits.dovy |
+| 3.6 Lambdas | none |
 | 3.7 Closures | none |
 | 3.8 Extension functions | none |
 | 3.9 Program entry | none |
@@ -87,7 +87,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 9.1 Three kinds of "it did not work" | none |
 | 9.2 Null operators *(Locked)* | none |
 | 9.3 `Result` | none |
-| 9.4 Postfix `?` | run/lambda_inferred_exits.dovy |
+| 9.4 Postfix `?` | none |
 | 9.5 Error types | none |
 | 9.6 Bugs: `fail`, `require`, `assert` | none |
 | 9.7 Deterministic cleanup | none |
@@ -362,7 +362,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 32.17 What it costs to compile | none |
 | 32.18 Compared with other languages | none |
 | 33.1 Costs made visible | none |
-| 33.2 A method that needs a live object | run/live.dovy, errors/live.dovy, errors/live_std.dovy |
+| 33.2 A method that needs a live object | none |
 | 33.3 A test and an action in two steps | none |
 | 33.4 Recorded runs | none |
 | 33.5 Compatibility checked by the compiler | none |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | none |
 
-13 of 379 sections named; 4 programs name no section.
+9 of 379 sections named; 0 programs name no section.

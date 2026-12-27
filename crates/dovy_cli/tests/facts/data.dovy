@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `dovy check --facts --json` gives: see data.json.
+
+type Port = Int where it in 1..65535
+
+fun open(port: Port): Int = port
+
+fun half(n: Int): Int
+    requires n > 0
+    ensures result <= n
+{
+    return n / 2
+}
+
+fun oneOf(n: Int): Int
+    requires n == 1 or n == 3 or n == 5 or n == 7 or n == 9 or n == 11 or n == 13 or n == 15 or n == 17
+= n
+
+fun use(xs: List<Int>, n: Int): Int {
+    if n > 0 and n <
+        xs.count {
+            return xs[n] + half(n) + open(n)
+        }
+    return oneOf(n)
+}
+
+fun main() {
+    print(use([1, 2, 3], 1))
+}
