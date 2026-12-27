@@ -112,12 +112,35 @@ fun typeAtom(p: Parser): Done? {
         kind = Kind.DYN_TYPE
     } else if k == Kind.IDENT {
         typePath(p)
+        // `[Loaded("orders")]` after the name of a type: the facts of its
+        // values (13.6). After `as` a bracket reads an element.
+        if p.at(Kind.L_BRACK) and not p.atLineBreak() and not p.testedType and p.nthAt(1, Kind.IDENT) {
+            factList(p)
+        }
     } else {
         p.abandon(m)
         p.errorRecover("expected a type", TYPE_RECOVERY)
         return null
     }
     return p.complete(m, kind)
+}
+
+fun factList(p: Parser) {
+    let m = p.start()
+    p.bump(Kind.L_BRACK)
+    while p.at(Kind.IDENT) {
+        let f = p.start()
+        path(p)
+        if p.at(Kind.L_PAREN) {
+            argList(p)
+        }
+        p.complete(f, Kind.FACT_USE)
+        if not p.eat(Kind.COMMA) {
+            break
+        }
+    }
+    let _ = p.expect(Kind.R_BRACK)
+    p.complete(m, Kind.FACT_LIST)
 }
 
 // The place, counted from here, after the group in parentheses that starts

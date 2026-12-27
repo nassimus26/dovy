@@ -369,7 +369,7 @@ fn fact_use(cx: &mut Cx, file: usize, node: &SyntaxNode, params: &[String]) -> O
     let names: Vec<SyntaxNode> = child(node, PATH)?.children().filter(|n| n.kind() == NAME_REF).collect();
     let (last, range) = (names.last()?.text().to_string(), node.text_range());
     let found = match names.as_slice() {
-        [_] => cx.lookup(file, &last),
+        [_] => cx.item(file, &last, range),
         [pkg, name] => match cx.pkgs.alias(file, &pkg.text().to_string()) {
             Some(pkg) => Some(cx.qualified_item(file, pkg, &last, name.text_range())?),
             None => None,

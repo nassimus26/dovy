@@ -125,6 +125,7 @@ extend BodyCk {
             return -1
         }
         let tmp = temp(inner)
+        self.tagFrom(tmp, base)
         return localExpr(tmp, body.exprs[base].start, body.exprs[base].end)
     }
 

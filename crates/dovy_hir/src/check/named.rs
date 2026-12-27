@@ -674,7 +674,7 @@ impl BodyCk<'_> {
         names.truncate(3);
         let def = &self.cx.hir.named_facts[f.fact as usize];
         match names.len() {
-            0 => format!("no function gives `{}`: one of its package does, marked `@Gives`", def.name),
+            0 => format!("no function gives `{}` yet: write one in the package that declares it, marked `@Gives`", def.name),
             1 => format!("{} gives it", names[0]),
             _ => format!("{} give it", names.join(", ")),
         }

@@ -21,6 +21,7 @@ const HEAD_ENUM: Int = 5
 const HEAD_EXTEND: Int = 6
 const HEAD_TYPE_ALIAS: Int = 7
 const HEAD_ANNOTATION: Int = 8
+const HEAD_FACT: Int = 16
 const HEAD_CONST: Int = 9
 const HEAD_LET: Int = 10
 const HEAD_TEST: Int = 11
@@ -79,6 +80,8 @@ fun headAt(p: Parser, from: Int, ctx: Int): Int {
             head = HEAD_TYPE_ALIAS
         } else if word == Kind.ANNOTATION_KW and next == Kind.IDENT {
             head = HEAD_ANNOTATION
+        } else if ctx == TOP and word == Kind.FACT_KW and next == Kind.IDENT and not p.nthLineBreak(n + 1) {
+            head = HEAD_FACT
         } else if ctx == TOP and word == Kind.TEST_KW and next == Kind.STR_OPEN {
             head = HEAD_TEST
         } else if ctx == TOP and word == Kind.BENCH_KW and next == Kind.STR_OPEN {
@@ -162,6 +165,8 @@ internal fun decl(p: Parser, ctx: Int): Kind {
         kind = typeAlias(p)
     } else if head == HEAD_ANNOTATION {
         kind = annotationDecl(p)
+    } else if head == HEAD_FACT {
+        kind = factDecl(p)
     } else if head == HEAD_CONST {
         kind = constDecl(p)
     } else if head == HEAD_LET {
@@ -336,6 +341,17 @@ fun receiverAndName(p: Parser): Int {
                     break
                 }
             }
+        }
+        // `fun Order[Paid].ship()`: the facts of the receiver (13.6).
+        if p.nthAt(n, Kind.L_BRACK) {
+            while true {
+                let k = p.nth(n)
+                if k == Kind.R_BRACK or k == Kind.EOF or k == Kind.L_BRACE or k == Kind.R_BRACE or k == Kind.EQ {
+                    break
+                }
+                n += 1
+            }
+            n += 1
         }
         while p.nth(n) == Kind.QUESTION {
             n += 1
@@ -792,6 +808,36 @@ fun annotationDecl(p: Parser): Kind {
         body(p)
     }
     return Kind.ANNOTATION_DECL
+}
+
+// `fact Loaded(path: String) on Row depends path` (13.6)
+fun factDecl(p: Parser): Kind {
+    p.bumpAs(Kind.FACT_KW)
+    name(p)
+    if p.at(Kind.L_PAREN) {
+        header(p)
+    }
+    if p.atWord(Kind.ON_KW) {
+        p.bumpAs(Kind.ON_KW)
+        typeExpr(p)
+    }
+    if p.atWord(Kind.DEPENDS_KW) {
+        let m = p.start()
+        p.bumpAs(Kind.DEPENDS_KW)
+        while true {
+            if p.at(Kind.IDENT) {
+                nameRef(p)
+            } else {
+                p.error("expected the name of a field, or of a parameter that holds one")
+                break
+            }
+            if not p.eat(Kind.COMMA) {
+                break
+            }
+        }
+        p.complete(m, Kind.FACT_DEPENDS)
+    }
+    return Kind.FACT_DECL
 }
 
 fun constDecl(p: Parser): Kind {
