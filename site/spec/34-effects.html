@@ -235,7 +235,7 @@ fun twiceQuick(f: () -&gt; Unit) {   // error: `twiceQuick` is `@NoSuspend`, but
 </details>
 <h2 id="344-traits-and-open-methods">34.4 Traits and <code>open</code> methods</h2>
 <p>A mark on a method of a trait is a duty for every type that implements it:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">trait Sink {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Sink {
     @NoSuspend
     fun put(x: Int)
 }

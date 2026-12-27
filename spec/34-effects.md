@@ -98,7 +98,7 @@ fun twiceQuick(f: () -> Unit) {   // error: `twiceQuick` is `@NoSuspend`, but ma
 
 A mark on a trait's method, or on an `open` method, is a duty of every implementation and override: each is held to it as if it carried the mark itself, and the error names both. A call through the trait or the parent then relies on the declaration alone, so an implementation added later cannot break a caller.
 
-```kotlin dovy design
+```kotlin dovy
 trait Sink {
     @NoSuspend
     fun put(x: Int)
