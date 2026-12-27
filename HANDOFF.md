@@ -62,6 +62,11 @@ passes all seven principles, stated in full in
 6. **Consistency**: reuses rules the developer already knows.
 7. **Verifiability**: a promise the compiler, a test or a report can check.
 
+One rule governs the seven: every increase in the complexity of the
+language must remove more complexity from the programs written in it.
+Safety is not traded in a decision entry: a promise a build cannot
+substantiate is a check, an error or a stated limit.
+
 Before adding anything, say in the decision log (`spec/decisions.md`) how
 it passes, and what was traded if it gains on one by losing on another.
 Refused and not to be reopened without the owner: lifetime annotations,
@@ -73,6 +78,12 @@ the design of the language": facts about values (chapter 32, lane
 `claude/lang-facts-9788cb`), effects in function types, `@Owned`, a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
+Chapter 32 was revised the same day after an outside review (GPT, on
+commit 8c1fa71f): no contract is trusted in release builds, a value of a
+type with a condition meets it at every moment (changes in place proved
+or refused), the compiler adds no pass over a collection, function
+values check their `requires` on entry, and the proof procedure is fixed
+step by step. The decision log has one row for each.
 
 ## Where progress is recorded
 

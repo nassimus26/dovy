@@ -112,16 +112,17 @@ Dovy is judged on what a program in it says and guarantees, not on how many feat
 
 | # | Principle | The feature must | Ruled out |
 |---|---|---|---|
-| 1 | **Readability** | Be understood where it is used, by a reader who has not seen its declaration | Syntax a library can redefine: macros that rewrite syntax, user-defined operator symbols, a call that may or may not evaluate its arguments |
+| 1 | **Readability** | Be understood where it is used, by a reader who has not seen its declaration | Syntax a library can redefine: macros that rewrite syntax, user-defined operator symbols, an argument that a callee can evaluate more than once |
 | 2 | **Writability** | Ask the author only for what the compiler cannot find out | Annotations that restate what the code shows: lifetime annotations, proof scripts, a wrapper type written only to pass a check, a signature repeated in an implementation |
-| 3 | **Understandability** | Behave in a way that is predictable from the code around it | Behaviour decided out of sight: laziness by default, implicit conversions, inference that reaches across functions, a program that compiles or not by a solver's heuristics or time limit |
+| 3 | **Understandability** | Behave in a way that is predictable from the code around it | Behaviour decided out of sight: laziness by default, implicit conversions, inference that makes what a function does depend on another function's body, a program that compiles or not by a solver's heuristics or time limit |
 | 4 | **Safety** | Fail at compile time, or at a stated point at run time with a message, never silently | Undefined behaviour outside `unsafe`, a claim the compiler accepts without proving or checking it, a check that can be switched off for speed |
 | 5 | **Performance** | Cost nothing where it is not used, and have a cost that can be seen and removed where it is | A run-time price paid by every program, a check the compiler neither removes nor reports, an abstraction that allocates behind a plain-looking expression |
-| 6 | **Consistency** | Reuse the rules a developer already knows, so that learning one feature helps with the others | A second way to do what the language already does, a feature with its own rules for scope, flow or naming where existing ones apply |
+| 6 | **Consistency** | Reuse the rules a developer already knows, so that learning one feature helps with the others | A second mechanism with the same meaning as one the language has, a feature with its own rules for scope, flow or naming where existing ones apply |
 | 7 | **Verifiability** | Make a promise that the compiler, a test or a report can check | A contract kept in a comment, an annotation nothing enforces, a guarantee nobody can list |
 
-- A feature that gains on one principle by losing on another is accepted only with an entry in the [decision log](spec/decisions.md) that says what was traded and why.
-- Four things are refused on these grounds and are not reconsidered without a new decision: lifetime annotations (2), macros that rewrite syntax (1), laziness by default (3), and a second way to do what the language already does (6).
+- **One rule governs the seven: every increase in the complexity of the language must remove more complexity from the programs written in it.** A compiler may be sophisticated; a developer must not need to understand that sophistication to write ordinary code.
+- A feature that gains on one principle by losing on another is accepted only with an entry in the [decision log](spec/decisions.md) that says what was traded and why. Safety is not traded: a promise that a build cannot substantiate is a run-time check, an error or a stated limit, never an assumption.
+- Four things are refused on these grounds and are not reconsidered without a new decision: lifetime annotations (2), macros that rewrite syntax (1), laziness by default (3), and a second mechanism with the same meaning as one the language has (6).
 - Power comes from few features that combine. [Facts about values](spec/32-facts.md) are the example: null checks, type tests, validation constraints, contracts, bounds checks and conversions follow one set of rules.
 
 ### The rules

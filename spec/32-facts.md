@@ -9,10 +9,10 @@ The design follows the seven principles of the [design rules](../SPEC.md#design-
 | Principle | What it decides here |
 |---|---|
 | Readability | A condition is an ordinary Dovy expression. There is no second language for specifications, no proof script and no ghost code |
-| Writability | Facts are inferred from the `if`, `match`, loops, `require` and `assert` a program already has. `requires` and `ensures` are written only on `pub` and `internal` functions, where inference stops |
+| Writability | Facts are inferred from the `if`, `match`, loops, `require` and `assert` a program already has. `requires` and `ensures` are needed only on `pub` and `internal` functions, where inference stops |
 | Understandability | What is proved is defined by a procedure with stated limits (32.9), not by a solver's best effort or a time limit, so the same program is proved the same way by every compiler and on every machine |
-| Safety | A condition is proved, or checked at run time and listed. It is never assumed. Only conditions the compiler decides can remove a check |
-| Performance | A proved condition removes its bounds, conversion, division or overflow check in every build mode. A fact costs nothing at run time |
+| Safety | A condition is proved, or checked at run time and listed, in every build mode alike. None is assumed, and none is checked in one build and trusted in another. A value whose type has a condition meets it at every moment, whatever is done to it (32.2) |
+| Performance | A proved condition removes its bounds, conversion, division or overflow check in every build mode. A check the compiler inserts is a comparison of numbers; a check that walks a collection or calls a function runs only where the program names it (32.7) |
 | Consistency | Null checks, type tests, validation constraints, contracts, bounds checks and conversions are the same thing: a condition that must hold at a place, established by the same means |
 | Verifiability | `dovy check --facts` lists every condition, proved or checked, with the reason. A project can make an unproved condition an error |
 
@@ -40,7 +40,14 @@ A **place** names a value that only the code in sight can change:
 | Logic | `and`, `or`, `not`, parentheses |
 | Opaque conditions | A call of a predicate function on places (32.7), or a named fact of [13.6](13-annotations-and-comptime.md#136-annotations-that-act) |
 
-An integer constant is a literal or a `const`. Arithmetic in a condition is exact: `it + 1 > it` holds for every `Int`, and a check made at run time computes it without overflow.
+An integer constant is a literal or a `const`.
+
+**Two readings, never mixed.** The same spelling can stand in a clause that only states a condition, or in ordinary code that runs:
+
+- **A stated condition** (`where`, `requires`, `ensures`) is read in exact integers: `it + 1 > it` holds for every `Int`. Where it is checked at run time it is computed in 128-bit integers, which the limit on coefficients (32.9) keeps from overflowing: the check allocates nothing and can fail only because the condition is false.
+- **Ordinary code** (`if`, `while`, `match`, `require`, `assert`) keeps the meaning it has everywhere in Dovy ([2.2](02-types.md#22-primitive-types)): in an `if`, `x + 1 > x` adds with the overflow check and fails at the greatest `Int`. Each operation there has a condition of its own (the sum fits, the divisor is not zero), proved or checked before the comparison is made. The fact the comparison gives is about the values those operations produced, which are then the exact ones. A proof about a result never removes the checks needed to compute its operands.
+- **Division and remainder** are those of the language: `/` rounds toward zero and `%` has the sign of its left operand, in a condition as in code. `-7 / 2` is -3 and `-7 % 2` is -1.
+- **Floats.** A comparison with NaN is false, so NaN meets no bound and is never a `Probability`. From a float comparison that is false nothing is concluded: `not (x <= 1.0)` is not `x > 1.0`. Infinity is compared like any number.
 
 Everything else is refused in a condition, with an error at the condition that names the part and the reason:
 
@@ -69,10 +76,30 @@ type Name = String where it.byteCount in 1..200
 - **From `Int` to `Port`.** An `Int` is accepted where a `Port` is expected when the condition is a fact at that point. Otherwise the compiler checks it there (32.8). A constant is checked while compiling: `let p: Port = 0` is an error.
 - **Tests.** `x is Port` tests the condition and gives the fact in the branch where it holds, as `x is Circle` does; `x as? Port` is a `Port?`, `x as Port` fails with the condition and the value. `Port(x)` converts like `Int(x)` and then checks the condition, as `u16(x)` checks its range.
 - **Arithmetic gives the base type.** `port + 1` is an `Int`, known to lie in 2..65536. It is a `Port` again only where that is asked and proved or checked.
-- **A `var` of a type with a condition** keeps the condition through every assignment: each one is proved or checked.
-- **Fields.** A field of type `Port` holds a `Port` for the value's whole life, so reading it gives the fact, even on a class shared between fibers: every write was proved or checked.
+- **A `var` of a type with a condition meets it at every moment.** An assignment is proved, or checked before the write, so the old value stays when the check fails. A change in place, by a `mut fun` called on it or by passing it `inout`, must be proved to keep the condition: from the callee's `ensures`, or because the `inout` parameter has the same type. Otherwise it is a compile error, never a check made after the damage (below).
+- **Fields.** A field of type `Port` holds a `Port` for the value's whole life, so reading it gives the fact, even on a class shared between fibers. An assignment is proved, or checked before the write. A change in place follows the rule constrained fields already have ([24.1](24-conveniences.md#241-validation)): proved, or made on a copy that is checked before it is stored, so a failure or a cancellation leaves the field as it was.
+- **Reading widens, writing does not.** A `Port` is read as an `Int` anywhere, since the reader has its own copy. A place of type `Port` is never handed out as a writable `Int`: not as an `inout Int`, and not through a type argument of a class (`Box<Port>` is not a `Box<Int>`).
 - **One condition per name, combined by naming.** `type Even = Int where it % 2 == 0` and `type EvenPort = Port where it % 2 == 0` are both fine; `EvenPort` has both conditions.
-- **Validation is the same thing.** `@Range(a..b)`, `@Positive`, `@NonNegative`, `@Negative`, `@Length(a..b)` and `@NotEmpty` on a field ([24.1](24-conveniences.md#241-validation)) are conditions of this chapter: the field's type carries them as facts, and a field of type `Port` is validated by decoders and `checked` like a field with `@Range(1..65535)`, with the message `must be between 1 and 65535`. Constraints outside the language of conditions (`@Pattern`, `@Email`) stay checks made where the value is built.
+- **Validation and conditions meet at the type.** A field of type `Port` is validated by decoders and `checked` ([24.1](24-conveniences.md#241-validation)) like a field with `@Range(1..65535)`, with the message `must be between 1 and 65535`. Three rules keep a fact from resting on a validation that has not succeeded:
+  - *A broken condition of a type is never noted and passed over.* Inside `validation.collecting`, where a broken constraint is noted so that every violation is reported, a value with a field whose type's condition is broken is not built: the violation is noted and the value being made is given up. No `Port` holding 0 exists, even for a moment.
+  - *An annotation gives a fact only where the constructor checks it.* `@Range`, `@Positive`, `@NonNegative`, `@Negative` and `@NotEmpty` and `@Length` on a collection are conditions, and reading such a field gives the fact, except on a field whose type names a type parameter, which the constructor does not check (24.1), and on a value that `validation.decoded` returned with violations.
+  - *A constraint keeps the unit it checked.* `@Length` on a `String` counts characters, which no place of 32.1 names, so it gives no fact about `byteCount`: `"é"` has one character and two bytes. `@Pattern`, `@Email` and the other constraints outside the language of conditions stay checks made where the value is built.
+
+```kotlin dovy design
+var port: Port = 8080
+port = next                      // proved, or checked before the write
+reset(&port)                     // error when `reset` takes an `inout Int`: it could store 0
+
+var names: NonEmpty<String> = ["Ada"]
+names.add("Grace")               // proved: `add` ensures count == old(count) + 1
+names.removeLast()               // error: `names` would not be a NonEmpty after it
+
+var rest: List<String> = names   // a copy, of the base type
+rest.removeLast()
+if rest.count > 0 { names = rest }
+```
+
+- The error says what to do: change a copy of the base type and assign it back, where the assignment is proved or checked. Nothing runs between a change and its check, so there is no moment, and no failure or cancellation, that leaves an invalid value behind.
 
 ## 32.3 Where facts come from
 
@@ -89,10 +116,10 @@ A fact is in force from the point that establishes it to the end of the scope of
 | `for i in a..<b`, `for i in a..b` | `a <= i and i < b`, or `i <= b` |
 | `for i in xs.indices` | `0 <= i and i < xs.count`, while `xs` is unchanged |
 | `match` | In each arm, what its pattern says: a literal, a range (`in 1..9`), an enum case, a type, `null`, and its guard. A later arm also knows that the earlier arms without a guard did not match |
-| `require(c)`, `assert c`, `check(c, ...)` | `c`, from the next statement on |
+| `require(c)`, `assert c` | `c`, from the next statement on. `check(c, ...)` of 24.1 gives none: where violations are collected it notes the failure and goes on |
 | A conversion | After `u16(x)`, `x in 0..65535` |
 | A call | The callee's `ensures` (32.6), and its result type's condition |
-| A constructor | Each `require(c)` of the type's `init` over its `let` fields is a fact of every value of the type: after `let p = Percent(raw)`, `p.raw in 0..100` |
+| A constructor | A `require(c)` over the `let` fields that every path through the type's `init` reaches, under no branch and in no loop, is a fact of every value of the type: with `value Ratio(let raw: Int) { init { require(raw in 0..100) } }`, `r.raw in 0..100`. `if enabled { require(n > 0) }` gives nothing about `n` |
 
 `debugAssert(c)` gives no fact: it is not checked in release builds, and a fact is the same in every build.
 
@@ -132,7 +159,18 @@ fun indexOf(xs: List<Int>, target: Int): Int? {
 }
 ```
 
-`hi <= xs.count` holds on entry and survives `hi = mid`, since `mid < hi`; `lo >= 0` survives `lo = mid + 1`. With the loop's condition `lo < hi`, that gives `0 <= mid and mid < xs.count`.
+`hi <= xs.count` holds on entry and survives `hi = mid`, since `mid < hi`; `lo >= 0` survives `lo = mid + 1`. With the loop's condition `lo < hi`, that gives `0 <= mid and mid < xs.count`. Step by step, with `d = hi - lo` and `q = d / 2`:
+
+| Known | From |
+|---|---|
+| `d >= 1` | `lo < hi` |
+| `2*q <= d` and `d <= 2*q + 1` | The division, with `d >= 0` (32.9) |
+| `q >= 0` | `2*q >= d - 1 >= 0` |
+| `q <= d - 1` | `2*q <= d` and `1 <= d` add to `2*q <= 2*d - 1`; halved and rounded down, `q <= d - 1` |
+| `lo <= mid` and `mid <= hi - 1` | `mid == lo + q` |
+| `0 <= mid` and `mid < xs.count` | `lo >= 0` and `hi <= xs.count` |
+
+`hi - lo` and `lo + q` each have their overflow condition, proved from the same facts. What is proved is that the index is in range. That the answer is right needs `xs` ordered, which is a `requires` of its own (32.14).
 
 ## 32.5 When a fact is lost
 
@@ -142,12 +180,14 @@ A fact is lost when a place it names may have changed. Because a place is someth
 |---|---|
 | Assignment to a `var` | Facts naming it are rewritten when the new value is the old one plus or minus a constant (`i += 1` turns `i < n` into `i <= n`), and dropped otherwise. The assignment's own facts then apply |
 | Assignment to a field of a place | Facts naming that field, or the place as a whole, are dropped |
-| A place passed `inout` (`f(&x)`), or the receiver of a `mut fun` | Facts naming it are dropped, then the callee's `ensures` applies |
+| A place passed `inout` (`f(&x)`), or the receiver of a `mut fun` | Facts naming it are dropped, then the callee's `ensures` applies. The condition of the place's own type is not such a fact: it must be proved to survive, or the call is an error (32.2) |
 | A lambda that assigns a `var` | The `var` is not a place: it carries no fact anywhere in the function |
 | A call | Nothing else. A call cannot change a caller's locals, values are copied, and class `var` fields carry no facts to lose |
 | Another fiber, parking, `await` | Nothing. Places are confined to the fiber: what fibers share is a `shared class`, whose `var` fields are not places |
 
 A `var` field of a class is read into a `let` to learn something about it, as for a null check today. A field whose type has a condition needs no such copy (32.2).
+
+A `let` does not freeze what a reference in it reaches. So a fact is about values: a condition that calls a predicate (32.7) is carried only for arguments that hold no class with a `var` field, at any depth. On other arguments it is true when it is tested and is not kept.
 
 Where two branches meet, the facts both have are kept. A fact given as `a or b` is kept as written and used by trying each side.
 
@@ -164,15 +204,33 @@ pub fun slice<T>(xs: List<T>, from: Int, to: Int): List<T>
 }
 ```
 
-- **`requires`** is the caller's duty. It is proved or checked at each call, so a failure names the call that broke it, and it is a fact in the body. On a function called through its type or a trait, it is checked where the call is made, in the same way.
-- **`ensures`** is the function's duty. It is proved at each `return`, or checked there, and is a fact for the caller after the call. `result` names the result, and `old(e)` the value of `e` on entry, for an `inout` parameter or the receiver of a `mut fun`: `ensures count == old(count) + 1`.
+- **`requires`** is the caller's duty. It is proved or checked at each call, so a failure names the call that broke it, and it is a fact in the body.
+- **`ensures`** is the function's duty. It is proved at each `return`, or checked there, in every build mode, and is a fact for the caller after the call. `result` names the result, and `old(e)` the value of `e` on entry, for an `inout` parameter or the receiver of a `mut fun`: `ensures count == old(count) + 1`. `e` is a number, a `Bool` or an enum case, so `old` copies a scalar and never a collection.
 - **Several clauses** are allowed and read as `and`. They name parameters, `self`, `result` and `old(...)` only.
 - **`pub` and `internal` functions state their contract.** It is part of the signature: a change to it re-checks callers, as a change of type does, and a body that changes does not ([2.17](02-types.md#217-type-inference)).
-- **Private functions need none.** For a private function that is not recursive the compiler infers both. Its `ensures` is what is a fact about the result at every `return`. Its `requires` is each condition the body would have to check that names only parameters and that every call reaches (it is under no branch and in no loop): the check moves to the callers, where it is usually proved. A private function may still write either clause, and then nothing is inferred for that clause.
-- **Traits.** A trait's method states the contract. An implementation has the same `requires` and cannot write one; it may add `ensures`.
-- **Function values.** A function type carries no contract. `(Int) -> Port` still gives a `Port`.
+- **Private functions need none, and no check is moved.** A check in a private function's body stays where it is written, after the work written before it: a function that logs and then indexes still logs before it fails. For a private function that is not recursive the compiler uses what it can see, since every caller is in the same file or type:
+  - its `ensures` is what is a fact about the result at every `return`;
+  - a condition in its body that names only parameters, unchanged since entry, is proved when it is a fact at every call. When one call cannot prove it, the check stays in the body.
+
+  A private function may still write either clause, and then nothing is inferred for that clause. This is the one inference that crosses a function, and it cannot change what a program does, only which checks remain.
+- **Traits.** A trait's method states the contract. An implementation has the same `requires` and cannot write one; it may add `ensures`. A call through the trait proves or checks the trait's `requires` at the call.
+- **Function values.** A function type keeps the conditions of its parameter and result types: a `(Port) -> Int` is called with a `Port`, proved or checked at the call, and is not accepted where an `(Int) -> Int` is expected; an `(Int) -> Int` is accepted as a `(Port) -> Int`. A `requires` clause is not part of a function type. A function with `requires` clauses that is used as a value is its **checked entry**: the clauses are tested on entry, in every build, and a failure names the function and where it became a value. A call of such a value can fail, and `@NoFail` counts it ([11.6](11-concurrency.md#116-shared-class)).
+
+```kotlin dovy design
+fun half(x: Int): Int
+    requires x > 0
+{
+    return x / 2
+}
+
+half(n)                          // `n > 0` proved or checked here, at the call
+let operation = half             // (Int) -> Int: the checked entry of `half`
+operation(0)                     // fails in `half`: requires `x > 0`, x is 0
+```
+
 - **Foreign and `unsafe` code.** The `ensures` of a `@Foreign` function is checked by the caller after the call, since there is no Dovy body to prove it in.
-- **The built-in operations are stated the same way**, which is what makes this one system: indexing requires `0 <= i and i < count`, `u16(x)` requires `x in 0..65535`, `a / b` requires `b != 0`, `a + b` requires that the sum fits, `list.first` requires `count > 0`. The standard library's `ensures` say the rest: `xs.add(x)` ensures `count == old(count) + 1`, `min(a, b)` ensures `result <= a and result <= b`, `x.clamp(lo, hi)` ensures `lo <= result and result <= hi`.
+- **The built-in operations are stated the same way**, which is what makes this one system: indexing requires `0 <= i and i < count`, `u16(x)` requires `x in 0..65535`, `a + b` requires that the sum fits, `a / b` and `a % b` require `b != 0` and, for signed types, that `a` is not the least value when `b` is -1. The standard library's `ensures` say the rest: `xs.add(x)` ensures `count == old(count) + 1`, `min(a, b)` ensures `result <= a and result <= b`, `x.clamp(lo, hi)` ensures `lo <= result and result <= hi`.
+- **What the collections already return stays.** `first` and `last` are nullable ([28.1](28-collections-and-streams.md)) and stay so: a count that is known to be positive does not change their type, since the first element of a `List<Int?>` can be null. `xs[0]` is the read that a proved count makes free.
 
 `@Requires(key)` on a function ([11.9](11-concurrency.md)) says something else, that a context key is bound where the function is called. It is not a fact about a value and keeps its own rules.
 
@@ -185,19 +243,22 @@ Some properties are outside the language of 32.1: that a list is ordered, that o
 
 Both follow every rule of this chapter: carried through `let`, `if`, `match` and calls, joined where branches meet, lost when a place they name may have changed. Two opaque conditions are the same when they call the same function on the same places.
 
-What differs is how they are established, since the compiler cannot prove them:
+What differs is how they are established, since the compiler cannot prove them. It never runs a predicate the program did not name at that place:
 
 | Where | What the compiler does |
 |---|---|
-| `ensures isOrdered(result)` | Runs the predicate at each `return` in dev and test builds. In release builds it is trusted, and listed as trusted |
-| `requires isOrdered(xs)`, when it is not a fact at the call | Runs the predicate at the call, in every build, and lists the call with its cost |
-| A named fact | Given only by its package, which is trusted for it as for `unsafe` code; `dovy audit` lists it |
+| `if isOrdered(xs)`, `require(isOrdered(xs))`, `assert` | The program runs the predicate. It is a fact where it held |
+| `ensures isOrdered(result)` | Runs the predicate at each `return`, in every build mode. The clause names the function it runs, in the signature; the listing gives it with the function's name. A function that does not want the pass does not make the promise |
+| `requires isOrdered(xs)`, when it is not a fact at the call | A compile error. The caller writes the test, `if isOrdered(xs) { ... }` or `require(isOrdered(xs))`, so a pass over a list is in the code that pays for it, once, and a binary search stays logarithmic |
+| A named fact | Given only by its package, which answers for it as for `unsafe` code. It is listed as `given`, with the package, and by `dovy audit` |
 
-An opaque condition never removes a check: bounds, conversions, division and overflow are stated in the language of 32.1, and only a proof in that language removes them. So memory safety never rests on a predicate nobody ran.
+- **A predicate call is a call.** It counts for `@NoAlloc`, `@NoFail` and `@NoSuspend` like any other, where it is written and at the `return` of a function that ensures it.
+- **Its arguments cannot change behind it.** A predicate's fact is kept only for arguments that hold no class with a `var` field (32.5).
+- **Nothing rests on a claim nobody ran.** An opaque condition never removes a check: bounds, conversions, division and overflow are stated in the language of 32.1, and are proved only from facts in that language. A `given` fact proves one thing, a `requires` that names the same fact; a fact that follows from a given one is given too, and is listed so. An `ensures` that is wrong fails where it is checked, in release builds as in tests: a `sorted` that returns its input fails at its `return`, and never hands an unordered list to a search.
 
 ## 32.8 When a condition is not proved
 
-Each place where a condition must hold has one of four outcomes, and none is silent:
+Each place where a condition must hold has one of four outcomes, the same in every build mode, and none is silent:
 
 1. **Proved.** The check is gone, in every build mode.
 2. **Disproved.** The facts show that it cannot hold: a compile error.
@@ -205,20 +266,29 @@ Each place where a condition must hold has one of four outcomes, and none is sil
 4. **Refused.** A compile error, where a check cannot be inserted or was ruled out:
    - the lint `unproved-condition` is set to `deny` in `dovy.toml`, for the project or a package. It is off by default and can be `warn`. `@Suppress("unproved-condition")` on a declaration accepts the checks inside it;
    - the function is `@NoFail` ([11.6](11-concurrency.md#116-shared-class)): an inserted check could fail;
-   - the check would not be one test: a `List<Int>` given where a `List<Port>` is expected would need a pass over the list. The program writes that pass, `xs.map { Port(it) }`, or tests one element at a time.
+   - the check would not be a comparison of numbers: a `List<Int>` given where a `List<Port>` is expected would need a pass over the list, and an opaque `requires` would need a call (32.7). The program writes that pass, `xs.map { Port(it) }`, or that test;
+   - a change in place could break the condition of the place's type (32.2).
 
 An inserted check is made once, where the condition is first needed, and is a fact after it.
 
+Beside its outcome each condition has its **evidence**, which the listing gives: proved from facts the compiler decided, checked at run time, or resting on a fact a package gave (32.7). The third never removes a check.
+
 ## 32.9 What is proved
 
-Whether a condition is proved does not depend on the compiler, the machine or the time allowed. It is defined by this procedure, which both compilers implement and the conformance suite fixes:
+Whether a condition is proved does not depend on the compiler, the machine or the time allowed. It is defined by this procedure, which both compilers implement step for step and the conformance suite fixes:
 
-1. **Facts are kept in a normal form.** Each integer condition is a set of inequalities `c1*p1 + ... + cn*pn <= k` over places, with constant coefficients. `x == y` is two inequalities, `x != y` is `x < y or x > y`, `q = a / k` with `a >= 0` is `k*q <= a and a <= k*q + k - 1`, and `r = a % k` with `a >= 0` is `0 <= r and r <= k - 1`.
-2. **A goal is proved by contradiction.** The compiler adds the goal's negation to the facts that share a place with it, directly or through other facts, and eliminates the places one at a time (Fourier and Motzkin's method), dividing each inequality by the greatest common divisor of its coefficients and rounding its constant down. The goal is proved when `0 <= k` appears with a negative `k`.
-3. **Limits.** A query uses at most 12 places and 64 inequalities, and splits `or` into at most 8 cases. Past a limit the answer is "not proved", and the listing says which limit was reached.
-4. **Other conditions** are proved by lookup: a null, type, enum-case, flag, float-bound or opaque condition is proved when it is a fact, or follows from one fact of the same place (a `Circle` is a `Shape`, `x <= 0.5` gives `x <= 1.0`).
+1. **Places are numbered** in the order they first appear in the function's text; a field or a count of a place is numbered where that expression first appears.
+2. **Facts are kept in a normal form.** Each integer condition is a set of inequalities `c1*p1 + ... + cn*pn <= k` over places, with integer coefficients, terms in the order of their places, divided by the greatest common divisor of the coefficients with `k` rounded down. `x == y` is two inequalities; `x != y` is the two cases `x < y or x > y`. Two inequalities with the same left side are one, with the smaller `k`. A coefficient or a constant of 2^31 or more in size makes the condition one the procedure does not use.
+3. **Division.** `q = a / k` and `r = a % k`, for a constant `k > 0`, give `a == k*q + r` and two cases: `a >= 0 and 0 <= r and r <= k - 1`, or `a <= -1 and 1 - k <= r and r <= 0`. Where the sign of `a` is known, one case remains. The equation keeps the remainder tied to what was divided.
+4. **The facts of a query** are collected from the goal outward: the facts that name a place of the goal, in the order they were established, then those that name a place of these, and so on.
+5. **A goal is proved by contradiction.** The negation of the goal is added, and the places are eliminated one at a time, the highest number first (Fourier and Motzkin's method). After each elimination the inequalities are put in normal form again and the limits are tested. The goal is proved when `0 <= k` appears with a negative `k`.
+6. **Cases.** `or` is split left to right, depth first; every case must be proved.
+7. **Limits.** A query uses at most 12 places and 8 cases, and holds at most 64 inequalities at any step, counted in normal form. Past a limit the answer is "not proved", and the listing names the limit. The limits are tested at the points named here and nowhere else, so both compilers stop at the same step.
+8. **Other conditions** are proved by lookup: a null, type, enum-case, flag, float-bound or opaque condition is proved when it is a fact, or follows from one fact of the same place (a `Circle` is a `Shape`, `x <= 0.5` gives `x <= 1.0`).
 
-The procedure never proves a condition that can fail. It is complete for comparisons between places and constants and for chains of them (`i < n` and `n <= xs.count` give `i < xs.count`), which is what indices, counts, ranges and conversions need. It can fail to prove a true condition whose proof needs a case analysis over integers; the program then states the missing step with `assert`, or accepts the check.
+The procedure never proves a condition that can fail. Within its limits it is complete for comparisons between places and constants and for chains of them (`i < n` and `n <= xs.count` give `i < xs.count`), which is what indices, counts, ranges and conversions need; a chain over more than 12 places is not proved. It can also fail to prove a true condition whose proof needs a case analysis over integers. The program then states the missing step with `assert`, or accepts the check.
+
+The conformance suite holds programs on each side of every limit (12 and 13 places, 64 and 65 inequalities, 8 and 9 cases), nested `or`, loops whose bounds change in the body and early exits, and compares what the two compilers accept and what `--facts --json` reports for each condition, with `unproved-condition` denied too.
 
 A compiler must not prove more. The optimizer may still remove more checks in a release build ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)), by testing once before a loop or by what LLVM finds; that changes speed, never which programs compile, and such a check is listed as checked.
 
@@ -242,8 +312,8 @@ fun listen(port: Port) {
 
 ## 32.11 Generics, `inout`, shared classes, kernels
 
-- **Generics.** A condition is checked once in a generic body, whatever the type arguments, because a condition cannot ask what `T` is. A type argument keeps its facts: in `List<Port>` every element is a `Port`, reading one gives the fact and adding one needs it. `List<Port>` is accepted as a `List<Int>`; the other direction is refused (32.8). An alias with a condition may take type parameters (`NonEmpty<T>`), and a bound may name one: `fun head<C: NonEmpty<Int>>(xs: C)`.
-- **`inout`.** After `f(&x)` the facts about `x` are those `f` ensures. An `inout` parameter whose type has a condition holds it on entry and at each `return`; in between it is a `var` like any other.
+- **Generics.** A condition is checked once in a generic body, whatever the type arguments, because a condition cannot ask what `T` is. A type argument keeps its facts: in `List<Port>` every element is a `Port`, reading one gives the fact and adding one needs it. `List<Port>` is accepted as a `List<Int>` where it is read or copied, as every value is; given `inout`, or as the type argument of a class, it is refused, since an `Int` could be written through it (32.2). The other direction is refused (32.8). An alias with a condition may take type parameters (`NonEmpty<T>`), and a bound may name one: `fun head<C: NonEmpty<Int>>(xs: C)`.
+- **`inout`.** After `f(&x)` the facts about `x` are those `f` ensures. An `inout` parameter whose type has a condition is a `var` of that type (32.2): it meets the condition at every moment, so a callee that fails or is cancelled half way leaves the caller a valid value.
 - **Classes.** `let` fields are places. A `var` field is not, unless its type has a condition, which then holds at every read.
 - **`shared class`.** The same rule, for the same reason, with nothing added: no fact depends on which fiber runs.
 - **`@Kernel`.** A kernel's conditions are proved or checked like any function's. Proofs matter more there, since a check inside a kernel is a branch on every thread ([27.7](27-performance.md#277-gpu-programming)); `@Hot` and the lint `unproved-condition` make the remaining ones visible.
@@ -260,13 +330,15 @@ src/net.dovy
     13  checked  u8(port)             needs port <= 255; known: port <= 65535
   serve
     31  proved   average(xs)          xs.count > 0, from the `if` at line 30
-    40  checked  slice(xs, a, b)      needs a <= b; nothing is known about a and b together
+    40  checked  slice(xs, a, b)      needs 0 <= a and a <= b and b <= xs.count
+                                      known: 0 <= a (line 36), b <= xs.count (line 37); missing: a <= b
                                       nearest: a `require(a <= b)` at line 38, or a `requires` on serve
-    44  trusted  ensures isOrdered(result)    run in dev and test builds
-3 files: 212 conditions, 197 proved, 14 checked, 1 trusted
+    44  checked  ensures isOrdered(result)    calls isOrdered at each return
+    52  proved   requires Loaded(orders)      given by package orm (line 50)
+3 files: 212 conditions, 197 proved (1 on a given fact), 15 checked
 ```
 
-- `dovy check --facts NAME` lists the functions called `NAME`; `--facts --json` gives the same as data, with each condition's place, kind (`index`, `conversion`, `division`, `overflow`, `requires`, `ensures`, `type`), outcome and reason.
+- `dovy check --facts NAME` lists the functions called `NAME`; `--facts --json` gives the same as data, with each condition's place, kind (`index`, `conversion`, `division`, `overflow`, `requires`, `ensures`, `type`), outcome, evidence (`proved`, `checked` or `given`, with the package), the facts the proof used with their lines, and the limit reached when there is one.
 - The editor shows the facts in force at the cursor, and marks each checked condition.
 - `dovy build --release --explain` (27.4) stays the report of what the optimizer did with the checks that remain.
 
@@ -290,6 +362,7 @@ note: this is an error because `unproved-condition` is denied in dovy.toml
 
 - "Known" lists the facts about the places of the condition, each with the line that gave it.
 - "Nearest" is the innermost point that every path to the condition passes through and where its places already have their values: the statement before it, the head of the enclosing `if`, or the function's signature.
+- The value of a `@Secret` field ([24.2](24-conveniences.md)) is never printed: the message gives the condition and the field's name.
 - A check that fails at run time prints the condition, the values and the call: `` `slice` requires `to <= xs.count`: to is 12, xs.count is 9 (main.dovy:40) ``.
 
 ## 32.14 A sort, stated completely
@@ -319,7 +392,7 @@ fun isPermutation(a: List<Int>, b: List<Int>): Bool {
 
 pub fun sorted(xs: List<Int>): List<Int>
     ensures result.count == xs.count          // decided: proved in the body, or checked
-    ensures isOrdered(result)                 // opaque: run in dev and test builds
+    ensures isOrdered(result)                 // opaque: run at each return, in every build
     ensures isPermutation(result, xs)         // opaque: the part that rules out the list of zeros
 {
     ...
@@ -335,11 +408,26 @@ fun find(raw: List<Int>, target: Int): Int? {
     let xs = sorted(raw)
     return search(xs, target)                 // `isOrdered(xs)` is a fact: nothing runs
 }
+
+fun lookups(table: List<Int>, targets: List<Int>) {
+    require(isOrdered(table))                 // one pass, written where it is paid
+    for t in targets {
+        print(search(table, t))               // a fact: each search stays logarithmic
+    }
+}
+
+fun grow(raw: List<Int>, target: Int): Int? {
+    var xs = sorted(raw)
+    xs.add(target)                            // `isOrdered(xs)` is lost: `xs` changed
+    return search(xs, target)                 // error: `isOrdered(xs)` is not known here
+}
 ```
 
 - `result.count == xs.count` follows from `isPermutation(result, xs)` for a reader, but not for the compiler, which does not look inside a predicate. It is stated because it is the part callers' proofs can use.
 - In `isOrdered`, `xs[i - 1]` and `xs[i]` are proved from `for i in 1..<xs.count`.
-- `search(raw, target)` would compile too, with `isOrdered(raw)` run at the call and the call listed. With `unproved-condition` denied, it is an error that says to sort first or to test `if isOrdered(raw)`.
+- `search(raw, target)` is an error: nothing says `raw` is ordered, and the compiler does not add a pass over the list to a search. The message says to sort first, or to test `if isOrdered(raw)`.
+- A `sorted` that returns its input unsorted, or a list of zeros, fails at its `return` in every build, with the clause it broke. A caller is never handed a fact that was not run.
+- The two predicates cost a pass and a map. That price is in the signature of `sorted`, and a function that cannot pay it states only what it can: `ensures result.count == xs.count`.
 
 ## 32.15 What was left out on purpose
 
@@ -352,8 +440,11 @@ fun find(raw: List<Int>, target: Int): Int? {
 | `where` on a parameter, a field or a local | One place to read a type's condition; a single-use condition is a `requires` |
 | Conditions on `var` fields of classes | Another fiber or another method can change them between the check and the use |
 | Inferring contracts of `pub` functions | An API would change because a body did ([2.17](02-types.md#217-type-inference)) |
-| Checks that walk a collection, inserted silently | A hidden pass over a list is a cost the code does not show (performance) |
-| Switching checks off in release builds | A fact is the same in every build (safety). Opaque `ensures` are the one stated exception, and nothing safe depends on them |
+| Checks that walk a collection or call a function, inserted by the compiler | A hidden pass over a list is a cost the code does not show (performance). The program writes the test, once, and the fact is reused |
+| Switching checks off in release builds, and conditions trusted without being run | A fact is the same in every build, and a promise a build cannot substantiate is a check or an error (safety). There is no exception |
+| Moving a check from a function to its callers | It would run before work the function does first, a log line or a write, and change what the program does |
+| A check after a change in place | The value would be invalid between the change and the check, and after a failure. The change is proved, or made on a copy |
+| `requires` clauses in function types | A function value checks its own on entry (32.6); a type that carried them would need conditions over names that a type does not have |
 | Dependent types, facts that carry values (`Vector<n>`) | Tensor shapes in types stay research ([14.8](14-numerics-and-ai.md#148-shapes-in-types-research)) |
 
 ## 32.16 What is built
@@ -381,13 +472,14 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 
 - Facts are kept per function body and computed with its type check, in the same query ([21.3](21-implementation.md)): a body edit re-checks that body, and the callers of a private function whose inferred contract changed.
 - A proof query is bounded by the limits of 32.9, so the cost of a function is its number of conditions times a constant. Most queries name one or two places and are answered from their bounds without elimination.
-- The budget is 10% of the time of type checking, measured on the compiler written in Dovy and on the benchmark programs, and reported with the build times of [chapter 27](27-performance.md). A stage that exceeds it does not ship.
+- The budget is 10% of the time of type checking, against the release before the stage, measured for a build from nothing and for a rebuild after one body changed, on the compiler written in Dovy, on the benchmark programs and on programs written to reach each limit of 32.9. It is reported with the build times of [chapter 27](27-performance.md). A stage that exceeds it does not ship.
+- The cost at run time is measured apart: the checks that remain in the benchmark programs, by kind, with the time they take.
 
 ## 32.18 Compared with other languages
 
 | | Conditions are | Proved by | When not proved | Annotation needed | Run-time cost |
 |---|---|---|---|---|---|
-| **Dovy** | Ordinary expressions in a decidable part of the language, plus opaque predicates | A fixed procedure with stated limits, the same in every compiler | A run-time check that is listed, or an error by setting | Types with a condition; contracts on `pub` and `internal` functions only | None when proved; one test when not |
+| **Dovy** | Ordinary expressions in a decidable part of the language, plus opaque predicates | A fixed procedure with stated limits, the same in every compiler | A run-time check that is listed, or an error by setting | Types with a condition; contracts on `pub` and `internal` functions only | None when proved; a comparison of numbers when not. A predicate runs only where the program names it |
 | **Dafny** | A specification language with quantifiers, ghost code, lemmas | An SMT solver (Z3) | The program is rejected | Preconditions, postconditions, loop invariants, termination measures, often lemmas | None: specifications are erased |
 | **SPARK** (Ada) | Ada expressions: `Pre`, `Post`, range subtypes, type predicates | GNATprove, over several SMT solvers, by levels from data flow to full correctness | The condition stays a run-time check, as in Ada, unless the level asked for forbids it | Contracts on subprograms; loop invariants for most loops | None when proved and checks are off; otherwise the check |
 | **Liquid Haskell** | Refinements `{v:Int | 0 < v}` in a decidable logic, written in comments | An SMT solver, with inference of refinements from a set of templates | A type error | Refined signatures on top-level functions; "reflection" and proof terms for deeper properties | None |
