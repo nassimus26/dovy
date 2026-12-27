@@ -16,7 +16,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PAR
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
-import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, effectsToProve, moveReferences, effectsSaid, textOf}
+import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, moveReferences, effectsSaid, textOf}
 import os
 
 // A function and the type arguments it is called with.
@@ -1133,7 +1133,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     if stop {
         // Named only for a proof or a report that reads what is left.
         let said = l.ck.effectsReport
-        if l.namesKept or said != null or effectsToProve(l.program, l.cx.bareMain) {
+        if l.namesKept or said != null {
             moveReferences(l.program)
         }
         if said != null {
