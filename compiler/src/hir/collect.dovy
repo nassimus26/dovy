@@ -830,6 +830,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // A channel, a signal and a broadcast hand their items to other
         // fibers, so they are as safe to share as the items are (11.5).
         def.trusted = def.shared and isPrelude(file) and not HANDS_ITEMS.contains(name)
+        def.confined = confinedGo(pkgs.nameOf(file), name) == true
         program.adts.add(def)
         members.add([:])
         if visOf(tree, decl) == Vis.PubRead {
@@ -2781,6 +2782,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         // A subclass of a shared class is shared.
         def.shared = def.shared or pdef.shared
+        // A subclass of a Go handle's class is one, but for `SharedGoValue`.
+        def.confined = pdef.confined and confinedGo(pkgs.nameOf(adt.file), def.name) != false
         let ty = self.resolveType(adt.file, adt.tree, written, id)
         if program.types.adtOf(ty) < 0 {
             return false
@@ -4740,7 +4743,7 @@ internal fun Collector.checkShared() {
                 let heldTask = isPrelude(a.file) and def.name == "ScopeTasks"
                 var seen: List<Type> = []
                 if not heldTask and not self.shareable(f.ty, provider, seen) {
-                    problem(a.file, a.tree, at, "a field of the `shared class` `${def.name}` must be safe to share, and `${program.types.show(f.ty, program.names())}` is not", "use a `shared class`, a value, or a collection of them")
+                    problem(a.file, a.tree, at, "a field of the `shared class` `${def.name}` must be safe to share, and `${program.types.show(f.ty, program.names())}` is not", if holdsGo(program, f.ty) then GO_HELP else "use a `shared class`, a value, or a collection of them")
                 }
             }
             let vis = visOf(a.tree, node)
@@ -4780,6 +4783,9 @@ internal fun Collector.shareable(ty: Type, provider: Int, seen: List<Type>): Boo
     let args = program.types.argsOf(ty)
     let isClass = def.kind == AdtKind.Class
     if id == preludeAdt("Task") {
+        return false
+    }
+    if def.confined {
         return false
     }
     // A generic `shared class` is safe when what it holds is (11.6).

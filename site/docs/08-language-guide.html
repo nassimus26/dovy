@@ -158,6 +158,7 @@ Ada visited 2 times, ratio true, 9000000000, 100
     print(grade)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 B</div></div>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>Integers are <code>Int</code> (64 bits), <code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>; floats are <code>f64</code>, <code>f32</code>, <code>f16</code> and <code>bf16</code>.</li>
 <li>Floats have the usual functions as methods, with no import: <code>x.sqrt()</code>, <code>x.exp()</code>, <code>x.log()</code>, <code>x.sin()</code>, <code>y.atan2(x)</code>, <code>x.floor()</code>, <code>x.round()</code>, <code>x.gamma()</code>, <code>x.erf()</code>, <code>x ** y</code> and the others of the C math library; <code>math</code> gives <code>PI</code>, <code>TAU</code>, <code>E</code> and the aliases <code>π</code> and <code>τ</code>.</li>
@@ -174,7 +175,9 @@ fun main() {
 1
 1</div></div>
 <ul>
-<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too. When another behaviour is wanted, say so: <code>h.wrappingMul(p)</code> wraps around (hashes, checksums), <code>a.checkedAdd(b)</code> gives null when the sum does not fit, <code>level.saturatingSub(1)</code> stops at the end of the type; each also for <code>Add</code>, <code>Sub</code> and <code>Mul</code>, on every integer type.</li>
+<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.<details class="more"><summary>Read more</summary>
+<p>When another behaviour is wanted, say so: <code>h.wrappingMul(p)</code> wraps around (hashes, checksums), <code>a.checkedAdd(b)</code> gives null when the sum does not fit, <code>level.saturatingSub(1)</code> stops at the end of the type; each also for <code>Add</code>, <code>Sub</code> and <code>Mul</code>, on every integer type.</p>
+</details></li>
 <li><code>String</code> is UTF-8; <code>"$x"</code> and <code>"${expr}"</code> interpolate, and a format specification after a colon pads, aligns, rounds and groups: <code>"${price:.2}"</code>, <code>"${total:&gt;12,.2}"</code>, <code>"${name:&lt;10}"</code>, <code>"${n:08b}"</code>.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
@@ -200,6 +203,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [accept: [json]]
 (2, 1)</div></div>
+</details>
 <h2 id="functions">Functions</h2>
 <p>Functions take named and default arguments, and a function of one expression is written with <code>=</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64 = 1.0): f64 = width * height
@@ -246,6 +250,7 @@ pass
 0,0
 1,0
 1,1</div></div>
+<details class="deep"><summary>Read more</summary>
 <p>A range is also a value, <code>Range&lt;Int&gt;</code> or <code>Range&lt;Char&gt;</code>, to keep, pass and step through:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
     let hours = 9..&lt;17
@@ -256,6 +261,7 @@ pass
 9..&lt;17 true 8
 [0, 25, 50, 75]
 [a, b, c, d, e]</div></div>
+</details>
 <h2 id="classes-values-and-enums">Classes, values and enums</h2>
 <p>A <code>value</code> is copied like a number and compared by its fields. A <code>class</code> is shared by reference. An <code>enum</code> lists cases, which can carry data, and <code>match</code> must cover every case.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(pub x: Int, pub y: Int)
@@ -298,7 +304,9 @@ at x = 1
 1</div></div>
 <p>Patterns take values and classes apart by their fields: <code>Point(x, _)</code>, and <code>Counter(n)</code> reads the fields a class declares in its header.</p>
 <p>An enum may hold itself: <code>enum Expr { Num(value: Int), Add(left: Expr, right: Expr) }</code> is a tree, and <code>match</code> walks it as any enum (<code>Add(Num(a), b) -&gt; ...</code>). The compiler stores such a field behind a pointer, so the enum keeps a fixed size; a <code>value</code> cannot hold itself, since it is stored in place.</p>
-<p>Fields are private unless marked <code>pub</code>; <code>internal</code> makes a member visible to its whole package. Classes can be <code>open</code> and extended, override members and call <code>super</code>. A subclass's fields and <code>init</code> read the fields it inherits by name, once the parent part has run (a <code>private</code> field of the parent stays hidden):</p>
+<details class="deep"><summary>Read more</summary>
+<p>Fields are private unless marked <code>pub</code>; <code>internal</code> makes a member visible to its whole package. Classes can be <code>open</code> and extended, override members and call <code>super</code>.</p>
+<p>A subclass's fields and <code>init</code> read the fields it inherits by name, once the parent part has run (a <code>private</code> field of the parent stays hidden):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">open class Shape(pub sides: Int)
 
 class Square(pub length: Int) : Shape(4) {
@@ -368,7 +376,8 @@ fun main() {
     print(Parser("ab").walk(Upper()))
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [A, B]</div></div>
-<p><code>static</code> members belong to the type, not to each value. A <code>static const</code> is computed by the compiler; a <code>static lazy let</code> is computed the first time it is read, once. A type has no <code>static var</code>: state that changes lives in a <code>shared class</code> or an <code>Atomic</code> held by a <code>static lazy let</code>.</p>
+<p><code>static</code> members belong to the type, not to each value. A <code>static const</code> is computed by the compiler; a <code>static lazy let</code> is computed the first time it is read, once.</p>
+<p>A type has no <code>static var</code>: state that changes lives in a <code>shared class</code> or an <code>Atomic</code> held by a <code>static lazy let</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Color(pub r: Int, pub g: Int, pub b: Int) {
     pub static const BLACK: Color = Color(0, 0, 0)
     pub static lazy let palette: List&lt;Color&gt; = loadPalette()
@@ -390,6 +399,7 @@ Color(r=0, g=0, b=0)
 loading
 2
 Color(r=128, g=128, b=128)</div></div>
+</details>
 <h2 id="nullable-types-and-errors">Nullable types and errors</h2>
 <p><code>T?</code> may be <code>null</code>. <code>?.</code> reads through it and <code>??</code> gives a fallback. Errors are values of <code>Result&lt;T, E&gt;</code>, and <code>?</code> returns the error to the caller.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value BadPort(text: String) : Error {
@@ -426,7 +436,7 @@ Err(BadPort(text=http))
 80
 [a: 1, b: 2]</div></div>
 <p><code>x ??= v</code> sets <code>x</code> only when it is null, and on a map adds a key only when it is absent.</p>
-<p>A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler. When an index may be out of range on purpose, <code>?[</code> reads the element as a <code>T?</code> instead:</p>
+<p>A bug, such as an index out of range, is not an error to handle: it is a <em>failure</em>, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler. When an index may be out of range on purpose, <code>?[</code> reads the element as a <code>T?</code> instead:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
     let args = ["build"]
     print(args?[0] ?? "help")
@@ -486,6 +496,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7
 0</div></div>
+<details class="deep"><summary>Read more</summary>
 <p>A <code>static get</code> works the same way, read without parentheses: <code>Celsius.symbol</code>, or <code>T.symbol</code> on a type parameter.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Temperature {
     static get symbol: String
@@ -561,6 +572,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 20
 red car: moving at 20</div></div>
+</details>
 <h2 id="closures-and-collections">Closures and collections</h2>
 <p>Lambdas are written in braces, and a lambda that is the last argument goes after the call. <code>it</code> names a single parameter, a parameter can take a tuple apart (<code>{ (name, n) -&gt; ... }</code>), a function's name alone is a function value (<code>prices.map(double)</code>, <code>names.forEach(print)</code>, <code>counts.map(f64)</code>), and a <code>fun</code> declared inside a body is a local function that sees the bindings around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
@@ -596,6 +608,7 @@ true false true true
 [2 tea, 3 cake]
 [36, 15, 90, 24]</div></div>
 <p><code>x in c</code> asks a list, set, map (by key), string or range whether it holds <code>x</code>. <code>List</code>, <code>Map</code> (in insertion order) and <code>Set</code> are values: copying one is cheap, and a change makes a private copy only when it is shared. The <a href="04-collections.html">collections guide</a> lists the others.</p>
+<details class="deep"><summary>Read more</summary>
 <p><code>seq { ... }</code> builds a lazy sequence: each <code>yield(x)</code> hands one element to the reader and waits until the next is asked for. The elements have the type of the values yielded, and a <code>?</code> inside makes it a sequence that can fail with that error, ending at the first one:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun evens(limit: Int) = seq {
     var n = 0
@@ -619,6 +632,7 @@ fun main() {
 [0, 2, 4, 6]
 [0, 2, 4]
 [1, 0]</div></div>
+</details>
 <h2 id="tuples-extensions-and-operators">Tuples, extensions and operators</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value V(a: f64, b: f64) : Add {
     pub fun add(other: V): V = V(a + other.a, b + other.b)
@@ -687,9 +701,13 @@ fun main() {
 Customer: id name
 6765</div></div>
 <p>Besides <code>T.fields</code>, a generic function can list <code>T.methods</code>, <code>T.constructor</code>, <code>T.traits</code> and <code>T.supertype</code>, set a field with <code>x.set(field, value)</code> and call a method it found with <code>x.call(method, args...)</code>, each checked at the call as if written by hand.</p>
+<details class="deep"><summary>Read more</summary>
 <p>Annotations such as <code>@Data</code>, <code>@Builder</code> and your own <code>annotation</code> declarations attach information that compile-time code reads.</p>
-<p>Your own annotations can act, with the same power as the standard library's <code>@Timed</code>, <code>@Repository</code> or <code>@Builder</code>: an annotation's <code>apply</code> runs in the compiler on the declaration it is written on, checks it, wraps functions, and generates methods, nested types, declarations or resource files beside it. Nothing is registered: users import the annotation like any declaration. <code>apply(target: TypeDecl)</code> reads the type through reflection and reports with <code>target.error(...)</code> or <code>field.warning(...)</code> at the declaration; <code>target.addMethod(quote { ... })</code> generates a method, and <code>addNestedType</code> and <code>addDeclaration</code> a type or a function. <code>dovy expand file.dovy</code> prints what was generated (<a href="../spec/13-annotations-and-comptime.html#139-writing-your-own-annotations">spec 13.9</a>).</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Entity(table: String) on Type {
+<p>Your own annotations can act, with the same power as the standard library's <code>@Timed</code>, <code>@Repository</code> or <code>@Builder</code>: an annotation's <code>apply</code> runs in the compiler on the declaration it is written on, checks it, wraps functions, and generates methods, nested types, declarations or resource files beside it.</p>
+<p>Nothing is registered: users import the annotation like any declaration.</p>
+<p><code>apply(target: TypeDecl)</code> reads the type through reflection and reports with <code>target.error(...)</code> or <code>field.warning(...)</code> at the declaration; <code>target.addMethod(quote { ... })</code> generates a method, and <code>addNestedType</code> and <code>addDeclaration</code> a type or a function.</p>
+<p><code>dovy expand file.dovy</code> prints what was generated (<a href="../spec/13-annotations-and-comptime.html#139-writing-your-own-annotations">spec 13.9</a>).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Entity(table: String) on Type {
     comptime fun apply(target: TypeDecl) {
         comptime for f in target.fields {
             if f.annotation&lt;Id&gt;() != null and f.type.isNullable { f.error("an @Id field cannot be nullable") }
@@ -698,7 +716,7 @@ Customer: id name
     }
 }</code></pre></div>
 <p><code>finish</code> sees every use of the annotation at once, after the whole program was read. It is the place for a rule between declarations, or for a file that lists them:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">annotation Page(path: String) on Function {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Page(path: String) on Function {
     comptime fun finish(uses: List&lt;Use&lt;Page, FunctionDecl&gt;&gt;) {
         for (a, b) in uses.pairs() {
             if a.args.path == b.args.path { b.target.error("this page has the path of ${a.target.name}") }
@@ -707,7 +725,10 @@ Customer: id name
     }
 }</code></pre></div>
 <p>The file is written beside the program, in <code>&lt;program&gt;.resources/&lt;package&gt;/pages.txt</code>, and <code>dovy build</code> lists it with what it built.</p>
-<p>A wrapping annotation written on a class wraps each of its <code>pub</code> methods, the way an aspect does, but visible on the class: <code>@Timed(only = ["find*"]) class OrderService(...)</code>. <code>except</code> leaves methods out, and <code>@Unwrapped(Timed)</code> opts one method out. It may also be written on an <code>extend</code> block, and one annotation may bundle several: <code>annotation Service(name: String) = [Component, Transactional, Timed]</code>. The editor shows the wrappers around a function when you hover it, and <code>dovy explain wrappers file.dovy</code> lists them for every function (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6</a>).</p>
+<p>A wrapping annotation written on a class wraps each of its <code>pub</code> methods, the way an aspect does, but visible on the class: <code>@Timed(only = ["find*"]) class OrderService(...)</code>. <code>except</code> leaves methods out, and <code>@Unwrapped(Timed)</code> opts one method out.</p>
+<p>It may also be written on an <code>extend</code> block, and one annotation may bundle several: <code>annotation Service(name: String) = [Component, Transactional, Timed]</code>.</p>
+<p>The editor shows the wrappers around a function when you hover it, and <code>dovy explain wrappers file.dovy</code> lists them for every function (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6</a>).</p>
+</details>
 <h2 id="memory">Memory</h2>
 <p>There is no garbage collector to pause the program, and no borrow checker. Values are reference counted, the compiler removes most of the counting, and a cycle collector reclaims cycles. <code>weak var</code> breaks a cycle by design. The <a href="02-memory-model.html">memory model</a> explains the details.</p>
 <aside class="licence" aria-label="Licence">

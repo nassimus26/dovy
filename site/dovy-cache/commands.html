@@ -130,6 +130,10 @@
 <tr><td>Bits</td><td><code>SETBIT</code>, <code>GETBIT</code>, <code>BITCOUNT</code>, <code>BITPOS</code>, <code>BITOP</code>, <code>BITFIELD</code></td></tr>
 <tr><td>Hashes</td><td><code>HSET</code>, <code>HSETNX</code>, <code>HGET</code>, <code>HMGET</code>, <code>HGETALL</code>, <code>HDEL</code>, <code>HEXISTS</code>, <code>HLEN</code>, <code>HKEYS</code>, <code>HVALS</code>, <code>HINCRBY</code>, <code>HINCRBYFLOAT</code>, <code>HSCAN</code>, <code>HRANDFIELD</code></td></tr>
 <tr><td>Lists</td><td><code>LPUSH</code>, <code>RPUSH</code>, <code>LPUSHX</code>, <code>RPUSHX</code>, <code>LPOP</code>, <code>RPOP</code>, <code>LLEN</code>, <code>LRANGE</code>, <code>LINDEX</code>, <code>LSET</code>, <code>LINSERT</code>, <code>LREM</code>, <code>LTRIM</code>, <code>LPOS</code>, <code>LMOVE</code>, <code>LMPOP</code>, <code>BLPOP</code>, <code>BRPOP</code>, <code>BLMOVE</code>, <code>BLMPOP</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Group</th><th>Commands</th></tr>
 <tr><td>Sets</td><td><code>SADD</code>, <code>SREM</code>, <code>SMEMBERS</code>, <code>SISMEMBER</code>, <code>SMISMEMBER</code>, <code>SCARD</code>, <code>SPOP</code>, <code>SRANDMEMBER</code>, <code>SMOVE</code>, <code>SINTER</code>, <code>SINTERCARD</code>, <code>SUNION</code>, <code>SDIFF</code> and their <code>STORE</code> forms, <code>SSCAN</code></td></tr>
 <tr><td>Sorted sets</td><td><code>ZADD</code>, <code>ZREM</code>, <code>ZCARD</code>, <code>ZCOUNT</code>, <code>ZSCORE</code>, <code>ZMSCORE</code>, <code>ZINCRBY</code>, <code>ZRANK</code>, <code>ZREVRANK</code>, <code>ZRANGE</code>, <code>ZRANGESTORE</code>, <code>ZRANGEBYSCORE</code>, <code>ZRANGEBYLEX</code>, <code>ZPOPMIN</code>, <code>ZPOPMAX</code>, <code>BZPOPMIN</code>, <code>BZPOPMAX</code>, <code>ZMPOP</code>, <code>ZUNION</code>, <code>ZINTER</code>, <code>ZDIFF</code> and their <code>STORE</code> forms, <code>ZSCAN</code></td></tr>
 <tr><td>Streams</td><td><code>XADD</code>, <code>XLEN</code>, <code>XRANGE</code>, <code>XREVRANGE</code>, <code>XREAD</code>, <code>XDEL</code>, <code>XTRIM</code>, <code>XGROUP</code>, <code>XREADGROUP</code>, <code>XACK</code>, <code>XPENDING</code>, <code>XCLAIM</code>, <code>XAUTOCLAIM</code>, <code>XINFO</code></td></tr>
@@ -139,9 +143,10 @@
 <tr><td>Transactions</td><td><code>MULTI</code>, <code>EXEC</code>, <code>DISCARD</code>, <code>WATCH</code>, <code>UNWATCH</code></td></tr>
 <tr><td>Scripts</td><td><code>FUNCTION LOAD</code>, <code>FUNCTION LIST</code>, <code>FUNCTION DELETE</code>, <code>FCALL</code>, <code>FCALL_RO</code> (Dovy functions; see <a href="transactions-and-scripts.html">Transactions and scripts</a>)</td></tr>
 <tr><td>Connection</td><td><code>HELLO</code>, <code>AUTH</code>, <code>PING</code>, <code>ECHO</code>, <code>SELECT</code> (database 0 only in a cluster), <code>CLIENT</code>, <code>RESET</code>, <code>QUIT</code></td></tr>
-<tr><td>Cluster</td><td><code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code>, <code>CLUSTER NODES</code>, <code>CLUSTER KEYSLOT</code>, <code>CLUSTER INFO</code>, <code>CLUSTER MYID</code>, <code>CLUSTER COUNTKEYSINSLOT</code>, <code>CLUSTER GETKEYSINSLOT</code>, <code>ASKING</code>, <code>READONLY</code>, <code>READWRITE</code>; Dovy-Cache's own <code>CLUSTER MOVESLOTS</code>, <code>CLUSTER MOVESLOTSRANGE</code>, <code>CLUSTER REBALANCE</code> and <code>CLUSTER GROUPS</code> (<a href="clusters.html">Clusters</a>)</td></tr>
+<tr><td>Cluster</td><td><code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code>, <code>CLUSTER NODES</code>, <code>CLUSTER KEYSLOT</code>, <code>CLUSTER INFO</code>, <code>CLUSTER MYID</code>, <code>CLUSTER COUNTKEYSINSLOT</code>, <code>CLUSTER GETKEYSINSLOT</code>, <code>ASKING</code>, <code>READONLY</code>, <code>READWRITE</code><details class="more"><summary>Read more</summary><ul><li>Dovy-Cache's own <code>CLUSTER MOVESLOTS</code>, <code>CLUSTER MOVESLOTSRANGE</code>, <code>CLUSTER REBALANCE</code> and <code>CLUSTER GROUPS</code> (<a href="clusters.html">Clusters</a>)</li></ul></details></td></tr>
 <tr><td>Server</td><td><code>INFO</code>, <code>DBSIZE</code>, <code>FLUSHDB</code>, <code>FLUSHALL</code>, <code>CONFIG GET</code>, <code>CONFIG SET</code>, <code>TIME</code>, <code>MEMORY USAGE</code>, <code>SLOWLOG</code>, <code>LATENCY</code></td></tr>
 </table></div>
+</details>
 <h2 id="what-differs-from-redis">What differs from Redis</h2>
 <div class="table"><table>
 <tr><th>Difference</th><th>Why</th></tr>

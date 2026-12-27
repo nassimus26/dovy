@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>23. Targets and execution model · Dovy specification</title>
-<meta name="description" content="Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are Locked requirements. The designs below are Locked as well.">
+<meta name="description" content="Dovy compiles to one executable for each system, with nothing else to install. It also compiles to WebAssembly and to microcontrollers.">
 <link rel="canonical" href="https://dovy.cc/spec/23-targets-and-execution.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/23-targets-and-execution.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="23. Targets and execution model · Dovy specification">
-<meta property="og:description" content="Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are Locked requirements. The designs below are Locked as well.">
+<meta property="og:description" content="Dovy compiles to one executable for each system, with nothing else to install. It also compiles to WebAssembly and to microcontrollers.">
 <meta property="og:url" content="https://dovy.cc/spec/23-targets-and-execution.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "23. Targets and execution model",
-  "description": "Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are Locked requirements. The designs below are Locked as well.",
+  "description": "Dovy compiles to one executable for each system, with nothing else to install. It also compiles to WebAssembly and to microcontrollers.",
   "url": "https://dovy.cc/spec/23-targets-and-execution.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -132,10 +133,12 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>23. Targets and execution model</h1>
-<p class="hero-lead">Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are <strong>Locked</strong> requirements. The designs below are <strong>Locked</strong> as well.</p>
+<p class="hero-lead">Dovy compiles to one executable for each system, with nothing else to install. It also compiles to WebAssembly and to microcontrollers.</p>
 </header>
+<details class="deep"><summary>Read more</summary>
+<p>Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are <strong>Locked</strong> requirements. The designs below are <strong>Locked</strong> as well.</p>
+</details>
 <h2 id="231-execution-model-no-virtual-machine">23.1 Execution model: no virtual machine</h2>
-<p>Dovy is compiled ahead of time to machine code, like Rust, Go, Swift and C++. *(Locked)*</p>
 <div class="table"><table>
 <tr><th></th><th>Virtual-machine languages</th><th>Dovy</th></tr>
 <tr><td>What ships</td><td>Bytecode plus a virtual machine</td><td>One executable of machine code</td></tr>
@@ -145,15 +148,27 @@
 <tr><td>Garbage collection</td><td>Tracing collector with pauses</td><td>Reference counting, no collector pauses</td></tr>
 <tr><td>Needs installed on the machine</td><td>A virtual machine of the right version</td><td>Nothing</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
+<p>Dovy is compiled ahead of time to machine code, like Rust, Go, Swift and C++.</p>
 <ul>
 <li><strong>There is no bytecode and no interpreter in a shipped program</strong>, except the optional foreign runtimes listed below. The compiler's internal representations (HIR, MIR) never leave the build.</li>
 <li><strong>There is a runtime library, not a virtual machine.</strong> It is linked into the executable and provides the allocator, reference counting, the cycle collector, the fiber scheduler and I/O. It does not load, verify or compile code. Go and Swift work the same way.</li>
 <li><strong>There is no just-in-time compiler in a shipped program.</strong> Optimization happens at build time.</li>
 </ul>
+</details>
 <h3 id="what-a-virtual-machine-would-give-and-how-dovy-answers">What a virtual machine would give, and how Dovy answers</h3>
 <div class="table"><table>
+<tr><th>With a virtual machine</th><th>With Dovy</th></tr>
+<tr><td>Optimizes while running</td><td>Uses a profile you recorded: <code>--pgo</code></td></tr>
+<tr><td>One file for all systems</td><td>Builds for each system from any machine</td></tr>
+<tr><td>Loads code later</td><td>Plugins and dynamic libraries</td></tr>
+<tr><td>Reloads changed code</td><td><code>dovy run --watch</code></td></tr>
+<tr><td>Shows threads and memory live</td><td>The tools of <a href="20-debugging.html">chapter 20</a></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
 <tr><th>Virtual-machine capability</th><th>Dovy's answer</th></tr>
-<tr><td>The JIT optimizes using what the program actually does</td><td>Profile-guided optimization: <code>dovy build --release --pgo profile.data</code> feeds a recorded run back into the compiler, including recordings taken in production by the always-on flight recorder (<a href="20-debugging.html#209-profiling">20.9</a>). Whole-program optimization replaces speculative inlining</td></tr>
+<tr><td>The JIT optimizes using what the program actually does</td><td>Profile-guided optimization: <code>dovy build --release --pgo profile.data</code> feeds a recorded run back into the compiler, including recordings taken in production by the always-on flight recorder (<a href="20-debugging.html#209-profiling">20.9</a>).<details class="more"><summary>Read more</summary><ul><li>Whole-program optimization replaces speculative inlining</li></ul></details></td></tr>
 <tr><td>One artefact runs on every platform</td><td>Cross-compilation to every target from any machine (23.4), and WebAssembly as the portable format (23.5)</td></tr>
 <tr><td>Loading classes at run time, plugins</td><td>Lazily loaded dynamic libraries, versioned plugin interfaces, or WebAssembly components run in a sandbox (23.9)</td></tr>
 <tr><td>Running one program over many machines (Erlang distribution, Java RMI)</td><td>Every node runs a native binary of the same program; nodes send each other data and identifiers of compiled entry points, never code (<a href="29-distributed-execution.html">chapter 29</a>)</td></tr>
@@ -161,8 +176,12 @@
 <tr><td>Hot code replacement</td><td>In dev builds, through <code>dovy run --watch</code></td></tr>
 <tr><td>Heap dumps, thread dumps, live management, always-on profiling</td><td>The diagnostics endpoint, fiber dumps, the flight recorder and the profilers of <a href="20-debugging.html#209-profiling">chapter 20</a>, attachable to a live process</td></tr>
 </table></div>
-<p>What is given up: a long-running program cannot re-optimize itself when its workload changes, and code cannot be compiled to machine code and run inside a deployed program (Dovy source loaded at run time is interpreted instead, <a href="31-scripting.html">chapter 31</a>). For services, command-line tools and numeric code, the trade is strongly in favour of ahead-of-time compilation, and it is the source of the startup and memory figures the migration demo depends on.</p>
+<p>What is given up: a long-running program cannot re-optimize itself when its workload changes, and code cannot be compiled to machine code and run inside a deployed program (Dovy source loaded at run time is interpreted instead, <a href="31-scripting.html">chapter 31</a>).</p>
+<p>For services, command-line tools and numeric code, the trade is strongly in favour of ahead-of-time compilation, and it is the source of the startup and memory figures the migration demo depends on.</p>
+</details>
 <h3 id="where-compilation-at-run-time-does-appear">Where compilation at run time does appear</h3>
+<p>An ordinary Dovy program never compiles code while it runs. It happens only in <code>dovy repl</code> and <code>dovy run --watch</code>, in scripts you choose to load (<a href="31-scripting.html">chapter 31</a>), and for GPU code.</p>
+<details class="deep"><summary>Read more</summary>
 <p>Six places, none of them in a normal shipped program:</p>
 <ol>
 <li><strong>Developer tools.</strong> <code>dovy repl</code> and hot reload use Cranelift as a JIT. They are part of the <code>dovy</code> tool, not of your binary.</li>
@@ -172,8 +191,16 @@
 <li><strong>Scripts.</strong> A program that imports <code>script</code> loads Dovy source at run time and runs it in an interpreter, sandboxed (<a href="31-scripting.html">chapter 31</a>). It generates no machine code.</li>
 <li><strong>GPU kernels.</strong> Kernels are compiled for the device by its vendor's driver, which is how every GPU program runs, including fused kernels for tensor graphs built at run time (<a href="27-performance.html#276-tensors">27.6</a>). CPU code never is.</li>
 </ol>
+</details>
 <h2 id="232-native-targets">23.2 Native targets</h2>
-<p>Native builds for every major operating system, and the WebAssembly build, are required. *(Locked)* No release ships unless all of tier 1 builds and passes the full test suite.</p>
+<div class="table"><table>
+<tr><th>Level</th><th>Systems</th></tr>
+<tr><td>Tested on every change</td><td>macOS, Linux and Windows, on x64 and arm64; WebAssembly</td></tr>
+<tr><td>Tested before each release</td><td>Linux with musl, Windows with MinGW</td></tr>
+<tr><td>Kept by the community</td><td>RISC-V Linux, FreeBSD, iOS, Android</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<p>Native builds for every major operating system, and the WebAssembly build, are required. No release ships unless all of tier 1 builds and passes the full test suite.</p>
 <div class="table"><table>
 <tr><th>Tier</th><th>Meaning</th><th>Targets</th></tr>
 <tr><td>1</td><td>Required. Built and tested on every change</td><td><code>macos-arm64</code>, <code>macos-x64</code>, <code>linux-x64</code>, <code>linux-arm64</code>, <code>windows-x64</code>, <code>windows-arm64</code>, <code>wasm32-wasi</code>, <code>wasm32-web</code></td></tr>
@@ -184,10 +211,24 @@
 <li><strong>Linux</strong> binaries are fully static with musl, or link glibc dynamically for compatibility with native libraries. A static binary runs in an empty container image.</li>
 <li><strong>macOS and Windows</strong> binaries link only the system libraries.</li>
 <li><strong>iOS and Android</strong> are library targets: Dovy code is built as a native library with a generated Swift or Kotlin interface, so application logic can be shared with a mobile app.</li>
-<li><strong>Embedded</strong> targets build programs for microcontrollers with no operating system (<a href="#238-embedded-and-freestanding-programs">23.8</a>): <code>thumbv6m-none</code> (Cortex-M0/M0+), <code>thumbv7m-none</code> (Cortex-M3), <code>thumbv7em-none</code> (Cortex-M4/M7, with or without an FPU), <code>thumbv8m-none</code> (Cortex-M33), <code>riscv32imc-none</code> and <code>riscv32imac-none</code> (ESP32-C3/C6, GD32V and other RISC-V parts). They enter tier 3 in Phase 7, and <code>thumbv7em-none</code> and <code>riscv32imac-none</code> move to tier 2 once their test boards run in continuous integration. Embedded Linux boards use the ordinary <code>linux-arm64-musl</code>, <code>linux-armv7-musl</code> and <code>linux-riscv64</code> targets.</li>
+<li><strong>Embedded</strong> targets build programs for microcontrollers with no operating system (<a href="#238-embedded-and-freestanding-programs">23.8</a>)…<details class="more"><summary>Read more</summary>
+<p>…<code>thumbv6m-none</code> (Cortex-M0/M0+), <code>thumbv7m-none</code> (Cortex-M3), <code>thumbv7em-none</code> (Cortex-M4/M7, with or without an FPU), <code>thumbv8m-none</code> (Cortex-M33), <code>riscv32imc-none</code> and <code>riscv32imac-none</code> (ESP32-C3/C6, GD32V and other RISC-V parts).</p>
+<p>They enter tier 3 in Phase 7, and <code>thumbv7em-none</code> and <code>riscv32imac-none</code> move to tier 2 once their test boards run in continuous integration. Embedded Linux boards use the ordinary <code>linux-arm64-musl</code>, <code>linux-armv7-musl</code> and <code>linux-riscv64</code> targets.</p>
+</details></li>
 <li><strong>Object formats</strong>: Mach-O, ELF and PE/COFF, with DWARF or PDB debug information; ELF, raw binary and Intel HEX images for embedded targets.</li>
 </ul>
+</details>
 <h2 id="233-kinds-of-output">23.3 Kinds of output</h2>
+<div class="table"><table>
+<tr><th>You want</th><th>Write</th></tr>
+<tr><td>An executable</td><td><code>dovy build</code></td></tr>
+<tr><td>A library for C</td><td><code>[lib] type = "c"</code></td></tr>
+<tr><td>A Python module</td><td><code>[lib] type = "python"</code></td></tr>
+<tr><td>A Java library</td><td><code>[lib] type = "java"</code></td></tr>
+<tr><td>A plugin</td><td><code>[lib] type = "plugin"</code></td></tr>
+<tr><td>WebAssembly</td><td><code>--target wasm32-web</code> or <code>wasm32-wasi</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Output</th><th>Command</th><th>Use</th></tr>
 <tr><td>Executable</td><td><code>dovy build</code></td><td>Applications, services, tools</td></tr>
@@ -199,21 +240,31 @@
 <tr><td>WebAssembly module or component</td><td><code>--target wasm32-wasi</code>, <code>--target wasm32-web</code></td><td>Browsers, edge platforms, plugins</td></tr>
 <tr><td>Container image</td><td><code>dovy build --image</code></td><td>A minimal image holding the static binary</td></tr>
 </table></div>
+</details>
 <h2 id="234-cross-compilation">23.4 Cross-compilation</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release --target linux-arm64
+<p>Build for another system from your own machine:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release --target linux-arm64
 dovy build --release --target windows-x64
 dovy build --release --target wasm32-web
 dovy build --release --target all            # every target listed in dovy.toml</code></pre></div>
+<ul>
+<li>The linker comes with <code>dovy</code>.</li>
+<li>Code for one system only is marked with <code>@When(os = "linux")</code>.</li>
+<li>The same sources always give the same file.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>Any host builds for any target. The <code>dovy</code> tool bundles a linker and the prebuilt runtime for each target, so no separate toolchain or SDK has to be installed for the common cases.</li>
 <li>A target that links C or C++ libraries needs them built for it. <code>dovy</code> builds vcpkg, Conan and source dependencies for each target, and reports before compiling any foreign dependency that cannot exist on a target (<a href="12-modules-and-packages.html#1211-foreign-dependencies">12.11</a>).</li>
 <li>Target-specific code uses <code>@When(os = ..., arch = ...)</code> (<a href="12-modules-and-packages.html#127-features-and-conditional-compilation">chapter 12</a>).</li>
 <li><code>--cpu</code> selects the instruction-set baseline. <code>--cpu native</code> uses everything the build machine has. Functions marked <code>@MultiVersion</code> are compiled for several instruction sets and chosen at startup, so one binary uses AVX-512 or SVE where present.</li>
-</ul>
-<ul>
-<li>Compile-time code reads the baseline with <code>Target.cpuHas(name)</code>: whether optimized code may use the feature <code>name</code> (<code>"fma"</code>, <code>"avx2"</code>, <code>"avx512f"</code>, <code>"neon"</code>, <code>"sve"</code>, and the others clang names with a macro), from <code>--cpu</code> or the target's baseline without it. Dev builds, whose code is not optimized, have none. A kernel picks its vector width and its use of fused multiply-adds with it, in a <code>const</code>, and the path not taken is not compiled: the matrix products of <code>tensor</code> use 16-lane vectors with AVX-512 and fused multiply-adds with FMA.</li>
+<li>Compile-time code reads the baseline with <code>Target.cpuHas(name)</code>: whether optimized code may use the feature <code>name</code> (<code>"fma"</code>, <code>"avx2"</code>, <code>"avx512f"</code>, <code>"neon"</code>, <code>"sve"</code>, and the others clang names with a macro), from <code>--cpu</code> or the target's baseline without it.<details class="more"><summary>Read more</summary>
+<p>Dev builds, whose code is not optimized, have none.</p>
+<p>A kernel picks its vector width and its use of fused multiply-adds with it, in a <code>const</code>, and the path not taken is not compiled: the matrix products of <code>tensor</code> use 16-lane vectors with AVX-512 and fused multiply-adds with FMA.</p>
+</details></li>
 </ul>
 <p>Builds are reproducible: the same sources (including embedded files and declared environment inputs), lock file, compiler version, target, CPU baseline and build options produce the same bytes.</p>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (cross-compilation).</strong> <code>--target</code> builds programs, C libraries written in Dovy and the C libraries a project depends on (12.11) for the native targets.</p>
 <ul>
@@ -224,12 +275,15 @@ dovy build --release --target all            # every target listed in dovy.toml<
 <li><code>dovy test --target</code> runs tests through qemu or wine (<a href="19-testing.html#1912-running-tests">19.12</a>).</li>
 <li><code>--cpu</code> sets the baseline of release code: <code>native</code>, a level such as <code>x86-64-v3</code>, or a processor's name.</li>
 <li>Tested from Linux: <code>linux-arm64</code> under qemu, static <code>linux-x64-musl</code> and <code>windows-x64-gnu</code>, with C libraries from CMake, configure, Make, Meson, vcpkg and Conan.</li>
-<li>Android (<code>android-arm64</code>, <code>android-x64</code>): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through <code>DOVY_ANDROID_NDK</code>, <code>ANDROID_NDK_HOME</code>, <code>ANDROID_NDK_ROOT</code> or the SDK's <code>ndk</code> folder, and <code>os == "android"</code> selects code in <code>@When</code>. The Dovy-UI shell for Android (<code>ui/shell-android</code>) and the Gradle plugin of 18.5 build on them. Releases of <code>dovy</code> carry both Android runtimes, so only the NDK is needed. Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.</li>
+<li>Android (<code>android-arm64</code>, <code>android-x64</code>): linked by the NDK's clang against its sysroot at API level 26, with 16 KiB pages; the NDK is found through <code>DOVY_ANDROID_NDK</code>, <code>ANDROID_NDK_HOME</code>, <code>ANDROID_NDK_ROOT</code> or the SDK's <code>ndk</code> folder, and <code>os == "android"</code> selects code in <code>@When</code>.<details class="more"><summary>Read more</summary>
+<p>The Dovy-UI shell for Android (<code>ui/shell-android</code>) and the Gradle plugin of 18.5 build on them. Releases of <code>dovy</code> carry both Android runtimes, so only the NDK is needed.</p>
+<p>Tested in the cloud up to the NDK (the runtime builds for both, the shell runs in a JVM on the host); a link with a real NDK and a run on a device are not yet tested.</p>
+</details></li>
 </ul>
 <p>Not yet: fetching pinned LLVM tools and sysroots, <code>windows-x64</code> (MSVC) from other hosts, <code>macos-*</code> from other hosts (Apple's licence), <code>@MultiVersion</code>, <code>--target all</code> and <code>@When</code>.</p>
 </details>
 <h2 id="235-webassembly">23.5 WebAssembly</h2>
-<p>WebAssembly is a first-class target, not a port. *(Locked)* No language feature may depend on something WebAssembly cannot express; this is checked from Phase 1, before the target itself is built.</p>
+<p>WebAssembly is a first-class target, not a port. No language feature may depend on something WebAssembly cannot express; this is checked from Phase 1, before the target itself is built.</p>
 <h3 id="two-targets">Two targets</h3>
 <div class="table"><table>
 <tr><th>Target</th><th>Runs in</th><th>System access</th></tr>
@@ -237,18 +291,25 @@ dovy build --release --target all            # every target listed in dovy.toml<
 <tr><td><code>wasm32-web</code></td><td>Browsers</td><td>The DOM, <code>fetch</code>, WebSocket, storage and workers through JavaScript</td></tr>
 </table></div>
 <h3 id="how-dovy-maps-to-webassembly">How Dovy maps to WebAssembly</h3>
+<ul>
+<li><code>Int</code> keeps its 64 bits, and values stay in place in memory.</li>
+<li>Fibers take turns on one thread.</li>
+<li>Waiting for <code>fetch</code> or a timer looks like ordinary code, with no promise.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Aspect</th><th>Design</th></tr>
 <tr><td>Code generation</td><td>LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization</td></tr>
 <tr><td>Memory</td><td>Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used</td></tr>
-<tr><td>Integers</td><td><code>Int</code> remains 64-bit. An address is 32-bit for the engine and for C, but a stored reference, a string and a list keep the layout of the 64-bit targets, 8 bytes a reference, so that a program is lowered once and shares its hashes, tables and inline strings with them</td></tr>
-<tr><td>Fibers</td><td>Fiber progress must follow chapter 11 on every conforming engine. <strong>Current deviation (25.10).</strong> Where the engine provides stack switching, the runtime uses it.<details class="more"><summary>Details</summary><ul><li>Elsewhere a fiber that has to wait runs the tasks that have not started on its own stack until what it waits for is there, so tasks that take turns waiting for each other fail with a message that says so, and a task that never ends keeps the one below it from going on; transforming the functions that can park into state machines (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q22">Q22</a>) is not done</li></ul></details></td></tr>
+<tr><td>Integers</td><td><code>Int</code> remains 64-bit.<details class="more"><summary>Read more</summary><ul><li>An address is 32-bit for the engine and for C, but a stored reference, a string and a list keep the layout of the 64-bit targets, 8 bytes a reference, so that a program is lowered once and shares its hashes, tables and inline strings with them</li></ul></details></td></tr>
+<tr><td>Fibers</td><td>Fiber progress must follow chapter 11 on every conforming engine. <strong>Current deviation (25.10).</strong> Where the engine provides stack switching, the runtime uses it.<details class="more"><summary>Read more</summary><ul><li>Elsewhere a fiber that has to wait runs the tasks that have not started on its own stack until what it waits for is there, so tasks that take turns waiting for each other fail with a message that says so, and a task that never ends keeps the one below it from going on; transforming the functions that can park into state machines (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q22">Q22</a>) is not done</li></ul></details></td></tr>
 <tr><td>Parallelism</td><td>One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers</td></tr>
 <tr><td>Blocking calls</td><td><code>fetch</code>, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no <code>await</code> on promises</td></tr>
 <tr><td>Failures</td><td>Unwind with the exception-handling extension where available, otherwise by explicit return paths</td></tr>
 <tr><td>Size</td><td>The runtime is linked selectively: a program that starts no fibers carries no scheduler. Unused code and unused standard-library modules are removed</td></tr>
 <tr><td>Debugging</td><td>DWARF inside the module, plus source maps, so browser developer tools and server-side runtimes show Dovy source</td></tr>
 </table></div>
+</details>
 <h3 id="in-the-browser">In the browser</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import browser.{document, fetch}
 
@@ -258,20 +319,30 @@ fun showUser(id: Int) {
     let place = document().call("querySelector", ["#name"]).orFail("no place")
     place.set("textContent", name)
 }</code></pre></div>
+<p>The build gives the <code>.wasm</code> file and the JavaScript that loads it. The <code>browser</code> package reaches the page. You can use the same rules on the server and in the browser.</p>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>dovy build --target wasm32-web</code> produces the <code>.wasm</code> file, a JavaScript loader and TypeScript declarations for every <code>@Export</code>.</li>
-<li>The <code>browser</code> package reaches everything the page has: <code>Js</code> holds a value of JavaScript, with <code>get</code>, <code>set</code>, <code>call</code>, <code>construct</code> and <code>on</code> for events; <code>settled()</code> waits for a promise while other tasks run; <code>jsFunction</code> makes a function JavaScript calls, on a fiber of its own, so it gets a promise back; <code>jsModule</code> loads a module; <code>fetch</code> is the browser's. What JavaScript throws is a <code>JsError</code>. (<code>web</code> is the package of controllers, 24.5.) Typed bindings, generated from the interface definitions of browser APIs, are planned on top of it.</li>
+<li>The <code>browser</code> package reaches everything the page has: <code>Js</code> holds a value of JavaScript, with <code>get</code>, <code>set</code>, <code>call</code>, <code>construct</code> and <code>on</code> for events…<details class="more"><summary>Read more</summary>
+<p>…<code>settled()</code> waits for a promise while other tasks run; <code>jsFunction</code> makes a function JavaScript calls, on a fiber of its own, so it gets a promise back; <code>jsModule</code> loads a module; <code>fetch</code> is the browser's. What JavaScript throws is a <code>JsError</code>.</p>
+<p>(<code>web</code> is the package of controllers, 24.5.) Typed bindings, generated from the interface definitions of browser APIs, are planned on top of it.</p>
+</details></li>
 <li><code>import js "./chart.js" as chart</code> imports a JavaScript module; its values are <code>dyn</code> unless TypeScript declarations are present.</li>
 <li>Strings, lists and values cross the boundary by copy; large numeric buffers are shared as typed-array views.</li>
 </ul>
 <p>This lets a team write validation, models and business rules once and run them on the server natively and in the browser.</p>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>wasm32-web</code>).</strong> Both compilers build for it.</p>
 <ul>
 <li><code>dovy build --target wasm32-web app.dovy</code> writes <code>app.wasm</code>, <code>app.js</code> (an ES module), <code>app.d.ts</code> and <code>app.html</code>, a page that shows it. Serve the folder over HTTP; <code>--release</code> optimizes for size.</li>
-<li><code>import { start } from "./app.js"</code> loads the program and runs <code>main</code>, which leaves it in the page: <code>await program.call("add", 1n, 2n)</code> calls an <code>@Export</code> function, on a fiber of its own, so a call may wait while others run. An <code>Int</code> is a <code>bigint</code>. A failure prints its message, ends the program with status 70 and rejects the call.</li>
+<li><code>import { start } from "./app.js"</code> loads the program and runs <code>main</code>, which leaves it in the page: <code>await program.call("add", 1n, 2n)</code> calls an <code>@Export</code> function, on a fiber of its own, so a call may wait while others run.<details class="more"><summary>Read more</summary>
+<p>An <code>Int</code> is a <code>bigint</code>. A failure prints its message, ends the program with status 70 and rejects the call.</p>
+</details></li>
 <li><code>@Foreign</code> functions are given by the page: <code>start({ imports: { name: (x) =&gt; … } })</code>. One that is missing says so when it is called.</li>
-<li>Tasks, channels, locks, <code>sleep</code>, timeouts and cancellation work where the engine has JavaScript Promise Integration (<code>WebAssembly.Suspending</code>: Chrome 137 and later, Node 26). A long computation gives way every 2 ms while something else waits. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.</li>
+<li>Tasks, channels, locks, <code>sleep</code>, timeouts and cancellation work where the engine has JavaScript Promise Integration (<code>WebAssembly.Suspending</code>: Chrome 137 and later, Node 26).<details class="more"><summary>Read more</summary>
+<p>A long computation gives way every 2 ms while something else waits. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.</p>
+</details></li>
 <li><code>fs</code>, <code>os.env</code>, sockets, processes and <code>crypto</code> answer that they are not supported.</li>
 <li>It needs LLVM's <code>clang</code> and <code>wasm-ld</code>, found on <code>PATH</code>, in Homebrew's <code>lld</code>, or in a Rust toolchain; <code>DOVY_WASM_LD</code> names another. Releases of <code>dovy</code> after 0.5.0 carry the runtime (<code>crates/dovy_runtime_web</code>); one built from source does when <code>DOVY_RUNTIME_TARGETS</code> lists <code>wasm32-unknown-unknown</code>.</li>
 <li><code>--prerender[=WIDTHxHEIGHT]</code> puts the first frame of a Dovy-UI program in its page (30.7).</li>
@@ -280,11 +351,14 @@ fun showUser(id: Int) {
 </ul>
 </details>
 <h3 id="on-the-server-and-at-the-edge">On the server and at the edge</h3>
+<p><code>wasm32-wasi</code> runs outside a browser, on servers and edge platforms. Files, time and logs work as usual where the host allows them.</p>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>wasm32-wasi</code> output is a WebAssembly component. Its <code>pub</code> API is described in the standard interface language, so it can be called from any language that runs components.</li>
 <li><code>import wit "wasi:http/proxy"</code> imports an interface, which is how a Dovy component plugs into an edge platform's request handler.</li>
 <li>The standard library's <code>http</code>, <code>fs</code>, <code>net</code>, <code>time</code> and <code>log</code> modules work unchanged on WASI where the host grants the capability.</li>
 </ul>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>wasm32-wasi</code>).</strong> Both compilers build for it.</p>
 <ul>
@@ -297,8 +371,14 @@ fun showUser(id: Int) {
 </ul>
 </details>
 <h3 id="hosting-webassembly-from-dovy">Hosting WebAssembly from Dovy</h3>
-<p>The <code>wasm</code> module runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants for memory, time and host functions. It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language. Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts (<a href="31-scripting.html">chapter 31</a>), which run under the same kind of grants.</p>
+<p>The <code>wasm</code> module runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants for memory, time and host functions.</p>
+<details class="more"><summary>Read more</summary>
+<p>It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language.</p>
+<p>Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts (<a href="31-scripting.html">chapter 31</a>), which run under the same kind of grants.</p>
+</details>
 <h3 id="what-is-not-available-on-webassembly">What is not available on WebAssembly</h3>
+<p>Threads, Python and Java libraries, and raw sockets in a browser. The compiler tells you when your code uses one of them.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Feature</th><th>Status</th></tr>
 <tr><td><code>Thread</code>, core affinity, priorities</td><td>Not available</td></tr>
@@ -309,7 +389,10 @@ fun showUser(id: Int) {
 <tr><td><code>unsafe</code> pointer arithmetic</td><td>Works, inside the module's own memory</td></tr>
 </table></div>
 <p>Code that uses these is marked with <code>@When</code>, and the compiler reports a use that the selected target cannot support.</p>
+</details>
 <h2 id="236-build-modes-per-target">23.6 Build modes per target</h2>
+<p>A development build compiles fast; a release build runs fast. For the smallest file, use <code>--opt size</code> and <code>--strip</code>.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Target</th><th>Dev build</th><th>Release build</th></tr>
 <tr><td>Native, tiers 1 and 2</td><td>Cranelift</td><td>LLVM</td></tr>
@@ -318,8 +401,10 @@ fun showUser(id: Int) {
 <tr><td>Embedded and <code>freestanding</code></td><td>LLVM without optimization</td><td>LLVM</td></tr>
 <tr><td>Tensor graphs and <code>@Kernel</code> code, every target</td><td>MLIR, fewer passes</td><td>MLIR, then LLVM for CPU code; PTX, AMDGPU code, SPIR-V, MSL or WGSL for GPUs</td></tr>
 </table></div>
-<p>One binary mixes their output: the program from Cranelift or LLVM, and its fused loops and kernels from MLIR. A dev build can also compile its dependencies and its hot functions with LLVM (<a href="21-implementation.html#mixed-builds">21.8</a>). Why each backend is used where it is, and the interface they share, are in <a href="21-implementation.html#218-three-backends-one-behaviour">21.8</a>.</p>
+<p>One binary mixes their output: the program from Cranelift or LLVM, and its fused loops and kernels from MLIR. A dev build can also compile its dependencies and its hot functions with LLVM (<a href="21-implementation.html#mixed-builds">21.8</a>).</p>
+<p>Why each backend is used where it is, and the interface they share, are in <a href="21-implementation.html#218-three-backends-one-behaviour">21.8</a>.</p>
 <p>Release options: whole-program optimization (on by default), <code>--pgo</code> and <code>--pgo auto</code> (<a href="27-performance.html#273-the-release-backend">27.3</a>), <code>--layout-opt</code>, <code>--opt size</code> for the smallest output, <code>--strip</code> to remove symbols, and <code>debug = true</code> to keep debug information in a separate file.</p>
+</details>
 <h2 id="237-startup-and-footprint-targets">23.7 Startup and footprint targets</h2>
 <p>Targets, not measurements:</p>
 <div class="table"><table>
@@ -329,15 +414,23 @@ fun showUser(id: Int) {
 <tr><td>Hello world, WebAssembly</td><td>Under 100 KB</td><td></td></tr>
 </table></div>
 <h3 id="a-program-ships-only-what-it-uses">A program ships only what it uses</h3>
+<p>Your executable holds only the code that can run: no unused function, time zone table or part of the runtime.</p>
+<details class="deep"><summary>Read more</summary>
 <p>A binary contains the code its program can reach, and nothing else. This holds for the runtime as much as for the program and its packages:</p>
 <ul>
-<li><strong>The runtime is a set of components, linked only when used.</strong> The scheduler and its worker threads, the I/O event loop, timers, the cycle collector, the lock machinery of <code>shared class</code>, the failure and unwinding support, the C stack for foreign calls, and the debugger hooks are separate parts. The compiler records which ones the program reaches, and the linker takes only those: a program that never starts a fiber has no scheduler and starts no thread; one that holds no class that can form a cycle has no cycle collector; one that never touches the network has no event loop.</li>
-<li><strong>Data tables are code too.</strong> The Unicode tables, the time-zone database and the certificate store are linked per table, only when a function that reads them is reachable; <code>--tz host</code> and <code>--certs host</code> read them from the system instead.</li>
-</ul>
-<details class="deep"><summary>More details</summary>
+<li><strong>The runtime is a set of components, linked only when used.</strong> The scheduler and its worker threads, the I/O event loop, timers, the cycle collector, the lock machinery of <code>shared class</code>, the failure and unwinding support, the C stack for foreign calls, and the debugger hooks are separate parts.<details class="more"><summary>Read more</summary>
+<p>The compiler records which ones the program reaches, and the linker takes only those:</p>
 <ul>
+<li>a program that never starts a fiber has no scheduler and starts no thread;</li>
+<li>one that holds no class that can form a cycle has no cycle collector;</li>
+<li>one that never touches the network has no event loop.</li>
+</ul>
+</details></li>
+<li><strong>Data tables are code too.</strong> The Unicode tables, the time-zone database and the certificate store are linked per table, only when a function that reads them is reachable; <code>--tz host</code> and <code>--certs host</code> read them from the system instead.</li>
 <li><strong>Generic code is specialized only for the types used</strong>, and whole-program optimization removes every function nothing calls, across packages, before code generation (<a href="27-performance.html#273-the-release-backend">27.3</a>).</li>
-<li><strong>Reflection costs nothing unless a type asks for it.</strong> Compile-time reflection is expanded by the compiler (<a href="13-annotations-and-comptime.html#135-reflection">13.5</a>), so it keeps no type tables. Runtime reflection keeps a <code>TypeInfo</code> only for the types marked <code>@Derive(Reflect)</code>, and only the annotations declared <code>@Runtime</code>; a program with no such type carries no reflection table at all, and <code>--size-report</code> lists the tables of one that has them.</li>
+<li><strong>Reflection costs nothing unless a type asks for it.</strong> Compile-time reflection is expanded by the compiler (<a href="13-annotations-and-comptime.html#135-reflection">13.5</a>), so it keeps no type tables.<details class="more"><summary>Read more</summary>
+<p>Runtime reflection keeps a <code>TypeInfo</code> only for the types marked <code>@Derive(Reflect)</code>, and only the annotations declared <code>@Runtime</code>; a program with no such type carries no reflection table at all, and <code>--size-report</code> lists the tables of one that has them.</p>
+</details></li>
 <li><code>dovy build --size-report</code> lists what the binary contains, by package, by runtime component and by function, with what made each one reachable, so a team can see why a byte is there and remove it. A release gate can fail a build that grows past a budget: <code>size-budget = "600 KB"</code> in <code>[profile.release]</code>.</li>
 </ul>
 <p>The footprint targets above are checked by the benchmark suite on every merge from Phase 3 on.</p>
@@ -353,7 +446,16 @@ fun showUser(id: Int) {
 </ul>
 </details>
 <h2 id="238-embedded-and-freestanding-programs">23.8 Embedded and freestanding programs</h2>
-<p>Dovy builds firmware for microcontrollers as well as programs for operating systems. The core language (values, enums, traits, generics, <code>match</code>, <code>Result</code>, compile-time evaluation) depends on nothing in the runtime, so it runs where there is no operating system; the parts that need one are replaced by small embedded versions, or left out.</p>
+<p>Dovy also runs on microcontrollers. Choose what the program runs on with <code>[profile] runtime</code>:</p>
+<div class="table"><table>
+<tr><th>Profile</th><th>For</th></tr>
+<tr><td><code>hosted</code></td><td>An operating system, the default</td></tr>
+<tr><td><code>embedded</code></td><td>A microcontroller, with fibers and memory allocation</td></tr>
+<tr><td><code>freestanding</code></td><td>A bootloader or a kernel, with neither</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<p>Dovy builds firmware for microcontrollers as well as programs for operating systems.</p>
+<p>The core language (values, enums, traits, generics, <code>match</code>, <code>Result</code>, compile-time evaluation) depends on nothing in the runtime, so it runs where there is no operating system; the parts that need one are replaced by small embedded versions, or left out.</p>
 <p><strong>Profiles.</strong> <code>[profile] runtime</code> chooses what a program runs on:</p>
 <div class="table"><table>
 <tr><th>Profile</th><th>For</th><th>What it has</th></tr>
@@ -361,9 +463,10 @@ fun showUser(id: Int) {
 <tr><td><code>embedded</code></td><td>Microcontrollers, with a heap</td><td>Fibers on a single-core cooperative executor, interrupts as wakers, timers from a hardware timer, reference counting without atomics on single-core parts, the cycle collector if the program needs it, failures that end in a handler the program gives</td></tr>
 <tr><td><code>freestanding</code></td><td>Bootloaders, kernels, the smallest parts</td><td>No fibers, no heap, no cycle collector; a failure ends the program through its <code>@PanicHandler</code></td></tr>
 </table></div>
-<details class="deep"><summary>More details</summary>
-<p>A package states what it needs, <code>runtime = ["hosted"]</code> or <code>["embedded", "hosted"]</code>, and the compiler refuses to link it into a program whose profile it does not support, naming the function that needs the missing part. Most of the standard library (collections, text, numbers, <code>Result</code>, formatting, date arithmetic, the data formats) works in every profile.</p>
-<p><strong>Memory.</strong> An embedded program chooses its allocator: a heap of a fixed size (<code>heap = "32 KB"</code> in <code>dovy.toml</code>), a pool of fixed-size blocks, or one the program writes. <code>@NoAlloc</code> on a function is checked at compile time: the function and everything it calls allocate nothing, which interrupt handlers and hard real-time loops need. Values are stored inline as everywhere else, so most embedded code allocates only at startup.</p>
+<p>A package states what it needs, <code>runtime = ["hosted"]</code> or <code>["embedded", "hosted"]</code>, and the compiler refuses to link it into a program whose profile it does not support, naming the function that needs the missing part.</p>
+<p>Most of the standard library (collections, text, numbers, <code>Result</code>, formatting, date arithmetic, the data formats) works in every profile.</p>
+<p><strong>Memory.</strong> An embedded program chooses its allocator: a heap of a fixed size (<code>heap = "32 KB"</code> in <code>dovy.toml</code>), a pool of fixed-size blocks, or one the program writes.</p>
+<p><code>@NoAlloc</code> on a function is checked at compile time: the function and everything it calls allocate nothing, which interrupt handlers and hard real-time loops need. Values are stored inline as everywhere else, so most embedded code allocates only at startup.</p>
 <p><strong>Hardware.</strong></p>
 <ul>
 <li><code>@Interrupt(28)</code> marks the handler of a line, placed in the vector table by the linker. A handler is <code>@NoAlloc</code> and <code>@NoSuspend</code> and takes no lock; it wakes a task with <code>Interrupt(28).wake()</code>.</li>
@@ -371,64 +474,135 @@ fun showUser(id: Int) {
 <li><code>dovy bind svd chip.svd</code> generates a typed register package from the vendor's SVD file, as <code>import c</code> does for C headers (<a href="15-interop.html">15.2</a>); vendor C HALs and RTOS libraries are called through the C interop of chapter 15 unchanged.</li>
 <li><code>critical { }</code> runs a block with interrupts masked, the embedded form of a lock.</li>
 </ul>
-<p><strong>Build, flash, debug.</strong> <code>dovy build --target thumbv7em-none --chip stm32f411</code> links with the chip's memory map, <code>dovy run</code> flashes the board through a probe (CMSIS-DAP, ST-Link, J-Link, ESP USB-JTAG) and streams its log, and <code>dovy test --target ...</code> runs tests on the board or in an emulator (QEMU, Renode). The debugger of <a href="18-tooling.html">chapter 18</a> steps through firmware over the same probe, with fibers shown as threads.</p>
+<p><strong>Build, flash, debug.</strong></p>
+<p><code>dovy build --target thumbv7em-none --chip stm32f411</code> links with the chip's memory map, <code>dovy run</code> flashes the board through a probe (CMSIS-DAP, ST-Link, J-Link, ESP USB-JTAG) and streams its log, and <code>dovy test --target ...</code> runs tests on the board or in an emulator (QEMU, Renode).</p>
+<p>The debugger of <a href="18-tooling.html">chapter 18</a> steps through firmware over the same probe, with fibers shown as threads.</p>
 <p><strong>Size.</strong> Everything in <a href="#a-program-ships-only-what-it-uses">23.7</a> applies, with <code>--opt size</code> the default for embedded release builds. Target: a blinking-LED program under 4 KB of flash and 1 KB of RAM on Cortex-M0+; an embedded program with the executor, a timer and a serial log under 16 KB.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> The Rust compiler builds programs for the four Cortex-M targets, <code>thumbv6m-none</code>, <code>thumbv7m-none</code>, <code>thumbv7em-none</code> and <code>thumbv8m-none</code>, and for <code>riscv32imac-none</code> and <code>riscv32imc-none</code>:</p>
 <ul>
-<li><code>dovy build --target thumbv7em-none --chip NAME</code> writes an ELF image laid out in the chip's memory. <code>chip</code> under <code>[target.thumbv7em-none]</code> in <code>dovy.toml</code> names it for a project. A chip goes with the target of its processor, and a build for another one names the right one. The chips are, for a Cortex-M0, <code>stm32f072</code>, <code>stm32g071</code> and <code>stm32g0b1</code>; for a Cortex-M3, <code>stm32f103</code>; for a Cortex-M4, <code>stm32f401</code>, <code>stm32f405</code>, <code>stm32f407</code> and <code>stm32f411</code>; for a Cortex-M33, <code>stm32l552</code>, <code>stm32u575</code> and <code>stm32h563</code>, with TrustZone off; for a RISC-V, <code>fe310</code>. <code>microbit</code>, <code>mps2-an385</code>, <code>mps2-an386</code>, <code>mps2-an505</code> and <code>qemu-virt</code> are the boards QEMU emulates for each. A <code>riscv32imac-none</code> chip has its timer and its interrupt controller (PLIC) where SiFive's chips have them. <code>riscv32imc-none</code>, a RISC-V with no atomic instructions, is for the <code>esp32c3</code>. Code is generated by LLVM in both build modes, for a processor with or without a floating-point unit, and <code>ld.lld</code> links it.</li>
+<li><code>dovy build --target thumbv7em-none --chip NAME</code> writes an ELF image laid out in the chip's memory. <code>chip</code> under <code>[target.thumbv7em-none]</code> in <code>dovy.toml</code> names it for a project.<details class="more"><summary>Read more</summary>
+<p>A chip goes with the target of its processor, and a build for another one names the right one.</p>
+<p>The chips are, for a Cortex-M0, <code>stm32f072</code>, <code>stm32g071</code> and <code>stm32g0b1</code>; for a Cortex-M3, <code>stm32f103</code>; for a Cortex-M4, <code>stm32f401</code>, <code>stm32f405</code>, <code>stm32f407</code> and <code>stm32f411</code>; for a Cortex-M33, <code>stm32l552</code>, <code>stm32u575</code> and <code>stm32h563</code>, with TrustZone off; for a RISC-V, <code>fe310</code>.</p>
+<p><code>microbit</code>, <code>mps2-an385</code>, <code>mps2-an386</code>, <code>mps2-an505</code> and <code>qemu-virt</code> are the boards QEMU emulates for each. A <code>riscv32imac-none</code> chip has its timer and its interrupt controller (PLIC) where SiFive's chips have them.</p>
+<p><code>riscv32imc-none</code>, a RISC-V with no atomic instructions, is for the <code>esp32c3</code>. Code is generated by LLVM in both build modes, for a processor with or without a floating-point unit, and <code>ld.lld</code> links it.</p>
+</details></li>
 <li>The language, the collections, strings, 64-bit integers and floats work as on other targets. <code>Target.os()</code> is <code>none</code> and <code>Target.arch()</code> is <code>thumbv6m</code>, <code>thumbv7m</code>, <code>thumbv7em</code>, <code>thumbv8m</code> or <code>riscv32</code>.</li>
-<li><code>dovy run</code> and <code>dovy test</code> with <code>--target</code> (and <code>--chip</code>) start the program on its chip, and show what it prints. A board QEMU emulates runs in QEMU; another chip goes through <code>probe-rs run --chip NAME</code>, which writes the flash through a debug probe. <code>DOVY_TEST_RUNNER</code>, then <code>runner</code> under <code>[target.NAME]</code>, name another program, which gets the path of the ELF image as its last argument. Tests run one at a time unless <code>--jobs</code> says otherwise, and those of a <code>freestanding</code> project have a heap and tasks there too. The program takes no arguments.</li>
-<li>On an <code>esp32c3</code>, the program is the whole flash and starts from the chip's ROM with no other program to load it (direct boot, which chips of revision 3 and later have). The line of an <code>Interrupt</code> is the number of the source in the chip's interrupt matrix, from 0 to 61: 21 for the first serial port, 50 for the first interrupt the processor asks of itself. The source 37, the system timer, is the runtime's. The watchdogs are stopped at the start. Tests run on Espressif's own version of QEMU.</li>
+<li><code>dovy run</code> and <code>dovy test</code> with <code>--target</code> (and <code>--chip</code>) start the program on its chip, and show what it prints.<details class="more"><summary>Read more</summary>
+<p>A board QEMU emulates runs in QEMU; another chip goes through <code>probe-rs run --chip NAME</code>, which writes the flash through a debug probe.</p>
+<p><code>DOVY_TEST_RUNNER</code>, then <code>runner</code> under <code>[target.NAME]</code>, name another program, which gets the path of the ELF image as its last argument. Tests run one at a time unless <code>--jobs</code> says otherwise, and those of a <code>freestanding</code> project have a heap and tasks there too.</p>
+<p>The program takes no arguments.</p>
+</details></li>
+<li>On an <code>esp32c3</code>, the program is the whole flash and starts from the chip's ROM with no other program to load it (direct boot, which chips of revision 3 and later have).<details class="more"><summary>Read more</summary>
+<p>The line of an <code>Interrupt</code> is the number of the source in the chip's interrupt matrix, from 0 to 61: 21 for the first serial port, 50 for the first interrupt the processor asks of itself. The source 37, the system timer, is the runtime's.</p>
+<p>The watchdogs are stopped at the start. Tests run on Espressif's own version of QEMU.</p>
+</details></li>
 <li><code>print</code> writes through the debug probe or the emulator (semihosting); with neither attached the text is dropped and the program goes on. The program's end gives the emulator its exit status.</li>
-<li><code>[profile] runtime</code> takes <code>embedded</code> and <code>hosted</code>. A project that says <code>hosted</code> is not built for a chip; one that says <code>embedded</code> also builds for the computer, where its tests run. <code>[package] runtime</code> lists what a package can run on, and a build stops at a package that does not run on its target, or that an <code>embedded</code> program could not have on its chip. A package that says nothing is taken.</li>
-<li>Files, the network and other programs need an operating system. The build refuses a program whose <code>main</code>, or a function the chip calls, can reach them: the error is on the function of the project that needs them and shows the way there (<code>load → readText → …</code>). <code>@When(os != "none")</code> keeps such a function out of the chip's program. A foreign function that nothing defines is named the same way. A program that only holds such code, and never reaches it, builds.</li>
+<li><code>[profile] runtime</code> takes <code>embedded</code> and <code>hosted</code>. A project that says <code>hosted</code> is not built for a chip; one that says <code>embedded</code> also builds for the computer, where its tests run.<details class="more"><summary>Read more</summary>
+<p><code>[package] runtime</code> lists what a package can run on, and a build stops at a package that does not run on its target, or that an <code>embedded</code> program could not have on its chip. A package that says nothing is taken.</p>
+</details></li>
+<li>Files, the network and other programs need an operating system.<details class="more"><summary>Read more</summary>
+<p>The build refuses a program whose <code>main</code>, or a function the chip calls, can reach them: the error is on the function of the project that needs them and shows the way there (<code>load → readText → …</code>). <code>@When(os != "none")</code> keeps such a function out of the chip's program.</p>
+<p>A foreign function that nothing defines is named the same way. A program that only holds such code, and never reaches it, builds.</p>
+</details></li>
 <li><code>log</code> writes to the errors' output, as <code>printError</code> does.</li>
 <li>The stack is below the data, so one that overflows stops the program with a message instead of writing over the data. A full memory stops it too.</li>
 <li>Tasks, channels, locks, timeouts and <code>sleep</code> work as on other targets, on one thread: a task runs until it waits, and a long loop gives way to the others. With nothing to run the processor sleeps until the next timer interrupt. A deadlock is reported.</li>
-<li><code>stack</code> under <code>[target.NAME]</code> is the stack of <code>main</code>, an eighth of the chip's memory otherwise; <code>task-stack</code> is that of each task, a multiple of 2 KB, taken from the heap: 8 KB otherwise, 4 KB on a chip with less than 64 KB of memory and 2 KB on one with less than 32 KB. Its lowest bytes are read-only (the memory protection unit), or its end is the processor's own limit (Cortex-M33), so one that overflows stops the program too. A chip with no memory protection unit, as many a Cortex-M0, says it only when the task next waits, or when the overflow leaves the memory; a RISC-V says it within a millisecond or so. The heap may have been written over by then.</li>
-<li><code>heap</code> under <code>[target.NAME]</code> is the memory the program allocates from, the stacks of its tasks included: a multiple of 1 KB, all that the stack of <code>main</code> and the data leave otherwise. A heap that does not fit stops the build; one that is full stops the program, as <code>out of memory</code>. The runtime writes nothing after it, so that memory is free for a device's own buffers. A <code>freestanding</code> program has no heap, and only its tests use this one.</li>
-<li><code>pools = { 32 = 64, 256 = 8 }</code> beside <code>heap</code> sets memory aside for blocks of fixed sizes: here 64 blocks of 32 bytes and 8 of 256, up to eight sizes, multiples of 16. An object takes a block of the smallest size it fits in, or of the next one when none is left, and the heap when no pool has one. Taking and giving back a block of a pool costs the same each time, and the pools never break up into pieces too small to use. The size of an object counts the 16 bytes in front of it. The stacks of the tasks come from the heap.</li>
-<li><code>@Allocate</code> and <code>@Deallocate</code> mark the two functions a program gives its own memory with, in place of the pools and the heap. The first takes a number of bytes and gives the address of a block, a multiple of 16, or 0 when there is none left, which stops the program as <code>out of memory</code>. The second takes the address and the same number of bytes. Both are written with <code>@NoAlloc</code> and <code>@NoSuspend</code>, proved by the compiler, and one is refused without the other. The stacks of the tasks stay in the heap, so <code>heap</code> must be written; <code>board.spare()</code> is the memory after it, which these functions can give out.</li>
-<li>The <code>board</code> package reaches the hardware. <code>Volatile&lt;u32&gt;(address)</code> is a register, whose <code>read</code>, <code>write</code> and <code>modify</code> are <code>unsafe</code> and are made once each, in order. <code>Interrupt(line).wait()</code> parks a task until the device asks: the runtime's handler turns the line off and wakes the task, so no code of the program runs inside an interrupt, and the task may allocate and wait. On other targets <code>board</code> compiles and fails when used.</li>
-<li><code>@Interrupt(line)</code> is written with <code>@NoAlloc</code> and <code>@NoSuspend</code> on a top-level function with no parameter and no result. The compiler refuses a second function for a line, a line over 239 (31 on a Cortex-M0, 127 on a RISC-V), and a call that may take the lock of a <code>shared class</code>, naming the path. The line is on from the start of the program, and wakes a task only through <code>wake()</code>, which the next <code>wait()</code> remembers.</li>
-<li><code>dovy bind svd chip.svd</code> writes <code>bindings/chip/chip.dovy</code> (<code>--as</code> and <code>-o</code> choose the name and the directory), the package of the registers the file describes. Each peripheral is a constant (<code>TIM2</code>), of a type that peripherals derived from one another share; its registers are members (<code>TIM2.cr1</code>), an array of them a function of an index; a register has <code>word</code>, the whole of it, and its fields (<code>TIM2.cr1.cen</code>); a named value of a field is a constant (<code>TIM2_CR1_CEN_ENABLED</code>), and an interrupt is <code>TIM2_LINE</code>.</li>
-<li>What the chip only reads or only writes has no other method: <code>ReadOnly</code> and <code>WriteOnly</code> for a register, <code>ReadField</code> and <code>WriteField</code> for a field. A field's <code>write</code> reads the register and writes it with the other bits unchanged; that of a register that is only written gives 0 to the other bits. A name that is a word of the language or is taken gets a number (<code>value2</code>). A register of a size other than 8, 16 or 32 bits is left out, and the command says how many are.</li>
+<li><code>stack</code> under <code>[target.NAME]</code> is the stack of <code>main</code>, an eighth of the chip's memory otherwise; <code>task-stack</code> is that of each task, a multiple of 2 KB, taken from the heap: 8 KB otherwise, 4 KB on a chip with less than 64 KB of memory and 2 KB on one with less than 32 KB.<details class="more"><summary>Read more</summary>
+<p>Its lowest bytes are read-only (the memory protection unit), or its end is the processor's own limit (Cortex-M33), so one that overflows stops the program too.</p>
+<p>A chip with no memory protection unit, as many a Cortex-M0, says it only when the task next waits, or when the overflow leaves the memory; a RISC-V says it within a millisecond or so. The heap may have been written over by then.</p>
+</details></li>
+<li><code>heap</code> under <code>[target.NAME]</code> is the memory the program allocates from, the stacks of its tasks included: a multiple of 1 KB, all that the stack of <code>main</code> and the data leave otherwise.<details class="more"><summary>Read more</summary>
+<p>A heap that does not fit stops the build; one that is full stops the program, as <code>out of memory</code>. The runtime writes nothing after it, so that memory is free for a device's own buffers. A <code>freestanding</code> program has no heap, and only its tests use this one.</p>
+</details></li>
+<li><code>pools = { 32 = 64, 256 = 8 }</code> beside <code>heap</code> sets memory aside for blocks of fixed sizes: here 64 blocks of 32 bytes and 8 of 256, up to eight sizes, multiples of 16.<details class="more"><summary>Read more</summary>
+<p>An object takes a block of the smallest size it fits in, or of the next one when none is left, and the heap when no pool has one. Taking and giving back a block of a pool costs the same each time, and the pools never break up into pieces too small to use.</p>
+<p>The size of an object counts the 16 bytes in front of it. The stacks of the tasks come from the heap.</p>
+</details></li>
+<li><code>@Allocate</code> and <code>@Deallocate</code> mark the two functions a program gives its own memory with, in place of the pools and the heap.<details class="more"><summary>Read more</summary>
+<p>The first takes a number of bytes and gives the address of a block, a multiple of 16, or 0 when there is none left, which stops the program as <code>out of memory</code>. The second takes the address and the same number of bytes.</p>
+<p>Both are written with <code>@NoAlloc</code> and <code>@NoSuspend</code>, proved by the compiler, and one is refused without the other. The stacks of the tasks stay in the heap, so <code>heap</code> must be written; <code>board.spare()</code> is the memory after it, which these functions can give out.</p>
+</details></li>
+<li>The <code>board</code> package reaches the hardware. <code>Volatile&lt;u32&gt;(address)</code> is a register, whose <code>read</code>, <code>write</code> and <code>modify</code> are <code>unsafe</code> and are made once each, in order.<details class="more"><summary>Read more</summary>
+<p><code>Interrupt(line).wait()</code> parks a task until the device asks: the runtime's handler turns the line off and wakes the task, so no code of the program runs inside an interrupt, and the task may allocate and wait. On other targets <code>board</code> compiles and fails when used.</p>
+</details></li>
+<li><code>@Interrupt(line)</code> is written with <code>@NoAlloc</code> and <code>@NoSuspend</code> on a top-level function with no parameter and no result.<details class="more"><summary>Read more</summary>
+<p>The compiler refuses a second function for a line, a line over 239 (31 on a Cortex-M0, 127 on a RISC-V), and a call that may take the lock of a <code>shared class</code>, naming the path.</p>
+<p>The line is on from the start of the program, and wakes a task only through <code>wake()</code>, which the next <code>wait()</code> remembers.</p>
+</details></li>
+<li><code>dovy bind svd chip.svd</code> writes <code>bindings/chip/chip.dovy</code> (<code>--as</code> and <code>-o</code> choose the name and the directory), the package of the registers the file describes.<details class="more"><summary>Read more</summary>
+<ul>
+<li>Each peripheral is a constant (<code>TIM2</code>), of a type that peripherals derived from one another share;</li>
+<li>its registers are members (<code>TIM2.cr1</code>), an array of them a function of an index;</li>
+<li>a register has <code>word</code>, the whole of it, and its fields (<code>TIM2.cr1.cen</code>);</li>
+<li>a named value of a field is a constant (<code>TIM2_CR1_CEN_ENABLED</code>), and an interrupt is <code>TIM2_LINE</code>.</li>
+</ul>
+</details></li>
+<li>What the chip only reads or only writes has no other method: <code>ReadOnly</code> and <code>WriteOnly</code> for a register, <code>ReadField</code> and <code>WriteField</code> for a field.<details class="more"><summary>Read more</summary>
+<p>A field's <code>write</code> reads the register and writes it with the other bits unchanged; that of a register that is only written gives 0 to the other bits. A name that is a word of the language or is taken gets a number (<code>value2</code>).</p>
+<p>A register of a size other than 8, 16 or 32 bits is left out, and the command says how many are.</p>
+</details></li>
 <li><code>critical { }</code> masks the interrupts until the block ends, by a failure too. A wait inside it, or inside a handler, stops the program with a message.</li>
 <li><code>SharedInt(place)</code> is a number a handler and the tasks share, in one of 64 fixed places: <code>load</code>, <code>store</code>, <code>swap</code> and <code>add</code>, each one step. An object made at its first use would be allocated, which <code>@NoAlloc</code> refuses in a handler.</li>
-<li><code>[profile] runtime = "freestanding"</code> builds a program with no heap and no tasks. The compiler proves that <code>main</code> neither allocates nor waits, and names the path to what does. Such a program starts without the scheduler, the heap and the counting of references, which stay out of it. A failure writes its message and ends the program: nothing after it runs, no <code>close</code> either. <code>board.rest()</code> stops the processor until the next interrupt, which is how <code>main</code> waits for an <code>@Interrupt</code> function.</li>
+<li><code>[profile] runtime = "freestanding"</code> builds a program with no heap and no tasks. The compiler proves that <code>main</code> neither allocates nor waits, and names the path to what does.<details class="more"><summary>Read more</summary>
+<p>Such a program starts without the scheduler, the heap and the counting of references, which stay out of it. A failure writes its message and ends the program: nothing after it runs, no <code>close</code> either.</p>
+<p><code>board.rest()</code> stops the processor until the next interrupt, which is how <code>main</code> waits for an <code>@Interrupt</code> function.</p>
+</details></li>
 <li><code>@PanicHandler</code> marks the function that runs when a program stops by a failure, after the message, in the <code>embedded</code> profile too: interrupts are masked, and the processor stops when it returns. It is written with <code>@NoAlloc</code> and <code>@NoSuspend</code>, and a program has one at most.</li>
 <li><code>Target.runtime()</code> is the profile at compile time, <code>hosted</code>, <code>embedded</code> or <code>freestanding</code>, whichever target the project is built for. The tests of a <code>freestanding</code> project may allocate and wait, on the computer and on the chip.</li>
-<li>In a release, an empty program takes 4 KB of flash on an <code>stm32f405</code>, a blinking light 8.6 KB, one that is <code>freestanding</code> 1.3 KB, a program with tasks, the clock and a serial log 15.8 KB, and one with lists, maps and floats 37 KB. A release is built for size: references are counted by calls rather than in place, and large copies between addresses aligned differently go byte by byte. The table of interrupts has as many lines as the chip, in sixteens. <code>sleep</code> and the clocks read the real clock alone: the test clocks (19.7) and the simulated ones are left out of a microcontroller's program.</li>
+<li>In a release, an empty program takes 4 KB of flash on an <code>stm32f405</code>, a blinking light 8.6 KB, one that is <code>freestanding</code> 1.3 KB, a program with tasks, the clock and a serial log 15.8 KB, and one with lists, maps and floats 37 KB.<details class="more"><summary>Read more</summary>
+<p>A release is built for size: references are counted by calls rather than in place, and large copies between addresses aligned differently go byte by byte. The table of interrupts has as many lines as the chip, in sixteens.</p>
+<p><code>sleep</code> and the clocks read the real clock alone: the test clocks (19.7) and the simulated ones are left out of a microcontroller's program.</p>
+</details></li>
 <li>There is no source of random numbers: a request for one is an error, and hashes are the same at each start.</li>
 <li>The rest of this section is a Phase 7 item of the <a href="../roadmap.html">roadmap</a>: tests on real boards.</li>
 </ul>
 </details>
 <h2 id="239-libraries-dynamic-linking-and-plugins">23.9 Libraries, dynamic linking and plugins</h2>
-<p>A program is one static executable by default (F4). This costs less memory than it may seem: the operating system maps an executable into memory and loads each page only when it is first used, so code a run never reaches never occupies memory. Whole-program optimization also removes code nothing calls. Dynamic libraries are for the cases where that is not enough: sharing one copy of a library between many processes, shipping parts of an application separately, loading rarely used features on demand, and extensions written by others.</p>
+<p>A program is a single file by default. When you need to load code later, choose one of three kinds of library.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A program is one static executable by default (F4). This costs less memory than it may seem: the operating system maps an executable into memory and loads each page only when it is first used, so code a run never reaches never occupies memory.</p>
+<p>Whole-program optimization also removes code nothing calls.</p>
+<p>Dynamic libraries are for the cases where that is not enough: sharing one copy of a library between many processes, shipping parts of an application separately, loading rarely used features on demand, and extensions written by others.</p>
+</details>
 <h3 id="three-kinds-of-library">Three kinds of library</h3>
+<div class="table"><table>
+<tr><th>Kind</th><th>Use it to</th></tr>
+<tr><td><code>dynamic</code></td><td>Split your own program in parts, built together</td></tr>
+<tr><td><code>plugin</code></td><td>Let others extend your program, even with another version of Dovy</td></tr>
+<tr><td><code>c</code></td><td>Be called from any language</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Kind</th><th>Interface</th><th>Compatible with</th><th>Use</th></tr>
 <tr><td>Dovy dynamic library, <code>type = "dynamic"</code></td><td>The full Dovy API of the package: generics, traits, classes, everything <code>pub</code></td><td>Programs built by the same compiler version from the same lock file</td><td>Splitting one application, sharing a library between programs deployed together, faster dev builds</td></tr>
 <tr><td>Plugin, <code>type = "plugin"</code></td><td>One or more plugin interfaces (below), restricted to boundary types</td><td>Any host that declares the same interface version, whatever compiler built either side</td><td>Extensions, third-party add-ons, features shipped and updated separately</td></tr>
 <tr><td>C library, <code>type = "c"</code></td><td>Functions marked <code>@Export</code>, with C types</td><td>Any language through the C ABI (<a href="25-semantics.html#258-layout-at-the-c-boundary">chapter 25</a>)</td><td>Calling Dovy from other languages</td></tr>
 </table></div>
-<p>A Dovy dynamic library has no stable ABI across compiler versions (F7): the loader checks a fingerprint of the compiler version and the lock file and refuses a mismatch with a clear error, rather than crashing. Generic functions used across the boundary are specialized in the library for the types the library itself uses, and in the caller for the rest.</p>
+<p>A Dovy dynamic library has no stable ABI across compiler versions (F7): the loader checks a fingerprint of the compiler version and the lock file and refuses a mismatch with a clear error, rather than crashing.</p>
+<p>Generic functions used across the boundary are specialized in the library for the types the library itself uses, and in the caller for the rest.</p>
+</details>
 <h3 id="loading-on-demand">Loading on demand</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 pdf = { git = "github.com/acme/pdf", version = "1.0", link = "dynamic", load = "lazy" }</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import pdf
 
 fun exportReport(r: Report): Result&lt;Bytes&gt; = pdf.render(r)     // the library is loaded here, on the first call</code></pre></div>
+<p>With <code>load = "lazy"</code>, a library is loaded the first time it is used. Your code does not change.</p>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>With <code>load = "lazy"</code>, the compiler routes calls into the library through stubs that load it on first use. The source code does not change; switching between static, dynamic and lazy linking is a line in <code>dovy.toml</code>.</li>
-<li>Loading happens once, safely from any fiber. If the library is missing or its fingerprint does not match, that is not an error of the function called, whose type does not change: the call is a <strong>bug failure</strong> (<code>fail</code>) with a <code>LoadError</code> that names the file and the reason, like a missing symbol, and it unwinds as any failure does (<a href="09-errors.html#96-bugs-fail-require-assert">9.6</a>). A program that expects a library to be absent asks first: <code>pdf.preload()</code> returns <code>Result&lt;Unit, LoadError&gt;</code>, and <code>pdf.isLoaded()</code> says whether it is in. A lazily loaded dependency whose absence is a normal case is better made a plugin.</li>
+<li>Loading happens once, safely from any fiber.<details class="more"><summary>Read more</summary>
+<p>If the library is missing or its fingerprint does not match, that is not an error of the function called, whose type does not change: the call is a <strong>bug failure</strong> (<code>fail</code>) with a <code>LoadError</code> that names the file and the reason, like a missing symbol, and it unwinds as any failure does (<a href="09-errors.html#96-bugs-fail-require-assert">9.6</a>).</p>
+<p>A program that expects a library to be absent asks first: <code>pdf.preload()</code> returns <code>Result&lt;Unit, LoadError&gt;</code>, and <code>pdf.isLoaded()</code> says whether it is in. A lazily loaded dependency whose absence is a normal case is better made a plugin.</p>
+</details></li>
 <li>A lazily loaded library is never unloaded: its code may still be referenced by closures and method tables.</li>
 <li><code>dovy build</code> places dynamic libraries next to the executable in <code>lib/</code>, and the executable finds them there by default, on every operating system.</li>
 </ul>
+</details>
 <h3 id="plugins">Plugins</h3>
-<p>A plugin interface is a trait marked <code>@PluginInterface</code> with a version. The compiler generates a stable boundary for it, independent of the compiler version on either side.</p>
+<p>A plugin follows a trait marked <code>@PluginInterface</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// In the host application's package `exporters`
 @PluginInterface(version = 1)
 pub trait Exporter {
@@ -453,45 +627,85 @@ let md = Plugin.load&lt;Exporter&gt;("plugins/markdown.so")?        // a Plugged
 let label = md.name?                                          // Result&lt;String, PluginFailure&gt;
 let bytes = (md.export(doc)?)?                               // Result&lt;Result&lt;Bytes, ExportError&gt;, PluginFailure&gt;</code></pre></div>
 <ul>
-<li><strong>Boundary types.</strong> The parameters and results of a plugin interface may use only types with a defined boundary layout: primitives, <code>String</code>, <code>Bytes</code>, <code>List</code>, <code>Map</code>, <code>Set</code>, <code>T?</code>, <code>Result</code>, tuples, values and fieldless or data-carrying enums made of these, <code>Duration</code> and <code>Instant</code>, and other plugin interfaces. The compiler rejects anything else, such as a plain class or a generic trait, at the declaration. The layout of these types at the boundary is fixed by the interface version, not by the compiler.</li>
-<li><strong>Versioning.</strong> Adding a method with a default implementation keeps the version. Any other change requires a new version number. A host may accept several versions only through adapters: each older version is kept as its own trait (<code>Exporter.V1</code>, generated from the published interface file), and the host declares <code>@Adapts(Exporter.V1) fun upgrade(old: Plugged&lt;Exporter.V1&gt;): Plugged&lt;Exporter&gt;</code>. <code>Plugin.load&lt;Exporter&gt;(path)</code> then accepts version 1 plugins through the adapter and version 2 plugins directly; without an adapter, an older version is refused at load with an error naming the version.</li>
+<li>Only plain data crosses: numbers, text, lists and values.</li>
+<li>Adding a method with a default body keeps old plugins working.</li>
+<li>A plugin has the same rights as your program, so load only those you trust.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<p>A plugin interface is a trait marked <code>@PluginInterface</code> with a version. The compiler generates a stable boundary for it, independent of the compiler version on either side.</p>
+<ul>
+<li><strong>Boundary types.</strong> The parameters and results of a plugin interface may use only types with a defined boundary layout: primitives, <code>String</code>, <code>Bytes</code>, <code>List</code>, <code>Map</code>, <code>Set</code>, <code>T?</code>, <code>Result</code>, tuples, values and fieldless or data-carrying enums made of these, <code>Duration</code> and <code>Instant</code>, and other plugin interfaces.<details class="more"><summary>Read more</summary>
+<p>The compiler rejects anything else, such as a plain class or a generic trait, at the declaration. The layout of these types at the boundary is fixed by the interface version, not by the compiler.</p>
+</details></li>
+<li><strong>Versioning.</strong> Adding a method with a default implementation keeps the version. Any other change requires a new version number.<details class="more"><summary>Read more</summary>
+<p>A host may accept several versions only through adapters: each older version is kept as its own trait (<code>Exporter.V1</code>, generated from the published interface file), and the host declares <code>@Adapts(Exporter.V1) fun upgrade(old: Plugged&lt;Exporter.V1&gt;): Plugged&lt;Exporter&gt;</code>.</p>
+<p><code>Plugin.load&lt;Exporter&gt;(path)</code> then accepts version 1 plugins through the adapter and version 2 plugins directly; without an adapter, an older version is refused at load with an error naming the version.</p>
+</details></li>
 <li><strong>Safety.</strong> A plugin runs in the host's process with the host's permissions. Loading checks the interface name, version and boundary layout before any plugin code runs. A failure inside a plugin call is isolated like <code>catchFailure</code>.</li>
-<li><strong>Every call is fallible on the host side.</strong> The host never holds a plugin as the interface itself but as <code>Plugged&lt;I&gt;</code>, which has every member of <code>I</code> with its result wrapped: a member returning <code>T</code> returns <code>Result&lt;T, PluginFailure&gt;</code> (getters included), and one returning <code>Result&lt;T, E&gt;</code> returns <code>Result&lt;Result&lt;T, E&gt;, PluginFailure&gt;</code>, so a plugin's own errors and its crashes stay apart. The plugin implements the plain interface. Inside the host's own code an implementation of <code>I</code> (a built-in exporter, a test double) is wrapped with <code>Plugged.local(x)</code>, which never fails.</li>
+<li><strong>Every call is fallible on the host side.</strong> The host never holds a plugin as the interface itself but as <code>Plugged&lt;I&gt;</code>, which has every member of <code>I</code> with its result wrapped…<details class="more"><summary>Read more</summary>
+<p>…a member returning <code>T</code> returns <code>Result&lt;T, PluginFailure&gt;</code> (getters included), and one returning <code>Result&lt;T, E&gt;</code> returns <code>Result&lt;Result&lt;T, E&gt;, PluginFailure&gt;</code>, so a plugin's own errors and its crashes stay apart. The plugin implements the plain interface.</p>
+<p>Inside the host's own code an implementation of <code>I</code> (a built-in exporter, a test double) is wrapped with <code>Plugged.local(x)</code>, which never fails.</p>
+</details></li>
 <li><strong>Unloading.</strong> <code>plugin.unload()</code> releases a plugin once nothing refers to objects it created. Reference counting makes this checkable: unloading while references remain is refused.</li>
 <li><strong>Untrusted plugins</strong> should be WebAssembly components instead, which run sandboxed (<a href="#hosting-webassembly-from-dovy">23.5</a>), or scripts, which need no build (<a href="31-scripting.html">chapter 31</a>). A script may implement a <code>@PluginInterface</code> trait, so one host accepts all three.</li>
 </ul>
+</details>
 <h3 id="the-boundary-contract">The boundary contract</h3>
-<p>A plugin and its host may be built by different compiler versions, years apart. What crosses between them is fixed by two versions only: the interface's own version, and the <strong>runtime boundary version</strong>, which every compiler from 1.0 on supports for every earlier revision.</p>
+<p>A plugin and its host can be built years apart: the form of the data between them never changes for a given version.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A plugin and its host may be built by different compiler versions, years apart.</p>
+<p>What crosses between them is fixed by two versions only: the interface's own version, and the <strong>runtime boundary version</strong>, which every compiler from 1.0 on supports for every earlier revision.</p>
 <ul>
-<li><strong>One runtime.</strong> A plugin links no runtime of its own. At load, the host hands it a table of the runtime's entry points (allocation, counts, failures, fibers, the scheduler), checked against the runtime boundary version. Objects, counts and fibers are therefore one system on both sides: an object made by the plugin is freed by the same allocator, wherever its last reference goes.</li>
-<li><strong>Ownership at a call.</strong> Arguments are borrowed for the call, as in any Dovy call (<a href="03-bindings-and-functions.html#how-arguments-are-passed-locked">3.4</a>); a result belongs to the caller. A side that keeps an argument beyond the call takes its own count. Boundary types are values or plugin interfaces, so a plugin can never hold a host's plain class, and a host can never reach a plugin's internals except through an interface.</li>
-</ul>
-<details class="deep"><summary>More details</summary>
-<ul>
-<li><strong>Layout.</strong> Each boundary type has a layout fixed by the runtime boundary version, independent of the compiler: field order, sizes, the representation of <code>String</code>, <code>List</code>, <code>Map</code>, <code>Set</code>, enums and <code>Result</code>, and the method table of an interface. Methods are laid out in declaration order with a count, so a host that knows more methods than an older plugin uses its own defaults for the missing slots, which is why adding a method with a default keeps the interface version.</li>
+<li><strong>One runtime.</strong> A plugin links no runtime of its own.<details class="more"><summary>Read more</summary>
+<p>At load, the host hands it a table of the runtime's entry points (allocation, counts, failures, fibers, the scheduler), checked against the runtime boundary version.</p>
+<p>Objects, counts and fibers are therefore one system on both sides: an object made by the plugin is freed by the same allocator, wherever its last reference goes.</p>
+</details></li>
+<li><strong>Ownership at a call.</strong> Arguments are borrowed for the call, as in any Dovy call (<a href="03-bindings-and-functions.html#how-arguments-are-passed-locked">3.4</a>); a result belongs to the caller.<details class="more"><summary>Read more</summary>
+<p>A side that keeps an argument beyond the call takes its own count. Boundary types are values or plugin interfaces, so a plugin can never hold a host's plain class, and a host can never reach a plugin's internals except through an interface.</p>
+</details></li>
+<li><strong>Layout.</strong> Each boundary type has a layout fixed by the runtime boundary version, independent of the compiler: field order, sizes, the representation of <code>String</code>, <code>List</code>, <code>Map</code>, <code>Set</code>, enums and <code>Result</code>, and the method table of an interface.<details class="more"><summary>Read more</summary>
+<p>Methods are laid out in declaration order with a count, so a host that knows more methods than an older plugin uses its own defaults for the missing slots, which is why adding a method with a default keeps the interface version.</p>
+</details></li>
 <li><strong>Errors and failures.</strong> A <code>Result</code> crosses as a value. A failure inside a plugin call is caught at the boundary, its stack trace kept, and returned as <code>Err(PluginFailure)</code>; it never unwinds through the host's frames.</li>
 <li><strong>Fibers and callbacks.</strong> A plugin call runs on the caller's fiber and may park. A plugin that starts tasks does so in a <code>TaskScope</code> the host gives it, so the host decides how long they may live. A callback from the plugin into a host interface is an ordinary call on the same fiber.</li>
-<li><strong>Unloading.</strong> <code>unload()</code> succeeds only when no object, closure, method table or task that came from the plugin remains, no fiber has a frame of the plugin's code on its stack, and no reflected handle (a <code>Method</code> or <code>Type</code> from <a href="13-annotations-and-comptime.html#135-reflection">13.5</a>) points into it: the runtime counts all of them per plugin. Otherwise it returns an error naming what is still alive. Calling <code>unload()</code> from inside a call into the plugin is therefore always refused.</li>
-<li><strong>The ABI document.</strong> The runtime boundary version is published as a machine-readable file, <code>boundary-vN.toml</code>, in the repository: the entry-point table (names, order, C signatures), the calling convention per target (the platform C convention, the failure pointer returned first as in <a href="21-implementation.html">21.8</a>), the byte layout of every boundary type, and the ownership of each argument and result. Golden fixtures for each version (byte dumps of every boundary type, and a plugin built by the first compiler of that version) are kept in the conformance suite, and a new compiler must load and call them.</li>
+<li><strong>Unloading.</strong> <code>unload()</code> succeeds only when no object, closure, method table or task that came from the plugin remains, no fiber has a frame of the plugin's code on its stack, and no reflected handle (a <code>Method</code> or <code>Type</code> from <a href="13-annotations-and-comptime.html#135-reflection">13.5</a>) points into it: the runtime counts all of them per plugin.<details class="more"><summary>Read more</summary>
+<p>Otherwise it returns an error naming what is still alive. Calling <code>unload()</code> from inside a call into the plugin is therefore always refused.</p>
+</details></li>
+<li><strong>The ABI document.</strong> The runtime boundary version is published as a machine-readable file, <code>boundary-vN.toml</code>, in the repository…<details class="more"><summary>Read more</summary>
+<p>…the entry-point table (names, order, C signatures), the calling convention per target (the platform C convention, the failure pointer returned first as in <a href="21-implementation.html">21.8</a>), the byte layout of every boundary type, and the ownership of each argument and result.</p>
+<p>Golden fixtures for each version (byte dumps of every boundary type, and a plugin built by the first compiler of that version) are kept in the conformance suite, and a new compiler must load and call them.</p>
+</details></li>
 <li><strong>Tests.</strong> The conformance suite builds plugins with every supported earlier runtime boundary version and loads them into the current host, and the other way round.</li>
 </ul>
 <p>A Dovy dynamic library (<code>type = "dynamic"</code>) makes none of these promises: it shares the full API, generics and plain classes included, and is accepted only from the same compiler and lock file.</p>
 </details>
 <h3 id="on-webassembly">On WebAssembly</h3>
+<p>A library loaded on demand becomes a separate file, fetched the first time it is needed.</p>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>link = "dynamic"</code> with <code>load = "lazy"</code> produces a separate <code>.wasm</code> module for the dependency. In the browser it is fetched on first use, which is how a web application splits its code. With WASI, the host loads it from the module's directory.</li>
 <li>Plugins on WebAssembly are WebAssembly components. A <code>@PluginInterface</code> trait is also exported as a component interface, so the same interface serves native plugins and sandboxed components.</li>
 </ul>
+</details>
 <h3 id="what-this-costs">What this costs</h3>
-<p>Calls across a dynamic boundary cannot be inlined or specialized, and code in a dynamic library is not removed by whole-program optimization. Release builds therefore report, per dynamic dependency, the size it adds and the number of call sites that lost inlining, so the choice is made with numbers.</p>
+<p>Calls into a dynamic library are a little slower, and its unused code is not removed. The build report shows the difference.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Calls across a dynamic boundary cannot be inlined or specialized, and code in a dynamic library is not removed by whole-program optimization.</p>
+<p>Release builds therefore report, per dynamic dependency, the size it adds and the number of call sites that lost inlining, so the choice is made with numbers.</p>
+</details>
 <h2 id="2310-clusters">23.10 Clusters</h2>
+<p>A cluster needs nothing more: each machine runs the same executable. See <a href="29-distributed-execution.html">chapter 29</a>.</p>
+<details class="deep"><summary>Read more</summary>
 <p>A program can run as several cooperating nodes (<a href="29-distributed-execution.html">chapter 29</a>). Deployment stays one binary per node:</p>
 <ul>
-<li><strong>The same build everywhere, or a compatible one.</strong> Each binary carries a manifest of its remote entry points and transferable types. Nodes of different architectures and operating systems mix freely, since the wire format is canonical, and <code>dovy cluster check old new</code> checks before a rolling upgrade that the two builds' schemas can be exchanged in each direction; whether a method still means the same thing is left to its author (<a href="29-distributed-execution.html#298-code-identity-and-rolling-upgrades">29.8</a>).</li>
+<li><strong>The same build everywhere, or a compatible one.</strong> Each binary carries a manifest of its remote entry points and transferable types.<details class="more"><summary>Read more</summary>
+<p>Nodes of different architectures and operating systems mix freely, since the wire format is canonical, and <code>dovy cluster check old new</code> checks before a rolling upgrade that the two builds' schemas can be exchanged in each direction; whether a method still means the same thing is left to its author (<a href="29-distributed-execution.html#298-code-identity-and-rolling-upgrades">29.8</a>).</p>
+</details></li>
 <li><strong>No extra process.</strong> Membership, transport, placement and consensus are in the runtime library. A program that never calls <code>cluster.join()</code> links none of it.</li>
 <li><strong>Targets.</strong> Every native tier-1 target can be a full node, <code>wasm32-wasi</code> where the host gives it sockets, and <code>wasm32-web</code> as a client node through a gateway (<a href="29-distributed-execution.html#2912-webassembly-and-other-targets">29.12</a>).</li>
 <li><code>dovy build --cluster-manifest</code> writes the manifest next to the binary for deployment tools, and <code>dovy cluster status</code> inspects a running cluster.</li>
 </ul>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

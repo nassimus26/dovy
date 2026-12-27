@@ -2,8 +2,8 @@
 // capture (`async_expr` of check.rs, `shareable` of lib.rs).
 
 import syntax.{Kind}
-import types.{Type, TypeKind, Bind, BOOL, UNIT, NEVER, ERROR}
-import hir.{AdtKind}
+import types.{Type, TypeKind, Bind, BOOL, UNIT, NEVER, ERROR, SHARED}
+import hir.{AdtKind, holdsGo, GO_HELP}
 
 extend BodyCk {
     // Whether values of `t` can be used from two fibers at once without
@@ -50,7 +50,7 @@ extend BodyCk {
         if def.kind == AdtKind.Class {
             // A `shared class` that holds a type parameter in a field is
             // safe to share only when the type given for it is (11.6).
-            if not def.shared {
+            if not def.shared or def.confined {
                 return false
             }
             if def.trusted or args.count == 0 {
@@ -87,6 +87,9 @@ extend BodyCk {
     // The help for a value of `t` that is not safe to share: `plain`,
     // unless `t` is a `shared class` given a type that is not.
     internal fun shareHelp(t: Type, plain: String): String {
+        if holdsGo(program, t) {
+            return GO_HELP
+        }
         let id = self.types.adtOf(t)
         if id >= 0 and program.adts[id].shared {
             return "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances"
@@ -175,7 +178,7 @@ extend BodyCk {
         let trusted = self.ck.cx.isPrelude(file)
         for c in captures {
             let l = body.locals[c]
-            if not l.boxed and (trusted or self.shareable(l.ty, [])) {
+            if not l.boxed and (trusted or self.shareable(l.ty, []) or self.movesGo(l.ty)) {
                 continue
             }
             if l.boxed {
@@ -347,7 +350,7 @@ extend BodyCk {
             // its counts change atomically, as those of any lambda given to
             // a `shared` parameter (chapter 11.5). Typed so only here: its
             // captures were checked above, with messages of their own.
-            fx.ty = self.types.withShared(fx.ty, true)
+            fx.ty = self.types.withMarks(fx.ty, self.types.marksOf(fx.ty) | SHARED)
         }
         let name = if fallible then "__trySeqBlock" else "__seqBlock"
         let make = self.preludeFunc(name)

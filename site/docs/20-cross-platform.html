@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Native cross-platform: write it once, run everywhere · Dovy documentation</title>
-<meta name="description" content="Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every pl…">
+<meta name="description" content="Write your program once, and build a native executable for macOS, Linux, Windows or the web. The user has nothing else to install.">
 <link rel="canonical" href="https://dovy.cc/docs/20-cross-platform.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/20-cross-platform.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Native cross-platform: write it once, run everywhere · Dovy documentation">
-<meta property="og:description" content="Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every pl…">
+<meta property="og:description" content="Write your program once, and build a native executable for macOS, Linux, Windows or the web. The user has nothing else to install.">
 <meta property="og:url" content="https://dovy.cc/docs/20-cross-platform.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Native cross-platform: write it once, run everywhere",
-  "description": "Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every pl…",
+  "description": "Write your program once, and build a native executable for macOS, Linux, Windows or the web. The user has nothing else to install.",
   "url": "https://dovy.cc/docs/20-cross-platform.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,9 +126,15 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Native cross-platform: write it once, run everywhere</h1>
-<p class="hero-lead">Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every platform.</p>
+<p class="hero-lead">Write your program once, and build a native executable for macOS, Linux, Windows or the web. The user has nothing else to install.</p>
 </header>
-<p>This guide covers the targets, building for another platform, what the language and standard library keep the same everywhere, the few things that do differ and how to handle them, shipping, and testing on several platforms. The program below is part of the compiler's test suite, which runs on six targets on every change, and prints the same thing on each.</p>
+<p>This guide shows how to build for another system, and the few things that differ between them.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install.</p>
+<p>Each build is real machine code in one file, and the same program behaves the same way on every platform.</p>
+<p>This guide covers the targets, building for another platform, what the language and standard library keep the same everywhere, the few things that do differ and how to handle them, shipping, and testing on several platforms.</p>
+<p>The program below is part of the compiler's test suite, which runs on six targets on every change, and prints the same thing on each.</p>
+</details>
 <h2 id="targets">Targets</h2>
 <p><code>dovy targets</code> lists the targets and what each still needs on your machine.</p>
 <div class="table"><table>
@@ -139,18 +145,23 @@
 <tr><td><code>windows-x64</code>, <code>windows-arm64</code></td><td>Windows, with MSVC</td><td>✅ Built and tested on every change</td></tr>
 <tr><td><code>wasm32-web</code></td><td>WebAssembly for the browser</td><td>🔄 Runs, from a release after 0.5.0 or a <code>dovy</code> built with its runtime</td></tr>
 <tr><td><code>wasm32-wasi</code></td><td>WebAssembly for WASI runtimes</td><td>🔄 Runs, from a release after 0.5.1 or a <code>dovy</code> built with its runtime</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Target</th><th>Platform</th><th>Status</th></tr>
 <tr><td>iOS, Android</td><td>Mobile, with Dovy-UI</td><td>🎯 Planned</td></tr>
 <tr><td><code>thumbv6m-none</code>, <code>thumbv7m-none</code>, <code>thumbv7em-none</code>, <code>thumbv8m-none</code></td><td>Cortex-M0, M3, M4 and M33 microcontrollers, with no operating system</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 <tr><td><code>riscv32imac-none</code></td><td>RISC-V microcontrollers such as SiFive's FE310</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 <tr><td><code>riscv32imc-none</code></td><td>The ESP32-C3, with no operating system</td><td>🔄 Runs in its maker's version of QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 </table></div>
+</details>
 <h2 id="building-for-another-platform">Building for another platform</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release                          # for this machine
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release                          # for this machine
 dovy build --release --target linux-arm64     # for an arm64 Linux server
 dovy build --release --target windows-x64     # for Windows
 dovy targets                                  # what each target still needs here</code></pre></div>
 <p>Cross-compiling needs the runtime of the target in your <code>dovy</code> and, for C libraries, the target's system files. <code>dovy targets</code> says what is missing and how to get it:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">target              status
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">target              status
 macos-arm64         this dovy does not carry its runtime
 linux-x64           ready (this machine)
 linux-arm64         this dovy does not carry its runtime
@@ -158,9 +169,13 @@ windows-x64         this dovy does not carry its runtime
 ...</code></pre></div>
 <p>A <code>dovy</code> built from source carries the runtime of the machine it was built on; build it with <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu</code> (and other targets) to carry theirs too.</p>
 <h2 id="a-program-for-a-microcontroller">A program for a microcontroller</h2>
-<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. Each processor has its target: <code>thumbv6m-none</code> for a Cortex-M0 (<code>stm32g071</code>), <code>thumbv7m-none</code> for an M3 (<code>stm32f103</code>), <code>thumbv7em-none</code> for an M4, <code>thumbv8m-none</code> for an M33 (<code>stm32u575</code>), <code>riscv32imac-none</code> for a RISC-V (<code>fe310</code>), and <code>riscv32imc-none</code> for the ESP32-C3 (<code>esp32c3</code>). A wrong pair is an error that names the right target. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
+<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names.</p>
+<details class="more"><summary>Read more</summary>
+<p>Each processor has its target: <code>thumbv6m-none</code> for a Cortex-M0 (<code>stm32g071</code>), <code>thumbv7m-none</code> for an M3 (<code>stm32f103</code>), <code>thumbv7em-none</code> for an M4, <code>thumbv8m-none</code> for an M33 (<code>stm32u575</code>), <code>riscv32imac-none</code> for a RISC-V (<code>fe310</code>), and <code>riscv32imc-none</code> for the ESP32-C3 (<code>esp32c3</code>).</p>
+<p>A wrong pair is an error that names the right target. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
+</details>
 <p>The <code>board</code> package reaches the hardware. <code>Volatile&lt;u32&gt;(address)</code> is a register: each <code>read</code> and <code>write</code> reaches the device once, in order, and is <code>unsafe</code>, since only the chip's manual says what an address does. <code>Interrupt(line).wait()</code> parks a task until the device asks, while the others go on:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, Volatile}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import board.{Interrupt, Volatile}
 
 const TIMER: Int = 0x4000_0000
 
@@ -172,8 +187,9 @@ fun ticks(count: Int) {
         unsafe { Volatile&lt;u32&gt;(TIMER + 12).write(1) }
     }
 }</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p>A chip has hundreds of registers. <code>dovy bind svd stm32f405.svd</code> writes them as a package, from the SVD file the chip's vendor publishes, so you copy no address and compute no mask:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import stm32f405.{TIM2, TIM2_LINE}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import stm32f405.{TIM2, TIM2_LINE}
 
 unsafe {
     TIM2.arr.word.write(999)     // The whole register.
@@ -182,7 +198,7 @@ unsafe {
 TIM2_LINE.wait()</code></pre></div>
 <p>A register the chip only reads has no <code>write</code>, and one it only writes has no <code>read</code>. The file goes to <code>bindings/</code>; <code>-o src/stm32f405</code> puts it in your project.</p>
 <p>When a task would react too late, mark a function <code>@Interrupt(line)</code>: it runs inside the interrupt. The compiler proves that it neither allocates, waits nor locks. It shares numbers with the tasks through <code>SharedInt</code>, and wakes one when there is more to do:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, SharedInt, Volatile}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import board.{Interrupt, SharedInt, Volatile}
 
 const TICKS: SharedInt = SharedInt(0)
 
@@ -195,7 +211,7 @@ fun tick() {
 }</code></pre></div>
 <p><code>critical { }</code> runs a few steps with no interrupt in the middle of them.</p>
 <p>A project says the same in <code>dovy.toml</code>, with the stacks its program needs, and builds with <code>dovy build --target thumbv7em-none</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[profile]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[profile]
 runtime = "embedded"
 
 [target.thumbv7em-none]
@@ -204,11 +220,15 @@ stack = "8 KB"        # of `main`
 task-stack = "4 KB"   # of each task, a multiple of 2 KB
 heap = "32 KB"        # what the program may allocate, all the memory left otherwise
 pools = { 32 = 64 }   # 64 blocks of 32 bytes for small objects, before the heap</code></pre></div>
-<p>A block of a pool is found and given back in the same few steps each time, and small objects no longer break up the heap. A program can also give its own memory, with one function marked <code>@Allocate</code> and one marked <code>@Deallocate</code>; <code>board.spare()</code> is the memory its <code>heap</code> leaves to it.</p>
-<p><code>dovy run --target thumbv7em-none</code> starts the program, and <code>dovy test --target thumbv7em-none</code> runs the project's tests on the chip. A real chip needs a debug probe and <code>probe-rs</code>, or the program you name as <code>runner</code> in the same table. With the chip <code>mps2-an386</code>, a board QEMU emulates, you need no hardware.</p>
-<p>The same project builds and runs its tests on your computer. A package says what it can run on with <code>runtime = ["embedded", "hosted"]</code> under <code>[package]</code>, and a build stops at one that does not run on its target. It also stops at a function that needs files, the network or other programs, and shows how the program gets there; keep such a function for the computer with <code>@When(os != "none")</code>.</p>
-<p>The smallest programs need no heap and no tasks. With <code>runtime = "freestanding"</code>, the compiler proves that <code>main</code> neither allocates nor waits, and names what does. The scheduler and the heap then stay out of the program. <code>main</code> waits for its interrupt functions with <code>rest()</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Volatile, rest}
+<p>A block of a pool is found and given back in the same few steps each time, and small objects no longer break up the heap.</p>
+<p>A program can also give its own memory, with one function marked <code>@Allocate</code> and one marked <code>@Deallocate</code>; <code>board.spare()</code> is the memory its <code>heap</code> leaves to it.</p>
+<p><code>dovy run --target thumbv7em-none</code> starts the program, and <code>dovy test --target thumbv7em-none</code> runs the project's tests on the chip. A real chip needs a debug probe and <code>probe-rs</code>, or the program you name as <code>runner</code> in the same table.</p>
+<p>With the chip <code>mps2-an386</code>, a board QEMU emulates, you need no hardware.</p>
+<p>The same project builds and runs its tests on your computer. A package says what it can run on with <code>runtime = ["embedded", "hosted"]</code> under <code>[package]</code>, and a build stops at one that does not run on its target.</p>
+<p>It also stops at a function that needs files, the network or other programs, and shows how the program gets there; keep such a function for the computer with <code>@When(os != "none")</code>.</p>
+<p>The smallest programs need no heap and no tasks. With <code>runtime = "freestanding"</code>, the compiler proves that <code>main</code> neither allocates nor waits, and names what does. The scheduler and the heap then stay out of the program.</p>
+<p><code>main</code> waits for its interrupt functions with <code>rest()</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import board.{Volatile, rest}
 
 @Interrupt(28) @NoAlloc @NoSuspend
 fun blink() {
@@ -230,6 +250,7 @@ fun main() {
 }</code></pre></div>
 <p><code>@PanicHandler</code> marks the function that runs when a program stops by a failure, with tasks or without: to turn a motor off, or to start the chip again.</p>
 <p><code>print</code> writes to the debug probe or the emulator. A stack that overflows, a full memory and a deadlock each stop the program with a message.</p>
+</details>
 <h2 id="the-same-program-everywhere">The same program everywhere</h2>
 <p>The program below touches the places where programs usually differ between systems: paths, files and line endings, integer sizes, floating-point results, text encoding and time zones. It prints the same output on macOS, Linux and Windows, on x64 and arm64:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
@@ -276,19 +297,32 @@ true
 <tr><td>Floats</td><td>IEEE 754, with the same rounding; printing gives the shortest text that reads back to the same number</td></tr>
 <tr><td>Text</td><td>UTF-8 everywhere; <code>byteCount</code> and <code>charCount()</code> mean the same thing on every system</td></tr>
 <tr><td>Time</td><td>The time-zone database is built into the program, so the same instant shows the same local time everywhere, whatever the system's database says</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Area</th><th>What Dovy keeps the same</th></tr>
 <tr><td>Paths</td><td><code>fs.join</code> uses the system's separator; <code>fs.readLines</code> accepts <code>\n</code> and <code>\r\n</code>; <code>os.tempDir()</code> is the place for temporary files on every system, where <code>/tmp</code> is Unix only</td></tr>
 <tr><td>Sockets</td><td>One API over epoll, kqueue and Winsock</td></tr>
 <tr><td>Threads and fibers</td><td>The same scheduler on every system; <code>DOVY_THREADS</code> works everywhere</td></tr>
 <tr><td>Dependencies</td><td>C libraries, Python wheels and the Python interpreter are resolved and locked per target</td></tr>
 <tr><td>Interfaces</td><td>Dovy-UI draws the same interface on desktop, web and mobile, when it lands (<a href="19-user-interfaces.html">User interfaces</a>)</td></tr>
 </table></div>
+</details>
 <h2 id="what-still-differs-and-how-to-handle-it">What still differs, and how to handle it</h2>
 <ul>
 <li><strong>The file system.</strong> Windows paths are case-insensitive and some names are reserved (<code>CON</code>, <code>NUL</code>); macOS is case-insensitive by default too. Do not rely on two names that differ only by case.</li>
 <li><strong>Environment and processes.</strong> <code>os.env("HOME")</code> exists on Unix, not on Windows. Read settings through <code>config.load</code>, which reads files, environment and arguments the same way everywhere.</li>
 <li><strong>Line endings in files you write.</strong> <code>fs.writeText</code> writes what you give it; write <code>\n</code> unless a Windows tool reading the file insists on <code>\r\n</code>.</li>
-<li><strong>Running programs.</strong> <code>os.run(program, args)</code> passes each argument as it is, with no shell, so quoting never differs; but the program itself is the system's own (<code>sh</code> or <code>cmd</code>), and its output on Windows ends lines with <code>\r\n</code>. <code>out</code> and <code>err</code> send each of its two outputs where you want it on every system: collected (the default), to your program's own stream (<code>os.Redirect.Inherit</code>), or to a file another fiber can read while the program runs (<code>os.Redirect.File(path)</code>). A killed program has <code>signal</code> set on Unix; on Windows it simply exits with status 1. Prefer the standard library over shelling out (<code>fs.walk</code>, not <code>find</code>). See <a href="../spec/17-standard-library.html#1712-running-programs">17.12</a>.</li>
-<li><strong>Programs that keep running.</strong> <code>os.start</code> gives a <code>Process</code> whose pipes, <code>wait</code>, <code>kill</code> and <code>close</code> work alike everywhere. <code>signal(15)</code> is Unix only (<code>Unsupported</code> on Windows, where <code>kill()</code> is the one way to end a program), a killed program's status is minus the signal on Unix and 1 on Windows, and ending a shell does not end what the shell started: start the program itself, or pass <code>group = true</code>, which ends a program and everything it started on every system.</li>
+<li><strong>Running programs.</strong> <code>os.run(program, args)</code> passes each argument as it is, with no shell, so quoting never differs; but the program itself is the system's own (<code>sh</code> or <code>cmd</code>), and its output on Windows ends lines with <code>\r\n</code>.<details class="more"><summary>Read more</summary>
+<p><code>out</code> and <code>err</code> send each of its two outputs where you want it on every system: collected (the default), to your program's own stream (<code>os.Redirect.Inherit</code>), or to a file another fiber can read while the program runs (<code>os.Redirect.File(path)</code>).</p>
+<p>A killed program has <code>signal</code> set on Unix; on Windows it simply exits with status 1. Prefer the standard library over shelling out (<code>fs.walk</code>, not <code>find</code>). See <a href="../spec/17-standard-library.html#1712-running-programs">17.12</a>.</p>
+</details></li>
+<li><strong>Programs that keep running.</strong> <code>os.start</code> gives a <code>Process</code> whose pipes, <code>wait</code>, <code>kill</code> and <code>close</code> work alike everywhere.<details class="more"><summary>Read more</summary>
+<p><code>signal(15)</code> is Unix only (<code>Unsupported</code> on Windows, where <code>kill()</code> is the one way to end a program), a killed program's status is minus the signal on Unix and 1 on Windows, and ending a shell does not end what the shell started: start the program itself, or pass <code>group = true</code>, which ends a program and everything it started on every system.</p>
+</details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Being asked to end.</strong> <code>os.awaitShutdown()</code> answers <code>Interrupt</code> for Ctrl-C and <code>Terminate</code> for <code>SIGTERM</code> on Unix; on Windows <code>Interrupt</code> is Ctrl-C or Ctrl-Break and <code>Terminate</code> the console closing, logoff or shutdown, after which the system gives the program a few seconds. Write the shutdown once against the two cases, not against signal numbers.</li>
 <li><strong>Signals as events.</strong> <code>os.signals(Signal.Hangup)</code>, <code>Signal.User1</code> and <code>Signal.User2</code> exist on Unix only. On Windows the call works and no arrival ever comes, so a program that reloads on <code>SIGHUP</code> needs another way to be told there, such as a request on a local socket.</li>
 <li><strong>Links and permissions.</strong> <code>fs.symlink</code> needs administrator rights or developer mode on Windows, so handle <code>PermissionDenied</code> and fall back to a copy. <code>fs.setMode(path, 0o755)</code> marks a file executable on Unix; Windows has no such bit and keeps only read-only (a mode without <code>0o200</code>). See <a href="../spec/17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>.</li>
@@ -311,11 +345,12 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 true</div></div>
 <p><code>@When</code> also tests the architecture (<code>arch = "arm64"</code>), the profile (<code>profile = "release"</code>), a feature (<code>feature = "tracing"</code>) and whether tests are compiled (<code>@When(test)</code>), combined with <code>and</code>, <code>or</code> and <code>not</code> (<a href="../spec/12-modules-and-packages.html#127-features-and-conditional-compilation">12.7</a>). A misspelt system, <code>os = "linx"</code>, is a compile error.</p>
+</details>
 <h2 id="one-file-to-ship">One file to ship</h2>
 <p>A build is one executable that starts in milliseconds and needs nothing installed: no runtime, no virtual machine, and, for programs that use Python, the pinned interpreter and packages shipped next to it. Release builds carry their bill of materials, and can be signed (<a href="17-security.html">Security</a>). The fully static <code>linux-*-musl</code> targets run on any Linux distribution, which makes container images as small as the program.</p>
 <h2 id="testing-on-several-platforms">Testing on several platforms</h2>
 <p>Build and test on each platform you ship to: the language keeps behaviour the same, but your program's dependencies and the systems' file systems can still differ. A CI matrix is the usual way:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">jobs:
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>yaml</em></div><pre><code class="conf">jobs:
   test:
     strategy:
       matrix:
@@ -326,7 +361,7 @@ true</div></div>
       - run: dovy test
       - run: dovy build --release</code></pre></div>
 <p>One machine can also run the tests of another target. <code>dovy test --target linux-arm64</code> builds the tests for it and runs them under <code>qemu-aarch64</code> when it is installed, and <code>--target windows-x64</code> runs them under <code>wine64</code>; this is how Dovy's own cross-target tests run. Any other program is named in <code>dovy.toml</code>, and gets the path of the tests as its last argument:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[target.linux-arm64]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[target.linux-arm64]
 runner = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]</code></pre></div>
 <p><code>dovy test --target linux-arm64 --no-run</code> only builds the tests and prints their path (<code>target/test/linux-arm64/&lt;name&gt;_test</code>), to copy them to a device and run them there.</p>
 <aside class="licence" aria-label="Licence">

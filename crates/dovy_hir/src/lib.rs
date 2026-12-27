@@ -37,6 +37,7 @@ pub mod facts;
 pub mod foreign;
 mod formats;
 pub mod fused;
+mod gohandles;
 mod graphql;
 pub mod half;
 pub mod incremental;
@@ -48,6 +49,7 @@ pub mod libm;
 pub mod live;
 pub mod manifest;
 mod mapper;
+mod marks;
 mod names;
 pub mod native;
 mod packages;
@@ -462,6 +464,9 @@ pub struct Hir {
     /// Functions declared `@Foreign`: C functions, called through the C
     /// calling convention (chapter 15.2).
     pub foreign: std::collections::HashSet<FuncId>,
+    /// Those declared `writes = false`: they write no memory of Dovy's and
+    /// call nothing back, so a recorded run holds their result (33.4).
+    pub foreign_reads: std::collections::HashSet<FuncId>,
     /// Functions only `unsafe` code may call (chapter 10.8).
     pub unsafe_funcs: std::collections::HashSet<FuncId>,
     /// The `@Foreign` functions that end with `c.Arg...`, a C `...`: a
@@ -668,13 +673,40 @@ impl TyTable {
 
     /// A function type.
     pub fn fn_(&mut self, params: Vec<Ty>, ret: Ty) -> Ty {
-        Ty::Fn(self.intern(TyData::Fn(params, ret, false)))
+        Ty::Fn(self.intern(TyData::Fn(params, ret, FnMarks::default())))
     }
 
     /// A function type, `shared (A) -> R` when `shared`: its values capture
     /// only what is safe to share between fibers (chapter 11.5).
     pub fn fn_shared(&mut self, params: Vec<Ty>, ret: Ty, shared: bool) -> Ty {
-        Ty::Fn(self.intern(TyData::Fn(params, ret, shared)))
+        self.fn_marked(params, ret, FnMarks { shared, ..FnMarks::default() })
+    }
+
+    /// A function type with what is written before it.
+    pub fn fn_marked(&mut self, params: Vec<Ty>, ret: Ty, marks: FnMarks) -> Ty {
+        Ty::Fn(self.intern(TyData::Fn(params, ret, marks)))
+    }
+
+    /// What is written before a function type; nothing for another type.
+    pub fn fn_marks(&self, ty: Ty) -> FnMarks {
+        match ty {
+            Ty::Fn(id) => match &self.types[id.0 as usize] {
+                TyData::Fn(_, _, marks) => *marks,
+                _ => FnMarks::default(),
+            },
+            _ => FnMarks::default(),
+        }
+    }
+
+    /// The same function type with `marks` in place of its own.
+    pub fn fn_with_marks(&mut self, ty: Ty, marks: FnMarks) -> Ty {
+        match self.fn_of(ty) {
+            Some((params, ret)) => {
+                let params = params.to_vec();
+                self.fn_marked(params, ret, marks)
+            }
+            None => ty,
+        }
     }
 
     /// The parameters and result of a function type.
@@ -690,21 +722,7 @@ impl TyTable {
 
     /// Whether `ty` is a `shared` function type.
     pub fn fn_is_shared(&self, ty: Ty) -> bool {
-        match ty {
-            Ty::Fn(id) => matches!(&self.types[id.0 as usize], TyData::Fn(_, _, true)),
-            _ => false,
-        }
-    }
-
-    /// The same function type, shared or not.
-    pub fn fn_with_shared(&mut self, ty: Ty, shared: bool) -> Ty {
-        match self.fn_of(ty) {
-            Some((params, ret)) => {
-                let params = params.to_vec();
-                self.fn_shared(params, ret, shared)
-            }
-            None => ty,
-        }
+        self.fn_marks(ty).shared
     }
 
     /// `ty` with the parameters in `subst` replaced.
@@ -730,12 +748,12 @@ impl TyTable {
                 self.dyn_(TraitRef { trait_: tr.trait_, args })
             }
             Ty::Fn(_) => {
-                let shared = self.fn_is_shared(ty);
+                let marks = self.fn_marks(ty);
                 let (params, ret) = self.fn_of(ty).unwrap();
                 let (params, ret) = (params.to_vec(), ret);
                 let params = params.into_iter().map(|p| self.subst(p, subst)).collect();
                 let ret = self.subst(ret, subst);
-                self.fn_shared(params, ret, shared)
+                self.fn_marked(params, ret, marks)
             }
             _ => ty,
         }
@@ -777,8 +795,41 @@ pub enum TyData {
     Nullable(Ty),
     App(AdtId, Vec<Ty>),
     Dyn(TraitRef),
-    /// Parameters, result, and whether it is `shared`.
-    Fn(Vec<Ty>, Ty, bool),
+    /// Parameters, result, and what is written before them.
+    Fn(Vec<Ty>, Ty, FnMarks),
+}
+
+/// What is written before a function type: `shared` (chapter 11.5), and
+/// the effects its values are proved free of (chapter 34).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FnMarks {
+    pub shared: bool,
+    pub no_suspend: bool,
+    pub no_alloc: bool,
+    pub no_fail: bool,
+}
+
+impl FnMarks {
+    /// As written: `@NoSuspend shared `, or nothing.
+    pub fn text(self) -> String {
+        let mut out = String::new();
+        for (on, text) in [
+            (self.no_suspend, "@NoSuspend "),
+            (self.no_alloc, "@NoAlloc "),
+            (self.no_fail, "@NoFail "),
+            (self.shared, "shared "),
+        ] {
+            if on {
+                out.push_str(text);
+            }
+        }
+        out
+    }
+
+    /// Whether these effects are all excluded by `other` too.
+    pub fn effects_within(self, other: FnMarks) -> bool {
+        (!self.no_suspend || other.no_suspend) && (!self.no_alloc || other.no_alloc) && (!self.no_fail || other.no_fail)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -894,7 +945,7 @@ impl Hir {
                     return Some(true);
                 }
                 match def.kind {
-                    AdtKind::Class if !def.shared => Some(false),
+                    AdtKind::Class if !def.shared || def.confined => Some(false),
                     AdtKind::Class if def.trusted || args.is_empty() => Some(true),
                     _ => None,
                 }
@@ -906,7 +957,9 @@ impl Hir {
     /// The help for a value of `ty` that is not safe to share: `plain`,
     /// unless `ty` is a `shared class` given a type that is not.
     pub fn share_help(&self, ty: Ty, plain: &'static str) -> &'static str {
-        if self.adt_of(ty).is_some_and(|(id, _)| self.adt(id).shared) {
+        if let Some(help) = gohandles::help(self, ty) {
+            help
+        } else if self.adt_of(ty).is_some_and(|(id, _)| self.adt(id).shared) {
             "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances"
         } else {
             plain
@@ -948,7 +1001,7 @@ impl Hir {
                     // it is: `Store<Node>` of a plain `Node` hands that
                     // `Node`, counted without atomics, to every fiber
                     // (chapter 11.6).
-                    AdtKind::Class if !def.shared => false,
+                    AdtKind::Class if !def.shared || def.confined => false,
                     AdtKind::Class if def.trusted || args.is_empty() => true,
                     // A value is copied, so it is safe when what it holds is.
                     _ => {
@@ -1035,8 +1088,16 @@ impl Hir {
         self.tys.fn_is_shared(ty)
     }
 
-    pub fn fn_with_shared(&mut self, ty: Ty, shared: bool) -> Ty {
-        self.tys.fn_with_shared(ty, shared)
+    pub fn fn_marked(&mut self, params: Vec<Ty>, ret: Ty, marks: FnMarks) -> Ty {
+        self.tys.fn_marked(params, ret, marks)
+    }
+
+    pub fn fn_marks(&self, ty: Ty) -> FnMarks {
+        self.tys.fn_marks(ty)
+    }
+
+    pub fn fn_with_marks(&mut self, ty: Ty, marks: FnMarks) -> Ty {
+        self.tys.fn_with_marks(ty, marks)
     }
 
     /// `T` and `E` of `Result<T, E>`.
@@ -1116,8 +1177,8 @@ impl Hir {
             Ty::Fn(_) => {
                 let (params, ret) = tys.fn_of(ty).unwrap();
                 let params: Vec<String> = params.iter().map(|p| self.show_with(tys, *p)).collect();
-                let shared = if tys.fn_is_shared(ty) { "shared " } else { "" };
-                format!("{shared}({}) -> {}", params.join(", "), self.show_with(tys, ret))
+                let marks = tys.fn_marks(ty).text();
+                format!("{marks}({}) -> {}", params.join(", "), self.show_with(tys, ret))
             }
             Ty::App(_) if tys.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.cfn) => {
                 let (_, args) = tys.adt_of(ty).unwrap();
@@ -1442,6 +1503,9 @@ pub struct AdtDef {
     /// as a context key does. Any other generic `shared class` is safe to
     /// share only when its fields are, with the types it is given.
     pub trusted: bool,
+    /// A Go handle's class, which stays on one fiber though it is written
+    /// `shared class` (chapter 15.11, `gohandles`).
+    pub confined: bool,
     /// An `open class`, which other classes may extend (chapter 5.6).
     pub open: bool,
     /// The superclass, with the type's own parameters in its arguments.
@@ -2701,7 +2765,7 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     }
     // The proofs about object locks need every body checked (chapter 11.6).
     if diags.is_empty() {
-        let parking = effects::check(&cx.hir, &mut cx.incr, diags);
+        let parking = effects::check(&cx.hir, &mut cx.incr, &|file| cx.pkgs.own(file), diags);
         mark_pure_stages(cx, &parking);
     }
     // Copies of buffers (chapter 33.1), and the report of `--costs`.

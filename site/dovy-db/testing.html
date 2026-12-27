@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Testing · Dovy-DB documentation</title>
-<meta name="description" content="A database is trusted for what it never does. This page lists the five things Dovy-DB must never do, and for each one the scenarios that try to make it happen, the checker that would catch it and what counts as a pass. Every scenario is a workload of db/stress (the package dovydb_stress), run by…">
+<meta name="description" content="A database is trusted for what it never does. This page lists five things Dovy-DB must never do, and the tests that try to make them happen.">
 <link rel="canonical" href="https://dovy.cc/dovy-db/testing.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/testing.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Testing · Dovy-DB documentation">
-<meta property="og:description" content="A database is trusted for what it never does. This page lists the five things Dovy-DB must never do, and for each one the scenarios that try to make it happen, the checker that would catch it and what counts as a pass. Every scenario is a workload of db/stress (the package dovydb_stress), run by…">
+<meta property="og:description" content="A database is trusted for what it never does. This page lists five things Dovy-DB must never do, and the tests that try to make them happen.">
 <meta property="og:url" content="https://dovy.cc/dovy-db/testing.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Testing",
-  "description": "A database is trusted for what it never does. This page lists the five things Dovy-DB must never do, and for each one the scenarios that try to make it happen, the checker that would catch it and what counts as a pass. Every scenario is a workload of db/stress (the package dovydb_stress), run by…",
+  "description": "A database is trusted for what it never does. This page lists five things Dovy-DB must never do, and the tests that try to make them happen.",
   "url": "https://dovy.cc/dovy-db/testing.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -124,8 +124,13 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Testing</h1>
-<p class="hero-lead">A database is trusted for what it never does. This page lists the five things Dovy-DB must never do, and for each one the scenarios that try to make it happen, the checker that would catch it and what counts as a pass. Every scenario is a workload of <code>db/stress</code> (the package <code>dovydb_stress</code>), run by its tests on every change and run long and at scale before a release. The unit tests of each package (<code>db/core</code>, <code>db/sql</code>, <code>db/server</code>, <code>db/replica</code>, <code>db/cluster</code>) come first; this page is about the load, fault and isolation runs above them.</p>
+<p class="hero-lead">A database is trusted for what it never does. This page lists five things Dovy-DB must never do, and the tests that try to make them happen.</p>
 </header>
+<details class="deep"><summary>Read more</summary>
+<p>A database is trusted for what it never does. This page lists the five things Dovy-DB must never do, and for each one the scenarios that try to make it happen, the checker that would catch it and what counts as a pass.</p>
+<p>Every scenario is a workload of <code>db/stress</code> (the package <code>dovydb_stress</code>), run by its tests on every change and run long and at scale before a release.</p>
+<p>The unit tests of each package (<code>db/core</code>, <code>db/sql</code>, <code>db/server</code>, <code>db/replica</code>, <code>db/cluster</code>) come first; this page is about the load, fault and isolation runs above them.</p>
+</details>
 <h2 id="the-five-properties">The five properties</h2>
 <div class="table"><table>
 <tr><th>Never</th><th>Means</th><th>Checked by</th></tr>
@@ -137,23 +142,45 @@
 </table></div>
 <h3 id="never-break-acid">Never break ACID</h3>
 <ul>
-<li><strong>Bank transfers</strong> (<code>bank</code>): clients move money between accounts while auditors sum every account at one snapshot. The total never changes, no account goes negative and every audit sees a whole number of transfers. Run at serializable, repeatable read, and read committed with <code>select ... for update</code>, from 16 to 256 clients.</li>
-<li><strong>Isolation checker</strong> (<code>append</code>): an Elle-style list-append history. Each transaction reads and appends to a few lists; the checker rebuilds the version order of every key and the dependency graph of the committed transactions, then looks for the anomalies the level forbids: G0, G1a (aborted read), G1b (intermediate read), G1c, G-single (lost update), G2 (write skew) at serializable, stale reads (a transaction that began after an acknowledgement must see it), lost appends, duplicate and garbage elements. Run at the three levels with 128 clients.</li>
-<li><strong>Isolation on a cluster</strong>: the same checker over appends running on every node of a cluster while it is churned (below). A transaction whose commit got no answer, because its node died, counts as committed if any of its appends shows up anywhere and as aborted otherwise; if only some of its appends show up, that is a broken atomicity and fails the run. Every live node must also read the same final lists.</li>
+<li><strong>Bank transfers</strong> (<code>bank</code>): clients move money between accounts while auditors sum every account at one snapshot.<details class="more"><summary>Read more</summary>
+<p>The total never changes, no account goes negative and every audit sees a whole number of transfers. Run at serializable, repeatable read, and read committed with <code>select ... for update</code>, from 16 to 256 clients.</p>
+</details></li>
+<li><strong>Isolation checker</strong> (<code>append</code>): an Elle-style list-append history.<details class="more"><summary>Read more</summary>
+<p>Each transaction reads and appends to a few lists; the checker rebuilds the version order of every key and the dependency graph of the committed transactions, then looks for the anomalies the level forbids: G0, G1a (aborted read), G1b (intermediate read), G1c, G-single (lost update), G2 (write skew) at serializable, stale reads (a transaction that began after an acknowledgement must see it), lost appends, duplicate and garbage elements.</p>
+<p>Run at the three levels with 128 clients.</p>
+</details></li>
+<li><strong>Isolation on a cluster</strong>: the same checker over appends running on every node of a cluster while it is churned (below).<details class="more"><summary>Read more</summary>
+<p>A transaction whose commit got no answer, because its node died, counts as committed if any of its appends shows up anywhere and as aborted otherwise; if only some of its appends show up, that is a broken atomicity and fails the run.</p>
+<p>Every live node must also read the same final lists.</p>
+</details></li>
 <li><strong>SQL over the wire</strong> (<code>sql</code>): the bank workload as SQL statements over the PostgreSQL wire protocol, at read committed and serializable, with 16 and 128 connections, plus PostgreSQL's own <code>pgbench</code> (TPC-B like) against the server, whose balance sums must match the history table's at the end.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>A hot row</strong> (<code>hotkey</code>): every client increments one row; at the end it holds exactly the number of acknowledged increments, at each level.</li>
 <li><strong>A long reader</strong> (<code>longread</code>): one repeatable read transaction stays open for the whole run and reads every account again and again, while a 16 KiB memtable keeps flushes and compactions running. Every read gives the same balances.</li>
 </ul>
 <p>Pass: no anomaly, no broken invariant, no unexpected error. Serialization failures, deadlocks and lock timeouts are counted, as a client retries them; they are not failures.</p>
+</details>
 <h3 id="never-lose-data">Never lose data</h3>
 <ul>
-<li><strong>Kill -9 loop</strong> (<code>crash</code>): a <code>serve</code> child process takes SQL transfers from 32 connections and is killed with <code>SIGKILL</code> 25 times at random moments, then restarted on its directory. After each kill, every transfer the server acknowledged must be there. While each server runs, the parent program must be refused its directory.</li>
-<li><strong>PostgreSQL as a subscriber</strong> (<code>pgsub --pg-port 5432</code>, not in <code>all</code>, since it needs a running PostgreSQL 16 or later): a publication with a filter and a computed column takes thousands of random inserts, updates and deletes, some moving rows in and out of the filter, while PostgreSQL's own <code>CREATE SUBSCRIPTION</code> copies and follows it; PostgreSQL's copy must end equal to the publication.</li>
-<li><strong>Debezium</strong> (<code>debezium</code>, not in <code>all</code>, since it needs java and the runner in <code>db/stress/debezium</code> built with Maven): Debezium's PostgreSQL connector, embedded, captures a publication with a filter and a computed column while thousands of random changes run, and is killed and started again between rounds, going on from its stored offsets. The copy rebuilt from its events, by key, must end equal to the publication.</li>
-<li><strong>Cluster chaos</strong> (<code>chaos</code>): a cluster of 3 to 6 nodes with a replication factor of 3 takes transfers from up to 32 writers while rounds of faults hit it: nodes join, crash and restart on their directories, are lost for good, or are cut off by a partition. At the end every acknowledged transfer, and only those, is in the history on every live node, and the accounts add up.</li>
+<li><strong>Kill -9 loop</strong> (<code>crash</code>): a <code>serve</code> child process takes SQL transfers from 32 connections and is killed with <code>SIGKILL</code> 25 times at random moments, then restarted on its directory.<details class="more"><summary>Read more</summary>
+<p>After each kill, every transfer the server acknowledged must be there. While each server runs, the parent program must be refused its directory.</p>
+</details></li>
+<li><strong>PostgreSQL as a subscriber</strong> (<code>pgsub --pg-port 5432</code>, not in <code>all</code>, since it needs a running PostgreSQL 16 or later)…<details class="more"><summary>Read more</summary>
+<p>…a publication with a filter and a computed column takes thousands of random inserts, updates and deletes, some moving rows in and out of the filter, while PostgreSQL's own <code>CREATE SUBSCRIPTION</code> copies and follows it; PostgreSQL's copy must end equal to the publication.</p>
+</details></li>
+<li><strong>Debezium</strong> (<code>debezium</code>, not in <code>all</code>, since it needs java and the runner in <code>db/stress/debezium</code> built with Maven)…<details class="more"><summary>Read more</summary>
+<p>…Debezium's PostgreSQL connector, embedded, captures a publication with a filter and a computed column while thousands of random changes run, and is killed and started again between rounds, going on from its stored offsets.</p>
+<p>The copy rebuilt from its events, by key, must end equal to the publication.</p>
+</details></li>
+<li><strong>Cluster chaos</strong> (<code>chaos</code>): a cluster of 3 to 6 nodes with a replication factor of 3 takes transfers from up to 32 writers while rounds of faults hit it: nodes join, crash and restart on their directories, are lost for good, or are cut off by a partition.<details class="more"><summary>Read more</summary>
+<p>At the end every acknowledged transfer, and only those, is in the history on every live node, and the accounts add up.</p>
+</details></li>
 <li><strong>Whole-cluster power cut</strong> (<code>chaos --power-cut</code>): after the rounds, every node stops at once, then all come back on their directories and ports. Nothing acknowledged may be missing.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Crashes in the middle of a range operation</strong> (<code>chaos --mid-op-crashes</code>): a range split while the range's leader crashes, a replica move while the node it leaves or the node it goes to crashes. Nothing acknowledged may be missing, and every range must end with at least three replicas, all on live nodes.</li>
 <li><strong>Kills during flushes and compactions</strong> (<code>crash --small</code>): the same kill -9 loop on a server with a 16 KiB memtable, so most kills land in a flush or a compaction.</li>
 <li><strong>Hot backups under load</strong> (<code>backup</code>): full and incremental backups taken while transfers run, each restored at once. The restored accounts add up, and a row committed just before the backup began is in it.</li>
@@ -161,9 +188,13 @@
 <li><strong>Lost nodes</strong>: when a node is lost for good, its ranges must be copied back to three replicas on the others within the grace period plus a minute.</li>
 </ul>
 <p>The unit tests add a crash at every byte offset of the write-ahead log, a power loss while commits wait for a sync (nothing a commit or a read told may be missing after it) and damaged files on one node, and the simulations of <code>db/replica</code> and <code>db/cluster</code> add lost, delayed and duplicated messages and slow disks, replayable from a seed.</p>
+</details>
 <h3 id="never-corrupt-data">Never corrupt data</h3>
 <ul>
-<li><strong>Integrity pass</strong> (<code>Session.checkIntegrity</code> in <code>db/sql</code>): for every table, rows have unique ids; every index has exactly one entry per row and each row's entry is where it should be; every unique key maps to its row and has no stray entries; every full-text and spatial index holds what its rows say, and nothing else; not-null columns and check constraints hold. It runs at the end of every SQL workload and after every <code>kill -9</code> of the crash loop, before the server is restarted.</li>
+<li><strong>Integrity pass</strong> (<code>Session.checkIntegrity</code> in <code>db/sql</code>): for every table, rows have unique ids; every index has exactly one entry per row and each row's entry is where it should be…<details class="more"><summary>Read more</summary>
+<p>…every unique key maps to its row and has no stray entries; every full-text and spatial index holds what its rows say, and nothing else; not-null columns and check constraints hold.</p>
+<p>It runs at the end of every SQL workload and after every <code>kill -9</code> of the crash loop, before the server is restarted.</p>
+</details></li>
 <li><strong>The same state everywhere</strong>: at the end of a chaos run every live node must read the same accounts, the same transfer history and the same lists.</li>
 </ul>
 <p>Pass: the integrity pass reports nothing and every node agrees.</p>
@@ -172,12 +203,16 @@
 <li><strong>Clients that vanish</strong> (<code>drops</code>): half the clients close their connection in the middle of a transaction, after any step, holding row locks or not. The others go on without waiting for ever, nothing a vanished client wrote commits, and at the end every row can be locked with <code>nowait</code>.</li>
 </ul>
 <ul>
-<li><strong>Progress watchdog</strong>: every workload runs under a watchdog that fails the run when no operation has finished for 30 s (150 s for chaos runs, whose rounds stop nodes on purpose). It prints what each worker is waiting on: the lock table on one node, the transaction in flight and the state of every Raft group on a cluster.</li>
+<li><strong>Progress watchdog</strong>: every workload runs under a watchdog that fails the run when no operation has finished for 30 s (150 s for chaos runs, whose rounds stop nodes on purpose).<details class="more"><summary>Read more</summary>
+<p>It prints what each worker is waiting on: the lock table on one node, the transaction in flight and the state of every Raft group on a cluster.</p>
+</details></li>
 <li><strong>Time limits in chaos</strong>: a transaction, a split or a move on a node that is still running must end within 90 s (60 s for a split or a move), whatever fails around it. Only a client whose own node was stopped under it may give up, as a client whose server died.</li>
 </ul>
 <h3 id="never-deadlock">Never deadlock</h3>
 <ul>
-<li><strong>Lock storms</strong> (<code>locks</code>): 64 and 256 clients take row locks of the four strengths, table locks of the eight modes and advisory locks, up to five a transaction, in random order on few rows, so cycles form all the time. Every grant is checked against PostgreSQL's conflict tables while it is held; every cycle must be found and one of its transactions refused with <code>40P01</code>.</li>
+<li><strong>Lock storms</strong> (<code>locks</code>): 64 and 256 clients take row locks of the four strengths, table locks of the eight modes and advisory locks, up to five a transaction, in random order on few rows, so cycles form all the time.<details class="more"><summary>Read more</summary>
+<p>Every grant is checked against PostgreSQL's conflict tables while it is held; every cycle must be found and one of its transactions refused with <code>40P01</code>.</p>
+</details></li>
 <li>Deadlocks found by the bank, append and SQL workloads are counted in their reports; the watchdog fails any run whose workers stop.</li>
 </ul>
 <h2 id="scenario-map">Scenario map</h2>
@@ -189,6 +224,10 @@
 <tr><td>Lock storms: four row lock strengths, eight table lock modes, advisory locks, in random order</td><td></td><td></td><td></td><td>✓</td><td>✓</td><td><code>locks</code></td></tr>
 <tr><td>A hot row incremented by every client, at each level</td><td>✓</td><td>✓</td><td></td><td>✓</td><td>✓</td><td><code>hotkey</code></td></tr>
 <tr><td>One repeatable read open for the whole run, through flushes and compactions</td><td>✓</td><td></td><td>✓</td><td>✓</td><td></td><td><code>longread</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Scenario</th><th>ACID</th><th>Data kept</th><th>Not corrupt</th><th>No freeze</th><th>No deadlock</th><th>Command</th></tr>
 <tr><td>SQL over the wire, 16 to 1,000 connections, and pgbench</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td><code>sql</code></td></tr>
 <tr><td>Clients that vanish mid-transaction, holding row locks</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td><code>drops</code></td></tr>
 <tr><td>Indexes, constraints, tables and storage changed under load</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td><code>ddl</code></td></tr>
@@ -214,21 +253,38 @@
 </table></div>
 <p>Long runs:</p>
 <ul>
-<li><strong>Rolling upgrade across releases</strong> (<code>db/stress/rolling_upgrade.py</code>, nodes built from <code>db/stress/upgrade-node</code>): a three-node cluster of 0.2.0 serves a bank workload over the PostgreSQL protocol while its nodes are replaced one at a time by the current build, then back to 0.2.0, with nodes of both releases serving together at each step. On 2026-12-17: 30,187 acknowledged transactions (4,501 refused attempts retried), every node's total right, no acknowledged transaction missing from the ledger.</li>
-<li><strong>Soak</strong> (<code>chaos --rounds 1500 --seed 11</code>, the default mix of faults): 74 minutes, 147,151 transactions through 748 crashes with restarts, 746 partitions, 3 joins and 3 nodes lost for good; it passes every check. Memory grows with the first hour of work and then levels off: 56 MB of small-block pages at round 100, 220 MB at 500, 524 MB at 1,000, 724 MB at 1,460, 728 MB at 1,480 (1.5 GB resident for the whole cluster of up to six nodes in one process). The first hour is the transaction records a cluster keeps (<code>keepRecords</code>, an hour by default), the memtables and block caches filling, and each range's Raft log (bounded at 4 MB, <code>keepBytes</code>). Open files stay flat. Before 2026-12-18 the same run took four to five times the pages: a worker thread that freed more blocks than it allocated kept them on its own lists while the others took new pages; the runtime now hands such a surplus back (10.4 of the specification). Stopped nodes are freed, and the leak check at exit (<code>DOVY_CHECK_LEAKS</code>) finds nothing. <code>chaos --faults none|restarts|partitions</code> runs one kind of fault at a time, and each progress line gives the small-block megabytes beside the resident ones.</li>
+<li><strong>Rolling upgrade across releases</strong> (<code>db/stress/rolling_upgrade.py</code>, nodes built from <code>db/stress/upgrade-node</code>)…<details class="more"><summary>Read more</summary>
+<p>…a three-node cluster of 0.2.0 serves a bank workload over the PostgreSQL protocol while its nodes are replaced one at a time by the current build, then back to 0.2.0, with nodes of both releases serving together at each step.</p>
+<p>On 2026-12-17: 30,187 acknowledged transactions (4,501 refused attempts retried), every node's total right, no acknowledged transaction missing from the ledger.</p>
+</details></li>
+<li><strong>Soak</strong> (<code>chaos --rounds 1500 --seed 11</code>, the default mix of faults): 74 minutes, 147,151 transactions through 748 crashes with restarts, 746 partitions, 3 joins and 3 nodes lost for good; it passes every check.<details class="more"><summary>Read more</summary>
+<p>Memory grows with the first hour of work and then levels off: 56 MB of small-block pages at round 100, 220 MB at 500, 524 MB at 1,000, 724 MB at 1,460, 728 MB at 1,480 (1.5 GB resident for the whole cluster of up to six nodes in one process).</p>
+<p>The first hour is the transaction records a cluster keeps (<code>keepRecords</code>, an hour by default), the memtables and block caches filling, and each range's Raft log (bounded at 4 MB, <code>keepBytes</code>). Open files stay flat.</p>
+<p>Before 2026-12-18 the same run took four to five times the pages: a worker thread that freed more blocks than it allocated kept them on its own lists while the others took new pages; the runtime now hands such a surplus back (10.4 of the specification).</p>
+<p>Stopped nodes are freed, and the leak check at exit (<code>DOVY_CHECK_LEAKS</code>) finds nothing. <code>chaos --faults none|restarts|partitions</code> runs one kind of fault at a time, and each progress line gives the small-block megabytes beside the resident ones.</p>
+</details></li>
 <li><strong>Seed sweeps</strong>: the weekly workflow <code>DB seed sweeps</code> (<code>.github/workflows/db-sweeps.yml</code>) runs the hardest 40-round chaos run over eight new seeds and ten new seeds of the long cluster simulation (<code>DOVYDB_SIM_SEEDS=FIRST:COUNT</code>) each week, and prints the command that replays a failing seed.</li>
 </ul>
+</details>
 <h2 id="results">Results</h2>
 <p>Measured in a 4-core cloud container, release build, on 2026-12-16. Every run below passed every check.</p>
 <p><img src="../img/dovy-db/stress-bank.svg" alt="Bank transfers on one node: 341 to 844 transactions a second from 16 to 256 clients" loading="lazy"></p>
 <p><img src="../img/dovy-db/stress-wire.svg" alt="Over the PostgreSQL wire protocol: pgbench 93 to 618 transactions a second, SQL bank 355 to 477" loading="lazy"></p>
 <p><img src="../img/dovy-db/stress-chaos.svg" alt="Faults survived with nothing acknowledged lost: 170 crashes and restarts, 151 partitions, 65 joins, 43 nodes lost, 50 crashes during a split, 25 during a move, 23 power cuts of every node, 25 kill -9" loading="lazy"></p>
-<p>The hardest run is 40 rounds of chaos with 32 writers, 16 isolation-checked appenders, crashes in the middle of splits and replica moves, and a power cut of every node. Before the fixes listed below, 6 of these 10 seeds lost data or stranded a range; now all 10 pass, each checking 18,000 to 41,000 transactions.</p>
+<details class="deep"><summary>Read more</summary>
+<p>The hardest run is 40 rounds of chaos with 32 writers, 16 isolation-checked appenders, crashes in the middle of splits and replica moves, and a power cut of every node.</p>
+<p>Before the fixes listed below, 6 of these 10 seeds lost data or stranded a range; now all 10 pass, each checking 18,000 to 41,000 transactions.</p>
 <p><img src="../img/dovy-db/stress-sweep.svg" alt="40-round cluster chaos: all 10 seeds pass, checking 18k to 41k transactions each; seeds 61, 64, 69, 72, 74 and 75 failed before the fixes" loading="lazy"></p>
 <p>The 28 chaos runs above checked 110,278 acknowledged transfers on every live node, and the isolation checker read a history of 149,836 cluster transactions (77,820 committed appends) with no anomaly; crashes during a split or a move are also counted among the crashes.</p>
 <p><img src="../img/dovy-db/stress-long.svg" alt="Long runs on one node: 10 minutes of bank transfers at serializable with 256 clients, 5 minutes of lock storms and of SQL over the wire, 3 minutes of isolation-checked appends" loading="lazy"></p>
 <p>The long runs above also passed with 1,000 SQL connections at serializable (about 30 transactions a second: most are refused with 40001, as they should be, and retried), with 100 kill -9 of the server on small memtables so that kills land in flushes and compactions (74,541 acknowledged operations, nothing lost), and with every edge scenario at 64 clients for a minute each.</p>
-<p>Also passed: list-append with 128 clients for 30 s at each level (3,877, 3,764 and 2,970 transactions a second, no anomaly); lock storms at 36,764 lock operations a second with 64 clients and 14,687 with 256; 25 kills of the server with nothing acknowledged lost and the integrity pass clean after each.</p>
+<p>Also passed:</p>
+<ul>
+<li>list-append with 128 clients for 30 s at each level (3,877, 3,764 and 2,970 transactions a second, no anomaly);</li>
+<li>lock storms at 36,764 lock operations a second with 64 clients and 14,687 with 256;</li>
+<li>25 kills of the server with nothing acknowledged lost and the integrity pass clean after each.</li>
+</ul>
+</details>
 <h2 id="what-the-runs-caught">What the runs caught</h2>
 <p>These runs caught 24 bugs in replication, locking, range splits, recovery and the ORM. Each one is fixed, with a regression test in the package where it lived, so the same runs now pass. The list is kept in the repository's history.</p>
 <h2 id="running-the-tests">Running the tests</h2>

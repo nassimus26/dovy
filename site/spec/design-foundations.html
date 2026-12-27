@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Design foundations · Dovy specification</title>
-<meta name="description" content="These are the decisions that shape everything else. Each is taken here, at design level, with the alternatives that were considered and the reason for the choice. Changing one later means rewriting large parts of the compiler, the runtime or user code, so none of them is left implicit.">
+<meta name="description" content="The main choices behind Dovy, and the reason for each one.">
 <link rel="canonical" href="https://dovy.cc/spec/design-foundations.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/design-foundations.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Design foundations · Dovy specification">
-<meta property="og:description" content="These are the decisions that shape everything else. Each is taken here, at design level, with the alternatives that were considered and the reason for the choice. Changing one later means rewriting large parts of the compiler, the runtime or user code, so none of them is left implicit.">
+<meta property="og:description" content="The main choices behind Dovy, and the reason for each one.">
 <meta property="og:url" content="https://dovy.cc/spec/design-foundations.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Design foundations",
-  "description": "These are the decisions that shape everything else. Each is taken here, at design level, with the alternatives that were considered and the reason for the choice. Changing one later means rewriting large parts of the compiler, the runtime or user code, so none of them is left implicit.",
+  "description": "The main choices behind Dovy, and the reason for each one.",
   "url": "https://dovy.cc/spec/design-foundations.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -132,10 +133,16 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>Design foundations</h1>
-<p class="hero-lead">These are the decisions that shape everything else. Each is taken here, at design level, with the alternatives that were considered and the reason for the choice. Changing one later means rewriting large parts of the compiler, the runtime or user code, so none of them is left implicit.</p>
+<p class="hero-lead">The main choices behind Dovy, and the reason for each one.</p>
 </header>
+<details class="deep"><summary>Read more</summary>
+<p>These are the decisions that shape everything else. Each is taken here, at design level, with the alternatives that were considered and the reason for the choice.</p>
+<p>Changing one later means rewriting large parts of the compiler, the runtime or user code, so none of them is left implicit.</p>
 <p>Every foundation is <strong>Locked</strong>. Those that were Proposed were settled on their recommended choice on 2026-12-06; see the <a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decision log</a>.</p>
+</details>
 <h2 id="1-execution">1. Execution</h2>
+<p>Dovy compiles to one executable for each system. It starts at once, uses little memory, and needs nothing else on the machine.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F1</td><td>How programs run</td><td>Compiled ahead of time to machine code. No bytecode, no virtual machine, no JIT in shipped programs</td><td>A virtual machine with bytecode and a JIT; an interpreter; compiling to another platform's bytecode</td><td>Instant startup, low memory, one self-contained binary, predictable speed. These are the gains migration must demonstrate</td><td>Locked</td></tr>
@@ -144,9 +151,12 @@
 <tr><td>F4</td><td>Linking</td><td>Static by default: one executable containing the program, its dependencies and the runtime. Any dependency can instead be linked dynamically, or loaded lazily on first use, by one line in <code>dovy.toml</code></td><td>Dynamic linking by default; a shared runtime installed on the machine</td><td>Deployment is copying one file, and whole-program optimization needs to see everything. Dynamic and lazy linking remain available for sharing, splitting and on-demand loading (<a href="23-targets-and-execution.html#239-libraries-dynamic-linking-and-plugins">chapter 23</a>)</td><td>Locked</td></tr>
 <tr><td>F5</td><td>Compilation unit</td><td>The whole program, incrementally. Packages are distributed as source</td><td>Separate compilation of binary packages with a stable ABI</td><td>Enables specialization of generics, devirtualization and dead-code removal. Incremental caching recovers build speed</td><td>Locked</td></tr>
 <tr><td>F6</td><td>Backends</td><td>Three, behind one interface and fed by one MIR: Cranelift for fast dev builds, the REPL and JIT; LLVM for optimized release builds, WebAssembly and embedded targets; MLIR for tensor graphs and GPU kernels (revised 2026-12-08)</td><td>LLVM only; Cranelift only; a custom backend</td><td>LLVM alone makes edit-run cycles slow; Cranelift alone does not optimize enough, has no GPU or WebAssembly output; neither represents tensor operations, which fusion and tiling need</td><td>Locked</td></tr>
-<tr><td>F7</td><td>Stable binary interface</td><td>None for Dovy code in general: Dovy dynamic libraries match only the compiler that built them. Two stable boundaries exist: the C ABI, used by <code>@Export</code>, <code>@Layout(C)</code> and every binding, and versioned plugin interfaces with a fixed layout for boundary types</td><td>A stable Dovy ABI for everything, as Swift has</td><td>A general stable ABI freezes layout and calling conventions and blocks optimizations. Plugin interfaces give stability exactly where it is needed. A general one can be added later; it cannot be removed</td><td>Locked</td></tr>
+<tr><td>F7</td><td>Stable binary interface</td><td>None for Dovy code in general: Dovy dynamic libraries match only the compiler that built them.<details class="more"><summary>Read more</summary><ul><li>Two stable boundaries exist: the C ABI, used by <code>@Export</code>, <code>@Layout(C)</code> and every binding, and versioned plugin interfaces with a fixed layout for boundary types</li></ul></details></td><td>A stable Dovy ABI for everything, as Swift has</td><td>A general stable ABI freezes layout and calling conventions and blocks optimizations. Plugin interfaces give stability exactly where it is needed. A general one can be added later; it cannot be removed</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="2-memory">2. Memory</h2>
+<p>Memory is freed by itself, as soon as nobody uses it, with no pause. You choose between a <code>value</code>, which is copied, and a <code>class</code>, which is shared.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F8</td><td>Memory management</td><td>Automatic, by compile-time-optimized reference counting, with a per-fiber backup collector for cycles</td><td>A tracing garbage collector (Go, C#); ownership and borrowing checked by the compiler (Rust); manual (C)</td><td>No pauses and prompt release, without asking every developer to satisfy a borrow checker. A tracing collector costs memory headroom and pauses; ownership costs learnability and makes automatic migration of garbage-collected code impractical</td><td>Locked</td></tr>
@@ -155,7 +165,10 @@
 <tr><td>F11</td><td>Value mutation</td><td>Mutable value semantics: a mutation affects only the copy it is made on</td><td>Immutable values rebuilt on change</td><td><code>p.x = 3</code> is what people write; aliasing bugs are impossible by construction</td><td>Locked</td></tr>
 <tr><td>F12</td><td>Memory safety</td><td>Safe by default: no use after free, no null dereference, no out-of-bounds access, no data races. <code>unsafe</code> blocks opt out locally</td><td>Unsafe by default (C, C++); no escape hatch</td><td>Safety without a way out makes bindings and the lowest library layers impossible to write in the language</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="3-type-system">3. Type system</h2>
+<p>Types are checked when you build, and most of them are found by the compiler. A value is never null unless its type says so, with <code>?</code>.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F13</td><td>Typing discipline</td><td>Static and nominal, with local inference</td><td>Dynamic typing; structural (Go interfaces, TypeScript)</td><td>Errors at build time, fast code, and tools that understand the program. Nominal types make intent explicit</td><td>Locked</td></tr>
@@ -170,21 +183,30 @@
 <tr><td>F22</td><td>Arithmetic</td><td>Checked: overflow, division by zero and lossy conversion fail. No implicit numeric conversion</td><td>Wrapping (Go, C#); undefined behaviour (C); checks only in dev builds (Rust)</td><td>Silent wrong numbers are worse than a failure. The same behaviour in dev and release</td><td>Locked</td></tr>
 <tr><td>F23</td><td>Evaluation</td><td>Strict and left to right. Laziness is explicit (<code>Seq</code>, <code>lazy let</code>)</td><td>Lazy by default (Haskell)</td><td>Predictable cost and order of effects</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="4-errors-and-control">4. Errors and control</h2>
+<p>An error you can expect is a <code>Result</code>, visible in the type of the function. A bug stops the task, not the whole program. Files and connections are closed at a known moment.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F24</td><td>Recoverable errors</td><td>Values: <code>Result&lt;T, E&gt;</code> with postfix <code>?</code></td><td>Exceptions (C#, C++); error codes (Go, C)</td><td>Failure is visible in signatures and cannot be forgotten, at the cost of one character per call</td><td>Locked</td></tr>
 <tr><td>F25</td><td>Bugs</td><td><code>fail</code> unwinds the fiber and fails its task; isolated at boundaries with <code>catchFailure</code></td><td>Abort the process; exceptions for everything</td><td>A bug in one request must not take the service down, and must not be handled as ordinary control flow</td><td>Locked</td></tr>
 <tr><td>F26</td><td>Resource cleanup</td><td>Deterministic: reference counting plus <code>use</code></td><td>Finalizers run by a collector; <code>defer</code></td><td>Files, locks and connections are released at a known point</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="5-concurrency">5. Concurrency</h2>
+<p>Write ordinary code that waits, with no <code>async</code> on your functions, and run millions of tasks. A task never outlives the block that started it, and the compiler refuses unsafe sharing.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F27</td><td>Unit of concurrency</td><td>Fibers scheduled over OS threads, with no function colouring. Platform threads are available when needed</td><td>OS threads only; <code>async</code> functions and futures (Rust, C#, JavaScript); actors only (Erlang)</td><td>Blocking code stays simple and scales to millions of tasks. No split of the ecosystem into synchronous and asynchronous halves</td><td>Locked</td></tr>
 <tr><td>F28</td><td>Structure</td><td>Structured concurrency: tasks are owned by a scope and cannot outlive it</td><td>Free-floating tasks and threads</td><td>No leaked tasks, reliable cancellation, errors that reach someone</td><td>Locked</td></tr>
 <tr><td>F29</td><td>Shared state</td><td>Shared memory with checked sharing: data is confined to a fiber unless it is a value or a <code>shared class</code>. Locks, atomics and channels are all provided</td><td>Unchecked shared memory (Go, C++); message passing only (Erlang); ownership (Rust)</td><td>Keeps the familiar model and its tools while making "forgot to synchronize" a compile error</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="6-code-organization-and-evolution">6. Code organization and evolution</h2>
+<p>A folder is a package. Everything is private until you write <code>pub</code>. The language can change through editions, without breaking older code.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F30</td><td>Metaprogramming</td><td>Compile-time evaluation, compile-time reflection and annotations. Runtime reflection only for types that opt in with <code>@Derive(Reflect)</code>, from tables generated at build time; no syntax macros</td><td>Runtime reflection; macros (Rust, Lisp)</td><td>Checked at build time, free at run time, and readable. Runtime reflection is what makes ahead-of-time compilation of reflection-based frameworks hard</td><td>Locked</td></tr>
@@ -195,21 +217,34 @@
 <tr><td>F35</td><td>Syntax family</td><td>Braces, expression-oriented, no semicolons, words for logic (<code>and</code>, <code>or</code>, <code>not</code>), symbols only for frequent operations</td><td>Significant indentation; C-style with semicolons</td><td>Familiar to Kotlin, Rust, Swift and C# developers; migration output reads naturally</td><td>Locked</td></tr>
 <tr><td>F36</td><td>Text</td><td>Strings are immutable UTF-8</td><td>UTF-16 (JavaScript, C#); byte strings</td><td>Compact, and the encoding of files, networks and every other modern language</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="7-interoperability-and-adoption">7. Interoperability and adoption</h2>
+<p>Use libraries from C, Python, Rust and Go, and bring an existing project to Dovy step by step.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F37</td><td>Foreign code</td><td>The C ABI is the hub. Interpreted languages are embedded in-process; compiled and managed languages reach Dovy through generated bridges. The languages covered are listed in <a href="15-interop.html">chapter 15</a></td><td>Run on another language's virtual machine or interpreter to reuse its libraries directly</td><td>Running on a host VM would give up F1. Bridges keep libraries reachable while the native ecosystem grows</td><td>Locked</td></tr>
 <tr><td>F38</td><td>Adoption path</td><td>Automatic, test-verified migration from existing languages (listed in <a href="16-migration.html">chapter 16</a>), with compatibility libraries that preserve behaviour and are refined away over time</td><td>Manual porting; source-compatible dialects</td><td>Nobody rewrites a working system by hand for a new language. Proof by the project's own tests is what makes the result trustworthy</td><td>Locked</td></tr>
-<tr><td>F39</td><td>AI workloads</td><td>Native and first class in 1.0: portable <code>Simd</code>, <code>Tensor</code> on CPU and GPU with fusion, <code>@Kernel</code> for CUDA, ROCm, Metal, Vulkan and WebGPU, <code>@Differentiable</code>, and direct bindings to vendor GPU and ML libraries; existing frameworks stay usable through interop</td><td>Interop with existing frameworks only, and a native stack after 1.0</td><td>AI is a lead domain and Dovy must be the fastest practical choice for it. A language that has to call into another runtime to train or run a model cannot beat that runtime; one that compiles the model, its kernels and its gradients together, and calls vendor libraries directly, can</td><td>Locked</td></tr>
+<tr><td>F39</td><td>AI workloads</td><td>Native and first class in 1.0: portable <code>Simd</code>, <code>Tensor</code> on CPU and GPU with fusion, <code>@Kernel</code> for CUDA, ROCm, Metal, Vulkan and WebGPU, <code>@Differentiable</code>, and direct bindings to vendor GPU and ML libraries; existing frameworks stay usable through interop</td><td>Interop with existing frameworks only, and a native stack after 1.0</td><td>AI is a lead domain and Dovy must be the fastest practical choice for it.<details class="more"><summary>Read more</summary><ul><li>A language that has to call into another runtime to train or run a model cannot beat that runtime; one that compiles the model, its kernels and its gradients together, and calls vendor libraries directly, can</li></ul></details></td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="8-project">8. Project</h2>
+<p>The compiler is free software. Speed is part of the goals, and it is measured.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F40</td><td>Implementation language</td><td>Rust</td><td>C++; OCaml; self-hosting from the start</td><td>The best compiler-building libraries (Cranelift, LLVM bindings, incremental query engines), memory safety, and the owner's experience</td><td>Locked</td></tr>
-<tr><td>F41</td><td>Licence</td><td>Code under a dual licence: MIT or Apache-2.0, at the user's choice, with their standard notice requirements, the migration tool included. Specification and documentation under CC BY-NC-ND 4.0, with a commercial licence (12% royalty) for paid books, courses, trainings and certifications that reproduce them</td><td>Apache-2.0 alone; MIT alone; copyleft; source-available</td><td>MIT is the simplest for adopters; Apache-2.0 adds a patent grant that companies' lawyers ask for; offering both removes every objection. Keeping the standard notice requirements preserves attribution to Dovy and its author</td><td>Locked</td></tr>
+<tr><td>F41</td><td>Licence</td><td>Code under a dual licence: MIT or Apache-2.0, at the user's choice, with their standard notice requirements, the migration tool included.<details class="more"><summary>Read more</summary><ul><li>Specification and documentation under CC BY-NC-ND 4.0, with a commercial licence (12% royalty) for paid books, courses, trainings and certifications that reproduce them</li></ul></details></td><td>Apache-2.0 alone; MIT alone; copyleft; source-available</td><td>MIT is the simplest for adopters; Apache-2.0 adds a patent grant that companies' lawyers ask for; offering both removes every objection. Keeping the standard notice requirements preserves attribution to Dovy and its author</td><td>Locked</td></tr>
 <tr><td>F42</td><td>Performance as a release gate</td><td>Normative per-domain targets for AI, mathematics and web against the fastest C, C++ and Rust code and against managed stacks; a benchmark suite on dedicated machines on every merge; a release is blocked by a missed target or a regression over 2% (<a href="27-performance.html">chapter 27</a>)</td><td>Targets as aspirations; benchmarks published occasionally</td><td>Speed is half of Dovy's reason to exist. Targets that nothing enforces erode release by release; gates make every regression a bug that is fixed before it ships</td><td>Locked</td></tr>
 </table></div>
+</details>
 <h2 id="what-follows-from-these">What follows from these</h2>
+<ul>
+<li>You build one file for each system.</li>
+<li>A program cannot look inside its own types while it runs, unless you ask for it with <code>@Derive(Reflect)</code>.</li>
+<li>Packages are shared as source code.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <p>Several properties are consequences, not separate choices:</p>
 <ul>
 <li><strong>No "write once, run anywhere" binary</strong> (from F1). Cross-compilation and WebAssembly replace it.</li>
@@ -219,10 +254,11 @@
 <li><strong>Peak throughput on long-running, highly dynamic code may trail a warmed-up JIT</strong> (from F1). Profile-guided optimization narrows the gap; the benchmarks must report it.</li>
 <li><strong>Reference-counting cost is paid on shared objects</strong> (from F8). Values and fiber-confined objects keep it low.</li>
 </ul>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="33-costs-states-compatibility.html"><small>Previous</small>33. Costs, finished objects, recorded runs and compatibility</a></nav>
+<nav class="pager"><a class="prev" href="34-effects.html"><small>Previous</small>34. Effects in function types</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

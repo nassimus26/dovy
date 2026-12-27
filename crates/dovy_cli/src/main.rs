@@ -175,8 +175,10 @@ enum Command {
         #[arg(long)]
         watch: bool,
         /// Print what the functions of this name may do and through which
-        /// call: park, take other objects' locks (chapter 18.2).
-        #[arg(long, value_name = "NAME")]
+        /// call: park, take other objects' locks (chapter 18.2). With no
+        /// name, a line for each function that has a mark or takes a
+        /// function (chapter 34.6).
+        #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
         effects: Option<String>,
         /// Print what each line of the functions of this name costs: the
         /// copies of buffers, allocations, boxes, dynamic calls, locks and

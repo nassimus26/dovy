@@ -904,7 +904,7 @@ core/Field	pub annotation Field on Function
 core/FieldRule	pub trait FieldRule
 core/Filter	pub annotation Filter ( name : String , condition : String ) on Type
 core/Fixed	pub annotation Fixed on Field
-core/Foreign	pub annotation Foreign ( symbol : String = " " ) on Function
+core/Foreign	pub annotation Foreign ( symbol : String = " " , writes : Bool = true ) on Function
 core/Format	pub enum Format
 core/Format.Avro	Avro
 core/Format.Binary	Binary

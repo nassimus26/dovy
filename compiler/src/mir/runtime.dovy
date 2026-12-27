@@ -10,7 +10,6 @@ pub enum RuntimeFn {
     Print
     Concat
     ConcatGrow
-    // `ConcatGrow` of three more texts, any of them empty.
     ConcatGrow4
     Concat3
     Concat4
@@ -20,6 +19,7 @@ pub enum RuntimeFn {
     FmtU64In
     FmtHex
     FfiCall
+    FfiRecorded
     ToC
     FromC
     CMark
@@ -89,6 +89,7 @@ pub enum RuntimeFn {
     WeakRetain
     WeakRelease
     WeakLoad
+    Identity
     FiberStart
     TaskWait
     TaskFailed
@@ -109,7 +110,6 @@ pub enum RuntimeFn {
     FailureText
     CheckCancelled
     TaskCancel
-    // While a handler lets go of a value that may hold tasks.
     TasksFailing
     TimeoutArm
     TimeoutDisarm
@@ -179,6 +179,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.FmtU64In -> "dovy_rt_fmt_u64_in"
     RuntimeFn.FmtHex -> "dovy_rt_fmt_hex"
     RuntimeFn.FfiCall -> "dovy_rt_ffi_call"
+    RuntimeFn.FfiRecorded -> "dovy_rt_ffi_recorded"
     RuntimeFn.ToC -> "dovy_rt_to_c"
     RuntimeFn.FromC -> "dovy_rt_from_c"
     RuntimeFn.CMark -> "dovy_rt_c_mark"
@@ -248,6 +249,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.WeakRetain -> "dovy_rt_weak_retain"
     RuntimeFn.WeakRelease -> "dovy_rt_weak_release"
     RuntimeFn.WeakLoad -> "dovy_rt_weak_load"
+    RuntimeFn.Identity -> "dovy_rt_identity"
     RuntimeFn.FiberStart -> "dovy_rt_fiber_start"
     RuntimeFn.TaskWait -> "dovy_rt_task_wait"
     RuntimeFn.TaskFailed -> "dovy_rt_task_failed"
@@ -335,6 +337,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_fmt_u64_in"] = RuntimeFn.FmtU64In
     out["dovy_rt_fmt_hex"] = RuntimeFn.FmtHex
     out["dovy_rt_ffi_call"] = RuntimeFn.FfiCall
+    out["dovy_rt_ffi_recorded"] = RuntimeFn.FfiRecorded
     out["dovy_rt_to_c"] = RuntimeFn.ToC
     out["dovy_rt_from_c"] = RuntimeFn.FromC
     out["dovy_rt_c_mark"] = RuntimeFn.CMark
@@ -404,6 +407,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_weak_retain"] = RuntimeFn.WeakRetain
     out["dovy_rt_weak_release"] = RuntimeFn.WeakRelease
     out["dovy_rt_weak_load"] = RuntimeFn.WeakLoad
+    out["dovy_rt_identity"] = RuntimeFn.Identity
     out["dovy_rt_fiber_start"] = RuntimeFn.FiberStart
     out["dovy_rt_task_wait"] = RuntimeFn.TaskWait
     out["dovy_rt_task_failed"] = RuntimeFn.TaskFailed
@@ -491,15 +495,16 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_print"] = signature([MTy.Ptr], null)
     out["dovy_rt_concat"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_concat_grow"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_concat_grow4"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_concat3"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_concat4"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
-    out["dovy_rt_concat_grow4"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_fmt_i64"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_fmt_u64"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_fmt_i64_in"] = signature([MTy.Ptr, MTy.I64, MTy.Ptr], null)
     out["dovy_rt_fmt_u64_in"] = signature([MTy.Ptr, MTy.I64, MTy.Ptr], null)
     out["dovy_rt_fmt_hex"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_ffi_call"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_ffi_recorded"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_to_c"] = signature([MTy.Ptr], MTy.Ptr)
     out["dovy_rt_from_c"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_c_mark"] = signature(none, MTy.I64)
@@ -542,7 +547,6 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_read_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], MTy.I64)
     out["dovy_rt_add_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_crc32c"] = signature([MTy.Ptr, MTy.I64], MTy.I64)
-    out["dovy_rt_prefetch"] = signature([MTy.Ptr], null)
     out["dovy_rt_order_strs"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_str_cuts"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
     out["dovy_rt_split_into"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
@@ -570,11 +574,11 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_weak_retain"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_release"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_load"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_identity"] = signature([MTy.Ptr], MTy.I64)
     out["dovy_rt_fiber_start"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], MTy.Ptr)
     out["dovy_rt_task_wait"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_task_failed"] = signature([MTy.Ptr], null)
     out["dovy_rt_catch_enter"] = signature(none, MTy.I64)
-    out["dovy_rt_tasks_failing"] = signature([MTy.I64], MTy.I64)
     out["dovy_rt_catch_leave"] = signature([MTy.I64], null)
     out["dovy_rt_fiber_wait"] = signature([MTy.Ptr], null)
     out["dovy_rt_fiber_join"] = signature([MTy.Ptr], null)
@@ -591,6 +595,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_failure_text"] = signature([MTy.Ptr, MTy.I32, MTy.Ptr], null)
     out["dovy_rt_check_cancelled"] = signature(none, null)
     out["dovy_rt_task_cancel"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_tasks_failing"] = signature([MTy.I64], MTy.I64)
     out["dovy_rt_timeout_arm"] = signature([MTy.I64], MTy.I64)
     out["dovy_rt_timeout_disarm"] = signature([MTy.I64], null)
     out["dovy_rt_timeout_fire"] = signature([MTy.I64], null)

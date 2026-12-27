@@ -178,11 +178,16 @@ stopped: the script's calls nested deeper than its limit (100)</div></div>
 <tr><td><code>ScriptHost(api, apis, allow, limits, root, engine)</code></td><td>The engine with what scripts may use: the host's API (one <code>ScriptApi</code>, or several in <code>apis</code>), the packages and files in <code>allow</code>, the limits of each call, the folder file grants are relative to, and which interpreter runs them (<code>Engine.Auto</code> by default)</td></tr>
 <tr><td><code>host.load(path)</code>, <code>host.compile(name, source)</code></td><td>Parses and checks a script: <code>Ok(Script)</code>, or <code>Err(ScriptError)</code> listing every problem by file and line. Checked scripts are kept by source, so loading the same source again costs nothing</td></tr>
 <tr><td><code>host.check(source)</code></td><td>The problems alone, for an editor inside the application</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Call</th><th>What it does</th></tr>
 <tr><td><code>host.complete(source, offset)</code></td><td>What may be written at that byte of a script, for the same editor: the functions of your API after <code>crm.</code>, an enum's cases, the names in reach elsewhere. It works on a script that does not parse yet</td></tr>
 <tr><td><code>host.eval(expression, vars)</code></td><td>One expression with named inputs: formulas, filters, computed fields</td></tr>
 <tr><td><code>script.call(name, args)</code>, <code>script.run()</code></td><td>Calls a function of the script, or runs its top-level statements: <code>Ok(ScriptValue)</code> or <code>Err(ScriptFailure)</code></td></tr>
 <tr><td><code>host.watch(dir)</code>, <code>folder.refresh()</code></td><td>Every <code>.dovy</code> file of a folder, reloaded when it changes; a new version that does not check leaves the old one in use</td></tr>
 </table></div>
+</details>
 <h3 id="the-hosts-api">The host's API</h3>
 <p>A script imports the host's API by its name and calls it as a package. The host declares it with <code>ScriptApi</code>: functions with their parameter and result types written as in Dovy, and the record and enum types they use. The function behind each one gets a <code>HostCall</code> (<code>call.string(0)</code>, <code>call.int(1)</code>, <code>call.args</code>, and <code>call.run</code>, the state of the current call) and returns <code>Ok(ScriptValue)</code>, or <code>Err(text)</code>, which stops the script with that message:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let api = ScriptApi("crm", version = 2)
@@ -199,7 +204,8 @@ fun onDealChanged(deal: Deal) {
         crm.tag(deal.id, "big")
     }
 }</code></pre></div>
-<p>A trait marked <code>@ScriptApi</code> writes all of that for you: the compiler gives it a function <code>&lt;name&gt;ScriptApi(impl)</code> that builds the <code>ScriptApi</code> from the trait's methods, with the value and enum types they name (and the types of those types' fields) as records and enums, and each host function calling the implementation you pass. <code>name</code> defaults to the trait's name with a lower first letter, <code>version</code> to 1. The implementation is a <code>shared class</code> (or a value), since the host calls it from any script's fiber:</p>
+<p>A trait marked <code>@ScriptApi</code> writes all of that for you: the compiler gives it a function <code>&lt;name&gt;ScriptApi(impl)</code> that builds the <code>ScriptApi</code> from the trait's methods, with the value and enum types they name (and the types of those types' fields) as records and enums, and each host function calling the implementation you pass.</p>
+<p><code>name</code> defaults to the trait's name with a lower first letter, <code>version</code> to 1. The implementation is a <code>shared class</code> (or a value), since the host calls it from any script's fiber:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">pub enum Stage { Lead, Won }
 
 pub value Deal(pub id: String, pub amount: Int, pub stage: Stage)
@@ -216,8 +222,13 @@ shared class CrmForScripts() : Crm {
 }
 
 let host = ScriptHost(api = crmScriptApi(CrmForScripts()))</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p>An <code>Err</code> of a method reaches the script as an <code>Err</code> holding its text. Enums whose cases carry fields cross too (<code>enumType("Shape", ["Dot", "Circle(r: f64)"])</code> when written by hand); a method with type parameters or a receiver is not offered to scripts.</p>
-<p>The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (<code>// script: crm 1</code>). Arguments and results are checked against the declared types when they cross. <code>api.declarations()</code> gives the API as Dovy declarations, to publish for script writers, and <code>api.writeDovyi("rules", Allow(packages = ["text"]))</code> writes them to <code>rules/crm-v2.dovyi</code> with a <code>script.toml</code> that names the file and the allowed packages. Script writers then check their folder without the application: <code>dovy check rules</code> checks every script in it against the API, with the compiler's own messages.</p>
+<p>The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (<code>// script: crm 1</code>).</p>
+<p>Arguments and results are checked against the declared types when they cross.</p>
+<p><code>api.declarations()</code> gives the API as Dovy declarations, to publish for script writers, and <code>api.writeDovyi("rules", Allow(packages = ["text"]))</code> writes them to <code>rules/crm-v2.dovyi</code> with a <code>script.toml</code> that names the file and the allowed packages.</p>
+<p>Script writers then check their folder without the application: <code>dovy check rules</code> checks every script in it against the API, with the compiler's own messages.</p>
+</details>
 <h3 id="keeping-scripts-written-for-an-earlier-version">Keeping scripts written for an earlier version</h3>
 <p>When the API changes in a way old scripts would not survive, give it a new version and keep the old one beside it. The old version is an API of its own, whose functions you write over what the application has today:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let v1 = ScriptApi("crm", version = 1)
@@ -243,7 +254,10 @@ let answer: Result&lt;Bool, ScriptFailure&gt; = big.call1(deal)</code></pre></di
 <tr><td>The network, as a client</td><td><code>Allow(connect = ["api.example.com"])</code> with <code>ScriptHost(fetcher = ...)</code>: the script imports <code>http</code></td></tr>
 <tr><td>Processes, the environment, listening on the network, other languages</td><td>Never</td></tr>
 </table></div>
-<p>A script reaches the network only through the host. <code>Allow(connect)</code> names the hosts (<code>"api.example.com"</code> for ports 80 and 443, <code>"data.example.com:8443"</code> for another), and the host hands <code>ScriptHost</code> a <code>Fetcher</code>, the function that makes each request with whatever client it likes: its HTTP client, a proxy, a cache, recorded answers in a test. A script then calls <code>http.get(url)</code>, <code>http.post(url, body, contentType)</code> or <code>http.send(method, url, headers, body)</code> and gets <code>Result&lt;Response, String&gt;</code>; a host no grant names stops the script:</p>
+<details class="deep"><summary>Read more</summary>
+<p>A script reaches the network only through the host.</p>
+<p><code>Allow(connect)</code> names the hosts (<code>"api.example.com"</code> for ports 80 and 443, <code>"data.example.com:8443"</code> for another), and the host hands <code>ScriptHost</code> a <code>Fetcher</code>, the function that makes each request with whatever client it likes: its HTTP client, a proxy, a cache, recorded answers in a test.</p>
+<p>A script then calls <code>http.get(url)</code>, <code>http.post(url, body, contentType)</code> or <code>http.send(method, url, headers, body)</code> and gets <code>Result&lt;Response, String&gt;</code>; a host no grant names stops the script:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, Allow, Fetcher, FetchRequest, FetchResponse}
 import http as web
 
@@ -253,12 +267,23 @@ fun fetch(r: FetchRequest): Result&lt;FetchResponse, String&gt; {
 }
 
 let host = ScriptHost(allow = Allow(connect = ["api.example.com"]), fetcher = Fetcher { r -&gt; fetch(r) })</code></pre></div>
-<p>Each call has <code>Limits(time = 1s, memory = 64 * 1024 * 1024, depth = 200, output = 8 * 1024 * 1024)</code> by default (memory and output in bytes). Time is counted in the interpreter's steps and checked against a deadline, so a loop that calls nothing is stopped too; memory is charged for every string, list and map the script makes; depth bounds recursion with the interpreter's own stack. A limit, a <code>fail</code>, or a bug in the script (an index out of range, an overflow) ends the call with a <code>ScriptFailure</code> that gives its kind and the script's stack trace by line, and the program goes on.</p>
+<p>Each call has <code>Limits(time = 1s, memory = 64 * 1024 * 1024, depth = 200, output = 8 * 1024 * 1024)</code> by default (memory and output in bytes).</p>
+<p>Time is counted in the interpreter's steps and checked against a deadline, so a loop that calls nothing is stopped too; memory is charged for every string, list and map the script makes; depth bounds recursion with the interpreter's own stack.</p>
+<p>A limit, a <code>fail</code>, or a bug in the script (an index out of range, an overflow) ends the call with a <code>ScriptFailure</code> that gives its kind and the script's stack trace by line, and the program goes on.</p>
+</details>
 <h3 id="the-language-of-scripts">The language of scripts</h3>
-<p>Scripts are Dovy. The compact interpreter takes <code>let</code>, <code>var</code>, <code>const</code>, functions with default and named arguments, lambdas, <code>value</code> records and <code>enum</code>s, <code>if</code>, <code>match</code>, loops, strings with interpolation, lists, maps, ranges, <code>T?</code>, <code>Result</code> and <code>?</code>, durations and <code>sleep</code>. Lists and maps are values, as in compiled Dovy. <code>async</code>, <code>await</code> and <code>parMap</code> work, but a script runs the tasks one after the other: same results, not the speed. Classes, traits, tuples and generics need the full interpreter.</p>
+<p>Scripts are Dovy. The compact interpreter takes <code>let</code>, <code>var</code>, <code>const</code>, functions with default and named arguments, lambdas, <code>value</code> records and <code>enum</code>s, <code>if</code>, <code>match</code>, loops, strings with interpolation, lists, maps, ranges, <code>T?</code>, <code>Result</code> and <code>?</code>, durations and <code>sleep</code>.</p>
+<details class="more"><summary>Read more</summary>
+<p>Lists and maps are values, as in compiled Dovy. <code>async</code>, <code>await</code> and <code>parMap</code> work, but a script runs the tasks one after the other: same results, not the speed. Classes, traits, tuples and generics need the full interpreter.</p>
+</details>
 <h3 id="the-whole-language-enginefull">The whole language: <code>Engine.Full</code></h3>
-<p>The full interpreter checks a script with the compiler's own front end, so a script may use the whole language (classes, traits, <code>any</code>, tuples, generic functions, enums with fields) and its mistakes get the messages of <code>dovy check</code>. The checked program is lowered to the compiler's MIR and run by its reference interpreter, in a worker process the host starts once, <code>dovy script-worker</code>: no machine code is made while the program runs, and a script that crashes takes only the worker with it. The host finds <code>dovy</code> in <code>DOVY_SCRIPT_WORKER</code>, <code>ScriptHost(dovy = ...)</code> or the <code>PATH</code>.</p>
+<p>The full interpreter checks a script with the compiler's own front end, so a script may use the whole language (classes, traits, <code>any</code>, tuples, generic functions, enums with fields) and its mistakes get the messages of <code>dovy check</code>.</p>
+<details class="more"><summary>Read more</summary>
+<p>The checked program is lowered to the compiler's MIR and run by its reference interpreter, in a worker process the host starts once, <code>dovy script-worker</code>: no machine code is made while the program runs, and a script that crashes takes only the worker with it.</p>
+<p>The host finds <code>dovy</code> in <code>DOVY_SCRIPT_WORKER</code>, <code>ScriptHost(dovy = ...)</code> or the <code>PATH</code>.</p>
+</details>
 <p><code>Engine.Auto</code>, the default, keeps the compact interpreter for every script it accepts and gives the full one the scripts that use more, when every field and parameter of the host's API has a type (<code>"amount: Int"</code>, not <code>"amount"</code>), since the compiler checks the script against them. <code>Engine.Full</code> sends every script there; <code>Engine.Compact</code> none.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, ScriptApi, ScriptValue, Engine}
 
 fun main() {
@@ -295,22 +320,31 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 Full: Ok(15)
 typo.dovy:1: error: expected `Int`, found `String`</div></div>
-<p>The full interpreter's sandbox refuses <code>import os</code>, <code>fs</code>, <code>net</code>, <code>http</code> and other packages that reach the machine, code of other languages and <code>unsafe</code>, whatever <code>Allow</code> lists; the other packages of the standard library are refused unless <code>Allow(packages = [...])</code> names them. It has every limit of the compact interpreter: <code>time</code>, <code>memory</code>, <code>tasks</code>, <code>depth</code> and <code>output</code>. Values cross as JSON: numbers, strings, <code>Bool</code>, lists, maps with <code>String</code> keys, <code>T?</code>, records, enum cases with or without fields, tuples and <code>Result</code> (a script's <code>Err</code> as its text). A function whose parameters or result cannot cross is not callable by the host (<code>script.has(name)</code> is false). The worker also confines itself through the operating system once it starts: on Linux a seccomp filter and a Landlock ruleset stop it starting programs, opening sockets and writing outside its own folder, and on macOS a sandbox profile does the same.</p>
-<p>Loading takes about 140 ms (the compiler checks the prelude with the script), a call about 1 ms, and a script runs 4 to 25 times slower than CPython 3.13 on loops and calls (the compact interpreter: 2 to 12 times); the worker alone. Functions whose code is <code>Int</code> and <code>Bool</code> arithmetic, comparisons, branches and calls of such functions run faster: the worker hands their code to the host, which runs them in its own process, as fast as CPython 3.13 on loops and 1.5 times slower on recursive calls; the other functions, and the ones that use strings, lists or the host's API, still run in the worker. <code>script.runsInProcess("fib")</code> tells which way a call goes, and <code>ScriptHost(inProcess = false)</code> sends every call to the worker. <code>ScriptHost(diskCache = dir)</code> keeps each checked program in <code>dir</code>, keyed by the script, the host's API, its grants and the build of <code>dovy</code>, so a later run loads the same script in about 5 ms, worker start included; a script with errors is never kept, and a changed script or API is a new entry. The worker may write in that folder and its own, nowhere else.</p>
+<p>The full interpreter's sandbox refuses <code>import os</code>, <code>fs</code>, <code>net</code>, <code>http</code> and other packages that reach the machine, code of other languages and <code>unsafe</code>, whatever <code>Allow</code> lists; the other packages of the standard library are refused unless <code>Allow(packages = [...])</code> names them.</p>
+<p>It has every limit of the compact interpreter: <code>time</code>, <code>memory</code>, <code>tasks</code>, <code>depth</code> and <code>output</code>. Values cross as JSON: numbers, strings, <code>Bool</code>, lists, maps with <code>String</code> keys, <code>T?</code>, records, enum cases with or without fields, tuples and <code>Result</code> (a script's <code>Err</code> as its text).</p>
+<p>A function whose parameters or result cannot cross is not callable by the host (<code>script.has(name)</code> is false).</p>
+<p>The worker also confines itself through the operating system once it starts: on Linux a seccomp filter and a Landlock ruleset stop it starting programs, opening sockets and writing outside its own folder, and on macOS a sandbox profile does the same.</p>
+<p>Loading takes about 140 ms (the compiler checks the prelude with the script), a call about 1 ms, and a script runs 4 to 25 times slower than CPython 3.13 on loops and calls (the compact interpreter: 2 to 12 times); the worker alone.</p>
+<p>Functions whose code is <code>Int</code> and <code>Bool</code> arithmetic, comparisons, branches and calls of such functions run faster: the worker hands their code to the host, which runs them in its own process, as fast as CPython 3.13 on loops and 1.5 times slower on recursive calls; the other functions, and the ones that use strings, lists or the host's API, still run in the worker.</p>
+<p><code>script.runsInProcess("fib")</code> tells which way a call goes, and <code>ScriptHost(inProcess = false)</code> sends every call to the worker.</p>
+<p><code>ScriptHost(diskCache = dir)</code> keeps each checked program in <code>dir</code>, keyed by the script, the host's API, its grants and the build of <code>dovy</code>, so a later run loads the same script in about 5 ms, worker start included; a script with errors is never kept, and a changed script or API is a new entry.</p>
+<p>The worker may write in that folder and its own, nowhere else.</p>
+</details>
 <h2 id="websites-dovy-serve">Websites: <code>dovy serve</code></h2>
 <p>How this compares with PHP on the same shared hosting, for security and measured speed: <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy serve site                 # http://127.0.0.1:8080
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy serve site                 # http://127.0.0.1:8080
 $ dovy serve site --check         # checks every page, for a deployment script</code></pre></div>
 <p>A request for <code>/guestbook</code> runs <code>site/guestbook.dovy</code> (or the template <code>guestbook.dhtml</code>, below); <code>/blog/</code> runs <code>site/blog/index.dovy</code>; other files are served as they are, with caching headers. A page is a script with the <code>page</code> API, and what it prints is the response:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import page
 
 let name = page.query("name") ?? "visitor"
 print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th><code>page.</code></th><th></th></tr>
 <tr><td><code>method()</code>, <code>path()</code>, <code>url()</code>, <code>host()</code>, <code>isHttps()</code>, <code>remoteAddress()</code></td><td>The request</td></tr>
 <tr><td><code>query(name)</code>, <code>form(name)</code>, <code>param(name)</code>, <code>queryAll(name)</code>, <code>formAll(name)</code>, <code>params()</code>, <code>body()</code>, <code>header(name)</code>, <code>cookie(name)</code></td><td>What it sent (<code>queryAll</code> and <code>formAll</code> give every value of a repeated name, such as <code>tags[]</code>)</td></tr>
-<tr><td><code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code>, <code>setCookie(name, value, maxAge)</code>, <code>setScriptCookie(name, value, maxAge)</code>, <code>deleteCookie(name)</code>, <code>redirect(url)</code></td><td>The response. <code>setCookie</code> makes the cookie <code>HttpOnly</code> and <code>SameSite=Lax</code> (and <code>Secure</code> over HTTPS), so the page's JavaScript cannot read it; <code>setScriptCookie</code> is the one way to leave out <code>HttpOnly</code>, for a value JavaScript must read, such as a theme, and never for a session or a token</td></tr>
+<tr><td><code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code>, <code>setCookie(name, value, maxAge)</code>, <code>setScriptCookie(name, value, maxAge)</code>, <code>deleteCookie(name)</code>, <code>redirect(url)</code></td><td>The response.<details class="more"><summary>Read more</summary><ul><li><code>setCookie</code> makes the cookie <code>HttpOnly</code> and <code>SameSite=Lax</code> (and <code>Secure</code> over HTTPS), so the page's JavaScript cannot read it; <code>setScriptCookie</code> is the one way to leave out <code>HttpOnly</code>, for a value JavaScript must read, such as a theme, and never for a session or a token</li></ul></details></td></tr>
 <tr><td><code>escape(text)</code></td><td>Text made safe inside HTML</td></tr>
 <tr><td><code>log(text)</code></td><td>A line in the site's error log, as PHP's <code>error_log</code></td></tr>
 <tr><td><code>session(name)</code>, <code>setSession(name, value)</code>, <code>removeSession(name)</code>, <code>endSession()</code>, <code>renewSession()</code>, <code>flash(name, message)</code>, <code>takeFlash(name)</code></td><td>The visitor's session, kept on the server; values keep their type; <code>renewSession</code> gives it a new id when a visitor signs in</td></tr>
@@ -319,10 +353,12 @@ print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
 <tr><td><code>uploads()</code>, <code>upload(field)</code>, <code>saveUpload(field, path)</code>, <code>safeFileName(name)</code></td><td>Files sent with a form, saved only into folders the site may write</td></tr>
 <tr><td><code>mail(to, subject, text)</code></td><td>A mail through the SMTP server of <code>[mail]</code> in site.toml</td></tr>
 </table></div>
-<p>A page can share code with others: <code>import "lib/menu.dovy"</code> (relative to the page, <code>/</code> for the site's root) brings in that file's functions, constants and types. <code>text</code> has what pages format with (<code>text.format("%s owes %.2f", who, amount)</code>, <code>text.formatNumber(1234.5, 2)</code>, patterns with <code>text.search</code>, <code>text.replacePattern</code> and <code>text.splitPattern</code>, <code>text.stripTags</code>, <code>text.slug</code>, hashes and base64), and <code>time</code> reads and writes dates in a time zone (<code>time.format(ms, "dd/MM/yyyy HH:mm", "Europe/Paris")</code>, <code>time.parse(text, pattern)</code>).</p>
+<p>A page can share code with others: <code>import "lib/menu.dovy"</code> (relative to the page, <code>/</code> for the site's root) brings in that file's functions, constants and types.</p>
+<p><code>text</code> has what pages format with (<code>text.format("%s owes %.2f", who, amount)</code>, <code>text.formatNumber(1234.5, 2)</code>, patterns with <code>text.search</code>, <code>text.replacePattern</code> and <code>text.splitPattern</code>, <code>text.stripTags</code>, <code>text.slug</code>, hashes and base64), and <code>time</code> reads and writes dates in a time zone (<code>time.format(ms, "dd/MM/yyyy HH:mm", "Europe/Paris")</code>, <code>time.parse(text, pattern)</code>).</p>
+</details>
 <h3 id="template-pages-dhtml">Template pages: <code>.dhtml</code></h3>
 <p>A page that is mostly HTML can be written as HTML, with marks where Dovy fills in values: <code>guestbook.dhtml</code> answers <code>/guestbook</code> (and <code>/guestbook.php</code>) as <code>guestbook.dovy</code> would.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{% import fs %}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>html</em></div><pre><code class="markup">{% import fs %}
 {%
 let title = "Guestbook"
 let book = (fs.readText("data/book.txt").ok() ?? "").lines()
@@ -348,13 +384,17 @@ let book = (fs.readText("data/book.txt").ok() ?? "").lines()
 <tr><td><code>{% import x %}</code>, <code>{% any code %}</code></td><td>Imports, and any Dovy code (<code>let</code>, <code>var</code>, functions, calls), over one line or several</td></tr>
 <tr><td><code>{# note #}</code></td><td>A comment, left out of the page</td></tr>
 </table></div>
-<p>Escaping is the default, so a value a visitor typed never becomes HTML unless the page says <code>{{{ }}}</code>. A line that holds only <code>{% %}</code> or <code>{# #}</code> marks leaves no blank line in the page. <code>import page</code> is implied. A template whose name starts with <code>_</code> is a part that pages include, never a page itself, and like every page's source it is never sent as a file. The server turns a template into a page script once and keeps it, in memory and in the site's <code>.cache/</code> folder (for CGI, where each request is a new process), until the template or a part it includes changes; an error names the template's file and line, a part's included.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Escaping is the default, so a value a visitor typed never becomes HTML unless the page says <code>{{{ }}}</code>. A line that holds only <code>{% %}</code> or <code>{# #}</code> marks leaves no blank line in the page. <code>import page</code> is implied.</p>
+<p>A template whose name starts with <code>_</code> is a part that pages include, never a page itself, and like every page's source it is never sent as a file.</p>
+<p>The server turns a template into a page script once and keeps it, in memory and in the site's <code>.cache/</code> folder (for CGI, where each request is a new process), until the template or a part it includes changes; an error names the template's file and line, a part's included.</p>
+</details>
 <h3 id="the-sites-database">The site's database</h3>
 <p>With <code>[database]</code> in <code>site.toml</code>, pages query the site's MySQL or MariaDB database, the one shared hosting gives next to PHP:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[database]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[database]
 url = "mysql://shop@localhost:3306/shop"
 password_env = "SHOP_DB_PASSWORD"   # or password = "..."</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import db
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import db
 import page
 
 let id = (page.query("id") ?? "").toInt() ?? 0
@@ -371,8 +411,10 @@ for c in db.query("select author, text from comments where post = ? order by id"
 <h3 id="moving-from-php">Moving from PHP</h3>
 <p><code>dovy-serve --from-php site</code> writes a Dovy template next to each PHP page, keeping its HTML as it was, and lists what it could not translate; <code>x.php</code> addresses then run <code>x.dhtml</code>, and PHP sources are never sent. <a href="27-moving-from-php.html">Moving from PHP</a> is the guide.</p>
 <h3 id="what-a-site-may-do">What a site may do</h3>
-<p>Pages may import <code>page</code>, <code>db</code>, <code>math</code>, <code>text</code>, <code>json</code>, <code>time</code> and <code>fs</code>. <code>fs</code> reaches only the site's folder and writes only under <code>data/</code>. <code>data/</code>, <code>private/</code>, <code>logs/</code>, <code>site.toml</code>, <code>cgi-bin/</code>, every name starting with <code>.</code>, the <code>.dovy</code> sources themselves and the files other servers run (<code>.php</code>, <code>.inc</code>, <code>.env</code>...) are never served. A page that takes longer than its time limit answers <code>504</code>, one that fails answers <code>500</code>, and neither affects other pages or sites. The limits are set in the site's <code>site.toml</code>, under the server's own:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[site]
+<p>Pages may import <code>page</code>, <code>db</code>, <code>math</code>, <code>text</code>, <code>json</code>, <code>time</code> and <code>fs</code>. <code>fs</code> reaches only the site's folder and writes only under <code>data/</code>.</p>
+<p><code>data/</code>, <code>private/</code>, <code>logs/</code>, <code>site.toml</code>, <code>cgi-bin/</code>, every name starting with <code>.</code>, the <code>.dovy</code> sources themselves and the files other servers run (<code>.php</code>, <code>.inc</code>, <code>.env</code>...) are never served.</p>
+<p>A page that takes longer than its time limit answers <code>504</code>, one that fails answers <code>500</code>, and neither affects other pages or sites. The limits are set in the site's <code>site.toml</code>, under the server's own:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[site]
 debug = true       # errors on the page, while developing
 
 [limits]
@@ -382,8 +424,8 @@ concurrency = 16   # pages running at once; past it, 503
 body = "8mb"       # largest request; past it, 413</code></pre></div>
 <h3 id="logs">Logs</h3>
 <p>Each request is written to the site's access logs and each failure, and each line a page writes with <code>page.log</code>, to its error logs. Access logs use Apache's <code>combined</code> (the default) or <code>common</code> format, or JSON lines, so a hosting dashboard that shows a customer's Apache logs shows these too; error logs are text or JSON. The host chooses files for every site, and a site may add its own:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy serve --sites /srv/sites --access-log "/var/log/dovy/{site}/access.log" --error-log "json:/var/log/dovy/{site}/error.json"</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># site.toml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy serve --sites /srv/sites --access-log "/var/log/dovy/{site}/access.log" --error-log "json:/var/log/dovy/{site}/error.json"</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>site.toml</em></div><pre><code class="conf"># site.toml
 [log]
 access = ["logs/access.log", "logs/access.json"]   # several files
 format = "combined"
@@ -394,7 +436,7 @@ keep = 5</code></pre></div>
 <p>A site's own log files are inside its folder (<code>logs/</code> is never served); without an error log, errors go to standard error, which under CGI and FastCGI is the web server's error log.</p>
 <h3 id="a-playground">A playground</h3>
 <p>A site can let its visitors run Dovy: <code>dovy.cc</code> does it at <a href="https://dovy.cc/playground.html">dovy.cc/playground.html</a>, and the examples of these pages that run as scripts have a Run button that sends them there.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># site.toml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>site.toml</em></div><pre><code class="conf"># site.toml
 [playground]
 path = "play/run"          # POST the source here, get JSON back
 time = "300ms"             # defaults: 200ms, 8mb, 64kb; at most 1s, 32mb, 1mb
@@ -402,7 +444,11 @@ memory = "8mb"
 output = "64kb"
 runs_per_minute = 30       # for one visitor address (default 20)
 site_runs_per_minute = 600 # for the whole site (default 300)</code></pre></div>
-<p>The code runs with nothing granted: no <code>page</code> API, no files, network or environment, no tasks, only packages that compute (<code>math</code>, <code>text</code>, <code>json</code>, <code>time</code>, <code>collections</code>, <code>sync</code>, <code>validation</code>, <code>encoding</code>, <code>csv</code>, <code>toml</code>, <code>yaml</code>, <code>xml</code>, <code>uuid</code>), and nothing is kept between runs. A program with classes, traits, generics or members of values runs in the full engine, under the same limits: put <code>dovy-script-worker</code> (the engine alone, a quarter of the size of <code>dovy</code>) or the <code>dovy</code> command beside <code>dovy-serve</code> (on CGI hosting, in <code>cgi-bin/</code>, where the <code>.htaccess</code> of <code>--init-cgi</code> keeps it from being served). <code>dovy-serve --play file.dovy</code> runs one file as the playground would. The answer is JSON with <code>ok</code>, <code>output</code>, <code>error</code> and <code>ms</code>; past the limits of a minute it is <code>429</code>.</p>
+<p>The code runs with nothing granted: no <code>page</code> API, no files, network or environment, no tasks, only packages that compute (<code>math</code>, <code>text</code>, <code>json</code>, <code>time</code>, <code>collections</code>, <code>sync</code>, <code>validation</code>, <code>encoding</code>, <code>csv</code>, <code>toml</code>, <code>yaml</code>, <code>xml</code>, <code>uuid</code>), and nothing is kept between runs.</p>
+<details class="more"><summary>Read more</summary>
+<p>A program with classes, traits, generics or members of values runs in the full engine, under the same limits: put <code>dovy-script-worker</code> (the engine alone, a quarter of the size of <code>dovy</code>) or the <code>dovy</code> command beside <code>dovy-serve</code> (on CGI hosting, in <code>cgi-bin/</code>, where the <code>.htaccess</code> of <code>--init-cgi</code> keeps it from being served).</p>
+<p><code>dovy-serve --play file.dovy</code> runs one file as the playground would. The answer is JSON with <code>ok</code>, <code>output</code>, <code>error</code> and <code>ms</code>; past the limits of a minute it is <code>429</code>.</p>
+</details>
 <h3 id="hosting-it">Hosting it</h3>
 <div class="table"><table>
 <tr><th>How</th><th>Command</th></tr>
@@ -412,7 +458,7 @@ site_runs_per_minute = 600 # for the whole site (default 300)</code></pre></div>
 <tr><td>Many sites, by host name</td><td><code>dovy serve --sites /srv/sites --listen ...</code></td></tr>
 </table></div>
 <p><code>dovy serve</code> runs <code>dovy-serve</code>, one static program (about 15 MB, no dependency) from the release archives, so the server needs neither the compiler nor anything installed besides that file. With nginx in front, a FastCGI configuration is:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">location / {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>file</em></div><pre><code class="conf">location / {
     include fastcgi_params;
     fastcgi_param REQUEST_URI $request_uri;
     fastcgi_pass 127.0.0.1:9000;

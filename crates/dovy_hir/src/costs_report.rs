@@ -299,7 +299,7 @@ impl Report<'_> {
         let (body, root) = costs::body_of(hir, f).unwrap();
         let file = hir.funcs[f.0 as usize].span.file;
         let mode = if hir.no_copy.contains(&f) { ONCE } else { UNKNOWN };
-        let mut out = Collect { hir, files: self.c.files, body, file, f, loops: Vec::new(), items: Vec::new() };
+        let mut out = Collect { hir, files: self.c.files, body, file, f, loops: Vec::new(), items: Vec::new(), made: BTreeSet::new() };
         out.walk(root);
         let states = self.c.states(f, mode);
         let graph = self.c.graphs.remove(&f).unwrap();
@@ -344,6 +344,16 @@ impl Report<'_> {
     }
 
     fn change(&mut self, f: FuncId, x: &Copied, c: &Change, span: Span, out: &mut Collect) {
+        // `["a": 1]` is written entry by entry to a local of the compiler's.
+        if let Some(p) = &c.place
+            && out.body.local(p.local).name.starts_with('<')
+        {
+            if out.made.insert(p.local) {
+                let of = self.c.hir.adt_of(c.ty).map(|(a, _)| self.c.hir.adts[a.0 as usize].name.to_lowercase());
+                out.add(span, ALLOC, true, format!("allocation always: a {}", of.unwrap_or("collection".into())));
+            }
+            return;
+        }
         let state = c.place.as_ref().and_then(|p| self.c.state(x.s, p, c.ty)).flatten();
         let text = c.ty == Ty::Str;
         let count = c.text.trim_matches('`');
@@ -414,6 +424,8 @@ struct Collect<'a> {
     /// What runs again at each turn of a loop, with the loop's line.
     loops: Vec<(Span, usize)>,
     items: Vec<Item>,
+    /// The literals already counted, by the local each is made in.
+    made: BTreeSet<LocalId>,
 }
 
 impl Collect<'_> {

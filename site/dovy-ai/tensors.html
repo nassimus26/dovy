@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tensors · Dovy-AI documentation</title>
-<meta name="description" content="Tensor&lt;T&gt; is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU, with its inner loops on Dovy's SIMD lanes; the gpu package puts tensors on a GPU. Large matrix products pack their operands into panels and run a register-tiled ker…">
+<meta name="description" content="A Tensor&lt;T&gt; is a table of numbers with any number of dimensions. It runs on the processor, using all its cores, and the gpu package puts it on a GPU.">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/tensors.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/tensors.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Tensors · Dovy-AI documentation">
-<meta property="og:description" content="Tensor&lt;T&gt; is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU, with its inner loops on Dovy's SIMD lanes; the gpu package puts tensors on a GPU. Large matrix products pack their operands into panels and run a register-tiled ker…">
+<meta property="og:description" content="A Tensor&lt;T&gt; is a table of numbers with any number of dimensions. It runs on the processor, using all its cores, and the gpu package puts it on a GPU.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/tensors.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Tensors",
-  "description": "Tensor\u003cT> is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU, with its inner loops on Dovy's SIMD lanes; the gpu package puts tensors on a GPU. Large matrix products pack their operands into panels and run a register-tiled ker…",
+  "description": "A Tensor\u003cT> is a table of numbers with any number of dimensions. It runs on the processor, using all its cores, and the gpu package puts it on a GPU.",
   "url": "https://dovy.cc/dovy-ai/tensors.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -114,8 +114,13 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>Tensors</h1>
-<p class="hero-lead"><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>, in the <code>tensor</code> package. It is written in Dovy and runs on the CPU, with its inner loops on Dovy's SIMD lanes; the <a href="gpu.html"><code>gpu</code> package</a> puts tensors on a GPU. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (<code>--cpu</code>, read through <code>Target.cpuHas</code>). They read transposed and strided views (<code>.t</code>, attention heads split out of features) through their steps, without copying them first; <code>exp</code>, <code>tanh</code>, GELU and <code>softmax</code> of <code>f32</code> tensors run on vector polynomials.</p>
+<p class="hero-lead">A <code>Tensor&lt;T&gt;</code> is a table of numbers with any number of dimensions. It runs on the processor, using all its cores, and the <code>gpu</code> package puts it on a GPU.</p>
 </header>
+<details class="deep"><summary>Read more</summary>
+<p><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>, in the <code>tensor</code> package. It is written in Dovy and runs on the CPU, with its inner loops on Dovy's SIMD lanes; the <a href="gpu.html"><code>gpu</code> package</a> puts tensors on a GPU.</p>
+<p>Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (<code>--cpu</code>, read through <code>Target.cpuHas</code>).</p>
+<p>They read transposed and strided views (<code>.t</code>, attention heads split out of features) through their steps, without copying them first; <code>exp</code>, <code>tanh</code>, GELU and <code>softmax</code> of <code>f32</code> tensors run on vector polynomials.</p>
+</details>
 <h2 id="making-tensors">Making tensors</h2>
 <div class="table"><table>
 <tr><th>Call</th><th>Gives</th></tr>
@@ -127,7 +132,10 @@
 <tr><td><code>loadNpy(path)</code>, <code>openNpy(path)</code></td><td>NumPy <code>.npy</code> files, whole or row by row</td></tr>
 </table></div>
 <h2 id="operations">Operations</h2>
-<p>Arithmetic broadcasts like NumPy's; <code>@</code> is the matrix product, batched over leading dimensions; views such as <code>.t</code>, <code>slice</code> and <code>row</code> copy nothing; reductions (<code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>argmax</code>) work on the whole tensor or along an axis, with <code>keep</code> to keep the reduced axis; <code>softmax</code>, <code>relu</code>, <code>tanh</code> and the other activations are methods. <code>scaledSoftmax(scale, causal)</code> scales and masks attention scores and takes their softmax in one pass, and <code>softmaxBackward(grad, scale)</code> gives its gradient.</p>
+<p>Arithmetic broadcasts like NumPy's; <code>@</code> is the matrix product, batched over leading dimensions; views such as <code>.t</code>, <code>slice</code> and <code>row</code> copy nothing; reductions (<code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>argmax</code>) work on the whole tensor or along an axis, with <code>keep</code> to keep the reduced axis; <code>softmax</code>, <code>relu</code>, <code>tanh</code> and the other activations are methods.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>scaledSoftmax(scale, causal)</code> scales and masks attention scores and takes their softmax in one pass, and <code>softmaxBackward(grad, scale)</code> gives its gradient.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, matrix, vector, tensor, ones, randn, arange, eye}
 
 fun main() {
@@ -193,7 +201,11 @@ Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
 </div>
 <p>Every complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
 <h2 id="ragged-tensors">Ragged tensors</h2>
-<p>A <code>RaggedTensor&lt;T&gt;</code> is a batch of rows of different lengths (sequences, token lists) held as one tensor of all their items and the offsets where each row starts, with no padding. <code>ragged(rows)</code> builds one, <code>fromPadded(batch, lengths)</code> cuts a dense batch back to its rows, and <code>padded(to)</code> and <code>mask(to)</code> give the dense batch and its mask. Arithmetic and <code>matmul(w)</code> run once over every item, as one tensor; <code>rowSums</code>, <code>rowMeans</code>, <code>rowMax</code>, <code>lastItems</code> and <code>softmax</code> run per row; <code>raggedAttention(q, k, v, heads, causal)</code> attends within each row only, so no padding is computed and no mask is needed.</p>
+<p>A <code>RaggedTensor&lt;T&gt;</code> is a batch of rows of different lengths (sequences, token lists) held as one tensor of all their items and the offsets where each row starts, with no padding.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>ragged(rows)</code> builds one, <code>fromPadded(batch, lengths)</code> cuts a dense batch back to its rows, and <code>padded(to)</code> and <code>mask(to)</code> give the dense batch and its mask.</p>
+<p>Arithmetic and <code>matmul(w)</code> run once over every item, as one tensor; <code>rowSums</code>, <code>rowMeans</code>, <code>rowMax</code>, <code>lastItems</code> and <code>softmax</code> run per row; <code>raggedAttention(q, k, v, heads, causal)</code> attends within each row only, so no padding is computed and no mask is needed.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{matrix, ragged, raggedAttention}
 
 fun main() {

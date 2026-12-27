@@ -1,5 +1,5 @@
-// A C++ header for `import cpp` (chapter 15.6): operators as Dovy
-// operators, `std::unique_ptr` given to C++, namespaces as packages, and
+// A C++ header for `import cpp` (chapter 15.6): operators as
+// named methods, `std::unique_ptr` given to C++, namespaces as packages, and
 // `std::map` and `std::unordered_map`.
 #pragma once
 #include <map>
@@ -87,7 +87,11 @@ inline double sumX(const std::unordered_map<int, Vec> &m) {
 inline std::map<Measure, bool> metric() { return {{Measure::Metre, true}, {Measure::Foot, false}}; }
 
 namespace detail {
-struct Point { double r = 1.5; double radius() const { return r; } };
+struct Point {
+    double r = 1.5;
+    double radius() const { return r; }
+    std::string show() const noexcept { return "a point of C++"; }
+};
 inline int area(int side) { return side * side; }
 } // namespace detail
 

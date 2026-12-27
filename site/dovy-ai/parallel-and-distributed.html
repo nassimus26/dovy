@@ -117,7 +117,11 @@
 <p class="hero-lead">Dovy-AI trains on every core of a machine and on the machines of a cluster, with the same result as training on the whole batch at once. Both work on the CPU today.</p>
 </header>
 <h2 id="inside-one-step">Inside one step</h2>
-<p>Without any code of yours, one training step already uses every core: large matrix products are split by rows or columns, many small ones (attention's, one per example and head) are handed out whole, and <code>exp</code>, <code>tanh</code> and <code>gelu</code> of a large tensor and its slope are split in parts. Every element is computed the same way whatever the number of cores, so the losses do not depend on it (<code>DOVY_THREADS=1</code> gives the same numbers). Each part is a task, and idle cores stay awake for a millisecond after a task starts so that the next step's tasks start at once (<a href="../spec/11-concurrency.html">spec 11.1</a>).</p>
+<p>Without any code of yours, one training step already uses every core: large matrix products are split by rows or columns, many small ones (attention's, one per example and head) are handed out whole, and <code>exp</code>, <code>tanh</code> and <code>gelu</code> of a large tensor and its slope are split in parts.</p>
+<details class="more"><summary>Read more</summary>
+<p>Every element is computed the same way whatever the number of cores, so the losses do not depend on it (<code>DOVY_THREADS=1</code> gives the same numbers).</p>
+<p>Each part is a task, and idle cores stay awake for a millisecond after a task starts so that the next step's tasks start at once (<a href="../spec/11-concurrency.html">spec 11.1</a>).</p>
+</details>
 <h2 id="over-the-cores-dataparallel">Over the cores: dataParallel</h2>
 <p><code>dataParallel</code> splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training one model on the whole batch. Each worker builds its replica from the function you give, so build the model inside it rather than capturing one. The losses below are the same as one model on the whole batch, whether the batch is split over 4 workers or over more workers than it has rows:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
@@ -186,9 +190,18 @@ fun main() {
 2.513622 true
 8 true</div></div>
 <h2 id="over-a-cluster-mldistributed">Over a cluster: ml.distributed</h2>
-<p><code>ml.distributed</code> runs the same data-parallel training across a cluster's machines, over Dovy's remote tasks (chapter 29 of the specification): <code>splitRows</code> and <code>shipRows</code> send each machine its share of a batch, <code>shipParameters</code> sends the model's weights, <code>workerStep</code> runs a step on a machine and returns its gradients, and <code>gather</code> combines them. The cluster's membership, failure detection and cancellation are the runtime's, so a machine that is lost cancels its step instead of hanging the others.</p>
+<p><code>ml.distributed</code> runs the same data-parallel training across a cluster's machines, over Dovy's remote tasks (chapter 29 of the specification): <code>splitRows</code> and <code>shipRows</code> send each machine its share of a batch, <code>shipParameters</code> sends the model's weights, <code>workerStep</code> runs a step on a machine and returns its gradients, and <code>gather</code> combines them.</p>
+<details class="more"><summary>Read more</summary>
+<p>The cluster's membership, failure detection and cancellation are the runtime's, so a machine that is lost cancels its step instead of hanging the others.</p>
+</details>
 <h3 id="training-on-a-clusters-nodes-mlclusterdataparallel">Training on a cluster's nodes: ml.cluster.DataParallel</h3>
-<p><code>ml.cluster.DataParallel</code> is the trainer built on these pieces, for running in production. Each step splits the batch's rows over the live nodes, runs every share at once, and combines the gradients weighted by rows, so the step is the one a single model takes on the whole batch. When a node is lost during a step, its rows run again on the nodes that are left. A node that joins the cluster takes a share from the next step on. <code>save</code> writes the run's parameters, buffers, optimizer state and step count to one safetensors file, written beside its path and renamed over it, so a crash leaves the previous checkpoint whole. <code>resume</code> takes the run back on any number of nodes, and its next step is the one the saved run would have taken.</p>
+<p><code>ml.cluster.DataParallel</code> is the trainer built on these pieces, for running in production.</p>
+<details class="more"><summary>Read more</summary>
+<p>Each step splits the batch's rows over the live nodes, runs every share at once, and combines the gradients weighted by rows, so the step is the one a single model takes on the whole batch.</p>
+<p>When a node is lost during a step, its rows run again on the nodes that are left. A node that joins the cluster takes a share from the next step on.</p>
+<p><code>save</code> writes the run's parameters, buffers, optimizer state and step count to one safetensors file, written beside its path and renamed over it, so a crash leaves the previous checkpoint whole.</p>
+<p><code>resume</code> takes the run back on any number of nodes, and its next step is the one the saved run would have taken.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Layer, Loss, Sequential, Linear, Tanh, Adam, mse, WorkerResult}
 import ml.cluster.{DataParallel, Job, runJob}
 
@@ -203,7 +216,12 @@ for step in 0..&lt;1000 {
         trainer.save("checkpoints/run.safetensors")?
     }
 }</code></pre></div>
-<p>You write the remote block yourself, so that the model and the loss are compiled into every node. Each node builds the model with the same shape and takes the step's parameter values from the job. The types the block captures and returns (<code>Job</code>, <code>WorkerResult</code>) must be imported in its file. A worker failure that is not a lost or unreachable node, such as a bug in the block or builds that disagree, stops the step with a <code>TrainError</code>, and the model and optimizer are left as they were. <code>run/ml_data_parallel.dovy</code> trains on a simulated cluster of four nodes. One node crashes and later comes back, the run is checkpointed and resumed by a new trainer, and every loss matches one model trained on the whole batch.</p>
+<p>You write the remote block yourself, so that the model and the loss are compiled into every node. Each node builds the model with the same shape and takes the step's parameter values from the job.</p>
+<details class="more"><summary>Read more</summary>
+<p>The types the block captures and returns (<code>Job</code>, <code>WorkerResult</code>) must be imported in its file.</p>
+<p>A worker failure that is not a lost or unreachable node, such as a bug in the block or builds that disagree, stops the step with a <code>TrainError</code>, and the model and optimizer are left as they were.</p>
+<p><code>run/ml_data_parallel.dovy</code> trains on a simulated cluster of four nodes. One node crashes and later comes back, the run is checkpointed and resumed by a new trainer, and every loss matches one model trained on the whole batch.</p>
+</details>
 <h2 id="sharded-tensors">Sharded tensors</h2>
 <p>A <code>ShardedTensor</code> or <code>PerDevice</code> value spreads a tensor over a cluster's devices; the collectives <code>allGather</code>, <code>reduceScatter</code>, <code>allReduce</code> and <code>broadcast</code> move data between them, and are differentiated as their transposes, so a model written with sharded parameters gets its gradients on the same devices (<a href="automatic-differentiation.html#across-devices">Automatic differentiation</a>).</p>
 <h2 id="planned">Planned</h2>

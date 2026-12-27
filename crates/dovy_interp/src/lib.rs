@@ -1478,7 +1478,7 @@ impl<'p> Machine<'p> {
         Ok(match r {
             // A C call: the interpreter has one stack, so the thunk runs
             // on it.
-            R::FfiCall => {
+            R::FfiCall | R::FfiRecorded => {
                 let thunk = self.func_of(arg(0)?)?;
                 self.call(thunk, &[arg(1)?], None)?;
                 None

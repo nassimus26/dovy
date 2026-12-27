@@ -143,7 +143,10 @@ let found = posts.search(r, matchAll("backup").both(prefix("trans")).boost(1.5),
 let typed = posts.searchText(r, "title:backup^3 \"while transactions\"~2 -cache")?
 let marked = posts.highlight(r, "p1", matchAny("backup"))?
 let byLang = posts.facets(r, matchAny("backup"), "lang")?</code></pre></div>
-<p><code>put</code> replaces the document of an id, <code>putAll</code> puts many as one segment, <code>remove</code> takes one out, <code>get</code> gives the fields back, <code>count</code> counts what a query matches, <code>stats</code> says how many documents, segments and dead documents there are, and <code>fold</code> merges segments. Two transactions that put the same id at once without locking it can both be kept under read committed; use a table and its index in SQL, or a serializable transaction, when writers race for one id.</p>
+<p><code>put</code> replaces the document of an id, <code>putAll</code> puts many as one segment, <code>remove</code> takes one out, <code>get</code> gives the fields back, <code>count</code> counts what a query matches, <code>stats</code> says how many documents, segments and dead documents there are, and <code>fold</code> merges segments.</p>
+<details class="more"><summary>Read more</summary>
+<p>Two transactions that put the same id at once without locking it can both be kept under read committed; use a table and its index in SQL, or a serializable transaction, when writers race for one id.</p>
+</details>
 <h3 id="queries">Queries</h3>
 <div class="table"><table>
 <tr><th>Built in Dovy</th><th>Typed (<code>parseQuery</code>, <code>searchText</code>, SQL's <code>search</code>)</th><th>Matches</th></tr>
@@ -173,7 +176,7 @@ let byLang = posts.facets(r, matchAny("backup"), "lang")?</code></pre></div>
 <p><code>posts.live(db, query)</code> gives the ids that match now, then each document that <code>Entered</code>, <code>Changed</code> or <code>Left</code> with each commit. Every changed document is run through the query in memory, so following a query costs what is written, not what the index holds. It tells which documents match, not their scores, which move with every document written. See the <a href="reactive.html">Reactive API</a>.</p>
 <h2 id="in-sql-as-in-postgresql">In SQL, as in PostgreSQL</h2>
 <p>A session or server given the extension <code>TextSearch()</code> has PostgreSQL's types and functions; the <code>dovy-db</code> server has it already.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table docs (
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table docs (
   id int primary key, title text, body text,
   tsv tsvector generated always as (to_tsvector('english', title || ' ' || body)) stored);
 create index docs_tsv on docs using gin (tsv);
@@ -192,7 +195,9 @@ order by rank desc limit 10;</code></pre></div>
 <tr><td>Others</td><td><code>setweight</code>, <code>strip</code>, <code>length</code>, <code>numnode</code>, <code>ts_delete</code>, <code>tsquery_phrase</code>, <code>get_current_ts_config</code>, <code>unaccent</code></td></tr>
 <tr><td>Configurations</td><td><code>english</code>, <code>french</code>, <code>simple</code> (also as <code>pg_catalog.english</code>)</td></tr>
 </table></div>
-<p>PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals. The six others are characters its parser drops and this one keeps (<code>x²</code>, <code>½</code>) and leading <code>./</code>, <code>../</code> and <code>~/</code> of file paths. The questions and how to ask them again are in <a href="https://github.com/nassimus26/dovy/blob/main/db/compare/README.md">db/compare</a>.</p>
+<details class="deep"><summary>Read more</summary>
+<p>PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals.</p>
+<p>The six others are characters its parser drops and this one keeps (<code>x²</code>, <code>½</code>) and leading <code>./</code>, <code>../</code> and <code>~/</code> of file paths. The questions and how to ask them again are in <a href="https://github.com/nassimus26/dovy/blob/main/db/compare/README.md">db/compare</a>.</p>
 <p>What differs from PostgreSQL:</p>
 <ul>
 <li><code>ts_headline</code> chooses its fragment by rules of its own, so the piece of text shown may differ; the words marked do not.</li>
@@ -200,9 +205,10 @@ order by rank desc limit 10;</code></pre></div>
 <li>A selected <code>tsvector</code> or <code>tsquery</code> is described to the client as <code>text</code>, in PostgreSQL's written form.</li>
 <li><code>create extension</code> accepts the extensions the server was built with and does nothing more; <code>pg_trgm</code> is not one of them: the <code>trigram</code> analyzer below does its work.</li>
 </ul>
+</details>
 <h2 id="in-sql-ranked-by-bm25">In SQL, ranked by BM25</h2>
 <p>PostgreSQL's <code>ts_rank</code> does not know how rare a word is. An index of the method <code>search</code> ranks by BM25, over any number of columns:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create index posts_search on posts using search (title, body, lang)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create index posts_search on posts using search (title, body, lang)
   with (analyzer = english, title_boost = 2, lang_analyzer = keyword);
 
 -- a condition among others, with its score
@@ -224,19 +230,30 @@ select value, count from search_facets('posts_search', 'backup', 'lang', 5);</co
 <p>Other conditions of the <code>where</code> are applied to the rows the index finds. <code>search_match</code> is answered only by its index: once for a table in a query, and not under <code>or</code>; elsewhere it fails with <code>0A000</code>. <code>search</code> also reads the indexes made in Dovy with <code>createSearchIndex</code>.</p>
 <h2 id="with-vectors">With vectors</h2>
 <p><code>dovydb_hybrid</code> (<code>db/hybrid</code>) makes one ranking of a text query and a vector by reciprocal rank fusion: a document at place <code>r</code> of a list gets <code>weight / (60 + r)</code>, so scores of different kinds are never compared.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select p.title, h.score, h.text_rank, h.vector_rank
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select p.title, h.score, h.text_rank, h.vector_rank
 from hybrid_search('posts_search', 'hot backup', 'posts_vectors', '[0.1, 0.7, 0.2]', 10) h
 join posts p on p.id = h.id::int
 order by h.score desc;</code></pre></div>
 <p>Both lists are read in one transaction. Two more arguments weigh the text and the vector; in Dovy it is <code>hybridSearch</code>, and <code>fused</code> for two lists of ids of your own.</p>
 <h2 id="how-the-index-is-kept">How the index is kept</h2>
 <p>A write adds one small immutable segment (its dictionary, postings with positions, and lengths) and marks what it replaces as dead. Two transactions that index different documents write no key in common, so they neither wait for each other nor conflict. Segments are merged as they gather, by the writer that finds too many of one size, and by <code>vacuum</code>. <code>Session.checkIntegrity</code> compares every search index with its table.</p>
-<p><strong>On a cluster</strong> an index is cut into shards by document, and shards move and are replicated like any other keys. A query first counts its terms in every shard, then each shard scores its own documents on the node that leads its range, and the coordinator merges the best. A shard whose keys span several ranges, or that this transaction wrote to, is read by the coordinator instead: the answer is the same, with more network. The tests lose a node, remove and add replicas while rows are written, split a range inside a shard, and compare every score with one node's.</p>
-<p><strong>A <code>tsvector</code> column</strong> is stored packed: its lexemes in order behind a table of offsets, each with its positions and weights, so a match or a rank finds a word by halving and reads nothing else of the vector. Clients see PostgreSQL's written form, as before. Values written as text by an earlier version are read as they are, and packed when their row is next written.</p>
-<p><strong>A <code>gin</code> index</strong> keeps each lexeme's positions and weights. <code>where tsv @@ q order by ts_rank(tsv, q) desc limit 10</code> is ranked from the index, and only the rows that can be among the first ten are read. This holds for <code>ts_rank</code> and <code>ts_rank_cd</code>, with weights and with the normalizations 0, 1, 2, 4 and 32, over one table, when the match is the only condition. In the other cases every matching row is read and ranked.</p>
+<p><strong>On a cluster</strong> an index is cut into shards by document, and shards move and are replicated like any other keys.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A query first counts its terms in every shard, then each shard scores its own documents on the node that leads its range, and the coordinator merges the best.</p>
+<p>A shard whose keys span several ranges, or that this transaction wrote to, is read by the coordinator instead: the answer is the same, with more network.</p>
+<p>The tests lose a node, remove and add replicas while rows are written, split a range inside a shard, and compare every score with one node's.</p>
+<p><strong>A <code>tsvector</code> column</strong> is stored packed: its lexemes in order behind a table of offsets, each with its positions and weights, so a match or a rank finds a word by halving and reads nothing else of the vector. Clients see PostgreSQL's written form, as before.</p>
+<p>Values written as text by an earlier version are read as they are, and packed when their row is next written.</p>
+<p><strong>A <code>gin</code> index</strong> keeps each lexeme's positions and weights. <code>where tsv @@ q order by ts_rank(tsv, q) desc limit 10</code> is ranked from the index, and only the rows that can be among the first ten are read.</p>
+<p>This holds for <code>ts_rank</code> and <code>ts_rank_cd</code>, with weights and with the normalizations 0, 1, 2, 4 and 32, over one table, when the match is the only condition. In the other cases every matching row is read and ranked.</p>
 <p>Two things to know when a database made by an earlier version is upgraded: a <code>gin</code> index made before keeps answering but has no weights, so it ranks from the rows until it is dropped and created again; and an earlier version cannot read what this one writes, so upgrade every node of a cluster before writing a <code>tsvector</code>.</p>
+</details>
 <h2 id="measured">Measured</h2>
-<p>On 57,638 posts, with every engine in a container of two processors on a machine that was not idle, <code>order by ts_rank(...) desc limit 10</code> takes 6.4 ms for a whole question that matches most of the posts, against PostgreSQL's 22 ms, with the same ten posts for 35 of 36 questions. The <code>search</code> index takes 3.4 ms (Elasticsearch 2.2 ms) and finds better answers than <code>ts_rank</code>. <strong>Loading is slow</strong>: 26 s for the <code>search</code> index and 31 s for <code>gin</code>, where Elasticsearch takes 5 s and PostgreSQL 6 s. The conditions, and the rest of what Dovy-DB loses, are in <a href="https://github.com/nassimus26/dovy/blob/main/bench/search/README.md">bench/search</a>.</p>
+<p>On 57,638 posts, with every engine in a container of two processors on a machine that was not idle, <code>order by ts_rank(...) desc limit 10</code> takes 6.4 ms for a whole question that matches most of the posts, against PostgreSQL's 22 ms, with the same ten posts for 35 of 36 questions.</p>
+<details class="more"><summary>Read more</summary>
+<p>The <code>search</code> index takes 3.4 ms (Elasticsearch 2.2 ms) and finds better answers than <code>ts_rank</code>. <strong>Loading is slow</strong>: 26 s for the <code>search</code> index and 31 s for <code>gin</code>, where Elasticsearch takes 5 s and PostgreSQL 6 s.</p>
+<p>The conditions, and the rest of what Dovy-DB loses, are in <a href="https://github.com/nassimus26/dovy/blob/main/bench/search/README.md">bench/search</a>.</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

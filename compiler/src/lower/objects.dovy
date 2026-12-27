@@ -251,7 +251,7 @@ extend Lower {
         return c
     }
 
-    fun strongParts(ty: Type): List<Part> {
+    internal fun strongParts(ty: Type): List<Part> {
         if isList(ty) {
             return [Part(tys.argsOf(ty)[0], true)]
         }
@@ -433,6 +433,7 @@ extend Lower {
             }
         }
         infos[key] = at
+        infoTypes.add((ty, at))
         return if at >= 0 then at else null
     }
 
