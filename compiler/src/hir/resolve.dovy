@@ -159,23 +159,45 @@ extend Collector {
         if expr < 0 {
             return inherited
         }
-        let reader = CondReader(a.tree)
-        let read = reader.read(expr)
-        var set = read.set
-        var form = read.form
-        if reader.failed >= 0 {
-            problem(a.file, a.tree, reader.failed, "this part of the condition of `${a.name}` is not read yet", UNREAD)
-            return inherited
-        }
         if t.kind == TypeKind.Error {
             return inherited
         }
-        let count = reader.subject == 1
         let adt = program.types.adtOf(t)
-        let fits = if count then adt >= 0 and adt == preludeAdt("List") else t.kind == TypeKind.Int
+        let isList = adt >= 0 and adt == preludeAdt("List")
+        let base = match {
+            t.kind == TypeKind.Str   -> CondBase(BASE_STRING)
+            t.kind == TypeKind.Float -> CondBase(BASE_FLOAT, t.id)
+            isList                   -> CondBase(BASE_LIST)
+            else                     -> CondBase(BASE_OTHER)
+        }
+        let reader = CondReader(a.tree, base)
+        let read = reader.read(expr)
+        var set = read.set
+        var form = read.form
+        var bounds = read.bounds
+        if reader.failed >= 0 {
+            let float = base.kind == BASE_FLOAT
+            let what = if float then "is not a bound on a float" else "is not read yet"
+            problem(a.file, a.tree, reader.failed, "this part of the condition of `${a.name}` $what", if float then NOT_BOUNDS else UNREAD)
+            return inherited
+        }
+        let subject = reader.subject
+        let fits = match subject {
+            OF_COUNT -> isList
+            OF_BYTES -> t.kind == TypeKind.Str
+            else     -> t.kind == TypeKind.Int or t.kind == TypeKind.Float
+        }
         if not fits {
-            let what = if count then "`it.count`" else "`it`"
-            let needs = if count then "a `List`" else "an integer type"
+            let what = match subject {
+                OF_COUNT -> "`it.count`"
+                OF_BYTES -> "`it.byteCount`"
+                else     -> "`it`"
+            }
+            let needs = match subject {
+                OF_COUNT -> "a `List`"
+                OF_BYTES -> "a `String`"
+                else     -> "a number"
+            }
             let shown = program.types.show(t, program.names())
             problem(a.file, a.tree, expr, "the condition of `${a.name}` compares $what with numbers, and `$shown` is not $needs", UNREAD)
             return inherited
@@ -183,18 +205,25 @@ extend Collector {
         var text = oneLine(a.tree.textOf(expr))
         if inherited >= 0 {
             let first = program.conds[inherited]
-            if first.count == count {
+            if first.subject == subject {
                 set = set.intersect(first.set)
                 form = Form.All([first.form, form])
+                let own = bounds
+                let outer = first.bounds
+                bounds = if own != null and outer != null then Bounds.All([outer, own]) else null
                 text = "${first.text} and $text"
             }
         }
         // What the base type can hold: `i8 where it > 200` has no value either.
-        let reach = if not count and t.kind == TypeKind.Int then between(leastOf(t), mostOf(t)) else between(0, MOST)
+        let reach = match subject {
+            OF_IT    -> between(leastOf(t), mostOf(t))
+            OF_FLOAT -> allRanks()
+            else     -> between(0, MOST)
+        }
         if set.intersect(reach).isEmpty() {
             problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
         }
-        program.conds.add(TypeCond(a.name, text, count, set, form))
+        program.conds.add(TypeCond(a.name, text, subject, set, form, bounds))
         return program.conds.count - 1
     }
 

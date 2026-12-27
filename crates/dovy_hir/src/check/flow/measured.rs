@@ -11,6 +11,7 @@ use super::{Flow, Key, Linear};
 use crate::check::known::{said_of, said_with};
 use crate::check::prove::{Form, Ineq};
 use crate::conds::{Subject, of_rank, rank};
+use crate::contracts::{Clause, Named};
 use crate::{BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, Ty};
 
 impl Flow<'_, '_> {
@@ -105,12 +106,29 @@ impl Flow<'_, '_> {
         }
     }
 
-    /// `form`, the condition of a type on `subject`, said of `what`.
-    pub(super) fn said(form: &Form, subject: Subject, what: &Linear) -> Option<Form> {
+    /// `form`, the condition of a type on `subject`, said of `what`: of an
+    /// `f16` nothing is known.
+    pub(super) fn said(&self, form: &Form, subject: Subject, what: &Linear) -> Option<Form> {
         match subject {
+            Subject::Float if what.terms.iter().any(|t| self.places[t.0].float.is_none()) => None,
             Subject::Float => said_with(form, &[what.clone(), Self::low(what)]),
             _ => said_of(form, what),
         }
+    }
+
+    /// The clause `c` said of `each`, the values of what it names.
+    pub(super) fn said_of_all(&self, c: &Clause, each: &[Linear]) -> Option<Form> {
+        let known = |(n, v): (&Named, &Linear)| {
+            n.float.is_none_or(|t| self.float(Ty::Float(t)).is_some())
+                && (n.float.is_none() || v.terms.iter().all(|t| self.places[t.0].float.is_some()))
+        };
+        if each.len() != c.named.len() || !c.named.iter().zip(each).all(known) {
+            return None;
+        }
+        // An integer has no other rank, and its place there is never named.
+        let low = c.named.iter().zip(each).map(|(n, v)| if n.float.is_some() { Self::low(v) } else { v.clone() });
+        let both: Vec<Linear> = each.iter().cloned().chain(low).collect();
+        said_with(&c.form, &both)
     }
 
     /// Whether `func` is the `isEmpty` of a string.

@@ -13,7 +13,7 @@
 // the old one in a temporary directory. As crates/dovy_cli/src/compat.rs.
 
 import fs
-import hir.{Answer, NumSet, Question, Whole, allNumbers, between, implied, writtenCond}
+import hir.{Answer, NumSet, OF_BYTES, OF_COUNT, OF_FLOAT, Question, Whole, allNumbers, allRanks, between, implied, writtenCond}
 import os
 
 // The verdicts, the worst first.
@@ -318,7 +318,10 @@ fun heldBy(of: Surface, path: String, signature: String, depth: Int): NumSet? {
     if base == "Int" or base == "i64" {
         return allNumbers()
     }
-    if base == "u64" or base.startsWith("List <") {
+    if base == "f64" or base == "f32" {
+        return allRanks()
+    }
+    if base == "u64" or base == "String" or base.startsWith("List <") {
         return between(0, most)
     }
     for bits in [8, 16, 32] {
@@ -340,19 +343,29 @@ fun heldBy(of: Surface, path: String, signature: String, depth: Int): NumSet? {
     if first[0].cond == "" {
         return all
     }
-    let own = writtenCond(first[0].cond) ?? return null
+    let own = writtenCond(first[0].cond, writtenBase(first[0].signature)) ?? return null
     return all.intersect(own.1)
 }
 
 // The least value that `a` holds and `b` does not, or null.
-fun onlyIn(a: NumSet, b: NumSet, count: Bool): String? {
+fun onlyIn(a: NumSet, b: NumSet, subject: Int): String? {
     let left = a.intersect(b.complement())
     if left.isEmpty() {
         return null
     }
     let least = left.spans[0].lo
     let n = if least == allNumbers().spans[0].lo then "-9223372036854775808" else "$least"
-    return if count then "a list whose `count` is $n" else n
+    return match subject {
+        OF_COUNT -> "a list whose `count` is $n"
+        OF_BYTES -> "a string whose `byteCount` is $n"
+        else     -> n
+    }
+}
+
+// What the alias declared by `signature` names, as it is written.
+fun writtenBase(signature: String): String {
+    let parts = unconditioned(signature).split(" = ")
+    return if parts.count < 2 then "" else parts[1].trim()
 }
 
 // A type whose condition changed and nothing else, or null. Callers build
@@ -387,8 +400,8 @@ fun conditionChange(old: Surface, new: Surface, path: String, was: Decl, now: De
     }
     let what = "the condition changed from `${was.cond}` to `${now.cond}`"
     let unknown = Change(NOT_DECIDED, path, what, "whether the two mean the same is not decided")
-    let first = writtenCond(was.cond) ?? return unknown
-    let second = writtenCond(now.cond) ?? return unknown
+    let first = writtenCond(was.cond, writtenBase(was.signature)) ?? return unknown
+    let second = writtenCond(now.cond, writtenBase(now.signature)) ?? return unknown
     let p = heldBy(old, path, was.signature, 0) ?? return unknown
     let q = heldBy(new, path, now.signature, 0) ?? return unknown
     if first.0 != second.0 {
@@ -396,7 +409,10 @@ fun conditionChange(old: Surface, new: Surface, path: String, was: Decl, now: De
     }
     let before = first.1.intersect(p)
     let after = second.1.intersect(q)
-    let lost = onlyIn(before, after, first.0)
+    if first.0 == OF_FLOAT and before != after {
+        return unknown
+    }
+    let lost = if first.0 == OF_FLOAT then null else onlyIn(before, after, first.0)
     if lost != null {
         return Change(
             BREAKING,
@@ -405,7 +421,7 @@ fun conditionChange(old: Surface, new: Surface, path: String, was: Decl, now: De
             "a caller that passes $lost compiled and is now refused",
         )
     }
-    let gained = onlyIn(after, before, first.0)
+    let gained = if first.0 == OF_FLOAT then null else onlyIn(after, before, first.0)
     if gained != null {
         return Change(
             BREAKING,

@@ -202,13 +202,13 @@ fn line(place: usize, c: i64, n: i128) -> Form {
     Form::One(Ineq { terms: smallvec![(place, c)], k: Exact::new(n) })
 }
 
-/// `place 0 <= n`, and `n <= place 0`.
-fn at_most(n: i128) -> Form {
-    line(0, 1, n)
+/// `place <= n`, and `n <= place`.
+pub(crate) fn at_most(place: usize, n: i128) -> Form {
+    line(place, 1, n)
 }
 
-fn at_least(n: i128) -> Form {
-    line(0, -1, -n)
+pub(crate) fn at_least(place: usize, n: i128) -> Form {
+    line(place, -1, -n)
 }
 
 /// A condition given as text, on the type `base` as it is written, or
@@ -256,7 +256,7 @@ fn parts(node: &SyntaxNode) -> Option<(SyntaxNode, dovy_syntax::SyntaxKind, Synt
 }
 
 /// `5 > it` as `it < 5`.
-fn turned(op: dovy_syntax::SyntaxKind) -> dovy_syntax::SyntaxKind {
+pub(crate) fn turned(op: dovy_syntax::SyntaxKind) -> dovy_syntax::SyntaxKind {
     match op {
         LT => GT,
         LTEQ => GTEQ,
@@ -291,8 +291,8 @@ fn bounds_of(node: &SyntaxNode, ty: FloatTy) -> Result<(Set, Form, Bounds), Text
                 return Err(it.text_range());
             }
             let (k, most) = (rank(n), rank(f64::INFINITY));
-            let up_to = |k: i128| (Set(vec![(-most, k)]), at_most(k));
-            let from = |k: i128| (Set(vec![(k, most)]), line(1, -1, -k));
+            let up_to = |k: i128| (Set(vec![(-most, k)]), at_most(0, k));
+            let from = |k: i128| (Set(vec![(k, most)]), at_least(1, k));
             let ((set, form), op) = match op {
                 LT => (up_to(k - 1), BinOp::Lt),
                 LTEQ => (up_to(k), BinOp::Le),
@@ -321,7 +321,7 @@ pub(crate) fn float(e: &SyntaxNode, ty: FloatTy) -> Option<f64> {
     let (neg, lit) = signed(e)?;
     let v = match lit.first_token().filter(|t| t.kind() == FLOAT_NUMBER) {
         Some(tok) => tok.text().replace('_', "").parse::<f64>().ok()?,
-        None => whole(&lit)? as f64,
+        None => i64::try_from(whole(&lit)?).ok()? as f64,
     };
     let v = ty.round(if neg { -v } else { v });
     v.is_finite().then_some(v)
@@ -344,8 +344,8 @@ fn set_of(node: &SyntaxNode, base: Base, subject: &mut Option<Subject>) -> Resul
         // `it.isEmpty` is `it.count == 0`, or `it.byteCount == 0`.
         FIELD_EXPR if matches!(member(node).as_str(), "isEmpty" | "isNotEmpty") => {
             names(node, base, subject)?;
-            let none = (Set::between(0, 0), Form::All(vec![at_most(0), at_least(0)]));
-            Ok(if member(node) == "isEmpty" { none } else { (Set::between(1, MOST), at_least(1)) })
+            let none = (Set::between(0, 0), Form::All(vec![at_most(0, 0), at_least(0, 0)]));
+            Ok(if member(node) == "isEmpty" { none } else { (Set::between(1, MOST), at_least(0, 1)) })
         }
         BIN_EXPR => {
             let Some((l, op, r, negated)) = parts(node) else { return fail };
@@ -361,7 +361,7 @@ fn set_of(node: &SyntaxNode, base: Base, subject: &mut Option<Subject>) -> Resul
                 IN_KW => {
                     names(&l, base, subject)?;
                     let (lo, hi) = in_range(&r).ok_or(r.text_range())?;
-                    let (set, form) = (Set::between(lo, hi), Form::All(vec![at_least(lo), at_most(hi)]));
+                    let (set, form) = (Set::between(lo, hi), Form::All(vec![at_least(0, lo), at_most(0, hi)]));
                     Ok(if negated { (set.complement(), form.contrary()) } else { (set, form) })
                 }
                 LT | LTEQ | GT | GTEQ | EQ2 | NEQ => {
@@ -378,12 +378,12 @@ fn set_of(node: &SyntaxNode, base: Base, subject: &mut Option<Subject>) -> Resul
                         _ => return fail,
                     };
                     Ok(match op {
-                        LT => (Set::between(LEAST, n - 1), at_most(n - 1)),
-                        LTEQ => (Set::between(LEAST, n), at_most(n)),
-                        GT => (Set::between(n + 1, MOST), at_least(n + 1)),
-                        GTEQ => (Set::between(n, MOST), at_least(n)),
-                        EQ2 => (Set::between(n, n), Form::All(vec![at_most(n), at_least(n)])),
-                        _ => (Set::between(n, n).complement(), Form::Any(vec![at_most(n - 1), at_least(n + 1)])),
+                        LT => (Set::between(LEAST, n - 1), at_most(0, n - 1)),
+                        LTEQ => (Set::between(LEAST, n), at_most(0, n)),
+                        GT => (Set::between(n + 1, MOST), at_least(0, n + 1)),
+                        GTEQ => (Set::between(n, MOST), at_least(0, n)),
+                        EQ2 => (Set::between(n, n), Form::All(vec![at_most(0, n), at_least(0, n)])),
+                        _ => (Set::between(n, n).complement(), Form::Any(vec![at_most(0, n - 1), at_least(0, n + 1)])),
                     })
                 }
                 _ => fail,

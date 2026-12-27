@@ -15,7 +15,7 @@ mod measured;
 
 use super::BodyCk;
 use super::contract::Pledge;
-use super::known::{Ask, Linear, compared, said_with, span, span_text};
+use super::known::{Ask, Linear, compared, span, span_text};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
 use crate::contracts::{Clause, Named};
@@ -179,7 +179,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
     changed_by(ck, root, &mut temps);
     temps.retain(|&l| is_temp(ck, l));
     shared.append(&mut temps);
-    let floats = ck.cx.hir.conds.iter().any(|c| c.subject == Subject::Float);
+    let floats = ck.cx.hir.conds.iter().any(|c| c.subject == Subject::Float)
+        || ck.cx.hir.contracts.values().flatten().any(|c| c.named.iter().any(|n| n.float.is_some()));
     let mut flow = Flow {
         ck,
         floats,
@@ -740,7 +741,7 @@ impl Flow<'_, '_> {
         for ask in asks.unwrap_or_default() {
             v = self.settle(ask, v);
             // It cannot meet this one: that is said once.
-            if v.is_none() {
+            if v.is_none() && self.measured(self.ck.ty(e)) {
                 break;
             }
         }
@@ -1358,7 +1359,7 @@ impl Flow<'_, '_> {
     /// The condition `c` said of `what`.
     fn asked(&self, c: u32, what: &Linear) -> Option<Form> {
         let cond = &self.ck.cx.hir.conds[c as usize];
-        Self::said(&cond.form, cond.subject, what)
+        self.said(&cond.form, cond.subject, what)
     }
 
     /// The value of `ask` was just computed; `v` is its number or count,
@@ -1367,6 +1368,16 @@ impl Flow<'_, '_> {
     fn settle(&mut self, ask: Ask, v: Option<Linear>) -> Option<Linear> {
         let subject = self.ck.cx.hir.conds[ask.cond as usize].subject;
         let ty = if matches!(subject, Subject::It | Subject::Float) { self.ck.ty(ask.value) } else { Ty::Unit };
+        if !self.measured(self.ck.ty(ask.value)) {
+            // An `f16`, of which nothing is known.
+            if self.trying == 0 {
+                if facts_report::asked() {
+                    self.list(ask, None);
+                }
+                self.ck.check_here(ask);
+            }
+            return None;
+        }
         // A value that is no sum of places is one of its own, with what a
         // call's result type says.
         let what = v.unwrap_or_else(|| self.unnamed(ask.value, ty));
@@ -1413,7 +1424,7 @@ impl Flow<'_, '_> {
         for c in self.ck.clauses(self.ck.func, false) {
             self.st.facts.now = c.range.start().into();
             if let Some(each) = self.parameters(&c, None)
-                && let Some(f) = said_with(&c.form, &each)
+                && let Some(f) = self.said_of_all(&c, &each)
             {
                 self.st.facts.add(&f);
             }
@@ -1444,14 +1455,14 @@ impl Flow<'_, '_> {
             for n in &c.named {
                 let Some((l, value)) = n.param.and_then(|i| pledge.args[i]) else { return };
                 let ty = self.ck.body.locals[l.0 as usize].ty;
-                if !self.temps.contains_key(&l) {
+                if self.measured(ty) && !self.temps.contains_key(&l) {
                     let v = self.unnamed(value, ty);
                     let stamps = self.stamps_of(&v);
                     self.temps.insert(l, (v, stamps));
                 }
                 each.extend(self.read(l, ty));
             }
-            let goal = (each.len() == c.named.len()).then(|| said_with(&c.form, &each)).flatten();
+            let goal = self.said_of_all(&c, &each);
             if !self.settled(&c, pledge.func, goal, &each, pledge.call, "") {
                 unproved.push(c);
             }
@@ -1473,7 +1484,7 @@ impl Flow<'_, '_> {
         let mut unproved = Vec::new();
         for c in self.ck.clauses(self.ck.func, true) {
             let each = self.parameters(&c, what.as_ref());
-            let goal = each.as_ref().and_then(|each| said_with(&c.form, each));
+            let goal = each.as_ref().and_then(|each| self.said_of_all(&c, each));
             let label = format!("ensures {}", c.text);
             if !self.settled(&c, self.ck.func, goal, &each.unwrap_or_default(), self.ck.range(e), &label) {
                 unproved.push(c);
@@ -1524,6 +1535,9 @@ impl Flow<'_, '_> {
     /// Reports a clause that cannot hold, with what is known of its places.
     fn never_holds(&mut self, c: &Clause, func: FuncId, each: &[Linear], range: dovy_syntax::TextRange) {
         let known = |(n, v): (&Named, &Linear)| {
+            if let Some(t) = n.float {
+                return Self::shown_float(v, t).map(|x| format!("`{}` is {x}", n.name));
+            }
             let set = self.known_set(Set::all(), v);
             let (lo, hi) = set.ends()?;
             (set.0.len() == 1 && set != Set::all()).then(|| format!("`{}` is {}", n.name, span_text(lo, hi)))
@@ -1562,7 +1576,7 @@ impl Flow<'_, '_> {
                     None => blank(self),
                 });
             }
-            if let Some(f) = said_with(&c.form, &each) {
+            if let Some(f) = self.said_of_all(&c, &each) {
                 self.st.facts.add(&f);
             }
         }
