@@ -763,6 +763,10 @@ A mapper is a component: `wire` provides its generated class wherever the trait 
 
 `@Transactional` on a method commits when it returns `Ok` and rolls back on `Err`. A transactional method called inside another joins it; `Propagation.Nested` makes a savepoint, `readOnly = true` refuses writes, and `Propagation.Mandatory` requires a transaction around it.
 
+`isolation` asks for a level: `@Transactional(isolation = Isolation.Serializable)`. The method runs at that level or a stronger one, or the call is an error: a database that lacks the level refuses it, and so does a transaction already open at a weaker one, since a level is chosen when a transaction begins. Put it on the method that starts the transaction, and add `@Retry`, because a serializable transaction may be asked to run again.
+
+`timeout` limits the time of the method: with `@Transactional(timeout = 5s)`, once five seconds have passed the running statement is stopped, everything is rolled back, and the call gives an error of the kind `TimedOut`.
+
 ```kotlin dovy
 import sql
 import sql.{Migration, DbError, DbErrorKind}

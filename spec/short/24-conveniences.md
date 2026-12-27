@@ -309,7 +309,9 @@ The same, written on a function:
 
 {example}
 
-`isolation` and `timeout` do not work yet: do not rely on them.
+`isolation` asks for a level, such as `Isolation.Serializable`. If the database cannot give it, the function returns an error and nothing runs.
+
+`timeout` stops the function when it takes too long, and undoes its changes.
 
 ## Replicating between databases
 
