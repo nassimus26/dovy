@@ -87,8 +87,8 @@ machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
 Named facts (13.6: `fact`, `T[f]`, `@Gives`) are in `named.rs` and `check/named.rs` of
 `dovy_hir`, `hir/named.dovy` and `check/named.dovy` of the other compiler: a tree `Tags`
-beside each type, found when asked for, checked once the body is whole. Left: facts in a
-bound, a fact a member needs, `target.gives`, `dovy audit` and the editor, map literals.
+beside each type, found when asked for, checked once the body is whole. Left:
+`target.gives`, messages written by a library and `dovy audit`.
 What chapter 32 holds to: no contract is trusted in release builds, a value of a
 type with a condition meets it at every moment (changes in place proved
 or refused), the compiler adds no pass over a collection, function

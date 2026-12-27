@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The named facts (13.6) that `dovy check --facts` lists: see given.txt.
+
+value Order(let id: Int, let total: Int) {
+    @Requires(Paid)
+    pub fun invoice(): String = "invoice $id"
+}
+
+fact Paid on Order depends id
+fact Above(limit: Int) on Order depends total
+
+@Gives
+fun pay(o: Order): Order[Paid] = o
+
+@Gives
+fun large(o: Order): Order[Paid, Above(100)] = o
+
+fun ship(o: Order[Paid, Above(100)]): Int = o.id
+fun all(orders: List<Order[Paid]>): Int = orders.count
+
+fun one(o: Order): Int {
+    let paid = pay(o)
+    print(paid.invoice())
+    let big = large(o)
+    return ship(big) + all([paid, big])
+}
+
+fun again(o: Order[Paid]): String = o.invoice()
+
+fun main() {
+    print(one(Order(1, 200)))
+    print(again(pay(Order(2, 3))))
+}

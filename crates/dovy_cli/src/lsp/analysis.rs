@@ -628,7 +628,13 @@ impl Analysis {
                 let body = hir.func(f).body.as_ref();
                 let Some(local) = body.map(|b| b.local(l)) else { return String::new() };
                 let param = body.is_some_and(|b| b.params.contains(&l));
-                let ty = hir.show(local.ty);
+                let ty = match body.and_then(|b| b.facts.iter().find(|x| x.0 == l)) {
+                    Some((_, tags)) => {
+                        let names: Vec<String> = hir.func(f).params.iter().map(|p| p.name.clone()).collect();
+                        hir.show_with_facts(local.ty, tags, &names)
+                    }
+                    None => hir.show(local.ty),
+                };
                 if param {
                     format!("{}: {ty}", local.name)
                 } else {
@@ -719,8 +725,9 @@ impl Analysis {
         let def = self.hir.func(f);
         def.params
             .iter()
-            .filter(|p| p.name != "self")
-            .map(|p| {
+            .enumerate()
+            .filter(|(_, p)| p.name != "self")
+            .map(|(i, p)| {
                 let ty = if p.variadic {
                     match self.hir.adt_of(p.ty) {
                         Some((_, [elem])) => format!("{}...", self.hir.show(*elem)),
@@ -732,7 +739,7 @@ impl Analysis {
                         _ => self.hir.show(p.ty),
                     }
                 } else {
-                    self.hir.show(p.ty)
+                    self.hir.show_param(f, i)
                 };
                 let inout = if p.inout { "inout " } else { "" };
                 let default = if p.default.is_some() { " = ..." } else { "" };
@@ -751,7 +758,7 @@ impl Analysis {
         if let FuncKind::Ctor { adt } = def.kind {
             return self.describe(Target::Adt(adt));
         }
-        let ret = if def.ret == Ty::Unit { String::new() } else { format!(": {}", self.hir.show(def.ret)) };
+        let ret = if def.ret == Ty::Unit { String::new() } else { format!(": {}", self.hir.show_result(f)) };
         let static_ = if matches!(def.kind, FuncKind::Static { .. }) { "static " } else { "" };
         format!("{static_}fun {}({}){ret}", def.name, self.params(f))
     }

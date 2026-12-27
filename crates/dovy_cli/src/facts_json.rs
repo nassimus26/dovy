@@ -32,7 +32,8 @@ pub fn text(found: &[Condition], files: &[(&str, &str)]) -> String {
                 "type": if c.name.is_empty() { None } else { Some(&c.name) },
                 "needs": c.needs,
                 "outcome": outcome,
-                "evidence": outcome,
+                "evidence": if c.given.is_some() { "given" } else { outcome },
+                "package": c.given,
                 "facts": c.facts.iter().map(|(text, at)| {
                     json!({ "text": text, "line": position(*at).get("line") })
                 }).collect::<Vec<_>>(),

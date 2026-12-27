@@ -11,6 +11,8 @@
 // `facts` are those of the proof, or those known of the value, with where
 // each was established. `kind` is `index`, `type`, `requires` or `ensures`,
 // and `limit` the limit of the proof that was reached (32.9), or empty.
+// `given` is the package that gives a named fact (13.6), empty for the root
+// package and null for any other condition.
 pub value FactEntry(
     pub file: Int,
     pub function: String,
@@ -23,6 +25,7 @@ pub value FactEntry(
     pub label: String = "",
     pub kind: String = "",
     pub limit: String = "",
+    pub given: String? = null,
 )
 
 // How much of a value is shown.
@@ -35,6 +38,10 @@ internal fun textBetween(start: Int, end: Int): String = "\u{1}$start-$end\u{1}"
 // Whether the listing for `asked`, empty for every function, has `name`.
 internal fun listsFunction(asked: String, name: String): Bool =
     asked == "" or name == asked or name.endsWith(".$asked")
+
+// Who gives a named fact, as the listing says it.
+internal fun givenBy(package: String): String =
+    if package == "" then "given by the root package" else "given by package $package"
 
 fun onOneLine(text: String): String {
     var words: List<String> = []
@@ -169,8 +176,9 @@ pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<Stri
         }
         let known = facts.join(", ")
         let needs = withSources(e.needs, source)
+        let given = e.given
         let why = match {
-            e.proved and facts.isEmpty -> "known while compiling"
+            e.proved and facts.isEmpty -> if given != null then givenBy(given) else "known while compiling"
             e.proved                   -> known
             facts.isEmpty              -> "needs $needs"
             else                       -> "needs $needs; known: $known"
@@ -179,6 +187,8 @@ pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<Stri
         let how = if e.proved then "proved " else "checked"
         out.append("  ${"${lineAt(source, e.start)}".padStart(4)}  $how  ${shown[i].padEnd(width)}  $why\n")
     }
-    out.append("${counted(files, "file")}: ${counted(found.count, "condition")}, $proved proved, ${found.count - proved} checked\n")
+    let onGiven = found.filter { e -> e.given != null }.count
+    let how = if onGiven == 0 then "" else " ($onGiven on a given fact)"
+    out.append("${counted(files, "file")}: ${counted(found.count, "condition")}, $proved proved$how, ${found.count - proved} checked\n")
     return out.build()
 }

@@ -373,10 +373,10 @@ extend BodyCk {
         let x = body.exprs[e]
         if x.kind == E_LIT {
             return match x.lit.kind {
-                L_STR -> FactArg(GIVEN_TEXT, x.lit.text, 0)
-                L_INT -> FactArg(GIVEN_NUMBER, "", x.lit.int)
+                L_STR  -> FactArg(GIVEN_TEXT, x.lit.text, 0)
+                L_INT  -> FactArg(GIVEN_NUMBER, "", x.lit.int)
                 L_BOOL -> FactArg(GIVEN_FLAG, "", x.lit.int)
-                else -> null
+                else   -> null
             }
         }
         if x.kind != E_LOCAL {
@@ -431,6 +431,23 @@ extend BodyCk {
             out = out.also(loadedFacts(fact, paths, KNOWN_NO))
         }
         return out
+    }
+
+    // `map` is a map literal: it has the facts that every key has, and
+    // those that every value has.
+    internal fun tagMap(map: Int, keys: List<Int>, values: List<Int>) {
+        if not self.factsOn() {
+            return
+        }
+        var k = NEVER_IS
+        for e in keys {
+            k = k.join(self.tagsOf(e))
+        }
+        var v = NEVER_IS
+        for e in values {
+            v = v.join(self.tagsOf(e))
+        }
+        exprTags[map] = Tags(false, KNOWN_NO, [], [k, v])
     }
 
     // `call` is `recv.copy(...)`, with the fields at `places` made anew.
@@ -541,6 +558,9 @@ extend BodyCk {
     // Holds every argument and every result of the body to the facts its
     // type names.
     internal fun settleFacts() {
+        if not tagged.isEmpty {
+            body.facts = tagged
+        }
         if not program.paramFacts.isEmpty {
             for i in 0..<body.exprs.count {
                 let x = body.exprs[i]
@@ -579,11 +599,69 @@ extend BodyCk {
         // nothing meets it.
         let lost = asked.map { f -> if self.putFact(f, call.items, call.places) == null then f else null }
         let need = self.putFacts(asked, call.items, call.places).also(lost)
-        let (fact, within) = self.tagsOf(e).missing(need) ?? return
+        let missing = self.tagsOf(e).missing(need)
+        if missing == null {
+            self.listGiven(e, need)
+            return
+        }
+        let (fact, within) = missing
         let names = program.parameterNames(call.a)
         let place_ = if place >= names.count then "what it is called on" else if within then "what `${names[place]}` holds" else "`${names[place]}`"
         let shown = program.showFact(fact, program.parameterNames(func))
         self.errorOnce(e, "`${self.shortName(call.a)}` needs `$shown` on ${place_}, which is not known here", self.howToHave(fact))
+    }
+
+    // The lines of `dovy check --facts` (32.12) for the facts `need`, that
+    // `e` has.
+    fun listGiven(e: Int, need: Tags) {
+        if not self.isListed() {
+            return
+        }
+        let x = body.exprs[e]
+        for f in need.all() {
+            let shown = program.showFact(f, program.parameterNames(func))
+            let package = ck.cx.pkgName(program.namedFacts[f.fact].pkg)
+            let at = self.givenAt(e, f)
+            let facts = if at < 0 then [] else [(givenBy(package), at)]
+            let entry = self.listedAt(x.start, x.end, "", shown, true, facts, "requires $shown", "requires", "")
+            if entry >= 0 {
+                ck.factsListed[entry] = ck.factsListed[entry].copy(given = package)
+            }
+        }
+    }
+
+    // Where the call stands that gave `e` the fact `f`, or -1 when it is not
+    // in this body.
+    fun givenAt(e: Int, f: NamedFact): Int {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            for b in body.exprs {
+                if b.kind == E_BLOCK {
+                    for s in b.stmts {
+                        if s.kind == S_LET and s.a == x.a and s.b >= 0 {
+                            return self.givenAt(s.b, f)
+                        }
+                    }
+                }
+            }
+            return -1
+        }
+        if x.kind == E_TRY or x.kind == E_AWAIT or x.kind == E_NON_NULL or x.kind == E_LIFT or x.kind == E_ELVIS or x.kind == E_FIELD or (x.kind == E_BLOCK and x.a >= 0) {
+            return self.givenAt(x.a, f)
+        }
+        if x.kind != E_CALL {
+            return -1
+        }
+        var given = x.items.map { a -> a }
+        if x.b >= 0 {
+            given.insert(0, x.b)
+        }
+        for a in given {
+            if self.tagsOf(a).all().contains(f) {
+                return self.givenAt(a, f)
+            }
+        }
+        return x.start
     }
 
     // `e`, a result of this function, has the facts `need`: each branch on

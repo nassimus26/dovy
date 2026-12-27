@@ -291,14 +291,15 @@ fun main(): Result<Unit, String> {
 
 The rules for facts:
 
-- **A fact belongs to the static type of an expression**, written `T[f1, f2]`; `T[f1]` is a subtype of `T`, and `T[f1, f2]` of `T[f1]`. A function's receiver, parameter and result types can name facts, also inside other types, `Result<List<Order[Paid]>>`; nothing else can. What a fact is given is a constant or a parameter of the function: `fun checked(o: Order, field: String): Order[Checked(field)]`.
+- **A fact belongs to the static type of an expression**, written `T[f1, f2]`; `T[f1]` is a subtype of `T`, and `T[f1, f2]` of `T[f1]`. A function's receiver, parameter and result types can name facts, also inside other types, `Result<List<Order[Paid]>>`; nothing else can but a bound of a function's type parameter. What a fact is given is a constant or a parameter of the function: `fun checked(o: Order, field: String): Order[Checked(field)]`.
 - **Introduction.** Only a function marked `@Gives`, in the package that declares the fact, introduces it, and the package is trusted for it, as a library is trusted for its `unsafe` code. A function whose result names a fact without `@Gives`, or a fact of another package, is held to it at each result. Whether a package's facts are trustworthy is a review question like any `unsafe`; `dovy audit` lists every fact a build trusts and who gives it.
 - **Joins.** Where two branches meet (`if`, `match`, `??`) the result keeps the facts both have. A collection's element type keeps the facts every element has: a list of loaded and unloaded rows is `List<Row>`.
 - **Copies.** `copy(...)` keeps the facts that do not depend on the replaced fields. Each fact declares what it depends on, fields or a parameter that holds the name of one (`fact Loaded(path: String) depends path`); one that declares nothing depends on every field. `copy(orders = xs)` keeps `Loaded("orders")` only if `xs` itself has the facts the relation needs, otherwise it drops it.
 - **Invalidation.** Assigning a field that a fact depends on drops the fact from that variable from then on. A `var` of type `T[f]` cannot receive a `T` without the fact.
-- **Members.** A member that implements or replaces another needs no fact that one does not ask for, and gives those it promises.
+- **Members.** `@Requires(Paid)` on a method, a property or a member of a trait says that what it is called on has the fact: `order.invoice()` is an error on an order that is not known to be paid. A member that implements or replaces another needs no fact that one does not ask for, and gives those it promises.
 - **Function values.** A function that needs a fact is called, not passed: `orders.map { o -> ship(o) }`.
-- **Generics.** A bound may require facts: `fun total<R: Row[Loaded("orders")]>(r: R)`. Type arguments carry their facts.
+- **Generics.** A bound may require facts: `fun total<R: Row[Loaded("orders")]>(rows: List<R>)` asks for them on each row it is given. Type arguments carry their facts.
+- **Fields that change.** A fact cannot depend on a `var` field of a class: another holder of the object could change it unseen. A fact on a class that depends on nothing it names is the package's to keep.
 
 Wrapping replaces the function with one that calls the original:
 
@@ -323,8 +324,8 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - `registry.add(entry)` collects entries at compile time, such as `@On`'s event subscriptions. `registry.all()` lists them in source order.
   - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
   - Errors point into the block and say for which types it failed.
-  - Facts, in both compilers: `fact`, `T[f]` in receivers, parameters and results, `@Gives`, and the rules above. Loaded relations (24.6) are the fact `Loaded` of the `sql` package. A `var` has no facts, whatever it is assigned, and neither do the values of a map literal.
-  - Not yet: static functions of generic types, `quote` and `implement`; facts in a bound, a fact a member needs, `target.gives`, messages written by the library, and facts in `dovy audit` and in the editor.
+  - Facts, in both compilers: `fact`, `T[f]` in receivers, parameters, results and bounds, `@Gives`, `@Requires(Paid)`, and the rules above. Loaded relations (24.6) are the fact `Loaded` of the `sql` package. A `var` has no facts, whatever it is assigned.
+  - Not yet: static functions of generic types, `quote` and `implement`; `target.gives`, messages written by the library, and facts in `dovy audit`.
 
 ### Aspects: wrapping a whole type, and composed annotations
 

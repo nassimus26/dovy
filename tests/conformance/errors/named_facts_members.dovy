@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What is refused of the facts that a member needs, or that a bound names
+// (chapter 13.6), and of a fact on a field that can change.
+
+trait Row {
+    fun key(): Int
+}
+value Order(id: Int, total: Int) : Row {
+    @Requires(Paid)
+    pub fun key(): Int = id
+    @Requires(Paid)
+    pub get label: String { return "o$id" }
+    @Requires(Paid)
+    pub static fun make(): Order = Order(1, 2)
+    pub fun shown(): String = label
+    @Requires(Paid, key)
+    pub fun mixed(): Int = 1
+    @Requires(Nope)
+    pub fun nope(): Int = 1
+}
+const key = 3
+fact Paid on Row
+value Box<T: Row[Paid]>(x: T)
+class C : Row[Paid] {
+    pub fun key(): Int = 1
+}
+@Requires(Paid)
+fun free(o: Order): Int = 1
+fun bill<R: Row[Paid]>(rows: List<R>): Int = rows.count
+fun none<R: Row[Paid]>(): Int = 0
+fun inner<R: Row>(r: R): Int = bill([r])
+fun main() {
+    let o = Order(1, 2)
+    print(o.label)
+    print(bill([o]))
+    let g = bill
+}
+
+class Account(var total: Int, let name: String)
+fact Rich on Account depends total
+fact Named on Account depends name
+fact Has(what: String) depends what
+@Gives
+fun has(a: Account): Account[Has("total"), Has("name")] = a
