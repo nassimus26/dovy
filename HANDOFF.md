@@ -713,6 +713,20 @@ that compares their dumps.
      server waited for idle kept-alive connections, which the S3 client
      keeps. `Listening.close()` now closes idle connections and `serve`
      returns Ok (main 659047f, `run/server_close_idle.dovy`).
+   27 Dec, paused by the owner at 10:20, nothing left unpushed. Main's full
+   run 52077150087 (722505c3, the first with all of these fixes) was still
+   going; what to read in it:
+   - windows-x64 had been stopped at its 350 minutes. On a runner (`CI`
+     set) the interpreter's suite now runs three programs at once and the
+     incremental check one per processor. Whether windows-x64 now fits is
+     not confirmed.
+   - macos-arm64 was cancelled there after 15 minutes without a runner:
+     run that job again alone once the run has ended.
+   - `rust-cache` in ci.yml is shared between Ubuntu versions: a probe on
+     ubuntu-22.04 must go without it, or aws-lc does not link.
+   - Rehearse release.yml's Linux steps on ubuntu-22.04, which it uses,
+     not on ubuntu-latest: its clang is 14, and `dovy-monitor` needs 15
+     (installed since 05842093).
    Fixed on 15 Dec:
    - `os.run` no longer ends the program with SIGPIPE on macOS when the
      child stops reading its input (`F_SETNOSIGPIPE` on the pipe). EPIPE
@@ -4008,7 +4022,7 @@ that compares their dumps.
    `Checker`, and the call becomes the prelude's
    `__compileAssertion(ok, message)`. Tested by the `compiles` project of
    `selfhost_test` (both compilers, same report).
-   Aspects (13.6, Phase 7 row at 90% on 26 Dec): a use of a wrapping annotation
+   Aspects (13.6, Phase 7 row at 95% on 27 Dec): a use of a wrapping annotation
    (declared `on Function`, with a Wrap apply) on a class or value is
    allowed by `read_use`/`readUse`, which takes `only`/`except`/`members`
    off its arguments into `cx.type_wraps[(adt, ann)]` (`typeWraps` keyed
@@ -4021,8 +4035,12 @@ that compares their dumps.
    function kind, composed annotations (`annotation Service = [A, B]`),
    `call.receiver`/`call.proceedWith`/`target.declaringType`, and the
    wrappers in the editor (`run/wrapping_everywhere`,
-   `run/composed_annotations`, `errors/wrapping_refused`). Left: static
-   functions of generic types, some built-in annotations in a composed one.
+   `run/composed_annotations`, `errors/wrapping_refused`). 27 Dec: static
+   functions of generic types, and routes, providers and GraphQL operations
+   in a composed one (`BROUGHT`, `run/composed_routes`). Left:
+   `@Repository`, `@Query` and `@Derive` there, read from the syntax.
+   This lane is paused since 27 Dec, 10:20 (owner's decision); its rows left
+   open: Your own annotations (88%), Aspects (95%), Fluent assertions (94%).
    Spec examples of syntax designed but not parsed yet (composed
    annotations, object expressions, `for ... where`, validation forms,
    multi-key `with`, `bench` with a parameter) are tagged
