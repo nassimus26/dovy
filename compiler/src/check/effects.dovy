@@ -60,6 +60,12 @@ class Facts {
     internal var inline: List<Int> = []
     // Calls through function values that are not parameters, by type.
     internal var valueCalls: List<Type> = []
+    // The function's own parameters called here, by place.
+    internal var paramCalls: List<Int> = []
+    // Function values given to other functions, and the types of those
+    // given to one that calls them (handed.dovy).
+    internal var hands: List<HandFact> = []
+    internal var givenCalls: List<Type> = []
     // Locks taken right here.
     internal var takes: List<Int> = []
 }
@@ -258,6 +264,10 @@ internal class LockPass(internal ck: Checker) {
     internal var takes: Map<Int, Map<Int, Why>> = [:]
     internal var lockedFn = -1
     var params: Map<Int, Bool> = [:]
+    // Which parameter each local is, in the body collected or walked.
+    var places: Places = Places(ck.program, -1, Body())
+    // The parameters each function may call (`calledKey`).
+    internal var called: Set<Int> = Set()
     // The types each type parameter is given; a parameter given too many,
     // or a trait's `Self`, may be anything.
     internal var shapes: Map<Int, List<Type>> = [:]
@@ -471,8 +481,19 @@ internal class LockPass(internal ck: Checker) {
             if into.parks == null {
                 into.parks = hereWhy("`await`")
             }
-        } else if k == E_BUILTIN and x.a == BI_WAIT_UNTIL {
-            into.selfWait = true
+        } else if k == E_BUILTIN {
+            if x.a == BI_WAIT_UNTIL {
+                into.selfWait = true
+            }
+            for a in x.items {
+                for v in places.valuesOf(a) {
+                    if v.param >= 0 {
+                        into.paramCalls.add(v.param)
+                    } else {
+                        into.valueCalls.add(v.ty)
+                    }
+                }
+            }
         } else if k == E_CALL {
             let g = x.a
             if preludeCall(g) and into.parks == null {
@@ -494,7 +515,11 @@ internal class LockPass(internal ck: Checker) {
                 inst(gens[i], x.tys[i])
                 i += 1
             }
-            into.calls.add(CallFact(targets(g, b, x.b, b.direct.contains(e)), recv(b, x.b)))
+            let to = targets(g, b, x.b, b.direct.contains(e))
+            for h in places.given(x, to) {
+                into.hands.add(h)
+            }
+            into.calls.add(CallFact(to, recv(b, x.b)))
             for d in x.more {
                 let params = program.funcs[g].params
                 if d < params.count and params[d].fallback >= 0 {
@@ -504,6 +529,10 @@ internal class LockPass(internal ck: Checker) {
         } else if k == E_CALL_VALUE {
             let callee = b.exprs[x.a]
             let param = callee.kind == E_LOCAL and params[callee.a] != null
+            let own = places.param(x.a)
+            if own >= 0 {
+                into.paramCalls.add(own)
+            }
             // A value of a type marked `@NoSuspend` never parks (34.1).
             if not param and (types.marksOf(callee.ty) & NO_SUSPEND) == 0 {
                 into.valueCalls.add(callee.ty)
@@ -659,15 +688,17 @@ internal class LockPass(internal ck: Checker) {
                             why = viaWhy(l)
                         }
                     }
-                    for called in f.valueCalls {
-                        if why == null {
-                            var j = 0
-                            while j < parkTypes.count {
-                                if mayBe(called, parkTypes[j], 0) {
-                                    why = viaWhy(parkNodes[j])
-                                    break
+                    for types in [f.valueCalls, f.givenCalls] {
+                        for called in types {
+                            if why == null {
+                                var j = 0
+                                while j < parkTypes.count {
+                                    if mayBe(called, parkTypes[j], 0) {
+                                        why = viaWhy(parkNodes[j])
+                                        break
+                                    }
+                                    j += 1
                                 }
-                                j += 1
                             }
                         }
                     }
@@ -744,11 +775,24 @@ internal class LockPass(internal ck: Checker) {
         return out.join(" → ")
     }
 
+    // The marks `f` is held to, as written.
+    fun marksText(held: List<(String, Map<Int, Int>)>, f: Int): String {
+        var out: List<String> = []
+        for (mark, of) in held {
+            if of[f] != null {
+                out.add("@$mark")
+            }
+        }
+        return out.join(" ")
+    }
+
+    fun heldMarks(): List<(String, Map<Int, Int>)> = ["NoSuspend", "NoAlloc", "NoFail"].map { (it, markedBy(program, it)) }
+
     // What each function called `name` (`f`, `Type.f` or the end of a
     // qualified name) may do, with the call path of each effect (chapter
     // 18.2): park, take the locks of other classes, hold its own object's
     // lock.
-    fun effectsReport(name: String): String {
+    fun effectsReport(name: String): EffectsReport {
         var asked: List<Int> = []
         var f = 0
         while f < program.funcs.count {
@@ -760,36 +804,33 @@ internal class LockPass(internal ck: Checker) {
         }
         let marks = Marks(self)
         marks.of(asked)
-        var out = StringBuilder()
-        var any = false
+        let held = heldMarks()
+        let out = EffectsReport(false, name)
         for f in asked {
             if ck.bodies[f] != null {
-                any = true
-                out.append("${program.funcs[f].name}\n")
-                if marks.marked[f] != null {
-                    out.append("  @NoSuspend\n")
-                }
+                let one = EffectsListed(f, program.funcs[f].name, marksText(held, f), true)
                 let own = lockOf(f)
                 if own >= 0 {
-                    out.append("  holds the lock of `${className(own)}`\n")
+                    one.before.add("holds the lock of `${className(own)}`")
                 }
-                out.append("  ${marks.line(f)}\n")
+                one.before.add(marks.line(f))
                 let taken = takes[f]
                 if taken != null {
                     for adt in taken.keys.sorted() {
                         if adt != own {
-                            out.append("  takes the lock of `${className(adt)}`: ${takePath(f, adt)}\n")
+                            one.after.add("takes the lock of `${className(adt)}`: ${takePath(f, adt)}")
                         }
                     }
                 }
+                out.of.add(one)
             }
         }
-        return if any then out.build() else "no function with a body is called `$name`\n"
+        return out
     }
 
     // One line for each function of the project that has a mark or takes a
     // function (34.6).
-    fun projectEffects(): String {
+    fun projectEffects(): EffectsReport {
         var asked: List<Int> = []
         var f = 0
         while f < program.funcs.count {
@@ -803,26 +844,28 @@ internal class LockPass(internal ck: Checker) {
         }
         let marks = Marks(self)
         marks.of(asked)
-        var out = StringBuilder()
+        let held = heldMarks()
+        let out = EffectsReport(true, "")
         for g in asked {
             let def = program.funcs[g]
-            let marked = marks.marked[g] != null
+            let mine = marksText(held, g)
             let body = ck.bodies[g] != null
             var takes = false
             for p in def.params {
                 takes = takes or types.isFunction(types.inner(p.ty) ?? p.ty)
             }
-            if not marked and not (takes and body) {
+            if mine == "" and not (takes and body) {
                 continue
             }
-            // A trait's method without a body: a duty of what implements it.
-            let does = if body then marks.line(g) else ""
-            let mark = if marked then "@NoSuspend" else ""
-            let sep = if mark == "" or does == "" then "" else ", "
-            out.append("${def.name}: $mark$sep$does\n")
+            let one = EffectsListed(g, def.name, mine, body)
+            // The path is for the report of one name. A trait's method
+            // without a body: a duty of what implements it.
+            if body {
+                one.before.add(marks.line(g).split(": ")[0])
+            }
+            out.of.add(one)
         }
-        let text = out.build()
-        return if text != "" then text else "no function of this project has a mark or takes a function\n"
+        return out
     }
 
     // `fetch → Connection.read → \`sleep\``: how `n` comes to park.
@@ -900,6 +943,18 @@ internal class LockPass(internal ck: Checker) {
         parked = BodyError(file, start, "$who and $what may park$shownPath", help = help)
     }
 
+    // A function value of the type `called` runs here.
+    fun valueRuns(held: List<Held>, start: Int, called: Type, what: String) {
+        var i = 0
+        while i < lambdaNodes.count {
+            if mayBe(called, lambdaTypes[i], 0) and anyPark[lambdaNodes[i]] != null {
+                park(held, start, what, parkPath(lambdaNodes[i], false))
+                break
+            }
+            i += 1
+        }
+    }
+
     fun edge(held: List<Held>, to: Int, start: Int, how: String) {
         for h in held {
             edges.add(Edge(h.adt, to, file, start, "${program.funcs[func].name} holds ${className(h.adt)} and $how"))
@@ -934,15 +989,24 @@ internal class LockPass(internal ck: Checker) {
         }
         if k == E_AWAIT {
             park(held, start, "`await`", null)
-        } else if k == E_BUILTIN and x.a == BI_WAIT_UNTIL {
-            // Gives back the lock of its own object only.
-            var others: List<Held> = []
-            for h in held {
-                if h.recv != R_SELF {
-                    others.add(h)
+        } else if k == E_BUILTIN {
+            if x.a == BI_WAIT_UNTIL {
+                // Gives back the lock of its own object only.
+                var others: List<Held> = []
+                for h in held {
+                    if h.recv != R_SELF {
+                        others.add(h)
+                    }
+                }
+                park(others, start, "`waitUntil`", null)
+            }
+            for a in x.items {
+                for v in places.valuesOf(a) {
+                    if v.param < 0 {
+                        valueRuns(held, start, v.ty, "a function value")
+                    }
                 }
             }
-            park(others, start, "`waitUntil`", null)
         } else if k == E_CALL {
             let f = x.a
             let r = recv(body, x.b)
@@ -952,7 +1016,8 @@ internal class LockPass(internal ck: Checker) {
                 locked(x, start, held)
                 return
             }
-            for g in targets(f, body, x.b, body.direct.contains(e)) {
+            let to = targets(f, body, x.b, body.direct.contains(e))
+            for g in to {
                 let gname = program.funcs[g].name
                 let adt = lockOf(g)
                 if adt >= 0 and not heldHere {
@@ -973,6 +1038,14 @@ internal class LockPass(internal ck: Checker) {
             }
             if preludeCall(f) {
                 park(held, start, "`$name`", null)
+            }
+            // A function value given to what calls it.
+            if held.count > 0 {
+                for h in places.given(x, to) {
+                    if h.given.param < 0 and self.mayCall(h) {
+                        valueRuns(held, start, h.given.ty, "a function value given to `$name`")
+                    }
+                }
             }
             // A lambda given to a method that holds a lock runs under it.
             let adt = lockOf(f)
@@ -1002,14 +1075,7 @@ internal class LockPass(internal ck: Checker) {
             let callee = body.exprs[x.a]
             let param = callee.kind == E_LOCAL and walkParams[callee.a] != null
             if not param and (types.marksOf(callee.ty) & NO_SUSPEND) == 0 {
-                var i = 0
-                while i < lambdaNodes.count {
-                    if mayBe(callee.ty, lambdaTypes[i], 0) and anyPark[lambdaNodes[i]] != null {
-                        park(held, start, "a function value", parkPath(lambdaNodes[i], false))
-                        break
-                    }
-                    i += 1
-                }
+                valueRuns(held, start, callee.ty, "a function value")
             }
         } else if k == E_FIELD {
             let adt = lockedClass(body.exprs[x.a].ty)
@@ -1256,6 +1322,8 @@ internal class LockPass(internal ck: Checker) {
                 }
                 let own = Facts()
                 params = paramLike(b)
+                places = Places(program, f, b)
+                places.read()
                 collect(f, b, b.root, own)
                 for e in b.exprs {
                     noteInsts(e.ty)
@@ -1310,6 +1378,7 @@ internal class LockPass(internal ck: Checker) {
         for t in program.traits {
             anything[t.selfParam] = true
         }
+        self.findCalled()
         let factsKey = if incr != null then self.factsFingerprint() else ""
         let priorSolved = if incr != null then incr.priorSolved else null
         if priorSolved != null and priorSolved.facts == factsKey {
@@ -1346,6 +1415,8 @@ internal class LockPass(internal ck: Checker) {
                 body = b
                 file = fileOf(f)
                 walkParams = paramLike(b)
+                places = Places(program, f, b)
+                places.read()
                 parked = null
                 badLocked = null
                 underFunc = -1
@@ -1434,7 +1505,7 @@ extend LockPass {
         }
         reachSeen[n] = true
         let fs = facts[n] ?? return true
-        if fs.parks != null or fs.selfWait or fs.valueCalls.count > 0 {
+        if fs.parks != null or fs.selfWait or fs.valueCalls.count > 0 or fs.givenCalls.count > 0 {
             return true
         }
         for c in fs.calls {
@@ -1520,6 +1591,12 @@ extend LockPass {
             }
             for t in x.valueCalls {
                 out.append(" v${t.id}/${t.kind}")
+            }
+            for k in x.paramCalls {
+                out.append(" m$k")
+            }
+            for h in x.hands {
+                out.append(" h${h.to.join(",")}:${h.at}:${h.given.param}:${h.given.ty.id}/${h.given.ty.kind}")
             }
             for t in x.takes {
                 out.append(" t$t")

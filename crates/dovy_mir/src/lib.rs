@@ -14,8 +14,10 @@
 //! place is a local, or memory reached through a pointer held in a local,
 //! plus a byte offset.
 
+pub mod counts;
 pub mod effects;
 pub mod lower;
+pub mod moved;
 pub mod opt;
 pub mod reach;
 pub mod vector;
@@ -23,7 +25,7 @@ pub mod verify;
 
 use std::fmt;
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FuncId(pub u32);
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -608,10 +610,11 @@ pub struct Function {
     /// `@Hot`: what the optimizer leaves in its loops is a `perf-hot-loop`
     /// warning (chapter 27.4).
     pub hot: bool,
-    /// `@NoAlloc` and `@NoFail` (chapter 11.6): proved by
-    /// [`effects::check`] once the program is lowered.
-    pub no_alloc: bool,
-    pub no_fail: bool,
+    /// `@NoAlloc` and `@NoFail` (chapter 34), with what their proof needs:
+    /// [`effects::check`] reads it once the program is lowered, and
+    /// nothing after.
+    #[serde(skip)]
+    pub marks: effects::Marks,
     /// Pointer temporaries that address one class field, with whether the
     /// field is `let`: such a field is written only while its instance is
     /// built, so no write to a `var` field reaches it. The release backend

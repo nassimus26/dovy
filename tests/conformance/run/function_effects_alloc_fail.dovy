@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoAlloc` and `@NoFail` in function types and on methods (34.2 to
+// 34.4): what is proved, and that a mark changes nothing in what runs.
+
+class Player(pub let mix: @NoAlloc @NoFail (Int) -> Int) {
+    @NoAlloc
+    @NoFail
+    pub fun run(x: Int): Int = mix(x)
+}
+
+trait Sink {
+    @NoAlloc
+    @NoFail
+    fun put(x: Int): Int
+
+    fun other(x: Int): Int
+}
+
+class Adds(let by: Int) : Sink {
+    fun put(x: Int): Int = x.wrappingAdd(by)
+
+    fun other(x: Int): Int = x.wrappingMul(by)
+}
+
+// The mark of `put` answers, and every `other` of the program is free.
+@NoAlloc
+@NoFail
+fun through(s: any Sink): Int = s.put(1).wrappingAdd(s.other(2))
+
+open class Shape(pub let n: Int) {
+    @NoFail
+    pub open fun area(): Int = 1
+
+    pub open fun sides(): Int = 0
+}
+
+class Square(n: Int) : Shape(n) {
+    pub override fun area(): Int = n.wrappingMul(n)
+
+    pub override fun sides(): Int = 4
+}
+
+@NoAlloc
+@NoFail
+fun shape(s: Shape): Int = s.area().wrappingAdd(s.sides())
+
+fun each(n: Int, f: (Int) -> Int): Int = f(n)
+
+fun twice(n: Int, f: (Int) -> Int): Int = each(n) { f(it) }
+
+// Through two functions and the lambda that captures `f`.
+@NoFail
+fun nested(): Int = twice(1) { it.wrappingAdd(1) }
+
+@NoAlloc
+@NoFail
+fun named(): Int {
+    let f: (Int) -> Int = { it.wrappingAdd(5) }
+    return each(1, f)
+}
+
+// The mark is dropped, and what has it still counts for nothing.
+@NoAlloc
+@NoFail
+fun given(f: @NoAlloc @NoFail (Int) -> Int): Int {
+    let g: (Int) -> Int = f
+    return each(1, f).wrappingAdd(each(2, g))
+}
+
+@NoAlloc
+@NoFail
+fun maybe(f: (@NoAlloc @NoFail (Int) -> Int)?): Int {
+    let g = f ?? return 0
+    return g(6)
+}
+
+@NoFail
+fun feed(s: any Gate): Int = s.pass(9)
+
+trait Gate {
+    @NoFail
+    fun pass(x: Int): Int
+}
+
+fun half(x: Int): Int = x / 2
+
+type Quick = @NoAlloc @NoFail (Int) -> Int
+
+fun main() {
+    print(Player { it.wrappingMul(3) }.run(4))
+    print(through(Adds(2)))
+    print(shape(Square(3)))
+    print(nested())
+    print(named())
+    print(given(half))
+    print(maybe(null) + maybe { it })
+    print(feed { it.wrappingSub(1) })
+    let quick: Quick = half
+    let both: @NoSuspend @NoFail shared (Int) -> Int = { it }
+    print([10, 20].map(quick).sum() + both(1))
+}

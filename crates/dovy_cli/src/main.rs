@@ -143,6 +143,11 @@ enum Command {
         /// there with a breakpoint on `dovy_replay_reached`.
         #[arg(long, value_name = "N")]
         until: Option<u64>,
+        /// The `@Hidden` settings of the recorded run, of which the
+        /// recording holds only digests: a line `NAME=value` for each, or
+        /// `NAME=@PATH` for the content of a file.
+        #[arg(long, value_name = "FILE")]
+        secrets: Option<PathBuf>,
         /// The key of an encrypted recording, as `dovy run --record` was
         /// given it.
         #[arg(long, value_name = "FILE")]
@@ -201,6 +206,10 @@ enum Command {
         /// in the functions of this name, or in all of them.
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
         facts: Option<String>,
+        /// With `--costs`, the reference counts and the copies of large
+        /// values this compiler leaves.
+        #[arg(long, requires = "costs")]
+        counts: bool,
         /// Print the names of Python modules the program uses through `dyn`,
         /// and where their types would come from (chapter 15.3).
         #[arg(long)]
@@ -768,9 +777,9 @@ fn command(cli: Cli) -> ExitCode {
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
-        Command::Replay { file, until, record_key, build: args } => {
+        Command::Replay { file, until, secrets, record_key, build: args } => {
             KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
-            let code = replay::replay(&file, args, until, record_key.as_deref());
+            let code = replay::replay(&file, args, until, record_key.as_deref(), secrets.as_deref());
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
@@ -786,6 +795,7 @@ fn command(cli: Cli) -> ExitCode {
             costs,
             deep,
             facts,
+            counts,
             python_types,
             json,
         } => {
@@ -795,7 +805,7 @@ fn command(cli: Cli) -> ExitCode {
                 chosen,
                 watch,
                 effects.as_deref(),
-                costs.as_deref().map(|c| (c, deep)),
+                costs.as_deref().map(|c| (c, deep, counts)),
                 facts.as_deref(),
                 python_types,
                 json,
@@ -1703,6 +1713,7 @@ fn check_and_lower(
         }
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
         // program.
+        dovy_hir::effects::complete_report(|asked, paths| dovy_mir::effects::says(&program, asked, paths));
         let breaches = dovy_mir::effects::check(&program, dovy_hir::facts::bare_main());
         if breaches.is_empty() {
             // Files, the network and other programs (chapter 23.8).
@@ -1943,7 +1954,7 @@ fn check(
     (group, package, jobs, member): (Option<&str>, Option<&str>, Option<usize>, Option<&Path>),
     watching: bool,
     effects: Option<&str>,
-    costs: Option<(&str, bool)>,
+    costs: Option<(&str, bool, bool)>,
     facts: Option<&str>,
     python_types: bool,
     json: bool,
@@ -1958,8 +1969,8 @@ fn check(
         if let Some(name) = effects {
             dovy_hir::effects::request_report(name);
         }
-        if let Some((name, deep)) = costs {
-            dovy_hir::costs_report::request_report(name, deep);
+        if let Some((name, deep, counts)) = costs {
+            dovy_hir::costs_report::request_report(name, deep, counts);
         }
         if let Some(name) = facts {
             dovy_hir::facts_report::request_report(name);
@@ -1979,10 +1990,15 @@ fn check(
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");
         }
-        let (unit, _) = checked?;
-        if let Some(text) =
-            dovy_hir::costs_report::take_report(|f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()))
-        {
+        let (unit, program) = checked?;
+        let source = |file: usize, line: usize| {
+            let text = unit.files.get(file).map_or(dovy_hir::PRELUDE, |f| f.text.as_str());
+            dovy_hir::costs_report::cut(text.lines().nth(line.wrapping_sub(1)).unwrap_or("").trim())
+        };
+        if let Some(text) = dovy_hir::costs_report::take_report(
+            |f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()),
+            |name, file, line| dovy_mir::counts::report(&program, name, file, line, |l| source(file, l)),
+        ) {
             print!("{text}");
         }
         let named: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();

@@ -1,0 +1,414 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The last use of a variable moves its reference (spec chapter 10.15;
+// crates/dovy_mir/src/moved.rs).
+//
+// `moves` cancels a retain with the release that follows it in the same
+// block. Here the two may be in different blocks, as when a variable is
+// stored in one branch of an `if`, or returned before the end of its
+// block: where nothing reads the variable after its value was copied to a
+// new owner, on any path, the copy takes the reference with it. The
+// variable is emptied instead of its reference being counted again, so
+// whatever path releases it later releases nothing.
+
+const RETAIN_ONE = "dovy_rt_retain"
+const RETAIN_TEXT = "dovy_rt_retain_str"
+const RELEASE_ONE = "dovy_rt_release"
+const RELEASE_TEXT = "dovy_rt_release_str"
+
+pub fun lastUses(program: Program, f: Function) {
+    let counts = f.blocks.any { b -> b.stmts.any { retainedBy(it.kind) != null } }
+    if not counts {
+        return
+    }
+    let seen = seenIn(f)
+    var b = 0
+    while b < f.blocks.count {
+        let block = f.blocks[b]
+        var i = 0
+        while i < block.stmts.count {
+            if movesAt(program, f, seen, b, i) {
+                continue
+            }
+            i += 1
+        }
+        b += 1
+    }
+}
+
+// Whether the retain at statement `i` of block `b`, if it is one, became
+// a move.
+fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bool {
+    let block = f.blocks[b]
+    let place = retainedBy(block.stmts[i].kind) ?? return false
+    let l = place.local
+    if place.deref or not seen.owns.contains(place) or seen.addressed.contains(l) or f.params.contains(l) or f.retLocal == l or f.exn == l or not holdsOne(program, f, place) {
+        return false
+    }
+    let k = copiedAt(block, i, place)
+    if k < 0 or isReadAgain(f, seen, b, k + 1, place) {
+        return false
+    }
+    for a in aliasesOf(f, l, b, k) {
+        if readAfter(f, seen, b, k + 1, a, null) != null {
+            return false
+        }
+    }
+    let empty = Stmt.Assign(place, Rvalue.Use(Operand.Const(Const.Int(0, MTy.Ptr))))
+    block.stmts.insert(k + 1, Statement(empty, block.stmts[k].loc, null))
+    block.stmts.removeAt(i)
+    return true
+}
+
+// Whether what `place` names is read again from there on, noting where
+// for the error of `@NoCount`.
+fun isReadAgain(f: Function, seen: SeenLocals, b: Int, i: Int, place: Place): Bool {
+    let read = readAfter(f, seen, b, i, place.local, place)
+    let kept = f.kept[place.local]
+    if kept != null {
+        f.kept[place.local] = Kept(kept.text, read)
+    }
+    return read != null
+}
+
+// The place a statement retains.
+fun retainedBy(s: Stmt): Place? = countedBy(s, RETAIN_ONE, RETAIN_TEXT)
+
+// The place a statement releases.
+fun releasedBy(s: Stmt): Place? = countedBy(s, RELEASE_ONE, RELEASE_TEXT)
+
+fun countedBy(s: Stmt, one: String, text: String): Place? = match s {
+    Stmt.Call(dest, Callee.Runtime(symbol), args) if dest == null and args.count == 1 and (symbol == one or symbol == text) -> match args[0] {
+        Operand.Copy(p) -> p
+        else            -> null
+    }
+    else -> null
+}
+
+// What is known of the locals of a function as a whole.
+class SeenLocals {
+    // The places released somewhere: their locals own what they hold.
+    internal var owns: List<Place> = []
+    // The locals whose address is kept in another.
+    internal var addressed: Set<Int> = Set()
+    // The locals that are only ever set and released.
+    internal var dying: Set<Int> = Set()
+}
+
+fun seenIn(f: Function): SeenLocals {
+    let seen = SeenLocals()
+    var read: Set<Int> = Set()
+    for p in f.params {
+        read.add(p)
+    }
+    let ret = f.retLocal
+    if ret != null {
+        read.add(ret)
+    }
+    let exn = f.exn
+    if exn != null {
+        read.add(exn)
+    }
+    var letGo: Set<Int> = Set()
+    for b in f.blocks {
+        for s in b.stmts {
+            let p = releasedBy(s.kind)
+            if p != null {
+                seen.owns.add(p)
+                if p.deref {
+                    read.add(p.local)
+                } else {
+                    letGo.add(p.local)
+                }
+                continue
+            }
+            match s.kind {
+                Stmt.Assign(_, rv) -> {
+                    for o in operandsOf(rv) {
+                        match o {
+                            Operand.Addr(q) -> {
+                                if not q.deref {
+                                    seen.addressed.add(q.local)
+                                }
+                            }
+                            else            -> {}
+                        }
+                    }
+                }
+                else               -> {}
+            }
+            for l in readBy(s.kind) {
+                read.add(l)
+            }
+        }
+        let l = readByEnd(b.term)
+        if l >= 0 {
+            read.add(l)
+        }
+    }
+    for l in letGo {
+        if not read.contains(l) {
+            seen.dying.add(l)
+        }
+    }
+    return seen
+}
+
+fun operandsOf(rv: Rvalue): List<Operand> = match rv {
+    Rvalue.Use(o)             -> [o]
+    Rvalue.Splat(o)           -> [o]
+    Rvalue.Un(_, _, o, _)     -> [o]
+    Rvalue.Cast(_, _, o, _)   -> [o]
+    Rvalue.Bin(_, _, a, b, _) -> [a, b]
+    Rvalue.Offset(a, b, _)    -> [a, b]
+    Rvalue.Fma(_, a, b, c)    -> [a, b, c]
+    Rvalue.Select(_, a, b, c) -> [a, b, c]
+}
+
+// The local an operand reads, or -1.
+internal fun operandLocal(o: Operand): Int = match o {
+    Operand.Copy(p)  -> p.local
+    Operand.Addr(p)  -> p.local
+    Operand.Const(_) -> -1
+}
+
+// The local the end of a block reads, or -1.
+fun readByEnd(t: Terminator): Int = match t {
+    Terminator.Branch(cond, _, _) -> operandLocal(cond)
+    Terminator.Fail(message, _)   -> operandLocal(message)
+    else                          -> -1
+}
+
+// The locals a statement reads: those it only sets are not among them.
+fun readBy(s: Stmt): List<Int> {
+    var out: List<Int> = []
+    match s {
+        Stmt.Assign(dst, rv)          -> {
+            if dst.deref {
+                out.add(dst.local)
+            }
+            for o in operandsOf(rv) {
+                out.add(operandLocal(o))
+            }
+        }
+        Stmt.Copy(dst, src)           -> {
+            if dst.deref {
+                out.add(dst.local)
+            }
+            out.add(src.local)
+        }
+        Stmt.Call(dest, callee, args) -> {
+            if dest != null and dest.deref {
+                out.add(dest.local)
+            }
+            match callee {
+                Callee.Indirect(p)      -> out.add(p.local)
+                Callee.IndirectC(p)     -> out.add(p.local)
+                Callee.ForeignPtr(_, p) -> out.add(p.local)
+                else                    -> {}
+            }
+            for a in args {
+                out.add(operandLocal(a))
+            }
+        }
+    }
+    return out.filter { it >= 0 }
+}
+
+// What a statement sets, or null.
+internal fun setBy(s: Stmt): Place? = match s {
+    Stmt.Assign(dst, _)   -> dst
+    Stmt.Copy(dst, _)     -> dst
+    Stmt.Call(dest, _, _) -> dest
+}
+
+// Whether the reference at `place` is the only one its local holds.
+fun holdsOne(program: Program, f: Function, place: Place): Bool = match f.locals[place.local] {
+    MTy.Ptr         -> place.offset == 0
+    MTy.Agg(layout) -> {
+        let refs = program.layouts[layout].refs
+        refs.count == 1 and refs[0].offset == place.offset and refs[0].guards.isEmpty
+    }
+    else            -> false
+}
+
+// The statement of the block that copies what the local of `place` holds,
+// retained at `i`, to its new owner, when nothing before it can fail or
+// touches the local; -1 otherwise.
+fun copiedAt(block: Block, i: Int, place: Place): Int {
+    let l = place.local
+    var k = i + 1
+    while k < block.stmts.count {
+        let s = block.stmts[k]
+        if s.unwind != null {
+            return -1
+        }
+        let whole = match s.kind {
+            Stmt.Assign(dst, Rvalue.Use(Operand.Copy(src))) -> dst.local != l and wholeOf(src, place)
+            Stmt.Copy(dst, src)                             -> dst.local != l and wholeOf(src, place)
+            else                                            -> false
+        }
+        if whole {
+            return k
+        }
+        let set = setBy(s.kind)
+        if (set != null and set.local == l) or readBy(s.kind).contains(l) {
+            return -1
+        }
+        k += 1
+    }
+    return -1
+}
+
+fun isAggregate(t: MTy): Bool = match t {
+    MTy.Agg(_) -> true
+    else       -> false
+}
+
+fun wholeOf(src: Place, place: Place): Bool = not src.deref and src.local == place.local and src.offset == 0 and (isAggregate(src.ty) or src == place)
+
+// The locals that may point to what `l` holds without a reference of
+// their own: copied from it, or read through it. The copy at `(bi, ki)` is
+// the new owner.
+fun aliasesOf(f: Function, l: Int, bi: Int, ki: Int): Set<Int> {
+    var edges: Map<Int, List<Int>> = [:]
+    var b = 0
+    for block in f.blocks {
+        var k = 0
+        for s in block.stmts {
+            var from: List<Int> = []
+            var to = -1
+            var read: Place? = null
+            match s.kind {
+                Stmt.Assign(dst, rv) -> {
+                    if not dst.deref and (dst.ty == MTy.Ptr or isAggregate(dst.ty)) {
+                        to = dst.local
+                        from = operandsOf(rv).map { operandLocal(it) }
+                        match rv {
+                            Rvalue.Use(Operand.Copy(src)) -> {
+                                read = src
+                            }
+                            else                          -> {}
+                        }
+                    }
+                }
+                Stmt.Copy(dst, src)  -> {
+                    if not dst.deref {
+                        to = dst.local
+                        from = [src.local]
+                        read = src
+                    }
+                }
+                else                 -> {}
+            }
+            // A copy counted just before has a reference of its own.
+            if to >= 0 and not (b == bi and k == ki) and not (k > 0 and countedFor(block.stmts[k - 1].kind, read)) {
+                for x in from {
+                    if x >= 0 {
+                        var all = edges[x] ?? []
+                        all.add(to)
+                        edges[x] = all
+                    }
+                }
+            }
+            k += 1
+        }
+        b += 1
+    }
+    var out: Set<Int> = Set()
+    var queue = [l]
+    while true {
+        let x = queue.removeLast() ?? break
+        for d in edges[x] ?? [] {
+            if d != l and out.add(d) {
+                queue.add(d)
+            }
+        }
+    }
+    return out
+}
+
+// Whether the statement `before` a copy of `read` retains what it copies.
+fun countedFor(before: Stmt, read: Place?): Bool {
+    let src = read ?? return false
+    let p = retainedBy(before) ?? return false
+    return p.deref == src.deref and p.local == src.local and p.offset >= src.offset and (isAggregate(src.ty) or p.offset == src.offset)
+}
+
+// Where `l` may be read from statement `at` of block `from` on before it
+// is set again. With `own`, letting go of what is there does not count, nor
+// does moving it to a local that only does that: both do nothing once it
+// is empty.
+fun readAfter(f: Function, seen: SeenLocals, from: Int, at: Int, l: Int, own: Place?): Loc? {
+    let whole = f.locals[l]
+    var queue = [(from, at)]
+    var entered: Set<Int> = Set()
+    while true {
+        let (b, start) = queue.removeLast() ?? break
+        let block = f.blocks[b]
+        var k = start
+        var ended = false
+        while k < block.stmts.count {
+            let s = block.stmts[k]
+            if not (own != null and letsGo(s.kind, seen, l, own)) and readBy(s.kind).contains(l) {
+                return s.loc
+            }
+            let h = s.unwind
+            if h != null and entered.add(h) {
+                queue.add((h, 0))
+            }
+            let set = setBy(s.kind)
+            if set != null and not set.deref and set.local == l and set.offset == 0 and set.ty == whole {
+                ended = true
+                break
+            }
+            k += 1
+        }
+        if ended {
+            continue
+        }
+        let h = block.unwind
+        if h != null and entered.add(h) {
+            queue.add((h, 0))
+        }
+        if readByEnd(block.term) == l {
+            return block.termLoc
+        }
+        match block.term {
+            Terminator.Goto(t)            -> {
+                if entered.add(t) {
+                    queue.add((t, 0))
+                }
+            }
+            Terminator.Branch(_, yes, no) -> {
+                if entered.add(yes) {
+                    queue.add((yes, 0))
+                }
+                if entered.add(no) {
+                    queue.add((no, 0))
+                }
+            }
+            Terminator.Return             -> {
+                if f.retLocal == l {
+                    return block.termLoc
+                }
+            }
+            else                          -> {}
+        }
+    }
+    return null
+}
+
+// Whether a statement only lets go of `own`, held by `l`, or moves it to a
+// local that only does that.
+fun letsGo(s: Stmt, seen: SeenLocals, l: Int, own: Place): Bool {
+    if releasedBy(s) == own {
+        return true
+    }
+    return match s {
+        Stmt.Assign(dst, Rvalue.Use(Operand.Copy(src))) -> not dst.deref and not src.deref and src.local == l and seen.dying.contains(dst.local)
+        Stmt.Copy(dst, src)                             -> not dst.deref and not src.deref and src.local == l and seen.dying.contains(dst.local)
+        else                                            -> false
+    }
+}

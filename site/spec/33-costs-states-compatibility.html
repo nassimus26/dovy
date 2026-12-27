@@ -136,7 +136,7 @@
 <p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>dovy check --costs</code> and recorded runs work today; the rest is designed and not built yet.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
-<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), which are built in both compilers but for <code>--secrets</code> and <code>@Secret</code>.</p>
+<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, and recorded runs (33.4), which are built in both compilers.</p>
 <p>It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: <code>@NoCopy</code> (33.1) and <code>@Live</code> (33.2). No syntax is added.</p>
 </details>
 <div class="table"><table>
@@ -169,7 +169,7 @@
 <tr><td>Copy of a buffer</td><td>A change to a collection or a string whose buffer something else holds (<a href="10-memory.html#103-copies">10.3</a>, <a href="28-collections-and-streams.html#281-principles">28.1</a>)</td></tr>
 <tr><td>Copy of a large value *(informative)*</td><td>A value of more than 64 bytes that is assigned, passed or returned where the compiler does not avoid the copy (10.3)</td></tr>
 <tr><td>Box</td><td>A value converted to <code>any Trait</code> (<a href="02-types.html#214-traits">2.14</a>) or to <code>dyn</code> (<a href="02-types.html#215-the-dyn-type-locked-as-a-feature">2.15</a>)</td></tr>
-<tr><td>Count *(informative)*</td><td>A reference count raised or lowered, with whether it is atomic, after the compiler's own cancelling (10.4)</td></tr>
+<tr><td>Count *(informative)*</td><td>A reference count raised or lowered, after the compiler's own cancelling (10.4)</td></tr>
 <tr><td>Dynamic call</td><td>A call through <code>any Trait</code>, <code>dyn</code>, an <code>open</code> method or a function value</td></tr>
 <tr><td>Lock</td><td>An object lock or a collection's internal lock taken</td></tr>
 <tr><td>Park</td><td>A point where the fiber may park, as <code>@NoSuspend</code> counts them</td></tr>
@@ -259,7 +259,11 @@ append (store.dovy:12)
 <li><strong>Totals count places in the code, not runs.</strong> The total is the number of lines of each kind, <code>always</code> and <code>if</code>, outside loops, in the function's text, and names the loops that hold the others.<details class="more"><summary>Read more</summary>
 <p>Lines in the two branches of one <code>if</code> are both counted. It is not what a run pays: nothing is multiplied by the turns of a loop, and recursion gets no number.</p>
 </details></li>
-<li><strong>Not listed yet:</strong> checks, until the proofs of chapter 32 say which remain, and what <code>--counts</code> adds. A report never says that a function has no checks.</li>
+<li><strong><code>--costs --counts NAME</code></strong> adds what this compiler leaves of the two informative kinds, once it has lent and moved what it can (<a href="10-memory.html#1015-nocount-no-reference-counting-proved">10.15</a>): under the report of each function asked for, the lines that count a reference, with its name, those that let one go, and those that copy a value of more than 64 bytes.<details class="more"><summary>Read more</summary>
+<p>A generic function has one list for each way its instances differ. What only a failure runs is left out, and so is the code of a lambda, which is a function of its own.</p>
+<p>Whether a count is atomic is known only when the program runs: it is for an object that several fibers hold.</p>
+</details></li>
+<li><strong>Not listed yet:</strong> checks, until the proofs of chapter 32 say which remain. A report never says that a function has no checks.</li>
 <li>The report is produced from the checked program before any backend runs. What a backend removes afterwards is the business of <code>--explain</code>, and <code>--costs</code> never claims it.</li>
 </ul>
 </details>
@@ -408,7 +412,8 @@ $ dovy replay app.dovytrace      # runs the same build again, the same way</code
 <ul>
 <li><code>dovy replay --until N</code> stops at operation N, so you can look at the program just before the failure.</li>
 <li><code>--record-limit SIZE</code> stops the recording at that size.</li>
-<li><strong>Keep a recording private.</strong> It can hold passwords or other data the program read. <code>--record-key my.key</code> encrypts it, and makes the key the first time; give <code>dovy replay</code> the same option.</li>
+<li>Settings marked <code>@Hidden</code> are not in the recording. <code>dovy replay --secrets FILE</code> gives them back, one <code>NAME=value</code> on each line.</li>
+<li><strong>Keep a recording private.</strong> It can still hold passwords or other data the program read. <code>--record-key my.key</code> encrypts it, and makes the key the first time; give <code>dovy replay</code> the same option.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <p>A failure that shows once in a thousand runs is found once and then run again at will, under the debugger. This is a tool: it changes no rule of the language and costs nothing in a run that is not recorded.</p>
@@ -488,18 +493,25 @@ unsafe fun cAbs(n: c.Int): c.Int</code></pre></div>
 </details></li>
 <li><strong>A replay that diverges says so.</strong> Each recorded operation carries its kind, its fiber, its object, and a digest of its arguments and of its result, so that two writes of the same length with different bytes are told apart.<details class="more"><summary>Read more</summary>
 <p>The result is the one the program is given, never where the runtime keeps it: no address enters a digest or a comparison, and an operation whose result the order fixes, as an atomic step's, is compared by its kind, its place and the outcome recorded with it.</p>
-<p>The digest is keyed, as for secrets below: the key is random, made for each recording and written to <code>FILE.key</code> beside it, readable by its owner only and never inside the recording, so that the digest of a redacted value cannot be checked against guesses without the key.</p>
+<p>The digest is keyed, as for secrets below: the key is random, made for each recording and written to <code>FILE.key</code> beside it, readable by its owner only and never inside the recording, so that the digest of a hidden setting cannot be checked against guesses without the key.</p>
 <p>That is all the key protects: the inputs, outputs and behaviour a recording holds can still tell a secret. A replay needs the key and stops at the start without it.</p>
 <p>The recording holds the digest of a fixed text under its key, so a key that is not the recording's is told apart from a divergence and refused at the start, by name. An object is named by its number in the recording, not by its bytes or its address.</p>
 <p>A replay whose next operation or result differs stops with "diverged at operation N", which means a different build or an unsupported operation that was missed.</p>
 <p>The recording names its build, and <code>dovy replay</code> refuses another one; a program built for recording is another build than the same sources built for an ordinary run.</p>
 </details></li>
-<li><strong>Secrets.</strong> A replay never performs a real operation, not even to read a secret again.<details class="more"><summary>Read more</summary>
-<p>A design, to be built with <code>@Secret</code> itself: a field of a <code>@Secret</code> type (<a href="24-conveniences.html">24.2</a>) that the configuration loader fills is read outside the recording, which holds a keyed digest only; the replay takes the value from an offline provider, <code>dovy replay --secrets FILE</code>, checks the digest, and stops at the first use if none is given.</p>
-<p>That is the whole of what is redacted. A secret that enters as ordinary input, an environment variable read by hand or a password in the bytes of a request, is recorded as those bytes, before any type could mark it.</p>
-<p>So a recording is written readable by its owner only, is treated like a core file, and <code>--record-key FILE</code> encrypts it (below).</p>
-<p>The three files are apart and none stands for another: <code>FILE.key</code> checks digests, <code>--secrets FILE</code> gives the redacted values, <code>--record-key FILE</code> reads an encrypted recording.</p>
+<li><strong>Secrets.</strong> The settings of a configuration type marked <code>@Hidden</code> (<a href="24-conveniences.html#243-configuration">24.3</a>) are not in the recording, which holds a keyed digest of each.<details class="more"><summary>Read more</summary>
+<p>That covers each place the configuration reads them from: an environment variable, a file of the secrets directory, a <code>${env:...}</code> or <code>${file:...}</code> in a hidden setting, and the <code>.env</code> file, as a whole.</p>
+<p>A replay never performs a real operation, not even to read a secret again, so it takes them from a file:</p>
 </details></li>
+</ul>
+<p><code></code><code>bash dovy replay prog.dovytrace --secrets mine.txt </code><code></code></p>
+<p><code></code><code>text APP_DATABASE_PASSWORD=hunter2 /run/secrets/tls-key=@tls-key.pem </code><code></code></p>
+<p>Each line gives a variable or a file by the name the program read it under, then its value, or <code>@</code> and a file that holds it, beside this one. The replay checks each value against its digest.</p>
+<p>Without <code>--secrets</code> it runs up to the first secret, stops there and names it, so that is how to learn which ones a recording needs.</p>
+<p>That is the whole of what is left out. A secret that enters as ordinary input, an environment variable read by hand, a hidden setting written in a configuration file or on the command line, or a password in the bytes of a request, is recorded as those bytes.</p>
+<p>So a recording is written readable by its owner only, is treated like a core file, and <code>--record-key FILE</code> encrypts it (below).</p>
+<p>The three files are apart and none stands for another: <code>FILE.key</code> checks digests, <code>--secrets FILE</code> gives the hidden settings, <code>--record-key FILE</code> reads an encrypted recording.</p>
+<ul>
 <li><strong>Encryption.</strong> <code>dovy run --record --record-key my.key prog.dovy</code> encrypts the recording with the 32 bytes of <code>my.key</code>, and <code>dovy replay prog.dovytrace --record-key my.key</code> reads it.<details class="more"><summary>Read more</summary>
 <p>When there is no such file, <code>dovy run</code> makes it, with a new random key that its owner only can read; a file that is there is never written, so one key serves any number of recordings.</p>
 <p>The recording is encrypted part by part as it is written, with ChaCha20-Poly1305: nothing of it is on the disk in clear, a program that is killed leaves a recording that can be replayed up to there, and a recording that was changed, or a key that is not its own, is refused by name.</p>

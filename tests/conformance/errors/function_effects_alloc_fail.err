@@ -1,0 +1,92 @@
+error: `throughOther` is `@NoFail`, but may fail: throughOther → Adds.other → an integer overflow (function_effects_alloc_fail.dovy:23)
+  --> function_effects_alloc_fail.dovy:31:5
+   |
+31 | fun throughOther(s: any Sink): Int = s.other(1)
+   |     ^^^^^^^^^^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+error: `shape` is `@NoFail`, but may fail: shape → Square.sides → a division by zero or overflow (function_effects_alloc_fail.dovy:43)
+  --> function_effects_alloc_fail.dovy:47:5
+   |
+47 | fun shape(s: Shape): Int = s.area().wrappingAdd(s.sides())
+   |     ^^^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+error: `nested` is `@NoFail`, but may fail: nested → an integer overflow (function_effects_alloc_fail.dovy:56)
+  --> function_effects_alloc_fail.dovy:56:5
+   |
+56 | fun nested(): Int = twice(1) { it + 1 }
+   |     ^^^^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+error: `forwards` is `@NoFail`, but may fail: forwards → twice → a call through `f`, whose type is not `@NoFail` (function_effects_alloc_fail.dovy:53)
+  --> function_effects_alloc_fail.dovy:59:5
+   |
+59 | fun forwards(f: (Int) -> Int): Int = twice(1, f)
+   |     ^^^^^^^^
+   |
+help: write `@NoFail` before the function type of `f`, or remove it from `forwards`
+error: `handed` is `@NoFail`, but may fail: handed → a call through `g`, whose type is not `@NoFail` (function_effects_alloc_fail.dovy:65)
+  --> function_effects_alloc_fail.dovy:65:5
+   |
+65 | fun handed(): Int = hands { g -> g(1) }
+   |     ^^^^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+error: `Player.run` is `@NoAlloc`, but may allocate: Player.run → a call through `plain`, whose type is not `@NoAlloc` (function_effects_alloc_fail.dovy:10)
+  --> function_effects_alloc_fail.dovy:10:13
+   |
+10 |     pub fun run(x: Int): Int = plain(x)
+   |             ^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: `Adds.put` is `@NoFail` as `Sink.put` is, but may fail: Adds.put → an integer overflow (function_effects_alloc_fail.dovy:21)
+  --> function_effects_alloc_fail.dovy:21:9
+   |
+21 |     fun put(x: Int): Int = x + 1
+   |         ^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail` from `Sink.put`
+error: `Square.area` is `@NoFail` as `Shape.area` is, but may fail: Square.area → an integer overflow (function_effects_alloc_fail.dovy:41)
+  --> function_effects_alloc_fail.dovy:41:22
+   |
+41 |     pub override fun area(): Int = n * n
+   |                      ^^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail` from `Shape.area`
+error: this function is given as `@NoAlloc (Int) -> Int`, but may allocate: a new string (function_effects_alloc_fail.dovy:77)
+  --> function_effects_alloc_fail.dovy:77:39
+   |
+77 |     let text: @NoAlloc (Int) -> Int = { "$it".byteCount }
+   |                                       ^
+   |
+help: move what allocates out of it, or take `@NoAlloc` out of the type
+error: this function is given as `@NoFail (Int) -> Int`, but may fail: gain → an integer overflow (function_effects_alloc_fail.dovy:49)
+  --> function_effects_alloc_fail.dovy:78:25
+   |
+78 |     print(text(1) + use(gain) + use { it + 1 } + feed { [it].count })
+   |                         ^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or take `@NoFail` out of the type
+error: this function is given as `@NoFail (Int) -> Int`, but may fail: an integer overflow (function_effects_alloc_fail.dovy:78)
+  --> function_effects_alloc_fail.dovy:78:37
+   |
+78 |     print(text(1) + use(gain) + use { it + 1 } + feed { [it].count })
+   |                                     ^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or take `@NoFail` out of the type
+error: this function is given as `@NoAlloc (Int) -> Int`, but may allocate: a list's room growing (function_effects_alloc_fail.dovy:78)
+  --> function_effects_alloc_fail.dovy:78:55
+   |
+78 |     print(text(1) + use(gain) + use { it + 1 } + feed { [it].count })
+   |                                                       ^
+   |
+help: move what allocates out of it, or take `@NoAlloc` out of the type
+error: this function is given as `@NoAlloc @NoFail (Int) -> Int`, but may allocate: a list's room growing (function_effects_alloc_fail.dovy:79)
+  --> function_effects_alloc_fail.dovy:79:20
+   |
+79 |     let p = Player({ [it].count }, { it })
+   |                    ^
+   |
+help: move what allocates out of it, or take `@NoAlloc` out of the type
+error: could not compile `function_effects_alloc_fail`: 13 errors

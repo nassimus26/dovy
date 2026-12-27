@@ -697,6 +697,7 @@ impl FnLower<'_, '_> {
             operands.push(self.arg(v, m));
         }
         let dest = self.l.mty(ret).map(|t| self.temp(t));
+        self.know_value(fat, fty);
         self.push(crate::Stmt::Call { dest, callee: crate::Callee::Indirect(fat.field(0, MTy::Ptr)), args: operands });
         let r = self.result_of(dest);
         self.own(r, ret);
