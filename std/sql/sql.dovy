@@ -66,6 +66,8 @@ pub enum DbErrorKind {
     // admitted (29.4): the lease it ran under has a newer holder. Running
     // it again does not help.
     Fenced
+    // A transaction ran past its `timeout` and was rolled back.
+    TimedOut
 }
 
 pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
@@ -122,6 +124,19 @@ pub trait Driver {
     // "sqlite", "dovydb", "memory", or "sql" for any other.
     fun dialect(): String = "sql"
 
+    // Begin a transaction at `isolation` or a stronger level, and give
+    // the level it is known to have: `Default` when the driver cannot
+    // tell. A database that has no such level is an error, never a
+    // transaction at another: this one, of a driver that says nothing of
+    // its levels, starts only transactions at the database's own.
+    fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        if isolation != Isolation.Default {
+            return Err(DbError(DbErrorKind.Driver, "the driver of this database (`${dialect()}`) cannot start a transaction at `$isolation`: it has no `begin` that sets the level"))
+        }
+        execute("begin", [])?
+        return Ok(Isolation.Default)
+    }
+
     // Run `statements` in order and give what each did. A driver whose
     // protocol allows it sends them together and reads the answers after
     // (PostgreSQL's pipelining); this one runs them one by one, stopping
@@ -138,6 +153,24 @@ pub trait Driver {
         }
         return Ok(out)
     }
+}
+
+// The level as SQL writes it, `repeatable read`; "" for `Default`.
+pub fun levelText(isolation: Isolation): String = match isolation {
+    Isolation.Default -> ""
+    Isolation.ReadUncommitted -> "read uncommitted"
+    Isolation.ReadCommitted -> "read committed"
+    Isolation.RepeatableRead -> "repeatable read"
+    Isolation.Serializable -> "serializable"
+}
+
+// The place of a level among the others; an unknown one is below them all.
+fun rank(isolation: Isolation): Int = match isolation {
+    Isolation.Default -> 0
+    Isolation.ReadUncommitted -> 1
+    Isolation.ReadCommitted -> 2
+    Isolation.RepeatableRead -> 3
+    Isolation.Serializable -> 4
 }
 
 // Whether `text` gives rows: a `select`, `with`, `values`, `show` or
@@ -162,6 +195,26 @@ pub value Done(pub changed: Int, pub rows: Rows)
 // A migration: a name that orders it, and its SQL.
 pub value Migration(pub name: String, pub text: String)
 
+fun succeeded<R>(r: Result<R>): Bool = match r {
+    Ok(_) -> true
+    Err(_) -> false
+}
+
+// The end of a transaction that a failure or a cancellation leaves: it is
+// rolled back, or the next call on the connection would join it and commit
+// it. It is held with `let`, not `use`: the `close` of an object let go is
+// not interrupted by the cancellation it runs for.
+class Unsettled(db: Database, held: events.Held) : Closeable {
+    // Set once the transaction ends another way.
+    internal var settled = false
+
+    pub fun close() {
+        if not settled {
+            db.abandon(held)
+        }
+    }
+}
+
 // A database over a driver. With `replicas` (`sql.routed`), reads outside
 // a transaction and `readOnly` transactions go to a replica, everything
 // else to `driver`, the primary; a read within `stickiness` of a write
@@ -172,6 +225,11 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     var fencesReady = false
     // Inside a read-only transaction.
     var reading = false
+    // The level the open transaction is known to have.
+    var level = Isolation.Default
+    // Why the open transaction can only roll back: a method that joined it
+    // ran past its `timeout`, and part of its work is in it.
+    var expired: DbError? = null
     // The replica the open transaction runs on, or -1 for the primary.
     var onReplica = -1
     var nextReplica = 0
@@ -610,58 +668,79 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         if depth > 0 {
             return body()
         }
+        return begun(Isolation.Default, null, body)
+    }
+
+    // Run `body` in a transaction of its own, at `isolation`, and cancelled
+    // once `limit` has passed.
+    fun begun<R>(isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
+        onReplica = -1
+        expired = null
+        onCommit = []
+        onRollback = []
         if reading and replicas.count > 0 {
             onReplica = nextReplica % replicas.count
             nextReplica += 1
         }
-        let f = fencing.fence()
-        if f != null and not fencesReady {
-            current().execute("create table if not exists dovy_fences (name text primary key, token bigint not null)", [])?
-            fencesReady = true
-        }
-        current().execute("begin", [])?
-        if f != null {
-            match admitFence(f) {
-                Ok(_) -> {}
-                Err(e) -> {
-                    _ = current().execute("rollback", [])
-                    ended()
-                    return Err(e)
-                }
+        // A failure inside (a bug, a cancellation) rolls back too, then
+        // goes on failing. Events published inside wait for the commit
+        // (24.9).
+        let held = events.Held()
+        let end = Unsettled(self, held)
+        match started(isolation) {
+            Ok(l) -> { level = l }
+            Err(e) -> {
+                end.settled = true
+                ended()
+                return Err(e)
             }
         }
         depth = 1
-        // A failure inside (a bug, a timeout) rolls back too, then goes on
-        // failing: left open, the transaction would hold the failed work,
-        // and the next call on this connection would join it and commit it.
-        // Events published inside wait for the commit (24.9).
-        let held = events.Held()
-        let caught = catchFailure {
-            openTransaction.with(self) { events.holding(held) { withBeforeCommit(held, body) } }
+        let ran = openTransaction.with(self) {
+            events.holding(held) { within(limit) { withBeforeCommit(held, body) } }
         }
         depth = 0
-        let out = match caught {
-            Ok(r) -> r
-            Err(failure) -> {
-                reading = false
-                _ = current().execute("rollback", [])
-                ended()
-                events.dropHeld(held)
-                let hooks = onRollback
-                onCommit = []
-                onRollback = []
-                for h in hooks {
-                    h()
-                }
-                fail(failure.message)
-            }
+        let out = ran ?? Err(late(limit))
+        let doomed = expired
+        end.settled = true
+        if succeeded(out) and doomed != null {
+            _ = current().execute("rollback", [])
+            return settle(held, false, Err(doomed))
         }
         let closed = match out {
             Ok(_) -> current().execute("commit", [])
             Err(_) -> current().execute("rollback", [])
         }
+        let result = settle(held, succeeded(out) and closed.ok() != null, out)
+        // What `body` failed with says more than a rollback that failed
+        // after it: nothing is committed either way.
+        if succeeded(out) {
+            closed?
+        }
+        return result
+    }
+
+    // Begin at `isolation`, under the fence in context when there is one.
+    fun started(isolation: Isolation): Result<Isolation, DbError> {
+        let f = fencing.fence() ?? return current().begin(isolation)
+        if not fencesReady {
+            current().execute("create table if not exists dovy_fences (name text primary key, token bigint not null)", [])?
+            fencesReady = true
+        }
+        let l = current().begin(isolation)?
+        match admitFence(f) {
+            Ok(_) -> return Ok(l)
+            Err(e) -> {
+                _ = current().execute("rollback", [])
+                return Err(e)
+            }
+        }
+    }
+
+    // The transaction has ended: what waited for its outcome runs, outside
+    // it. Gives `out`.
+    fun settle<R>(held: events.Held, committed: Bool, out: Result<R>): Result<R> {
         ended()
-        let committed = out.ok() != null and closed.ok() != null
         let hooks = if committed { onCommit } else { onRollback }
         onCommit = []
         onRollback = []
@@ -673,8 +752,57 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         for h in hooks {
             h()
         }
-        closed?
         return out
+    }
+
+    // Roll back the transaction a failure or a cancellation left.
+    internal fun abandon(held: events.Held) {
+        depth = 0
+        reading = false
+        _ = current().execute("rollback", [])
+        let nothing: Result<Unit> = Ok(())
+        _ = settle(held, false, nothing)
+    }
+
+    // `body`, cancelled once `limit` has passed: then null. A body that
+    // meets no cancellation point is late all the same when it ends.
+    fun within<R>(limit: Duration?, body: () -> Result<R>): Result<R>? {
+        let d = limit ?? return body()
+        let at = depth
+        let got = timeout(d) {
+            let r = body()
+            checkCancelled()
+            r
+        }
+        // The savepoints it was in are gone with it.
+        depth = at
+        return got
+    }
+
+    fun late(limit: Duration?): DbError = DbError(DbErrorKind.TimedOut, "the transaction ran past its timeout of ${limit ?? 0s} and was rolled back")
+
+    // Run `body` in the transaction open, which has to have `isolation`.
+    // Past `limit`, what `body` did is part of the transaction, which can
+    // then only roll back.
+    fun joining<R>(isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
+        holds(isolation)?
+        let r = within(limit, body)
+        if r != null {
+            return r
+        }
+        let e = late(limit)
+        expired = e
+        return Err(e)
+    }
+
+    // Whether the transaction open has the guarantees of `isolation`: its
+    // level was chosen when it began.
+    fun holds(isolation: Isolation): Result<Unit, DbError> {
+        if rank(level) >= rank(isolation) {
+            return Ok(())
+        }
+        let has = if level == Isolation.Default { "the database's default level" } else { "`$level`, the level known of it" }
+        return Err(DbError(DbErrorKind.Driver, "a method that needs `$isolation` was called in a transaction at $has: ask for `$isolation` where the transaction starts"))
     }
 
     // Inside a transaction just begun under fence `f`: refused when the
@@ -708,7 +836,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // transaction back.
     fun withBeforeCommit<R>(held: events.Held, body: () -> Result<R>): Result<R> {
         let r = body()
-        if r.ok() == null {
+        if not succeeded(r) {
             return r
         }
         let failed = events.beforeCommit(held)
@@ -742,6 +870,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // it wrote dropped again, so no read inside it is kept.
     fun ended() {
         onReplica = -1
+        level = Isolation.Default
+        expired = null
         for t in touched {
             evict(t)
         }
@@ -765,15 +895,16 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // attempts, waiting `delay`, then `backoff` times longer each time.
     // Inside one, it joins it and is not retried: the outermost retries.
     // `on`: the kinds of error retried (`@Retry(on = ["Conflict"])`), or
-    // with none, the transient ones.
-    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, on: List<String>, body: () -> Result<R>): Result<R> {
+    // with none, the transient ones. `isolation` and `timeout` are each
+    // attempt's.
+    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, on: List<String>, isolation: Isolation = Isolation.Default, timeout: Duration? = null, body: () -> Result<R>): Result<R> {
         if depth > 0 {
-            return run(propagation, readOnly, body)
+            return run(propagation, readOnly, isolation, timeout, body)
         }
         var attempt = 1
         var wait = delay
         while true {
-            let out = run(propagation, readOnly, body)
+            let out = run(propagation, readOnly, isolation, timeout, body)
             match out {
                 Ok(_) -> return out
                 Err(e) -> {
@@ -787,36 +918,40 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             wait = Duration(Int(f64(wait.nanos) * backoff))
             attempt += 1
         }
-        return run(propagation, readOnly, body)
+        return run(propagation, readOnly, isolation, timeout, body)
     }
 
     // Run `body` as `@Transactional` asks (24.6): joining the transaction
     // open, in a savepoint of it, or in one of its own, as `propagation`
-    // says; with `readOnly`, a write inside it is an error.
-    pub fun run<R>(propagation: Propagation, readOnly: Bool, body: () -> Result<R>): Result<R> {
+    // says; with `readOnly`, a write inside it is an error. The transaction
+    // has the guarantees of `isolation`, or `body` does not run; past
+    // `timeout`, `body` is cancelled and the transaction rolled back.
+    pub fun run<R>(propagation: Propagation, readOnly: Bool, isolation: Isolation = Isolation.Default, timeout: Duration? = null, body: () -> Result<R>): Result<R> {
         match propagation {
             Propagation.Mandatory -> {
                 if depth == 0 {
                     return Err(DbError(DbErrorKind.Driver, "a `Mandatory` transactional method was called outside a transaction"))
                 }
-                return body()
+                return joining(isolation, timeout, body)
             }
-            Propagation.Never -> {
-                if depth > 0 {
+            Propagation.Never | Propagation.Supports | Propagation.NotSupported -> {
+                if isolation != Isolation.Default or timeout != null {
+                    return Err(DbError(DbErrorKind.Driver, "`isolation` and `timeout` are for a transaction, and `$propagation` starts none"))
+                }
+                if propagation == Propagation.Never and depth > 0 {
                     return Err(DbError(DbErrorKind.Driver, "a `Never` transactional method was called inside a transaction"))
                 }
                 return body()
             }
-            Propagation.Supports -> return body()
-            Propagation.NotSupported -> return body()
             Propagation.Nested -> {
                 if depth == 0 {
-                    return guarded(readOnly, body)
+                    return guarded(readOnly, isolation, timeout, body)
                 }
+                holds(isolation)?
                 let point = "dovy_sp$depth"
                 current().execute("savepoint $point", [])?
                 depth += 1
-                let out = body()
+                let out = within(timeout, body) ?? Err(late(timeout))
                 depth -= 1
                 match out {
                     Ok(_) -> current().execute("release savepoint $point", [])?
@@ -826,17 +961,17 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             }
             else -> {
                 if depth > 0 {
-                    return body()
+                    return joining(isolation, timeout, body)
                 }
-                return guarded(readOnly, body)
+                return guarded(readOnly, isolation, timeout, body)
             }
         }
     }
 
-    fun guarded<R>(readOnly: Bool, body: () -> Result<R>): Result<R> {
+    fun guarded<R>(readOnly: Bool, isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
         let before = reading
         reading = readOnly
-        let out = transaction(body)
+        let out = begun(isolation, limit, body)
         reading = before
         return out
     }

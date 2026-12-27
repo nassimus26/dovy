@@ -7316,7 +7316,11 @@ pub enum Propagation {
     Never
 }
 
+/// What a transaction is kept from seeing of the others (24.6), from the
+/// weakest level to the strongest. A transaction gets the level it asks for
+/// or a stronger one, or does not start.
 pub enum Isolation {
+    // The database's own.
     Default
     ReadUncommitted
     ReadCommitted
@@ -7325,8 +7329,10 @@ pub enum Isolation {
 }
 
 /// A method run in a transaction (24.6): committed when it returns `Ok`,
-/// rolled back when it returns `Err`.
-pub annotation Transactional(propagation: Propagation = Propagation.Required, isolation: Isolation = Isolation.Default, readOnly: Bool = false) on Function
+/// rolled back when it returns `Err`. With `timeout`, it is cancelled and
+/// rolled back once that has passed, and gives an error of the kind
+/// `TimedOut`.
+pub annotation Transactional(propagation: Propagation = Propagation.Required, isolation: Isolation = Isolation.Default, readOnly: Bool = false, timeout: Duration? = null) on Function
 
 /// The relations a function reads from this parameter, which its callers
 /// load first.

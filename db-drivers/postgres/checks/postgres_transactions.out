@@ -1,0 +1,95 @@
+one connection
+  server 1: begin isolation level serializable
+  server 1: work
+  server 1: commit
+strict: Ok(())
+  server 1: begin
+  server 1: work
+  server 1: commit
+usual: Ok(())
+  server 1: begin isolation level read uncommitted
+dirty: Err(unknown isolation level [42601])
+  server 1: begin
+  server 1: slow
+  server: stop 1 with key 4026531841
+  server 1: rollback
+slow: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
+  server 1: begin
+  server 1: work
+  server 1: commit
+usual: Ok(())
+  server 1: begin
+  server 1: slow
+  server: stop 1 with key 4026531841
+  given up: true
+  server 1: commit
+dropsIt: Err(the transaction was rolled back: a statement in it failed)
+  server 1: begin
+  server 1: savepoint dovy_sp1
+  server 1: slow
+  server: stop 1 with key 4026531841
+  server 1: rollback to savepoint dovy_sp1
+  inside: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
+  server 1: work
+  server 1: commit
+around: Ok(())
+  server 1: begin
+  server 1: slow
+  server: stop 1 with key 4026531841
+  server 1: rollback
+cancelled: true
+  server 1: slow
+  server: stop 1 with key 4026531841
+cancelled: true
+  server 1: begin
+  server 1: work
+  server 1: commit
+usual: Ok(())
+a pool
+  server 7: begin isolation level serializable
+  server 7: work
+  server 7: commit
+strict: Ok(())
+  server 7: begin
+  server 7: work
+  server 7: commit
+usual: Ok(())
+  server 7: begin isolation level read uncommitted
+dirty: Err(unknown isolation level [42601])
+  server 7: begin
+  server 7: slow
+  server: stop 7 with key 4026531847
+  server 7: rollback
+slow: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
+  server 7: begin
+  server 7: work
+  server 7: commit
+usual: Ok(())
+  server 7: begin
+  server 7: slow
+  server: stop 7 with key 4026531847
+  given up: true
+  server 7: commit
+dropsIt: Err(the transaction was rolled back: a statement in it failed)
+  server 7: begin
+  server 7: savepoint dovy_sp1
+  server 7: slow
+  server: stop 7 with key 4026531847
+  server 7: rollback to savepoint dovy_sp1
+  inside: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
+  server 7: work
+  server 7: commit
+around: Ok(())
+  server 7: begin
+  server 7: slow
+  server: stop 7 with key 4026531847
+  server 7: rollback
+cancelled: true
+  server 7: slow
+  server: stop 7 with key 4026531847
+cancelled: true
+  server 7: begin
+  server 7: work
+  server 7: commit
+usual: Ok(())
+open 1, idle 1

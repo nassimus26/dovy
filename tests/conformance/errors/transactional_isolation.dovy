@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `isolation` and `timeout` of @Transactional (chapter 24.6) are refused
+// where no transaction is started to have them.
+
+import sql
+
+class Reports(db: sql.Database) {
+    @Transactional(propagation = Propagation.Supports, isolation = Isolation.Serializable)
+    pub fun read(): Result<Unit> = Ok(())
+
+    @Transactional(propagation = Propagation.Never, timeout = 5s)
+    pub fun outside(): Result<Unit> = Ok(())
+
+    @Transactional(propagation = Propagation.NotSupported, isolation = Isolation.Default)
+    pub fun fine(): Result<Unit> = Ok(())
+}
+
+fun main() {
+}

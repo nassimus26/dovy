@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The transactions of the MySQL driver (chapter 24.6) against a server
+// written here that says what it is asked: the isolation level is set for
+// the transaction that begins next, on its connection; a statement past
+// the `timeout` of @Transactional is stopped on the server and the
+// transaction rolled back. A pool keeps the connection, and one used alone
+// is closed.
+
+import mysql
+import mysql.{Config, Pool, TlsMode}
+import net.{TcpListener, TcpStream}
+import sql
+import sql.{DbError, DbErrorKind}
+
+class Peer(stream: TcpStream) {
+    var buffer = Bytes.empty()
+    internal var sequence = 0
+
+    fun take(n: Int): Bytes? {
+        while buffer.count < n {
+            let got = stream.read(65536).ok() ?? return null
+            if got.count == 0 {
+                return null
+            }
+            buffer = buffer.add(got)
+        }
+        let b = buffer.take(n)
+        buffer = buffer.drop(n)
+        return b
+    }
+
+    internal fun packet(): Bytes? {
+        let head = take(4) ?? return null
+        sequence = head.readU8(3) + 1
+        return take(head.readU16(0) | (head.readU8(2) << 16))
+    }
+
+    internal fun send(payload: Bytes) {
+        let out = ByteBuffer()
+        out.addU16(payload.count)
+        out.add(u8(0))
+        out.add(u8(sequence))
+        sequence += 1
+        out.addBytes(payload)
+        _ = stream.write(out.toBytes())
+    }
+
+    internal fun ok(status: Int) {
+        send(Bytes.of([u8(0), u8(0), u8(0), u8(status), u8(0), u8(0), u8(0)]))
+    }
+}
+
+fun hello(id: Int): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(10))
+    out.addText("8.4.0-dovy-test\u{0}")
+    out.addU32(id)
+    out.addText("abcdefgh\u{0}")
+    let caps = 0x200 | 0x8000 | 0x80000 | 0x200000 | 0x2000 | 8 | 1 | 2 | 0x20000
+    out.addU16(caps & 0xFFFF)
+    out.add(u8(45))
+    out.addU16(2)
+    out.addU16(caps >> 16)
+    out.add(u8(21))
+    out.addBytes(Bytes.zeros(10))
+    out.addText("ijklmnopqrst\u{0}caching_sha2_password\u{0}")
+    return out.toBytes()
+}
+
+fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
+    let peer = Peer(stream)
+    peer.send(hello(id))
+    _ = peer.packet() ?? return
+    peer.ok(2)
+    var status = 2
+    while true {
+        let p = peer.packet() ?? return
+        peer.sequence = 1
+        if p.readU8(0) == 1 {
+            return
+        }
+        let text = p.drop(1).decodeUtf8() ?? ""
+        if text.startsWith("kill") {
+            print("  server: $text")
+            stops.send(text)
+            peer.ok(2)
+            continue
+        }
+        print("  server $id: $text")
+        if text == "begin" {
+            status = 3
+        } else if text == "commit" or text == "rollback" {
+            status = 2
+        } else if text == "slow" {
+            let how = stops.receive() ?? ""
+            if not how.startsWith("kill query") {
+                return
+            }
+            let out = ByteBuffer()
+            out.add(u8(0xFF))
+            out.addU16(1317)
+            out.addText("#70100Query execution was interrupted")
+            peer.send(out.toBytes())
+            continue
+        }
+        peer.ok(status)
+    }
+}
+
+class Service(db: sql.Database) {
+    @Transactional(isolation = Isolation.RepeatableRead)
+    pub fun steady(): Result<Unit> = run("work")
+
+    @Transactional
+    pub fun usual(): Result<Unit> = run("work")
+
+    @Transactional
+    pub fun steadyInside(): Result<Unit> = steady()
+
+    @Transactional(timeout = 200ms)
+    pub fun slow(): Result<Unit> = run("slow")
+
+    fun run(text: String): Result<Unit> {
+        db.execute(text)?
+        return Ok(())
+    }
+}
+
+fun all(db: sql.Database) {
+    let s = Service(db)
+    print("steady: ${s.steady()}")
+    print("usual: ${s.usual()}")
+    print("steadyInside: ${s.steadyInside()}")
+    print("slow: ${s.slow()}")
+    print("usual: ${s.usual()}")
+}
+
+fun main(): Result<Unit> {
+    let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? return Err(DbError(DbErrorKind.Driver, "no port"))
+    let port = (listener.localAddress().ok()?.port) ?? 0
+    let server = TaskScope()
+    server.spawn {
+        let stops = Channel<String>(capacity = 1)
+        var id = 0
+        while true {
+            let stream = listener.accept().ok() ?? break
+            id += 1
+            let n = id
+            server.spawn {
+                serve(stream, n, stops)
+                stream.close()
+            }
+        }
+    }
+    let config = Config(port = port, user = "dovy", database = "dovy", tls = TlsMode.Disable)
+    print("a pool")
+    let pool = Pool(config, size = 1)
+    all(pool.database())
+    print("open ${pool.open}, idle ${pool.idle}")
+    pool.close()
+    print("one connection")
+    let c = mysql.Connection.open(config)?
+    all(sql.Database(mysql.MySqlDriver(c)))
+    c.close()
+    server.close()
+    return Ok(())
+}

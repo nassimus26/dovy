@@ -330,6 +330,19 @@ pub class SqliteDriver(pub connection: Connection) : Driver {
     pub fun returnsKeys(): Bool = false
 
     override fun dialect(): String = "sqlite"
+
+    // SQLite's transactions are serializable, whatever level is asked,
+    // unless connections share a cache and this one was told to read what
+    // the others have not committed.
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        let flag = query("pragma read_uncommitted", [])?
+        let dirty = flag.rows == [[SqlValue.Integer(1)]]
+        if dirty and isolation != Isolation.Default and isolation != Isolation.ReadUncommitted {
+            return Err(DbError(DbErrorKind.Driver, "this connection reads uncommitted rows (`pragma read_uncommitted`): it cannot start a transaction at `$isolation`"))
+        }
+        execute("begin", [])?
+        return Ok(if dirty { Isolation.ReadUncommitted } else { Isolation.Serializable })
+    }
 }
 
 // A database over the file at `path`, or in memory for `":memory:"`.

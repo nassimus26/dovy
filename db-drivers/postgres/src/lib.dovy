@@ -110,6 +110,69 @@ pub value Config(
 // A message sent with `NOTIFY` on a channel this connection listens to.
 pub value Notification(pub channel: String, pub payload: String, pub processId: Int)
 
+// How long a statement whose caller was cancelled has to end once the
+// server was asked to stop it.
+const SETTLE = 5s
+
+// The bytes of a new connection, over TLS as the configuration says.
+fun connected(config: Config): Result<Transport, DbError> {
+    let tcp = match TcpStream.connect(config.host, config.port) {
+        Ok(t)  -> t
+        Err(e) -> return Err(netError(e))
+    }
+    let transport = Transport(tcp)
+    if config.tls != TlsMode.Disable {
+        // SSLRequest: a length of 8 and the code 80877103.
+        let request = ByteBuffer()
+        request.addU32(8, true)
+        request.addU32(80877103, true)
+        transport.write(request.toBytes())?
+        let answer = transport.readByte()?
+        if answer == 83 {
+            transport.startTls(config.host, config.tlsConfig)?
+        } else if config.tls == TlsMode.Require {
+            return Err(
+                driverError(
+                    "the server at ${config.host}:${config.port} does not offer TLS, which the configuration requires",
+                ),
+            )
+        }
+    }
+    return Ok(transport)
+}
+
+// What names a connection to its server in a request to stop its statement.
+internal value Session(internal processId: Int, internal secretKey: Int)
+
+// Ask the server to stop the statement `session` runs: a CancelRequest, on
+// a connection of its own, which the server closes once it has passed the
+// request on.
+internal fun stopStatement(config: Config, session: Session) {
+    let transport = connected(config).ok() ?? return
+    let request = ByteBuffer()
+    request.addU32(16, true)
+    request.addU32(80877102, true)
+    request.addU32(session.processId & 0xFFFFFFFF, true)
+    request.addU32(session.secretKey & 0xFFFFFFFF, true)
+    if transport.write(request.toBytes()).ok() != null {
+        _ = transport.readByte()
+    }
+    transport.close()
+}
+
+// A statement on a connection that its own fiber reads, held with `let` as
+// `Waiting` is: when it is
+// cancelled half way, the connection is made ready again, or closed.
+class Exchange(connection: Connection) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            connection.recover()
+        }
+    }
+}
+
 // A connection to a server. It belongs to the fiber that opened it.
 pub class Connection(internal transport: Transport, internal config: Config) : Closeable {
     // Prepared statements by their SQL text.
@@ -126,6 +189,8 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     pub var parameters: Map<String, String> = Map()
     pub var processId = 0
     var secretKey = 0
+    // Whether the statements of the last call were sent whole.
+    var sent = false
     // In a transaction block, as the last `ReadyForQuery` said.
     pub var inTransaction = false
 
@@ -134,28 +199,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
 
     // Open a connection, authenticate and wait until the server is ready.
     pub static fun open(config: Config): Result<Connection, DbError> {
-        let tcp = match TcpStream.connect(config.host, config.port) {
-            Ok(t)  -> t
-            Err(e) -> return Err(netError(e))
-        }
-        let transport = Transport(tcp)
-        if config.tls != TlsMode.Disable {
-            // SSLRequest: a length of 8 and the code 80877103.
-            let request = ByteBuffer()
-            request.addU32(8, true)
-            request.addU32(80877103, true)
-            transport.write(request.toBytes())?
-            let answer = transport.readByte()?
-            if answer == 83 {
-                transport.startTls(config.host, config.tlsConfig)?
-            } else if config.tls == TlsMode.Require {
-                return Err(
-                    driverError(
-                        "the server at ${config.host}:${config.port} does not offer TLS, which the configuration requires",
-                    ),
-                )
-            }
-        }
+        let transport = connected(config)?
         let c = Connection(transport, config)
         c.startup()?
         return Ok(c)
@@ -275,6 +319,50 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         if not alive {
             return Err(driverError("the connection is closed"))
         }
+        checkCancelled()
+        let exchange = Exchange(self)
+        let done = exchanged(statements)
+        exchange.over = true
+        return done
+    }
+
+    internal get session: Session = Session(processId, secretKey)
+
+    // The caller was cancelled before the server's answer was read: ask the
+    // server to stop, and read up to the end of its answer. A connection
+    // that does not get there is closed, which rolls its transaction back.
+    internal fun recover() {
+        prepared = Map()
+        columnTypes = Map()
+        columnNames = Map()
+        parameterTypes = Map()
+        let ready = sent and (timeout(SETTLE) {
+            stopStatement(config, session)
+            drained()
+        } ?? false)
+        if not ready and alive {
+            alive = false
+            transport.close()
+        }
+    }
+
+    // Read up to `ReadyForQuery`; false when the connection ends first.
+    fun drained(): Bool {
+        while true {
+            let m = transport.message().ok() ?? return false
+            if m.type == 'A' {
+                waiting.add(notification(Fields(m.body)))
+            }
+            if m.type == 'Z' {
+                inTransaction = Fields(m.body).byte() != 73
+                return true
+            }
+        }
+        return false
+    }
+
+    fun exchanged(statements: List<sql.Statement>): Result<List<Outcome>, DbError> {
+        sent = false
         let out = ByteBuffer()
         var queued: List<Queued> = []
         for s in statements {
@@ -282,6 +370,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         }
         out.addBytes(frame(83, Bytes.empty()))
         transport.write(out.toBytes())?
+        sent = true
 
         var failure: DbError? = null
         var done: List<Outcome> = []
@@ -783,6 +872,7 @@ fun serverError(body: Bytes): DbError {
 pub class PgDriver(pub connection: Connection) : Driver {
     pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
         let o = connection.run(text, params)?
+        committed(text, o)?
         var last: Int? = null
         if o.rows.count > 0 and o.rows.columns.count > 0 {
             match o.rows.rows[0][0] {
@@ -809,9 +899,35 @@ pub class PgDriver(pub connection: Connection) : Driver {
     // "dovydb" behind Dovy-DB's server, which speaks this protocol.
     override fun dialect(): String = if keepsVersions() then "dovydb" else "postgres"
 
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        execute(beginText(isolation), [])?
+        return Ok(given(isolation))
+    }
+
     // Every statement in one round trip.
     override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> =
         Ok((connection.pipeline(statements)?).map { sql.Done(it.changed, it.rows) })
+}
+
+// The level a transaction begun at `isolation` is known to have. PostgreSQL
+// and Dovy-DB read committed rows at the least, whatever their default.
+fun given(isolation: Isolation): Isolation = match isolation {
+    Isolation.Default | Isolation.ReadUncommitted -> Isolation.ReadCommitted
+    else -> isolation
+}
+
+// The statement that begins a transaction at `isolation`. A server without
+// that level answers with an error, and begins none.
+fun beginText(isolation: Isolation): String =
+    if isolation == Isolation.Default { "begin" } else { "begin isolation level ${sql.levelText(isolation)}" }
+
+// PostgreSQL answers a `commit` with `ROLLBACK` when a statement of the
+// transaction failed or was cancelled: nothing was committed.
+fun committed(text: String, o: Outcome): Result<Unit, DbError> {
+    if o.tag == "ROLLBACK" and text.trim().lower() == "commit" {
+        return Err(driverError("the transaction was rolled back: a statement in it failed"))
+    }
+    return Ok(())
 }
 
 // A database over one connection, which belongs to the fiber that opens
@@ -888,8 +1004,21 @@ shared class Slots(size: Int) {
 shared class Lines() {
     var lines: List<Channel<Job>> = []
 
-    internal fun add(line: Channel<Job>): Int {
+    var sessions: List<Session> = []
+    var lost: Set<Int> = Set()
+
+    internal fun session(n: Int): Session = sessions[n]
+
+    internal fun isLost(n: Int): Bool = lost.contains(n)
+
+    internal fun lose(n: Int) {
+        lost.add(n)
+        lines[n].close()
+    }
+
+    internal fun add(line: Channel<Job>, session: Session): Int {
         lines.add(line)
+        sessions.add(session)
         return lines.count - 1
     }
 
@@ -921,12 +1050,12 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
             return Ok(n)
         }
         let line = Channel<Job>(capacity = 1)
-        let ready = Channel<Result<Outcome, DbError>>(capacity = 1)
+        let ready = Channel<Result<Session, DbError>>(capacity = 1)
         let settings = config
         scope.spawn {
             match Connection.open(settings) {
                 Ok(c)  -> {
-                    ready.send(Ok(Outcome("", Rows([], []))))
+                    ready.send(Ok(c.session))
                     while true {
                         let job = line.receive() ?? break
                         job.reply.send(c.pipeline(job.statements))
@@ -937,8 +1066,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
             }
         }
         match ready.receive() {
-            Ok(_)  -> {
-            }
+            Ok(s)  -> return Ok(lines.add(line, s))
             Err(e) -> {
                 slots.lost()
                 return Err(e)
@@ -948,22 +1076,52 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
                 return Err(driverError("the pool's connection did not start"))
             }
         }
-        return Ok(lines.add(line))
     }
 
-    internal fun run(n: Int, text: String, params: List<SqlValue>): Result<Outcome, DbError> {
-        let all = runAll(n, [sql.Statement(text, params)])?
+    // Run `text` on connection `n`; `stops`: whether the server is asked to
+    // stop it when the caller is cancelled.
+    internal fun run(n: Int, text: String, params: List<SqlValue>, stops: Bool): Result<Outcome, DbError> {
+        let all = runAll(n, [sql.Statement(text, params)], stops)?
         return Ok(all[0])
     }
 
-    internal fun runAll(n: Int, statements: List<sql.Statement>): Result<List<Outcome>, DbError> {
+    internal fun runAll(n: Int, statements: List<sql.Statement>, stops: Bool): Result<List<Outcome>, DbError> {
+        if lines.isLost(n) {
+            return Err(driverError("the connection was given up when a statement on it was cancelled"))
+        }
         let reply = Channel<Result<List<Outcome>, DbError>>(capacity = 1)
+        let waiting = Waiting(self, n, reply, stops)
         lines.get(n).send(Job(statements, reply))
-        return reply.receive() ?? Err(driverError("the pool's connection stopped"))
+        waiting.sent = true
+        let answer = reply.receive()
+        waiting.answered = true
+        return answer ?? Err(driverError("the pool's connection stopped"))
     }
 
+    internal fun stop(n: Int) {
+        stopStatement(config, lines.session(n))
+    }
+
+    // Whether connection `n` gives the answer nobody waits for any more, in
+    // time to be used again; `stops`: the server is asked to hurry.
+    internal fun settles(n: Int, reply: Channel<Result<List<Outcome>, DbError>>, stops: Bool): Bool {
+        if stops {
+            _ = timeout(SETTLE) { stop(n) }
+        }
+        return timeout(SETTLE) { reply.receive() != null } ?? false
+    }
+
+    internal fun lose(n: Int) {
+        lines.lose(n)
+    }
+
+    // A connection given up leaves its place to a new one.
     internal fun release(n: Int) {
-        slots.give(n)
+        if lines.isLost(n) {
+            slots.lost()
+        } else {
+            slots.give(n)
+        }
     }
 
     // Close every connection.
@@ -975,14 +1133,58 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
     }
 }
 
+// The wait for a pooled connection's answer, held with `let` (not `use`), so
+// that its `close` is not interrupted by the cancellation it runs for. When the caller is cancelled,
+// the server is asked to stop the statement and its answer is awaited, so
+// that the connection is ready for the next one; a connection that does not
+// answer is given up, which rolls its transaction back.
+class Waiting(pool: Pool, n: Int, reply: Channel<Result<List<Outcome>, DbError>>, stops: Bool) : Closeable {
+    internal var sent = false
+    internal var answered = false
+
+    pub fun close() {
+        if not sent or answered {
+            return
+        }
+        let settled = pool.settles(n, reply, stops)
+        if not settled {
+            pool.lose(n)
+        }
+    }
+}
+
+// A pooled connection for one statement: given back once the statement is
+// over or its caller cancelled, unless the driver's transaction holds it.
+class Lease(driver: PooledDriver, n: Int) : Closeable {
+    var over = false
+
+    internal fun end() {
+        over = true
+        if driver.held != n {
+            driver.pool.release(n)
+        }
+    }
+
+    pub fun close() {
+        if not over {
+            end()
+        }
+    }
+}
+
 // A `sql.Driver` over a pool: a connection per statement, or the same one
 // for the whole of a transaction.
-class PooledDriver(pool: Pool) : Driver {
-    var held: Int? = null
+class PooledDriver(internal pool: Pool) : Driver {
+    internal var held: Int? = null
     // Whether the server keeps row versions (Dovy-DB), once asked.
     var versions: Bool? = null
 
     override fun dialect(): String = if keepsVersions() then "dovydb" else "postgres"
+
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        execute(beginText(isolation), [])?
+        return Ok(given(isolation))
+    }
 
     override fun keepsVersions(): Bool {
         let known = versions
@@ -1002,35 +1204,33 @@ class PooledDriver(pool: Pool) : Driver {
         return answer
     }
 
+    // Run `text` on the connection of the transaction open, or on one taken
+    // for it alone. A statement that begins a transaction keeps its
+    // connection until the one that ends it.
     fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
         let word = text.trim().lower()
+        let ends = word == "commit" or word == "rollback" or word == "end"
+        let begins = word == "begin" or word.startsWith("begin ") or word.startsWith("start transaction")
         let h = held
-        if h != null {
-            let out = pool.run(h, text, params)
-            if word == "commit" or word == "rollback" or word == "end" {
-                held = null
-                pool.release(h)
-            }
-            return out
+        let n = h ?? pool.acquire()?
+        let lease = Lease(self, n)
+        if ends {
+            held = null
+        } else if h == null and begins {
+            held = n
         }
-        let n = pool.acquire()?
-        let out = pool.run(n, text, params)
-        if word == "begin" or word.startsWith("begin ") or word.startsWith("start transaction") {
-            match out {
-                Ok(_)  -> {
-                    held = n
-                    return out
-                }
-                Err(_) -> {
-                }
-            }
+        // The end of a transaction is not stopped half way.
+        let out = pool.run(n, text, params, not ends)
+        if h == null and begins and out.ok() == null {
+            held = null
         }
-        pool.release(n)
+        lease.end()
         return out
     }
 
     pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
         let o = send(text, params)?
+        committed(text, o)?
         var last: Int? = null
         if o.rows.count > 0 and o.rows.columns.count > 0 {
             match o.rows.rows[0][0] {
@@ -1054,12 +1254,10 @@ class PooledDriver(pool: Pool) : Driver {
     // Every statement in one round trip, on the transaction's connection
     // or on one taken for them.
     override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> {
-        let h = held
-        let n = h ?? pool.acquire()?
-        let out = pool.runAll(n, statements)
-        if h == null {
-            pool.release(n)
-        }
+        let n = held ?? pool.acquire()?
+        let lease = Lease(self, n)
+        let out = pool.runAll(n, statements, true)
+        lease.end()
         return Ok((out?).map { sql.Done(it.changed, it.rows) })
     }
 }
