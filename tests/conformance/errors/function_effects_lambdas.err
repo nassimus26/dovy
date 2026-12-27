@@ -1,0 +1,36 @@
+error: this function is given as `@NoSuspend () -> Unit`, but may park: slow → `sleep`
+  --> function_effects_lambdas.dovy:23:36
+   |
+23 |     let a: @NoSuspend () -> Unit = slow
+   |                                    ^^^^
+   |
+help: move the call that parks out of it, or take `@NoSuspend` out of the type
+error: this function is given as `@NoSuspend () -> Unit`, but may park: slow → `sleep`
+  --> function_effects_lambdas.dovy:24:36
+   |
+24 |     let b: @NoSuspend () -> Unit = {
+   |                                    ^
+   |
+help: move the call that parks out of it, or take `@NoSuspend` out of the type
+error: this function is given as `@NoSuspend (Int) -> Unit`, but may park: `sleep`
+  --> function_effects_lambdas.dovy:27:10
+   |
+27 |     feed { sleep(1ms) }
+   |          ^^^^^^^^^^^^^^
+   |
+help: move the call that parks out of it, or take `@NoSuspend` out of the type
+error: this function is given as `@NoSuspend () -> Unit`, but may park: slow → `sleep`
+  --> function_effects_lambdas.dovy:28:18
+   |
+28 |     let k = Keep(slow)
+   |                  ^^^^
+   |
+help: move the call that parks out of it, or take `@NoSuspend` out of the type
+error: this function is given as `@NoSuspend () -> Unit`, but may park: slow → `sleep`
+  --> function_effects_lambdas.dovy:29:11
+   |
+29 |     k.f = { slow() }
+   |           ^^^^^^^^^^
+   |
+help: move the call that parks out of it, or take `@NoSuspend` out of the type
+error: could not compile `function_effects_lambdas`: 5 errors

@@ -82,7 +82,7 @@ the language already does.
 
 The agreed additions and their order are in `spec/roadmap.md`, "In 0.6:
 the design of the language": facts about values (chapter 32, lane
-`claude/lang-facts-9788cb`), effects in function types, `@Owned`, a
+`claude/lang-facts-9788cb`), effects in function types, `@NoCount` (planned as `@Owned`, 10.15), a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
 Chapter 32 was revised the same day after an outside review (GPT, on
@@ -106,6 +106,14 @@ only `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` 
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
 and recorded runs, in part (33.4 says how far), are built, and its 24 review
 cases are the conformance programs to write as the rest is.
+Chapter 34 (effects in function types) is built for parking in both
+compilers: `crates/dovy_hir/src/marks.rs` and
+`compiler/src/check/marks.dovy` prove `@NoSuspend` for functions, trait and
+`open` methods and function types, and `dovy check --effects` without a name
+lists a project. Left: `@NoAlloc` and `@NoFail` in function types and in the
+listing, which belong to `crates/dovy_mir/src/effects.rs` and
+`compiler/src/mir/effects.dovy`, after `@NoCopy` lands there; and the
+known gap of the lock proof at the end of 34.9.
 GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
 and replay rules; its ninth, which found no design problem left, asked which are
 covered in full. By case number:

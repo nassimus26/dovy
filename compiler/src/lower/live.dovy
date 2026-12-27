@@ -8,7 +8,7 @@
 
 import check.{Body, E_CALL, E_FIELD, E_LIT, L_STR}
 import hir.{Problem}
-import types.{Type, TypeKind}
+import types.{Type, TypeKind, marksText}
 import mir.{hexOf, runtimeSymbol, Callee, Const, MTy, Operand, RuntimeFn, Statement, Stmt}
 
 // The package of what the code around a cell calls.
@@ -215,7 +215,7 @@ extend Lower {
             return
         }
         if ty.kind == TypeKind.Fn {
-            out.append(if tys.isShared(ty) then "shared (" else "(")
+            out.append("${marksText(tys.marksOf(ty))}(")
             keysOf(tys.paramsOf(ty), defs, out)
             out.append(")->")
             keyOf(tys.resultOf(ty) ?? ty, defs, out)
@@ -361,10 +361,10 @@ extend Lower {
             ) then "($text)?" else "$text?"
         }
         if ty.kind == TypeKind.Fn {
-            let shared = if tys.isShared(ty) then "shared " else ""
+            let marks = marksText(tys.marksOf(ty))
             let params = sourcesOf(tys.paramsOf(ty), &packages) ?? return null
             let result = typeSource(tys.resultOf(ty) ?? ty, &packages) ?? return null
-            return "$shared($params) -> $result"
+            return "$marks($params) -> $result"
         }
         var name = ""
         var args: List<Type> = []

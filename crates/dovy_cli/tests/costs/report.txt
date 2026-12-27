@@ -105,5 +105,13 @@ diamond (report.dovy:135)
     133  fun right(): String = bottom()  see bottom
     total: nothing of its own
     see bottom, above
+$ dovy check report.dovy --costs keyed
+keyed (report.dovy:139)
+  140  var m = ["a": 1, "b": 2]  allocation always: a map
+  141  var names = m.keys        see Map.keys
+  142  names.add("c")            allocation if the buffer is full, grows with names.count
+  143  m["d"] = names.count      allocation if the buffer is full, grows with m.count
+  145  print("$m $none")         allocation always: a new string
+  total: 2 allocations always, 2 allocations if; nothing in a loop
 $ dovy check report.dovy --costs nope
 no function with a body is called `nope`

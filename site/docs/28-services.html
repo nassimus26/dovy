@@ -140,9 +140,9 @@
 <p>@Provides fun database(): Result&lt;Database&gt; { let db = sql.memory() db.apply([Migration("0001.sql", "create table customers (id integer primary key, name text not null, email text not null, vip boolean not null)")])? return Ok(db) }</p>
 <p>@Provides fun customers(db: Database): any CustomerRepo = CustomerRepoImpl(db)</p>
 <p>fun main(): Result&lt;Unit&gt; { let service = wire&lt;CustomerService&gt;()? print(service.register("Ada", "ada@example.org", true)?) _ = service.register("Bob", "bob@example.org", false)? _ = service.register("Alan", "alan@example.org", true)? let vips = service.vips()? print(vips.map { it.label }) return Ok(()) }</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class=""></code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out"></code></pre></div>
 <p>CustomerView(id=1, label=Ada &lt;ada@example.org&gt;) [Ada &lt;ada@example.org&gt;, Alan &lt;alan@example.org&gt;]</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">
 `CustomerRepoImpl` and `CustomerMapperImpl` are written by the compiler. `findByVipTrueOrderByName` is read from its name as Spring Data reads it, and checked against `Customer`'s fields. `wire&lt;CustomerService&gt;()` builds the service and everything it needs, and refuses to compile when something is missing.
 
 ## What replaces what

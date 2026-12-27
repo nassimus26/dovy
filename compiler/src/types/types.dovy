@@ -161,12 +161,34 @@ const APP: Int = 1
 const DYN: Int = 2
 const FN: Int = 3
 
+// What is written before a function type, added together: `shared`
+// (chapter 11.5), and the effects its values are proved free of (chapter
+// 34).
+pub const SHARED: Int = 1
+pub const NO_SUSPEND: Int = 2
+pub const NO_ALLOC: Int = 4
+pub const NO_FAIL: Int = 8
+
+// The effects among `marks`.
+pub fun effectsOf(marks: Int): Int = marks & ~SHARED
+
+// As written: `@NoSuspend shared `, or nothing.
+pub fun marksText(marks: Int): String {
+    var out = ""
+    for (mark, text) in [(NO_SUSPEND, "@NoSuspend "), (NO_ALLOC, "@NoAlloc "), (NO_FAIL, "@NoFail "), (SHARED, "shared ")] {
+        if (marks & mark) != 0 {
+            out = out + text
+        }
+    }
+    return out
+}
+
 // The types built from other types, each made once. Places never change,
 // so a copy of the table taken after checking (by code generation, which
 // makes instances of generic types) agrees with the checked program.
 pub class TypeTable {
     // For each built type: what it is; the declared type or the trait it
-    // names, or for a function 1 when it is `shared`; its arguments or
+    // names, or for a function what is written before it; its arguments or
     // parameters; and the type inside a nullable or a function's result.
     var shapes: List<Int> = []
     var heads: List<Int> = []
@@ -220,7 +242,11 @@ pub class TypeTable {
 
     // `(params) -> result`, `shared` or not.
     pub fun function(params: List<Type>, result: Type, shared: Bool = false): Type =
-        Type(TypeKind.Fn, intern(FN, if shared then 1 else 0, params, result))
+        marked(params, result, if shared then SHARED else 0)
+
+    // A function type with what is written before it.
+    pub fun marked(params: List<Type>, result: Type, marks: Int): Type =
+        Type(TypeKind.Fn, intern(FN, marks, params, result))
 
     // The type inside `T?`, or null when `ty` is not nullable.
     pub fun inner(ty: Type): Type? = if ty.kind == TypeKind.Nullable then inners[ty.id] else null
@@ -250,14 +276,18 @@ pub class TypeTable {
     // The result of a function type, or null.
     pub fun resultOf(ty: Type): Type? = if ty.kind == TypeKind.Fn then inners[ty.id] else null
 
-    pub fun isShared(ty: Type): Bool = ty.kind == TypeKind.Fn and heads[ty.id] == 1
+    // What is written before a function type; nothing for another type.
+    pub fun marksOf(ty: Type): Int = if ty.kind == TypeKind.Fn then heads[ty.id] else 0
 
-    // The function type `ty` made `shared` or not; another type is given back.
-    pub fun withShared(ty: Type, shared: Bool): Type {
+    pub fun isShared(ty: Type): Bool = (marksOf(ty) & SHARED) != 0
+
+    // The function type `ty` with `marks` in place of its own; another type
+    // is given back.
+    pub fun withMarks(ty: Type, marks: Int): Type {
         if ty.kind != TypeKind.Fn {
             return ty
         }
-        return function(lists[ty.id], inners[ty.id], shared)
+        return marked(lists[ty.id], inners[ty.id], marks)
     }
 
     // `ty` with each type parameter of `binds` replaced by its type.
@@ -283,9 +313,9 @@ pub class TypeTable {
             return dynamic(TraitRef(heads[ty.id], substAll(lists[ty.id], binds)))
         }
         if ty.kind == TypeKind.Fn {
-            let shared = heads[ty.id] == 1
+            let marks = heads[ty.id]
             let params = substAll(lists[ty.id], binds)
-            return function(params, subst(inners[ty.id], binds), shared)
+            return marked(params, subst(inners[ty.id], binds), marks)
         }
         return ty
     }
@@ -359,8 +389,7 @@ pub class TypeTable {
             return "$text?"
         }
         if ty.kind == TypeKind.Fn {
-            let shared = if heads[ty.id] == 1 then "shared " else ""
-            return "$shared(${showAll(lists[ty.id], names)}) -> ${show(inners[ty.id], names)}"
+            return "${marksText(heads[ty.id])}(${showAll(lists[ty.id], names)}) -> ${show(inners[ty.id], names)}"
         }
         if ty.kind == TypeKind.App {
             let adt = heads[ty.id]

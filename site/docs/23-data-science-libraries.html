@@ -145,10 +145,13 @@
 <tr><td>scikit-learn</td><td><code>learn</code></td><td>A native port in Dovy of scikit-learn's estimators: linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, splits, cross-validation and <code>Pipeline</code> (<a href="../dovy-ai/classical-machine-learning.html">Classical machine learning</a>)</td><td>✅ Native, checked against scikit-learn 1.10; 🔄 sparse inputs planned</td></tr>
 <tr><td>scikit-learn itself</td><td><code>python.sklearn</code></td><td>Estimators made by typed functions with scikit-learn's defaults (<code>logisticRegression(alpha, maxIter)</code>, <code>randomForestClassifier(trees, maxDepth, seed)</code>, ...): <code>Regressor</code>, <code>Classifier</code>, <code>Clusterer</code> and <code>Transformer</code>, pipelines, <code>trainTestSplit</code>, <code>crossValScore</code>, metrics</td><td>✅ Bound and tested</td></tr>
 </table></div>
-<p>XGBoost, LightGBM and ONNX Runtime are also bound through their C APIs, as the Kafka client binds librdkafka: the <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages of this repository (<code>packages/</code>), so a model trained in a notebook runs in a Dovy binary with no Python (<a href="#serving-models-with-no-python">Serving models with no Python</a>). Next: a Jupyter kernel that keeps one running process instead of running earlier cells again (see <a href="#notebooks">Notebooks</a>), and Hugging Face pipelines tested against a model with PyTorch.</p>
+<p>XGBoost, LightGBM and ONNX Runtime are also bound through their C APIs, as the Kafka client binds librdkafka: the <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages of this repository (<code>packages/</code>), so a model trained in a notebook runs in a Dovy binary with no Python (<a href="#serving-models-with-no-python">Serving models with no Python</a>).</p>
+<details class="more"><summary>Read more</summary>
+<p>Next: a Jupyter kernel that keeps one running process instead of running earlier cells again (see <a href="#notebooks">Notebooks</a>), and Hugging Face pipelines tested against a model with PyTorch.</p>
+</details>
 <h2 id="installing-the-libraries">Installing the libraries</h2>
 <p>Each binding uses the library from the project's <code>[python-dependencies]</code> (12.11), which <code>dovy</code> installs into the project's own environment:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[python-dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[python-dependencies]
 numpy = "&gt;=2.0"
 pandas = "&gt;=2.2"
 polars = "&gt;=1.0"
@@ -184,7 +187,7 @@ fun main() {
         .collect()
     print(sizes.ok()?.col("size").toStrings())
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[30, 40]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">[30, 40]
 [[city: Paris, avg: 11, n: 5], [city: Lyon, avg: 8, n: 5], [city: Nice, avg: 20, n: 7]]
 [small, small, big]</code></pre></div>
 <p>pandas reads the same way: <code>df.filter(df.col("temp").gt(10.0) &amp; df.col("city").ne("Nice"))</code>, <code>df.groupBy(["city"]).agg(["temp": "mean", "sold": "sum"])</code>, <code>df.withColumn("revenue", df.col("sold") * 2.5)</code>, <code>df.query("sold &gt; 2")</code>, and <code>pandas.readCsv(path)</code>, which returns a <code>Result</code>.</p>
@@ -289,7 +292,11 @@ fun main() {
 }</code></pre></div>
 <p><code>trainBpe</code> trains a tokenizer on your own texts. Pipelines (<code>classify</code>, <code>generate</code>, <code>embed</code>, <code>answer</code>) need PyTorch as well as <code>transformers</code>; to run a model without PyTorch, download its ONNX export with <code>download</code> and run it with <code>python.onnx</code>.</p>
 <h2 id="serving-models-with-no-python">Serving models with no Python</h2>
-<p>The <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages bind the libraries' C APIs directly, as the <code>kafka</code> package binds librdkafka, so the program is a Dovy binary linked to the library and nothing else. They read the files the Python packages write: a model trained in a notebook with <code>python.xgboost</code>, <code>python.lightgbm</code> or PyTorch is served this way. Add the package with a <code>path</code> dependency on this repository's <code>packages/</code> (or from its registry once published) and install the library: <code>brew install xgboost lightgbm onnxruntime</code>, the distribution's packages, or the shared library of the official release in <code>/usr/local/lib</code>.</p>
+<p>The <code>xgboost</code>, <code>lightgbm</code> and <code>onnxruntime</code> packages bind the libraries' C APIs directly, as the <code>kafka</code> package binds librdkafka, so the program is a Dovy binary linked to the library and nothing else.</p>
+<details class="more"><summary>Read more</summary>
+<p>They read the files the Python packages write: a model trained in a notebook with <code>python.xgboost</code>, <code>python.lightgbm</code> or PyTorch is served this way.</p>
+<p>Add the package with a <code>path</code> dependency on this repository's <code>packages/</code> (or from its registry once published) and install the library: <code>brew install xgboost lightgbm onnxruntime</code>, the distribution's packages, or the shared library of the official release in <code>/usr/local/lib</code>.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import xgboost
 import lightgbm
 import onnxruntime
@@ -314,7 +321,10 @@ fun main() {
     let model = onnxruntime.export(layers, [-1, 1, 28, 28]).orFail("export")
     _ = model.save("net.onnx")
 }</code></pre></div>
-<p><code>xgboost.train</code> and <code>lightgbm.train</code> train too, with the same typed <code>Params</code> as the Python bindings and early stopping on a validation set (the model keeps its trees up to the best round). <code>onnxruntime.export</code> writes <code>Linear</code>, <code>ReLU</code>, <code>Tanh</code>, <code>Sigmoid</code>, <code>GELU</code>, <code>SiLU</code>, <code>Conv2d</code>, <code>MaxPool2d</code>, <code>AvgPool2d</code>, <code>GlobalAvgPool</code>, <code>Flatten</code>, <code>BatchNorm2d</code> and <code>LayerNorm</code> (as in evaluation), self-attention (<code>MultiHeadAttention</code>, causal for a fixed number of positions) and <code>Dropout</code> (as nothing); its tests run each through ONNX Runtime and compare with Dovy's own outputs.</p>
+<p><code>xgboost.train</code> and <code>lightgbm.train</code> train too, with the same typed <code>Params</code> as the Python bindings and early stopping on a validation set (the model keeps its trees up to the best round).</p>
+<details class="more"><summary>Read more</summary>
+<p><code>onnxruntime.export</code> writes <code>Linear</code>, <code>ReLU</code>, <code>Tanh</code>, <code>Sigmoid</code>, <code>GELU</code>, <code>SiLU</code>, <code>Conv2d</code>, <code>MaxPool2d</code>, <code>AvgPool2d</code>, <code>GlobalAvgPool</code>, <code>Flatten</code>, <code>BatchNorm2d</code> and <code>LayerNorm</code> (as in evaluation), self-attention (<code>MultiHeadAttention</code>, causal for a fixed number of positions) and <code>Dropout</code> (as nothing); its tests run each through ONNX Runtime and compare with Dovy's own outputs.</p>
+</details>
 <h2 id="images-and-video">Images and video</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.opencv
 import python.opencv.{Rect, rgb}

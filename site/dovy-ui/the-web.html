@@ -119,7 +119,11 @@
 <h2 id="how-it-runs">How it runs</h2>
 <p>The <code>wasm32-web</code> target compiles the application to WebAssembly; the renderer draws into a <code>&lt;canvas&gt;</code> with WebGPU, or WebGL 2 where WebGPU is missing.</p>
 <h2 id="the-semantic-dom-layer">The semantic DOM layer</h2>
-<p>A canvas alone is invisible to assistive technology, to the browser's find and to text input. Dovy-UI keeps a tree of transparent, positioned HTML elements over it, mirroring the semantics of what is on screen (roles, labels, links, headings), so screen readers, browser find, links that open in a new tab and keyboard navigation work. Real <code>&lt;input&gt;</code> and <code>&lt;textarea&gt;</code> elements sit under focused text fields, so input methods, autofill, spell checking and the mobile keyboard behave natively. Text in the semantic layer is selectable and copyable.</p>
+<p>A canvas alone is invisible to assistive technology, to the browser's find and to text input.</p>
+<details class="more"><summary>Read more</summary>
+<p>Dovy-UI keeps a tree of transparent, positioned HTML elements over it, mirroring the semantics of what is on screen (roles, labels, links, headings), so screen readers, browser find, links that open in a new tab and keyboard navigation work.</p>
+<p>Real <code>&lt;input&gt;</code> and <code>&lt;textarea&gt;</code> elements sit under focused text fields, so input methods, autofill, spell checking and the mobile keyboard behave natively. Text in the semantic layer is selectable and copyable.</p>
+</details>
 <h2 id="prerendering">Prerendering</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --target wasm32-web --prerender</code></pre></div>
 <p>runs the components at build time (or on the server, from the same code) and emits static HTML of the first frame, for search engines and a fast first paint. The application takes it over when its WebAssembly has loaded.</p>

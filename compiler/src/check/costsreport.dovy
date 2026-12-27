@@ -338,6 +338,16 @@ class CostReport(internal c: CostPass) {
 
     fun change(f: Int, graph: CostGraph, s: Map<Int, Int>, live: Set<Int>, x: CostNode, out: CostCollect) {
         let p = x.place
+        // `["a": 1]` is written entry by entry to a local of the compiler's.
+        if p != null and out.body.locals[p.local].name.startsWith("<") {
+            if not out.made.contains(p.local) {
+                out.made.add(p.local)
+                let adt = c.types.adtOf(x.ty)
+                let of = if adt >= 0 then c.program.adts[adt].name.lower() else "collection"
+                out.add(x.start, COST_ALLOC, true, "allocation always: a $of")
+            }
+            return
+        }
         let state = if p != null then c.stateOf(graph, s, p, x.ty) else -1
         let isText = x.ty == STR
         var grows = ", grows with its size"
@@ -437,6 +447,8 @@ class CostCollect(internal c: CostPass, internal body: Body, internal f: Int) {
     let program: Program = c.program
     var loops: List<CostTurn> = []
     internal var items: List<CostItem> = []
+    // The literals already counted, by the local each is made in.
+    internal var made: Set<Int> = Set()
 
     internal fun add(start: Int, kind: Int, always: Bool, text: String) {
         item(start, kind, always, text, [])

@@ -145,7 +145,7 @@
 </table></div>
 <h2 id="a-project">A project</h2>
 <p>Until the package registry carries it, Dovy-UI comes from the Dovy repository, cloned next to the project (<code>git clone https://github.com/nassimus26/dovy</code>):</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/dovy.toml</em></div><pre><code class="sh">[package]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/dovy.toml</em></div><pre><code class="conf">[package]
 name = "mail"
 version = "0.1.0"
 edition = "2027"
@@ -311,7 +311,10 @@ internal fun LoadingMail(load: () -&gt; List&lt;Message&gt;) {
 }</code></pre></div>
 <p>Other fibers hand results to the window with <code>window.post { ... }</code>, which runs the action on the window's fiber before the next frame. The compiler's shareability checks (<a href="09-concurrency.html">Concurrency</a>) apply: a plain object cannot be reached from another fiber, so a race with the interface does not compile.</p>
 <h2 id="themes-and-animation">Themes and animation</h2>
-<p>A <code>Theme</code> holds the palette, the type scale, the spacing unit and the corner radius; components read the theme, never raw colours, so <code>window.setTheme(Theme.dark)</code> restyles the whole window at once (<code>Theme.light</code>, <code>Theme.dark</code> and <code>Theme.highContrast</code> are built in, and an application makes its own with <code>copy</code>). <code>animate(target, motion)</code> moves a value towards its target with a tween or a spring on the window's clock, and jumps to the end when the system asks for reduced motion.</p>
+<p>A <code>Theme</code> holds the palette, the type scale, the spacing unit and the corner radius; components read the theme, never raw colours, so <code>window.setTheme(Theme.dark)</code> restyles the whole window at once (<code>Theme.light</code>, <code>Theme.dark</code> and <code>Theme.highContrast</code> are built in, and an application makes its own with <code>copy</code>).</p>
+<details class="more"><summary>Read more</summary>
+<p><code>animate(target, motion)</code> moves a value towards its target with a tween or a spring on the window's clock, and jumps to the end when the system asks for reduced motion.</p>
+</details>
 <h2 id="testing">Testing</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/mail_test.dovy</em></div><pre><code class="dovy">import ui.*
 
@@ -370,7 +373,9 @@ test result: ok. 5 passed, 0 failed; 0.01 s</div></div>
 <div class="code-card"><div class="code-out"><span class="prompt">mail $ dovy run</span>
 wrote phone.png, tablet.png, desktop.png and dark.png</div></div>
 <ul>
-<li><strong><code>render { }</code></strong> builds components headlessly, runs them to idle before every action and expectation, and drives them as a user would: find by role, label, text or type, click, type, press keys. Golden images (<code>toMatchGolden</code>) are compared per pixel, identically on every platform, and <code>dovy test --update-goldens</code> writes them.</li>
+<li><strong><code>render { }</code></strong> builds components headlessly, runs them to idle before every action and expectation, and drives them as a user would: find by role, label, text or type, click, type, press keys.<details class="more"><summary>Read more</summary>
+<p>Golden images (<code>toMatchGolden</code>) are compared per pixel, identically on every platform, and <code>dovy test --update-goldens</code> writes them.</p>
+</details></li>
 <li><strong>The accessibility audit</strong>, <code>expect(screen).toPassAudit()</code>, checks labels, target sizes, contrast and a Tab order that follows the reading order.</li>
 <li><strong>Shell tests</strong> run the same actions against a real window through the system's input (<code>ui/shell-linux</code>, <code>ui/shell-windows</code>).</li>
 </ul>
@@ -386,7 +391,11 @@ wrote phone.png, tablet.png, desktop.png and dark.png</div></div>
 <h2 id="performance-targets">Performance targets</h2>
 <p>Gated like the compiler's other performance targets: 120 frames a second while scrolling a long list on a mid-range phone; first frame within 100 ms of start on desktop; a desktop application of moderate size under 15 MB; on the web, the runtime and toolkit under 1.5 MB compressed.</p>
 <h2 id="why-draw-everything">Why draw everything</h2>
-<p>Translating to each platform's own widgets would let their differences leak into every application, and rendering through the browser's DOM would make the web the one platform that looks and measures text differently. Drawing everything with one renderer gives the same layout, text and pixels everywhere, tested once; the costs (a semantic layer for accessibility, prerendering for search engines, a download budget) are paid by the toolkit rather than left to each application. The comparison is in <a href="../spec/30-user-interfaces.html#307-the-web">chapter 30.7 of the specification</a>.</p>
+<p>Translating to each platform's own widgets would let their differences leak into every application, and rendering through the browser's DOM would make the web the one platform that looks and measures text differently.</p>
+<details class="more"><summary>Read more</summary>
+<p>Drawing everything with one renderer gives the same layout, text and pixels everywhere, tested once; the costs (a semantic layer for accessibility, prerendering for search engines, a download budget) are paid by the toolkit rather than left to each application.</p>
+<p>The comparison is in <a href="../spec/30-user-interfaces.html#307-the-web">chapter 30.7 of the specification</a>.</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

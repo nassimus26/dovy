@@ -161,7 +161,7 @@ t.commit()?</code></pre></div>
 <li><code>createIndex(t, "path", unique = true)</code>: path indexes keep values in an order-preserving encoding; a unique index is checked before anything is written.</li>
 </ul>
 <p>In SQL a collection is a relation with two columns, <code>id</code> and <code>doc</code>. <code>doc-&gt;'a'</code> reads a member as JSON, <code>doc-&gt;&gt;'a'</code> as text, <code>-&gt;&gt;1</code> reads an array element, and <code>::int</code>, <code>::float</code>, <code>::text</code>, <code>::boolean</code> cast:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select id, doc-&gt;&gt;'name' from people where (doc-&gt;&gt;'age')::int &gt; 40 order by id</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select id, doc-&gt;&gt;'name' from people where (doc-&gt;&gt;'age')::int &gt; 40 order by id</code></pre></div>
 <h2 id="key-spaces">Key spaces</h2>
 <p>A key space holds JSON values under string keys. <code>createKeySpace(catalog, t, "sessions", ttl = 30min)</code> gives its values a time to live; without one they stay.</p>
 <ul>
@@ -210,7 +210,7 @@ g = g.declareEdge(catalog, t, EdgeType("KNOWS", from = "Person", to = "Person", 
 <tr><td><code>series_range(store, series, from, to)</code></td><td><code>ts</code>, <code>value</code></td><td><code>to</code> is excluded</td></tr>
 <tr><td><code>series_buckets(store, series, from, to, bucket, 'avg')</code></td><td><code>ts</code>, <code>value</code></td><td><code>avg min max sum count first last</code></td></tr>
 </table></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select p.name, g.id
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select p.name, g.id
 from vector_search('products_v', '[1, 0, 0]', 3) v
 join products p on p.id = v.id
 join geo_within('stores', 48.8606, 2.3376, 5000) g on g.id = p.store

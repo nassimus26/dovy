@@ -128,7 +128,11 @@
 <h1>Security and cryptography</h1>
 <p class="hero-lead">Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked <code>@Hidden</code> never appear in logs, <code>print</code> or error messages. For the rest, the standard library has modern cryptography and TLS written over a reviewed library, and the toolchain signs and describes what it builds.</p>
 </header>
-<p>What is guaranteed for each class of memory bug, with its rule and tests, and how that maps to the U.S. guidance on memory-safe languages, is in <a href="29-memory-safety.html">Memory safety</a>. This guide covers what the language guarantees, how to handle passwords, secrets and encryption correctly, input validation, TLS, and the supply chain, with complete programs. Every program on this page is part of the compiler's test suite and prints what is shown under it, except where its output is random (then the program prints only what does not change).</p>
+<p>What is guaranteed for each class of memory bug, with its rule and tests, and how that maps to the U.S. guidance on memory-safe languages, is in <a href="29-memory-safety.html">Memory safety</a>.</p>
+<details class="more"><summary>Read more</summary>
+<p>This guide covers what the language guarantees, how to handle passwords, secrets and encryption correctly, input validation, TLS, and the supply chain, with complete programs.</p>
+<p>Every program on this page is part of the compiler's test suite and prints what is shown under it, except where its output is random (then the program prints only what does not change).</p>
+</details>
 <h2 id="threats-and-what-stops-them">Threats and what stops them</h2>
 <div class="table"><table>
 <tr><th>Threat</th><th>In C, C++ or unchecked code</th><th>In Dovy</th></tr>
@@ -273,7 +277,9 @@ POST /orders/7/refund by sam: 200</div></div>
 <li><strong>A credential that is not valid is refused everywhere</strong>, on public routes too. A request with no credential is simply nobody's.</li>
 <li><strong>A server refuses to start</strong> on a controller with rules that no <code>Security</code> stands in front of, so forgetting <code>protect</code> is found at once.</li>
 <li><strong><code>Principal.current()</code></strong> gives the caller in any function the route calls and in the tasks it starts. A route may also take <code>by: Principal</code>, or <code>by: Principal?</code> when it is public.</li>
-<li><strong>Beyond HTTP.</strong> <code>@Auth</code> on any other function, or on a class for its <code>pub</code> methods, checks the caller in context before the body runs. The function returns <code>Err(Denied)</code> when its result can hold any error, and fails otherwise. <code>actingAs(principal) { ... }</code> runs a job or a message for a caller you checked another way.</li>
+<li><strong>Beyond HTTP.</strong> <code>@Auth</code> on any other function, or on a class for its <code>pub</code> methods, checks the caller in context before the body runs.<details class="more"><summary>Read more</summary>
+<p>The function returns <code>Err(Denied)</code> when its result can hold any error, and fails otherwise. <code>actingAs(principal) { ... }</code> runs a job or a message for a caller you checked another way.</p>
+</details></li>
 <li><strong>Your own rule</strong> is a function: <code>@Allow(rule = "canRefund")</code> calls <code>fun canRefund(by: Principal, id: Int): Bool</code> with the route's parameters of the same names. The compiler checks the names.</li>
 </ul>
 <h3 id="rows-that-belong-to-someone">Rows that belong to someone</h3>
@@ -363,7 +369,9 @@ fun main(): Result&lt;Unit, JwtRefused&gt; {
 401 refused</div></div>
 <ul>
 <li><strong>The algorithm is yours, not the token's.</strong> A token whose header names another is refused before any key is looked at, <code>none</code> included, and a public key can never serve as an HMAC secret.</li>
-<li><strong><code>KeySource.discover(issuer)</code></strong> reads the issuer's keys from its OpenID Connect discovery document, over <code>https</code> only. It fetches them again every 15 minutes and when a token names a new key, so rotation needs nothing from you, and at most once in 30 seconds, so made-up key names cannot flood the issuer. <code>KeySource.at(url)</code> takes the address of a key set.</li>
+<li><strong><code>KeySource.discover(issuer)</code></strong> reads the issuer's keys from its OpenID Connect discovery document, over <code>https</code> only.<details class="more"><summary>Read more</summary>
+<p>It fetches them again every 15 minutes and when a token names a new key, so rotation needs nothing from you, and at most once in 30 seconds, so made-up key names cannot flood the issuer. <code>KeySource.at(url)</code> takes the address of a key set.</p>
+</details></li>
 <li><strong>Issuer, audience, subject and expiry are required</strong> in every token. The clocks may differ by a minute, or up to five with <code>skew</code>.</li>
 <li><strong>When the keys cannot be had</strong> the keys already held serve for a day; without any, the answer is 503, never an accepted token.</li>
 <li><strong>Roles</strong> come from the claim <code>roles</code>, or the one you name: <code>bearer(tokens, roles = "realm_access.roles")</code>. Scopes come from <code>scope</code> or <code>scp</code>.</li>
@@ -417,7 +425,7 @@ Ok(hello ana)
 <li><strong>A request that changes something</strong> and comes from another site's page is refused with 403, as in the example: a <code>POST</code>, <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code> or a WebSocket. The browser says where a request comes from, so your forms need no hidden token.</li>
 <li><strong>No other origin's page reads an answer.</strong> To let one, name it:</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Security([sessions.authenticator()], defences = Defences(
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">Security([sessions.authenticator()], defences = Defences(
     cors = Cors(["https://app.example.com"], credentials = true)
 ))</code></pre></div>
 <ul>
@@ -503,7 +511,7 @@ too many attempts, try later</div></div>
 </ul>
 <h3 id="signing-in-with-google-microsoft-and-others">Signing in with Google, Microsoft and others</h3>
 <p><code>OidcLogin</code> signs people in at any OpenID Connect provider. Register your program there, with the address of the second route.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let google = OidcLogin("https://accounts.google.com", clientId, clientSecret,
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">let google = OidcLogin("https://accounts.google.com", clientId, clientSecret,
     redirect = "https://shop.example.com/signed-in", store = memorySessions())
 
 Routes()
@@ -595,7 +603,7 @@ Security([company.negotiate(overHttps = true)]).protect(routes)</code></pre></di
 </ul>
 <h3 id="passkeys">Passkeys</h3>
 <p>A passkey is a key that the person's phone or computer keeps and unlocks with a finger or a PIN. It works only for your domain, so a false site gets nothing.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let passkeys = Passkeys("shop.example.com", "Shop", store = memorySessions())
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">let passkeys = Passkeys("shop.example.com", "Shop", store = memorySessions())
 
 Routes()
     // Adding one, for someone who has signed in.
@@ -621,20 +629,20 @@ Routes()
         }
     }</code></pre></div>
 <p>In the page, the browser does the rest:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">const post = (path, body) =&gt; fetch(path, { method: "POST", body: body &amp;&amp; JSON.stringify(body) })
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>js</em></div><pre><code class="code">const post = (path, body) =&gt; fetch(path, { method: "POST", body: body &amp;&amp; JSON.stringify(body) })
 const options = await (await post("/challenge")).json()
 const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options)
 await post("/sign-in", await navigator.credentials.get({ publicKey }))
 // To add one: parseCreationOptionsFromJSON, then navigator.credentials.create.</code></pre></div>
 <h3 id="services-that-call-each-other">Services that call each other</h3>
 <p>With mutual TLS a service shows a certificate, and TLS checks it before your program reads the request. Sign the certificates with an authority of your own.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let tls = TlsServerConfig.fromPem(chain, key)?.copy(clients = TrustStore.fromPem(ourAuthority))
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">let tls = TlsServerConfig.fromPem(chain, key)?.copy(clients = TrustStore.fromPem(ourAuthority))
 let app = Security([mutualTls()]).protect(api)
 Server(port = 8443, tls = tls).serve(app)</code></pre></div>
 <p>The caller is the service its certificate names, such as <code>billing.internal</code>. To give it roles, pass a function: <code>mutualTls({ certificate -&gt; ... })</code> returns a <code>Principal</code>, or null to refuse. The calling service sets <code>TlsConfig(certificate = TlsIdentity.fromPem(chain, key)?)</code> on its <code>Client</code>.</p>
 <h3 id="settings-in-a-file">Settings in a file</h3>
 <p>Who may come in can be set in <code>config/app.toml</code> instead of code, with a value for each profile and secrets from the environment.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[security]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[security]
 authentication = ["session", "bearer"]
 admin-role = "admin"
 
@@ -654,7 +662,7 @@ issuer = "https://accounts.google.com"
 client-id = "shop"
 secret = "${env:GOOGLE_SECRET}"
 redirect = "https://shop.example.com/callback"</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import security.settings
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import security.settings
 
 let secured = settings.load()?
 Server(port = 8080).serve(secured.security.protect(OrderApi()))
@@ -662,7 +670,7 @@ Server(port = 8080).serve(secured.security.protect(OrderApi()))
 <p><code>dovy check</code> finds a key that does not exist and a value of the wrong type. <code>load</code> returns an error, and names every problem, when a way in lacks what it needs. API keys and passwords need your database, so you give them: <code>settings.load([keys.authenticator()])</code>, with <code>"apikey"</code> in <code>authentication</code>.</p>
 <h3 id="who-may-call-what-listed">Who may call what, listed</h3>
 <p><code>dovy explain security src/main.dovy</code> lists every route of the program's controllers and its rule, for a review:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">GET /orders/{id}: OrderApi.find: @Auth (from the class), @Allow(owner = "order.customerId")
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">GET /orders/{id}: OrderApi.find: @Auth (from the class), @Allow(owner = "order.customerId")
 POST /orders/{id}/refund: OrderApi.refund: @Auth(role = "support")
 GET /orders/health/live: OrderApi.live: @Public</code></pre></div>
 <p><code>dovy security key new --owner billing --scope orders:read --prefix shop --days 90</code> makes an API key by hand: it prints the key once, and the record to store.</p>
@@ -900,7 +908,7 @@ true false true false</div></div>
 <p>A controller refuses such a body with a 400 that names each field, its rule and <a href="11-application-services.html#errors-messages-and-translations">a message in the caller's language</a>. It never repeats the value sent, and a violation of a <code>@Hidden</code> field does not hold it either, so a password reaches neither a log nor a response.</p>
 <p>Constraints on the parameters of a function (<code>fun pay(@Positive amount: Int)</code>) and <code>Check&lt;T&gt;</code> components, for rules that need a database, are in <a href="11-application-services.html#constraints-on-functions">Validation</a>. Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid, and <a href="11-application-services.html#constraints-hold-for-the-life-of-a-value">stays so</a> when a field is assigned.</p>
 <p><strong>A check in <code>init</code> runs when the object is built, not at each assignment.</strong> A <code>pub var</code> field can be given any value afterwards, and the check is not run again:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class Account(pub var balance: Int) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">class Account(pub var balance: Int) {
     init {
         if balance &lt; 0 { fail("negative balance") }
     }

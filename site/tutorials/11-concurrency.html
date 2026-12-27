@@ -109,7 +109,7 @@
 <h1>Concurrency</h1>
 <p class="hero-lead"><strong>Level 11 · Advanced.</strong> Doing several things at once with tasks, channels, timeouts and <code>select</code>.</p>
 </header>
-<p>In Dovy, any call may wait: for the network, a file, a timer. Waiting parks a lightweight *fiber*, not a thread, so a program can have hundreds of thousands of them, and there are no <code>async</code> functions to colour your code: the same function works whether it is called directly or in a task.</p>
+<p>In Dovy, any call may wait: for the network, a file, a timer. Waiting parks a lightweight <em>fiber</em>, not a thread, so a program can have hundreds of thousands of them, and there are no <code>async</code> functions to colour your code: the same function works whether it is called directly or in a task.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun fetchPrice(product: String): Int {
     sleep(50ms)
     return product.byteCount * 100
@@ -163,7 +163,7 @@ gave up after 100 ms
 nothing arrived</div></div>
 <h2 id="tasks">Tasks</h2>
 <p><code>async { ... }</code> starts a block on a new fiber and gives a task; <code>await task</code> waits for its result. The two prices above are fetched at the same time, so the program waits 50 ms, not 100.</p>
-<p>Tasks are *structured*: a task never outlives the block that started it. When a block ends, it waits for the tasks it started, and a failure in a task reaches the code that awaits it. Nothing runs on, forgotten, in the background.</p>
+<p>Tasks are <em>structured</em>: a task never outlives the block that started it. When a block ends, it waits for the tasks it started, and a failure in a task reaches the code that awaits it. Nothing runs on, forgotten, in the background.</p>
 <p><code>parMap</code> runs a function for each element at once and keeps the order of the results; <code>parMap(limit = 8) { ... }</code> bounds how many run together.</p>
 <p><code>await</code> in a loop is still one thing at a time: each turn waits for its task before the next starts, and the line after the loop waits for every turn. To run the turns at once, start the tasks first and await them after. And when one of several tasks fails, the others are cancelled straight away, and awaiting any of them gives the failure that caused it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun fetch(page: Int, ms: Int): String {
@@ -272,7 +272,9 @@ table 3: salad</div></div>
 <ul>
 <li><strong>Backpressure.</strong> The <code>orders</code> channel holds two tickets. When the cooks are busy and two tickets wait, the waiter's <code>send</code> parks until a cook takes one, so work never piles up faster than it is done.</li>
 <li><strong>Fan-out.</strong> Three cooks read the same channel. Each order goes to exactly one cook, whichever is free first.</li>
-<li><strong>Closing tells consumers to stop.</strong> The waiter closes <code>orders</code> after the last order; each cook's <code>for</code> loop ends once the channel is drained. The <code>kitchen</code> task closes <code>plates</code> once every cook has returned, which ends the main loop. Forget a <code>close()</code> and the consumers wait forever: Dovy stops such a program with a deadlock message rather than hanging.</li>
+<li><strong>Closing tells consumers to stop.</strong> The waiter closes <code>orders</code> after the last order; each cook's <code>for</code> loop ends once the channel is drained.<details class="more"><summary>Read more</summary>
+<p>The <code>kitchen</code> task closes <code>plates</code> once every cook has returned, which ends the main loop. Forget a <code>close()</code> and the consumers wait forever: Dovy stops such a program with a deadlock message rather than hanging.</p>
+</details></li>
 <li><strong>No shared counters.</strong> Each cook returns how many dishes it cooked, and the kitchen adds them up. Results that travel back through <code>await</code> and channels need no lock.</li>
 <li><strong>Print sorted results.</strong> Which cook takes which order depends on timing; the sorted list does not.</li>
 </ul>

@@ -377,6 +377,15 @@ impl Packages {
         b != self.prelude && (self.file_scope.is_empty() || self.scope_of(a) == self.scope_of(b))
     }
 
+    /// Whether `file` is of the project checked, not of the standard
+    /// library or a dependency.
+    pub fn own(&self, file: usize) -> bool {
+        let pkg = self.pkg_of(file);
+        let name = &self.names[pkg];
+        let root = self.names.iter().position(|n| n.is_empty()).unwrap_or(0);
+        !name.starts_with("std.") && !name.contains(".std.") && self.one_project(root, pkg)
+    }
+
     /// A name `file` imports, marking the import used.
     pub fn imported(&self, file: usize, name: &str) -> Option<Item> {
         let imports = &self.imports[file];

@@ -414,7 +414,7 @@ false
     await producer
     print(total)
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">failure: deadlock: every fiber is waiting, and nothing can wake one</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">failure: deadlock: every fiber is waiting, and nothing can wake one</code></pre></div>
 <p>The rules that avoid it:</p>
 <ul>
 <li>Exactly one place closes a channel: the producer when there is one, or the task that awaits all producers when there are several.</li>
@@ -424,7 +424,9 @@ false
 <h2 id="pitfall-deadlocks-and-rendezvous">Pitfall: deadlocks and rendezvous</h2>
 <ul>
 <li><strong>Sending to yourself.</strong> A fiber that sends on a full channel (or on a rendezvous channel) and only later receives from it waits for itself. Use a capacity large enough for what one fiber sends before it receives, or receive in another task.</li>
-<li><strong>Two channels in opposite directions.</strong> A requester that sends a request and waits for a reply, while the responder is blocked sending a reply to an earlier request nobody reads, is a cycle. Give each reply its own channel with <code>capacity = 1</code> (see the actor example in the <a href="09-concurrency.html#actors-a-fiber-that-owns-its-state">concurrency guide</a>), or read replies in their own task.</li>
+<li><strong>Two channels in opposite directions.</strong> A requester that sends a request and waits for a reply, while the responder is blocked sending a reply to an earlier request nobody reads, is a cycle.<details class="more"><summary>Read more</summary>
+<p>Give each reply its own channel with <code>capacity = 1</code> (see the actor example in the <a href="09-concurrency.html#actors-a-fiber-that-owns-its-state">concurrency guide</a>), or read replies in their own task.</p>
+</details></li>
 <li><strong>Waiting for a task that waits for you.</strong> Awaiting a consumer before closing its channel deadlocks: close first, then await.</li>
 </ul>
 <p>When every fiber of the program waits, all of these end with the same message and exit status 70. A cycle among some fibers while others still run is not detected yet: the fibers in it wait until a <code>timeout</code> or their scope cancels them, which is one more reason to put a <code>timeout</code> around waits a user is waiting on.</p>
@@ -529,7 +531,11 @@ fun main() {
 [a, b, c, d, e]</div></div>
 <p>There is no <code>notify</code> to forget: the runtime re-checks the waiting conditions whenever a method of the object returns.</p>
 <h2 id="pipelines-with-streams">Pipelines with streams</h2>
-<p>When the work is a chain of stages, a <code>Seq&lt;T&gt;</code> expresses the whole pipeline. <code>buffer(n)</code> lets the producer run up to <code>n</code> items ahead in a task of its own, <code>mapConcurrent(k)</code> runs <code>k</code> calls at once and keeps the order, and <code>batch(size, wait)</code> groups items for a bulk write, flushing a smaller batch after <code>wait</code>. Every stage is pulled by the next one, so backpressure runs through the whole chain without a channel in sight, and closing the sequence cancels the stages' tasks.</p>
+<p>When the work is a chain of stages, a <code>Seq&lt;T&gt;</code> expresses the whole pipeline.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>buffer(n)</code> lets the producer run up to <code>n</code> items ahead in a task of its own, <code>mapConcurrent(k)</code> runs <code>k</code> calls at once and keeps the order, and <code>batch(size, wait)</code> groups items for a bulk write, flushing a smaller batch after <code>wait</code>.</p>
+<p>Every stage is pulled by the next one, so backpressure runs through the whole chain without a channel in sight, and closing the sequence cancels the stages' tasks.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun enrich(id: Int): String {
     sleep(10ms)
     return "order-$id"
@@ -557,7 +563,9 @@ save [order-9, order-10]</div></div>
 <p><code>mapUnordered(k)</code> gives results as they finish instead of in order, <code>merge</code> reads two sources as they produce, and <code>timeout(d)</code> ends a sequence that waits too long.</p>
 <h2 id="performance">Performance</h2>
 <ul>
-<li><strong>A channel operation costs a lock and, when it has to wait, a park.</strong> In a release build on a 4-core container, a <code>send</code> or <code>receive</code> that does not wait takes about 20 ns, and handing items from a producer fiber to a consumer fiber through a channel of capacity 64 about 65 ns per item, parks included. Batching (sending a <code>List</code> of items, or <code>batch</code> in a pipeline) amortizes this when items are tiny.</li>
+<li><strong>A channel operation costs a lock and, when it has to wait, a park.</strong> In a release build on a 4-core container, a <code>send</code> or <code>receive</code> that does not wait takes about 20 ns, and handing items from a producer fiber to a consumer fiber through a channel of capacity 64 about 65 ns per item, parks included.<details class="more"><summary>Read more</summary>
+<p>Batching (sending a <code>List</code> of items, or <code>batch</code> in a pipeline) amortizes this when items are tiny.</p>
+</details></li>
 <li><strong>Capacity is a latency and memory budget, not a speed setting.</strong> Throughput depends on producers and consumers being busy; a capacity of a few times the number of consumers is usually enough to keep them busy. A much larger buffer only stores more work in flight.</li>
 <li><strong>Count consumers by the resource they use.</strong> For CPU-bound work, about one consumer per core (the thread pool size, set by <code>DOVY_THREADS</code>). For I/O-bound work, as many as the remote side tolerates: fibers are cheap, connections are not.</li>
 <li><strong>Lock-free queues win under contention, not alone.</strong> A <code>ConcurrentQueue</code> never parks, which helps producers on hot paths, but a consumer that polls an empty queue wastes CPU. Prefer a <code>Channel</code> when consumers would otherwise poll.</li>

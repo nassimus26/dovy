@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Marks in function types (34.2, 34.3): `@NoSuspend` before a function
+// type, alone, inside other types and before `shared`; a mark dropped where
+// a plain function is expected; functions without a mark used by marked
+// ones; a trait's marked method implemented by a lambda (34.4); a lambda
+// under a lock whose type says it does not wait (11.6).
+
+class Holder(pub let tick: @NoSuspend (Int) -> Int)
+
+type Quick = @NoSuspend () -> Unit
+
+fun quiet() {
+    print(1)
+}
+
+fun twice(f: () -> Unit) {
+    f()
+    f()
+}
+
+@NoSuspend
+fun quick(f: @NoSuspend () -> Unit) {
+    twice(f)
+    twice { f() }
+    twice { print(2) }
+}
+
+@NoSuspend
+fun run(h: Holder, xs: List<Quick>): Int {
+    xs.forEach { x -> x() }
+    for x in xs {
+        x()
+    }
+    return h.tick(3)
+}
+
+@NoSuspend
+fun maybe(f: (@NoSuspend () -> Unit)? = null, g: () -> Int = { -> 3 }) {
+    let h = f ?? { -> print(9) }
+    h()
+    print(1)
+}
+
+trait Sink {
+    @NoSuspend
+    fun put(x: Int)
+}
+
+@NoSuspend
+fun feed(s: any Sink) {
+    s.put(1)
+}
+
+// A stored function is called under the lock: its type says it never waits.
+shared class Gauge(var last: Int, seen: @NoSuspend shared (Int) -> Unit) {
+    pub fun set(x: Int) {
+        last = x
+        seen(x)
+    }
+}
+
+fun main() {
+    quick(quiet)
+    quick { print(5) }
+    print(run(Holder({ it + 1 }), [quiet, { print(7) }]))
+    let q: Quick = quiet
+    let p: () -> Unit = q
+    p()
+    maybe(q)
+    feed { print(it) }
+    let both: @NoSuspend shared (Int) -> Int = { it * 2 }
+    print(both(4))
+    print([1, 2, 3].map(both))
+    Gauge(0, { print("seen $it") }).set(6)
+}

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>22. Grammar · Dovy specification</title>
-<meta name="description" content="This grammar is Locked and normative for syntax (chapter 25). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.">
+<meta name="description" content="The exact syntax of the language, for those who write tools for Dovy. To learn it, start with the tour.">
 <link rel="canonical" href="https://dovy.cc/spec/22-grammar.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/22-grammar.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="22. Grammar · Dovy specification">
-<meta property="og:description" content="This grammar is Locked and normative for syntax (chapter 25). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.">
+<meta property="og:description" content="The exact syntax of the language, for those who write tools for Dovy. To learn it, start with the tour.">
 <meta property="og:url" content="https://dovy.cc/spec/22-grammar.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "22. Grammar",
-  "description": "This grammar is Locked and normative for syntax (chapter 25). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.",
+  "description": "The exact syntax of the language, for those who write tools for Dovy. To learn it, start with the tour.",
   "url": "https://dovy.cc/spec/22-grammar.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -132,11 +133,14 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>22. Grammar</h1>
-<p class="hero-lead">This grammar is <strong>Locked</strong> and <strong>normative</strong> for syntax (<a href="25-semantics.html#251-normative-sources">chapter 25</a>). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.</p>
+<p class="hero-lead">The exact syntax of the language, for those who write tools for Dovy. To learn it, start with <a href="00-tour.html">the tour</a>.</p>
 </header>
+<details class="deep"><summary>Read more</summary>
+<p>This grammar is <strong>Locked</strong> and <strong>normative</strong> for syntax (<a href="25-semantics.html#251-normative-sources">chapter 25</a>). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.</p>
+</details>
 <p>Notation: <code>[ x ]</code> optional, <code>{ x }</code> zero or more, <code>( a | b )</code> choice, <code>"x"</code> a token. <code>Sep</code> is a line break or a comma, as the context allows.</p>
 <h2 id="221-files">22.1 Files</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">File          = { Import } { TopDecl } ;
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">File          = { Import } { TopDecl } ;
 Script        = [ Shebang ] { Import } { TopDecl | Statement } ;     (* only the file given to `dovy run`; 18.7 *)
 Shebang       = "#!" { any character except a line break } ;
 Import        = { Annotation } [ "pub" ] "import"
@@ -152,7 +156,7 @@ TopDecl       = { Annotation } [ Visibility ]
 Annotation    = "@" Path [ "(" [ Args ] ")" ] ;
 Visibility    = "pub" [ "(" "read" ")" ] | "internal" | "protected" ;</code></pre></div>
 <h2 id="222-types">22.2 Types</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">ValueDecl     = "value" Ident [ TypeParams ] Header
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">ValueDecl     = "value" Ident [ TypeParams ] Header
                 [ Parents ] [ Where ] [ Body ] ;
 ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ Header ]
                 [ Parents ] [ Where ] [ Body ] ;
@@ -180,7 +184,7 @@ Property      = [ "static" ] [ "open" | "override" ] "get" [ Type "." ] Ident [ 
               | "set" Ident "(" Ident ")" Block ;     (* on a stored field, a guard; "field" names the storage *)
 InitBlock     = "init" Block ;</code></pre></div>
 <h2 id="223-functions">22.3 Functions</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">FunDecl       = { FunModifier } "fun" [ Type "." ] Ident [ TypeParams ]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">FunDecl       = { FunModifier } "fun" [ Type "." ] Ident [ TypeParams ]
                 "(" [ Param { "," Param } [ "," ] ] ")" [ ":" Type ] [ Where ]
                 [ "=" Expr | Block ] ;
 FunModifier   = "static" | "open" | "override" | "mut" | "unsafe" | "comptime" ;
@@ -197,16 +201,21 @@ TestDecl      = "test" StringLit [ "for" Pattern "in" Expr ] Block ;
 BenchDecl     = "bench" StringLit Block ;</code></pre></div>
 <p>Type parameters always follow the function's name, in an extension function too: <code>fun max&lt;T: Ord&gt;(...)</code>, <code>fun List&lt;T&gt;.second&lt;T&gt;()</code>.</p>
 <h2 id="224-type-expressions">22.4 Type expressions</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Type          = TypeAtom { "?" } ;
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">Type          = TypeAtom { "?" } ;
 TypeAtom      = Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
               | "(" [ Type { "," Type } ] ")" [ "-&gt;" Type ]
-              | Annotation "(" [ Type { "," Type } ] ")" "-&gt;" Type     (* @Convention(C) (A) -&gt; R *)
+              | Annotation { Annotation } [ "shared" ] "(" [ Type { "," Type } ] ")" "-&gt;" Type
+                                       (* @Convention(C) (A) -&gt; R, @NoSuspend (A) -&gt; R *)
               | ( "any" | "some" ) Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
               | "dyn" | "Self" ;
 TypeArg       = Type | Expr ;</code></pre></div>
-<p><code>(A, B)</code> is a tuple type; followed by <code>-&gt;</code> it is a function type. Parentheses around one type only group it, as in <code>((Int) -&gt; Int)?</code>. An annotation may precede a function type, and only a function type. <code>any R</code> is a boxed value of some type implementing the trait <code>R</code>; <code>some R</code> is allowed only in a parameter type and stands for an anonymous type parameter bounded by <code>R</code> (<a href="02-types.html#214-traits">2.14</a>). <code>any R?</code> is <code>(any R)?</code>. An expression is allowed as a type argument only where a compile-time integer or shape is expected.</p>
+<p><code>(A, B)</code> is a tuple type; followed by <code>-&gt;</code> it is a function type. Parentheses around one type only group it, as in <code>((Int) -&gt; Int)?</code>. An annotation may precede a function type, and only a function type.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>any R</code> is a boxed value of some type implementing the trait <code>R</code>; <code>some R</code> is allowed only in a parameter type and stands for an anonymous type parameter bounded by <code>R</code> (<a href="02-types.html#214-traits">2.14</a>). <code>any R?</code> is <code>(any R)?</code>.</p>
+<p>An expression is allowed as a type argument only where a compile-time integer or shape is expected.</p>
+</details>
 <h2 id="225-statements">22.5 Statements</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Block         = "{" { Statement } "}" ;
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">Block         = "{" { Statement } "}" ;
 Statement     = LocalDecl | Assignment | [ "comptime" ] For | While | UseStmt | Assert | Expr | FunDecl ;
 LocalDecl     = ( "let" | "var" ) Pattern [ ":" Type ] [ "=" Expr ] ;
 UseStmt       = "use" Ident [ ":" Type ] "=" Expr ;
@@ -219,7 +228,7 @@ While         = [ Ident ":" ] "while" Expr Block ;
 Assert        = "assert" Expr [ "," Expr ] ;</code></pre></div>
 <h2 id="226-expressions">22.6 Expressions</h2>
 <p>Levels are listed loosest first; each refers to the next tighter one.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Expr          = OrExpr ;
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">Expr          = OrExpr ;
 OrExpr        = AndExpr { "or" AndExpr } ;
 AndExpr       = NotExpr { "and" NotExpr } ;
 NotExpr       = "not" NotExpr | Equality ;
@@ -262,7 +271,7 @@ Async         = "async" Block ;
 Await         = "await" Unary ;
 Select        = "select" "{" { ( Pattern "from" Expr | "after" Expr ) "-&gt;" ( Expr | Block ) } "}" ;</code></pre></div>
 <h2 id="227-patterns">22.7 Patterns</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Pattern       = "_"
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">Pattern       = "_"
               | PatLiteral
               | PatBound ( ".." | "..&lt;" ) [ PatBound ]                     (* 1..9, 0..&lt;LIMIT, 2.. *)
               | ( ".." | "..&lt;" ) PatBound                                  (* ..&lt;0 *)
@@ -276,6 +285,13 @@ PatBound      = PatLiteral | Path ;             (* a Path here names a const *)
 FieldPattern  = [ Ident "=" ] Pattern ;
 ListPattern   = Pattern | "..." [ Ident ] ;</code></pre></div>
 <h2 id="228-disambiguation-rules">22.8 Disambiguation rules</h2>
+<p>When the same sign can mean two things, these rules decide:</p>
+<ul>
+<li><code>{</code> after a call, on the same line, starts a lambda. After <code>if</code>, <code>for</code>, <code>while</code> or <code>match</code>, it starts the body.</li>
+<li><code>(</code>, <code>[</code> or <code>?</code> at the start of a line begins a new statement.</li>
+<li><code>&lt;</code> after a name opens type arguments when a matching <code>&gt;</code> follows; otherwise it compares.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Situation</th><th>Rule</th></tr>
 <tr><td><code>{</code> after an expression</td><td>A trailing lambda when it is on the same line, except in the head of <code>if</code>, <code>while</code>, <code>for</code> and <code>match</code>, where it starts the body</td></tr>
@@ -288,6 +304,7 @@ ListPattern   = Pattern | "..." [ Ident ] ;</code></pre></div>
 <tr><td>A name in a pattern</td><td>A new binding if it starts with a lowercase letter or <code>_</code>; otherwise a variant, constant or type, which must resolve</td></tr>
 <tr><td><code>value</code>, <code>type</code>, <code>get</code>, <code>set</code> and other contextual words</td><td>Keywords only where a declaration of that kind can start</td></tr>
 </table></div>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

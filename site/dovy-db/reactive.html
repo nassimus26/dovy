@@ -126,7 +126,11 @@
 <h1>Reactive API</h1>
 <p class="hero-lead">Dovy-DB pushes what changes to the programs that read it. A program does not poll a table to find new rows: it asks for the changes, or for a query to be kept up to date, and gets each commit's effect as it commits. Caches, user interfaces, search indexes, notifications and event pipelines are built on this.</p>
 </header>
-<p>Everything here is read by pulling. Each kind of watch has a <code>next()</code> that waits for the next event, and an <code>events()</code> that gives the same events as a <code>Seq</code> (chapter 28 of the specification), so they combine with <code>map</code>, <code>filter</code>, <code>batch</code>, <code>debounce</code>, <code>throttle</code> and the other stages of a sequence. A reader that does not ask is not sent anything, so a slow reader never slows the database's commits. One that falls behind is caught up from the log, so it never misses or repeats a commit.</p>
+<p>Everything here is read by pulling.</p>
+<details class="more"><summary>Read more</summary>
+<p>Each kind of watch has a <code>next()</code> that waits for the next event, and an <code>events()</code> that gives the same events as a <code>Seq</code> (chapter 28 of the specification), so they combine with <code>map</code>, <code>filter</code>, <code>batch</code>, <code>debounce</code>, <code>throttle</code> and the other stages of a sequence.</p>
+<p>A reader that does not ask is not sent anything, so a slow reader never slows the database's commits. One that falls behind is caught up from the log, so it never misses or repeats a commit.</p>
+</details>
 <h2 id="levels">Levels</h2>
 <div class="table"><table>
 <tr><th>Level</th><th>Call</th><th>Gives</th></tr>
@@ -149,10 +153,15 @@
 <p>Over the PostgreSQL wire protocol, <code>LISTEN channel</code>, <code>UNLISTEN channel</code> (or <code>*</code>) and <code>NOTIFY channel, 'payload'</code> work as in PostgreSQL in the simple query protocol: a notification sent inside a transaction block is sent when it commits and dropped when it rolls back, and a listening connection receives it (a <code>NotificationResponse</code>) between transactions, before its next ready message. Channel names are lowercased unless quoted.</p>
 <h2 id="subscribe-over-the-wire">SUBSCRIBE over the wire</h2>
 <p>A client of the PostgreSQL wire protocol follows a live query with <code>SUBSCRIBE</code>, in the simple query protocol and outside a transaction block:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">SUBSCRIBE (select id, state from jobs where state = 'ready');
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">SUBSCRIBE (select id, state from jobs where state = 'ready');
 SUBSCRIBE TO jobs UP TO 120;
 COPY (SUBSCRIBE (select id, state from jobs where state = 'ready')) TO STDOUT;</code></pre></div>
-<p>The answer is a <code>COPY</code> out in the text format, one line per row: the commit token, <code>1</code> for a row that comes in or <code>-1</code> for one that goes, then the row's columns. The snapshot's rows come first at its token; then each commit's changes, a changed row as its old values out and its new values in, so summing the lines up to a token gives the result at that token. It takes the queries <code>session.live</code> takes (one table, a filter the scan decides exactly) and runs until the client goes away, an error, or with <code>UP TO n</code> the first change at token <code>n</code> or later; the snapshot is always sent. <code>psql</code> shows it with <code>COPY (SUBSCRIBE ...) TO STDOUT</code>. A subscriber that leaves is noticed at the next line the server writes to it.</p>
+<p>The answer is a <code>COPY</code> out in the text format, one line per row: the commit token, <code>1</code> for a row that comes in or <code>-1</code> for one that goes, then the row's columns.</p>
+<details class="more"><summary>Read more</summary>
+<p>The snapshot's rows come first at its token; then each commit's changes, a changed row as its old values out and its new values in, so summing the lines up to a token gives the result at that token.</p>
+<p>It takes the queries <code>session.live</code> takes (one table, a filter the scan decides exactly) and runs until the client goes away, an error, or with <code>UP TO n</code> the first change at token <code>n</code> or later; the snapshot is always sent.</p>
+<p><code>psql</code> shows it with <code>COPY (SUBSCRIBE ...) TO STDOUT</code>. A subscriber that leaves is noticed at the next line the server writes to it.</p>
+</details>
 <h2 id="live-queries">Live queries</h2>
 <p>A live query's first event is <code>LiveEvent.Snapshot(rows, token)</code>: the rows that match at one snapshot, and that snapshot's commit token. After it, each commit that touches the table gives, for each row it touches:</p>
 <ul>
@@ -177,9 +186,20 @@ for e in jobs.events() {
 for e in leaders.events() {
     show(leaders.rows())   // the window now, in order
 }</code></pre></div>
-<p>Its snapshot is the window in order. After it, a row that comes into the window is <code>Added</code>, one that leaves it is <code>Removed</code> (deleted, no longer matching, or pushed out by rows that sort before it), and one that changes inside it is <code>Changed</code>; a row that moves out of the window lets the next one in, without reading the table again. Ties are broken by row id, and nulls sort after every value, so they come last ascending and first descending, as in PostgreSQL. <code>rows()</code> gives the window as the events so far leave it, in order. In Dovy, <code>table.liveTop(db, [LiveOrder(column, descending)], limit, offset)</code> gives the same over a table, and <code>liveTopOf(rows, ...)</code> over any live rows. A live top-n keeps every row of the result in memory, ordered, so the filter should keep the result to a size that fits.</p>
+<p>Its snapshot is the window in order.</p>
+<details class="more"><summary>Read more</summary>
+<p>After it, a row that comes into the window is <code>Added</code>, one that leaves it is <code>Removed</code> (deleted, no longer matching, or pushed out by rows that sort before it), and one that changes inside it is <code>Changed</code>; a row that moves out of the window lets the next one in, without reading the table again.</p>
+<p>Ties are broken by row id, and nulls sort after every value, so they come last ascending and first descending, as in PostgreSQL. <code>rows()</code> gives the window as the events so far leave it, in order.</p>
+<p>In Dovy, <code>table.liveTop(db, [LiveOrder(column, descending)], limit, offset)</code> gives the same over a table, and <code>liveTopOf(rows, ...)</code> over any live rows.</p>
+<p>A live top-n keeps every row of the result in memory, ordered, so the filter should keep the result to a size that fits.</p>
+</details>
 <h2 id="over-a-cluster">Over a cluster</h2>
-<p>On a cluster, <code>session.live</code>, <code>session.liveAggregate</code>, live top-n and <code>SUBSCRIBE</code> work as on one database (<a href="clusters.html">Clusters</a>). The snapshot is read from the leader of every range the table is in, each at its applied index; then the query follows the change feed of every node's local database, keeps the changes of the table and takes each row's change once, in its range's order: a change at or below the index the snapshot read its range at is in the snapshot already, and one at or below the version last taken for that row is another replica's copy of it. The feeds are opened before the snapshot is read, so no commit falls between them, and since every committed entry is applied by a majority of its range's replicas, a change keeps coming while any of them runs; a node that restarts goes on from its last token, and a node that joins is followed from when it is seen. Ranges that split or move under the query go on: a key's version keeps growing through both.</p>
+<p>On a cluster, <code>session.live</code>, <code>session.liveAggregate</code>, live top-n and <code>SUBSCRIBE</code> work as on one database (<a href="clusters.html">Clusters</a>).</p>
+<details class="more"><summary>Read more</summary>
+<p>The snapshot is read from the leader of every range the table is in, each at its applied index; then the query follows the change feed of every node's local database, keeps the changes of the table and takes each row's change once, in its range's order: a change at or below the index the snapshot read its range at is in the snapshot already, and one at or below the version last taken for that row is another replica's copy of it.</p>
+<p>The feeds are opened before the snapshot is read, so no commit falls between them, and since every committed entry is applied by a majority of its range's replicas, a change keeps coming while any of them runs; a node that restarts goes on from its last token, and a node that joins is followed from when it is seen.</p>
+<p>Ranges that split or move under the query go on: a key's version keeps growing through both.</p>
+</details>
 <p>What differs from one database: a change comes in the order of its own row's changes, not with those of other ranges, so two rows written by one transaction across ranges can arrive one after the other (each row's state is always one that committed); a token is the version of the row's range, so a cluster live query starts now and cannot be resumed from a token; and the query keeps one version for each row changed while it runs.</p>
 <h2 id="the-other-models">The other models</h2>
 <p>Places, time series, graphs and vectors are followed the same way, through the change feed, read by pulling and resumed from a token. A live region is a geofence: its snapshot is the places inside, then each place that comes in, moves inside or leaves, whether it was put, moved or removed.</p>
@@ -194,7 +214,13 @@ for e in near.events() {
 }</code></pre></div>
 <p>A live window of a time series keeps the points of <code>from..&lt;to</code> as the series stores them, head and chunks, so a commit that seals the head gives no event, a late point that replaces a sealed one gives <code>Changed</code>, and retention gives <code>Removed</code>. Graph and vector watches give each node, edge or vector a commit writes, decoded; they are the input of indexes and caches kept outside the database.</p>
 <h2 id="how-it-works">How it works</h2>
-<p>Every watch reads the change feed. A row watch keeps the writes under the table's prefix and decodes them: a row table's key is its row id and its value the row, and a column table's rows are inserted into its delta, deleted there or marked deleted in a sealed chunk (the mark names the chunk and the row's place, and the chunk's id column gives the row id). A commit that moves delta rows into chunks also writes chunk metadata, so its delta deletions are not reported as deletions. A live query scans at one snapshot and then reads the row watch from that snapshot's token, so no commit is seen twice or missed between the two. It keeps the ids of the rows in its result, which is how it tells <code>Added</code> from <code>Changed</code> and knows when an update takes a row out of it.</p>
+<p>Every watch reads the change feed.</p>
+<details class="more"><summary>Read more</summary>
+<p>A row watch keeps the writes under the table's prefix and decodes them: a row table's key is its row id and its value the row, and a column table's rows are inserted into its delta, deleted there or marked deleted in a sealed chunk (the mark names the chunk and the row's place, and the chunk's id column gives the row id).</p>
+<p>A commit that moves delta rows into chunks also writes chunk metadata, so its delta deletions are not reported as deletions.</p>
+<p>A live query scans at one snapshot and then reads the row watch from that snapshot's token, so no commit is seen twice or missed between the two.</p>
+<p>It keeps the ids of the rows in its result, which is how it tells <code>Added</code> from <code>Changed</code> and knows when an update takes a row out of it.</p>
+</details>
 <h2 id="not-yet">Not yet</h2>
 <ul>
 <li>One token for a whole cluster, so a cluster live query can resume from it, and a transaction's rows across ranges delivered together.</li>

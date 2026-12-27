@@ -155,7 +155,11 @@
 <p><code>let m = t.savepoint()</code> and <code>t.rollbackTo(m)</code> undo the writes and release the locks taken since the mark. In SQL: <code>savepoint s</code>, <code>rollback to s</code>, <code>release s</code>.</p>
 <h2 id="durability">Durability</h2>
 <p>A commit returns once its log record is on disk. Commits that arrive while the log is being synced share the next sync (group commit), so throughput grows with the number of concurrent writers. Reads do not wait for syncs: a transaction sees the commits that are durable, so nothing it read can be undone by a crash. <a href="log-sync.html">How the log is synced</a> has the details.</p>
-<p>After a crash, the database opens with every acknowledged commit and no part of one that was cut short: each log record carries its length and checksum, and recovery stops at the first record a crash tore, then cuts it off before writing anything new. Damage found anywhere else (a log segment that later segments follow, a table block whose checksum fails) is reported as corruption (<code>XX001</code>) instead of being skipped or read as data. These cases are tested by cutting the log at every kind of byte offset, adding noise after the cut, and flipping bits in tables (<code>db/core/src/crash_test.dovy</code>).</p>
+<p>After a crash, the database opens with every acknowledged commit and no part of one that was cut short: each log record carries its length and checksum, and recovery stops at the first record a crash tore, then cuts it off before writing anything new.</p>
+<details class="more"><summary>Read more</summary>
+<p>Damage found anywhere else (a log segment that later segments follow, a table block whose checksum fails) is reported as corruption (<code>XX001</code>) instead of being skipped or read as data.</p>
+<p>These cases are tested by cutting the log at every kind of byte offset, adding noise after the cut, and flipping bits in tables.</p>
+</details>
 <h2 id="errors">Errors</h2>
 <div class="table"><table>
 <tr><th>SQLSTATE</th><th>Meaning</th><th>What to do</th></tr>
