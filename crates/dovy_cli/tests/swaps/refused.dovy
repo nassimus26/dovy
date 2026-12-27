@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+annotation Plus(n: Int) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() + n }
+}
+annotation Needs(tag: String) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+annotation Mark on Function
+
+@Plus(1)
+fun one(): Int = 1
+
+fun main() {
+    print(one())
+}

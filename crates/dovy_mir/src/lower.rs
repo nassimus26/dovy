@@ -179,6 +179,13 @@ pub fn lower_for(
             break;
         }
         let id = FuncId(l.program.functions.len() as u32);
+        // The code of a kernel is made from its function, which only its
+        // launcher calls, and none calls a variant's (chapter 27.7).
+        if let Work::Hir(f, _) = &work
+            && let Some(&kernel) = hir.kernels.get(f)
+        {
+            l.func_id(kernel, Vec::new());
+        }
         let mut func = match work {
             Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package, Shim::default()),
             Work::Boxed(f, targs, shim) => FnLower::lower(&mut l, f, &targs, package, shim),
