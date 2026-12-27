@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// While foreign code keeps a carrier, another one runs the other fibers
+// (chapter 11.11), with a single carrier too: a callback made by a thread
+// of C's that the caller waits for, a call that waits for another fiber,
+// and callbacks that park while the C code that called them holds a lock.
+
+import c "c_replacement_carrier.h" as h
+
+fun double(x: c.Int): c.Int = x * i32(2)
+
+// Each level keeps one more carrier until the innermost returns.
+fun nested(x: c.Int): c.Int {
+    return if x == i32(0) { i32(0) } else { i32(1) + unsafe { h.apart(nested, x - i32(1)) } }
+}
+
+// Parks inside the call from C, by itself.
+fun slowly(x: c.Int): c.Int {
+    sleep(2ms)
+    let t = async { Int(x) + 1 }
+    return i32(await t)
+}
+
+fun main() {
+    print(unsafe { h.apart(double, i32(21)) })
+    print(unsafe { h.apart(nested, i32(5)) })
+
+    let waiting = async { Int(unsafe { h.awaitFlag() }) }
+    let raising = async {
+        sleep(5ms)
+        unsafe { h.raiseFlag() }
+        1
+    }
+    print(await waiting + await raising)
+
+    var tasks: List<Task<Int>> = []
+    for t in 0..<12 {
+        tasks.add(async { Int(unsafe { h.underLock(slowly, i32(t)) }) })
+    }
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    print(sum)
+
+    // The carriers are the pool's again: tasks as before.
+    var all = 0
+    for t in (0..<100).map({ i -> async { i } }) {
+        all += await t
+    }
+    print(all)
+}
