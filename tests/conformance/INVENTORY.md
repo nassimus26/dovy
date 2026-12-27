@@ -360,7 +360,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 32.16 What is built | none |
 | 32.17 What it costs to compile | none |
 | 32.18 Compared with other languages | none |
-| 33.1 Costs made visible | none |
+| 33.1 Costs made visible | run/collection_copy.dovy, run/no_copy.dovy, errors/no_copy.dovy |
 | 33.2 A method that needs a live object | none |
 | 33.3 A test and an action in two steps | none |
 | 33.4 Recorded runs | none |
@@ -376,4 +376,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-173 of 369 sections named; 162 programs name no section.
+174 of 369 sections named; 162 programs name no section.

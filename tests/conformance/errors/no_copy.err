@@ -1,0 +1,106 @@
+error: `held` is `@NoCopy`, but it may copy the buffer of `xs` (line 18): `ys` holds it (line 17)
+  --> no_copy.dovy:15:5
+   |
+15 | fun held() {
+   |     ^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `passed` is `@NoCopy`, but it may copy the buffer of `xs` (line 26): it is passed to `keepToo`, which may keep it
+  --> no_copy.dovy:23:5
+   |
+23 | fun passed() {
+   |     ^^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `sometimes` is `@NoCopy`, but it may copy the buffer of `xs` (line 37): `ys` may hold it (line 35)
+  --> no_copy.dovy:31:5
+   |
+31 | fun sometimes(both: Bool): Int {
+   |     ^^^^^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `through` is `@NoCopy`, but `trimmed` may copy the buffer of `out` (line 43): it was taken from `xs` (through → sizes → trimmed)
+  --> no_copy.dovy:50:5
+   |
+50 | fun through(xs: List<Int>): Int = sizes(xs)
+   |     ^^^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `element` is `@NoCopy`, but it may copy the buffer of an element of `rows` (line 54): an element of a collection is never known to be held once
+  --> no_copy.dovy:53:5
+   |
+53 | fun element(rows: inout List<List<Int>>) {
+   |     ^^^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `looped` is `@NoCopy`, but it may copy the buffer of `xs` (line 60): a `for` goes over it
+  --> no_copy.dovy:58:5
+   |
+58 | fun looped(xs: inout List<Int>) {
+   |     ^^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `unknown` is `@NoCopy`, but it calls a function value, which may copy anything
+  --> no_copy.dovy:65:5
+   |
+65 | fun unknown(xs: List<Int>, f: (List<Int>) -> Int): Int = f(xs)
+   |     ^^^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `taken` is `@NoCopy`, but it may copy the buffer of `t` (line 70): it was taken from `s`
+  --> no_copy.dovy:68:5
+   |
+68 | fun taken(s: String): String {
+   |     ^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `text` is `@NoCopy`, but it may copy the buffer of `s` (line 76): text is added in place only to a `var` of the function itself
+  --> no_copy.dovy:75:5
+   |
+75 | fun text(s: inout String) {
+   |     ^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `lends` is `@NoCopy`, but it may copy the buffer of `ys` to call `fill` (line 87): it was taken from `xs`
+  --> no_copy.dovy:85:5
+   |
+85 | fun lends(xs: List<Int>) {
+   |     ^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `captured` is `@NoCopy`, but it may copy the buffer of `xs` (line 94): a lambda captures it
+  --> no_copy.dovy:91:5
+   |
+91 | fun captured() {
+   |     ^^^^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `object` is `@NoCopy`, but it may copy the buffer of `s.last` (line 100): a field of an object is never known to be held once
+  --> no_copy.dovy:99:5
+   |
+99 | fun object(s: Store) {
+   |     ^^^^^^
+   |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `generic` is `@NoCopy`, but it may copy the buffer of `out` (line 106): it was taken from `xs`
+   --> no_copy.dovy:104:5
+    |
+104 | fun generic<T>(xs: List<T>, x: T): List<T> {
+    |     ^^^^^^^
+    |
+help: write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`
+error: `Ints.put` is `@NoCopy`, but `Sink.put`, which it implements, is not
+   --> no_copy.dovy:116:17
+    |
+116 |     pub mut fun put(x: Int) {
+    |                 ^^^
+    |
+help: mark `Sink.put` too: a call through it must know that its `inout` arguments are held once
+error: `Square.area` is `@NoCopy`, but `Shape.area`, which it replaces, is not
+   --> no_copy.dovy:127:22
+    |
+127 |     pub override fun area(): Int = 4
+    |                      ^^^^
+    |
+help: mark `Shape.area` too: a call through it must know that its `inout` arguments are held once
+error: could not compile `no_copy`: 15 errors
