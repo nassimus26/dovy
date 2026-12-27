@@ -890,6 +890,10 @@ pub(crate) const LIST_HEAD: usize = core::mem::size_of::<ListHead>();
 /// Retains the elements of a list block.
 type ElemFn = Option<unsafe extern "C" fn(*mut u8)>;
 
+/// From this many bytes of elements a list that is full doubles its room,
+/// instead of taking half as much again.
+const LIST_DOUBLES_FROM: usize = 1 << 20;
+
 /// Make the list at `slot` the only user of its block, with room for
 /// `extra` more elements. `retain` retains a block's elements (null when
 /// they hold no references); `info` goes in the header of a new block.
@@ -925,7 +929,14 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
         if unique && need <= cap {
             return;
         }
-        let cap = if need > cap { need.max(cap + cap / 2).max(4) } else { cap };
+        let cap = if need > cap {
+            // A block of whole pages takes memory only for those written:
+            // a large list doubles, and is moved less often.
+            let more = if cap * size >= LIST_DOUBLES_FROM { cap } else { cap / 2 };
+            need.max(cap + more).max(4)
+        } else {
+            cap
+        };
         if unique {
             let new = pool::realloc(old, LIST_HEAD + cap * size);
             if new.is_null() {
