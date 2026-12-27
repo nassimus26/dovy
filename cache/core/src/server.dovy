@@ -75,10 +75,12 @@ internal shared class LinkCell() {
 
     internal fun get(): CacheLink? = link
 
-    // It may wait for the tasks of a link it replaces.
-    @ParksLocked
-    internal fun set(l: CacheLink) {
+    // Gives back the link it replaces: the last to hold one waits for its
+    // tasks, which must not happen under this lock.
+    internal fun set(l: CacheLink): CacheLink? {
+        let old = link
         link = l
+        return old
     }
 }
 
@@ -248,7 +250,7 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
     }
 
     internal fun setLink(l: CacheLink) {
-        cell.set(l)
+        let _ = cell.set(l)
     }
 
     internal fun acceptAll(secure: Bool = false) {

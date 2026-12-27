@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function handed to an object that only keeps it does not run under the
+// lock of that object (chapter 11.6): what it locks comes after nothing.
+
+shared class Tasks {
+    var kept: (shared () -> Int)? = null
+
+    pub fun keep(run: shared () -> Int) {
+        kept = run
+    }
+
+    pub fun next(): (shared () -> Int)? = kept
+
+    pub fun size(): Int = if kept == null then 0 else 1
+}
+
+lazy let tasks = Tasks()
+
+value Report(let title: String) : Show {
+    override fun show(): String = "$title: ${tasks.size()}"
+}
+
+shared class Office {
+    var visits = 0
+
+    // `show()` takes the lock of `Tasks` while this holds its own.
+    pub fun describe(r: Report): String {
+        visits += 1
+        return "$r"
+    }
+
+    pub fun count(): Int = visits
+}
+
+fun main() {
+    let office = Office()
+    let count: shared () -> Int = { office.count() }
+    tasks.keep(count)
+    print(office.describe(Report("tasks")))
+    let run = tasks.next() ?? return
+    print(run())
+}

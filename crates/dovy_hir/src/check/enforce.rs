@@ -247,6 +247,37 @@ impl BodyCk<'_> {
         Some(Stmt::Expr(self.plain_call(refuse, vec![name, found?], Ty::Unit, range)))
     }
 
+    /// What the arguments `held` of the constructor of `owner` break of the
+    /// constraints of their fields, noted for a decoder.
+    pub(super) fn parts_check(
+        &mut self,
+        owner: Ty,
+        held: &[(usize, crate::LocalId, Ty)],
+        range: TextRange,
+    ) -> Option<Stmt> {
+        let (none, refuse) = (function(self.cx, "__none")?, function(self.cx, "__refuse")?);
+        let adt = self.cx.hir.adt_of(owner)?.0;
+        let list = self.cx.hir.funcs[none.0 as usize].ret;
+        let ctor = self.cx.hir.adts[adt.0 as usize].ctor;
+        let mut found = None;
+        for &(i, local, ty) in held {
+            let name = &self.cx.hir.funcs[ctor.0 as usize].params[i].name;
+            let Some(index) = self.cx.hir.adts[adt.0 as usize].fields.iter().position(|f| f.name == *name) else {
+                continue;
+            };
+            let Some(at) = self.constrained_field(owner, index).filter(|at| at.1 == ty) else { continue };
+            let so_far = match found {
+                Some(e) => e,
+                None => self.plain_call(none, Vec::new(), list, range),
+            };
+            let value = self.alloc(ExprKind::Local(local), ty, range);
+            found = Some(self.field_check("__ruled", at, index, vec![value, so_far], range)?);
+        }
+        let name = self.cx.hir.adts[adt.0 as usize].name.clone();
+        let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
+        Some(Stmt::Expr(self.plain_call(refuse, vec![name, found?], Ty::Unit, range)))
+    }
+
     /// The check of the constraints written on the type `adt`, on the
     /// instance `made` that its constructor just made.
     pub(super) fn whole_check(&mut self, adt: AdtId, made: crate::LocalId, range: TextRange) -> Vec<Stmt> {
@@ -599,6 +630,7 @@ impl BodyCk<'_> {
         if ty == Ty::Error {
             return self.error_expr(range);
         }
+        let written: Vec<ExprId> = args.iter().map(|a| a.1).collect();
         let mut held = Vec::new();
         for (i, e) in args {
             let t = self.ty(e);
@@ -609,11 +641,22 @@ impl BodyCk<'_> {
         let start = self.body.locals.len() as u32;
         self.lambdas.push(super::LambdaFrame { start, captures: Vec::new() });
         let mut args = Vec::new();
-        for (i, l, t) in held {
+        for &(i, l, t) in &held {
             args.push((i, self.alloc(ExprKind::Local(l), t, range)));
         }
+        let tested: Vec<ExprId> = args.iter().map(|a| a.1).collect();
         let body = self.alloc(ExprKind::Call { func, receiver: None, args, defaults, targs }, ty, range);
         self.body.may_break.push(body);
+        let body = match self.settle_parts(func, ty, &held, range) {
+            Some(first) => {
+                // What an argument breaks is in the result, a constant too.
+                self.asks.retain(|a| !written.contains(&a.value));
+                self.settled.extend(written);
+                self.settled.extend(tested);
+                self.alloc(ExprKind::Block { stmts: vec![first], tail: Some(body) }, ty, range)
+            }
+            None => body,
+        };
         self.body.may_break.push(inner);
         let frame = self.lambdas.pop().unwrap();
         let fty = self.cx.hir.fn_(Vec::new(), ty);
@@ -635,6 +678,7 @@ impl BodyCk<'_> {
         self.cx.hir.adts[adt.0 as usize].kind != AdtKind::Enum
             && function(self.cx, "__checked").is_some()
             && ((0..self.cx.hir.adts[adt.0 as usize].fields.len()).any(|i| constrained(self.cx, adt, i))
+                || self.asks_parts(self.cx.hir.adts[adt.0 as usize].ctor)
                 || !ruled(self.cx, adt).is_empty())
     }
 }
