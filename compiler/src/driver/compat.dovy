@@ -578,6 +578,9 @@ internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
                 }
             }
             out.addAll(if known then found else [changed])
+            if now[to[k]].required and not old.decls[i][k].required {
+                out.add(Change(BREAKING, path, "no longer has a body", "what implements the trait must now have it"))
+            }
             out.addAll(contractChanges(old, new, path, old.decls[i][k], now[to[k]]))
         }
     }

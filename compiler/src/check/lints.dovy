@@ -1298,12 +1298,8 @@ class Meets(pass: LintPass) {
             }
         }
         let to = pass.targets(x.a, if x.b >= 0 then body.exprs[bare(body, x.b)].ty else null)
-        for t in to {
-            if not function(t, gives) {
-                next = false
-            }
-        }
-        return next and to.count > 0
+        // Through a trait, one implementation that meets none is enough.
+        return next and to.any { t -> function(t, gives) }
     }
 
     // Whether the function value `e`, given to a call, may return without

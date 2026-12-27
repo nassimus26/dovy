@@ -372,7 +372,7 @@ With no proof and no witness the outcome is not decided.
 | `@NoFail`, `@NoAlloc`, `@NoSuspend`, `@NoCopy` on a `pub` function | Removing one is breaking. Adding one is compatible, with two exceptions that are breaking: on a trait method or an `open` method, whose implementations and overrides in other packages must now meet it; and `@NoCopy` on a function with an `inout` collection or string parameter, which moves a copy to its callers |
 | `@Live` on a method (33.2) | Adding it is breaking: a caller can now be refused. Removing it is compatible |
 | `@MustConsume` on a type, `@Consumes` on a method | Adding `@MustConsume` is breaking. Removing `@Consumes` from a method of a `@MustConsume` type is breaking. Adding `@Consumes` is breaking when the type has a `@Live` method, since a call after it can now be refused, and compatible otherwise. Removing `@MustConsume` is compatible |
-| A method added to a `pub` trait with no default body | Breaking: every implementation in another package stops compiling |
+| A method added to a `pub` trait with no default body, or one that loses its default body | Breaking: every implementation in another package that does not write it stops compiling |
 | A trait an `extend` block no longer implements for a type, or implements for fewer (`extend<T> List<T>: Show` becoming `extend<T: Ord> List<T>: Show`) | Breaking: a value used as that trait stops compiling. One newly implemented is compatible |
 | A case added to a `pub` enum | A **note**: a `match` in another package that names every case, with no `else`, stops compiling ([8.2](08-control-flow.md#82-match)). It is not breaking, so that an enum can grow in a minor version, as it could before |
 | Any other declaration added | Compatible |
