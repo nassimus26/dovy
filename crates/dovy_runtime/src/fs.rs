@@ -330,33 +330,33 @@ pub(crate) const OWN_MODE: i64 = SET_MODE;
 
 /// What a recorded run (33.4) does with an operation.
 enum Recorded {
-    /// Its result comes from outside the program: recorded, and read
-    /// back in a replay. `false` when its arguments are addresses.
-    Input(bool),
+    /// Its result comes from outside the program: recorded as an input of
+    /// this kind, and read back in a replay, which does not do the
+    /// operation. `false` when its arguments are addresses.
+    Input(u8, bool),
     /// Computed from its arguments alone: run both times.
     Computed,
-    /// Outside the stage built: the recording ends there.
-    Outside(&'static [u8]),
 }
 
 fn recorded(op: i64) -> Recorded {
+    use crate::record::{FILE, NETWORK, PROCESS, SIGNAL, SYSTEM};
     match op {
         ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED => {
-            Recorded::Input(true)
+            Recorded::Input(SYSTEM, true)
         }
-        HUGE_PAGES => Recorded::Input(false),
+        HUGE_PAGES => Recorded::Input(SYSTEM, false),
         TARGET => Recorded::Computed,
         _ if crate::crypto::owns(op) => {
             if crate::crypto::draws(op) {
-                Recorded::Input(true)
+                Recorded::Input(SYSTEM, true)
             } else {
                 Recorded::Computed
             }
         }
-        SHUTDOWN_ASKED => Recorded::Outside(b"waiting for a signal (os.shutdownAsked, os.signals)"),
-        _ if crate::process::owns(op) => Recorded::Outside(b"an operation on a process (process)"),
-        _ if op >= crate::net::FIRST && op < SHUTDOWN_ASKED => Recorded::Outside(b"an operation on the network (net)"),
-        _ => Recorded::Outside(b"an operation on a file (fs)"),
+        SHUTDOWN_ASKED => Recorded::Input(SIGNAL, true),
+        _ if crate::process::owns(op) => Recorded::Input(PROCESS, true),
+        _ if op >= crate::net::FIRST && op < SHUTDOWN_ASKED => Recorded::Input(NETWORK, true),
+        _ => Recorded::Input(FILE, true),
     }
 }
 
@@ -448,27 +448,38 @@ pub(crate) fn stats_text(push: &mut dyn FnMut(&[u8])) {
 pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *const Str) {
     // SAFETY: guaranteed by the caller.
     let (a, b) = unsafe { ((*a).bytes(), (*b).bytes()) };
+    // As the program asked for it, flags included: what a recording's
+    // digest holds.
+    let asked = op;
     // `BINARY` added to an operation reads bytes, not text.
     let (op, flags) = (op % 1000, op / 1000);
     let mut noted = None;
     if crate::record::on() {
         match recorded(op) {
-            Recorded::Input(with_arguments) => {
-                if let Some((status, bytes)) = crate::record::system_replayed(op, a, b, with_arguments) {
+            Recorded::Input(kind, with_arguments) => {
+                if let Some((status, bytes)) = crate::record::system_replayed(kind, asked, a, b, with_arguments) {
                     let s = if status == 0 {
                         crate::new_str(bytes.len(), |dst| dst.copy_from_slice(bytes))
                     } else {
                         Str { ptr: core::ptr::null(), len: 0 }
                     };
+                    // What the program writes to its own output through an
+                    // open file is shown again, as a printed line is.
+                    if op == WRITE_FD && status == 0 {
+                        match a {
+                            b"1" => sys::write_stdout(b),
+                            b"2" => sys::write_stderr(b),
+                            _ => {}
+                        }
+                    }
                     // SAFETY: `out` is writable.
                     unsafe { out.write(s) };
                     fiber::set_fs_status(status);
                     return;
                 }
-                noted = Some(with_arguments);
+                noted = Some((kind, with_arguments));
             }
             Recorded::Computed => {}
-            Recorded::Outside(what) => crate::record::outside(what),
         }
     }
     let mut job = Job {
@@ -587,9 +598,9 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     if job.status == 0 && !job.binary && core::str::from_utf8(bytes).is_err() {
         job.status = INVALID_DATA * 10000;
     }
-    if let Some(with_arguments) = noted {
+    if let Some((kind, with_arguments)) = noted {
         let result = if job.status == 0 { bytes } else { &[] };
-        crate::record::system_recorded(op, a, b, with_arguments, job.status, result);
+        crate::record::system_recorded(kind, asked, a, b, with_arguments, job.status, result);
     }
     let s = if job.status == 0 {
         crate::new_str(bytes.len(), |dst| dst.copy_from_slice(bytes))

@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -162,7 +160,7 @@
 <p>Arithmetic rules:</p>
 <ul>
 <li>There are no implicit conversions between numeric types. Convert with the type's name: <code>f64(count)</code>, <code>u8(n)</code>. A conversion to an integer type fails if the value is not whole or out of range; <code>u8.wrapping(n)</code> and <code>u8.saturating(n)</code> are the explicit alternatives. Every integer type has both, and <code>n</code> is of any integer type: <code>wrapping</code> keeps the low bits of <code>n</code> (<code>u8.wrapping(300)</code> is 44, <code>u64.wrapping(-1)</code> is 18446744073709551615, <code>Int.wrapping</code> of that is -1), and <code>saturating</code> holds it at the nearest end of the type (<code>u8.saturating(-5)</code> is 0). Neither fails. A shift that fills with zeros, Java's <code>n &gt;&gt;&gt; 2</code>, is <code>Int.wrapping(u64.wrapping(n) &gt;&gt; 2)</code>. A conversion to a float type rounds to the nearest representable value and fails only if the value is too large.</li>
-<li>Integer overflow fails in every build (<a href="decisions.html#q6">Q6</a>). Every integer type has the explicit alternatives <code>a.wrappingAdd(b)</code>, <code>a.checkedAdd(b)</code> (null when the sum does not fit: <code>Int?</code> for an <code>Int</code>) and <code>a.saturatingAdd(b)</code> (held at the nearest end of the type), and the same three for <code>Sub</code> and <code>Mul</code>. The <code>wrapping</code> forms are one machine instruction; they never fail.</li>
+<li>Integer overflow fails in every build (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q6">Q6</a>). Every integer type has the explicit alternatives <code>a.wrappingAdd(b)</code>, <code>a.checkedAdd(b)</code> (null when the sum does not fit: <code>Int?</code> for an <code>Int</code>) and <code>a.saturatingAdd(b)</code> (held at the nearest end of the type), and the same three for <code>Sub</code> and <code>Mul</code>. The <code>wrapping</code> forms are one machine instruction; they never fail.</li>
 <li>Integer <code>/</code> truncates toward zero and <code>%</code> takes the sign of the left operand, as in C. <code>floorDiv</code> and <code>mod</code> give floored division and a modulus with the sign of the right operand.</li>
 <li>Integer division by zero fails. Float division follows IEEE 754.</li>
 <li><code>Char</code> converts to and from integer types by name: <code>Int(c)</code> is its scalar value, and <code>Char(n)</code> fails unless <code>n</code> is a Unicode scalar value, from 0 to 0x10FFFF outside the surrogates 0xD800 to 0xDFFF. Floats do not convert to or from <code>Char</code>.</li>
@@ -388,7 +386,7 @@ fun index&lt;K, V&gt;(items: List&lt;V&gt;, key: (V) -&gt; K): Map&lt;K, V&gt;
 <li>Generic code is specialized per type in every build, so <code>List&lt;Point&gt;</code> is flat and calls are direct (<a href="21-implementation.html#215-generics">21.5</a>).</li>
 </ul>
 <ul>
-<li>Because each type gets its own copy, a generic function cannot call itself with a larger type each time: <code>fun grow&lt;T&gt;(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)</code> would need a copy for <code>Wrap&lt;T&gt;</code>, <code>Wrap&lt;Wrap&lt;T&gt;&gt;</code> and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as a <code>dyn</code> trait value or a class instead.</li>
+<li>Because each type gets its own copy, a generic function cannot call itself with a larger type each time: <code>fun grow&lt;T&gt;(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)</code> would need a copy for <code>Wrap&lt;T&gt;</code>, <code>Wrap&lt;Wrap&lt;T&gt;&gt;</code> and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as an <code>any Trait</code> value or a class instead.</li>
 <li><code>Array&lt;T, N&gt;</code> shows the one kind of non-type parameter: a compile-time integer, declared <code>N: Int</code> (2.8).</li>
 <li>There are no associated types. A trait that needs a related type takes it as a parameter: <code>Iterator&lt;T&gt;</code>.</li>
 </ul>
@@ -421,7 +419,7 @@ trait Default {
 <li><code>Self</code> is the implementing type.</li>
 <li>A trait with type parameters may be implemented more than once with different arguments: <code>Add&lt;Vec&gt;</code> and <code>Add&lt;f64&gt;</code>.</li>
 </ul>
-<p>A trait used as a type is written <code>any Shape</code>, and means a box that holds some implementing type and dispatches through its method table (<a href="decisions.html#q12">Q12</a>):</p>
+<p>A trait used as a type is written <code>any Shape</code>, and means a box that holds some implementing type and dispatches through its method table (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q12">Q12</a>):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun render(shapes: List&lt;any Shape&gt;) { ... }           // any mix of shapes, boxed, dynamic dispatch
 fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concrete type, flat, static dispatch</code></pre></div>
 <details class="deep"><summary>More details</summary>
@@ -459,16 +457,17 @@ fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concret
 <tr><td><code>a &amp; b</code> <code>a \| b</code> <code>a ^ b</code> <code>~a</code> <code>a &lt;&lt; n</code> <code>a &gt;&gt; n</code></td><td><code>BitAnd</code> <code>BitOr</code> <code>BitXor</code> <code>BitNot</code> <code>Shl</code> <code>Shr</code></td><td></td></tr>
 <tr><td><code>a += b</code> and the other compound forms</td><td><code>AddAssign</code> and the like, optional</td><td><code>addAssign</code></td></tr>
 <tr><td><code>a == b</code> <code>a != b</code></td><td><code>Eq</code>, or <code>Equal&lt;Rhs, Out&gt;</code></td><td><code>eq</code></td></tr>
-<tr><td><code>a &lt; b</code> <code>a &lt;= b</code> <code>a &gt; b</code> <code>a &gt;= b</code></td><td><code>Ord</code>, or <code>Compare&lt;Rhs, Out&gt;</code></td><td><code>lt</code> <code>le</code> <code>gt</code> <code>ge</code></td></tr>
+<tr><td><code>a &lt; b</code> <code>a &lt;= b</code> <code>a &gt; b</code> <code>a &gt;= b</code></td><td><code>Ord</code>, or <code>Compare&lt;Rhs, Out&gt;</code></td><td><code>compare</code> for <code>Ord</code>; <code>lt</code> <code>le</code> <code>gt</code> <code>ge</code> for <code>Compare</code></td></tr>
 <tr><td><code>a[i]</code>, <code>a[i, j]</code></td><td><code>Index&lt;I, Out&gt;</code></td><td><code>get</code></td></tr>
 <tr><td><code>a[i] = v</code></td><td><code>IndexSet&lt;I, V&gt;</code></td><td><code>set</code></td></tr>
 <tr><td><code>x in a</code></td><td><code>Contains&lt;T&gt;</code></td><td><code>contains</code></td></tr>
 </table></div>
 <details class="deep"><summary>More details</summary>
 <ul>
-<li><strong>Binary operator traits take the right operand and the result as parameters</strong>, both defaulting to <code>Self</code>: <code>Add&lt;Rhs = Self, Out = Self&gt;</code>. A type may implement one several times with different right operands: <code>Mul&lt;Matrix, Matrix&gt;</code> and <code>Mul&lt;f64, Matrix&gt;</code>. <code>Out</code> is an output parameter (above), so <code>a * b</code> always selects exactly one implementation. The members of the implementations share a name (<code>mul</code>); a direct call such as <code>m.mul(x)</code> selects by the type of <code>x</code>, as the operator does.</li>
+<li><strong>Binary operator traits take the right operand and the result as parameters</strong>, both defaulting to <code>Self</code>: <code>Add&lt;Rhs = Self, Out = Self&gt;</code>. A type may implement one several times with different right operands: <code>Mul&lt;Matrix, Matrix&gt;</code> and <code>Mul&lt;f64, Matrix&gt;</code>. <code>Out</code> is an output parameter (above), so <code>a * b</code> always selects exactly one implementation. The members of the implementations share a name (<code>mul</code>). Only the operator selects by the type of its right operand: where a type has several implementations, a direct call <code>m.mul(x)</code> is an error that says to write the operator or to name the trait (<a href="04-type-members.html#47-extending-a-type">4.7</a>).</li>
 <li><strong>The scalar may be on the left.</strong> <code>2.0 * matrix</code> works when <code>f64</code> implements <code>Mul&lt;Matrix, Matrix&gt;</code>, which the package declaring <code>Matrix</code> is allowed to provide.</li>
 <li><strong>Compound assignment</strong> uses <code>AddAssign</code> if the type implements it, and otherwise means <code>a = a + b</code>. For value types the compiler performs that in place when the storage is not shared.</li>
+<li><strong><code>Ord</code> has one member</strong>, <code>compare(other)</code>, and <code>a &lt; b</code> on a type with <code>Ord</code> is <code>a.compare(b) &lt; 0</code>, likewise the three others (<a href="04-type-members.html#ordering-deriveord">4.8</a>). The floats are the exception: their operators follow IEEE 754 and their <code>compare</code> is the total order (<a href="25-semantics.html#259-floating-point">25.9</a>).</li>
 <li><strong>Element-wise comparison.</strong> <code>Eq</code> and <code>Ord</code> return <code>Bool</code>. A type such as a tensor implements <code>Equal</code> and <code>Compare</code> instead, with its own result type, so <code>a &lt; b</code> gives a tensor of booleans. A type implements one family or the other, never both.</li>
 <li><strong>Several indices</strong> form a tuple: <code>m[i, j]</code> calls <code>get((i, j))</code>. Ranges are valid indices, so <code>t[0..&lt;3, .., 2]</code> is a slice.</li>
 <li>There are no user-defined operator symbols, and precedence is fixed.</li>

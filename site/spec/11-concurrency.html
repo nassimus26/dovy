@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -214,14 +212,14 @@ let page  = raceOk([{ fetchFrom(primary) }, { fetchFrom(mirror) }])   // first O
 <p>A task belongs to the call that started it, and lives inside the block that holds it. No task outlives the block, so concurrency stays visible in the code's shape, as Java's <code>StructuredTaskScope</code> (JDK 28) and Python's <code>TaskGroup</code> make it, but with no scope object to open and no rule checked only at run time.</p>
 <h3 id="who-owns-a-task">Who owns a task</h3>
 <ul>
-<li><code>async { }</code> starts a task owned by the <strong>call</strong> running the expression, and held by the <strong>block</strong> holding the <code>Task</code> value: the variable's block, or the expression's statement when the value is not kept.</li>
+<li><code>async { }</code> starts a task owned by the <strong>call</strong> running the expression, and held by the <strong>block</strong> holding the <code>Task</code> value: the variable's block, or, when the value is not kept, the block the expression's statement stands in. A task started as a statement runs beside the statements after it and is awaited where that block ends, not where its own statement does.</li>
 <li>A <code>Task</code> cannot be stored in a field, returned or sent to another fiber, so it cannot outlive its call. The compiler checks this (<code>errors/tasks.dovy</code>); Java checks the same thing at run time with <code>StructureViolationException</code>.</li>
 <li>A task may be kept in a local collection, such as <code>List&lt;Task&lt;T&gt;&gt;</code>: the collection then holds it, and its end is the task's end.</li>
 <li>Long-lived background work uses <code>spawn</code>, which needs an explicit owner:</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Mailer(scope: TaskScope) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Mailer(scope: TaskScope, queue: Channel&lt;Mail&gt;) {
     pub fun start() {
-        scope.spawn { while true { deliver(queue.receive()) } }
+        scope.spawn { for mail in queue { deliver(mail) } }     // ends when the queue is closed and empty
     }
 }</code></pre></div>
 <p>A <code>TaskScope</code> is closed like any <code>Closeable</code>; closing it cancels and awaits its tasks. The program's root scope lives as long as <code>main</code>.</p>
@@ -353,7 +351,8 @@ urls.parEach(limit = 8) { warm(it) }              // for the effect only</code><
 <li>A lambda given where a <code>shared (A) -&gt; R</code> is expected captures only shareable values and no <code>var</code>. A <code>shared</code> function can be used where a plain one is expected, not the reverse. This is how a value that holds functions, such as a router's handlers, is shared between fibers.</li>
 <li>A top-level <code>lazy let</code> and a <code>static lazy let</code> must be shareable (<a href="03-bindings-and-functions.html#32-constants-and-top-level-bindings">3.2</a>).</li>
 <li>Generic code needs no annotation. The compiler works out which type parameters a function hands to another fiber, through the calls it makes, the values it stores and the traits it goes through, and each call that gives one of them a type that is not shareable is an error: "<code>later</code> hands its <code>T</code> to other fibers, so it must be safe to share, and <code>Tally</code> is not". <code>parMap</code>, <code>parEach</code> and the concurrent stages of <code>Seq</code> follow the same rule for their elements (<code>errors/shared_handed.dovy</code>).</li>
-<li>What a task makes and gives up may be of any type: the result of an <code>async</code> block or of a <code>parMap</code> belongs to the fiber that receives it. The compiler takes this on trust: a task that keeps another reference to the object it returns, in a function it started for example, is not reported.</li>
+<li><strong>A task's result may be of any type</strong>, shareable or not: <code>async { buildTree() }</code> gives its tree to the fiber that awaits it, and <code>parMap</code> gives each block's result to its caller. This is the one way an object changes owner (<a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>), and nothing in it is taken on trust. A task can leave a reference behind only in something that outlives it: a task or a thread it started, a <code>shared</code> function it handed over, a shared object, a channel, a global or a context value. Each of these holds only shareable values, by the rules above, which are checked inside a task's body as everywhere else. So once the task has ended, a plain object it made can be reached through its result and through nothing else. The <code>Task</code> stays with the fiber that started it (<a href="#113-structured-concurrency">11.3</a>), so one fiber receives the result and becomes its only owner. <code>unsafe</code> code and foreign code are outside this argument, as they are outside every guarantee of <a href="10-memory.html#107-safety-guarantees">10.7</a>.</li>
+<li><strong>Status.</strong> The result of a task has no check of its own: its safety is the checks above. No conformance program yet tries to keep a reference to a result by each of those ways; <code>errors/task_result_kept.dovy</code> is to be written, one case for each.</li>
 <li>What crosses machines must also be <strong>transferable</strong>, a stricter property derived the same way: data that means the same on another machine, never an object with identity or a lock (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>).</li>
 </ul>
 <p>The result: no data races in safe code, and no ownership annotations in ordinary code.</p>
@@ -435,7 +434,7 @@ urls.parMap { url -&gt;
 <p>Interrupt handlers and hard real-time loops (<a href="23-targets-and-execution.html">23.8</a>) are the first users.</p>
 <p><strong>What remains dynamic.</strong> The proof covers object locks, the locks most code uses. A program can still wait forever on its own logic: a channel nobody sends on, a task that waits for its own awaiter, or explicit <code>Lock</code> objects taken in conflicting orders across <code>any</code> boundaries the compiler cannot see through. For those, the runtime keeps the graph of which fiber waits for which; a fiber whose wait would close a cycle fails with a <code>deadlock</code> failure that lists the fibers, what each waits for and their stacks, and a program whose every fiber waits fails the same way. The check runs only on the slow path of a wait.</p>
 <p><strong>Check, then act</strong> remains a lint, because it is about intent, not safety: each call is atomic, a sequence of calls is not. <code>if counter.value &lt; 10 { counter.increment() }</code> can exceed 10 when two fibers run it. The lint reports two calls on the same <code>shared class</code> instance where the result of the first decides the second, and suggests one method that does both under the lock.</p>
-<p>This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks (<a href="decisions.html#q4">Q4</a>).</p>
+<p>This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q4">Q4</a>).</p>
 </details>
 <h2 id="117-channels">11.7 Channels</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let jobs = Channel&lt;Job&gt;(capacity = 100)
@@ -448,6 +447,7 @@ async {
 for job in jobs {              // ends when the channel is closed and empty
     run(job)
 }</code></pre></div>
+<p>The producer is started as a statement, so the block around these lines holds it (<a href="#113-structured-concurrency">11.3</a>): it fills the channel while the loop below empties it, and is awaited where that block ends.</p>
 <div class="table"><table>
 <tr><th>Operation</th><th>Behaviour</th></tr>
 <tr><td><code>send(x)</code></td><td>Parks while the channel is full</td></tr>
@@ -484,9 +484,15 @@ if done == null then log.warn("ledger busy")</code></pre></div>
     pub fun available(sku: Sku): Int = stock.read { it[sku] ?? 0 }
 
     pub fun restock(sku: Sku, n: Int) {
-        stock.write { map -&gt; map[sku] = (map[sku] ?? 0) + n }
+        stock.write { map -&gt;                       // one writer; the block gives the new map
+            var next = map
+            next[sku] = (next[sku] ?? 0) + n
+            next
+        }
     }
 }</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<p>The block of <code>read</code> receives the value. The block of <code>write</code> receives it and gives the new one, as <code>update</code> does on an <code>Atomic</code>: a block's parameter is not a variable, so nothing is assigned through it (<a href="03-bindings-and-functions.html#34-parameters-and-arguments">3.4</a>). The lock hands its value to the block for the call and keeps no reference of its own meanwhile, so <code>var next = map</code> is a move and the change is made in place.</p>
 <p><code>Inventory</code> has no <code>var</code> fields, so it has no object lock of its own. Its methods lock exactly what they touch, for as long as they need. This is the fine-grained alternative to the automatic lock of 11.6.</p>
 <div class="table"><table>
 <tr><th>Type</th><th>Use</th></tr>
@@ -502,8 +508,9 @@ if done == null then log.warn("ledger busy")</code></pre></div>
 <tr><td><code>Barrier(parties)</code></td><td>Releasing N workers together</td></tr>
 <tr><td><code>Promise&lt;T&gt;</code></td><td>A value set once and awaited by many</td></tr>
 </table></div>
+</details>
 <h3 id="waiting-for-a-condition">Waiting for a condition</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class BoundedQueue&lt;T: Share&gt;(capacity: Int) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class BoundedQueue&lt;T&gt;(capacity: Int) {
     var items: Deque&lt;T&gt; = Deque()
 
     pub fun put(item: T) {
@@ -516,7 +523,7 @@ if done == null then log.warn("ledger busy")</code></pre></div>
         items.removeFirst()
     }
 }</code></pre></div>
-<p>Inside a <code>shared class</code>, <code>waitUntil { condition }</code> releases the object's lock, parks, and resumes with the lock held once the condition is true. The runtime re-checks waiting conditions whenever another method of the object returns, and when a method that may have changed the object starts to wait, as an unbuffered <code>send</code> does once its item is in place, so there is no <code>notify</code> to forget. A wait that follows a condition only checked again wakes no one, so two waiters cannot wake each other forever. Fibers waiting at the same <code>waitUntil</code> of an object, on a condition that reads only the object (its fields, with literals, operators on numbers, booleans, characters and strings, <code>if</code>, and <code>count</code> or <code>isEmpty</code> of a list, map or set), would all find the same answer: the runtime wakes the first of them, in the order they came, and the next one when that fiber's method returns or waits, so the cost of a change is one wake-up for each such <code>waitUntil</code>, however many fibers wait there. A condition that reads a parameter or a local, or calls anything else, is a condition of the fiber's own, checked by each. A method that starts with such a <code>waitUntil</code> has changed nothing when it waits, and wakes no one. <code>Condition</code> with explicit <code>wait</code>, <code>signal</code> and <code>signalAll</code> is available for use with a <code>Lock</code>.</p>
+<p>Inside a <code>shared class</code>, <code>waitUntil { condition }</code> releases the object's lock, parks, and resumes with the lock held once the condition is true. The runtime re-checks waiting conditions whenever another method of the object returns, and when a method that may have changed the object starts to wait, as an unbuffered <code>send</code> does once its item is in place, so there is no <code>notify</code> to forget. A wait that follows a condition only checked again wakes no one, so two waiters cannot wake each other forever. Fibers waiting at the same <code>waitUntil</code> of an object, on a condition that reads only the object (its fields, with literals, operators on numbers, booleans, characters and strings, <code>if</code>, and <code>count</code> or <code>isEmpty</code> of a list, map or set), would all find the same answer: the runtime wakes the first of them, in the order they came, and the next one when that fiber's method returns or waits, so the cost of a change is one wake-up for each such <code>waitUntil</code>, however many fibers wait there. A condition that reads a parameter or a local, or calls anything else, is a condition of the fiber's own, checked by each. A method that starts with such a <code>waitUntil</code> has changed nothing when it waits, and wakes no one. <code>Condition</code> with explicit <code>wait</code>, <code>signal</code> and <code>signalAll</code> is available for use with a <code>Lock</code>. <code>BoundedQueue&lt;T&gt;</code> writes no bound on <code>T</code>: a queue of plain objects stays with the fiber that made it, and one that is shared holds shareable items, which the compiler checks where <code>T</code> is given (<a href="#116-shared-class">11.6</a>).</p>
 <h3 id="concurrent-collections">Concurrent collections</h3>
 <div class="table"><table>
 <tr><th>Type</th><th>Use</th></tr>
@@ -586,7 +593,7 @@ locale.with(Locale.French) { render(page) }   // rebinding for an inner block</c
 <li><strong>Only what is safe to share is shared.</strong> A value, or an instance of a <code>shared class</code>, reaches every task started in the block. A plain object, or a value holding one, stays with the fiber that bound it: a task started there reads the key as unbound, and may bind an object of its own. So two fibers never hold one plain object, and a library may still keep its fiber's window or connection in a key. A counter that tasks update together is an <code>Atomic</code> or a <code>shared class</code>, bound like any value (<code>run/context_own_fiber.dovy</code>).</li>
 <li><strong><code>@Requires(key)</code> on a function</strong> states that it must run where the key is bound, and <code>@Requires(a, b)</code> names up to three. The compiler checks every call: it stands in a function with the same <code>@Requires</code>, or inside <code>key.with(...) { }</code> or <code>with(key.to(...)) { }</code>, or it is an error (<code>errors/context_requires.dovy</code>). A function that binds a key around the blocks it is given says so with <code>@Binds(key)</code>, and its blocks count. Calls the compiler cannot see (function values, <code>any Trait</code>, code the compiler writes, such as a route's) are checked as the function starts, and fail. A key here is any top-level <code>lazy let</code> of a type implementing <code>ContextBound</code>, whose <code>isBound</code> answers for it.</li>
 <li><strong>The caller and the transaction are such keys.</strong> <code>@Requires(security.signedIn)</code> is a function called only for a caller who has signed in: inside <code>@Auth</code> or <code>actingAs { }</code> (24.12). <code>@Requires(sql.openTransaction)</code> is one called only inside <code>db.transaction { }</code> or a <code>@Transactional</code> method, and <code>sql.openTransaction.require()</code> is the database whose transaction is open, without passing it through every call (<code>run/context_transaction.dovy</code>). A <code>Database</code> stays with its fiber, so a task started inside is not in the transaction.</li>
-<li><strong>Unstructured escapes keep the value.</strong> A task started with <code>detached</code> or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; <code>clearingContext { ... }</code> runs code with no values bound, for a job that must not inherit a request's identity.</li>
+<li><strong>Unstructured escapes keep the value.</strong> A task given to a scope that outlives the block (<code>scope.spawn</code>, <a href="#113-structured-concurrency">11.3</a>) or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; <code>clearingContext { ... }</code> runs code with no values bound, for a job that must not inherit a request's identity.</li>
 <li><strong>Across nodes.</strong> Keys made with <code>cluster.travelling</code> go with remote tasks (29.4), and a key with a default does when it is given one: <code>DefaultKey(Locale.English, cluster.travelling&lt;Locale&gt;("locale"))</code>; others stay on their node and read as unbound there.</li>
 <li><strong>Tests</strong> bind values the same way, and <code>testContext(key.to(v)) { ... }</code> is <code>with</code> under a name that reads well in a test.</li>
 </ul>
@@ -622,7 +629,7 @@ locale.with(Locale.French) { render(page) }   // rebinding for an inner block</c
 <tr><td><code>scope.spawn { }</code></td><td><code>scope.spawn(on = placement) { }</code>, owned by the same local scope and cancelled with it</td></tr>
 <tr><td>A <code>shared class</code> instance</td><td><code>Remote&lt;T&gt;</code>: the object stays on its home machine, other machines send it calls</td></tr>
 <tr><td><code>Channel&lt;T&gt;</code></td><td>The same <code>Channel&lt;T&gt;</code>, with ends on two machines and backpressure across the network</td></tr>
-<tr><td>Shareable (<code>Share</code>)</td><td>Transferable (<code>Transfer</code>)</td></tr>
+<tr><td>Shareable: derived, with no bound to write (<a href="#115-what-may-cross-fibers">11.5</a>)</td><td>Transferable: derived the same way, and written as the bound <code>Transfer</code> in generic code (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>)</td></tr>
 <tr><td>Object locks, proved free of parking and lock-order cycles</td><td>Unchanged and local: a remote call parks, so the parking proof already forbids one under a lock</td></tr>
 <tr><td><code>Supervisor</code></td><td><code>Supervisor(on = placement)</code></td></tr>
 </table></div>

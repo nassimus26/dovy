@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -331,7 +329,7 @@ Latency (p99)       48 ms       9 ms</code></pre></div>
 <tr><td>Rust</td><td>Parity, within the 1.1x target of <a href="27-performance.html">chapter 27</a></td><td>Similar</td><td>The gains are code that is shorter and easier to change, faster dev builds and a smaller learning curve for the team. The report lists every place where reference counting was introduced and any loop that got slower</td></tr>
 </table></div>
 <h2 id="1610-order">16.10 Order</h2>
-<p>Java first, because static types make translation reliable. Then Python, where the gains are largest. Then PHP (<a href="decisions.html#q9">Q9</a>) and Rust, in the same phase. Rust is fully typed and memory-safe, so its analyses are the simplest of the four: ownership already tells 16.3 what is a value, what is shared and what is mutated. The translation still makes real choices, listed in 16.5, and is verified like the others.</p>
+<p>Java first, because static types make translation reliable. Then Python, where the gains are largest. Then PHP (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q9">Q9</a>) and Rust, in the same phase. Rust is fully typed and memory-safe, so its analyses are the simplest of the four: ownership already tells 16.3 what is a value, what is shared and what is mutated. The translation still makes real choices, listed in 16.5, and is verified like the others.</p>
 <h2 id="1611-the-migration-service">16.11 The migration service</h2>
 <p><code>dovy migrate</code> is open source and runs anywhere. It is also offered in two other forms, with the same tool and the same results:</p>
 <ul>

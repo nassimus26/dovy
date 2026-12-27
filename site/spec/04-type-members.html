@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -330,7 +328,7 @@ extend List&lt;Int&gt; {
 <tr><td><code>hash()</code> (<code>Hash</code>)</td><td>Generated</td><td>Generated</td><td>Always together with <code>Eq</code>, over the same fields</td></tr>
 <tr><td><code>show()</code> (<code>Show</code>)</td><td>Generated: <code>Point(x=1, y=2)</code></td><td>Generated</td><td>Generated: type name and identity. With <code>@Data</code>: <code>Customer(id=1, name=Ada)</code></td></tr>
 <tr><td><code>copy(field = ...)</code></td><td>Generated</td><td>With <code>@Data</code></td></tr>
-<tr><td>Destructuring <code>let Point(x, y) = p</code></td><td>Generated</td><td>In patterns</td><td>With <code>@Data</code></td></tr>
+<tr><td>Destructuring <code>let Point(x, y) = p</code></td><td>Generated</td><td>In patterns</td><td>By the header fields the code can see (<a href="08-control-flow.html#82-match">8.2</a>); the tuple form <code>let (x, y) = p</code> with <code>@Data</code> (<a href="02-types.html#27-tuples">2.7</a>)</td></tr>
 <tr><td><code>T.default()</code> (<code>Default</code>)</td><td>With <code>@Derive(Default)</code></td><td>With <code>@Derive(Default)</code></td></tr>
 <tr><td><code>T.builder()</code></td><td>With <code>@Builder</code></td><td>With <code>@Builder</code></td></tr>
 <tr><td>Ordering (<code>Ord</code>)</td><td>With <code>@Derive(Ord)</code></td><td>With <code>@Derive(Ord)</code></td><td>Only if implemented</td></tr>
@@ -419,7 +417,7 @@ fun main() {
 <ul>
 <li><code>@Soa value P(...)</code> declares <code>PSoa</code>, a value type with one public <code>List</code> per header field, named as the field: <code>ps.x</code> is a <code>List&lt;f64&gt;</code>.</li>
 <li><code>PSoa</code> implements <code>Growable&lt;P&gt;</code>: <code>ps[i]</code> makes a <code>P</code> from the columns, <code>ps[i] = p</code> writes each field to its column, and <code>add</code>, <code>removeLast</code>, <code>insert</code>, <code>removeAt</code>, <code>clear</code>, <code>count</code>, <code>first</code>, <code>last</code> and <code>for p in ps</code> work as on a <code>List&lt;P&gt;</code>. <code>PSoa.of(list)</code> and <code>ps.toList()</code> convert, and <code>show()</code> prints the elements as a list does.</li>
-<li>The columns always have the same length; change their lengths only through <code>PSoa</code>'s own members. Writing an element of a column, <code>ps.x[i] = v</code>, is the point.</li>
+<li>The columns have the same length as long as their lengths change only through <code>PSoa</code>'s own members, which is what those members assume. Writing an element of a column, <code>ps.x[i] = v</code>, is the point. Growing or shrinking one column on its own, <code>ps.x.add(v)</code>, is not refused by the compiler: <code>count</code> is then the first column's, and reading an element that a shorter column lacks fails as any index out of range does (<a href="09-errors.html#96-bugs-fail-require-assert">9.6</a>).</li>
 <li>Generic value types work: <code>@Soa value Tagged&lt;T&gt;(tag: T, weight: Int)</code> declares <code>TaggedSoa&lt;T&gt;</code>.</li>
 <li><code>@Soa</code> on a class or an enum is an error: a class is shared by reference and an enum's variants have different fields. A value type without fields has nothing to split.</li>
 <li>Status: the companion is named <code>PSoa</code> until nested types can be named from outside (then <code>P.Soa</code>).</li>
@@ -427,6 +425,7 @@ fun main() {
 <h3 id="ordering-deriveord">Ordering: <code>@Derive(Ord)</code></h3>
 <ul>
 <li><code>@Derive(Ord)</code> generates <code>compare(other)</code>, returning a negative number, <code>0</code> or a positive number. <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> on the type call it.</li>
+<li>A float field is compared by its <code>compare</code>, the total order of <a href="25-semantics.html#259-floating-point">25.9</a>, not by its IEEE operators. So <code>&lt;</code> on a derived type orders <code>-0.0</code> before <code>0.0</code> and gives <code>NaN</code> a place, where <code>&lt;</code> on the two floats alone would not; <code>==</code> on the type stays its generated equality, which follows IEEE.</li>
 <li>A value or class compares its header fields in order, the first difference deciding. <code>null</code> comes before any other value, and <code>false</code> before <code>true</code>.</li>
 <li>An enum compares by variant first, in declaration order, then by the variant's fields.</li>
 <li>Every field's type must itself have an order. If one has none, <code>@Derive(Ord)</code> does not compile and names the field.</li>

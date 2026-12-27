@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -224,7 +222,7 @@ Assert        = "assert" Expr [ "," Expr ] ;</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Expr          = OrExpr ;
 OrExpr        = AndExpr { "or" AndExpr } ;
 AndExpr       = NotExpr { "and" NotExpr } ;
-NotExpr       = [ "not" ] Equality ;
+NotExpr       = "not" NotExpr | Equality ;
 Equality      = Comparison [ ( "==" | "!=" | "===" | "!==" ) Comparison ] ;
 Comparison    = RangeExpr [ ( "&lt;" | "&lt;=" | "&gt;" | "&gt;=" | "in" | "not" "in" ) RangeExpr
                           | ( "is" | "is" "not" ) Pattern ] ;

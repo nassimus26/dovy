@@ -369,6 +369,7 @@ const BROUGHT: &[&str] = &[
     "MustUse",
     "MustConsume",
     "NoAlloc",
+    "NoCopy",
     "NoFail",
     "NoSuspend",
     "Inline",

@@ -160,9 +160,15 @@ softly {
 A test body may use `?`. An `Err` that reaches the end fails the test and prints the error with its cause chain.
 
 ```kotlin dovy
+import config
+import config.{Sources}
+
+value ServerConfig(pub port: Int = 0)
+
+// testdata/app.toml contains the line `port = 8080`.
 test "config loads" {
-    let config = Config.load("testdata/app.toml")?
-    assert config.port == 8080
+    let settings = config.load<ServerConfig>(Sources(dir = "testdata", env = [:], args = []))?
+    assert settings.port == 8080
 }
 ```
 
@@ -195,7 +201,7 @@ test "inserting a user" {
 }
 ```
 
-An expensive fixture shared by many tests is a `lazy let` in test code: it is built once in each test process, the first time a test there needs it (and so again when `dovy test` has to start a new process after a test that would not stop, 19.12), and must be shareable between fibers like every `lazy let`. Tests that use it still run in parallel.
+An expensive fixture shared by many tests is a `lazy let` in test code: it is built once in each test process, the first time a test there needs it (and so again when `dovy test` has to start a new process after a test that would not stop, 19.12), and must be shareable between fibers like every `lazy let`. Tests that use it still run in parallel. A fixture that makes something outside the process (a database, a directory, an account on a service) must bear being built again beside what an earlier process left there, for instance by giving it a fresh name each time: the process that is ended runs no `close()`.
 
 ## 19.7 Mocks, stubs, spies and fakes
 
@@ -298,7 +304,7 @@ test "sorting is idempotent" for list in arbitrary<List<Int>>() {
 
 - `async`, `await`, channels and `shared class` work in tests as anywhere else, and every fiber a test starts belongs to the test: it is cancelled and awaited when the test ends, and its failure fails the test.
 - `test.clock` is virtual: `sleep(1h)` returns at once and timers fire in order, so time-dependent code is tested without waiting.
-- `test.disk` is a simulated file system that `fs` uses inside the test, on one node or each node of `test.cluster` ([29.11](29-distributed-execution.md#2911-observability-debugging-and-testing)). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by `fs.syncDir` undone, read errors, a full disk, and slow devices. `test.fs.crash()` drops everything not synced, so recovery code is tested against what a real crash leaves.
+- `test.disk` is a simulated file system that `fs` uses inside the test, on one node or each node of `test.cluster` ([29.11](29-distributed-execution.md#2911-observability-debugging-and-testing)). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by `fs.syncDir` undone, read errors, a full disk, and slow devices. `test.disk.crash()` drops everything not synced, so recovery code is tested against what a real crash leaves.
 - `dovy test --race` runs with a scheduler that explores different interleavings, and reports deadlocks and failures with the schedule that produced them, which `--schedule` replays.
 
 **Status (2026-12-11).** `deterministic(seed, explore) { ... }` is in the prelude.
@@ -386,7 +392,7 @@ bench "parsing a large document" {
 **Status (`--release`, `--changed`, `--doc`):** implemented in `dovy test` and in the test command of the compiler written in Dovy, with the same reports (`selfhost_test`). `--changed` works on packages, not yet on single declarations.
 
 - `@Ignore("reason")` skips a test. `@When(...)` restricts it to a platform.
-- Every test has a time limit of 60 seconds, changed per test with `@Timeout(d)` or for the project in `dovy.toml`. A test that hits it fails with the stack of every fiber it started. The limit asks the test to stop, as a `timeout` does ([11.4](11-concurrency.md#114-cancellation-and-timeouts)), and a test that spins without a cancellation point does not answer it. The rest of this paragraph is a design. The limit and the grace period are measured on the machine's monotonic clock, never on `test.clock`: a test that sleeps a day of virtual time is not near its limit, and a test that spins still reaches it, however far virtual time has moved. A test whose limit has passed has failed, even when it then finishes normally: the grace period, 10 seconds unless the project sets another, is for its cleanup and adds nothing to the time it is allowed. The runner watches from outside the test's fibers: when a test is still running at the end of the grace period, `dovy test` reports it as failed, with the stacks when they can be read without delaying the end, and ends that process. What was established there is kept: the result of every test that had finished, and the failure of every test whose own limit had passed, even if it was still running in its own grace period. The other tests that were running there, stopped before their limit and with no result yet, are not failures: they run again from the start in a new process, with the tests not yet started. So a test can run more than once in a run of `dovy test`, and what it did outside the process, on a service that `test.network.allow(...)` lets it reach, can happen twice. A test whose outside effects must not be repeated is marked `@Serial`: nothing runs beside it, so no other test's limit can end its process.
+- Every test has a time limit of 60 seconds, changed per test with `@Timeout(d)` or for the project in `dovy.toml`. A test that hits it fails with the stack of every fiber it started. The limit asks the test to stop, as a `timeout` does ([11.4](11-concurrency.md#114-cancellation-and-timeouts)), and a test that spins without a cancellation point does not answer it. The rest of this paragraph is a design. The limit and the grace period are measured on the machine's monotonic clock, never on `test.clock`: a test that sleeps a day of virtual time is not near its limit, and a test that spins still reaches it, however far virtual time has moved. A test whose limit has passed has failed, even when it then finishes normally: the grace period, 10 seconds unless the project sets another, is for its cleanup and adds nothing to the time it is allowed. The runner watches from outside the test's fibers: when a test is still running at the end of the grace period, `dovy test` reports it as failed, with the stacks when they can be read without delaying the end, and ends that process. What was established there is kept: the result of every test that had finished, and the failure of every test whose own limit had passed, even if it was still running in its own grace period. The other tests that were running there, stopped before their limit and with no result yet, are not failures: they run again from the start in a new process, with the tests not yet started. So a test can run more than once in a run of `dovy test`, and what it did outside the process, on a service that `test.network.allow(...)` lets it reach, can happen twice. A test whose outside effects must not be repeated is marked `@Serial`: nothing runs beside it, so no other test's limit can end its process. That is all `@Serial` promises here: it undoes nothing a test did outside, and running `dovy test` again runs the test again, so it is not a promise of effects made exactly once.
 - Services are tested in process with `TestClient`, `test.database()` and `wire` overrides ([chapter 24](24-conveniences.md#2410-testing-these-features)).
 - Output is quiet on success and detailed on failure. Results are also written as JUnit XML for continuous integration.
 - `--format teamcity` prints the id-based form of TeamCity service messages: node `0` is the run, each file with selected tests a suite under it, each test a node under its file. Tests run in parallel, so a test's `testStarted` comes with its result, carrying its `duration`; a failure carries the first line of the message and the whole message as details; ignored tests come first. Each node's `locationHint` is `dovy://FILE:LINE` (a file's suite has no line). What the tests print goes to standard output between the messages, and the summary stays on standard error.
@@ -407,13 +413,13 @@ What JMH gives a Java project for benchmarks, and what a Java team builds by han
 @Param("size", [100, 10_000, 1_000_000])
 bench "sorting" { size: Int ->
     let items = randomList(size, seed = 1)
-    measure(warmup = 1.s, time = 3.s) { consume(items.sorted()) }
+    measure(warmup = 1s, time = 3s) { consume(items.sorted()) }
 }
 
 bench "map lookups" {
-    let m = HashMap<String, Int>.of(...)
-    measure("HashMap") { consume(m["key-500"]) }
-    measure("TreeMap") { consume(tree["key-500"]) }   // compared in one table
+    let m = ["key-500": 500]
+    measure("hit") { consume(m["key-500"]) }
+    measure("miss") { consume(m["key-501"]) }
 }
 ```
 
@@ -428,12 +434,14 @@ bench "map lookups" {
 A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run. Times depend on the machine, so time limits are checked only in release builds (`dovy test --release`, or `@Release` on the test) and are reported as skipped in dev builds.
 
 ```kotlin dovy
+import perf.{measure, measureFibers, assertNoAllocation, memoryDelta}
+
 test "parsing stays fast and lean" {
     let text = embed("testdata/order.json")
     let r = measure(runs = 200) { Json.parse(text) }
-    assert(r.median < 200.us)
-    assert(r.p99 < 1.ms)
-    assert(r.allocatedBytesPerRun <= 16.kib)
+    assert(r.median < 200us)
+    assert(r.p99 < 1ms)
+    assert(r.allocatedBytesPerRun <= 16 * 1024)
 }
 
 test "the hot path does not allocate" {
@@ -443,13 +451,13 @@ test "the hot path does not allocate" {
 
 test "a thousand requests leak nothing" {
     let d = memoryDelta { repeat(1000) { app.handle(request) } }
-    assert(d.liveBytes < 1.kib)            // after a cycle collection
+    assert(d.liveBytes < 1024)            // after a cycle collection
     assert(d.fibers == 0)                  // every task finished
 }
 
 test "no lock waits under load" {
     let r = measureFibers(64, runs = 10_000) { cache.get(key) }
-    assert(r.lockWaitTime < 1.ms)
+    assert(r.lockWaitTime < 1ms)
 }
 ```
 

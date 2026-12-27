@@ -18,19 +18,67 @@ fun compute(d: Duration): Int {
     return 42
 }
 
-/// Waits until `started` is set.
-fun wait(started: Atomic<Int>) {
-    while started.load() == 0 {
+/// Waits until `flag` is set, in a sleep: a cancellation point.
+fun wait(flag: Atomic<Int>) {
+    while flag.load() == 0 {
         sleep(1ms)
     }
 }
 
-fun broken(started: Atomic<Int>): Int {
-    started.store(1)
+/// Waits until `flag` is set, without meeting a cancellation point.
+fun spin(flag: Atomic<Int>) {
+    while flag.load() == 0 {
+    }
+}
+
+/// Sets `flag` as its fiber unwinds.
+class Unwound(flag: Atomic<Int>) : Closeable {
+    pub fun close() {
+        flag.store(1)
+    }
+}
+
+fun broken(): Int {
     fail("broken by itself")
 }
 
+/// Cancels a task that has failed already. A failure cancels the task's
+/// siblings and tells its owner in one step, so a sibling that unwinds
+/// says that the failure is there. The owner meets no cancellation point,
+/// where it would fail in its turn, before it has made its request. It
+/// then takes that failure at one, so that the `await` after it gives the
+/// task's own outcome and not the owner's.
+fun cancelFailed() {
+    let resting = Atomic<Int>(0)
+    let unwound = Atomic<Int>(0)
+    let sibling = async {
+        use end = Unwound(unwound)
+        resting.store(1)
+        sleep(1h)
+    }
+    wait(resting)
+    let task = async { broken() }
+    spin(unwound)
+    task.cancel()
+    print("cancelled after its failure")
+    match catchFailure({ checkCancelled() }) {
+        Ok(_)  -> print("the owner went on")
+        Err(f) -> print("the owner: ${f.message}")
+    }
+    match catchFailure({ await task }) {
+        Ok(v)  -> print("the task gave $v")
+        Err(f) -> print("the task: ${f.message}")
+    }
+}
+
 fun main() {
+    // A fiber that computes beside `main`: on one carrier they take turns,
+    // and the scheduler makes the two requests below at such a turn, while
+    // their blocks still compute. `tests/recorded_order.rs` runs this
+    // program so, and finds each request where it is said to be.
+    let over = Atomic<Int>(0)
+    let beside = async { spin(over) }
+
     // The timeout's own request, never seen, is dropped with it.
     print(timeout(20ms) { compute(80ms) } ?? -1)
     checkCancelled()
@@ -45,14 +93,19 @@ fun main() {
         "inner $inner went on"
     }
     print(outer ?? "outer timed out")
+    over.store(1)
+    await beside
 
-    // `cancel()` during a nested timeout: the task's next look sees it.
+    // `cancel()` during a nested timeout, whose block goes on until the
+    // request is made: the task's next look sees it.
     let started = Atomic<Int>(0)
+    let asked = Atomic<Int>(0)
     let cancelled = catchFailure {
         let task = async {
-            let inner = timeout(30s) {
+            let inner = timeout(1h) {
                 started.store(1)
-                compute(80ms)
+                spin(asked)
+                42
             } ?? -1
             print("in the task $inner")
             checkCancelled()
@@ -61,9 +114,13 @@ fun main() {
         }
         wait(started)
         task.cancel()
+        asked.store(1)
         await task
     }
-    print(if cancelled is Err { "the task was cancelled" } else { "the task went on" })
+    match cancelled {
+        Ok(v)  -> print("the task went on: $v")
+        Err(f) -> print("the task: ${f.message}")
+    }
 
     // `cancel()` that the task never sees, then after it has finished.
     let ready = Atomic<Int>(0)
@@ -79,17 +136,6 @@ fun main() {
     early.cancel()
     print("early ${await early}")
 
-    // A task that had failed keeps its own failure.
-    let failed = catchFailure {
-        let began = Atomic<Int>(0)
-        let task = async { broken(began) }
-        wait(began)
-        compute(50ms)
-        task.cancel()
-        await task
-    }
-    match failed {
-        Ok(v) -> print("ok $v")
-        Err(f) -> print("failed: ${f.message}")
-    }
+    // A task that had failed keeps its own failure, which its owner gets.
+    cancelFailed()
 }

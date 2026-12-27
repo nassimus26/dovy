@@ -351,6 +351,52 @@ const CYCLIC: usize = 1;
 /// releasing their contents frees blocks and nothing more (10.4).
 const SHALLOW: usize = 2;
 
+/// In a type's flags, in a program built for a recorded run: the program
+/// can see that a block of the type ended (`dovy_mir::TypeInfo::seen`), so
+/// the order in which fibers give it up is recorded (33.4).
+const SEEN: usize = 4;
+
+/// Whether what fibers do to the count of a block with this count word and
+/// this type is an ordered operation of a recorded run (33.4).
+#[inline(always)]
+fn in_order(c: u64, info: *const TypeInfo) -> bool {
+    // SAFETY: a block's type information, or null.
+    record::on() && c & ATOMIC != 0 && !info.is_null() && unsafe { (*info).flags & SEEN != 0 } && record::shared()
+}
+
+/// Give up one strong reference of a block whose count changes atomically;
+/// whether it was the last. The last one turns into a weak one in the same
+/// step, so the block stays while its contents are released, even if
+/// another thread drops the last weak reference meanwhile.
+#[inline(always)]
+fn give_up(h: *mut Header, mut c: u64) -> bool {
+    loop {
+        let n = if c & STRONG == 1 { c - 1 + WEAK_ONE } else { c - 1 };
+        match count_of(h).compare_exchange_weak(c, n, Ordering::Release, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(now) => c = now,
+        }
+    }
+    if c & STRONG != 1 {
+        return false;
+    }
+    core::sync::atomic::fence(Ordering::Acquire);
+    true
+}
+
+/// Take a strong reference to a block whose count changes atomically,
+/// unless its last one is gone.
+fn take_up(h: *mut Header) -> bool {
+    let mut c = load(h);
+    while c & STRONG != 0 {
+        match count_of(h).compare_exchange_weak(c, c + 1, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(now) => c = now,
+        }
+    }
+    false
+}
+
 /// Blocks allocated and not freed, for `DOVY_CHECK_LEAKS`.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
@@ -686,6 +732,9 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
         // close or release inside, such as a string: no other thread can
         // reach it, so it is freed with no change to its count.
         if !left_to_exit() {
+            if record::on() {
+                record::forget(block);
+            }
             if COUNT_LIVE.load(Ordering::Relaxed) {
                 LIVE.fetch_sub(1, Ordering::Relaxed);
                 if leaks::listing() {
@@ -697,24 +746,10 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
         }
         return;
     }
-    let last = if atomic(c) {
-        // The last strong reference turns into a weak one in the same
-        // step, so the block stays while its contents are released, even
-        // if another thread drops the last weak reference meanwhile.
-        let mut c = c;
-        loop {
-            let n = if c & STRONG == 1 { c - 1 + WEAK_ONE } else { c - 1 };
-            match count_of(h).compare_exchange_weak(c, n, Ordering::Release, Ordering::Relaxed) {
-                Ok(_) => break,
-                Err(now) => c = now,
-            }
-        }
-        if c & STRONG == 1 {
-            core::sync::atomic::fence(Ordering::Acquire);
-            true
-        } else {
-            false
-        }
+    let last = if in_order(c, info) {
+        record::step(record::GIVE_UP, block, || give_up(h, load(h)))
+    } else if atomic(c) {
+        give_up(h, c)
     } else {
         // SAFETY: guaranteed by the caller; only this thread uses the block.
         unsafe {
@@ -842,20 +877,31 @@ pub unsafe extern "C" fn dovy_rt_weak_load(block: *mut u8) -> *mut u8 {
     if h.is_null() {
         return core::ptr::null_mut();
     }
-    let mut c = load(h);
+    let c = load(h);
     if c & ATOMIC != 0 {
-        if record::on() {
-            record::outside(b"reading a weak reference to an object shared between fibers (not recorded yet)");
-        }
-        loop {
-            if c & STRONG == 0 {
-                return core::ptr::null_mut();
+        let taken = if record::on() && record::shared() {
+            // SAFETY: the block is kept by the weak reference.
+            if unsafe { (*h).info.is_null() } {
+                // An object that holds nothing: its last release is not
+                // recorded, so what a replay reads is what the recording
+                // says. Its contents stay as long as its memory, which the
+                // weak reference keeps: one that ended too early in the
+                // replay is taken up again.
+                record::outcome(
+                    record::WEAK_READ,
+                    block,
+                    || take_up(h),
+                    || {
+                        count_of(h).fetch_add(1, Ordering::Acquire);
+                    },
+                )
+            } else {
+                record::step(record::WEAK_READ, block, || take_up(h))
             }
-            match count_of(h).compare_exchange_weak(c, c + 1, Ordering::Acquire, Ordering::Relaxed) {
-                Ok(_) => return block,
-                Err(now) => c = now,
-            }
-        }
+        } else {
+            take_up(h)
+        };
+        return if taken { block } else { core::ptr::null_mut() };
     }
     if c & STRONG == 0 {
         return core::ptr::null_mut();
@@ -863,6 +909,14 @@ pub unsafe extern "C" fn dovy_rt_weak_load(block: *mut u8) -> *mut u8 {
     // SAFETY: guaranteed by the caller.
     unsafe { dovy_rt_retain(block) };
     block
+}
+
+/// The address that names an object, which the program shows or uses as a
+/// key: an input of a recorded run (33.4). Called only by a program built
+/// for one; any other uses the address itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_identity(block: *mut u8) -> i64 {
+    if record::on() && !block.is_null() { record::identity(block) } else { block as i64 }
 }
 
 /// The header of a string's bytes, or null for an empty string.
@@ -961,7 +1015,14 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
         let head = old.cast::<ListHead>();
         let (len, cap) = ((*head).len, (*head).cap);
         let need = len + extra;
-        let unique = load(head.cast()) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1;
+        let alone = || load(head.cast()) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1;
+        let unique = if in_order(load(head.cast()), (*head).header.info) {
+            // Whether the list is changed in place or copied decides when
+            // what it holds is let go of.
+            record::step(record::ALONE, old, alone)
+        } else {
+            alone()
+        };
         if unique && need <= cap {
             return;
         }
@@ -973,6 +1034,9 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
             }
             if leaks::listing() {
                 leaks::moved(old, new);
+            }
+            if record::on() {
+                record::moved(old, new);
             }
             (*new.cast::<ListHead>()).cap = cap;
             *slot = new;

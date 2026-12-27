@@ -178,6 +178,8 @@ debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug loggi
 
 A `lazy` parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call. This is how `require`, `assert` messages, `??`-like helpers and the logging functions avoid work that is not needed. A `lazy` parameter cannot be `inout` or variadic.
 
+This is the one place where a call does not show how an argument is treated, while `inout` shows itself with `&`. The difference is deliberate. An `inout` argument lets the callee change the caller's variable, so the caller must see it. A `lazy` argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says `lazy`, and the editor and the generated documentation show it. The wording of principle 3 was narrowed to this case ([decision of 2026-12-27](decisions.md)).
+
 - The argument may be passed on to another `lazy` parameter, which stays unevaluated, and a lambda may keep the parameter and read it later. A `lazy` parameter has no default value.
 - Status: implemented. The call allocates the argument's closure and its cache; removing that allocation when the callee does not let the parameter escape is a later optimization.
 

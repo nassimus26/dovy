@@ -513,7 +513,10 @@ fn no_suspend(hir: &Hir) -> Vec<FuncId> {
 
 /// The class whose lock a method holds for its whole call: a method or
 /// property of a `shared class` with a `var` field.
-fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
+/// The functions of the prelude that park by themselves.
+pub(crate) const PARKS: [&str; 5] = ["sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"];
+
+pub(crate) fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
     match hir.funcs[f.0 as usize].kind {
         FuncKind::Method { adt, .. } if locks(hir, adt) => Some(adt),
         _ => None,
@@ -633,7 +636,7 @@ impl Pass<'_> {
             ExprKind::Call { func: f, receiver, args, defaults, targs } => {
                 let name = &self.hir.funcs[f.0 as usize].name;
                 let prelude = self.hir.funcs[f.0 as usize].span.file == self.hir.prelude_file;
-                if prelude && matches!(name.as_str(), "sleep" | "__sleepFor" | "__clockSettle" | "readLine" | "__fs") {
+                if prelude && PARKS.contains(&name.as_str()) {
                     facts.parks.get_or_insert(Why::Here(format!("`{name}`")));
                 }
                 if Some(*f) == self.locked_fn {
