@@ -247,11 +247,17 @@ pub value OnConflict(pub columns: List<String>, pub sets: List<(String, Expr)>?,
 // declares beside its type.
 pub value NewColumn(pub column: Column, pub meta: TableMeta, pub ifNotExists: Bool)
 
+// `drop column [if exists] c` or `alter column c type t [using e]` of
+// `alter table`: `to` is null for a column that goes.
+pub value ColumnChange(pub name: String, pub to: ColumnType?, pub by: Expr? = null, pub ifExists: Bool = false)
+
 pub enum Statement {
     CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, expiry: ExpiryRule?)
     CreateSequence(name: String, start: Int, step: Int)
     DropSequence(name: String)
-    CreateView(name: String, query: Select, text: String, materialized: Bool)
+    // `option` is `cascaded` or `local` for a view created `with check
+    // option`, "" for one without.
+    CreateView(name: String, query: Select, text: String, materialized: Bool, option: String)
     DropView(name: String, materialized: Bool)
     Refresh(name: String)
     CreateIndex(name: String, table: String, column: String)
@@ -275,6 +281,9 @@ pub enum Statement {
     AlterConstraints(name: String, add: TableMeta, drop: List<String>)
     // The same with `add [column] c type ...` among the actions.
     AddColumns(name: String, columns: List<NewColumn>, add: TableMeta, drop: List<String>)
+    // The columns dropped and retyped first, then the statement's other
+    // actions, as PostgreSQL orders them.
+    ChangeColumns(name: String, changes: List<ColumnChange>, rest: Statement?)
     Insert(table: String, columns: List<String>, rows: List<List<Expr>>, conflict: OnConflict?, returning: List<SelectItem>)
     Query(select: Select)
     Update(table: String, sets: List<(String, Expr)>, filter: Expr?, returning: List<SelectItem>)
@@ -656,7 +665,17 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             let from = p.at
             p.expectWord("select")?
             let query = select(p)?
-            return Ok(Statement.CreateView(name, query, p.textFrom(from), materialized))
+            let text = p.textFrom(from)
+            var option = ""
+            if not materialized and p.eatWord("with") {
+                option = if p.eatWord("local") { "local" } else { "cascaded" }
+                if option == "cascaded" {
+                    _ = p.eatWord("cascaded")
+                }
+                p.expectWord("check")?
+                p.expectWord("option")?
+            }
+            return Ok(Statement.CreateView(name, query, text, materialized, option))
         }
         p.expectWord("table")?
         let name = p.name()?
@@ -2065,6 +2084,7 @@ internal fun alterConstraints(p: Parser, table: String): Result<Statement, SqlEr
     var add = TableMeta()
     var drop = List<String>()
     var columns = List<NewColumn>()
+    var changes = List<ColumnChange>()
     while true {
         if p.eatWord("add") {
             let column = p.eatWord("column")
@@ -2080,18 +2100,38 @@ internal fun alterConstraints(p: Parser, table: String): Result<Statement, SqlEr
                 columns.add(NewColumn(c, meta, ifNotExists))
             }
         } else if p.eatWord("drop") {
-            if not p.eatWord("constraint") {
-                return Err(SqlError("ALTER TABLE ... DROP COLUMN is not supported", "0A000"))
+            if p.eatWord("constraint") {
+                drop.add(p.name()?)
+            } else {
+                _ = p.eatWord("column")
+                let ifExists = p.eatWord("if")
+                if ifExists {
+                    p.expectWord("exists")?
+                }
+                changes.add(ColumnChange(p.name()?, null, ifExists = ifExists))
+                if p.eatWord("cascade") {
+                    return Err(SqlError("DROP COLUMN ... CASCADE is not supported: drop what depends on the column first", "0A000"))
+                }
+                _ = p.eatWord("restrict")
             }
-            drop.add(p.name()?)
         } else {
             p.expectWord("alter")?
             _ = p.eatWord("column")
             let c = p.name()?
-            if p.isWord("type") or (p.isWord("set") and wordAt(p.toks, p.at + 1) == "data") {
-                return Err(SqlError("changing the type of a column is not supported", "0A000"))
+            let data = p.isWord("set") and wordAt(p.toks, p.at + 1) == "data"
+            if data {
+                p.expectWord("set")?
+                p.expectWord("data")?
             }
-            if p.eatWord("set") {
+            if data or p.isWord("type") {
+                p.expectWord("type")?
+                let own = extendedType(p)?
+                if own != null {
+                    return Err(SqlError("changing a column's type to \"$own\" is not supported: add a column of that type and fill it", "0A000"))
+                }
+                let type = columnType(p)?
+                changes.add(ColumnChange(c, type, if p.eatWord("using") { expr(p)? } else { null }))
+            } else if p.eatWord("set") {
                 if p.eatWord("not") {
                     p.expectWord("null")?
                     var nn = add.notNull
@@ -2121,10 +2161,12 @@ internal fun alterConstraints(p: Parser, table: String): Result<Statement, SqlEr
             break
         }
     }
-    if not columns.isEmpty {
-        return Ok(Statement.AddColumns(table, columns, add, drop))
+    let rest = if not columns.isEmpty { Statement.AddColumns(table, columns, add, drop) } else { Statement.AlterConstraints(table, add, drop) }
+    if changes.isEmpty {
+        return Ok(rest)
     }
-    return Ok(Statement.AlterConstraints(table, add, drop))
+    let more = not columns.isEmpty or not drop.isEmpty or not isEmptyMeta(add)
+    return Ok(Statement.ChangeColumns(table, changes, if more { rest } else { null }))
 }
 
 internal fun wordAt(toks: List<Tok>, i: Int): String = if i < toks.count { match toks[i] {
