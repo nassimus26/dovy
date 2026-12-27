@@ -729,6 +729,21 @@ pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: 
     // Whether `goal`, an inequality or a choice, is settled by lookup alone.
     pub fun states(goal: Form): Bool = stated(normalForm(goal, false)) >= 0
 
+    // Whether `goal`, with a part that calls a predicate, is known (32.7):
+    // each part of an `and`, and of an `or` one part or the whole as it
+    // stands. `numbers` are the facts without such a part.
+    pub fun knows(goal: Form, numbers: Known): Bool {
+        if not isOpaque(goal) {
+            return numbers.prove(goal).proved
+        }
+        let g = normalForm(goal, false)
+        return match g {
+            Form.All(parts) -> parts.all { p -> knows(p, numbers) }
+            Form.Any(parts) -> parts.any({ p -> knows(p, numbers) }) or facts.any({ f -> sameForm(f, g) })
+            else            -> facts.any { f -> sameForm(f, g) }
+        }
+    }
+
     // The position of the fact that is `g`, or a smaller bound of the same
     // sum; -1 without one.
     fun stated(g: Form): Int {

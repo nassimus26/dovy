@@ -5802,3 +5802,12 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   `whole_projects`, which copies a project with a `../dovy/...` path
   dependency (tutorial 14's `hotel`) next to a `dovy` link in its temp dir
   as tutorials.rs does (no link in the repo).
+
+### Opaque conditions (32.7), 27 Dec 2026
+
+- Built in both compilers: `check/opaque.rs`, and `hir/opaque.dovy` with
+  `check/opaque.dovy`. Programs: `opaque_*` in `run` and `errors`. To compare
+  the two compilers on them, build `dovyc` and run `check` and `check --facts`
+  with both; `DOVY_LOWER_ONLY=opaque_` limits `selfhost_lower`.
+- Left: `xs is Sorted` inside a clause, a predicate on an `inout` parameter,
+  and the arm `Sorted ->`.

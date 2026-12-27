@@ -20,8 +20,11 @@ const CLAUSE_HELP: String =
     "for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)"
 
 // What a comparison of a float that is not a bound is told (32.1).
-const CLAUSE_BOUNDS: String =
+internal const CLAUSE_BOUNDS: String =
     "a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)"
+
+const CALL_HELP: String =
+    "a predicate is a function that returns a `Bool`, called on parameters, `result` and integers: `isOrdered(xs)` (32.7)"
 
 // How a clause compares two sums.
 pub enum Comparing {
@@ -49,12 +52,35 @@ pub value ClauseName(
     pub float: Int = -1,
 )
 
-// A clause as written, over the places of its `Clause`.
+// What a clause gives a predicate: a parameter, by its position, the
+// result, -1, or `number`, -2.
+pub value ClauseArg(pub param: Int, pub number: Int = 0)
+
+// `isOrdered(xs)` in a clause (32.7), at `start..end` of `file`. `func` is
+// the function it names, or -1 where none that fits was found. Clauses that
+// are taken from another share it.
+pub class ClauseCall(
+    pub name: String,
+    pub node: Int,
+    pub start: Int,
+    pub end: Int,
+    pub args: List<ClauseArg>,
+) {
+    pub var file = -1
+    pub var func = -1
+    // Whether `func` was looked for.
+    internal var isRead = false
+}
+
+// A clause as written, over the places of its `Clause`; `Call` is one of
+// its calls.
 pub enum ClauseSaid {
     All(a: ClauseSaid, b: ClauseSaid)
     Any(a: ClauseSaid, b: ClauseSaid)
     Not(a: ClauseSaid)
     Compare(op: Comparing, a: Linear, b: Linear)
+    // One of the calls of its `Clause`.
+    Call(k: Int)
     // A float, by its position, and a constant.
     Bound(op: Comparing, at: Int, than: f64)
 }
@@ -70,6 +96,7 @@ pub class Clause(
     pub named: List<ClauseName>,
     pub said: ClauseSaid,
     pub form: Form,
+    pub calls: List<ClauseCall>,
 )
 
 // What `a op b` says.
@@ -92,6 +119,7 @@ internal fun clauseForm(said: ClauseSaid, count: Int): Form? = match said {
     ClauseSaid.Not(a)              -> contraryOf(clauseForm(a, count) ?? return null)
     ClauseSaid.Compare(op, a, b)   -> comparedSums(op, a, b)
     ClauseSaid.Bound(op, at, than) -> boundForm(op, at, count + at, rankOf(than))
+    ClauseSaid.Call(k)             -> saidTrue(CALLED + k)
 }
 
 // What a bound says of the rank from above of a float, or of its rank from
@@ -108,6 +136,7 @@ fun hasBound(said: ClauseSaid): Bool = match said {
     ClauseSaid.Any(a, b)        -> hasBound(a) or hasBound(b)
     ClauseSaid.Not(a)           -> hasBound(a)
     ClauseSaid.Compare(_, _, _) -> false
+    ClauseSaid.Call(_)          -> false
     ClauseSaid.Bound(_, _, _)   -> true
 }
 
@@ -134,6 +163,7 @@ internal class ClauseReader(
     // The type of the result, in an `ensures`.
     internal var result: Type? = null
     internal var named: List<ClauseName> = []
+    internal var calls: List<ClauseCall> = []
     internal var ensures = false
     // An `inout` parameter is what it held on entry, with no `old`.
     internal var entry = false
@@ -154,14 +184,20 @@ internal class ClauseReader(
         }
         result = if ensures then ret else null
         self.ensures = ensures
+        return readCondition(cond)
+    }
+
+    // The condition `cond` over the parameters, as a clause.
+    internal fun readCondition(cond: Int): Clause? {
         named = []
+        calls = []
         let said = condition(cond) ?? return null
         // A float counts for two.
         if named.count + named.filter({ n -> n.float >= 0 }).count > MOST_PLACES {
             return none(cond, "a clause names at most $MOST_PLACES places")
         }
         let form = clauseForm(said, named.count) ?? return none(cond, "a number of this clause is too large")
-        return Clause(ensures, oneLine(tree.textOf(cond)), tree.starts[cond], tree.ends[cond], named, said, form)
+        return Clause(ensures, oneLine(tree.textOf(cond)), tree.starts[cond], tree.ends[cond], named, said, form, calls)
     }
 
     fun none(node: Int, what: String): Clause? {
@@ -231,6 +267,9 @@ internal class ClauseReader(
             let op = if member(node) == "isEmpty" then Comparing.Same else Comparing.More
             return ClauseSaid.Compare(op, count.sum, zeroSum())
         }
+        if kind == Kind.CALL_EXPR {
+            return called(node)
+        }
         if kind != Kind.BIN_EXPR {
             return notSaid(node, "`${written(node)}` is not a condition a clause can state")
         }
@@ -263,6 +302,65 @@ internal class ClauseReader(
         }
         let how = comparing(op) ?? return notSaid(node, "`${written(node)}` is not a condition")
         return compare(node, how, whole(l) ?? return null, whole(r) ?? return null)
+    }
+
+    fun notCalled(node: Int, what: String): ClauseSaid? {
+        refuse(node, what, CALL_HELP)
+        return null
+    }
+
+    // `isOrdered(xs)`: a function called on the function's parameters, on
+    // `result` and on integers.
+    fun called(node: Int): ClauseSaid? {
+        let parts = tree.nodes(node)
+        let args = tree.child(node, Kind.ARG_LIST)
+        if parts.isEmpty or args < 0 {
+            return notCalled(node, "`${written(node)}` is not a condition a clause can state")
+        }
+        let name = tree.textOf(parts[0])
+        let words = name.split(".")
+        let isPlain = words.count <= 2 and words.all { w -> w.chars().toList().all { c -> c.isAlphanumeric or c == '_' } }
+        if not isPlain or parts.count > 2 {
+            return notCalled(node, "`${written(node)}` is not a call of a function by its name")
+        }
+        if words.count == 2 and (words[0] == "result" or params.any({ p -> p.name == words[0] })) {
+            return notCalled(node, "`$name` is a member of a value, and a clause calls a function")
+        }
+        var given: List<ClauseArg> = []
+        for a in tree.nodes(args) {
+            let e = tree.firstNode(a)
+            let isWritten = tree.kinds[a] == Kind.ARG and e >= 0 and tree.nodes(a).count == 1
+            if not isWritten or tokensOf(a).contains(Kind.DOT3) {
+                return notCalled(a, "a clause gives a predicate its arguments by position")
+            }
+            let n = numbers.number(e)
+            if n != null {
+                given.add(ClauseArg(-2, n))
+                continue
+            }
+            let word = tree.textOf(e)
+            var at = -1
+            for i in 0..<params.count {
+                if at < 0 and params[i].name == word {
+                    at = i
+                }
+            }
+            if at >= 0 and params[at].isLazy {
+                return notCalled(e, "`$word` is `lazy`: a clause that names it would evaluate it")
+            }
+            if at >= 0 and params[at].isInout {
+                return notCalled(e, "a clause does not call a predicate on an `inout` parameter yet, and `$word` is one")
+            }
+            if at < 0 and word == "result" and result == null {
+                return notCalled(e, "`result` is what the function gives, which a `requires` cannot name")
+            }
+            if at < 0 and word != "result" {
+                return notCalled(e, "a clause calls a predicate on the function's parameters, and `${oneLine(word)}` is not one")
+            }
+            given.add(ClauseArg(at))
+        }
+        calls.add(ClauseCall(name, node, tree.starts[node], tree.ends[node], given))
+        return ClauseSaid.Call(calls.count - 1)
     }
 
     // The type of the float the parameter or the result `node` is, or -1.
@@ -426,7 +524,7 @@ internal class ClauseReader(
     }
 
     // What `old(...)` holds, when the call `node` is one, or -1.
-    fun oldOf(node: Int): Int {
+    internal fun oldOf(node: Int): Int {
         let parts = tree.nodes(node)
         if parts.count != 2 or tree.kinds[parts[0]] != Kind.PATH_EXPR or tree.textOf(parts[0]) != "old" or tree.kinds[parts[1]] != Kind.ARG_LIST {
             return -1
@@ -630,6 +728,9 @@ extend Collector {
             let reader = ClauseReader(tree, params, countedTypes(), { t: Type -> types.adtOf(t) })
             let clause = reader.read(node, ensures, ret)
             if clause != null {
+                for c in clause.calls {
+                    c.file = file
+                }
                 out.add(clause)
             } else {
                 problem(file, tree, reader.at, reader.why, reader.help)
@@ -776,6 +877,14 @@ fun sameClause(a: Clause, b: Clause): Bool {
             return false
         }
     }
+    if a.calls.count != b.calls.count {
+        return false
+    }
+    for (i, c) in a.calls.indexed() {
+        if c.func != b.calls[i].func or c.args != b.calls[i].args {
+            return false
+        }
+    }
     return sameSaid(a.said, b.said)
 }
 
@@ -784,6 +893,7 @@ fun sameSaid(a: ClauseSaid, b: ClauseSaid): Bool = match (a, b) {
     (ClauseSaid.Any(p, q), ClauseSaid.Any(r, s))               -> sameSaid(p, r) and sameSaid(q, s)
     (ClauseSaid.Not(p), ClauseSaid.Not(r))                     -> sameSaid(p, r)
     (ClauseSaid.Compare(o, p, q), ClauseSaid.Compare(u, r, s)) -> o == u and p == r and q == s
+    (ClauseSaid.Call(j), ClauseSaid.Call(k))                   -> j == k
     (ClauseSaid.Bound(o, p, x), ClauseSaid.Bound(u, q, y))     -> o == u and p == q and x == y
     else                                                       -> false
 }
