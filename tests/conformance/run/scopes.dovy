@@ -59,7 +59,13 @@ fun main() {
     scope.spawn { fail("boom") }
     scope.every(5ms) { done.add(1) }
     scope.after(1h) { print("never") }
-    sleep(30ms)
+    // Until the failure is counted and the clock has struck twice, however
+    // late a busy machine is.
+    var looks = 0
+    while (scope.failed < 1 or done.sum() < 3) and looks < 5000 {
+        sleep(1ms)
+        looks += 1
+    }
     print("active ${scope.active}")
     scope.close()
     print("failed ${scope.failed}: ${scope.lastFailure}")

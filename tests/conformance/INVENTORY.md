@@ -116,7 +116,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
 | 11.9 Context values | run/context_full.dovy, run/context_own_fiber.dovy, run/context_plain_values.dovy, run/context_transaction.dovy, run/scopes.dovy, errors/context_requires.dovy |
 | 11.10 Parallelism | none |
-| 11.11 Blocking the thread | none |
+| 11.11 Blocking the thread | run/c_replacement_carrier.dovy |
 | 11.12 Supervision | none |
 | 11.13 Across machines | none |
 | 12.1 Files and packages | none |
@@ -295,7 +295,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 28.1 Principles | run/for_maps_allocate_nothing.dovy |
 | 28.2 Traits | run/array_traits.dovy, run/collection_build.dovy, run/collection_traits.dovy, run/growable_insert.dovy, run/list_search.dovy, errors/collection_traits.dovy |
 | 28.3 The collections | run/bytes.dovy, run/collection_build.dovy, run/collection_conversions.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_persistent_split.dovy, run/collections_pool.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/list_prefetch.dovy, run/lists.dovy, run/map_queue.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
-| 28.4 Thread-safe collections | run/sync_collections.dovy, run/sync_concurrent_map_growth.dovy, run/sync_lockfree.dovy, run/sync_sorted_order.dovy |
+| 28.4 Thread-safe collections | run/epoch_preempt.dovy, run/sync_collections.dovy, run/sync_concurrent_map_growth.dovy, run/sync_lockfree.dovy, run/sync_sorted_order.dovy |
 | 28.5 Pipelines on collections | run/collection_build.dovy, run/fuse.dovy, run/fuse_collect_strings.dovy, run/fuse_count_strings.dovy, run/fuse_failures.dovy, run/fuse_fold_strings.dovy, run/group_by_large.dovy, run/list_grouping.dovy, run/seq_fused.dovy |
 | 28.6 Sequences: lazy, pull-based streams | run/seq.dovy |
 | 28.7 Concurrent stages | run/seq_concurrent.dovy, run/seq_handed_over.dovy, run/seq_time.dovy |
@@ -333,7 +333,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.14 What it builds on | none |
 | 31.1 Principles | run/script_language.dovy, run/script_php_helpers.dovy |
 | 31.2 Scripts, plugins and WebAssembly components | none |
-| 31.3 The host API | run/script_api.dovy, run/script_host.dovy, errors/script_api_shared.dovy |
+| 31.3 The host API | run/script_api.dovy, run/script_host.dovy, run/script_versions.dovy, errors/script_api_shared.dovy |
 | 31.4 Loading and calling | run/script_host.dovy, run/script_plugin.dovy, run/script_typed.dovy |
 | 31.5 The sandbox | run/script_host.dovy, run/script_net.dovy |
 | 31.6 Hot reload | run/script_host.dovy |
@@ -346,9 +346,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Stream: 100% | run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
 | 5.4 Deep learning: Dovy-AI: 85% | run/inheritance.dovy, errors/inheritance.dovy |
-| 5.5 User interfaces: Dovy-UI: 93% | run/delegation.dovy, errors/delegation.dovy |
+| 5.5 User interfaces: Dovy-UI: 95% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
-| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 80% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
+| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 82% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-171 of 344 sections named; 159 programs name no section.
+172 of 344 sections named; 160 programs name no section.

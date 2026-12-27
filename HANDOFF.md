@@ -5388,16 +5388,33 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   buffer, as far as the file went. A first reading of `fs.rs` had missed it.
   `text_end` now ends every such loop within three bytes; the same loop of
   `process.rs` ended the program. Releases before this one have the fault.
-- Left: the runtime's `fiber.rs`; `sys.rs` was read. `fs.rs` and `process.rs` were
-  read, Windows included: a new way to start a program there goes through
-  `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
+- 27 December, a memory-safety fault in the runtime that needs no input from
+  outside: a fiber preempted inside an epoch (`__epochEnter`, which every
+  operation of `ConcurrentMap`, the skip lists, `ConcurrentQueue`, `SpscQueue`
+  and `WorkStealingDeque` goes through) could go on on another carrier. It then
+  left an epoch on a slot it had not entered, and the blocks it still read could
+  be freed. The poll now does not yield inside an epoch (`epoch::inside`), and
+  `run/epoch_preempt` shows the fault without it. Releases before this one have
+  the fault. The rule for new code: nothing inside an epoch may park the fiber
+  (no lock, no call to the user's code), and any new way to move a running fiber
+  must ask `epoch::inside` first.
+- 27 December, sockets (`fiber.rs`, `net.rs`): an operation holds a `Waits`,
+  which counts it on its descriptor and remembers the readiness it has seen;
+  `close` marks the socket, then waits in `unused_fd` for those under way. A
+  new operation takes its descriptor from `fd_of` and drops the `Waits` before
+  it closes the socket itself, or `unused_fd` waits for ever.
+  A loop over a program that connects uses up the Mac's 16,384 ports (30 s
+  each): `connect` then fails, and a program that waits for a client hangs.
+- The runtime was read to its end. Not built on a Windows machine: CI does.
+  `fs.rs` and `process.rs` were read, Windows included: a new way to start a program
+  there goes through `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
   Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`
   compares `std/` with `crates/dovy_cli/tests/stable-api.txt`; when it fails,
   keep the old API or bless with `DOVY_BLESS=1` and note why in
   spec/decisions.md. A new API that is not settled takes
   `@Experimental("feature")`. Read through and
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
-  the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
+  the unchecked loads of `std/tensor` and `std/ml`.
 
 Embedded (23.8), row at 88%: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,

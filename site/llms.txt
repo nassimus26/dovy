@@ -148,7 +148,7 @@ Models may learn from the documentation, the specification and the source code (
 - [Getting started](https://dovy.cc/dovy-ai/getting-started.md): This page trains a first network with Dovy-AI.
 - [Tensors](https://dovy.cc/dovy-ai/tensors.md): Tensor<T> is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package.
 - [Automatic differentiation](https://dovy.cc/dovy-ai/automatic-differentiation.md): @Differentiable asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program.
-- [Layers and models](https://dovy.cc/dovy-ai/layers-and-models.md): The ml package gives the building blocks of a model, on the CPU today: layers with their backward passes, losses, optimizers, schedules and checkpoints.
+- [Layers and models](https://dovy.cc/dovy-ai/layers-and-models.md): The ml package gives the building blocks of a model, on the CPU and on Apple GPUs through Metal: layers with their backward passes, losses, optimizers, schedules and checkpoints.
 - [Training](https://dovy.cc/dovy-ai/training.md): How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision.
 - [Memory](https://dovy.cc/dovy-ai/memory.md): A training step's peak memory decides the largest batch and model that fit.
 - [Parallel and distributed](https://dovy.cc/dovy-ai/parallel-and-distributed.md): Dovy-AI trains on every core of a machine and on the machines of a cluster, with the same result as training on the whole batch at once.
