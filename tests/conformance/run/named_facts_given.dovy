@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Facts that an annotation of their package gives a function's result,
+// `target.gives(Checked)` (chapter 13.6).
+
+annotation Audited on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.gives(Checked)
+    }
+}
+
+annotation Limited(max: Int, by: String = "hand") on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.gives(Under(max), Checked)
+        target.wrap { call ->
+            print("limit $max by $by in ${target.name}")
+            call.proceed()
+        }
+    }
+}
+
+@WhenMissing("read the order with a function marked `@Audited`")
+fact Checked on Order
+
+@WhenMissing("mark the function that made it `@Limited({limit})`")
+fact Under(limit: Int) on Order depends total
+
+value Order(let id: Int, let total: Int)
+
+trait Orders {
+    @Audited
+    fun find(id: Int): Order?
+}
+
+class Memory() : Orders {
+    @Audited
+    pub fun find(id: Int): Order? = if id > 0 then Order(id, 5) else null
+}
+
+@Audited
+fun all(): Result<List<Order>> = Ok([Order(1, 2), Order(3, 4)])
+
+@Limited(100)
+fun small(n: Int): Order = Order(n, n % 100)
+
+fun ship(o: Order[Checked]): Int = o.id
+fun post(o: Order[Under(100)]): Int = o.total
+
+fun main() {
+    let r: any Orders = Memory()
+    let o = r.find(7)
+    if o != null {
+        print(ship(o))
+    }
+    for o in all().ok() ?? [] {
+        print(ship(o))
+    }
+    let s = small(250)
+    print(ship(s) + post(s))
+}

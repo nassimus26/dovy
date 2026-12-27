@@ -270,6 +270,9 @@ pub class Program {
     pub var paramFacts: Map<Int, Tags> = [:]
     pub var retFacts: Map<Int, Tags> = [:]
     pub var givers: Set<Int> = Set()
+    // The facts that an annotation of their package gives the result of a
+    // function, with `target.gives(...)`.
+    pub var vouched: Map<Int, List<Int>> = [:]
     pub var loadedFact: Int = -1
     // The prelude's `List`, `Map`, `Set` and `Array`.
     pub var collections: List<Int> = []
