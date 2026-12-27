@@ -1,0 +1,50 @@
+error: `add` could leave in `xs` what is not a `Sorted`
+  --> opaque_variables.dovy:18:5
+   |
+18 |     xs.add(1)
+   |     ^^^^^^^^^
+   |
+help: a `Sorted` meets `isOrdered(it)`: change a copy and assign it back
+error: `add` could leave in `xs` what is not a `Sorted`
+  --> opaque_variables.dovy:24:5
+   |
+24 |     xs.add(0)
+   |     ^^^^^^^^^
+   |
+help: a `Sorted` meets `isOrdered(it)`: change a copy and assign it back
+error: `clear` could leave in `xs` what is not a `Sorted`
+  --> opaque_variables.dovy:25:5
+   |
+25 |     xs.clear()
+   |     ^^^^^^^^^^
+   |
+help: a `Sorted` meets `isOrdered(it)`: change a copy and assign it back
+error: `set` could leave in `xs` what is not a `Sorted`
+  --> opaque_variables.dovy:26:5
+   |
+26 |     xs[0] = 7
+   |     ^^^^^
+   |
+help: a `Sorted` meets `isOrdered(it)`: change a copy and assign it back
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> opaque_variables.dovy:27:10
+   |
+27 |     xs = raw
+   |          ^^^
+   |
+help: test it: `if raw is Sorted { ... }`, or `Sorted(raw)`, which fails where it is not one
+error: `fill` could leave in `xs` what is not a `Sorted`
+  --> opaque_variables.dovy:28:5
+   |
+28 |     fill(&xs)
+   |     ^^^^^^^^^
+   |
+help: a `Sorted` meets `isOrdered(it)`: change a copy and assign it back
+error: `set` could leave in `some` what is not a `Some`
+  --> opaque_variables.dovy:31:5
+   |
+31 |     some.set(0, 4)
+   |     ^^^^^^^^^^^^^^
+   |
+help: a `Some` meets `isOrdered(it) and it.count > 0`: change a copy and assign it back
+error: could not compile `opaque_variables`: 7 errors

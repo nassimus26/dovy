@@ -115,6 +115,11 @@ impl State {
             one => self.said.list.iter().any(|f| f.form == one),
         }
     }
+
+    /// Whether `goal` is known not to hold.
+    pub(super) fn refutes(&self, goal: &Form) -> bool {
+        if is_opaque(goal) { self.knows(&goal.contrary()) } else { self.facts.refutes(goal) }
+    }
 }
 
 impl Flow<'_, '_> {
@@ -140,13 +145,23 @@ impl Flow<'_, '_> {
         }
     }
 
-    /// The value `at` holds.
+    /// The value `at` holds. A new one of a variable that can change meets
+    /// the condition of its type, as each of its values does.
     fn held(&mut self, at: (LocalId, Vec<usize>), name: Name) -> Arg {
         match self.st.values.get(&at) {
             Some(v) => *v,
             None => {
                 let v = Arg::Value(self.opaque.fresh(name));
+                let l = at.0;
+                let whole = at.1.is_empty();
                 self.st.values.insert(at, v);
+                if whole
+                    && let Some(c) = self.ck.kept_cond(l)
+                    && !self.ck.cx.hir.conds[c as usize].opaque.is_empty()
+                {
+                    let what = self.read(l, self.ck.body.locals[l.0 as usize].ty);
+                    self.meets_opaque(c, Some(v), what.as_ref());
+                }
                 v
             }
         }

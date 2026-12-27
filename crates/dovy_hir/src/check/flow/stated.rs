@@ -6,7 +6,7 @@
 //! result of `min`, `max` and `clamp` on integers.
 
 use super::{Flow, Form, Linear};
-use crate::{AdtId, FuncId, FuncKind, LocalId, Ty};
+use crate::{AdtId, ExprId, FuncId, FuncKind, LocalId, Ty};
 
 /// The count of a collection after an operation, from the one before it.
 pub(super) enum Counted {
@@ -86,23 +86,23 @@ impl Flow<'_, '_> {
         if list { of_list(self.member(func)) } else { of_keyed(self.member(func)) }
     }
 
-    /// The collection `l` was changed by an operation that says `how` its
-    /// count moved.
-    pub(super) fn recount(&mut self, l: LocalId, how: &Counted, more: Option<&Linear>) {
+    /// The collection `e`, at `path` of `l`, was changed by an operation
+    /// that says `how` its count moved.
+    pub(super) fn recount(&mut self, e: ExprId, at: (LocalId, &[usize]), how: &Counted, more: Option<&Linear>) {
         if let Counted::By(n) = how {
-            return self.changed((l, &[]), Some(*n));
+            return self.changed(at, Some(*n));
         }
-        let ty = self.ck.body.locals[l.0 as usize].ty;
-        let Some(now) = self.read(l, ty) else { return self.changed((l, &[]), None) };
-        let old = self.kept_as_old(l, ty, Some(&now));
+        let Some(now) = self.count_of(e) else { return self.changed(at, None) };
+        let old = self.kept_as_old(at.0, self.ck.ty(e), Some(&now));
         // `xs.addAll(xs)`: the argument is what `xs` was.
         let place = now.terms[0].0;
+        self.places[old.terms[0].0].seen = self.places[place].seen;
         let more = more.and_then(|v| {
             let by = v.terms.iter().find(|t| t.0 == place).map_or(0, |t| t.1);
             if by == 0 { Some(v.clone()) } else { v.plus(&old.minus(&now)?.times(by.into())?) }
         });
-        self.changed((l, &[]), None);
-        if let Some(new) = self.read(l, ty)
+        self.changed(at, None);
+        if let Some(new) = self.count_of(e)
             && let Some(f) = how.says(&new, &old, more.as_ref())
         {
             self.st.facts.add(&f);

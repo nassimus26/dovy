@@ -133,7 +133,9 @@ extend FactFlow {
         st = hold(st, HeldValue(l, path, v))
     }
 
-    // The value `l`, or its field at `path`, holds.
+    // The value `l`, or its field at `path`, holds. A new one of a variable
+    // that can change meets the condition of its type, as each of its values
+    // does.
     fun valueHeld(l: Int, path: List<Int>, name: ValueName): PredicateArg {
         let had = heldAt(l, path)
         if had != null {
@@ -141,6 +143,10 @@ extend FactFlow {
         }
         let v = opaque.fresh(name)
         st = hold(st, HeldValue(l, path, v))
+        let c = if path.isEmpty then ck.keptCond(l) else -1
+        if c >= 0 and not ck.program.conds[c].opaque.isEmpty {
+            meetsOpaque(c, v, self.read(l, body.locals[l].ty))
+        }
         return v
     }
 

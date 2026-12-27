@@ -306,6 +306,10 @@ pub fun complete(meta: Meta, text: String, offset: Int, format: Format): List<It
         let tag = p.kind.tag
         if tag == KindTag.Enum {
             for v in p.kind.names {
+                // One that holds values is a table.
+                if p.kind.holding.contains(v) {
+                    continue
+                }
                 out.add(Item(v, if quotes then "\"$v\"" else v, p.ty, "", 20))
             }
         } else if tag == KindTag.Bool {

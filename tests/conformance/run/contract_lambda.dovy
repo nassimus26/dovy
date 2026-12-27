@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // In a lambda, a `requires` is checked on what the lambda's own variables
 // hold (32.6): an `inout` argument, the count of a list, a field of a
 // value, an argument by value, and a variable from outside the lambda.

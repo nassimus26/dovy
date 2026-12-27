@@ -7,7 +7,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, adtType, primitive, intBits, intSigned, ERROR, UNIT, NEVER, BOOL, INT}
 import hir.{AdtKind, isTypeNode, closestName}
-import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, MEMBER_VARIANT, UNCHECKED, leastOf, mostOf}
+import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, MEMBER_VARIANT, UNCHECKED, LEAST, MOST, leastOf, mostOf}
 
 // The names a pattern binds. Inside the second and later alternatives of
 // `a | b`, `first` holds what the first alternative bound, and each name
@@ -635,15 +635,19 @@ extend BodyCk {
         let end = tree.ends[node]
         var parts: List<Int> = []
         for s in program.conds[c].set.spans {
-            let lo = max(s.lo, leastOf(to))
+            // An open end is the type's own.
+            let wide = intBits(to.id) == 64
+            let signed = intSigned(to.id)
+            let lo = if wide and signed and s.lo <= LEAST then -9223372036854775807 - 1 else max(s.lo, leastOf(to))
             let hi = min(s.hi, mostOf(to))
+            let last = if wide and s.hi >= MOST then (if signed then Lit(L_INT, 9223372036854775807, "") else Lit(L_INT, -1, "18446744073709551615")) else Lit(L_INT, hi, "")
             if lo > hi {
                 continue
             }
             let p = allocPat(if lo == hi then P_LIT else P_RANGE, t, at, atEnd)
             p.lit = Lit(L_INT, lo, "")
             if lo < hi {
-                p.hi = Lit(L_INT, hi, "")
+                p.hi = last
                 p.flag = true
             }
             parts.add(patId())

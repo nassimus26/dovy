@@ -51,6 +51,11 @@ pub fn only_check() {
     ONLY_CHECKED.store(true, Ordering::Relaxed);
 }
 
+/// Says that the next check needs them after all.
+pub fn prove_checks() {
+    ONLY_CHECKED.store(false, Ordering::Relaxed);
+}
+
 /// Whether the operations that can fail are to be proved.
 pub(crate) fn of_checks() -> bool {
     asked() || !ONLY_CHECKED.load(Ordering::Relaxed)

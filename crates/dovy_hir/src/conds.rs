@@ -141,7 +141,7 @@ pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, an in
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
-     top-level function, or of a `let` that is given its value (32.16)";
+     top-level function, or of a `let` or `var` that is given its value (32.16)";
 
 /// The set a written condition describes, its form, and what it speaks of.
 pub(crate) fn read(node: &SyntaxNode) -> Result<(Subject, Set, Form), TextRange> {

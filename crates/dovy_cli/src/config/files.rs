@@ -235,7 +235,7 @@ fn toml_value(text: &str, at: usize, path: &[String], out: &mut Vec<Entry>) -> (
                     i += 1;
                     break;
                 }
-                let (v, end) = toml_value(text, i, path, &mut Vec::new());
+                let (v, end) = toml_value(text, i, path, out);
                 if end <= i {
                     i += 1;
                     continue;
@@ -425,6 +425,13 @@ fn yaml_key(line: &str, start: usize) -> Option<(String, TextRange, usize)> {
     Some((key, range(start, start + n), value_at))
 }
 
+/// The first key of the mapping that a list's item is, without the blanks
+/// before it, or none.
+fn yaml_item_key(item: &str) -> Option<&str> {
+    let t = item.trim_start();
+    (!t.starts_with(['[', '{']) && yaml_key(t, 0).is_some()).then_some(t)
+}
+
 fn yaml_read(text: &str) -> Read {
     let mut entries: Vec<Entry> = Vec::new();
     let errors = Vec::new();
@@ -434,8 +441,8 @@ fn yaml_read(text: &str) -> Read {
     let mut list: Option<(usize, usize)> = None; // (indentation of the key, entry index)
     let mut block: Option<usize> = None; // the indentation of a `|` value's key
     for (at, line) in lines(text) {
-        let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
+        let mut trimmed = line.trim_start();
+        let mut indent = line.len() - trimmed.len();
         if let Some(bi) = block {
             if trimmed.is_empty() || indent > bi {
                 continue;
@@ -450,13 +457,16 @@ fn yaml_read(text: &str) -> Read {
             list = None;
             continue;
         }
-        let start = at + indent;
+        let mut start = at + indent;
         if let Some(item) = trimmed.strip_prefix("- ").or_else(|| (trimmed == "-").then_some("")) {
             if let Some((li, idx)) = list
                 && indent >= li
             {
                 let off = start + (trimmed.len() - item.len());
-                let v = yaml_scalar(item, off);
+                let mut v = yaml_scalar(item, off);
+                if yaml_item_key(item).is_some() {
+                    v = Value { kind: Kind::Table, text: String::new(), range: v.range };
+                }
                 if entries[idx].value.kind == Kind::Table {
                     entries[idx].value.kind = Kind::Array(Vec::new());
                 }
@@ -464,7 +474,12 @@ fn yaml_read(text: &str) -> Read {
                     items.push(v);
                 }
             }
-            continue;
+            // `- key: value` opens a mapping, the item: its keys are
+            // indented as this first one.
+            let Some(key) = yaml_item_key(item) else { continue };
+            indent += trimmed.len() - key.len();
+            start = at + indent;
+            trimmed = key;
         }
         while stack.last().is_some_and(|(i, _)| *i >= indent) {
             stack.pop();

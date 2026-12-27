@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Changes of a `var` and of an `inout` parameter that a type's condition
+// does not allow (32.2).
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty = List<Int> where it.count > 0
+
+fun reset(p: inout Int) { p = 0 }
+fun next(p: inout Port) { p += 1 }
+
+fun trim(names: inout NonEmpty) {
+    names.removeLast()
+}
+
+fun main() {
+    var port: Port = 0
+    port = 70000
+    port = 9
+    port -= 9
+    reset(&port)
+    var free = 4
+    next(&free)
+    var names: NonEmpty = [1]
+    names.removeLast()
+    names.clear()
+    names.sort()
+    names.addAll([2])
+    let drop = { -> names.removeLast() }
+    drop()
+    var copy: List<Int> = names
+    copy.removeLast()
+    names = copy
+    names = []
+}

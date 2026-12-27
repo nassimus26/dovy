@@ -1531,6 +1531,10 @@ fn check_and_lower(
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     dovy_hir::embed::set_embeds(project::embeds(unit));
+    // `@NoFail` is proved with the operations that cannot fail.
+    if unit.files.iter().any(|f| f.text.contains("NoFail")) {
+        dovy_hir::facts_report::prove_checks();
+    }
     // The code the compiler writes for annotations (`@Data`, `@Builder`,
     // `@Derive`) is written as a file beside the output, and has its
     // positions there: a debugger shows it and steps through it (20.2). A
@@ -2008,7 +2012,10 @@ fn check(
                 Err(e) => Err(Failure::from(e)),
             };
         }
-        dovy_hir::facts_report::only_check();
+        // What `--effects` and `--costs` say of the program depends on them.
+        if effects.is_none() && costs.is_none() {
+            dovy_hir::facts_report::only_check();
+        }
         let checked = frontend(path, &std::env::temp_dir());
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");
