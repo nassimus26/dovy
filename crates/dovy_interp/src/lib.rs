@@ -2256,6 +2256,12 @@ impl<'p> Machine<'p> {
                 self.sched.sim_enter(arg(0)?, arg(1)? != 0);
                 Some(1)
             }
+            R::ClockGroup => {
+                if arg(0)? >= 2 {
+                    self.clock_settle()?;
+                }
+                Some(0)
+            }
             R::SimLeave => {
                 self.sched.sim_leave();
                 None

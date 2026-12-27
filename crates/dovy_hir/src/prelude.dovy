@@ -4662,7 +4662,10 @@ pub shared class TestClock(startNanos: Int = 1_767_225_600_000_000_000) {
     let state: ClockState = ClockState(1_000_000_000, startNanos - 1_000_000_000)
 
     /// Runs `body` with this clock in place of the real one.
-    pub fun run<R>(body: () -> R): R = __testClock.with(state, body)
+    pub fun run<R>(body: () -> R): R {
+        use _back = ClockMember(state.group)
+        return __testClock.with(state, body)
+    }
 
     internal get clockState: ClockState = state
 
@@ -4674,34 +4677,66 @@ pub shared class TestClock(startNanos: Int = 1_767_225_600_000_000_000) {
 
     /// Moves the clock forward by `by`, one deadline at a time: each fiber
     /// whose sleep or timeout ends on the way wakes at its own time, and
-    /// runs until it waits again before the clock moves on.
+    /// the clock moves on once it waits again, and with it every fiber it
+    /// woke meanwhile, however long that takes. The same holds before the
+    /// first move, for the tasks started before.
+    ///
+    /// A fiber waiting for something outside the program, such as a socket,
+    /// may go on at any time: with one, the clock's fibers must stay still
+    /// for a few milliseconds. A fiber that never waits holds the clock for
+    /// 10 seconds at most.
     pub fun advance(by: Duration) {
+        // What the clock wakes counts for it, wherever this runs.
+        use _back = ClockMember(state.group)
         let target = state.now + by.nanos
-        // Longer than after a move: a task just started may not have run
-        // yet, and one that sleeps only once the clock has moved would
-        // wait for a later move.
-        settle(20)
+        settle(__CLOCK_SETTLE_FIRST)
         while true {
             let next = state.nextDeadline(target)
             if next < 0 {
                 break
             }
             state.moveTo(next)
-            settle(4)
+            settle(__CLOCK_SETTLE)
         }
         state.moveTo(target)
-        settle(4)
+        settle(__CLOCK_SETTLE)
     }
 
-    // Lets the fibers woken by a move run until none has touched the
-    // clock for `looks` times 250 microseconds of real time.
-    fun settle(looks: Int) {
-        var quiet = 0
-        while quiet < looks {
-            let v = state.version
-            __sleepFor(Duration(250_000))
-            quiet = if state.version == v { quiet + 1 } else { 0 }
-        }
+    // Waits until every fiber of the clock waits.
+    fun settle(op: Int) {
+        checkCancelled()
+        let _ = __clockSettle(op, state.group)
+        checkCancelled()
+    }
+
+    internal fun joinGroup(group: Int) {
+        state.joinGroup(group)
+    }
+}
+
+// What the runtime keeps of the fibers of a test clock: those started
+// inside its `run`, or in its test, and those they wake. With `op`
+// `__CLOCK_GROUP`, a new group; with `__CLOCK_JOIN`, the calling fiber and
+// the tasks it starts from now on belong to `group`, or to none when it is
+// 0, and the result is the group it belonged to.
+fun __clockGroup(op: Int, group: Int): Int = intrinsic()
+
+// Waits until every fiber of `group`, to which the caller belongs, waits:
+// `op` is `__CLOCK_SETTLE_FIRST` before the clock moves, and
+// `__CLOCK_SETTLE` after a move.
+fun __clockSettle(op: Int, group: Int): Int = intrinsic()
+
+const __CLOCK_GROUP: Int = 0
+const __CLOCK_JOIN: Int = 1
+const __CLOCK_SETTLE_FIRST: Int = 2
+const __CLOCK_SETTLE: Int = 3
+
+// The calling fiber belongs to the clock group `group` until this closes.
+class ClockMember(group: Int) : Closeable {
+    let before: Int = __clockGroup(__CLOCK_JOIN, group)
+
+    pub fun close() {
+        let _ = __clockGroup(__CLOCK_JOIN, before)
     }
 }
 
@@ -4709,7 +4744,7 @@ pub shared class TestClock(startNanos: Int = 1_767_225_600_000_000_000) {
 shared class ClockState(start: Int, base: Int) {
     var mono = start
     var waiting: List<Int> = []
-    var changes = 0
+    var members = __clockGroup(__CLOCK_GROUP, 0)
     var timers: Map<Int, Int> = [:]
 
     // Fires timeout `timer` when the clock reaches `deadline`.
@@ -4720,28 +4755,30 @@ shared class ClockState(start: Int, base: Int) {
         }
         timers[timer] = deadline
         waiting.add(deadline)
-        changes += 1
     }
 
     internal fun removeTimer(timer: Int) {
         let _ = timers.remove(timer)
     }
 
+    // The clock's fibers, see `__clockGroup`.
+    internal get group: Int = members
+
+    internal fun joinGroup(group: Int) {
+        members = group
+    }
+
     internal get now: Int = mono
 
     internal get wallBase: Int = base
 
-    internal get version: Int = changes
-
     // Parks until the clock reaches `deadline`.
     internal fun sleepUntil(deadline: Int) {
-        changes += 1
         if deadline <= mono {
             return
         }
         waiting.add(deadline)
         waitUntil { mono >= deadline }
-        changes += 1
     }
 
     // The earliest deadline still ahead, up to `limit`; -1 if none.
@@ -4770,7 +4807,6 @@ shared class ClockState(start: Int, base: Int) {
             let _ = timers.remove(timer)
             fireTimeout(timer)
         }
-        changes += 1
     }
 }
 
@@ -4793,6 +4829,13 @@ pub fun __clockInPlace(): ClockState? {
 /// The fakes of one test (19.7), made when the test first asks for each:
 /// `dovy test` gives every test a fresh set.
 pub shared class TestFakes() {
+    // The test's fibers, see `__clockGroup`; 0 outside `dovy test`.
+    var clockGroup = 0
+
+    internal fun joinGroup(group: Int) {
+        clockGroup = group
+    }
+
     var clock: TestClock? = null
     var real = false
     var env: TestEnv? = null
@@ -4892,6 +4935,9 @@ pub shared class TestFakes() {
             return c
         }
         let made = TestClock()
+        if clockGroup != 0 {
+            made.joinGroup(clockGroup)
+        }
         clock = made
         real = false
         return made
@@ -4911,7 +4957,12 @@ lazy let __testFakes: ContextKey<TestFakes> = ContextKey<TestFakes>(fixed = __FA
 /// Runs `body` with a fresh set of fakes: what `dovy test` does around
 /// each test.
 pub fun __withTestFakes<R>(body: () -> R): R {
+    // The tasks the test starts before it asks for its clock are the
+    // clock's too.
+    let group = __clockGroup(__CLOCK_GROUP, 0)
+    use _back = ClockMember(group)
     let fakes = TestFakes()
+    fakes.joinGroup(group)
     use _ends = TestEnd(fakes)
     return __testFakes.with(fakes, body)
 }

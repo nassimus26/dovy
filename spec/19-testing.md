@@ -258,6 +258,9 @@ A test that needs the real thing asks for it: `test.realClock()`, `test.realDisk
 **Status (test fakes).** `test` is a binding of the prelude. `dovy test` gives each test fresh fakes:
 
 - `test.clock` is a `TestClock`. `sleep`, `timeout`, `Instant.now()`, logs, spans and the clocks of `cache`, `resilience` and `schedule` read it. `clock.advance(d)` moves it and runs the fibers it wakes.
+  - It moves one deadline at a time, and only once every fiber of the clock waits: those started in the test or in `run`, and any other that one of them woke, until that one waits again. The runtime counts them, so a slow machine changes nothing.
+  - A fiber that waits for a socket, a pipe or the standard input may go on at any time. While there is one, the others must also stay still for 5 ms before the first move, and 1 ms after each. File operations are waited for.
+  - A fiber that never waits holds each move for 10 seconds at most.
 - `test.database()` is an empty in-memory database with the project's migrations applied. `test.conflict(db)` makes the next write fail with a conflict (24.6).
 - `test.env` hides the process's environment variables for that test.
 - `test.random(seed)` makes `math.Random`, UUIDs and, if asked, `crypto.random` repeatable.

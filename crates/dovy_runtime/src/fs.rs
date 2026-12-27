@@ -195,6 +195,24 @@ impl Job {
     }
 }
 
+/// Whether `job` may wait for something outside the program, for as long
+/// as it takes: a name server, or the other end of a pipe or a terminal. A
+/// file answers by itself.
+fn waits_outside(job: &Job) -> bool {
+    match job.op {
+        READ_FD | WRITE_FD => {
+            #[cfg(unix)]
+            {
+                let [fd] = numbers::<1>(job.a);
+                !imp::seeks(fd)
+            }
+            #[cfg(not(unix))]
+            true
+        }
+        op => op >= crate::net::FIRST,
+    }
+}
+
 /// The decimal numbers in `bytes`, separated by spaces; missing ones are -1.
 fn numbers<const N: usize>(bytes: *const u8) -> [i64; N] {
     let mut out = [-1i64; N];
@@ -457,7 +475,8 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     {
         // A small write into the page cache: run on this fiber.
     } else {
-        fiber::offload(run, (&raw mut job).cast());
+        let outside = waits_outside(&job);
+        fiber::offload(run, (&raw mut job).cast(), outside);
     }
     if job.status == 0 {
         count_io(op, job.len, job.b_len);
@@ -1158,6 +1177,13 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// Whether the descriptor has a position, as a file has, and a pipe, a
+    /// socket or a terminal has not.
+    pub fn seeks(fd: i64) -> bool {
+        // SAFETY: asks the system about a number; it changes nothing.
+        unsafe { lseek(fd as c_int, 0, 1) >= 0 }
     }
 
     /// Run the buffered write `job` (`WRITE_FD` or `WRITE_AT`) on the

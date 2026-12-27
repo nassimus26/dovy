@@ -115,7 +115,7 @@ What the tests show:
 
 ## Time you control
 
-Code that reads the clock or sleeps is hard to test against a real clock: the test is slow, and it fails when the machine is busy. Inside `TestClock().run { }`, `sleep`, `timeout`, `Instant.now()`, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test calls `clock.advance(d)`. Fifteen minutes pass in microseconds, and every run does the same thing. The second file of the package holds stock for a customer and lets the hold lapse; its first version also has a test with a wrong expectation:
+Code that reads the clock or sleeps is hard to test against a real clock: the test is slow, and it fails when the machine is busy. Inside `TestClock().run { }`, `sleep`, `timeout`, `Instant.now()`, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test calls `clock.advance(d)`. Fifteen minutes pass in microseconds, and every run does the same thing: `advance` returns once every task the clock woke waits again, however long its work takes. The second file of the package holds stock for a customer and lets the hold lapse; its first version also has a test with a wrong expectation:
 
 ```kotlin dovy
 // file: shop/src/stock/holds.dovy
