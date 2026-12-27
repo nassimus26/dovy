@@ -323,6 +323,7 @@ fn sentences(s: &str) -> Vec<String> {
 /// shows its opening, and the rest folds under "Read more".
 const LONG_ITEM: usize = 300;
 const LONG_PARA: usize = 440;
+const LONG_CELL: usize = 240;
 
 /// How a long text can be cut, weakest last.
 #[derive(Clone, Copy, PartialEq)]
@@ -585,13 +586,104 @@ fn words(b: &Block) -> usize {
     }
 }
 
+/// What a text shows before its "Read more".
+fn seen_words(text: &str, limit: usize) -> usize {
+    opening(text, limit).map_or(text.to_string(), |(head, _)| head).split_whitespace().count()
+}
+
+/// Leaves in `body` the opening of a section, about a screen's third of
+/// text with its first example, and returns the rest: a long list or table
+/// keeps its first entries. A rest too small to be worth a click stays.
+fn past_the_opening(body: &mut Vec<Block>) -> Vec<Block> {
+    const WORDS: usize = 110;
+    const ENTRIES: usize = 6;
+    if body.iter().map(words).sum::<usize>() < 170 {
+        return Vec::new();
+    }
+    let (mut seen, mut examples) = (0, 0);
+    let mut shown: Vec<Block> = Vec::new();
+    let mut k = 0;
+    let mut cut: Option<Block> = None;
+    // How many entries to show, for entries of these many words.
+    let fit = |sizes: Vec<usize>, seen: usize, least: usize| {
+        let mut total = seen;
+        let mut n = 0;
+        while n < sizes.len() && (n < least || (n < ENTRIES && total + sizes[n] <= WORDS + 30)) {
+            total += sizes[n];
+            n += 1;
+        }
+        // One or two entries more are shown rather than folded alone.
+        if sizes.len() - n <= 1 { (sizes.len(), total) } else { (n, total) }
+    };
+    while k < body.len() && cut.is_none() {
+        let introduces = matches!(shown.last(), Some(Block::Para(t)) if t.ends_with(':'));
+        let output = matches!((shown.last(), &body[k]), (Some(Block::Code { .. }), Block::Code { .. }));
+        if !shown.is_empty() && !introduces && !output && (seen >= WORDS * 2 / 3 || examples > 1) {
+            break;
+        }
+        match &body[k] {
+            list @ (Block::List(items) | Block::Numbered(items)) => {
+                let sizes = items.iter().map(|(t, subs)| {
+                    seen_words(t, LONG_ITEM) + subs.iter().map(|s| seen_words(s, LONG_ITEM)).sum::<usize>()
+                });
+                let (n, total) = fit(sizes.collect(), seen, 2);
+                seen = total;
+                // Steps keep their numbers, so they are not cut.
+                if matches!(list, Block::List(_)) && n < items.len() {
+                    cut = Some(Block::List(items[n..].to_vec()));
+                    shown.push(Block::List(items[..n].to_vec()));
+                } else {
+                    shown.push(list.clone());
+                }
+            }
+            Block::Table(rows) if rows.len() > 1 => {
+                let size = |row: &Vec<String>| row.iter().map(|c| seen_words(c, LONG_CELL)).sum::<usize>();
+                let (n, total) = fit(rows[1..].iter().map(size).collect(), seen, 3);
+                seen = total;
+                if n + 1 < rows.len() {
+                    let mut rest = vec![rows[0].clone()];
+                    rest.extend_from_slice(&rows[n + 1..]);
+                    cut = Some(Block::Table(rest));
+                }
+                shown.push(Block::Table(rows[..=n].to_vec()));
+            }
+            Block::Para(t) => {
+                seen += seen_words(t, LONG_PARA);
+                shown.push(Block::Para(t.clone()));
+            }
+            Block::Code { .. } => {
+                examples += usize::from(!output);
+                shown.push(body[k].clone());
+            }
+            b => {
+                seen += words(b);
+                shown.push(b.clone());
+            }
+        }
+        k += 1;
+    }
+    let mut hidden: Vec<Block> = cut.into_iter().collect();
+    hidden.extend_from_slice(&body[k..]);
+    if hidden.iter().map(words).sum::<usize>() < 40 {
+        return Vec::new();
+    }
+    // What introduces a folded list or example goes with it.
+    if matches!(shown.last(), Some(Block::Para(t)) if t.ends_with(':')) && shown.len() > 1 {
+        hidden.insert(0, shown.pop().unwrap());
+    }
+    *body = shown;
+    hidden
+}
+
 /// A page, lighter by default: an implementation status folds under
-/// "Implementation status", and in the specification each long section
+/// "Implementation status", and outside the pages of steps each long section
 /// shows its opening, or its short version (see `shorts`), and folds the
 /// rest under "Read more", so a reader sees the idea first and opens the
 /// detail when they want it.
 fn render_page(blocks: &[Block], dir: &str, file: &str) -> String {
-    let deep = dir.starts_with("spec");
+    // A page of steps to follow in order shows them all.
+    let steps = dir.contains("tutorials") || file.contains("getting-started") || file.contains("tools-and-plugins");
+    let deep = !steps;
     let shorts = shorts(dir, file);
     for (key, _) in &shorts {
         assert!(
@@ -625,7 +717,18 @@ fn render_page(blocks: &[Block], dir: &str, file: &str) -> String {
             }
             None => (section.to_vec(), Vec::new()),
         };
-        let mut body = body;
+        let (mut body, mut status) = (body, status);
+        // So does an item of a list that only tells what is implemented.
+        for b in &mut body {
+            if let Block::List(items) = b
+                && items.len() > 1
+            {
+                let told: Vec<_> =
+                    items.extract_if(.., |(t, _)| t.starts_with("Status: ") || t.starts_with("Status of ")).collect();
+                status.extend(told.into_iter().map(|(t, _)| Block::Para(t)));
+            }
+        }
+        body.retain(|b| !matches!(b, Block::List(items) if items.is_empty()));
         if let Some((_, short)) = shorts.iter().find(|(key, _)| *key == section_name) {
             let (shown, rest) = shortened(short, body);
             out.push_str(&render(&shown, dir));
@@ -638,47 +741,15 @@ fn render_page(blocks: &[Block], dir: &str, file: &str) -> String {
             i = end;
             continue;
         }
-        // A long list shows its first items; the rest fold with the detail.
-        if deep
-            && let Some(at) =
-                body.iter().position(|b| matches!(b, Block::List(items) if items.len() > 3 && words(b) > 150))
-            && at < 2
-            && let Block::List(items) = body[at].clone()
-        {
-            let mut seen = 0;
-            let cut = items
-                .iter()
-                .position(|(t, subs)| {
-                    seen += t.split_whitespace().count() + subs.len() * 10;
-                    seen > 90
-                })
-                .map_or(items.len(), |n| (n + 1).max(2))
-                .min(items.len() - 1);
-            body[at] = Block::List(items[..cut].to_vec());
-            body.insert(at + 1, Block::List(items[cut..].to_vec()));
-        }
-        let total: usize = body.iter().map(words).sum();
-        let mut shown = body.len();
-        if deep && total > 260 {
-            let mut seen = 0;
-            let mut k = 0;
-            while k < body.len()
-                && (k == 0 || seen < 120)
-                && !(k > 0 && matches!((&body[k - 1], &body[k]), (Block::List(_), Block::List(_))))
-            {
-                seen += words(&body[k]);
-                k += 1;
-            }
-            // Keep a code example (and the output under it) with its text.
-            while k < body.len() && matches!(body[k], Block::Code { .. }) {
-                k += 1;
-            }
-            if body[k..].iter().map(words).sum::<usize>() > 80 {
-                shown = k;
-            }
-        }
+        // What works today, item by item, is for who wants it.
+        let mut hidden = if section_name == "status" {
+            std::mem::take(&mut body)
+        } else if deep {
+            past_the_opening(&mut body)
+        } else {
+            Vec::new()
+        };
         // The tail of a long last paragraph joins the fold under it.
-        let mut hidden = body.split_off(shown);
         if !hidden.is_empty()
             && let Some(Block::Para(text)) = body.last_mut()
             && let Some((head, rest)) = opening(text, LONG_PARA)
@@ -720,7 +791,7 @@ fn in_code(s: &str, at: usize) -> bool {
 /// sentence, and the rest as a list under a "Read more" toggle, so a table
 /// stays scannable instead of turning into a wall of text.
 fn long_cell(cell: &str, dir: &str) -> String {
-    if len(cell) <= 240 {
+    if len(cell) <= LONG_CELL {
         return inline(cell, dir);
     }
     let mut parts = sentences(cell);
@@ -749,7 +820,44 @@ fn long_cell(cell: &str, dir: &str) -> String {
     html
 }
 
+/// A text of the specification as a reader of the site needs it: without
+/// the marks for the people who build Dovy, that is `*(Locked)*` and the
+/// conformance programs named in brackets, (`run/closures.dovy`).
+fn tidy(s: &str) -> String {
+    let mut s = s.replace(" *(Locked)*", "").replace("*(Locked)* ", "").replace(" *(Locked as a feature)*", "");
+    for note in [
+        "Everything in this chapter is **Locked**.",
+        "Everything here is **Locked**.",
+        "Everything else in this chapter is **Locked** as well.",
+        "The rest of the chapter is **Locked** as well.",
+        "The details below are **Locked** as well.",
+        " Status: implemented.",
+    ] {
+        s = s.replace(note, "");
+    }
+    let mut from = 0;
+    while let Some(at) = s[from..].find(" (`").map(|n| from + n) {
+        let Some(end) = s[at..].find(')').map(|n| at + n) else { break };
+        let only_programs = s[at + 2..end].split('`').enumerate().all(|(n, part)| {
+            if n % 2 == 1 {
+                part.ends_with(".dovy") && part.contains('/')
+            } else {
+                matches!(part.trim(), "" | "," | "and" | ", and")
+            }
+        });
+        if only_programs {
+            s.replace_range(at..=end, "");
+            from = at;
+        } else {
+            from = at + 3;
+        }
+    }
+    s.replace(" Status: implemented.", "").trim_end().to_string()
+}
+
 fn inline(s: &str, dir: &str) -> String {
+    let tidied = tidy(s);
+    let s = tidied.as_str();
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -847,6 +955,48 @@ fn command(line: &str) -> Option<(String, String)> {
         .then(|| (project.to_string(), cmd.to_string()))
 }
 
+/// The class of a code block, which chooses its colours in `site/common.js`.
+/// A Dovy block that is a fragment or does not run also gets `frag`: it has
+/// the colours, and neither the Run button nor the mark beside it. A block
+/// with no language, or `text`, is recognised by how it begins.
+fn code_class(lang: &str, code: &str) -> &'static str {
+    match lang {
+        "kotlin dovy" | "dovy" | "kotlin dovy preview" => return "dovy",
+        l if l.starts_with("kotlin") || l.starts_with("dovy") => return "dovy frag",
+        "bash" | "sh" | "powershell" => return "sh",
+        "toml" | "yaml" | "dockerfile" | "properties" | "nginx" => return "conf",
+        "go" | "gomod" => return "go",
+        "sql" => return "sql",
+        "ebnf" => return "ebnf",
+        "html" => return "markup",
+        "json" | "js" | "java" | "c" | "python" => return "code",
+        _ => {}
+    }
+    let first = code.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim_start();
+    let begins = |words: &[&str]| words.iter().any(|w| first.starts_with(w));
+    if begins(&["$ "]) {
+        "console"
+    } else if begins(&["import ", "assert ", "fun ", "value ", "class "]) && !first.contains("   ") {
+        "dovy frag"
+    } else if begins(&["dovy ", "irm ", "scoop "]) {
+        "sh"
+    } else if begins(&["-- ", "create ", "select ", "alter ", "SUBSCRIBE ", "begin;"]) {
+        "sql"
+    } else if begins(&["{%", "{#", "<!DOCTYPE", "<?php"]) {
+        "markup"
+    } else if begins(&["#!", "# ", "FROM ", "location ", "Options ", "jobs:", "connector."]) {
+        "conf"
+    } else if begins(&["Iterable<T>", "+   -", "and       as", "value   type", "source ─", "prove(g)"])
+        || first.ends_with('/')
+    {
+        "plain"
+    } else if begins(&["error", "warning", "failure"]) {
+        "out wrap"
+    } else {
+        "out"
+    }
+}
+
 fn standalone(lang: &str, body: &str) -> bool {
     lang == "kotlin dovy" && named(body).0.is_none() && body.contains("fun main")
 }
@@ -861,6 +1011,7 @@ fn render(blocks: &[Block], dir: &str) -> String {
                 out.push_str(&format!("<h{level} id=\"{}\">{}</h{level}>\n", slug(text), inline(text, dir)));
             }
             Block::Whole(text) => out.push_str(&format!("<p>{}</p>\n", inline(text, dir))),
+            Block::Para(text) if tidy(text).is_empty() => {}
             Block::Para(text) => {
                 let class = if text.starts_with("**Level ") { " class=\"lead\"" } else { "" };
                 match opening(text, LONG_PARA) {
@@ -886,11 +1037,17 @@ fn render(blocks: &[Block], dir: &str) -> String {
                 for (item, subs) in items {
                     out.push_str(&format!("<li>{}", list_item(item, dir)));
                     if !subs.is_empty() {
-                        out.push_str("<ul>");
+                        let mut list = String::from("<ul>");
                         for sub in subs {
-                            out.push_str(&format!("<li>{}</li>", list_item(sub, dir)));
+                            list.push_str(&format!("<li>{}</li>", list_item(sub, dir)));
                         }
-                        out.push_str("</ul>");
+                        list.push_str("</ul>");
+                        let long = subs.iter().map(|s| len(s)).sum::<usize>() > LONG_ITEM;
+                        out.push_str(&if long {
+                            format!("<details class=\"more\"><summary>Read more</summary>\n{list}</details>")
+                        } else {
+                            list
+                        });
                     }
                     out.push_str("</li>\n");
                 }
@@ -911,12 +1068,7 @@ fn render(blocks: &[Block], dir: &str) -> String {
             Block::Rule => {}
             Block::Code { lang, body } => {
                 let (file, code) = named(body);
-                let class = match lang.as_str() {
-                    "kotlin dovy" | "dovy" | "kotlin dovy preview" => "dovy",
-                    "bash" | "sh" | "toml" => "sh",
-                    "go" | "gomod" => "go",
-                    _ => "",
-                };
+                let class = code_class(lang, &code);
                 let first = code.lines().next().unwrap_or("");
                 if lang == "text"
                     && let Some((project, cmd)) = command(first)
@@ -933,9 +1085,20 @@ fn render(blocks: &[Block], dir: &str) -> String {
                 }
                 let head = match (&file, class) {
                     (Some(f), _) => f.clone(),
-                    (None, "dovy") => "example.dovy".to_string(),
-                    (None, "sh") if lang == "toml" => "dovy.toml".to_string(),
-                    (None, "sh") => "terminal".to_string(),
+                    (None, "dovy" | "dovy frag") => "example.dovy".to_string(),
+                    (None, "conf") if lang == "toml" => first
+                        .strip_prefix("# ")
+                        .filter(|f| f.ends_with(".toml") && !f.contains(' '))
+                        .unwrap_or("dovy.toml")
+                        .to_string(),
+                    (None, "sh" | "console") => "terminal".to_string(),
+                    (None, "sql") => "SQL".to_string(),
+                    (None, "code" | "conf" | "markup") => match lang.as_str() {
+                        "" | "text" => "file".to_string(),
+                        l => l.to_string(),
+                    },
+                    (None, "go" | "ebnf") => lang.clone(),
+                    (None, "plain") => "text".to_string(),
                     _ => "output".to_string(),
                 };
                 out.push_str("<div class=\"code-card\">");
@@ -1288,19 +1451,28 @@ fn pages(dir: &str) -> Vec<Page> {
             // index, which the site's own navigation replaces.
             let mut rest: Vec<Block> =
                 blocks.iter().filter(|b| !matches!(b, Block::Para(t) if back_link(t))).cloned().collect();
-            if let Some(at) = rest.iter().position(|b| matches!(b, Block::Para(_))) {
+            let at = rest.iter().position(|b| matches!(b, Block::Para(_)));
+            if let Some(at) = at {
                 rest.remove(at);
             }
-            let mut body = render_page(&rest, dir, &file);
             // The short opening (`## Intro` of the short versions), over the
-            // chapter's own.
-            if let Some((_, short)) = shorts(dir, &file).into_iter().find(|(key, _)| key == "intro")
+            // chapter's own and the paragraphs that go on from it.
+            let short = shorts(dir, &file).into_iter().find(|(key, _)| key == "intro");
+            let mut opening = String::new();
+            if let (Some((_, short)), Some(at)) = (&short, at)
                 && let [Block::Para(text), more @ ..] = &short[..]
             {
-                let own = std::mem::replace(&mut lead, text.clone());
-                let own = fold("deep", "Read more", &[Block::Para(own)], dir);
-                body = format!("{}{own}{body}", render(more, dir));
+                let mut own = vec![Block::Para(std::mem::replace(&mut lead, text.clone()))];
+                while matches!(rest.get(at), Some(Block::Para(t)) if !t.ends_with(':')) {
+                    own.push(rest.remove(at));
+                }
+                own.retain(|b| !matches!(b, Block::Para(t) if tidy(t).is_empty()));
+                opening = render(more, dir);
+                if !own.is_empty() {
+                    opening.push_str(&fold("deep", "Read more", &own, dir));
+                }
             }
+            let body = opening + &render_page(&rest, dir, &file);
             Page { file, title: title(&blocks), lead, body }
         })
         .collect()

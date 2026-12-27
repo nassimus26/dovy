@@ -225,7 +225,7 @@ print(rules.engine)                             // Full; a rule stage 1 accepts 
 <p>The host finds <code>dovy</code> through <code>DOVY_SCRIPT_WORKER</code>, <code>ScriptHost(dovy = ...)</code> or the <code>PATH</code>, so ship it with the program when its scripts need the full interpreter. <code>Engine.Full</code> sends every script there and <code>Engine.Compact</code> none. <a href="../docs/26-scripting-and-hosting.html">The guide</a> lists what crosses between the two and the speed of each.</p>
 <h2 id="web-pages">Web pages</h2>
 <p><code>dovy serve</code> serves a folder as a website. A <code>.dovy</code> file is a page: a script with the <code>page</code> API, run for each request, whose <code>print</code> output is the response. Everything else is served as a file:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">site/
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>text</em></div><pre><code class="plain">site/
   index.dovy        /
   hello.dovy        /hello
   css/site.css      /css/site.css
@@ -249,7 +249,7 @@ print("""
     &lt;/body&gt;
     &lt;/html&gt;
     """)</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy serve site
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy serve site
 serving site on http://127.0.0.1:8080</code></pre></div>
 <p>Open <code>http://127.0.0.1:8080/hello?name=Ada</code>: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart.</p>
 <details class="more"><summary>Read more</summary>
@@ -262,7 +262,7 @@ serving site on http://127.0.0.1:8080</code></pre></div>
 </details>
 <h3 id="pages-written-as-html">Pages written as HTML</h3>
 <p>A page that is mostly HTML reads better as a template: a <code>.dhtml</code> file is HTML with marks where Dovy writes values, and runs like a <code>.dovy</code> page (<code>/hello</code> finds <code>hello.dhtml</code> too). The same page:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# site/hello.dhtml #}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>html</em></div><pre><code class="markup">{# site/hello.dhtml #}
 {%
 let name = page.query("name") ?? "visitor"
 let visits = (page.session("visits") ?? 0) + 1
@@ -292,7 +292,7 @@ let title = "Hello"
 </ul>
 <p>Apache then answers every request for a file that exists, so the <code>.htaccess</code> must also refuse everything that is not for visitors: the <code>.dhtml</code> and <code>.dovy</code> sources go to <code>dovy-serve</code> (which runs them and never sends them), and hidden files (<code>.env</code>, <code>.git</code>, the template cache, the sessions), <code>data/</code>, <code>private/</code>, <code>logs/</code>, settings, databases, logs and backups are refused.</p>
 <p><code>dovy serve --init-cgi site</code> writes these rules, and <code>cgi-bin/.htaccess</code> beside them; <code>dovy serve site --check</code> warns when a site with a <code>cgi-bin/</code> has no <code>.htaccess</code>, or one that is not this deny-list. The rules it writes:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class=""># dovy-serve: deny-list v1 (written by `dovy serve --init-cgi`; `dovy serve --check` looks for this line)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>file</em></div><pre><code class="conf"># dovy-serve: deny-list v1 (written by `dovy serve --init-cgi`; `dovy serve --check` looks for this line)
 # Dovy pages on shared hosting: Apache serves the files, cgi-bin/dovy-serve runs the pages.
 Options -MultiViews -Indexes
 RewriteEngine On
@@ -313,10 +313,10 @@ RewriteRule ^ - [L]
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteRule ^ cgi-bin/dovy-serve [L]</code></pre></div>
 <p><code>Options -MultiViews</code> stops Apache from looking for a <code>guestbook.*</code> file itself and answering 404, and <code>-Indexes</code> from listing a folder. In <code>cgi-bin/</code>, next to <code>dovy-serve</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Options +ExecCGI
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>file</em></div><pre><code class="conf">Options +ExecCGI
 SetHandler cgi-script</code></pre></div>
 <p>While a site moves from PHP page by page, <code>dovy serve --init-cgi site --keep-php</code> writes rules that send an address to <code>dovy-serve</code> only when its Dovy page exists (<code>/page</code>, <code>/page.php</code>, <code>/page.dhtml</code> for <code>page.dhtml</code> or <code>page.dovy</code>, <code>/</code> for <code>index.dhtml</code>), so every other PHP page keeps running in PHP; the deny-list is the same:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class=""># An address whose Dovy page exists runs in dovy-serve: /page, /page.php,
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>file</em></div><pre><code class="conf"># An address whose Dovy page exists runs in dovy-serve: /page, /page.php,
 # /page.dhtml or /page.dovy for page.dhtml or page.dovy, / for index.dhtml.
 # Anything else, PHP pages included, stays with Apache.
 RewriteCond %{REQUEST_URI} !/cgi-bin/

@@ -98,6 +98,15 @@ pub class TypeInfo(pub name: String) {
     pub var trace: Int? = null
     pub var cyclic: Bool = false
     pub var shallow: Bool = false
+    // In a program built for a recorded run (chapter 33.4): the end of a
+    // block of this type can be seen by the program, because it runs a
+    // `close()`, waits for a task or leaves a weak reference empty, in the
+    // block or in what it holds. The order in which fibers give up such a
+    // block is then recorded.
+    pub var seen: Bool = false
+
+    // The word of the type information that holds these.
+    pub get flags: Int = (if cyclic then 1 else 0) + (if shallow then 2 else 0) + (if seen then 4 else 0)
     pub var close: Int? = null
     pub var parent: Int? = null
     pub var methods: List<TableEntry> = []
@@ -360,6 +369,10 @@ pub class Program(pub var ptrBytes: Int) {
     // `[profile] flight-recorder` (chapter 20.9), which every object's trace
     // table carries.
     pub var recorder: Int = 0
+    // Whether it is built for a recorded run (chapter 33.4): the runtime
+    // sees its atomic operations, the lists it may change in place, the
+    // addresses it reads and the C functions it calls.
+    pub var recorded: Bool = false
 
     pub fun sizeOf(ty: MTy): Int = match ty {
         MTy.I8           -> 1

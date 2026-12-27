@@ -127,7 +127,7 @@
 <p class="hero-lead">Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when. It is the SQL:2011 system-versioned table, kept by the storage engine itself rather than by triggers copying rows into a second table, so no write can skip it and it costs no extra write per row.</p>
 </header>
 <h2 id="turning-it-on">Turning it on</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">alter table accounts set history = on
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">alter table accounts set history = on
 alter table accounts set history = off</code></pre></div>
 <p>From the commit that turns it on, the engine keeps every version of the table's rows: flushes and merges, which otherwise drop the versions no open transaction can read any more, keep them. Each commit that writes such a row also records its wall-clock time.</p>
 <details class="more"><summary>Read more</summary>
@@ -135,7 +135,7 @@ alter table accounts set history = off</code></pre></div>
 </details>
 <p>History is kept for row tables. A column table (<code>with (storage = columns)</code>) refuses it, and <code>alter table ... set storage = columns</code> is refused while history is on.</p>
 <h2 id="reading-it">Reading it</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">-- Every version of every row: the table's columns, then valid_from and
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">-- Every version of every row: the table's columns, then valid_from and
 -- valid_to (wall-clock nanoseconds since 1970; valid_to is null for the
 -- current version), commit_token, the commit that wrote it, and
 -- changed_by, who the writing session said it was.

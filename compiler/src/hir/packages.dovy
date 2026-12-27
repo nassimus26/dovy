@@ -138,6 +138,8 @@ pub class Layout {
     // Whether the build is optimized (`--release`): `@When(profile =
     // "release")` (chapter 12.7).
     pub var release: Bool = false
+    // Whether the program is built for a recorded run (chapter 33.4).
+    pub var recorded: Bool = false
     // `dovy check --effects NAME` (chapter 18.2): the functions whose
     // effects the lock proofs report, or "".
     pub var effectsOf: String = ""
@@ -199,6 +201,9 @@ internal class Packages {
     internal var foreignShown: List<String> = []
 
     internal fun pkgOf(file: Int): Int = filePkg[file]
+
+    // The full name of the package of `file`: `std.golang`.
+    internal fun nameOf(file: Int): String = names[filePkg[file]]
 
     // The typed wrapper of the class `name` of the Python module `file`
     // imports under `module`, when its stub declares it (15.3).

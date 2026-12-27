@@ -17,7 +17,13 @@ use crate::{BuildArgs, Failure};
 const MAGIC: &[u8] = b"DOVYTRACE\n";
 /// The format and the stage this `dovy` reads, as the runtime writes them.
 const FORMAT: u32 = 2;
-const STAGE: u32 = 3;
+const STAGE: u32 = 4;
+/// An encrypted recording (`--record-key`): what it starts with, its
+/// format, the size of what comes before its parts, and the largest part.
+const SEALED_MAGIC: &[u8] = b"DOVYCRYPT\n";
+const SEALED_FORMAT: u32 = 1;
+const SEALED_HEAD: usize = 22;
+const PART: usize = 16 * 1024;
 
 /// The ordered operations, from this kind up to `ENDED`: a fiber, an
 /// object and a value. The other operations, the inputs and the one that
@@ -97,10 +103,77 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Read the recording at `path`.
-pub fn read(path: &Path) -> Result<Recording, String> {
+/// Read the recording at `path`, with the key of an encrypted one.
+pub fn read(path: &Path, key: Option<&[u8; 32]>) -> Result<Recording, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    parse(&bytes).map_err(|why| format!("{} {why}", path.display()))
+    let bytes = match (bytes.starts_with(SEALED_MAGIC), key) {
+        (true, Some(key)) => unsealed(key, &bytes),
+        (true, None) => Err("is encrypted: `--record-key FILE` names its key"),
+        (false, Some(_)) => Err("is not encrypted, and `--record-key` is for one that is"),
+        (false, None) => Ok(bytes),
+    };
+    bytes.and_then(|b| parse(&b)).map_err(|why| format!("{} {why}", path.display()))
+}
+
+/// The recording inside an encrypted one, as
+/// `crates/dovy_runtime/src/record.rs` seals it. A part cut short ends it,
+/// as an operation cut short does.
+fn unsealed(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+    let mut r = Reader { bytes, at: SEALED_MAGIC.len() };
+    let cut = "is cut in its header";
+    if r.u32().ok_or(cut)? != SEALED_FORMAT {
+        return Err("was written by a newer dovy");
+    }
+    let start = r.take(8).ok_or(cut)?;
+    let head = &bytes[..SEALED_HEAD];
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| "cannot be decrypted")?);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut n = 0u32;
+    while let Some(size) = r.u32() {
+        let wrong = if n == 0 {
+            "is encrypted with another key than the one `--record-key` names"
+        } else {
+            "was changed after it was written"
+        };
+        if size as usize > PART {
+            return Err(wrong);
+        }
+        let Some(part) = r.take(size as usize + CHACHA20_POLY1305.tag_len()) else { break };
+        let mut nonce = [0u8; 12];
+        nonce[..8].copy_from_slice(start);
+        nonce[8..].copy_from_slice(&n.to_le_bytes());
+        let mut part = part.to_vec();
+        let plain =
+            key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(head), &mut part).map_err(|_| wrong)?;
+        out.extend_from_slice(plain);
+        n = n.wrapping_add(1);
+    }
+    Ok(out)
+}
+
+/// The key `--record-key` names: the 32 bytes of the file. With `make`, a
+/// file that is not there is made, with a new key that its owner only can
+/// read; one that is there is never written.
+fn sealing_key(path: &Path, make: bool) -> Result<[u8; 32], String> {
+    use std::io::Write;
+    let shown = path.display();
+    if make && !path.exists() {
+        let mut key = [0u8; 32];
+        aws_lc_rs::rand::fill(&mut key).map_err(|_| "the system gives no random bytes".to_string())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options
+            .open(path)
+            .and_then(|mut f| f.write_all(&key))
+            .map_err(|e| format!("cannot write the key {shown}: {e}"))?;
+        eprintln!("Wrote a new key to {shown}: keep it, and apart from the recording");
+        return Ok(key);
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read the key {shown}: {e}"))?;
+    bytes.try_into().map_err(|_| format!("{shown} is not a key of `--record-key`, which is a file of 32 bytes"))
 }
 
 fn parse(bytes: &[u8]) -> Result<Recording, &'static str> {
@@ -189,7 +262,13 @@ fn identity() -> Result<String, String> {
 
 /// `dovy run --record [FILE]`: build, run with the recording on, and say
 /// how the recording ended.
-pub fn record(mut args: BuildArgs, file: &Path, size: Option<&str>, program: &[String]) -> Result<ExitCode, Failure> {
+pub fn record(
+    mut args: BuildArgs,
+    file: &Path,
+    size: Option<&str>,
+    key: Option<&Path>,
+    program: &[String],
+) -> Result<ExitCode, Failure> {
     // `dovy run --record main.dovy`: the word after `--record` is the
     // program, not a recording to write over it.
     let mut file = file.to_path_buf();
@@ -214,8 +293,12 @@ pub fn record(mut args: BuildArgs, file: &Path, size: Option<&str>, program: &[S
     if let Some(size) = size {
         env.push(("DOVY_RECORD_LIMIT", size.to_string()));
     }
+    let sealed = key.map(|k| sealing_key(k, true)).transpose()?;
+    if let Some(key) = key {
+        env.push(("DOVY_RECORD_KEY", absolute(key)?.display().to_string()));
+    }
     let code = crate::run_with(exe, program, &env)?;
-    match read(&file) {
+    match read(&file, sealed.as_ref()) {
         Ok(r) => {
             let shown = file.display();
             let n = r.operations;
@@ -242,11 +325,16 @@ pub fn record(mut args: BuildArgs, file: &Path, size: Option<&str>, program: &[S
 
 /// `dovy replay FILE`: build what the recording names, refuse another
 /// build, and run it on the recording.
-pub fn replay(file: &Path, mut args: BuildArgs, until: Option<u64>) -> Result<ExitCode, Failure> {
+pub fn replay(
+    file: &Path,
+    mut args: BuildArgs,
+    until: Option<u64>,
+    sealed: Option<&Path>,
+) -> Result<ExitCode, Failure> {
     if until == Some(0) {
         return Err("`--until 0`: operations are numbered from 1".to_string().into());
     }
-    let recording = read(file)?;
+    let recording = read(file, sealed.map(|k| sealing_key(k, false)).transpose()?.as_ref())?;
     // The digests' key is beside the recording, never in it.
     let key = key_file(file);
     if !key.is_file() {
@@ -278,6 +366,9 @@ pub fn replay(file: &Path, mut args: BuildArgs, until: Option<u64>) -> Result<Ex
     let mut env = vec![("DOVY_REPLAY", absolute(file)?.display().to_string())];
     if let Some(n) = until {
         env.push(("DOVY_REPLAY_UNTIL", n.to_string()));
+    }
+    if let Some(key) = sealed {
+        env.push(("DOVY_RECORD_KEY", absolute(key)?.display().to_string()));
     }
     let code = crate::run_status(&outputs[0], &[], &env)?;
     if until.is_some() && code == Some(REACHED) {

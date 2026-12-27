@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the bindings of a Go package may give to a goroutine's fiber
+// (chapter 15.11, `moves` of gohandles.rs).
+
+import types.{Type}
+
+extend BodyCk {
+    // Whether the file is the bindings of a Go package and `t` a channel of
+    // Go handles, whose end the fiber that a goroutine calls takes. Each
+    // handle moves through it: the one who sends it to Go gives Go a handle
+    // of its own, and the one Go sends is made for its receiver. The
+    // channel itself stays with the program's fiber that has it.
+    internal fun movesGo(t: Type): Bool {
+        if self.types.adtOf(t) != self.preludeAdt("Channel") {
+            return false
+        }
+        let parts = self.ck.cx.pkgName(self.ck.cx.pkgOf(file)).split(".")
+        if not parts[parts.count - 1].startsWith("__go_") {
+            return false
+        }
+        let args = self.types.argsOf(t)
+        let id = if args.count > 0 then self.types.adtOf(args[0]) else -1
+        return id >= 0 and program.adts[id].confined
+    }
+}

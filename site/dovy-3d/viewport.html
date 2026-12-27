@@ -145,8 +145,8 @@ Viewport3D(mesh, camera, label = "Engine block", modifier = Modifier.fill())</co
 </details></li>
 <li><strong>Elsewhere</strong> (the CPU rasterizer of Dovy-UI, headless tests, a machine with no GPU), Dovy-3D's own rasterizer draws the mesh with a depth buffer and per-pixel shading into a picture, kept until the mesh, the camera, the options or the size change.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <p><code>renderer = ViewportRenderer.Cpu</code> or <code>ViewportRenderer.Gpu</code> forces one. Both shade per pixel with the same lights and materials; they agree to within a few levels on most pixels.</p>
-<details class="more"><summary>Read more</summary>
 <p>The Vulkan test draws the viewport's display list with lavapipe and compares it with Dovy-UI's reference rasterizer: the same pixels, but for a sample on the silhouette now and then.</p>
 <p><code>DOVY_UI_GPU_SCENES=0</code> makes the Vulkan renderer draw scenes as the reference rasterizer's pictures.</p>
 </details>

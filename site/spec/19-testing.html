@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>19. Testing · Dovy specification</title>
-<meta name="description" content="Everything in this chapter is Locked. Testing is part of the language and of the dovy tool, not a library to choose: one way to write a test, one way to mock, one runner.">
+<meta name="description" content="Tests are part of the language: write a test block, run dovy test. Mocks, a fake clock and benchmarks are included.">
 <link rel="canonical" href="https://dovy.cc/spec/19-testing.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/19-testing.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="19. Testing · Dovy specification">
-<meta property="og:description" content="Everything in this chapter is Locked. Testing is part of the language and of the dovy tool, not a library to choose: one way to write a test, one way to mock, one runner.">
+<meta property="og:description" content="Tests are part of the language: write a test block, run dovy test. Mocks, a fake clock and benchmarks are included.">
 <meta property="og:url" content="https://dovy.cc/spec/19-testing.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "19. Testing",
-  "description": "Everything in this chapter is Locked. Testing is part of the language and of the dovy tool, not a library to choose: one way to write a test, one way to mock, one runner.",
+  "description": "Tests are part of the language: write a test block, run dovy test. Mocks, a fake clock and benchmarks are included.",
   "url": "https://dovy.cc/spec/19-testing.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -133,8 +133,11 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>19. Testing</h1>
-<p class="hero-lead">Everything in this chapter is <strong>Locked</strong>. Testing is part of the language and of the <code>dovy</code> tool, not a library to choose: one way to write a test, one way to mock, one runner.</p>
+<p class="hero-lead">Tests are part of the language: write a <code>test</code> block, run <code>dovy test</code>. Mocks, a fake clock and benchmarks are included.</p>
 </header>
+<details class="deep"><summary>Read more</summary>
+<p> Testing is part of the language and of the <code>dovy</code> tool, not a library to choose: one way to write a test, one way to mock, one runner.</p>
+</details>
 <h2 id="191-tests">19.1 Tests</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "deposit increases the balance" {
     let account = Account(id = 1, balance = Money(100))
@@ -142,16 +145,21 @@
     assert account.balance == Money(150)
 }</code></pre></div>
 <ul>
+<li>A test has a name in plain words, and can be in any file. By habit, the tests of <code>pricing.dovy</code> go in <code>pricing_test.dovy</code>.</li>
+<li>Tests run at the same time, each with its own clock, files and network. Mark one <code>@Serial</code> if it must run alone.</li>
+<li>They are never part of the program you ship.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li>A <code>test</code> block has a name in plain language and a body. It may appear in any file. By convention, tests for <code>pricing.dovy</code> live in <code>pricing_test.dovy</code> in the same package.</li>
 <li>A test is found by its file and its name, in reports, in an editor's test tree and by <code>dovy test "name"</code>: two tests of one file with the same name are an error. Tests of different files may share a name.</li>
 <li><strong>Test code</strong> is every <code>test</code> and <code>bench</code> block, every file whose name ends in <code>_test.dovy</code>, everything under <code>tests/</code> and <code>benches/</code>, and every declaration in those files, such as helper functions and fakes.</li>
-</ul>
-<ul>
 <li>Test code is compiled only by <code>dovy test</code> and <code>dovy bench</code>. A normal build skips it: <code>test</code> and <code>bench</code> blocks are left out, and the files are not read.</li>
 <li>Tests run in parallel, each on its own fiber, with its own clock, random source, file system and network fakes (19.7), so parallel tests cannot disturb each other. A test that must run alone is marked <code>@Serial</code>.</li>
 </ul>
+</details>
 <h2 id="192-test-access-every-member-whatever-its-visibility">19.2 Test access: every member, whatever its visibility</h2>
-<p><strong>Test code can use every declaration of the project it belongs to, whatever its visibility.</strong> A test reads and assigns any field, calls any method, property, constructor or function, and uses any type, including those with no modifier (private), <code>internal</code> and <code>protected</code> ones, in any package of the project.</p>
+<p>A test can use everything in its project, private parts included.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// src/orders/pricing.dovy
 class PriceBook(rates: Map&lt;Sku, Money&gt;) {
     var hits = 0                                  // private
@@ -168,6 +176,10 @@ test "lookup counts hits" {
     assert book.hits == 1
     book.hits = 0                                 // a private `var` can be assigned too
 }</code></pre></div>
+<p>The other rules stay: a test cannot change a <code>let</code>, or build an object its <code>init</code> would refuse.</p>
+<details class="deep"><summary>Read more</summary>
+<p><strong>Test code can use every declaration of the project it belongs to, whatever its visibility.</strong></p>
+<p>A test reads and assigns any field, calls any method, property, constructor or function, and uses any type, including those with no modifier (private), <code>internal</code> and <code>protected</code> ones, in any package of the project.</p>
 <p>The rules:</p>
 <ul>
 <li><strong>Access is a property of the code that refers, not of the declaration.</strong> Test access does not change any declaration's visibility.<details class="more"><summary>Read more</summary>
@@ -181,19 +193,30 @@ test "lookup counts hits" {
 </details></li>
 <li><strong>It cannot leak.</strong> A non-test file that refers to a declaration of test code, or to the <code>test</code> module, is a compile error, so no release binary, library or exported symbol can contain test code or depend on it. Dead-code elimination in test builds keeps private declarations that only tests use.</li>
 </ul>
-<p>Mechanism: <code>dovy test</code> type-checks the project twice in one pass, once as the program and once as the test view. The program is checked with the visibility rules of <a href="06-visibility.html">chapter 6</a> and must compile on its own; test code is then checked against the program with visibility checks turned off for the references it makes. The test binary links both. A release build never contains the test view.</p>
+<p>Mechanism: <code>dovy test</code> type-checks the project twice in one pass, once as the program and once as the test view.</p>
+<p>The program is checked with the visibility rules of <a href="06-visibility.html">chapter 6</a> and must compile on its own; test code is then checked against the program with visibility checks turned off for the references it makes. The test binary links both.</p>
+<p>A release build never contains the test view.</p>
+</details>
 <h2 id="193-assertions">19.3 Assertions</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">assert total == 150
 assert user.email?.endsWith("@example.com") ?? false
 assert result is Ok(_)
 assert list.isEmpty, "expected no warnings, got ${list.count}"</code></pre></div>
-<p>A failing <code>assert</code> shows the expression and the value of each part:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">assert account.balance == Money(150)
+<p>When it fails, <code>assert</code> shows the value of each part, and the difference between two large values:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">assert account.balance == Money(150)
        |       |       |  |
        |       |       |  Money(150)
        |       |       false
        |       Money(140)
        Account#3f2a</code></pre></div>
+<div class="table"><table>
+<tr><th>Write</th><th>Checks</th></tr>
+<tr><td><code>assertNear(a, b, tolerance)</code></td><td>Two numbers are close</td></tr>
+<tr><td><code>assertFails { ... }</code></td><td>The block fails</td></tr>
+<tr><td><code>assert r is Err(NotFound(_))</code></td><td>The error is this one</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<p>A failing <code>assert</code> shows the expression and the value of each part:</p>
 <p>A failing <code>==</code> between two large values also prints a diff: line by line for strings, element by element for collections (added, removed and changed entries, with their index or key), and field by field for values and <code>@Data</code> classes, nested to the first difference.</p>
 <div class="table"><table>
 <tr><th>Form</th><th>Checks</th></tr>
@@ -204,8 +227,9 @@ assert list.isEmpty, "expected no warnings, got ${list.count}"</code></pre></div
 <tr><td><code>assertSnapshot(value)</code></td><td>Against a stored snapshot (19.10)</td></tr>
 </table></div>
 <p>One keyword covers what other frameworks need dozens of matcher functions for.</p>
+</details>
 <h3 id="fluent-assertions-assertthat">Fluent assertions: <code>assertThat</code></h3>
-<p><code>assert</code> covers a single condition. For the checks AssertJ makes readable in Java (what a collection contains and in which order, every element satisfying a rule, two objects compared field by field except some, several failures reported at once), test code also has <code>assertThat</code>, Dovy's AssertJ. It is in the prelude of test code, so it needs no import and no dependency, and a normal build never compiles it (19.1).</p>
+<p>To check a whole collection or object in one readable line:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">assertThat(order.lines)
     .hasSize(3)
     .extracting { it.sku }
@@ -227,6 +251,9 @@ softly {
     assertThat(invoice.lines).isNotEmpty()
 }   // reports every failed check, not only the first</code></pre></div>
 <details class="deep"><summary>Read more</summary>
+<p><code>assert</code> covers a single condition.</p>
+<p>For the checks AssertJ makes readable in Java (what a collection contains and in which order, every element satisfying a rule, two objects compared field by field except some, several failures reported at once), test code also has <code>assertThat</code>, Dovy's AssertJ.</p>
+<p>It is in the prelude of test code, so it needs no import and no dependency, and a normal build never compiles it (19.1).</p>
 <ul>
 <li><strong>One subject per kind of value</strong>, chosen by the compiler from the value's type, so only the checks that make sense for it complete in the editor…<details class="more"><summary>Read more</summary>
 <p>…numbers (<code>isBetween</code>, <code>isCloseTo(x, within = 0.01)</code>, <code>isPositive</code>), strings (<code>startsWith</code>, <code>contains</code>, <code>matchesPattern(regex)</code> for the whole text, <code>containsMatch(regex)</code> for a part of it, <code>isEqualToIgnoringCase</code>, <code>isBlank</code>), collections and streams (<code>hasSize</code>, <code>contains</code>, <code>containsExactly</code>, <code>containsExactlyInAnyOrder</code>, <code>containsOnly</code>, <code>doesNotContain</code>, <code>isSorted</code>, <code>hasNoDuplicates</code>, <code>allSatisfy</code>, <code>anySatisfy</code>, <code>noneSatisfy</code>, <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element(i)</code>), maps (<code>containsKey</code>, <code>containsEntry</code>, <code>extractingValue</code>), nullable values (<code>isNull</code>, <code>isNotNull</code> narrowing to the value), <code>Result</code> (<code>isOk</code>, <code>isErr&lt;E&gt;()</code> narrowing to the value or the error), blocks (<code>fails()</code>, <code>failsAs&lt;E&gt;()</code> for an <code>Err</code> holding an <code>E</code>, <code>failsWith(text)</code>, <code>completesWithin(d)</code>), time (<code>isBefore</code>, <code>isAfter</code>, <code>isCloseTo(t, within = 1s)</code>, which durations have too), files and paths (<code>exists</code>, <code>isFile</code>, <code>hasContent</code>, on the path's text, imported by name, as in <code>import fs.{exists, hasContent}</code>), tensors (<code>hasShape</code>, <code>isCloseTo</code>), and JSON (<code>isEqualToJson(text, ignoring = ["lines[*].id"], anyOrder = true)</code>, with <code>import json.{isEqualToJson}</code>).</p>
@@ -250,7 +277,7 @@ softly {
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> in progress, roadmap Phase 7 (fluent assertions).</p>
 <ul>
-<li><code>assert</code> with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a <code>Result</code> or a list; <code>run/assert_values.dovy</code>), the diffs, <code>assertFails</code> and <code>assertNear</code> for floats (<code>run/assert_fails.dovy</code>) are done;</li>
+<li><code>assert</code> with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a <code>Result</code> or a list; <code>run/assert_values.dovy</code>), the diffs, <code>assertFails</code> and <code>assertNear</code> for floats are done;</li>
 <li><code>assertSnapshot</code> (19.10) is done too;</li>
 <li><code>assertNear</code> for tensors is not yet.</li>
 </ul>
@@ -264,7 +291,7 @@ softly {
 <li>subjects for sets, times (<code>Instant</code> and the other dates), files (<code>std/fs</code>), JSON (<code>std/json</code>) and tensors (<code>std/tensor</code>);</li>
 <li><code>failsAs&lt;E&gt;()</code> and <code>completesWithin</code>;</li>
 <li><code>softly { }</code>, per fiber, and <code>@Softly</code> on a test;</li>
-<li>custom checks as extensions of <code>Subject&lt;T&gt;</code> (<code>run/assert_that.dovy</code>, <code>run/assert_more.dovy</code>, <code>run/assert_that_more.dovy</code>, <code>run/assert_packages.dovy</code>), and of what a block allocates (<code>std/perf</code>, <code>run/assert_allocations.dovy</code>).</li>
+<li>custom checks as extensions of <code>Subject&lt;T&gt;</code>, and of what a block allocates (<code>std/perf</code>, <code>run/assert_allocations.dovy</code>).</li>
 </ul>
 <p>The defaults of <code>dovy.toml</code> (<code>selfhost_test</code>). Not yet: AssertJ, Hamcrest and Truth translated in migrated tests.</p>
 </details>
@@ -290,7 +317,7 @@ test "config loads" {
 }</code></pre></div>
 <p>Each row is reported as its own test, named after its values, and can be run alone: <code>dovy test "parsing durations[2min]"</code>. The source after <code>in</code> may be any <code>Iterable</code>, such as a list built by a function or the lines of a file in <code>testdata/</code>.</p>
 <h2 id="196-fixtures-setup-and-cleanup">19.6 Fixtures, setup and cleanup</h2>
-<p>There are no setup or teardown hooks. Shared setup is a function, and cleanup is <code>use</code>, which runs on success, on failure and on a time-out:</p>
+<p>There is no setup or teardown to learn. Shared preparation is a function, and <code>use</code> cleans up at the end of the test, even when it fails.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun testDb(): TestDatabase = TestDatabase.create(schema = embed("schema.sql"))
 
 test "inserting a user" {
@@ -299,13 +326,17 @@ test "inserting a user" {
     repo.add(NewUser("Ada"))?
     assert repo.count()? == 1
 }</code></pre></div>
+<details class="deep"><summary>Read more</summary>
+<p>There are no setup or teardown hooks. Shared setup is a function, and cleanup is <code>use</code>, which runs on success, on failure and on a time-out:</p>
 <p>An expensive fixture shared by many tests is a <code>lazy let</code> in test code: it is built once in each test process, the first time a test there needs it (and so again when <code>dovy test</code> has to start a new process after a test that would not stop, 19.12), and must be shareable between fibers like every <code>lazy let</code>.</p>
-<details class="more"><summary>Read more</summary>
 <p>Tests that use it still run in parallel.</p>
 <p>A fixture that makes something outside the process (a database, a directory, an account on a service) must bear being built again beside what an earlier process left there, for instance by giving it a fresh name each time: the process that is ended runs no <code>close()</code>.</p>
 </details>
 <h2 id="197-mocks-stubs-spies-and-fakes">19.7 Mocks, stubs, spies and fakes</h2>
+<p>Replace a part of the program with a false one, in tests only.</p>
+<details class="deep"><summary>Read more</summary>
 <p>Mocks are generated by the compiler, for the exact type, with no reflection and no proxy objects at run time. They exist only in test builds.</p>
+</details>
 <h3 id="mocks">Mocks</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "sends a welcome mail" {
     let mailer = mock&lt;Mailer&gt;()
@@ -318,13 +349,15 @@ test "inserting a user" {
     assert mailer.calls(Mailer.send)[0].to == "ada@example.com"
 }</code></pre></div>
 <ul>
+<li><code>mock&lt;T&gt;()</code> works for any trait and any class.</li>
+<li><code>returns</code> gives its answer. A call you did not prepare makes the test fail.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>What can be mocked.</strong> <code>mock&lt;T&gt;()</code> works for any trait and for any class, including a class that is not <code>open</code> and its non-<code>open</code> methods. Values and enums are data and are never mocked: a test builds a real one.</li>
 <li><strong>How a final class is mocked.</strong> The test build knows every <code>mock&lt;C&gt;()</code> in the program.<details class="more"><summary>Read more</summary>
 <p>For each mocked class <code>C</code>, and only in the test binary, calls to <code>C</code>'s methods check one bit in the object's header and go to the mock when it is set. Release builds, and test builds of classes that no test mocks, keep direct calls.</p>
 </details></li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
 <li><strong>Stubbing.</strong> <code>m.returns(T.method, value)</code> sets a result, <code>m.fails(T.method, "message")</code> makes the call fail, and <code>m.answers(T.method) { call -&gt; ... }</code> computes the result from the arguments, which <code>call</code> exposes by parameter name.<details class="more"><summary>Read more</summary>
 <p>A stub may be limited to some arguments with <code>where</code>: <code>m.returns(Rates.get, Ok(rate), where = { it.from == Eur })</code>. The last matching stub wins.</p>
 </details></li>
@@ -351,8 +384,23 @@ test "inserting a user" {
     stub(settings, Settings(fallbackRate = Decimal("1.1")))
     assert convert(Money(10), to = Usd) == Money(11)
 }</code></pre></div>
-<p><code>stub(f) { ... }</code> replaces a top-level or static function, and <code>stub(binding, value)</code> a <code>lazy let</code>, for the rest of the test. The replacement is held in the test's context (<a href="11-concurrency.html#119-context-values">11.9</a>), so it applies to the test's own fibers and to those it starts, never to tests running in parallel, and it ends with the test. In the test build, calls to a function that some test stubs check the context; every other call is direct.</p>
+<p><code>stub</code> replaces a function until the end of the test, for this test only.</p>
+<details class="deep"><summary>Read more</summary>
+<p><code>stub(f) { ... }</code> replaces a top-level or static function, and <code>stub(binding, value)</code> a <code>lazy let</code>, for the rest of the test.</p>
+<p>The replacement is held in the test's context (<a href="11-concurrency.html#119-context-values">11.9</a>), so it applies to the test's own fibers and to those it starts, never to tests running in parallel, and it ends with the test.</p>
+<p>In the test build, calls to a function that some test stubs check the context; every other call is direct.</p>
+</details>
 <h3 id="fakes-for-the-outside-world">Fakes for the outside world</h3>
+<div class="table"><table>
+<tr><th>Fake</th><th>Lets you</th></tr>
+<tr><td><code>test.clock</code></td><td>Move time forward: <code>test.clock.advance(5min)</code></td></tr>
+<tr><td><code>test.disk</code></td><td>Use files that exist only in memory</td></tr>
+<tr><td><code>test.http</code></td><td>Choose the answers of a website</td></tr>
+<tr><td><code>test.random(seed)</code></td><td>Get the same random numbers each time</td></tr>
+<tr><td><code>test.database()</code></td><td>Use an empty database</td></tr>
+</table></div>
+<p>A test cannot reach the real network unless you allow it, so it never calls a real service by mistake.</p>
+<details class="deep"><summary>Read more</summary>
 <p>The standard library reads time, randomness, the file system, the network, the environment and the database through context values, with the real implementation as the default. Each test starts with fresh fakes it can drive:</p>
 <div class="table"><table>
 <tr><th>Fake</th><th>Replaces</th><th>Example</th></tr>
@@ -365,10 +413,12 @@ test "inserting a user" {
 <tr><td><code>test.database()</code></td><td>A real empty database with the migrations applied, rolled back after the test (<a href="24-conveniences.html#2410-testing-these-features">24.10</a>)</td><td><code>use db = test.database()</code></td></tr>
 </table></div>
 <p>A test that needs the real thing asks for it: <code>test.realClock()</code>, <code>test.realDisk()</code>, <code>test.network.allow("api.example.com:443")</code>. Outgoing network access is refused by default in tests, so a test can never call a production service by accident.</p>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (test fakes).</strong> <code>test</code> is a binding of the prelude. <code>dovy test</code> gives each test fresh fakes:</p>
 <ul>
-<li><code>test.clock</code> is a <code>TestClock</code>. <code>sleep</code>, <code>timeout</code>, <code>Instant.now()</code>, logs, spans and the clocks of <code>cache</code>, <code>resilience</code> and <code>schedule</code> read it. <code>clock.advance(d)</code> moves it and runs the fibers it wakes.<ul><li>It moves one deadline at a time, and only once every fiber of the clock waits: those started in the test or in <code>run</code>, and any other that one of them woke, until that one waits again. The runtime counts them, so a slow machine changes nothing.</li><li>A fiber that waits for a socket, a pipe or the standard input may go on at any time. While there is one, the others must also stay still for 5 ms before the first move, and 1 ms after each. File operations are waited for.</li><li>A fiber that never waits holds each move for 10 seconds at most.</li></ul></li>
+<li><code>test.clock</code> is a <code>TestClock</code>. <code>sleep</code>, <code>timeout</code>, <code>Instant.now()</code>, logs, spans and the clocks of <code>cache</code>, <code>resilience</code> and <code>schedule</code> read it. <code>clock.advance(d)</code> moves it and runs the fibers it wakes.<details class="more"><summary>Read more</summary>
+<ul><li>It moves one deadline at a time, and only once every fiber of the clock waits: those started in the test or in <code>run</code>, and any other that one of them woke, until that one waits again. The runtime counts them, so a slow machine changes nothing.</li><li>A fiber that waits for a socket, a pipe or the standard input may go on at any time. While there is one, the others must also stay still for 5 ms before the first move, and 1 ms after each. File operations are waited for.</li><li>A fiber that never waits holds each move for 10 seconds at most.</li></ul></details></li>
 <li><code>test.database()</code> is an empty in-memory database with the project's migrations applied. <code>test.conflict(db)</code> makes the next write fail with a conflict (24.6).</li>
 <li><code>test.env</code> hides the process's environment variables for that test.</li>
 <li><code>test.random(seed)</code> makes <code>math.Random</code>, UUIDs and, if asked, <code>crypto.random</code> repeatable.</li>
@@ -380,12 +430,22 @@ test "inserting a user" {
 <p>Not yet: the deadlines of <code>select</code> under <code>test.clock</code>.</p>
 </details>
 <h2 id="198-property-tests-and-fuzzing">19.8 Property tests and fuzzing</h2>
+<p>Instead of choosing examples, state a rule that is always true:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "sorting is idempotent" for list in arbitrary&lt;List&lt;Int&gt;&gt;() {
     assert list.sorted().sorted() == list.sorted()
 }</code></pre></div>
+<p>Dovy tries many random values. When one breaks the rule, it finds the simplest one that does.</p>
+<details class="deep"><summary>Read more</summary>
 <p><code>arbitrary&lt;T&gt;()</code> generates random values of any type with a derived or written generator, and shrinks a failing case to a minimal one. The seed is printed, so a failure can be replayed with <code>--seed</code>.</p>
 <p><code>dovy test --fuzz "sorting is idempotent"</code> runs a property test as a coverage-guided fuzzer, using the same generators, until it is stopped or finds a failure. Failing inputs are saved under <code>testdata/fuzz/</code> and run as ordinary cases from then on.</p>
+</details>
 <h2 id="199-concurrency-in-tests">19.9 Concurrency in tests</h2>
+<ul>
+<li>Every fiber a test starts ends with it, and its failure fails the test.</li>
+<li>With <code>test.clock</code>, <code>sleep(1h)</code> returns at once.</li>
+<li><code>dovy test --race</code> tries different orders of execution, to find the bugs that show up only sometimes.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>async</code>, <code>await</code>, channels and <code>shared class</code> work in tests as anywhere else, and every fiber a test starts belongs to the test: it is cancelled and awaited when the test ends, and its failure fails the test.</li>
 <li><code>test.clock</code> is virtual: <code>sleep(1h)</code> returns at once and timers fire in order, so time-dependent code is tested without waiting.</li>
@@ -393,10 +453,9 @@ test "inserting a user" {
 <p>Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by <code>fs.syncDir</code> undone, read errors, a full disk, and slow devices.</p>
 <p><code>test.disk.crash()</code> drops everything not synced, so recovery code is tested against what a real crash leaves.</p>
 </details></li>
-</ul>
-<ul>
 <li><code>dovy test --race</code> runs with a scheduler that explores different interleavings, and reports deadlocks and failures with the schedule that produced them, which <code>--schedule</code> replays.</li>
 </ul>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (2026-12-11).</strong> <code>deterministic(seed, explore) { ... }</code> is in the prelude.</p>
 <ul>
@@ -408,6 +467,8 @@ test "inserting a user" {
 <p>Not yet: deadlocks inside a simulation are reported by the test's time limit rather than at once, and real I/O inside one is not refused.</p>
 </details>
 <h2 id="1910-snapshot-tests">19.10 Snapshot tests</h2>
+<p><code>assertSnapshot(value)</code> compares a value with a copy saved in a file, and shows what changed. To accept the new version, run <code>dovy test --update-snapshots</code>.</p>
+<details class="deep"><summary>Read more</summary>
 <p><code>assertSnapshot(render(page))</code> compares a value's <code>show()</code>, or a string, against a file stored beside the test under <code>__snapshots__/</code>, and shows a diff. <code>dovy test --update-snapshots</code> accepts the new output, and review sees it as a normal file change.</p>
 <ul>
 <li><strong>The file</strong> is <code>&lt;test file&gt;.&lt;test name&gt;.snap</code>, with each run of characters other than letters, digits, <code>-</code> and <code>_</code> written <code>_</code>; the second snapshot of a test ends in <code>-2</code>.<details class="more"><summary>Read more</summary>
@@ -417,6 +478,7 @@ test "inserting a user" {
 <li><strong>The diff</strong> shows the lines from the first that differs to the last, with two equal ones on each side. The file ends with a line break, and line ends written by Git on Windows are read as <code>\n</code>.</li>
 <li><code>assertExpands(source, snapshot)</code> does the same with the code annotations generate (<a href="13-annotations-and-comptime.html#139-writing-your-own-annotations">13.9</a>).</li>
 </ul>
+</details>
 <h2 id="1911-benchmarks">19.11 Benchmarks</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">bench "parsing a large document" {
     let text = embed("testdata/large.json")
@@ -424,6 +486,14 @@ test "inserting a user" {
 }</code></pre></div>
 <p><code>dovy bench</code> runs each benchmark until the timing is stable and reports the mean, the spread, allocations per run, and the change against a saved baseline. Benchmarks always run in release mode. Parameters, modes, comparisons and regression checks are in <a href="#1914-performance-and-profiling-tests">19.14</a>.</p>
 <h2 id="1912-running-tests">19.12 Running tests</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>Runs</th></tr>
+<tr><td><code>dovy test</code></td><td>All the tests</td></tr>
+<tr><td><code>dovy test pricing</code></td><td>Those whose name contains <code>pricing</code></td></tr>
+<tr><td><code>dovy test --release</code></td><td>The same, on the fast build</td></tr>
+<tr><td><code>dovy test --fail-fast</code></td><td>Until the first failure</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Command</th><th>Does</th></tr>
 <tr><td><code>dovy test</code></td><td>All tests, dev build, in parallel</td></tr>
@@ -444,6 +514,7 @@ test "inserting a user" {
 <tr><td><code>dovy test --update-snapshots</code></td><td>Write the files that <code>assertSnapshot</code> and <code>assertExpands</code> compare with, instead of comparing (19.10)</td></tr>
 <tr><td><code>dovy test --update-goldens</code></td><td>Write the golden images that <code>toMatchGolden</code> compares with, instead of comparing (<a href="30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12</a>)</td></tr>
 </table></div>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>dovy test --coverage</code> measures line coverage of the project's own files, outside its tests: the compiler marks the first statement of each source line in each block, the test binary records the lines that run, and a statement counts as run when any line it spans ran.</p>
 <p>It prints the share per file with the lines not run, and writes <code>target/test/lcov.info</code>; <code>--coverage-min</code> fails the run below its percentage. Branch coverage and the editor view are not done yet.</p>
@@ -456,15 +527,17 @@ test "inserting a user" {
 </details></li>
 </ul>
 <ul>
-<li><strong><code>--target NAME</code></strong> builds the tests for another target (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>) and runs them there.<ul><li>A target with this machine's system and processor runs directly (<code>linux-x64-musl</code> on <code>linux-x64</code>, Intel macOS programs on Apple silicon).</li><li>Any other runs through a <em>runner program</em>, which gets the test runner's path as its last argument.<details class="more"><summary>Read more</summary>
+<li><strong><code>--target NAME</code></strong> builds the tests for another target (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>) and runs them there.<details class="more"><summary>Read more</summary>
+<ul><li>A target with this machine's system and processor runs directly (<code>linux-x64-musl</code> on <code>linux-x64</code>, Intel macOS programs on Apple silicon).</li><li>Any other runs through a <em>runner program</em>, which gets the test runner's path as its last argument.<details class="more"><summary>Read more</summary>
 <p>It is, in order: <code>DOVY_TEST_RUNNER</code>; the target's <code>runner</code> in <code>dovy.toml</code>; or an emulator on the <code>PATH</code> (<code>qemu-aarch64</code> or <code>qemu-x86_64</code> for Linux, <code>wine64</code> or <code>wine</code> for Windows, what starts a microcontroller's program (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>)).</p>
 <p>Without one, the run stops before building and says how to name one.</p>
-</details></li><li>Reports (<code>junit.xml</code>, <code>lcov.info</code>) go in <code>target/test/NAME</code>. A runner can also copy the tests to a device, as long as it passes the results back on its standard output.</li></ul></li>
+</details></li><li>Reports (<code>junit.xml</code>, <code>lcov.info</code>) go in <code>target/test/NAME</code>. A runner can also copy the tests to a device, as long as it passes the results back on its standard output.</li></ul></details></li>
 </ul>
 <p><code></code>`toml [target.linux-arm64] runner = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]</p>
 <p>[target.windows-x64] runner = "wine64" <code></code>`</p>
 <ul>
-<li><strong><code>--watch</code></strong> runs the tests, then waits and runs them again at every change, until it is stopped: the loop of working with tests beside the code.<ul><li>What is watched is what <code>dovy run --watch</code> watches (<a href="18-tooling.html#187-repl-and-scripts">18.7</a>), with the test code and the development dependencies: every source file of the build, <code>dovy.toml</code>, and the files under <code>config/</code> and <code>migrations/</code>. In a workspace it is so for each member the run covers. They are read again four times a second.</li><li>Each run is a whole <code>dovy test</code> with the same options, so <code>dovy test --watch pricing</code> keeps to one package, and <code>dovy test --watch --changed</code> to what the uncommitted changes can affect. A program or a test that does not compile is a run that failed, with its errors.</li><li>Lines on standard error tell the runs apart: <code>[tests] passed; waiting for a change</code> or <code>[tests] failed; waiting for a change</code> after each, and <code>[tests] change seen, running</code> before the next.</li><li>A change made while the tests run is not lost: the next run starts when this one ends.</li><li>It cannot be combined with <code>--no-run</code>.</li></ul></li>
+<li><strong><code>--watch</code></strong> runs the tests, then waits and runs them again at every change, until it is stopped: the loop of working with tests beside the code.<details class="more"><summary>Read more</summary>
+<ul><li>What is watched is what <code>dovy run --watch</code> watches (<a href="18-tooling.html#187-repl-and-scripts">18.7</a>), with the test code and the development dependencies: every source file of the build, <code>dovy.toml</code>, and the files under <code>config/</code> and <code>migrations/</code>. In a workspace it is so for each member the run covers. They are read again four times a second.</li><li>Each run is a whole <code>dovy test</code> with the same options, so <code>dovy test --watch pricing</code> keeps to one package, and <code>dovy test --watch --changed</code> to what the uncommitted changes can affect. A program or a test that does not compile is a run that failed, with its errors.</li><li>Lines on standard error tell the runs apart: <code>[tests] passed; waiting for a change</code> or <code>[tests] failed; waiting for a change</code> after each, and <code>[tests] change seen, running</code> before the next.</li><li>A change made while the tests run is not lost: the next run starts when this one ends.</li><li>It cannot be combined with <code>--no-run</code>.</li></ul></details></li>
 <li><strong><code>--no-run</code></strong> builds the test runner and prints <code>Built PATH</code> on standard error. With <code>--target</code> it needs no runner program: the tests can be copied to the machine they are for and run there, where the runner prints the results on its standard output.</li>
 <li>A run fails when the runner ends without having run every selected test, whatever its exit status, and names the tests that did not run.</li>
 </ul>
@@ -500,10 +573,13 @@ test "inserting a user" {
 <p>The original tests, run unchanged against the migrated program, decide whether a migration is accepted (<a href="16-migration.html#161-the-promise">16.1</a>); the translated tests must agree with them, and are the project's tests from then on.</p>
 </details>
 <h2 id="1914-performance-and-profiling-tests">19.14 Performance and profiling tests</h2>
-<p>What JMH gives a Java project for benchmarks, and what a Java team builds by hand around it (allocation counters, heap checks, a profiler started from a test), is part of <code>dovy test</code> and <code>dovy bench</code>. The numbers come from the runtime's own counters (<a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a>), so a test needs no agent and no setup.</p>
+<p>A test can also check what the code costs: its time, and its memory.</p>
+<details class="deep"><summary>Read more</summary>
+<p>What JMH gives a Java project for benchmarks, and what a Java team builds by hand around it (allocation counters, heap checks, a profiler started from a test), is part of <code>dovy test</code> and <code>dovy bench</code>.</p>
+<p>The numbers come from the runtime's own counters (<a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a>), so a test needs no agent and no setup.</p>
+</details>
 <h3 id="benchmarks">Benchmarks</h3>
-<p><code>bench</code> blocks (<a href="#1911-benchmarks">19.11</a>) have what JMH has:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@Param("size", [100, 10_000, 1_000_000])
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">@Param("size", [100, 10_000, 1_000_000])
 bench "sorting" { size: Int -&gt;
     let items = randomList(size, seed = 1)
     measure(warmup = 1s, time = 3s) { consume(items.sorted()) }
@@ -514,6 +590,9 @@ bench "map lookups" {
     measure("hit") { consume(m["key-500"]) }
     measure("miss") { consume(m["key-501"]) }
 }</code></pre></div>
+<p><code>dovy bench</code> measures a piece of code until the result is stable. <code>--compare</code> shows the change since a saved result, and <code>--check</code> fails when it became slower.</p>
+<details class="deep"><summary>Read more</summary>
+<p><code>bench</code> blocks (<a href="#1911-benchmarks">19.11</a>) have what JMH has:</p>
 <ul>
 <li>Warm-up, measured time or iteration count, and forks (each benchmark in a fresh process) per benchmark or for the project in <code>dovy.toml</code>; <code>consume</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does; <code>setup</code> and <code>cleanup</code> per trial or per iteration.</li>
 <li>Modes: mean time per operation, throughput, single-shot time (cold start), and sampled latency with percentiles.</li>
@@ -521,8 +600,8 @@ bench "map lookups" {
 <li>Each result reports time per operation with its spread, and per operation: bytes and objects allocated, cycle-collector time, peak live bytes, lock waits.</li>
 <li><code>dovy bench</code> saves a baseline per machine in <code>target/bench/</code>; <code>--compare &lt;baseline or branch&gt;</code> shows the change with its confidence interval, and <code>[bench] regress = "5%"</code> fails <code>dovy bench --check</code> in CI when a benchmark regresses by more than that, beyond noise.</li>
 </ul>
+</details>
 <h3 id="performance-assertions-in-tests">Performance assertions in tests</h3>
-<p>A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run. Times depend on the machine, so time limits are checked only in release builds (<code>dovy test --release</code>, or <code>@Release</code> on the test) and are reported as skipped in dev builds.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import perf.{measure, measureFibers, assertNoAllocation, memoryDelta}
 
 test "parsing stays fast and lean" {
@@ -548,7 +627,10 @@ test "no lock waits under load" {
     let r = measureFibers(64, runs = 10_000) { cache.get(key) }
     assert(r.lockWaitTime &lt; 1ms)
 }</code></pre></div>
+<p>The number of allocations is exact, so it is checked in every build. Times are checked only in release builds, because they depend on the machine.</p>
 <details class="deep"><summary>Read more</summary>
+<p>A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run.</p>
+<p>Times depend on the machine, so time limits are checked only in release builds (<code>dovy test --release</code>, or <code>@Release</code> on the test) and are reported as skipped in dev builds.</p>
 <ul>
 <li><code>measure</code> returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; <code>measureFibers(n)</code> runs the block from that many fibers at once.</li>
 <li><code>assertNoAllocation</code>, <code>assertMaxAllocations(n)</code>, <code>memoryDelta</code> and <code>@NoAlloc</code> (<a href="23-targets-and-execution.html">23.8</a>) check allocation; <code>assertFasterThan(other, m, by = 10.0)</code> compares two measurements of one run rather than a time with a fixed figure, which holds across machines; saved results are compared by <code>dovy bench --check</code>.</li>
@@ -564,15 +646,18 @@ test "parsing time goes to the lexer, not to allocation" {
     assert(rec.share("json.Lexer") &gt; 50.pct)
     assert(rec.share("memory.alloc") &lt; 10.pct)
 }</code></pre></div>
+<p><code>@Profile</code> records where the time goes during a test, and adds the picture to the report.</p>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>@Profile</code> records a test with the profilers of <a href="20-debugging.html#209-profiling">20.9</a>; the recording and its flame graph are written to <code>target/test/profiles/&lt;test&gt;.dovyrec</code> and <code>.html</code>, and the test report links them.</li>
 <li><code>profile { }</code> records a block and returns the recording, whose hot functions, allocation sites and lock waits a test can assert on.</li>
 <li><code>dovy test --profile</code> records every test, and a failing test's report always links the profile of the run that failed.</li>
 </ul>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> in progress, roadmap step 7.3, item 11.</p>
 <p>Done, in both compilers: <code>bench</code> blocks, compiled like tests and left out by <code>dovy test</code>; <code>dovy bench [filter] [--dev] [--no-run]</code>, which finds them in source files, <code>*_test.dovy</code> files and every file under <code>tests/</code> and <code>benches/</code>, builds them in release mode, runs them one after the other and prints a table per benchmark with a row per <code>measure</code> (runs, median, mean and spread, p99, allocations and bytes per run).</p>
-<p><code>measure</code>, <code>consume</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code> and <code>costOf</code> are the <code>perf</code> package's (<code>import perf.{measure, ...}</code>), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build (<code>run/perf_measure.dovy</code>).</p>
+<p><code>measure</code>, <code>consume</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code> and <code>costOf</code> are the <code>perf</code> package's (<code>import perf.{measure, ...}</code>), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build.</p>
 <p><code>measure(label, runs, warmup)</code> gives a <code>Measurement</code> with <code>median</code>, <code>mean</code>, <code>spread</code>, <code>min</code>, <code>max</code>, <code>p90</code>, <code>p99</code>, <code>percentile(p)</code>, <code>allocationsPerRun</code>, <code>allocatedBytesPerRun</code>, <code>lockWaits</code>, <code>lockWaitTime</code>, <code>cycleTime</code> and <code>summary()</code>.</p>
 <ul>
 <li><code>measureFor(time)</code> runs for a time, in batches, with <code>perSecond</code> for the throughput;</li>

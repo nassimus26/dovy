@@ -127,7 +127,7 @@
 <p class="hero-lead">Dovy-DB speaks a subset of PostgreSQL's SQL, through <code>Session(db).execute(sql, params)</code> when embedded and through the PostgreSQL wire protocol when run as a server. Unquoted names are case-insensitive; <code>"Quoted"</code> names keep their case. Parameters are written <code>$1</code>, <code>$2</code>, ...</p>
 </header>
 <h2 id="statements">Statements</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table t (c type [column constraint ...], ... [, table constraint ...])
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create table t (c type [column constraint ...], ... [, table constraint ...])
   [with (storage = rows | columns [, expire_after = 'time' | expire_at = c] [, fillfactor = n, ...])]
 alter table t set storage = rows | columns
 alter table t set history = on | off
@@ -187,16 +187,18 @@ show name | all | transaction isolation level
 copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', header)]</code></pre></div>
 <p><code>from</code> and <code>join</code> also take a table function: <code>from vector_search('v', '[1, 0]', 5) v</code>. The functions are listed in <a href="data-models.html#mixing-models-in-sql">Data models</a>; those of job queues, <code>queue_add</code>, <code>queue_claim</code> and the others, in <a href="jobs.html#from-sql">Background jobs</a>. <code>counter_add</code>, <code>counter_get</code> and <code>counters</code> are in <a href="queues-expiry-counters.html#counters">Counters</a>. <code>alter table t set node_group = 'g'</code> keeps a table on a group of a cluster's nodes (<a href="queues-expiry-counters.html#on-nodes-of-their-own">On nodes of their own</a>).</p>
 <p>Outside <code>begin ... commit</code>, each statement (over the wire, each <code>Sync</code>) runs in its own transaction.</p>
+<details class="deep"><summary>Read more</summary>
 <p>A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter on a column with an index reads through the index; any other filter scans the table.</p>
 <p><code>expire_after</code> and <code>expire_at</code> make the rows of a table expire: see <a href="queues-expiry-counters.html#rows-that-expire">Queues, expiry and counters</a>.</p>
 <p><code>create replication</code> keeps a table of another database equal to a query over this one; its options, the <code>dovy_replications</code> view and its guarantees are in <a href="cross-database-replication.html">Replicating between databases</a>.</p>
-<p><code>truncate</code> removes every row of its tables in the statement's transaction (it is a <code>delete</code> without a filter, so it rolls back with the transaction). <code>vacuum</code> merges the segments of full-text indexes; <code>analyze</code> and <code>checkpoint</code> are accepted and do nothing: compaction and statistics run by themselves. Storage parameters PostgreSQL tunes its heap with (<code>fillfactor</code>, <code>autovacuum_enabled</code>, ...) are accepted and ignored.</p>
+<p><code>truncate</code> removes every row of its tables in the statement's transaction (it is a <code>delete</code> without a filter, so it rolls back with the transaction).</p>
+<p><code>vacuum</code> merges the segments of full-text indexes; <code>analyze</code> and <code>checkpoint</code> are accepted and do nothing: compaction and statistics run by themselves. Storage parameters PostgreSQL tunes its heap with (<code>fillfactor</code>, <code>autovacuum_enabled</code>, ...) are accepted and ignored.</p>
 <p><code>set default_transaction_isolation</code> (or <code>set session characteristics</code>) sets the level of the session's later transactions; <code>set transaction isolation level</code> changes the open block's level until its first query (25001 after).</p>
-<details class="more"><summary>Read more</summary>
 <p>Other parameters (<code>application_name</code>, <code>extra_float_digits</code>, <code>search_path</code>, ...) are kept for <code>show</code> and change nothing else.</p>
 <p><code>show</code> also answers <code>server_version</code>, <code>server_encoding</code>, <code>client_encoding</code>, <code>standard_conforming_strings</code>, <code>datestyle</code>, <code>timezone</code> and <code>integer_datetimes</code>, as PostgreSQL 16 does; an unknown name is 42704.</p>
+<p><code>copy ... from stdin</code> takes the rows the client sends after it (the wire protocol's CopyData), in PostgreSQL's text format (tab-separated, <code>\N</code> for null, backslash escapes) or CSV (<code>"</code> quoting, an empty unquoted field is null), and inserts them in the statement's transaction: a bad row or a duplicate key loads none of them.</p>
+<p><code>copy ... to</code> and binary copies are not supported yet. <code>pgbench -i</code> loads its tables this way.</p>
 </details>
-<p><code>copy ... from stdin</code> takes the rows the client sends after it (the wire protocol's CopyData), in PostgreSQL's text format (tab-separated, <code>\N</code> for null, backslash escapes) or CSV (<code>"</code> quoting, an empty unquoted field is null), and inserts them in the statement's transaction: a bad row or a duplicate key loads none of them. <code>copy ... to</code> and binary copies are not supported yet. <code>pgbench -i</code> loads its tables this way.</p>
 <h2 id="constraints-sequences-and-views">Constraints, sequences and views</h2>
 <p>Column constraints: <code>not null</code>, <code>null</code>, <code>default e</code>, <code>primary key</code>, <code>unique</code>, <code>check (e)</code>, <code>references t [(c)] [on delete action] [on update action]</code>, <code>generated always as identity</code>, <code>generated by default as identity</code>, <code>generated always as (e) stored</code> (computed from the row's other columns at each write), each optionally named with <code>constraint name</code>.</p>
 <details class="more"><summary>Read more</summary>
@@ -204,39 +206,35 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <p>A foreign key may be <code>deferrable [initially deferred | initially immediate]</code>: deferred, it is checked when the transaction commits (a failure rolls it back with 23503), so rows can point at each other in a cycle or a parent can be replaced within a transaction; <code>set constraints</code> switches it for the open transaction, and <code>immediate</code> checks what was deferred so far.</p>
 </details>
 <p><code>alter table</code> adds and drops constraints in one transaction: every row is checked against what is added (23502, 23505, 23514, 23503), the keys of unique constraints are rebuilt, and a key another table's foreign key points at cannot be dropped (2BP01).</p>
-<details class="more"><summary>Read more</summary>
+<details class="deep"><summary>Read more</summary>
 <p>Unique and primary keys on encrypted data hold tokens of the values (as blind indexes do), so they need <code>encrypted deterministic</code> columns or an encrypted table; a randomized column refuses them (0A000).</p>
-</details>
 <p><code>alter table t add column</code> adds a column after the others, with any type and any constraint <code>create table</code> takes.</p>
-<details class="more"><summary>Read more</summary>
 <p>The rows already there read the column's default, evaluated once by the statement, or null; they are not rewritten, so the statement does not write to them however many there are.</p>
 <p>A default that differs from row to row (<code>nextval</code>, <code>clock_timestamp()</code>, a <code>serial</code> or identity column), a stored generated column, and a default of an encrypted column or of an extension's type do write each row, in the statement's transaction.</p>
 <p>With a constraint on the new column every row is checked: <code>not null</code> without a default fails with 23502 when the table has rows. A name the table has already is 42701, unless <code>if not exists</code> says to skip it.</p>
 <p>The older rows keep the default they were given when <code>set default</code> changes it later. The versions of a row kept by history read the same default. A view on <code>select *</code> shows the new column; a materialized view keeps the columns it was created with.</p>
-</details>
 <p><code>alter table t drop [column] [if exists] c</code> removes a column, with what the table itself holds on it: its default, every constraint that names it, its indexes, and the sequence of a <code>serial</code> column.</p>
-<details class="more"><summary>Read more</summary>
 <p>It is refused with 2BP01 while something else reads the column: a view, a generated column, another table's foreign key. <code>alter table t alter [column] c [set data] type u [using e]</code> gives a column another type and makes its indexes and unique keys again.</p>
 <p>Without <code>using</code>, any type becomes <code>text</code>, an integer becomes a float, and a float becomes an integer rounded half to even; any other change needs <code>using</code> with an expression over the row as it was (<code>using c::integer</code>), else 42804.</p>
 <p>A value that cannot be converted, a key that is no longer unique or a check that no longer holds fails the statement and leaves the table as it was. The column cannot be one a view, a generated column or a foreign key reads (0A000).</p>
-</details>
 <p>Unlike <code>add column</code>, both write every row again, in the statement's transaction and under the table's exclusive lock, so they take time and room in proportion to the table; transactions that began before go on reading the old rows.</p>
-<details class="more"><summary>Read more</summary>
 <p>In one <code>alter table</code>, columns are dropped and retyped before the other actions run.</p>
 <p>A table that keeps its history refuses both (0A000) until <code>set history = off</code>, as does one that a replication or publication reads until that is dropped, and the column <code>expire_at</code> names. At least one column stays.</p>
-</details>
 <p><code>serial</code>, <code>bigserial</code> and <code>smallserial</code> are integer columns whose default is <code>nextval</code> of a sequence <code>&lt;table&gt;_&lt;column&gt;_seq</code> that the table owns and drops. An identity column <code>generated always</code> refuses a value given by <code>insert</code> or <code>update</code> (428C9).</p>
-<p><code>nextval('s')</code>, <code>currval('s')</code> (the last value this session took, 55000 before any) and <code>setval('s', n)</code> work in <code>values</code>, defaults, <code>set</code> and a <code>select</code> without <code>from</code>. A sequence's value belongs to the transaction that took it: unlike PostgreSQL, a rolled-back <code>nextval</code> gives its value again, and two transactions taking values wait for each other.</p>
-<p>A view runs its query each time it is read and can be joined, filtered and read by other views. A materialized view keeps the rows its query gave when it was created or last refreshed; <code>refresh materialized view</code> replaces them in one transaction. A table or view that a view reads, or a table another table's foreign key points at, cannot be dropped (2BP01).</p>
+<p><code>nextval('s')</code>, <code>currval('s')</code> (the last value this session took, 55000 before any) and <code>setval('s', n)</code> work in <code>values</code>, defaults, <code>set</code> and a <code>select</code> without <code>from</code>.</p>
+<p>A sequence's value belongs to the transaction that took it: unlike PostgreSQL, a rolled-back <code>nextval</code> gives its value again, and two transactions taking values wait for each other.</p>
+<p>A view runs its query each time it is read and can be joined, filtered and read by other views. A materialized view keeps the rows its query gave when it was created or last refreshed; <code>refresh materialized view</code> replaces them in one transaction.</p>
+<p>A table or view that a view reads, or a table another table's foreign key points at, cannot be dropped (2BP01).</p>
 <p><code>insert</code>, <code>update</code> and <code>delete</code> on a view that shows the rows of one table, or of one such view, become the same statement on the table: its defaults, constraints, indexes and history apply as they are, and a column the view leaves out gets its default.</p>
-<details class="more"><summary>Read more</summary>
 <p><code>update</code> and <code>delete</code> reach only the rows the view shows, and <code>where</code>, <code>set</code> and <code>returning</code> name the view's columns only. A column computed by the view can be read and not written (0A000).</p>
 <p>A view with a join, <code>distinct</code>, <code>group by</code>, <code>having</code>, an aggregate, <code>limit</code> or <code>offset</code> cannot be written (55000), nor can a materialized view (42809). <code>on conflict do nothing</code> works on every view that can be written, <code>do update</code> on one without a <code>where</code> (0A000).</p>
-</details>
-<p>A row written through a view may be one it does not show. <code>create view ... with check option</code> refuses that with 44000: the row must pass the view's <code>where</code> and those of the views below it (<code>cascaded</code>, the default), or with <code>local</code> the view's own and those of the views below that have the option themselves.</p>
+<p>A row written through a view may be one it does not show.</p>
+<p><code>create view ... with check option</code> refuses that with 44000: the row must pass the view's <code>where</code> and those of the views below it (<code>cascaded</code>, the default), or with <code>local</code> the view's own and those of the views below that have the option themselves.</p>
 <p><code>create unique index i on t (c, ...)</code> is a unique constraint named <code>i</code> (multi-column; a plain index takes one column), and <code>drop index i</code> drops it. <code>if not exists</code> and <code>if exists</code> skip the statement when the object is already there, or missing.</p>
-<p><code>on conflict</code> acts on a unique or primary key: with columns, only that key's conflict is handled; <code>excluded.c</code> names the proposed row in <code>do update</code>. Columns that are not a unique or primary key's are refused with 42P10, and <code>do update</code> without columns with 42601, as in PostgreSQL. <code>returning</code> gives the rows written, after defaults, constraints and updates.</p>
+<p><code>on conflict</code> acts on a unique or primary key: with columns, only that key's conflict is handled; <code>excluded.c</code> names the proposed row in <code>do update</code>.</p>
+<p>Columns that are not a unique or primary key's are refused with 42P10, and <code>do update</code> without columns with 42601, as in PostgreSQL. <code>returning</code> gives the rows written, after defaults, constraints and updates.</p>
 <p>Not yet: deferrable unique constraints, <code>drop column ... cascade</code>, changing a column's type to one of an extension's, triggers, stored functions and procedures.</p>
+</details>
 <h2 id="live-queries">Live queries</h2>
 <p><code>session.live("select ... from t where ...")</code> keeps a <code>select</code> of one table up to date: its first event is the result at a snapshot, then each commit gives the rows that came into it, changed in it or left it. The filter must be a conjunction of <code>column = value</code>, <code>&lt;=</code>, <code>&gt;=</code>, <code>between</code> and <code>in</code>; joins, grouping, ordering, limits and locking clauses are refused with 0A000. See <a href="reactive.html">Reactive API</a>.</p>
 <h2 id="types">Types</h2>

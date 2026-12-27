@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Data models · Dovy-DB documentation</title>
-<meta name="description" content="Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all. A model is a package: a program links only the models it imports, and the catalog (Catalog([...])) names the…">
+<meta name="description" content="Tables, documents, vectors, graphs and time series live in the same database. One transaction can change all of them together, and one backup holds them all.">
 <link rel="canonical" href="https://dovy.cc/dovy-db/data-models.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/data-models.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Data models · Dovy-DB documentation">
-<meta property="og:description" content="Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all. A model is a package: a program links only the models it imports, and the catalog (Catalog([...])) names the…">
+<meta property="og:description" content="Tables, documents, vectors, graphs and time series live in the same database. One transaction can change all of them together, and one backup holds them all.">
 <meta property="og:url" content="https://dovy.cc/dovy-db/data-models.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Data models",
-  "description": "Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all. A model is a package: a program links only the models it imports, and the catalog (Catalog([...])) names the…",
+  "description": "Tables, documents, vectors, graphs and time series live in the same database. One transaction can change all of them together, and one backup holds them all.",
   "url": "https://dovy.cc/dovy-db/data-models.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -124,9 +124,14 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Data models</h1>
-<p class="hero-lead">Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all. A model is a package: a program links only the models it imports, and the catalog (<code>Catalog([...])</code>) names the ones it uses. Asking for an object whose model is not linked fails with SQLSTATE <code>42704</code>.</p>
+<p class="hero-lead">Tables, documents, vectors, graphs and time series live in the same database. One transaction can change all of them together, and one backup holds them all.</p>
 </header>
+<p>Your program contains only the models it uses.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all.</p>
+<p>A model is a package: a program links only the models it imports, and the catalog (<code>Catalog([...])</code>) names the ones it uses. Asking for an object whose model is not linked fails with SQLSTATE <code>42704</code>.</p>
 <p>Each model's calls take the transaction as their first argument (<code>any Kv</code>: a <code>Transaction</code>, or the engine's own <code>Txn</code> when embedded without the actor).</p>
+</details>
 <div class="table"><table>
 <tr><th>Model</th><th>Package</th><th>Catalog model</th><th>Create, then open</th></tr>
 <tr><td>Tables, row or column storage</td><td><code>dovydb</code> (db/core)</td><td><code>Tables()</code></td><td><code>catalog.createTable</code>, <code>catalog.table</code></td></tr>
@@ -161,7 +166,7 @@ t.commit()?</code></pre></div>
 <li><code>createIndex(t, "path", unique = true)</code>: path indexes keep values in an order-preserving encoding; a unique index is checked before anything is written.</li>
 </ul>
 <p>In SQL a collection is a relation with two columns, <code>id</code> and <code>doc</code>. <code>doc-&gt;'a'</code> reads a member as JSON, <code>doc-&gt;&gt;'a'</code> as text, <code>-&gt;&gt;1</code> reads an array element, and <code>::int</code>, <code>::float</code>, <code>::text</code>, <code>::boolean</code> cast:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select id, doc-&gt;&gt;'name' from people where (doc-&gt;&gt;'age')::int &gt; 40 order by id</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select id, doc-&gt;&gt;'name' from people where (doc-&gt;&gt;'age')::int &gt; 40 order by id</code></pre></div>
 <h2 id="key-spaces">Key spaces</h2>
 <p>A key space holds JSON values under string keys. <code>createKeySpace(catalog, t, "sessions", ttl = 30min)</code> gives its values a time to live; without one they stay.</p>
 <ul>
@@ -203,6 +208,10 @@ g = g.declareEdge(catalog, t, EdgeType("KNOWS", from = "Person", to = "Person", 
 <tr><td><code>shapes_containing(index, lat, lng)</code></td><td><code>id</code></td><td></td></tr>
 <tr><td><code>shapes_in_box(index, minLat, minLng, maxLat, maxLng)</code></td><td><code>id</code></td><td></td></tr>
 <tr><td><code>search(index, query [, k])</code></td><td><code>id</code>, <code>score</code></td><td>the <a href="full-text-search.html#queries">query language</a>; 10 without <code>k</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Function</th><th>Columns</th><th>Arguments</th></tr>
 <tr><td><code>search_facets(index, query, field [, k])</code></td><td><code>value</code>, <code>count</code></td><td></td></tr>
 <tr><td><code>hybrid_search(text index, query, vector index, '[x, ...]', k [, text weight, vector weight])</code></td><td><code>id</code>, <code>score</code>, <code>text_rank</code>, <code>vector_rank</code></td><td></td></tr>
 <tr><td><code>graph_neighbours(graph, node [, type [, out \| in \| both]])</code></td><td><code>id</code></td><td></td></tr>
@@ -210,12 +219,14 @@ g = g.declareEdge(catalog, t, EdgeType("KNOWS", from = "Person", to = "Person", 
 <tr><td><code>series_range(store, series, from, to)</code></td><td><code>ts</code>, <code>value</code></td><td><code>to</code> is excluded</td></tr>
 <tr><td><code>series_buckets(store, series, from, to, bucket, 'avg')</code></td><td><code>ts</code>, <code>value</code></td><td><code>avg min max sum count first last</code></td></tr>
 </table></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select p.name, g.id
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select p.name, g.id
 from vector_search('products_v', '[1, 0, 0]', 3) v
 join products p on p.id = v.id
 join geo_within('stores', 48.8606, 2.3376, 5000) g on g.id = p.store
 order by v.distance</code></pre></div>
-<p>An unknown function or a wrong number of arguments fails with <code>42883</code>, a bad argument with <code>22023</code>, and <code>for update</code> on a function with <code>0A000</code>. A program can add its own function by implementing the <code>TableFunction</code> trait (<code>functionName</code>, <code>functionColumns</code>, <code>functionRows</code>), or a whole module's types, functions, operators and index methods by implementing <code>SqlExtension</code>: <code>Session(db, extensions = [TextSearch(), Gis(), Hybrid()])</code>.</p>
+<p>An unknown function or a wrong number of arguments fails with <code>42883</code>, a bad argument with <code>22023</code>, and <code>for update</code> on a function with <code>0A000</code>.</p>
+<p>A program can add its own function by implementing the <code>TableFunction</code> trait (<code>functionName</code>, <code>functionColumns</code>, <code>functionRows</code>), or a whole module's types, functions, operators and index methods by implementing <code>SqlExtension</code>: <code>Session(db, extensions = [TextSearch(), Gis(), Hybrid()])</code>.</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

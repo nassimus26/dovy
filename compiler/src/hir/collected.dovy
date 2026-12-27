@@ -1787,6 +1787,9 @@ pub class Collected(c: Collector) {
     // Whether the project is a library, which has no `fun main`.
     pub get library: Bool = c.layout.library
 
+    // Whether the program is built for a recorded run (chapter 33.4).
+    pub get recorded: Bool = c.layout.recorded
+
     pub get effectsOf: String = c.layout.effectsOf
 
     pub get costsOf: String = c.layout.costsOf

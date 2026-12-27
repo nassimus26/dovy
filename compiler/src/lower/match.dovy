@@ -103,12 +103,13 @@ extend FnLower {
             }
             let v = expr(args[0])
             let p = op(v, MTy.Ptr)
-            return Val.Op(compute(MTy.I64, Rvalue.Use(p)))
+            let named = l.isClass(t) and l.packageOfFile(l.funcFile(owner)) == "std.collections"
+            return Val.Op(self.identity(p, named))
         }
         if b == BI_IDENTITY {
             let v = expr(args[0])
             let p = op(v, MTy.Ptr)
-            let n = compute(MTy.I64, Rvalue.Use(p))
+            let n = self.identity(p, true)
             let out = temp(MTy.Agg(STRING_LAYOUT))
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.FmtHex)), [Operand.Addr(out), n]))
             return own(Val.Mem(out), STR)
