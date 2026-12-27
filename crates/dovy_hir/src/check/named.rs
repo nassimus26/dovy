@@ -674,7 +674,10 @@ impl BodyCk<'_> {
         names.truncate(3);
         let def = &self.cx.hir.named_facts[f.fact as usize];
         match names.len() {
-            0 => format!("no function gives `{}` yet: write one in the package that declares it, marked `@Gives`", def.name),
+            0 => format!(
+                "no function gives `{}` yet: write one in the package that declares it, marked `@Gives`",
+                def.name
+            ),
             1 => format!("{} gives it", names[0]),
             _ => format!("{} give it", names.join(", ")),
         }
@@ -804,7 +807,8 @@ impl BodyCk<'_> {
             Some(crate::collect::Source::Fun { node, .. }) => Some(node.clone()),
             _ => None,
         };
-        let paths = node.and_then(|n| crate::web::annotation_named(&n, "Load")).map(|a| strings(&a)).unwrap_or_default();
+        let paths =
+            node.and_then(|n| crate::web::annotation_named(&n, "Load")).map(|a| strings(&a)).unwrap_or_default();
         Some(loaded(fact, &paths, Known::Whole))
     }
 }

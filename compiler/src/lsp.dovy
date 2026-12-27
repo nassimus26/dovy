@@ -491,7 +491,7 @@ internal class Server(internal std: String, internal prelude: String) {
                 ("inlayHintProvider", jbool(true)),
                 ("callHierarchyProvider", jbool(true)),
                 ("typeHierarchyProvider", jbool(true)),
-                ("codeActionProvider", jobj([("codeActionKinds", jstrs(["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite"]))])),
+                ("codeActionProvider", jobj([("codeActionKinds", jstrs(["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.fixAll.dovy"]))])),
                 ("referencesProvider", jbool(true)),
                 ("documentHighlightProvider", jbool(true)),
                 ("documentSymbolProvider", jbool(true)),
@@ -1845,6 +1845,10 @@ internal class Server(internal std: String, internal prelude: String) {
         let problems = projects[pi].problems
         var out: List<JsonValue> = []
         for action in actionsAt(a, problems, fi, start, end) {
+            // What changes the whole file is asked for by its kind.
+            if only.isEmpty and action.kind.startsWith("source.") {
+                continue
+            }
             if only.count > 0 {
                 var fits = false
                 for k in only {

@@ -31,6 +31,10 @@ internal fun problemsOf(a: Analysis, checked: Checked): List<LspProblem> {
     for d in checked.warnings {
         addChecker(a, d, 2, &out)
     }
+    // What is true and may be wanted as it is: only shown here.
+    for d in checked.hints {
+        addChecker(a, d, 3, &out)
+    }
     var lints: List<LspProblem> = []
     unusedBindings(a, &lints)
     largeTuples(a, &lints)
@@ -64,10 +68,13 @@ fun addChecker(a: Analysis, d: Problem, severity: Int, out: inout List<LspProble
     }
     let p = LspProblem(d.file, d.start, end, d.message, if d.help == "" then null else d.help, severity)
     p.unnecessary = d.message.endsWith("is imported but never used") or d.message.startsWith("nothing from")
-    // The checker's whole-program lint of chapter 18.4: an open class
-    // without fields that no code constructs.
+    // The checker's lints of chapter 18.4 that read more than one file: an
+    // open class without fields that no code constructs, and a test whose
+    // answer is known.
     if d.message.endsWith("that is never constructed") {
         p.code = "open-class-could-be-trait"
+    } else if d.message.startsWith("known-condition: ") {
+        p.code = "known-condition"
     }
     out.add(p)
 }
@@ -80,7 +87,7 @@ fun lint(file: Int, s: Int, e: Int, message: String, help: String, severity: Int
 }
 
 // The node around `s..e` of `file`, or -1.
-fun nodeIn(a: Analysis, file: Int, s: Int, e: Int): Int {
+internal fun nodeIn(a: Analysis, file: Int, s: Int, e: Int): Int {
     let tree = a.files[file].tree
     if e > tree.text.byteCount or s < 0 {
         return -1
@@ -193,7 +200,7 @@ fun traitNamed(a: Analysis, name: String): Int {
     return -1
 }
 
-fun adtNamed(a: Analysis, name: String): Int {
+internal fun adtNamed(a: Analysis, name: String): Int {
     var i = 0
     while i < a.program.adts.count {
         if a.program.adts[i].name == name {
@@ -534,6 +541,7 @@ fun possibleCycles(a: Analysis, out: inout List<LspProblem>) {
 // refactorings that apply.
 internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: Int, e: Int): List<Action> {
     var out: List<Action> = []
+    var onKnown = false
     var i = 0
     while i < problems.count {
         let p = problems[i]
@@ -563,6 +571,16 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
         if code == "unused-binding" {
             let text = a.text(file, p.start, p.end)
             add(&out, "Rename to `_$text`", renameAll(a, file, p.start, "_$text"), false, i, "proven")
+        } else if code == "known-condition" {
+            let cleaned = withoutTests(a, file, [p])
+            if cleaned != null {
+                let what = if p.message.contains("this arm is never taken") then "arm" else "test"
+                // One known from a value written for a `let` is kept until
+                // someone chooses.
+                let fixClass = if cleaned.same and p.severity == 2 then "proven" else "compiles"
+                add(&out, "Remove this $what", cleaned.edits, true, i, fixClass)
+            }
+            onKnown = onKnown or p.severity == 2
         } else if code == "possible-cycle" {
             let tree = a.files[file].tree
             let field = ancestorOf(tree, nodeIn(a, file, p.start, p.end), [Kind.FIELD, Kind.BODY_FIELD])
@@ -589,6 +607,16 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
             }
         }
         i += 1
+    }
+    // All of them, where the cursor is on one, and for the whole file.
+    let tests = problems.filter { p -> p.file == file and p.severity == 2 and p.code == "known-condition" }
+    let cleaned = if tests.isEmpty then null else withoutTests(a, file, tests)
+    if cleaned != null {
+        let title = "Remove every useless test of this file"
+        if onKnown and tests.count > 1 {
+            out.add(Action(title, "quickfix", -1, cleaned.edits, false))
+        }
+        out.add(Action(title, "source.fixAll.dovy", -1, cleaned.edits, false))
     }
     for x in addType(a, file, s, e) {
         out.add(x)
@@ -634,7 +662,7 @@ fun between(text: String, open: String, close: String): String? {
 
 fun isBlank(text: String): Bool = text.trim() == ""
 
-fun lineStartOf(text: String, at: Int): Int {
+internal fun lineStartOf(text: String, at: Int): Int {
     var i = at
     while i > 0 and text.__byte(i - 1) != 10 {
         i -= 1

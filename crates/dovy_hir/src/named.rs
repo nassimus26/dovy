@@ -278,7 +278,8 @@ pub(crate) fn read(cx: &mut Cx) {
                 if matches!(params[i].1, Ty::Str | Ty::Error) {
                     depends.push(Depends::Path(i));
                 } else {
-                    let what = format!("`{name}` holds no name of a field: a fact depends on a parameter that is a `String`");
+                    let what =
+                        format!("`{name}` holds no name of a field: a fact depends on a parameter that is a `String`");
                     cx.error(file, n.text_range(), what, None);
                 }
                 continue;
@@ -351,7 +352,9 @@ pub(crate) fn in_type(cx: &mut Cx, file: usize, node: &SyntaxNode, ty: Ty, param
 /// A fact as `Tags`: loaded paths with the shorter ones.
 fn stated(cx: &Cx, named: Named) -> Tags {
     match named.args.as_slice() {
-        [Value::Text(p)] if cx.hir.loaded_fact == Some(named.fact) => loaded(named.fact, std::slice::from_ref(p), Known::Here),
+        [Value::Text(p)] if cx.hir.loaded_fact == Some(named.fact) => {
+            loaded(named.fact, std::slice::from_ref(p), Known::Here)
+        }
         _ => {
             let known = if cx.hir.loaded_fact == Some(named.fact) { Known::Here } else { Known::No };
             Tags { known, own: vec![named], ..Tags::default() }
@@ -437,7 +440,16 @@ fn constant(e: &SyntaxNode, params: &[String]) -> Option<Value> {
 /// The annotations beside which a parameter may name facts: they change
 /// neither what a function is called with nor who calls it.
 const BESIDE: &[&str] = &[
-    "Gives", "Deprecated", "Inline", "NoInline", "Cold", "NoAlloc", "NoFail", "NoSuspend", "Requires", "Unwrapped",
+    "Gives",
+    "Deprecated",
+    "Inline",
+    "NoInline",
+    "Cold",
+    "NoAlloc",
+    "NoFail",
+    "NoSuspend",
+    "Requires",
+    "Unwrapped",
     "Experimental",
 ];
 
@@ -453,7 +465,8 @@ pub(crate) fn note(cx: &mut Cx, id: FuncId, decl: &SyntaxNode, params: Vec<(usiz
         let own = ret.all().iter().any(|f| cx.hir.named_facts[f.fact as usize].pkg == pkg);
         if !own {
             let what = "`@Gives` is for a function whose result type names a fact that this package declares";
-            let help = "write the fact in the result type, `Order[Paid]`; only the package that declares a fact gives it";
+            let help =
+                "write the fact in the result type, `Order[Paid]`; only the package that declares a fact gives it";
             cx.error(file, a.text_range(), what, Some(help.into()));
         } else {
             cx.hir.givers.insert(id);
@@ -468,7 +481,10 @@ pub(crate) fn note(cx: &mut Cx, id: FuncId, decl: &SyntaxNode, params: Vec<(usiz
         }
         let other = written.iter().find(|a| !BESIDE.contains(&named(a).as_str()));
         if let (Some(a), Some(fact)) = (other, shown(cx, &tags)) {
-            let what = format!("`@{}` stands on a function that needs `{fact}`, which its callers are not asked for yet", named(a));
+            let what = format!(
+                "`@{}` stands on a function that needs `{fact}`, which its callers are not asked for yet",
+                named(a)
+            );
             let help = "take the plain type here, and call a function that needs the fact once the value has it";
             cx.error(file, a.text_range(), what, Some(help.into()));
         }

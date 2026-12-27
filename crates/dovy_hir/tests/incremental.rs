@@ -283,19 +283,20 @@ fn editing_a_body_checks_that_body_alone() {
 
 #[test]
 fn a_changed_signature_checks_only_the_bodies_that_name_it() {
-    let before = "fun scale(x: Int): Int = x * 3\n\nfun other(x: Int): Int = x + 1\n\nfun user(): Int = scale(2)\n\nfun main() {\n    print(user() + other(1))\n}\n";
+    let before = "fun scale(x: Int): Int = x * 3\n\nfun other(x: Int): Int = x + 1\n\nfun user(): Bool = scale(2) == [6].count\n\nfun main() {\n    print(user())\n    print(other(1))\n}\n";
     let mut s = Session::new();
     let (_, diags) = s.check(&[before]);
     assert!(diags.is_empty(), "{diags:?}");
     // `scale` takes and gives a `Float` now: `scale` and `user`, which
-    // names it, are checked again; `other` and `main` are reused.
+    // names it, are checked again; `other` and `main` are reused, as
+    // nothing is known of the `Bool` that `user` gives.
     let changed = before.replace("fun scale(x: Int): Int = x * 3", "fun scale(x: Float): Float = x * 3.0");
     let (_, diags) = s.check(&[&changed]);
     let st = s.stats();
     assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
     assert_eq!(st.checked, 2 + afresh(), "{st:?}");
     assert!(st.reused >= 2, "{st:?}");
-    assert!(!diags.is_empty(), "`scale(2)` gives a Float to an Int");
+    assert!(!diags.is_empty(), "`scale(2)` is a Float, compared with an Int");
     let (_, scratch) = s.check_from_scratch(&[&changed]);
     assert_eq!(diags.len(), scratch.len());
     // A nullable type changes the shape of the free function's header:

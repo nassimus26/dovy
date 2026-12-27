@@ -324,6 +324,8 @@ pub class Program {
     pub var problems: List<Problem> = []
     // What is allowed but likely a mistake, in the order found.
     pub var warnings: List<Problem> = []
+    // What only an editor shows: true, and maybe wanted as it is.
+    pub var hints: List<Problem> = []
     // The declarations the compiler wrote itself, parsed.
     pub var generated: List<Tree> = []
     // The `@Kernel` function (27.7) whose code each `__kernelPtx_name`

@@ -50,8 +50,7 @@ More (report.dovy:20)
   no cost
 $ dovy check report.dovy --costs plain
 plain (report.dovy:88)
-  88  fun plain(a: Int): Int = a + 1  check always: that the result fits `Int`
-  total: 1 check always; nothing in a loop
+  no cost
 $ dovy check report.dovy --costs trims
 trims (report.dovy:97)
    98  var data = [1, 2, 3]  allocation always: a list
@@ -160,6 +159,9 @@ early (report.dovy:180)
   181  let a = asked(n)?  check if `?` ends the function: `early` ensures `n >= 0`
   182  return Ok(a)       check always: `early` ensures `n >= 0`
   total: 1 check always, 1 check if; nothing in a loop
+$ dovy check report.dovy --costs below
+below (report.dovy:185)
+  no cost
 $ dovy check report.dovy --costs nope
 no function with a body is called `nope`
 $ dovy check report.dovy --costs append --counts
