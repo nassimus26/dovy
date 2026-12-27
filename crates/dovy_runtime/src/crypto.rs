@@ -50,9 +50,10 @@ pub fn owns(op: i64) -> bool {
 
 /// Whether `op` takes bytes from the system's random source, so that a
 /// recorded run (33.4) keeps its result: the others compute theirs from
-/// their arguments alone.
+/// their arguments alone. A signature may (ECDSA, RSA-PSS and ML-DSA draw
+/// a value for each), and so does the padding of an encryption (OAEP).
 pub fn draws(op: i64) -> bool {
-    matches!(op, RANDOM | X25519_KEYPAIR | ED25519_KEYPAIR | ENCAPSULATE)
+    matches!(op, RANDOM | X25519_KEYPAIR | ED25519_KEYPAIR | ENCAPSULATE | SIGN | ENCRYPT)
 }
 
 /// The fields of `b`. They borrow the job's input, which lives until the

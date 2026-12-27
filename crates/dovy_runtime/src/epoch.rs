@@ -192,7 +192,9 @@ pub unsafe extern "C" fn dovy_rt_word_release(w: i64) {
 /// Which stripe of a striped counter this thread adds to.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_stripe() -> i64 {
-    slot() as i64
+    // Which stripe an `add` went to decides whether a sum read meanwhile
+    // holds it: an input of a recorded run.
+    if record::on() { record::stripe(slot() as i64) } else { slot() as i64 }
 }
 
 /// Enter an operation: blocks retired from now on are not freed until it

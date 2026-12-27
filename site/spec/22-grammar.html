@@ -224,7 +224,7 @@ Assert        = "assert" Expr [ "," Expr ] ;</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Expr          = OrExpr ;
 OrExpr        = AndExpr { "or" AndExpr } ;
 AndExpr       = NotExpr { "and" NotExpr } ;
-NotExpr       = [ "not" ] Equality ;
+NotExpr       = "not" NotExpr | Equality ;
 Equality      = Comparison [ ( "==" | "!=" | "===" | "!==" ) Comparison ] ;
 Comparison    = RangeExpr [ ( "&lt;" | "&lt;=" | "&gt;" | "&gt;=" | "in" | "not" "in" ) RangeExpr
                           | ( "is" | "is" "not" ) Pattern ] ;
