@@ -55,6 +55,17 @@ fun fields(u: User): String {
 
 fun next(s: String, i: Int): Int = if i < s.byteCount then i + 1 else 0
 
+// The bytes of two strings put together are those of both.
+fun joined(a: Name, b: Name): String {
+    var both = a + b
+    if both.byteCount <= 4 {
+        let short: Name = both
+        both += "!"
+        return hello(both) + hello(short)
+    }
+    return both
+}
+
 fun main() {
     for s in ["", "a", "ab", "é", "éé", "héllo", "€€"] {
         print("$s: ${greet(s)}, ${s as? Name}, ${s is Code}, ${changed(s)}")
@@ -66,5 +77,7 @@ fun main() {
     attempt("as Text") { "${first(some("") as Text)}" }
     print(hello("é\u{20AC}"))
     print(fields(User("Ada", 1)))
+    print(joined("é", "a"))
+    print(joined("é", "abc"))
     print(next("abc", 1))
 }

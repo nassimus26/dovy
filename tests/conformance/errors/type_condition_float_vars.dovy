@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Changes of variables that never keep a condition on a float or on the
+// length of a string.
+
+type Prob = f64 where it >= 0.0 and it <= 1.0
+type Name = String where it.byteCount >= 1 and it.byteCount <= 8
+
+fun half(x: inout f64) {
+    x = x / 2.0
+}
+
+fun low(x: inout f64)
+    ensures x < old(x)
+{
+    x = 0.0
+}
+
+fun raised(x: inout f64)
+    ensures x >= 1.0
+{
+    x = 0.5
+}
+
+fun main() {
+    var p: Prob = 0.5
+    p = 1.5
+    half(&p)
+    var s: Name = "abc"
+    s = ""
+    s = "\u{20AC}\u{20AC}\u{20AC}"
+    print("$p $s")
+}

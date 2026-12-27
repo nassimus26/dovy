@@ -15,7 +15,7 @@ fun text(s: String): Int requires s.count > 0 = 1
 
 fun list(xs: List<Int>): Int requires xs > 0 = 1
 
-fun float(x: f64): f64 requires x > 0 = x
+fun float(x: f64): f64 requires x + 1.0 > 0.0 = x
 
 fun early(a: Int): Int requires result > a = a + 1
 

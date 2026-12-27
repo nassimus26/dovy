@@ -250,3 +250,21 @@
 + pub fun f(n: Int): Int requires n % 4 == 0 = n
 = not decided json/f: what it requires changed from `n % 2 == 0` to `n % 4 == 0`
 =     whether every call it accepted is still accepted is not decided
+
+# the length of a string
+- pub fun f(s: String): String requires s.byteCount >= 1 = s
++ pub fun f(s: String): String requires not s.isEmpty = s
+= compatible json/f: what it requires changed from `s.byteCount >= 1` to `not s.isEmpty`
+=     every call it accepted is still accepted
+
+# a longer string
+- pub fun f(s: String): String requires s.byteCount >= 1 = s
++ pub fun f(s: String): String requires s.byteCount >= 2 = s
+= breaking json/f: what it requires changed from `s.byteCount >= 1` to `s.byteCount >= 2`
+=     a call with `s.byteCount` = 1 was accepted and is now refused
+
+# a float
+- pub fun f(x: f64): f64 requires x >= 0.0 = x
++ pub fun f(x: f64): f64 requires x >= 1.0 = x
+= not decided json/f: what it requires changed from `x >= 0.0` to `x >= 1.0`
+=     whether every call it accepted is still accepted is not decided

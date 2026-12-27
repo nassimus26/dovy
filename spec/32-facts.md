@@ -36,6 +36,7 @@ What makes a place is a stable observation: two reads of it give the same answer
 |---|---|
 | Integer comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=`, `x in a..b`, `x in a..<b`, between sums of places and integer constants |
 | Integer arithmetic | `+`, `-`, unary `-`, `*` by an integer constant, `/` and `%` by a positive integer constant |
+| Length of a string | `s.byteCount`, an integer like a `count`: the bytes of its UTF-8, not its characters |
 | Emptiness | `xs.isEmpty` and `xs.isNotEmpty`, read as `xs.count == 0` and `xs.count > 0`, or `byteCount` for a `String` |
 | Float bounds | A float place compared with a float constant: `0.0 <= it and it <= 1.0`. No arithmetic on floats |
 | Null and type | `x == null`, `x != null`, `x is T`, `x is not T` |
@@ -126,8 +127,9 @@ A fact is in force from the point that establishes it to the end of the scope of
 | Source | Facts |
 |---|---|
 | A type | A value's declared type gives the type's condition, the range of its integer type, and `count >= 0` |
-| A constant | Its value. A list literal has its count: `["Ada"]` has `count == 1`. An `Array<T, N>` has `count == N` |
+| A constant | Its value. A list literal has its count: `["Ada"]` has `count == 1`. A string literal has its bytes: `"é"` has `byteCount == 2`. An `Array<T, N>` has `count == N` |
 | `let y = e`, with `e` built from the arithmetic of 32.1 | `y == e`, for as long as the places of `e` are unchanged. `let b = a` gives `b` every fact of `a` |
+| `a + b` of two strings | `byteCount == a.byteCount + b.byteCount` |
 | `x = e` on a `var` | `x == e`, when `e` does not name `x` |
 | `if c { A } else { B }`, `if c then a else b` | `c` in `A`, `not c` in `B`. After an `if` whose branch never completes (`return`, `break`, `continue`, `fail`), the other branch's fact |
 | `a and b`, `a or b` | `b` is checked knowing `a`, or knowing `not a` |
@@ -331,7 +333,8 @@ Whether a condition is proved does not depend on the compiler, the machine or th
 7. **A goal is proved by contradiction.** The negation of the goal is added to the facts collected. A contradiction is looked for, and proves the goal. Then the places are eliminated one at a time, the highest number first (Fourier and Motzkin's method): two inequalities with coefficients `a` and `-b` of the place are multiplied by `b/g` and `a/g`, `g` their greatest common divisor, and added. After each elimination the inequalities are put in normal form again; a contradiction is looked for, and proves the goal even when the step passed a limit; then the limits are tested.
 8. **Cases.** `or` is split left to right, depth first, in the facts and in the negated goal alike; every case must be proved. The cases counted are the leaves of that split, those closed by an immediate contradiction included.
 9. **Limits.** A query uses at most 12 places and 8 cases, and holds at most 64 inequalities at any step, counted in normal form. More than 8 cases in the negated goal alone, or more than 64 inequalities after an elimination, is "not proved", and the listing names the limit. The limits are tested at the points named here and nowhere else, so both compilers stop at the same step.
-10. **Other conditions** are proved by lookup: a null, type, enum-case, flag, float-bound or opaque condition is proved when it is a fact, or follows from one fact of the same place (a `Circle` is a `Shape`, `x <= 0.5` gives `x <= 1.0`).
+10. **Other conditions** are proved by lookup: a null, type, enum-case, flag or opaque condition is proved when it is a fact, or follows from one fact of the same place (a `Circle` is a `Shape`).
+11. **Float bounds** are proved as integers. The values of a float type have an order: minus infinity, the negative numbers, zero (`-0.0` and `0.0` are one value), the positive numbers, infinity. The *rank* of a value is its position, counted from zero, so `x < c` says exactly `rank(x) <= rank(c) - 1`, and nothing is rounded but the constant, to the type of `x`. A float is two places, numbered one after the other: its rank from above, which `<` and `<=` are about, and its rank from below, which `>` and `>=` are about. The one fact of the type is that the second is at most the first. For a number the two are equal; NaN, which meets no bound, is above every rank in the first and below every rank in the second. So a test that is false for NaN never proves anything of it, `x < 0.0 or x >= 0.0` is not certain, and `x > 0.0 and x < 0.0` cannot be. A float counts as two of the 12 places.
 
 In short, for one `and` part `g` of a goal:
 

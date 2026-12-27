@@ -956,6 +956,9 @@ impl Flow<'_, '_> {
             ExprKind::Binary(op, a, b) => {
                 let mut v = self.values(&[a, b]);
                 let (b, a) = (v.pop()?, v.pop()?);
+                if ty == Ty::Str {
+                    return Self::joined(op, a, b);
+                }
                 if !matches!(ty, Ty::Int(_)) {
                     return None;
                 }
@@ -1306,10 +1309,19 @@ impl Flow<'_, '_> {
                 let ty = self.ck.ty(target);
                 let mut v = self.values(&[target, value]);
                 let (b, a) = (v.pop().flatten(), v.pop().flatten());
-                let v = if matches!(ty, Ty::Int(_)) { self.arithmetic(target, op, a, b, ty) } else { None };
+                let v = match ty {
+                    Ty::Int(_) => self.arithmetic(target, op, a, b, ty),
+                    Ty::Str => Self::joined(op, a, b),
+                    _ => None,
+                };
                 self.stored(target, v);
             }
         }
+    }
+
+    /// The bytes of two strings put together are those of both.
+    fn joined(op: BinOp, a: Option<Linear>, b: Option<Linear>) -> Option<Linear> {
+        if op == BinOp::Add { a?.plus(&b?) } else { None }
     }
 
     fn stored(&mut self, target: ExprId, v: Option<Linear>) {

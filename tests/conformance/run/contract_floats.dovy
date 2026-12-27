@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Clauses on floats and on the length of strings (32.6): a float is
 // compared with constants, NaN meets no bound, and a string is known by
 // its `byteCount`.
@@ -104,7 +107,7 @@ fun main() {
     if name.byteCount <= 10 {
         print("[${pad(name, 10)}]")
     }
-    let long = name + name
+    let long = (name + name).replace("x", "")
     refused { pad(long, 3) }
     refused { initial(long.replace("\u{20AC}uro", "")) }
     print(Meter(0.5).shown(2.0))

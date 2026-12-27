@@ -1401,6 +1401,10 @@ class FactFlow(ck: BodyCk) {
     // What `a op b` gives, written at `e`, and whether it is proved not to
     // fail.
     fun arithmetic(e: Int, op: Int, a: Linear?, b: Linear?, t: Type): Linear? {
+        // The bytes of two strings put together are those of both.
+        if t == STR and op == B_ADD {
+            return (a ?? return null).plus(b ?? return null)
+        }
         if t.kind != TypeKind.Int {
             return null
         }
