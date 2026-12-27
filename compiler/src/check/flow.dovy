@@ -1512,7 +1512,7 @@ class FactFlow(ck: BodyCk) {
         let params = ck.ownParams()
         return places.map { p ->
             let l = p.key.local
-            let isWhole = p.key.kind == K_LOCAL or p.key.kind == K_COUNT
+            let isWhole = (p.key.kind == K_LOCAL or p.key.kind == K_COUNT) and p.key.path.isEmpty
             var at = -1
             if isWhole and not body.locals[l].mutable {
                 for i in 0..<params.count {
