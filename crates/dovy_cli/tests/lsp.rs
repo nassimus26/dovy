@@ -463,6 +463,87 @@ fun main() {
 }
 "#;
 
+/// A project whose own annotation has the name of a standard one, `@Cold`.
+const MARKS: &str = r#"/// Counts the calls, up to `level`.
+pub annotation Cold(level: Int = 1)
+    on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+pub annotation Chilly = [Cold(3)]
+"#;
+
+const SHADOWING: &str = r#"import marks.{Cold, Chilly}
+
+@Cold(2)
+fun ice(): Int = 1
+
+@Chilly
+fun snow(): Int = 2
+
+@Inline
+fun rain(): Int = 3
+
+fun main() {
+    print(ice() + snow() + rain())
+}
+"#;
+
+const SHADOWING_TEST: &str = r#"import marks.{Cold}
+
+test "without it" {
+    disabling(Cold) {
+        assert ice() == 1
+    }
+}
+"#;
+
+#[test]
+fn an_annotation_is_followed_to_its_own_declaration() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::create_dir(root.join("src/marks")).unwrap();
+    std::fs::write(root.join("src/marks/marks.dovy"), MARKS).unwrap();
+    std::fs::write(root.join("src/main_test.dovy"), SHADOWING_TEST).unwrap();
+    std::fs::write(&main, SHADOWING).unwrap();
+    let doc = uri(&main);
+    let marks = uri(&root.join("src/marks/marks.dovy"));
+    let test = uri(&root.join("src/main_test.dovy"));
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": SHADOWING } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new(), "the program checks");
+    let mut hover = |needle: &str| {
+        let h = c.request(
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": doc }, "position": at(SHADOWING, needle, 0, 1) }),
+        );
+        h["contents"]["value"].as_str().unwrap_or_default().to_string()
+    };
+    // The program's own, not the standard one of the same name.
+    let own = "```dovy\nannotation Cold(level: Int = 1) on Function\n```\n\nCounts the calls, up to `level`.\n\nIn place of the standard `@Cold`.";
+    assert_eq!(hover("Cold(2)"), own);
+    assert_eq!(hover("Cold, Chilly"), own, "in the import");
+    assert_eq!(hover("Chilly\nfun"), "```dovy\nannotation Chilly = [Cold(3)]\n```");
+    assert!(hover("Inline").starts_with("```dovy\nannotation Inline"));
+    let place = json!({ "textDocument": { "uri": doc }, "position": at(SHADOWING, "Cold(2)", 0, 1) });
+    let found = c.request("textDocument/definition", place.clone());
+    assert_eq!(found["uri"], marks, "{found}");
+    assert_eq!(found["range"]["start"], at(MARKS, "Cold(level", 0, 0), "{found}");
+    // Renamed where it is declared, listed, imported, used and turned off.
+    let mut rename = place;
+    rename["newName"] = json!("Frozen");
+    let edits = c.request("textDocument/rename", rename);
+    let count = |uri: &str| edits["changes"][uri].as_array().map_or(0, Vec::len);
+    assert_eq!((count(&marks), count(&doc), count(&test)), (2, 2, 2), "{edits}");
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
 #[test]
 fn a_function_shows_the_annotations_that_wrap_it() {
     let (_dir, root) = project();

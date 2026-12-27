@@ -1480,6 +1480,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         namesOf(file).items["@$name"] = Item(ANNOTATION, program.annotationDefs.count - 1)
         let ann = program.annotationDefs.count - 1
         def.file = file
+        def.start = tree.starts[at]
+        def.end = tree.ends[at]
         if parts >= 0 {
             var listed: List<Int> = []
             for a in tree.nodes(parts) {

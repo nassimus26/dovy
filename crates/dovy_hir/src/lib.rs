@@ -475,6 +475,9 @@ pub struct Hir {
     pub parks_locked: Vec<FuncId>,
     /// Declared annotations, the prelude's built-ins included (chapter 13.3).
     pub annotation_defs: Vec<AnnotationDef>,
+    /// Where the name of an annotation is written, and the one it names:
+    /// what an editor follows. A place read twice is listed twice.
+    pub annotation_names: Vec<(Span, AnnId)>,
     /// Every annotation written, in source order (chapter 13.1).
     pub annotations: Vec<AnnotationUse>,
     /// The traits each type asks for with `@Derive` (chapter 13.7).

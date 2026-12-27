@@ -2080,7 +2080,10 @@ that compares their dumps.
      sleeps) fails with the message about turns: neither is in the list of
      `wasi.rs`. The same crate serves the boards: `host.rs` and `board.rs`
      must offer the same functions (`SLEEPS`, `sleep_until`, `alarm`); no
-     thumb target is installed on the Mac, so CI alone builds that one. Left: typed bindings, `import js`,
+     thumb target is installed on the Mac, so CI alone builds that one. A text
+     field of the page holds the program's text and caret (`told`, `sync`
+     in `host.js`, `fieldState` in `web.dovy`): iOS's accents delete and
+     type again, so emptying it loses letters. Left: typed bindings, `import js`,
      components, taking turns on WASI, traces, C libraries, workers.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
@@ -3840,7 +3843,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 91% on 27 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. When
@@ -3854,7 +3857,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 82% on 27 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 85% on 27 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3883,6 +3886,10 @@ that compares their dumps.
    `if __annotationSwapped(...)` around the levels they name, and the
    choice is a context key of the prelude (`__annotationSwaps`). Test:
    the projects of `tests/swaps/`, run by `selfhost_test`.
+   Annotations in the editor: the checker keeps where each name is written
+   and what it means (`Hir.annotation_names` / `Program.annotationNames`,
+   filled by `named_at` / `namedAt`); a new place that reads an
+   annotation's name must call it.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`
@@ -5416,7 +5423,11 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
   the unchecked loads of `std/tensor` and `std/ml`.
 
-Embedded (23.8), row at 88%: `crates/dovy_cli/src/board.rs` (chips and the
+Embedded (23.8), row at 91%. Where a program's blocks come from:
+`crates/dovy_runtime_web/src/blocks.rs` (`@Allocate` and `@Deallocate`, or
+`pools` of dovy.toml). `dovy_cli`'s `board.rs` links it in with `--wrap` only
+for a program that has either; the runtime allocates objects through
+`blocks::`, and stacks and its own records through `heap::`. Files: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
 console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
 `rustup target add thumbv7em-none-eabi` (and `thumbv6m-none-eabi`,

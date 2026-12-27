@@ -1,6 +1,6 @@
 # Training
 
-How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU today.
+How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU; training also runs on Apple GPUs through Metal, mixed precision included.
 
 ## Loading data
 

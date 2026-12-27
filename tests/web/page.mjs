@@ -124,6 +124,27 @@ try {
   await until(`document.activeElement.tagName === "INPUT"`);
   await send("Input.insertText", { text: "Zoé" });
   await until(`${text}.includes("Hello, Zoé!")`);
+  // The field shows the program's text. A keyboard edits what is there: an
+  // accent on the last letter, a word it corrects; then letters faster than
+  // the program answers, and Backspace.
+  const value = `document.activeElement.value`;
+  await until(`${value} === "Zoé"`);
+  const replace = (from, to, s) => js(`(() => { const i = document.activeElement;
+    i.setRangeText(${JSON.stringify(s)}, ${from}, ${to}, "end");
+    i.dispatchEvent(new InputEvent("input", { inputType: "insertReplacementText", bubbles: true })); })()`);
+  await replace(2, 3, "ë");
+  await until(`${text}.includes("Hello, Zoë!")`);
+  await js(`(() => { const i = document.activeElement;
+    for (const c of "abba") { i.setRangeText(c, i.selectionStart, i.selectionEnd, "end");
+      i.dispatchEvent(new InputEvent("input", { data: c, inputType: "insertText", bubbles: true })); } })()`);
+  await until(`${text}.includes("Hello, Zoëabba!") && ${value} === "Zoëabba"`);
+  for (const type of ["keyDown", "keyUp"])
+    await send("Input.dispatchKeyEvent", { type, key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+  await until(`${text}.includes("Hello, Zoëabb!") && ${value} === "Zoëabb"`);
+  // A composition, shown and then kept.
+  await send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+  await send("Input.insertText", { text: "日" });
+  await until(`${text}.includes("Hello, Zoëabb日!") && ${value} === "Zoëabb日"`);
   console.log("used yes");
   if (!query.includes("nopark")) {
     // The handler waits in the middle of a call; the click made meanwhile
