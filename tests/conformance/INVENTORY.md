@@ -343,22 +343,22 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.9 Performance and size targets | none |
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_fast.dovy, run/script_full.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
-| 32.1 Conditions | run/contract_exact.dovy, run/field_facts.dovy, run/opaque_measured.dovy, run/type_condition_floats.dovy, run/type_condition_strings.dovy, errors/contract_clause.dovy, errors/contract_floats.dovy, errors/type_condition_floats.dovy |
-| 32.2 Types with a condition | run/contract_counts.dovy, run/opaque_variables.dovy, run/type_condition_arm_ends.dovy, run/type_condition_arms_whole.dovy, run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_float_vars.dovy, run/type_condition_generic_test.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_condition_var.dovy, run/type_conditions.dovy, errors/opaque_variables.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_places.dovy, errors/type_condition_reflection.dovy, errors/type_condition_tests.dovy, errors/type_condition_var.dovy, errors/type_conditions.dovy |
+| 32.1 Conditions | run/contract_exact.dovy, run/field_facts.dovy, run/opaque_measured.dovy, run/type_condition_field_floats.dovy, run/type_condition_floats.dovy, run/type_condition_strings.dovy, errors/contract_clause.dovy, errors/contract_floats.dovy, errors/type_condition_floats.dovy |
+| 32.2 Types with a condition | run/contract_condition_fields.dovy, run/contract_counts.dovy, run/opaque_fields.dovy, run/opaque_variables.dovy, run/type_condition_arm_ends.dovy, run/type_condition_arms_whole.dovy, run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_field_floats.dovy, run/type_condition_fields.dovy, run/type_condition_float_vars.dovy, run/type_condition_generic_test.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_condition_var.dovy, run/type_conditions.dovy, errors/opaque_fields.dovy, errors/opaque_variables.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_fields.dovy, errors/type_condition_places.dovy, errors/type_condition_reflection.dovy, errors/type_condition_tests.dovy, errors/type_condition_var.dovy, errors/type_conditions.dovy |
 | 32.3 Where facts come from | run/contract_divided.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_loops.dovy, run/type_condition_select.dovy, run/type_condition_sums.dovy, errors/type_condition_exits.dovy |
 | 32.4 Loops | none |
-| 32.5 When a fact is lost | run/field_facts.dovy, run/type_condition_loops.dovy, errors/opaque_clause.dovy |
-| 32.6 Across functions: `requires` and `ensures` | run/contract_callers.dovy, run/contract_counts.dovy, run/contract_divided.dovy, run/contract_field_floats.dovy, run/contract_fields.dovy, run/contract_fields_apart.dovy, run/contract_fields_predicates.dovy, run/contract_fields_traits.dovy, run/contract_floats.dovy, run/contract_held.dovy, run/contract_inferred.dovy, run/contract_lambda.dovy, run/contract_methods.dovy, run/contract_old.dovy, run/contract_places.dovy, run/contract_requires.dovy, run/contract_std.dovy, run/contract_std_fields.dovy, run/opaque_methods.dovy, run/type_condition_float_callers.dovy, run/type_condition_float_vars.dovy, errors/contract_clause.dovy, errors/contract_fields.dovy, errors/contract_fields_predicates.dovy, errors/contract_fields_traits.dovy, errors/contract_floats.dovy, errors/contract_methods.dovy, errors/contract_never.dovy, errors/contract_old.dovy |
-| 32.7 Opaque conditions | run/contract_fields_predicates.dovy, run/opaque_contracts.dovy, run/opaque_measured.dovy, run/opaque_methods.dovy, run/opaque_types.dovy, run/opaque_variables.dovy, errors/contract_fields_predicates.dovy, errors/opaque_clause.dovy, errors/opaque_pure.dovy, errors/opaque_requires.dovy, errors/opaque_types.dovy, errors/opaque_variables.dovy |
+| 32.5 When a fact is lost | run/field_facts.dovy, run/type_condition_field_floats.dovy, run/type_condition_loops.dovy, errors/opaque_clause.dovy |
+| 32.6 Across functions: `requires` and `ensures` | run/contract_callers.dovy, run/contract_condition_fields.dovy, run/contract_counts.dovy, run/contract_divided.dovy, run/contract_field_floats.dovy, run/contract_fields.dovy, run/contract_fields_apart.dovy, run/contract_fields_predicates.dovy, run/contract_fields_traits.dovy, run/contract_floats.dovy, run/contract_held.dovy, run/contract_inferred.dovy, run/contract_lambda.dovy, run/contract_methods.dovy, run/contract_old.dovy, run/contract_places.dovy, run/contract_requires.dovy, run/contract_std.dovy, run/contract_std_fields.dovy, run/opaque_methods.dovy, run/type_condition_float_callers.dovy, run/type_condition_float_vars.dovy, errors/contract_clause.dovy, errors/contract_fields.dovy, errors/contract_fields_predicates.dovy, errors/contract_fields_traits.dovy, errors/contract_floats.dovy, errors/contract_methods.dovy, errors/contract_never.dovy, errors/contract_old.dovy |
+| 32.7 Opaque conditions | run/contract_fields_predicates.dovy, run/opaque_contracts.dovy, run/opaque_fields.dovy, run/opaque_measured.dovy, run/opaque_methods.dovy, run/opaque_types.dovy, run/opaque_variables.dovy, errors/contract_fields_predicates.dovy, errors/opaque_clause.dovy, errors/opaque_fields.dovy, errors/opaque_pure.dovy, errors/opaque_requires.dovy, errors/opaque_types.dovy, errors/opaque_variables.dovy |
 | 32.8 When a condition is not proved | run/facts_dead_arm.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/contract_never.dovy, errors/type_condition_sums.dovy |
 | 32.9 What is proved | run/type_condition_sums.dovy |
-| 32.10 Using proofs | run/proved_checks.dovy, run/proved_indexes.dovy |
+| 32.10 Using proofs | run/proved_checks.dovy, run/proved_indexes.dovy, run/settled_tests.dovy |
 | 32.11 Generics, `inout`, shared classes, kernels | none |
 | 32.12 The listing | none |
 | 32.13 Messages | none |
 | 32.14 A sort, stated completely | none |
 | 32.15 What was left out on purpose | none |
-| 32.16 What is built | errors/type_condition_callers.dovy, errors/type_condition_places.dovy |
+| 32.16 What is built | errors/type_condition_callers.dovy, errors/type_condition_fields.dovy, errors/type_condition_places.dovy |
 | 32.17 What it costs to compile | none |
 | 32.18 Compared with other languages | none |
 | 33.1 Costs made visible | run/collection_copy.dovy, run/no_copy.dovy, errors/no_copy.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-192 of 379 sections named; 175 programs name no section.
+192 of 379 sections named; 176 programs name no section.
