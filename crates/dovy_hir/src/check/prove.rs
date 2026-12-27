@@ -222,14 +222,6 @@ impl Form {
         }
     }
 
-    /// Whether it names one of `places`.
-    fn reaches(&self, places: &[usize]) -> bool {
-        match self {
-            Form::One(i) => i.terms.iter().any(|t| places.contains(&t.0)),
-            Form::All(parts) | Form::Any(parts) => parts.iter().any(|p| p.reaches(places)),
-        }
-    }
-
     fn in_bounds(&self) -> bool {
         match self {
             Form::One(i) => i.in_bounds(),
@@ -397,7 +389,7 @@ fn places_of(lines: &[&Ineq], known: &[usize]) -> Vec<usize> {
 /// its goal: those that name a place of it, then those that name a place
 /// of these, and so on. The first that passes a limit is left out with all
 /// after it. An error is the limit the contrary passes on its own.
-fn collect(against: &Form, facts: &[Rc<Fact>]) -> Result<Vec<usize>, &'static str> {
+fn collect(against: &Form, facts: &Facts) -> Result<Vec<usize>, &'static str> {
     let own = against.lines();
     let mut cases = against.cases();
     let mut places = places_of(&own, &[]);
@@ -412,16 +404,17 @@ fn collect(against: &Form, facts: &[Rc<Fact>]) -> Result<Vec<usize>, &'static st
         return Err("inequalities");
     }
     let mut taken = Vec::new();
+    // The facts of the places reached before were all taken.
+    let mut reached = 0;
     loop {
-        let reach = places.clone();
+        let next = facts.list.naming(&places[reached..]);
+        reached = places.len();
         let before = taken.len();
-        for (k, f) in facts.iter().enumerate() {
+        for k in next {
             if taken.contains(&k) {
                 continue;
             }
-            if !f.reaches(&reach) {
-                continue;
-            }
+            let f = &facts.list[k];
             let own = f.lines();
             let more = places_of(&own, &places);
             let split = cases * f.cases();
@@ -447,6 +440,14 @@ pub(crate) struct Fact {
 }
 
 impl Form {
+    /// A place it names, if it names any.
+    fn a_place(&self) -> Option<usize> {
+        match self {
+            Form::One(i) => i.terms.last().map(|t| t.0),
+            Form::All(parts) | Form::Any(parts) => parts.iter().find_map(Form::a_place),
+        }
+    }
+
     /// The same said of `to` where this names `from`.
     pub(crate) fn renamed(&self, from: usize, to: usize) -> Form {
         let all = |parts: &[Form]| parts.iter().map(|p| p.renamed(from, to)).collect();
@@ -478,9 +479,117 @@ impl std::ops::Deref for Fact {
 /// with the smaller constant.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
-    pub list: Vec<Rc<Fact>>,
+    pub list: FactList,
     /// Where the facts recorded next are established.
     pub now: u32,
+}
+
+/// Facts, and those that name each place, so that a query reads those
+/// alone. It is flat, since every branch copies it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FactList {
+    all: Vec<Rc<Fact>>,
+    /// The last entry of each place, counted from 1, or 0.
+    last: Vec<u32>,
+    /// A place, the position of a fact that names it, and the entry before
+    /// it of the same place. They are in the order of the facts.
+    entries: Vec<(u32, u32, u32)>,
+}
+
+impl std::ops::Deref for FactList {
+    type Target = [Rc<Fact>];
+
+    fn deref(&self) -> &[Rc<Fact>] {
+        &self.all
+    }
+}
+
+impl FromIterator<Rc<Fact>> for FactList {
+    fn from_iter<I: IntoIterator<Item = Rc<Fact>>>(facts: I) -> FactList {
+        let mut out = FactList::default();
+        facts.into_iter().for_each(|f| out.push(f));
+        out
+    }
+}
+
+impl IntoIterator for FactList {
+    type Item = Rc<Fact>;
+    type IntoIter = std::vec::IntoIter<Rc<Fact>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.all.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a FactList {
+    type Item = &'a Rc<Fact>;
+    type IntoIter = std::slice::Iter<'a, Rc<Fact>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.all.iter()
+    }
+}
+
+impl FactList {
+    fn push(&mut self, f: Rc<Fact>) {
+        for p in f.places() {
+            if self.last.len() <= p {
+                self.last.resize(p + 1, 0);
+            }
+            self.entries.push((p as u32, self.all.len() as u32, self.last[p]));
+            self.last[p] = self.entries.len() as u32;
+        }
+        self.all.push(f);
+    }
+
+    pub(crate) fn retain(&mut self, kept: impl FnMut(&Rc<Fact>) -> bool) {
+        self.all.retain(kept);
+        *self = std::mem::take(&mut self.all).into_iter().collect();
+    }
+
+    /// Drops the facts at `gone`, which is in order. Those before the first
+    /// keep their entries.
+    fn drop_at(&mut self, gone: &[usize]) {
+        let Some(&first) = gone.first() else { return };
+        while let Some(&(p, fact, before)) = self.entries.last()
+            && fact as usize >= first
+        {
+            self.last[p as usize] = before;
+            self.entries.pop();
+        }
+        for (n, f) in self.all.split_off(first).into_iter().enumerate() {
+            if gone.binary_search(&(first + n)).is_err() {
+                self.push(f);
+            }
+        }
+    }
+
+    /// The positions of the facts that name `place`, the last one first.
+    fn of(&self, place: usize) -> impl Iterator<Item = usize> {
+        let mut at = self.last.get(place).copied().unwrap_or(0);
+        std::iter::from_fn(move || {
+            let (_, fact, before) = *self.entries.get((at as usize).checked_sub(1)?)?;
+            at = before;
+            Some(fact as usize)
+        })
+    }
+
+    /// The position of the first fact that `is` accepts, which names the
+    /// places that `g` does.
+    fn first(&self, g: &Form, is: impl Fn(&Form) -> bool) -> Option<usize> {
+        match g.a_place() {
+            Some(p) => self.of(p).filter(|&k| is(&self.all[k].form)).min(),
+            None => self.all.iter().position(|f| is(&f.form)),
+        }
+    }
+
+    /// The positions of the facts that name one of `places`, in order.
+    fn naming(&self, places: &[usize]) -> Vec<usize> {
+        let mut out: Vec<usize> = places.iter().flat_map(|&p| self.of(p)).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 impl Facts {
@@ -495,20 +604,22 @@ impl Facts {
 
     /// Records `f`, one inequality or one choice in normal form.
     pub(crate) fn add_one(&mut self, f: Rc<Fact>) {
-        for old in &mut self.list {
-            match (&f.form, &old.form) {
-                (Form::One(i), Form::One(o)) if o.terms == i.terms => {
-                    if i.k < o.k {
-                        *old = f;
-                    }
-                    return;
+        let old = self.list.first(&f.form, |old| match (&f.form, old) {
+            (Form::One(i), Form::One(o)) => o.terms == i.terms,
+            // The same choice twice would only double the cases.
+            (Form::Any(_), Form::Any(_)) => *old == f.form,
+            _ => false,
+        });
+        match old {
+            Some(k) => {
+                if let (Form::One(i), Form::One(o)) = (&f.form, &self.list[k].form)
+                    && i.k < o.k
+                {
+                    self.list.all[k] = f;
                 }
-                // The same choice twice would only double the cases.
-                (Form::Any(_), Form::Any(_)) if old.form == f.form => return,
-                _ => {}
             }
+            None => self.list.push(f),
         }
-        self.list.push(f);
     }
 
     /// `place` now holds its old value plus `by`, or with `None` another
@@ -516,18 +627,15 @@ impl Facts {
     /// dropped.
     pub(crate) fn change(&mut self, place: usize, by: Option<i128>) {
         let at = self.now;
-        self.list.retain_mut(|f| {
-            if !f.names(place) {
-                return true;
+        let mut gone = Vec::new();
+        for k in self.list.naming(&[place]) {
+            match by.and_then(|by| self.list[k].shifted(place, by)) {
+                // It names the same places.
+                Some(form) => self.list.all[k] = Rc::new(Fact { form, at }),
+                None => gone.push(k),
             }
-            match by.and_then(|by| f.shifted(place, by)) {
-                Some(form) => {
-                    *f = Rc::new(Fact { form, at });
-                    true
-                }
-                None => false,
-            }
-        });
+        }
+        self.list.drop_at(&gone);
     }
 
     /// The facts of two branches that meet (32.5): those of each that the
@@ -535,7 +643,7 @@ impl Facts {
     /// With `lookup`, those that the other states.
     pub(crate) fn meet(&self, other: &Facts, lookup: bool) -> Facts {
         let same = self.list.iter().zip(&other.list).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
-        let mut out = Facts { list: self.list[..same].to_vec(), now: self.now };
+        let mut out = Facts { list: self.list[..same].iter().cloned().collect(), now: self.now };
         for (mine, theirs) in [(self, other), (other, self)] {
             for f in &mine.list[same..] {
                 let given = |f: &Form| if lookup { theirs.stated(f).is_some() } else { theirs.prove(f).proved };
@@ -550,7 +658,7 @@ impl Facts {
     /// Whether `goal`, one inequality or one choice in normal form, is
     /// recorded, or a smaller bound of the same sum: the position.
     fn stated(&self, g: &Form) -> Option<usize> {
-        self.list.iter().position(|f| match (&f.form, g) {
+        self.list.first(g, |f| match (f, g) {
             (Form::One(f), Form::One(g)) => f.terms == g.terms && f.k <= g.k,
             (f, _) => f == g,
         })
@@ -604,7 +712,7 @@ impl Facts {
         if !against.in_bounds() {
             return Proof::stopped("numbers");
         }
-        let taken = match collect(&against, &self.list) {
+        let taken = match collect(&against, self) {
             Ok(taken) => taken,
             Err(limit) => return Proof::stopped(limit),
         };
