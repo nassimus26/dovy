@@ -17,8 +17,9 @@ use std::path::Path;
 use std::process::Command;
 
 use dovy_hir::conds::{Set, Subject};
+use dovy_hir::contracts::compat::{Answer, Question, Whole, implied};
 
-use crate::api::{Decl, Surface};
+use crate::api::{Decl, Fun, Surface};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict {
@@ -166,8 +167,15 @@ fn annotated(old: &Surface, new: &Surface, path: &str, rest: &str, annotation: &
     }
 }
 
+/// The annotations of a declaration, and its signature without them and
+/// without its contract.
+fn bare(d: &Decl) -> (Vec<&str>, &str) {
+    let (found, rest) = annotations(&d.signature);
+    (found, rest.strip_suffix(d.fun.written.as_str()).unwrap_or(rest))
+}
+
 /// The new declaration each old one became: the same one, or the one that
-/// differs only by its annotations.
+/// differs only by its annotations and its contract.
 fn pairs<'a>(old: &'a [Decl], new: &'a [Decl]) -> Vec<(&'a Decl, Option<&'a Decl>)> {
     let mut left: Vec<&Decl> = new.iter().collect();
     let mut take = |same: &dyn Fn(&Decl) -> bool| left.iter().position(|d| same(d)).map(|i| left.remove(i));
@@ -175,8 +183,7 @@ fn pairs<'a>(old: &'a [Decl], new: &'a [Decl]) -> Vec<(&'a Decl, Option<&'a Decl
         old.iter().map(|d| (d, take(&|n: &Decl| n.signature == d.signature))).collect();
     for (d, now) in &mut out {
         if now.is_none() {
-            let rest = annotations(&d.signature).1;
-            *now = take(&|n: &Decl| annotations(&n.signature).1 == rest);
+            *now = take(&|n: &Decl| bare(n).1 == bare(d).1);
         }
     }
     out
@@ -265,6 +272,85 @@ fn condition(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
     Some(change(Breaking, path, what, effect))
 }
 
+/// The type written `ty` as a clause compares it: what it is made of, and
+/// the conditions on the way there.
+fn whole(of: &Surface, path: &str, name: &str, ty: &str) -> Whole {
+    let mut out = Whole { name: name.into(), base: ty.into(), conds: Vec::new() };
+    let package = path.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
+    for _ in 0..20 {
+        let head = out.base.split(" <").next().unwrap_or_default().to_string();
+        let alias = match of.get(&format!("{package}{head}")).map(Vec::as_slice) {
+            Some([d]) if has_word(&d.signature, "type") => d,
+            _ => {
+                out.base = head;
+                break;
+            }
+        };
+        if !alias.cond.is_empty() {
+            out.conds.push(alias.cond.clone());
+        }
+        out.base = unconditioned(&alias.signature).split_once(" = ").map_or("", |b| b.1).to_string();
+    }
+    out
+}
+
+/// What a changed `requires` or `ensures` means (33.5).
+fn contracts(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) -> Vec<Change> {
+    use Verdict::{Breaking, Compatible, NotDecided};
+    let mut out = Vec::new();
+    // Those who implement or replace it must meet it as well.
+    let held = has_word(bare(was).1, "open") || inside(old, path, "trait");
+    for ensures in [false, true] {
+        let clauses = |f: &Fun| if ensures { f.ensures.clone() } else { f.requires.clone() };
+        let (before, now) = (clauses(&was.fun), clauses(&is.fun));
+        if before == now {
+            continue;
+        }
+        let verb = if ensures { "ensures" } else { "requires" };
+        let shown = |all: &[String]| all.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ");
+        let what = match (before.as_slice(), now.as_slice()) {
+            ([], now) => format!("now {verb} {}", shown(now)),
+            (before, []) => format!("no longer {verb} {}", shown(before)),
+            (before, now) => format!("what it {verb} changed from {} to {}", shown(before), shown(now)),
+        };
+        let question = Question {
+            old: before,
+            new: now,
+            assumed: if ensures { was.fun.requires.clone() } else { Vec::new() },
+            params: was.fun.params.iter().map(|(n, t)| whole(old, path, n, t)).collect(),
+            result: ensures.then(|| whole(new, path, "result", &is.fun.ret)),
+        };
+        let at = |found: &[(String, String)]| {
+            let all: Vec<String> = found.iter().map(|(p, v)| format!("`{p}` = {v}")).collect();
+            if all.is_empty() { "any values".to_string() } else { all.join(" and ") }
+        };
+        // Callers rely on the old `requires` and `ensures`.
+        let callers = implied(&question, ensures);
+        let (verdict, effect) = match (&callers, held.then(|| implied(&question, !ensures))) {
+            (Answer::Witness(v), _) if ensures => {
+                (Breaking, format!("a caller can now see {}, which it ruled out", at(v)))
+            }
+            (Answer::Witness(v), _) => (Breaking, format!("a call with {} was accepted and is now refused", at(v))),
+            (_, Some(Answer::Witness(v))) if ensures => {
+                (Breaking, format!("what implements or replaces it could give {}, and no longer can", at(&v)))
+            }
+            (_, Some(Answer::Witness(v))) => {
+                (Breaking, format!("what implements or replaces it can now be called with {}", at(&v)))
+            }
+            (Answer::Implied, None | Some(Answer::Implied)) if ensures => {
+                (Compatible, "everything it promised still holds".into())
+            }
+            (Answer::Implied, None | Some(Answer::Implied)) => {
+                (Compatible, "every call it accepted is still accepted".into())
+            }
+            _ if ensures => (NotDecided, "whether everything it promised still holds is not decided".into()),
+            _ => (NotDecided, "whether every call it accepted is still accepted is not decided".into()),
+        };
+        out.push(change(verdict, path, what, effect));
+    }
+    out
+}
+
 /// The type and the trait of an implementation in an `extend` block, which
 /// the surface names `json/Point: Show`.
 fn implements(path: &str) -> Option<(&str, &str)> {
@@ -311,12 +397,13 @@ pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
                 out.push(one.flatten().unwrap_or_else(changed));
                 continue;
             };
-            let ((a, rest), (b, _)) = (annotations(&was.signature), annotations(&is.signature));
+            let ((a, rest), (b, _)) = (bare(was), bare(is));
             let gone = a.iter().filter(|x| !b.contains(x)).map(|x| (*x, false));
             let come = b.iter().filter(|x| !a.contains(x)).map(|x| (*x, true));
             let found: Option<Vec<Change>> =
                 gone.chain(come).map(|(x, added)| annotated(old, new, path, rest, x, added)).collect();
             out.extend(found.unwrap_or_else(|| vec![changed()]));
+            out.extend(contracts(old, new, path, was, is));
         }
     }
     for (path, decls) in new {
@@ -654,6 +741,38 @@ mod tests {
         assert_eq!(effect(&port("it > 0"), "pub type Port = Int"), relied);
         let unknown = ["not decided: whether the two mean the same is not decided"];
         assert_eq!(effect("pub type P = Other where it > 0", "pub type P = Other where it > 1"), unknown);
+    }
+
+    /// `tests/facts/contracts.txt`, which the compiler written in Dovy
+    /// reads too. `DOVY_BLESS=1` writes what each case is told.
+    #[test]
+    fn a_changed_contract_names_the_call_that_shows_it() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/facts/contracts.txt");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let mut told = Vec::new();
+        for case in text.trim_end().split("\n\n") {
+            let given: Vec<&str> = case.lines().filter(|l| !l.starts_with("= ")).collect();
+            let version = |mark: &str| {
+                let lines = given.iter().filter_map(|l| l.strip_prefix("  ").or_else(|| l.strip_prefix(mark)));
+                lines.map(|l| format!("{l}\n")).collect::<String>()
+            };
+            let mut all = signatures(&of(&version("- ")), &of(&version("+ ")));
+            all.sort();
+            let mut lines: Vec<String> = given.iter().map(|l| l.to_string()).collect();
+            for c in all {
+                lines.push(format!("= {} {}: {}", c.verdict.word(), c.name, c.what));
+                if !c.effect.is_empty() {
+                    lines.push(format!("=     {}", c.effect));
+                }
+            }
+            told.push(lines.join("\n"));
+        }
+        let told = told.join("\n\n") + "\n";
+        if std::env::var_os("DOVY_BLESS").is_some() {
+            std::fs::write(&file, &told).unwrap();
+        }
+        assert!(told.contains("\n= "));
+        assert_eq!(told, if std::env::var_os("DOVY_BLESS").is_some() { told.clone() } else { text });
     }
 
     #[test]

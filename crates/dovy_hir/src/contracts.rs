@@ -7,6 +7,8 @@
 //! parameters it names, or their counts, and `result`. `check/contract.rs`
 //! says it of the arguments of a call and of what a `return` gives.
 
+pub mod compat;
+
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 
@@ -222,7 +224,11 @@ impl Reader<'_> {
                         if !a.sum.terms.is_empty() && self.names_both(&l, &r) {
                             return refuse(format!("`{}` multiplies two places", text()));
                         }
-                        let size = a.size.checked_mul(by.checked_abs().filter(|n| *n <= i64::MAX as i128).ok_or_else(large)?).filter(|s| *s < COEFF_END).ok_or_else(large)?;
+                        let size = a
+                            .size
+                            .checked_mul(by.checked_abs().filter(|n| *n <= i64::MAX as i128).ok_or_else(large)?)
+                            .filter(|s| *s < COEFF_END)
+                            .ok_or_else(large)?;
                         return Ok(Sum { sum: a.sum.times(by).ok_or_else(large)?, size });
                     }
                 };
