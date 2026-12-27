@@ -1221,6 +1221,62 @@ fun main() {
 }
 "#;
 
+/// Without the test that is known on line 9, `digit(y)` surely fails and the
+/// program is refused, so that test stays.
+const KEPT_TEST: &str = r#"type Digit = Int where it >= 0 and it <= 9
+
+fun digit(d: Digit): Int = d
+
+fun last(n: Int): Int {
+    var y = 3
+    if n > 5 {
+        if n > 1 { print("one") }
+        if n > 2 { y = 20 }
+        if n > 3 { print("three") }
+        return digit(y)
+    }
+    return y
+}
+
+fun main() {
+    print(last(1))
+}
+"#;
+
+/// A clean-up leaves a program that compiles.
+#[test]
+fn a_test_that_hides_an_error_is_kept() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, KEPT_TEST).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": KEPT_TEST } }),
+    );
+    let diags = c.diagnostics(&doc);
+    assert_eq!(diags.iter().filter(|d| d["code"] == "known-condition").count(), 3, "{diags:?}");
+    let titles = |c: &mut Client, line: u32| -> Vec<String> {
+        actions(c, &doc, pos(line, 12), pos(line, 12)).iter().map(|a| a.0.clone()).collect()
+    };
+    let has = |all: &[String], title: &str| all.iter().any(|t| t == title);
+    assert!(has(&titles(&mut c, 7), "Remove this test"));
+    assert!(!has(&titles(&mut c, 8), "Remove this test"));
+    let of_file = json!({
+        "textDocument": { "uri": doc },
+        "range": { "start": pos(0, 0), "end": pos(0, 0) },
+        "context": { "diagnostics": [], "only": ["source.fixAll"] },
+    });
+    let whole = c.request("textDocument/codeAction", of_file);
+    let edits = whole[0]["edit"]["changes"][doc.as_str()].to_string();
+    assert!(edits.contains("if n > 2 { y = 20 }") && !edits.contains("n > 1") && !edits.contains("n > 3"), "{edits}");
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
 /// A test whose answer is known is a warning, and moves with the code; one
 /// that a `let` with its value written there decides is information.
 #[test]

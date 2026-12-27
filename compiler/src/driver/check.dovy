@@ -14,6 +14,7 @@ pub fun layoutOf(unit: BuildUnit): Layout {
     let layout = Layout()
     layout.library = unit.library or unit.packageOnly
     layout.features = unit.features
+    layout.unproved = unit.unproved
     for s in unit.scopes {
         var keys: List<String> = []
         var prefixes: List<String> = []

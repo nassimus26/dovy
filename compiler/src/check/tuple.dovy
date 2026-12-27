@@ -380,6 +380,7 @@ extend BodyCk {
                 i += 1
             }
             self.coerce(value, self.ty(target))
+            self.holdAssigned(target, value)
             self.pending.add(Stmt(S_ASSIGN, target, value, -1))
             return
         }

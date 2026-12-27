@@ -553,6 +553,12 @@ fn parent_init(cx: &mut Cx, adt: AdtId, adts: &[AdtSyntax]) {
         generics: def.generics.clone(),
     };
     let f = cx.add_func(init, Source::ParentInit { file: syntax.file, node: syntax.node.clone() }, RetState::Known);
+    // It asks of its arguments what the constructor does (32.2).
+    for i in 0..ctor.params.len() {
+        if let Some(&c) = cx.hir.param_conds.get(&(def.ctor, i)) {
+            cx.hir.param_conds.insert((f, i), c);
+        }
+    }
     cx.hir.parent_inits.insert(adt, (f, state));
 }
 

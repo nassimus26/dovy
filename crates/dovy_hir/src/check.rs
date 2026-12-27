@@ -639,8 +639,8 @@ struct BodyCk<'a> {
     /// The `?`s that may end the function, which has an `ensures`.
     tries: std::collections::HashSet<ExprId>,
     /// What the checks of an `ensures` read of an `inout` parameter on
-    /// entry: its index, whether it is its count, and the temporary.
-    olds: Vec<(usize, bool, LocalId)>,
+    /// entry: its name, and the temporary.
+    olds: Vec<(crate::contracts::Named, LocalId)>,
     /// The expressions given another number, in order: from, to.
     moves: Vec<(ExprId, ExprId)>,
     /// The calls whose clauses are checked, by the function and where.
@@ -988,6 +988,7 @@ impl<'a> BodyCk<'a> {
                 let base = ck.alloc(ExprKind::Local(s), self_ty, range);
                 let target = ck.alloc(ExprKind::Field { base, index }, ty, range);
                 let value = ck.alloc(ExprKind::Local(v), ty, range);
+                ck.hold_assigned(target, value);
                 let stmts = vec![Stmt::Assign { target, value }];
                 ck.body.root = Some(ck.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range));
             }
@@ -2162,6 +2163,7 @@ impl<'a> BodyCk<'a> {
             ty,
             range,
         );
+        self.hold_parts(call);
         let whole = self.alloc(
             ExprKind::Block { stmts: vec![Stmt::Let { local: tmp, init: Some(recv) }], tail: Some(call) },
             ty,
@@ -2683,13 +2685,16 @@ impl<'a> BodyCk<'a> {
         let mut field_locals = Vec::new();
         let mut hidden = Vec::new();
         let mut own_header = 0;
-        for (name, ty, _) in header {
+        for (i, (name, ty, _)) in header.into_iter().enumerate() {
             // A header entry naming an inherited field is a parameter only:
             // it is passed on to the superclass.
             let field = fields_of[inherited..].iter().position(|(n, _)| *n == name);
             let mutable = field.is_some_and(|i| fields_of[inherited + i].1);
             let l = self.add_local(name, ty, mutable, false);
             self.body.params.push(l);
+            if let Some(&c) = self.cx.hir.param_conds.get(&(self.func, i)) {
+                self.meets(l, c);
+            }
             if self.body.locals[l.0 as usize].name.starts_with(crate::web::CHECKS) {
                 // The hidden fields of a controller come after all others.
                 hidden.push(l);
@@ -2738,6 +2743,12 @@ impl<'a> BodyCk<'a> {
                         };
                         self.cx.hir.adts[adt.0 as usize].fields[next_field].ty = ty;
                         let l = self.add_local(name, ty, fields_of[next_field].1, false);
+                        if let Some(c) = self.cx.hir.adts[adt.0 as usize].fields[next_field].cond {
+                            self.meets(l, c);
+                            if let Some(e) = init {
+                                self.hold(e, c);
+                            }
+                        }
                         stmts.push(Stmt::Let { local: l, init });
                         field_locals.push(l);
                         next_field += 1;
@@ -2763,6 +2774,7 @@ impl<'a> BodyCk<'a> {
         };
         let self_ty = self.cx.hir.self_ty(target);
         let new = self.alloc(ExprKind::New { adt: target, fields }, self_ty, range);
+        self.hold_parts(new);
         let guards = if parts { Vec::new() } else { self.guards(self_ty) };
         let checked = !parts
             && ((0..field_locals.len()).any(|i| enforce::constrained(self.cx, adt, i))
@@ -3202,11 +3214,14 @@ impl<'a> BodyCk<'a> {
             // its name, unless the superclass keeps it private or a header
             // parameter has the name.
             let field = &self.cx.hir.adts[adt.0 as usize].fields[i];
-            let (name, mutable) = (field.name.clone(), field.mutable);
+            let (name, mutable, cond) = (field.name.clone(), field.mutable, field.cond);
             let private = matches!(self.cx.member_vis[adt.0 as usize].get(&name), Some(Vis::Private));
             let named = !private && self.lookup_local(&name).is_none();
             let shown = if named { name } else { "<inherited>".into() };
             let l = self.add_local(shown, ty, named && mutable, false);
+            if let Some(c) = cond {
+                self.meets(l, c);
+            }
             stmts.push(Stmt::Let { local: l, init: Some(value) });
             out.push(l);
         }
@@ -9281,6 +9296,10 @@ impl<'a> BodyCk<'a> {
         let read = self.alloc(ExprKind::Field { base: read_obj, index }, fty, range);
         let local = self.temp(fty);
         self.body.locals[local.0 as usize].mutable = true;
+        // The copy keeps the condition of the field.
+        if let Some(c) = self.assigned_cond(field) {
+            self.meets(local, c);
+        }
         let pre = vec![Stmt::Let { local: held, init: Some(obj) }, Stmt::Let { local, init: Some(read) }];
         let write_obj = self.alloc(ExprKind::Local(held), oty, range);
         let target = self.alloc(ExprKind::Field { base: write_obj, index }, fty, range);

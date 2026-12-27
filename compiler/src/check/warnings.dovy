@@ -16,7 +16,7 @@ import hir.{Collected, collected, collectedProject, Layout, Problem, AnnotationU
 // per line as `start..end message`.
 pub fun warnings(files: List<Tree>): String {
     var out = StringBuilder()
-    for w in checkedWarnings(collected(files), false) {
+    for w in checkedWarnings(collected(files), files, false) {
         if w.file == 0 {
             out.append("${w.start}..${w.end} ${w.message}\n")
         }
@@ -29,7 +29,7 @@ pub fun warnings(files: List<Tree>): String {
 // START..END: message` (`dovyc unit-warnings`).
 pub fun unitWarnings(files: List<Tree>, layout: Layout): String {
     var out = StringBuilder()
-    for w in checkedWarnings(collectedProject(files, layout), not layout.library) {
+    for w in checkedWarnings(collectedProject(files, layout), files, not layout.library) {
         let p = if w.file < layout.packages.count then layout.packages[w.file] else "std"
         if w.file < files.count - 1 and not p.startsWith("std.") and p != "std" {
             out.append("warning ${w.file} ${w.start}..${w.end}: ${w.message}\n")
@@ -38,8 +38,8 @@ pub fun unitWarnings(files: List<Tree>, layout: Layout): String {
     return out.build()
 }
 
-// Every warning of checking the program `cx` collected.
-fun checkedWarnings(cx: Collected, needsMain: Bool): List<Problem> {
+// Every warning of checking the program `cx` collected of `files`.
+fun checkedWarnings(cx: Collected, files: List<Tree>, needsMain: Bool): List<Problem> {
     let ck = Checker(cx)
     ck.start()
     let declared = cx.program.funcs.count
@@ -54,7 +54,13 @@ fun checkedWarnings(cx: Collected, needsMain: Bool): List<Problem> {
     lintOpen(ck)
     let known = cx.program.problems.count + ck.errors.count
     let found = afterBodies(ck, known, needsMain)
-    return finishWarnings(ck, known + found.count)
+    var out = finishWarnings(ck, known + found.count)
+    if known + found.count == 0 {
+        for p in unprovedConditions(ck, files.map { t -> t.text }) {
+            out.add(p)
+        }
+    }
+    return out
 }
 
 // The warnings of a program whose bodies `ck` checked, finding `errors`

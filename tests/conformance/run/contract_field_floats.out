@@ -1,0 +1,10 @@
+2
+3
+ab
+2
+xyz
+0.5
+negative: `ratio` requires `s.lo > 0.0`: s.lo is -1
+level: `read` requires `g.level >= 0.5 and g.label.isNotEmpty`: g.level is 0, g.label.byteCount is 3
+nan: `ratio` requires `s.hi >= 0.0 and s.hi < 100.0`: s.hi is NaN
+changed: `shrink` requires `s.name.byteCount > 0`: s.name.byteCount is 0

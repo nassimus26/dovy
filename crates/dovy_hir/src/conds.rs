@@ -198,7 +198,21 @@ pub(crate) const NOT_BOUNDS: &str = "a condition on a float compares `it` with c
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
-     top-level function, or of a `let` or `var` that is given its value (32.16)";
+     top-level function, of a `let` or `var` that is given its value, or of a field of a value or a class that no \
+     annotation builds or changes (32.16)";
+
+/// The annotations that change nothing of the fields of the type, or of the
+/// field, that they are on.
+const SAYING: &[&str] = &["Data", "Deprecated", "Experimental", "Hidden", "Key", "MustUse", "Suppress", "When"];
+
+/// Whether an annotation on the declaration may have the compiler make or
+/// change the values of its fields.
+pub(crate) fn made(decl: &SyntaxNode) -> bool {
+    decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
+        let name = a.children().find(|n| n.kind() == PATH).map(|p| p.text().to_string());
+        !SAYING.contains(&name.unwrap_or_default().as_str())
+    })
+}
 
 /// What the condition `node`, on a type `base`, says.
 pub(crate) fn read(node: &SyntaxNode, base: Base) -> Result<Read, TextRange> {

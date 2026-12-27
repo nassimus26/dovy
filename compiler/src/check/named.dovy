@@ -625,7 +625,7 @@ extend BodyCk {
             let package = ck.cx.pkgName(program.namedFacts[f.fact].pkg)
             let at = self.givenAt(e, f)
             let facts = if at < 0 then [] else [(givenBy(package), at)]
-            let entry = self.listedAt(x.start, x.end, "", shown, true, facts, "requires $shown", "requires", "")
+            let entry = self.listedAt("requires", x.start, x.end, "", shown, true, facts, "", "requires $shown").report
             if entry >= 0 {
                 ck.factsListed[entry] = ck.factsListed[entry].copy(given = package)
             }
