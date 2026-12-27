@@ -29,8 +29,9 @@ pub enum Comparing {
 }
 
 // What a clause names: a parameter, by its position, or the result, -1;
-// `count` for the count of a list.
-pub value ClauseName(pub param: Int, pub count: Bool)
+// `count` for the count of a list, and `name` as a message writes it: `to`,
+// `xs.count` or `result`.
+pub value ClauseName(pub param: Int, pub count: Bool, pub name: String)
 
 // A clause as written, over the places of its `Clause`.
 pub enum ClauseSaid {
@@ -40,11 +41,12 @@ pub enum ClauseSaid {
     Compare(op: Comparing, a: Linear, b: Linear)
 }
 
-// `text` is the condition as written, and `start` where.
+// `text` is the condition as written, at `start..end`.
 pub class Clause(
     pub ensures: Bool,
     pub text: String,
     pub start: Int,
+    pub end: Int,
     pub named: List<ClauseName>,
     pub said: ClauseSaid,
     pub form: Form,
@@ -110,7 +112,7 @@ class ClauseReader(
             return none(cond, "a clause names at most $MOST_PLACES places")
         }
         let form = clauseForm(said) ?? return none(cond, "a number of this clause is too large")
-        return Clause(ensures, oneLine(tree.textOf(cond)), tree.starts[cond], named, said, form)
+        return Clause(ensures, oneLine(tree.textOf(cond)), tree.starts[cond], tree.ends[cond], named, said, form)
     }
 
     fun none(node: Int, what: String): Clause? {
@@ -357,7 +359,7 @@ class ClauseReader(
                 return notSum(whole, "`$name` is not an integer")
             }
         }
-        let one = ClauseName(param, count)
+        let one = ClauseName(param, count, if count then "$name.count" else name)
         for i in 0..<named.count {
             if named[i] == one {
                 return SizedSum(placeSum(i), 1)
@@ -370,8 +372,8 @@ class ClauseReader(
 
 extend Collector {
     // The `requires` and `ensures` written after a signature. `checked` is
-    // a function whose calls are checked: a top-level one, with a body and
-    // no annotation. `ret` is its result type, when written.
+    // a function whose calls are checked: one with a body, or a member of
+    // a trait, and no annotation. `ret` is its result type, when written.
     internal fun contractOf(file: Int, tree: Tree, decl: Int, checked: Bool, params: List<Param>, ret: Type?): List<Clause> {
         var out: List<Clause> = []
         for node in tree.nodes(decl) {
@@ -381,7 +383,7 @@ extend Collector {
             let ensures = tree.token(node, Kind.ENSURES_KW) >= 0
             if not checked {
                 let word = if ensures then "ensures" else "requires"
-                problem(file, tree, node, "`$word` is checked for now only on a top-level function with a body and no annotation", "write `require(...)` in the body (32.16)")
+                problem(file, tree, node, "`$word` is checked for now only on a function with a body and no annotation", "write `require(...)` in the body (32.16)")
                 return []
             }
             if ensures {
@@ -403,4 +405,151 @@ extend Collector {
         }
         return out
     }
+
+    // Gives each function that implements a member of a trait, or replaces
+    // a method of a superclass, the contract stated there (32.6): the same
+    // `requires`, and its `ensures` before those the function adds.
+    internal fun inheritContracts() {
+        if program.contracts.isEmpty {
+            return
+        }
+        let stated = StatedContracts()
+        for (f, g) in program.overrides {
+            stated.says(f, g)
+        }
+        var impls: List<Impl> = program.builtinImpls.map { b -> b.imp }
+        for a in program.adts {
+            for i in a.impls {
+                impls.add(i)
+            }
+        }
+        for i in impls {
+            for (k, m) in program.traits[i.traitRef.id].members.indexed() {
+                if k < i.funcs.count {
+                    stated.says(i.funcs[k], m.func)
+                }
+            }
+        }
+        for p in program.primitiveImpls {
+            let members = program.traits[p.traitRef.id].members
+            if not members.isEmpty {
+                stated.says(p.func, members[0].func)
+            }
+        }
+        for f in stated.of.keys.sorted() {
+            takeContract(stated, f)
+        }
+    }
+
+    fun clausesWritten(f: Int, ensures: Bool): List<Clause> =
+        (program.contracts[f] ?? []).filter { c -> c.ensures == ensures }
+
+    // The contract of `f` with what `stated` says it takes, once.
+    fun takeContract(stated: StatedContracts, f: Int) {
+        let of = stated.of[f] ?? return
+        if of.isEmpty or stated.done.contains(f) {
+            return
+        }
+        stated.done.add(f)
+        for g in of {
+            takeContract(stated, g)
+        }
+        let me = program.funcs[f].name
+        let up = program.funcs[of[0]].name
+        let needs = clausesWritten(of[0], false)
+        let own = clausesWritten(f, false)
+        let spot = funcSpots[f]
+        if not own.isEmpty and spot != null {
+            let help = if needs.isEmpty then "write it on `$up`, so that every caller meets it" else "remove it: the `requires` of `$up` holds here"
+            let start = own[0].start
+            program.problems.add(Problem(spot.file, start, own[0].end, "`$me` takes the `requires` of `$up`, and cannot write one", help))
+        }
+        for g in of.drop(1) {
+            let others = clausesWritten(g, false)
+            var same = others.count == needs.count
+            for (i, c) in needs.indexed() {
+                same = same and i < others.count and sameClause(c, others[i])
+            }
+            if not same {
+                contractProblem(f, "`$me` stands for both `$up` and `${program.funcs[g].name}`, which do not have the same `requires`", "write the same clauses on both")
+            }
+        }
+        var all = needs
+        var given: List<Clause> = []
+        for g in of {
+            for c in clausesWritten(g, true) {
+                given.add(c)
+            }
+        }
+        for c in clausesWritten(f, true) {
+            given.add(c)
+        }
+        for c in given {
+            if not all.any({ a -> a.ensures and sameClause(a, c) }) {
+                all.add(c)
+            }
+        }
+        if all.isEmpty {
+            return
+        }
+        // Code the compiler writes without a source has no place for a
+        // check.
+        if spot == null and not forwarders.contains(f) {
+            contractProblem(f, "the contract of `$up` is not checked yet in what stands for it here", "write the member as a function (32.16)")
+        }
+        program.contracts[f] = all
+    }
+
+    // Reported where the name of `f` is written, or its type's.
+    internal fun contractProblem(f: Int, message: String, help: String) {
+        let spot = funcSpots[f]
+        if spot != null {
+            let at = spot.tree.child(spot.node, Kind.NAME)
+            problem(spot.file, spot.tree, if at >= 0 then at else spot.node, message, help)
+            return
+        }
+        for a in syntax {
+            if a.id == program.funcs[f].owner {
+                let at = a.tree.child(a.node, Kind.NAME)
+                problem(a.file, a.tree, if at >= 0 then at else a.node, message, help)
+            }
+        }
+    }
+}
+
+// For each function, those that state its contract, and the functions whose
+// contract is made.
+class StatedContracts() {
+    pub var of: Map<Int, List<Int>> = [:]
+    pub var done: Set<Int> = Set()
+
+    pub fun says(f: Int, by: Int) {
+        var all = of[f] ?? []
+        if f != by and not all.contains(by) {
+            all.add(by)
+        }
+        of[f] = all
+    }
+}
+
+// Whether two clauses say the same of the same places, whatever the
+// parameters are called.
+fun sameClause(a: Clause, b: Clause): Bool {
+    if a.named.count != b.named.count {
+        return false
+    }
+    for (i, n) in a.named.indexed() {
+        if n.param != b.named[i].param or n.count != b.named[i].count {
+            return false
+        }
+    }
+    return sameSaid(a.said, b.said)
+}
+
+fun sameSaid(a: ClauseSaid, b: ClauseSaid): Bool = match (a, b) {
+    (ClauseSaid.All(p, q), ClauseSaid.All(r, s))                -> sameSaid(p, r) and sameSaid(q, s)
+    (ClauseSaid.Any(p, q), ClauseSaid.Any(r, s))                -> sameSaid(p, r) and sameSaid(q, s)
+    (ClauseSaid.Not(p), ClauseSaid.Not(r))                      -> sameSaid(p, r)
+    (ClauseSaid.Compare(o, p, q), ClauseSaid.Compare(u, r, s)) -> o == u and p == r and q == s
+    else                                                        -> false
 }

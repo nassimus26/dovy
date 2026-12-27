@@ -149,6 +149,7 @@ extend BodyCk {
         whole.a = tailId
         body.exprs[ask.target] = whole
         body.exprs.add(old)
+        self.moved(ask.target, body.exprs.count - 1)
     }
 
     // `tmp`, or its count.

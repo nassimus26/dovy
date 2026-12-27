@@ -67,7 +67,11 @@ extend BodyCk {
     // The arguments of a call of `f`, which has a `requires`: each is
     // computed into a temporary, those left out too, and the statement
     // that checks the clauses comes after them.
-    internal fun pledge(f: Int, written: Written, inf: Infer, start: Int, end: Int): Written {
+    internal fun pledge(f: Int, receiver: Int, written: Written, inf: Infer, start: Int, end: Int): Written {
+        pledgedCalls.add((f, start, end))
+        if receiver >= 0 {
+            holdReceiver(f, receiver)
+        }
         let params = program.funcs[f].params
         var items = written.items
         var places = written.places
@@ -123,7 +127,7 @@ extend BodyCk {
         let end = old.end
         var checks: List<Stmt> = []
         for c in clauses {
-            checks.add(clauseCheck(func, c, body.params, tmp, start, end) ?? continue)
+            checks.add(clauseCheck(func, c, ownParams(), tmp, start, end) ?? continue)
         }
         let tail = alloc(E_LOCAL, old.ty, start, end)
         tail.a = tmp
@@ -136,6 +140,77 @@ extend BodyCk {
         whole.a = tailId
         body.exprs[value] = whole
         body.exprs.add(old)
+        moved(value, body.exprs.count - 1)
+    }
+
+    // The expression `from` is now `to`: a `super.m()` still runs the
+    // member it names.
+    internal fun moved(from: Int, to: Int) {
+        for i in 0..<body.direct.count {
+            if body.direct[i] == from {
+                body.direct[i] = to
+            }
+        }
+    }
+
+    // The parameters written in the signature: a method has `self` before
+    // them.
+    internal fun ownParams(): List<Int> =
+        body.params.drop(max(body.params.count - program.funcs[func].params.count, 0))
+
+    // The clauses of a function expanded for its types are not checked.
+    internal fun refuseReflective(f: Int, start: Int, end: Int) {
+        if program.contracts[f] != null {
+            error(start, "`${program.funcs[f].name}` reads its types while compiling, and its `requires` or `ensures` is not checked yet", end, "leave the clauses out, and write `require(...)` in the body (32.16)")
+        }
+    }
+
+    // Reports the calls of a function with a `requires` that were not made
+    // by naming it, such as an operator: nothing checks the clauses there.
+    internal fun unpledged() {
+        if program.contracts.isEmpty {
+            return
+        }
+        var found: Set<(Int, Int, Int)> = Set()
+        for x in body.exprs {
+            let at = (x.a, x.start, x.end)
+            if x.kind == E_CALL and hasClause(x.a, false) and not pledgedCalls.contains(at) and not found.contains(at) {
+                found.add(at)
+            }
+        }
+        for (f, start, end) in found {
+            let name = shortName(f)
+            error(start, "`$name` has a `requires`, which is not checked yet where it is called in this way", end, "call it by its name: `$name(...)`")
+        }
+    }
+
+    // The receiver of the call is computed before the arguments, and so
+    // before the temporaries that hold them.
+    fun holdReceiver(f: Int, receiver: Int) {
+        var at = receiver
+        while body.exprs[at].kind == E_UPCAST {
+            at = body.exprs[at].a
+        }
+        let e = body.exprs[at]
+        if e.kind == E_LOCAL and not body.locals[e.a].mutable {
+            return
+        }
+        if self.changesReceiver(f) {
+            // It is changed where it is: only what it is reached through
+            // is computed first.
+            for s in self.settleBase(at) {
+                inoutPre.add(s)
+            }
+            return
+        }
+        let local = temp(e.ty)
+        body.exprs.add(e)
+        let init = body.exprs.count - 1
+        moved(at, init)
+        inoutPre.add(Stmt(S_LET, local, init, -1))
+        let read = Expr(E_LOCAL, e.ty, e.start, e.end)
+        read.a = local
+        body.exprs[at] = read
     }
 
     // `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
@@ -162,7 +237,7 @@ extend BodyCk {
         var before = "`${shortName(f)}` $word `${c.text}`"
         for k in 0..<c.named.count {
             before += if k == 0 then ": " else ", "
-            before += "${namedText(f, c.named[k])} is "
+            before += "${c.named[k].name} is "
             texts.add(before)
             items.add(-1)
             before = ""
@@ -186,12 +261,6 @@ extend BodyCk {
     internal fun shortName(f: Int): String {
         let parts = program.funcs[f].name.split(".")
         return parts[parts.count - 1]
-    }
-
-    // `to`, `xs.count` or `result`.
-    internal fun namedText(f: Int, n: ClauseName): String {
-        let name = if n.param < 0 then "result" else program.funcs[f].params[n.param].name
-        return if n.count then "$name.count" else name
     }
 
     fun readNamed(local: Int, count: Bool, start: Int, end: Int): Int {

@@ -67,7 +67,9 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
         return Some(if name.is_empty() {
             "nothing to prove: no index, no clause of a function, and no value of a type with a condition\n".into()
         } else {
-            format!("no index, no clause of a function, and no value of a type with a condition, in a function called `{name}`\n")
+            format!(
+                "no index, no clause of a function, and no value of a type with a condition, in a function called `{name}`\n"
+            )
         });
     }
     let line = |e: &Entry, at: usize| files[e.file].1[..at].matches('\n').count() + 1;
