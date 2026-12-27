@@ -1957,6 +1957,27 @@ outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).ru
 
 A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../db/docs/jobs.md) instead.
 
+### Keys and values in your database
+
+Sessions, carts and saved answers are often kept in a key-value store beside the database. The `kv` package (`packages/kv`) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:
+
+```kotlin dovy preview
+import kv
+
+@Derive(Json)
+value Cart(pub items: List<String>, pub total: Int)
+
+kv.prepare(db)?                           // once, at start-up
+
+let carts = kv.KeyValues<Cart>(db, "carts")
+carts.put("ada", Cart(["pen"], 3), ttl = 30min)?
+let cart = carts.get("ada")?              // null when missing or expired
+```
+
+`putIfAbsent` gives a key to one caller only, `compareAndSet` changes a value that is still the one you read, and `expire` gives a key a new end. `scan("user:")` lists the keys with a prefix in order, a page at a time: pass the last key you got as `after`. A key that has expired reads as missing at once; call `kv.purge(db)` now and then to free its row.
+
+Each read is a query. For values read many times a second, put a [cache](#caches) in front.
+
 ## Events
 
 A `Topic<T>` carries events of one type inside a program. `publish` returns at once and runs each handler on its own fiber, `publishAndWait` waits for them, a failing handler does not stop the others, and a subscription can be cancelled.
