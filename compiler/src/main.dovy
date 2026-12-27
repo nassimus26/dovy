@@ -54,7 +54,7 @@ fun unitSignatures(preludeDir: String, dir: String): String {
 
 // A project as `dovy unit` writes it out: its layout and files, the
 // prelude last.
-class SavedUnit(internal files: List<Tree>, internal layout: Layout) {
+internal class SavedUnit(internal files: List<Tree>, internal layout: Layout) {
     // How messages name each file.
     internal var displays: List<String> = []
 }

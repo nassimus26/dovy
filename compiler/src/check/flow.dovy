@@ -2315,7 +2315,8 @@ internal class FactFlow(internal ck: BodyCk) {
         let hasNumber = isMeasured(whole)
         let what = v ?? (if hasNumber then ownPlace(ask.target, cond.counts, t) else null)
         let goal = if what == null then null else asked(ask.cond, what)
-        let decided = not cond.isNumeric() or (goal != null and st.facts.prove(goal).proved)
+        // Code that no path reaches breaks nothing.
+        let decided = not cond.isNumeric() or not st.live or (goal != null and st.facts.prove(goal).proved)
         let said = self.opaqueAsked(ask.cond, opaque.given[ask.target], what)
         var known = true
         for g in said {
@@ -2323,7 +2324,7 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         let proved = decided and known
         if trying == 0 and ck.reports() {
-            list(ask, if cond.isNumeric() then goal else null, said, proved)
+            list(ask, if cond.isNumeric() and st.live then goal else null, said, proved)
         }
         let never = goal != null and not decided and st.facts.refutes(goal)
         if trying == 0 {
@@ -2650,11 +2651,16 @@ internal class FactFlow(internal ck: BodyCk) {
         end: Int,
         label: String,
     ): Bool {
+        // Code that no path reaches breaks nothing.
         if trying == 0 and ck.reports() {
+            let none: List<(String, Int)> = []
             let (proved, facts, limit) =
-                if goal != null and isOpaque(goal) then (st.knows(goal), self.saidOfCalls(goal), "") else reasons(goal)
+                if not st.live then (true, none, "") else if goal != null and isOpaque(goal) then (st.knows(goal), self.saidOfCalls(goal), "") else reasons(goal)
             let kind = if label == "" then "requires" else "ensures"
             lastListed = ck.listedAt(kind, start, end, "", c.text, proved, facts, limit, label)
+        }
+        if not st.live {
+            return true
         }
         if goal == null {
             return false
