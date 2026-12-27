@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A server that answers before it has read the whole request (chapter 17.2)
+// goes on reading for a while before it closes, so that a client still
+// sending gets the answer: a streamed route that does not want the body, a
+// body larger than the server takes, and a request that is malformed.
+
+import http.{Response, Router, Server}
+import net.{TcpStream}
+
+const BODY: Int = 12_000_000
+
+fun raw(port: Int, head: String, body: Int): String {
+    let c = TcpStream.connect("127.0.0.1", port).ok() ?? return "no connection"
+    _ = c.writeText(head)
+    if c.writeText("y".repeat(body)) is Err {
+        return "cut off while sending"
+    }
+    // The answer waits while the connection ends.
+    sleep(50ms)
+    let got = timeout(5s) { c.readText().ok() ?? "lost" } ?? "timed out"
+    c.close()
+    return got.split("\r\n")[0]
+}
+
+fun main() {
+    let app = Router()
+        .stream("POST", "/early") { ex -> ex.respond(413) }
+        .post("/count") { r -> Response.text("${r.body.count}") }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 4, maxBody = 1_000_000).bind().ok() ?? return
+    let running = async { server.serve(app) }
+    let port = server.port
+    print(raw(port, "POST /early HTTP/1.1\r\nHost: x\r\nContent-Length: $BODY\r\n\r\n", BODY))
+    print(raw(port, "POST /count HTTP/1.1\r\nHost: x\r\nContent-Length: $BODY\r\n\r\n", BODY))
+    print(raw(port, "nonsense\r\n\r\n", BODY))
+    // A client that never ends is not read forever.
+    let c = TcpStream.connect("127.0.0.1", port).ok() ?? return
+    _ = c.writeText("POST /early HTTP/1.1\r\nHost: x\r\nContent-Length: $BODY\r\n\r\n")
+    let cut = timeout(10s) {
+        while c.writeText("y") is Ok {
+            sleep(20ms)
+        }
+        true
+    }
+    print("given up ${cut ?? false}")
+    c.close()
+    server.close()
+    _ = await running
+    print("done")
+}

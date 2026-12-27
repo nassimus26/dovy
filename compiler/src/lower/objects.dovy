@@ -24,7 +24,7 @@ internal const ATOMIC: Int = 576460752303423488
 const MONITOR_WORDS: Int = 4
 
 // A type reached on the way from a class back to itself.
-value Reached(ty: Type, mutable: Bool)
+internal value Reached(ty: Type, mutable: Bool)
 
 // A part of a heap block: its type, and whether the reference can be
 // stored after construction.
@@ -279,7 +279,7 @@ extend Lower {
         return false
     }
 
-    fun reaches(ty: Type, target: Type, mutable: Bool, seen: inout List<Reached>): Bool {
+    internal fun reaches(ty: Type, target: Type, mutable: Bool, seen: inout List<Reached>): Bool {
         let k = ty.kind
         if k == TypeKind.Dyn or k == TypeKind.Fn {
             return true

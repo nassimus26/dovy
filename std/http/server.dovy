@@ -86,6 +86,19 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         }
     }
 
+    // Read past what the client still sends, for `DRAINED` at most, before
+    // the connection is closed on a request that was not read whole: a close
+    // with bytes unread resets the connection, and the client may lose the
+    // answer it was sent (RFC 9112, 9.6).
+    internal fun drain() {
+        if secure == null {
+            _ = tcp.shutdownWrite()
+        }
+        _ = timeout(DRAINED) {
+            while (tcp.read(65536).ok()?.count ?? 0) > 0 {}
+        }
+    }
+
     internal fun close() {
         let t = secure
         if t != null {
@@ -95,6 +108,9 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         }
     }
 }
+
+// How long a connection is read for once its last answer is sent.
+internal const DRAINED: Duration = 2s
 
 // The largest request line or header line, and the most header lines.
 const MAX_LINE: Int = 16384
@@ -1124,6 +1140,7 @@ fun refuseRequest(conn: Connection, e: HttpError) {
     }
     if status > 0 {
         _ = conn.write(encodeResponse(Response.text(e.message, status), false, false))
+        conn.drain()
     }
 }
 
@@ -1472,7 +1489,11 @@ internal fun streamedOverHttp1(conn: Connection, wire: Wire, request: Request, r
     }
     let direct = Direct(conn, wire, request, BodyReader(wire, length))
     runAdmitted(router, route, params, handler, Exchange(request, Channel<Bytes>(1), Channel<H2Done>(1), 0, ExchangeState(), Headers(), direct, wire.limit))
-    return direct.isReusable()
+    let reusable = direct.isReusable()
+    if direct.isCutOff {
+        conn.drain()
+    }
+    return reusable
 }
 
 internal fun hexCount(n: Int): String {

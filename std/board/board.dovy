@@ -220,6 +220,21 @@ pub fun critical<T>(body: () -> T): T {
     }
 }
 
+/// Memory of the chip: its first address, a multiple of 16, and its size in
+/// bytes.
+pub value Memory(pub address: Int, pub size: Int)
+
+/// The memory after the `heap` of `dovy.toml`, which the runtime never
+/// touches: for the buffers of a device, or for an `@Allocate` function to
+/// give out. It is empty when `heap` is not written, since the heap then
+/// takes it all.
+@NoAlloc @NoSuspend
+pub fun spare(): Memory {
+    let address = (unsafe { spareAt(0) } + 15) / 16 * 16
+    let size = unsafe { spareAt(1) } - address
+    return Memory(address, if size > 0 then size else 0)
+}
+
 /// Stop the processor until the next interrupt, a millisecond at most: what
 /// a loop does that waits for an `@Interrupt` function in a `freestanding`
 /// program. Where there are tasks, `Interrupt.wait` and `sleep` let the
@@ -250,6 +265,9 @@ unsafe fun write32(address: Int, value: u32)
 @When(os == "none")
 @Foreign("dovy_board_rest")
 unsafe fun restNow()
+@When(os == "none")
+@Foreign("dovy_board_spare")
+unsafe fun spareAt(end: Int): Int
 @When(os == "none")
 @Foreign("dovy_board_wait")
 unsafe fun waitFor(line: Int): Int
@@ -286,6 +304,8 @@ unsafe fun write16(address: Int, value: u16): Unit = fail(ELSEWHERE)
 unsafe fun write32(address: Int, value: u32): Unit = fail(ELSEWHERE)
 @When(os != "none")
 unsafe fun restNow(): Unit = fail(ELSEWHERE)
+@When(os != "none")
+unsafe fun spareAt(end: Int): Int = fail(ELSEWHERE)
 @When(os != "none")
 unsafe fun waitFor(line: Int): Int = fail(ELSEWHERE)
 @When(os != "none")

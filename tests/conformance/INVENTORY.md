@@ -174,7 +174,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.12 The porting kit | none |
 | 16.13 What Dovy maintains | none |
 | 17.1 Principles | run/wavefront.dovy |
-| 17.2 Modules | run/avro.dovy, run/avro_registry.dovy, run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/fs_rename_open.dovy, run/learn_models.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/os_batch_file.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
+| 17.2 Modules | run/avro.dovy, run/avro_registry.dovy, run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/fs_rename_open.dovy, run/http_early_answer.dovy, run/learn_models.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/os_batch_file.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/priority_order.dovy, run/sort_radix.dovy, run/sum_floats.dovy |
 | 17.4 Strings | run/append_parts.dovy, run/char_unicode.dovy, run/chars_cursor.dovy, run/collection_conversions.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_lookaround.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/string_search.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | run/http2.dovy, run/http2_limits.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_framing.dovy, run/http_handler_failure.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_middleware_streams.dovy, run/http_proxy.dovy, run/http_server.dovy, run/http_shared_pool_tls.dovy, run/http_slow_client.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
@@ -249,7 +249,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 23.5 WebAssembly | none |
 | 23.6 Build modes per target | none |
 | 23.7 Startup and footprint targets | none |
-| 23.8 Embedded and freestanding programs | run/board_elsewhere.dovy, errors/interrupt_effects.dovy, errors/interrupt_functions.dovy, errors/panic_handler.dovy |
+| 23.8 Embedded and freestanding programs | run/board_elsewhere.dovy, errors/allocate_functions.dovy, errors/interrupt_effects.dovy, errors/interrupt_functions.dovy, errors/panic_handler.dovy |
 | 23.9 Libraries, dynamic linking and plugins | none |
 | 23.10 Clusters | none |
 | 24.1 Validation | run/validation.dovy, run/validation_checks.dovy, run/validation_composed.dovy, run/validation_constraints.dovy, run/validation_decoders.dovy, run/validation_elements.dovy, run/validation_enforced.dovy, run/validation_functions.dovy, run/validation_messages.dovy, run/validation_own.dovy, run/validation_own_types.dovy, run/validation_rules.dovy, run/validation_whole.dovy, errors/validation.dovy, errors/validation_arguments.dovy, errors/validation_checks.dovy, errors/validation_constants.dovy, errors/validation_element_constants.dovy, errors/validation_elements.dovy, errors/validation_fields.dovy, errors/validation_function_constants.dovy, errors/validation_function_unknown.dovy, errors/validation_functions.dovy, errors/validation_groups.dovy, errors/validation_messages.dovy, errors/validation_own.dovy, errors/validation_own_values.dovy, errors/validation_rules.dovy |
@@ -342,13 +342,38 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.9 Performance and size targets | none |
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_fast.dovy, run/script_full.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
+| 32.1 Conditions | none |
+| 32.2 Types with a condition | none |
+| 32.3 Where facts come from | none |
+| 32.4 Loops | none |
+| 32.5 When a fact is lost | none |
+| 32.6 Across functions: `requires` and `ensures` | none |
+| 32.7 Opaque conditions | none |
+| 32.8 When a condition is not proved | none |
+| 32.9 What is proved | none |
+| 32.10 Using proofs | none |
+| 32.11 Generics, `inout`, shared classes, kernels | none |
+| 32.12 The listing | none |
+| 32.13 Messages | none |
+| 32.14 A sort, stated completely | none |
+| 32.15 What was left out on purpose | none |
+| 32.16 What is built | none |
+| 32.17 What it costs to compile | none |
+| 32.18 Compared with other languages | none |
+| 33.1 Costs made visible | none |
+| 33.2 A method that needs a live object | none |
+| 33.3 A test and an action in two steps | none |
+| 33.4 Recorded runs | none |
+| 33.5 Compatibility checked by the compiler | none |
+| 33.6 What is left out on purpose | none |
+| 33.7 How each addition meets the design rules | none |
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Stream: 100% | run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
 | 5.4 Deep learning: Dovy-AI: 85% | run/inheritance.dovy, errors/inheritance.dovy |
-| 5.5 User interfaces: Dovy-UI: 95% | run/delegation.dovy, errors/delegation.dovy |
+| 5.5 User interfaces: Dovy-UI: 96% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 83% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-172 of 344 sections named; 160 programs name no section.
+172 of 369 sections named; 162 programs name no section.

@@ -19,6 +19,7 @@
 import crypto
 import crypto.legacy
 import crypto.x509
+import migrate.{Migrator}
 import net.{TcpStream}
 import net.tls.{TlsConfig}
 import sql
@@ -791,12 +792,22 @@ pub fun pool(source: sql.DataSourceConfig): Result<Pool, DbError> {
     let c = Config.url(source.url)?
     let user = if source.user == "" { c.user } else { source.user }
     let password = if source.password == "" { c.password } else { source.password }
-    return Ok(
-        Pool(
-            Config(c.host, c.port, user, password, c.database, c.tls, fetchPublicKey = c.fetchPublicKey),
-            source.pool,
-        ),
-    )
+    let at = Config(c.host, c.port, user, password, c.database, c.tls, fetchPublicKey = c.fetchPublicKey)
+    if source.migrate {
+        applied(at, source.migrations)?
+    }
+    return Ok(Pool(at, source.pool))
+}
+
+// The pending migrations of `dir` applied to the database at `at`, over a
+// connection of their own: the lock that keeps two instances from applying
+// them together belongs to one connection.
+fun applied(at: Config, dir: String): Result<Unit, DbError> {
+    let c = Connection.open(at)?
+    let done = Migrator(Database(MySqlDriver(c)), dir = dir).migrate()
+    c.close()
+    _ = done?
+    return Ok(())
 }
 
 // A pool of up to `size` connections, shared by every fiber, each on a

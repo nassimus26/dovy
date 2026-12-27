@@ -7410,6 +7410,20 @@ pub annotation Interrupt(line: Int) on Function
 /// parameter and no result; a program has one at most.
 pub annotation PanicHandler on Function
 
+/// The function a microcontroller's program takes its memory from, in place
+/// of the heap (chapter 23.8): it is given a number of bytes, and gives the
+/// address of a block at least as large, a multiple of 16, or 0 when there
+/// is none left, which stops the program. It is `@NoAlloc` and
+/// `@NoSuspend`, and goes with a `@Deallocate` function; `board.spare` is
+/// memory it can use. On other targets it is checked, and never runs by
+/// itself.
+pub annotation Allocate on Function
+
+/// The function that takes back the blocks of the `@Allocate` one: it is
+/// given the address of each and the number of bytes that was asked for
+/// (chapter 23.8).
+pub annotation Deallocate on Function
+
 /// A function that never fails, through any call it may make: no `fail`,
 /// no check that can fail (overflow, division by zero, an index not
 /// proven in range, a lossy conversion, `require`, `assert`), proved on
@@ -10118,7 +10132,9 @@ extend Char {
 /// not valid fails where it is first used, unless it is a literal, which
 /// the compiler checks. Nothing in it changes after it is made, so one
 /// `Regex` serves any number of fibers at once without a lock: a `const`
-/// or a `lazy let` holds it for the whole program (11.6).
+/// or a `lazy let` holds it for the whole program (11.6). A setting or a
+/// JSON field of this type is its pattern.
+@EncodedAs(String)
 pub shared class Regex(pub pattern: String) {
     let built: __RegexBuilt = __regexBuild(pattern)
 
@@ -10214,7 +10230,8 @@ pub shared class Regex(pub pattern: String) {
         return out
     }
 
-    pub fun show(): String = "Regex($pattern)"
+    /// The pattern.
+    pub fun show(): String = pattern
 }
 
 /// A pattern that is not a valid regular expression.

@@ -69,6 +69,7 @@ impl Backend for Llvm {
                 "thumbv7em",
                 "thumbv8m.main",
                 "riscv32imac",
+                "riscv32imc",
             ],
             optimizes: true,
         }
@@ -288,6 +289,8 @@ struct Module<'p> {
     program: &'p Program,
     arch: cabi::Arch,
     darwin: bool,
+    /// A release for a microcontroller, whose size comes first.
+    small: bool,
     /// x86-64 Linux, where generated code reads the thread's pool of small
     /// blocks from its thread-local slot (`dovy_rt_pool_slot`).
     pool_slot: bool,
@@ -419,6 +422,7 @@ impl<'p> Module<'p> {
             program,
             arch: dovy_codegen::c_arch(triple),
             darwin: triple.operating_system.is_like_darwin(),
+            small: is_board(triple) && options.opt == dovy_codegen::OptLevel::Release,
             // Not Android: its programs are shared libraries, where the
             // executable's static TLS block is not theirs.
             pool_slot: triple.operating_system == target_lexicon::OperatingSystem::Linux
@@ -542,7 +546,14 @@ impl<'p> Module<'p> {
     /// information has no `CYCLIC` flag), which would otherwise make it a
     /// candidate for the collector. Everything else calls the runtime,
     /// which decides the same way (chapter 10.4).
+    ///
+    /// A release for a microcontroller calls the runtime for every one: the
+    /// fast path takes 60 bytes of the flash at each place, and has to call
+    /// functions there for the 64-bit count.
     fn counting(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        if self.small {
+            return None;
+        }
         // A trait type's value: its block starts the table's offset before
         // its data, and is counted as any block is.
         if matches!(rt, RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn) {
@@ -892,6 +903,31 @@ impl<'p> Module<'p> {
         let (params, ret) = self.planned(&plan, &fixed.params, fixed.ret);
         let dots = if c.variadic.is_some() { if params.is_empty() { "..." } else { ", ..." } } else { "" };
         let ret = without_ext(&ret);
+        // A register of a chip (23.8), read or written where the program
+        // does it: one instruction in place of a call.
+        if self.small
+            && let Some(name) = c.symbol.strip_prefix("dovy_board_")
+            && let Some((bits, writes)) = [("read", false), ("write", true)]
+                .into_iter()
+                .find_map(|(verb, writes)| Some((name.strip_prefix(verb)?, writes)))
+            && let Some(bytes) = bits.parse::<u32>().ok().map(|b| b / 8)
+        {
+            let symbol = sym(&c.symbol);
+            let at = "entry:\n  %p = inttoptr i64 %at to ptr";
+            let line = if writes {
+                format!(
+                    "define internal void {symbol}(i64 %at, i{bits} %v) #3 {{\n{at}\n  \
+                     store volatile i{bits} %v, ptr %p, align {bytes}\n  ret void\n}}"
+                )
+            } else {
+                format!(
+                    "define internal {ret} {symbol}(i64 %at) #3 {{\n{at}\n  \
+                     %v = load volatile i{bits}, ptr %p, align {bytes}\n  ret i{bits} %v\n}}"
+                )
+            };
+            self.declare(&c.symbol, line);
+            return Ok(());
+        }
         let line = format!("declare {ret} {}({}{dots})", sym(&c.symbol), params.join(", "));
         self.declare(&c.symbol, line);
         Ok(())
@@ -1055,14 +1091,19 @@ impl<'p> Module<'p> {
         // Frame pointers, and no tail calls: a failure's stack trace walks
         // the frames, and a call that replaced its caller's frame would
         // leave the caller out (chapter 21.8).
-        out += "attributes #0 = { nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\" }\n";
+        // A microcontroller has no trace to walk, and its flash is small.
+        let base = if self.small {
+            "nounwind minsize optsize"
+        } else {
+            "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\""
+        };
+        let _ = writeln!(out, "attributes #0 = {{ {base} }}");
         out += "attributes #1 = { cold nounwind }\n";
         // On the calls that make a failure: two of them are never merged
         // into one, which would leave the trace one line for both.
         out += "attributes #2 = { nomerge }\n";
         out += "attributes #3 = { alwaysinline nounwind }\n";
         // `@Inline`, `@NoInline` and `@Cold` (chapter 13.4), with #0's.
-        let base = "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\"";
         let _ = writeln!(out, "attributes #4 = {{ alwaysinline {base} }}");
         let _ = writeln!(out, "attributes #5 = {{ noinline {base} }}");
         let _ = writeln!(out, "attributes #6 = {{ cold noinline {base} }}");
@@ -1832,6 +1873,28 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn trap(&mut self, kind: TrapKind, site: Site) {
         self.m.runtime("dovy_rt_trap_value", &["i32", "ptr", "i64", "ptr", "i32"], Some("ptr"), true);
+        if self.m.small {
+            // Two arguments in registers, not five of which most go through
+            // the stack: a program has many checks. The length goes above
+            // the kind, and nothing walks a stack.
+            let name = "@\"dovy.trap\"";
+            self.m.declare(
+                name,
+                format!(
+                    "define internal ptr {name}(ptr %site, i32 %what) #6 {{\n\
+                     entry:\n\
+                     \x20 %kind = and i32 %what, 255\n\
+                     \x20 %len = lshr i32 %what, 8\n\
+                     \x20 %long = zext i32 %len to i64\n\
+                     \x20 %f = call ptr @dovy_rt_trap_value(i32 %kind, ptr %site, i64 %long, ptr null, i32 0)\n\
+                     \x20 ret ptr %f\n}}"
+                ),
+            );
+            let len = self.m.program.data[site.0 as usize].len();
+            let what = len << 8 | kind as usize;
+            let f = self.ins(format!("call nonnull ptr {name}(ptr @.d{}, i32 {what}) #2", site.0));
+            return self.raise(&f);
+        }
         let args = self.site_args(site);
         // Never null: knowing it, the optimizer sends the failure path
         // straight to the function's exit instead of back through the
@@ -2052,6 +2115,12 @@ impl<'m, 'p> FnGen<'m, 'p> {
             let name = "@llvm.prefetch.p0";
             self.m.declare(name, format!("declare void {name}(ptr, i32, i32, i32)"));
             self.emit(format!("call void {name}(ptr {}, i32 0, i32 3, i32 1)", vals[0].text));
+            return;
+        }
+        if rt == RuntimeFn::FfiCall && self.m.small {
+            // C code runs on this stack there, so nothing changes stacks:
+            // the function that makes the call is called, or inlined.
+            self.emit(format!("call void {}(ptr {})", vals[0].text, vals[1].text));
             return;
         }
         let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();

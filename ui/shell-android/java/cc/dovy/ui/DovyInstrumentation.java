@@ -105,7 +105,11 @@ public class DovyInstrumentation extends Instrumentation {
         Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
         home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         getTargetContext().startActivity(home);
-        SystemClock.sleep(2000);
+        // Only once the activity is stopped, which a slow device does
+        // seconds later: called back before, it was never paused.
+        for (int i = 0; i < 300 && !DovyActivity.stopped; i++) {
+            SystemClock.sleep(100);
+        }
         Intent back = new Intent(Intent.ACTION_MAIN).setClassName(app, activity);
         back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         getTargetContext().startActivity(back);

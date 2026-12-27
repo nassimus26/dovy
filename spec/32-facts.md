@@ -305,7 +305,7 @@ Each place where a decided condition must hold has one of four outcomes, the sam
    - the check would not be a bounded test: a `List<Int>` given where a `List<Port>` is expected would need a pass over the list, and an opaque `requires` would need a call (32.7). The program writes that pass, `xs.map { Port(it) }`, or that test;
    - a change in place could break the condition of the place's type (32.2), on a local, a parameter or a field.
 
-An inserted check is made once, where the condition is first needed, and is a fact after it.
+An inserted check is made once, where the condition is first needed, and is a fact after it on the paths that pass through it: a check in code that may not run (the right side of `or` or `and`, a lambda, a `lazy` argument) is a fact inside that code only.
 
 Beside its outcome each condition has its **evidence**, which the listing gives: proved from facts the compiler decided, checked at run time, or resting on a fact a package gave (32.7). The third never removes a check.
 
