@@ -1138,6 +1138,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var metaTypes: List<MetaType> = []
     // The `lazy` parameters of the function: a read runs `Lazy.get`.
     internal var lazyLocals: List<Int> = []
+    // The reads of a name in a null test that an earlier test answered.
+    internal var testedAgain: List<Int> = []
     // The `let`s declared without a value, with their written types.
     internal var deferred: List<Int> = []
     internal var deferredTys: List<Type> = []
@@ -4444,6 +4446,21 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return null
     }
 
+    // A name declared as a `T?` that a test made a `T` is read as a `T?`
+    // again: testing it once more is of no use, and not an error.
+    fun beforeNarrowing(value: Int): Int {
+        var at = value
+        while body.exprs[at].kind == E_NON_NULL or body.exprs[at].kind == E_DOWNCAST {
+            at = body.exprs[at].a
+        }
+        let x = body.exprs[at]
+        if at != value and x.kind == E_LOCAL and types.inner(body.locals[x.a].ty) != null {
+            testedAgain.add(at)
+            return at
+        }
+        return value
+    }
+
     // What `cond` tells about null when it is `positive` or not.
     internal fun facts(cond: Int, positive: Bool): List<Fact> {
         let c = body.exprs[cond]
@@ -4949,6 +4966,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 value = r
             }
             if value >= 0 {
+                value = beforeNarrowing(value)
                 let vt = ty(value)
                 if vt.kind != TypeKind.Nullable and vt.kind != TypeKind.Null and vt.kind != TypeKind.Error and vt.kind != TypeKind.Never {
                     error(start, "${articled(show(vt))} is never null", end, "declare the type `${show(vt)}?` if it can be missing")

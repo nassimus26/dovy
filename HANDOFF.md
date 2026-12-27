@@ -98,6 +98,14 @@ checked (no facts on thread-safe collections, on classes, or from the
 annotations of 24.1; changes in place only through callees that cannot
 fail or park). The decision log has one row for each. Further changes to the chapter should come from
 implementation problems, counterexamples or measured costs.
+The lint `known-condition` (32.13: `tested.rs` and `check/flow/tested.rs` of
+`dovy_hir`, `check/tested.dovy`) reports tests whose answer the facts give,
+in builds and in editors. It asks the same proof as the conditions do, so a new
+kind of fact reaches it with no more work. `check/flow/near.rs` and
+`check/near.dovy` choose the names worth following when a body has nothing else
+to prove; a new source of facts about a name says so there too. The quick fix, the
+clean-up of a whole file and `dovy fix` remove such tests (`lsp/known.rs` of
+`dovy_cli`, `lsp_known.dovy`).
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`

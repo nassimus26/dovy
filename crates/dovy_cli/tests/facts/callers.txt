@@ -10,7 +10,7 @@ callers.dovy
   twice
     26  checked  n * 2       needs -9223372036854775808 <= 2 * n and 2 * n <= 9223372036854775807
   half
-    29  checked  n / by      needs 1 <= by or by <= -1 and 0 <= by or by <= -2 or -9223372036854775807 <= n
+    29  checked  n / by      needs by != 0 and 0 <= by or by <= -2 or -9223372036854775807 <= n
   wire
     32  proved   n: Port     the call (line 90)
   opened
@@ -25,9 +25,9 @@ callers.dovy
     51  proved   xs[i]       the call (line 52), the call (line 95)
     52  proved   i - 1       0 <= i (line 51)
   never
-    55  checked  10 / n      needs 1 <= n or n <= -1
+    55  checked  10 / n      needs n != 0
   clause
-    58  checked  100 / n     needs 1 <= n or n <= -1; known: 0 <= n (line 58)
+    58  checked  100 / n     needs n != 0; known: 0 <= n (line 58)
   Row.cell
     61  proved   60 / k      the call (line 66)
   main

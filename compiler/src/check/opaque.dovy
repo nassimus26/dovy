@@ -83,7 +83,7 @@ fun isBefore(a: HeldValue, local: Int, path: List<Int>): Bool {
 extend FactFlow {
     // `l`, or the field of it at `path`, was changed: it holds another
     // value, and so do its parts and what it is a part of.
-    internal fun forget(l: Int, path: List<Int>) {
+    internal fun forgetValues(l: Int, path: List<Int>) {
         if not st.held.isEmpty {
             st.held = st.held.filter { h -> h.local != l or not (beginsWith(h.path, path) or beginsWith(path, h.path)) }
         }
@@ -121,7 +121,7 @@ extend FactFlow {
     fun isNamed(l: Int): Bool = l >= 0 and body.locals[l].name != "<temp>"
 
     // The variable `l`, or its field at `path`, holds what `e` gave.
-    internal fun holds(l: Int, path: List<Int>, e: Int) {
+    internal fun holdsValue(l: Int, path: List<Int>, e: Int) {
         let v = opaque.given[e] ?? return
         // The listing names a value by the first variable that holds it.
         if not v.isNumber and path.isEmpty and isNamed(l) {
@@ -175,7 +175,7 @@ extend FactFlow {
     // The branch that ends here gives what `e` gave.
     internal fun gives(e: Int) {
         if st.live {
-            holds(GIVEN, [], e)
+            holdsValue(GIVEN, [], e)
         }
     }
 
@@ -183,7 +183,7 @@ extend FactFlow {
     internal fun givenByBranches(e: Int) {
         let v = heldAt(GIVEN, []) ?? return
         opaque.given[e] = v
-        forget(GIVEN, [])
+        forgetValues(GIVEN, [])
     }
 
     // The call of a predicate `e`, just evaluated: what it says.

@@ -125,12 +125,12 @@ impl State {
 impl Flow<'_, '_> {
     /// `l`, or the field of it at `path`, was changed: it holds another
     /// value, and so do its parts and what it is a part of.
-    pub(super) fn forget(&mut self, l: LocalId, path: &[usize]) {
+    pub(super) fn forget_values(&mut self, l: LocalId, path: &[usize]) {
         self.st.values.retain(|k, _| k.0 != l || !(k.1.starts_with(path) || path.starts_with(&k.1)));
     }
 
     /// `at` holds what `e` gave.
-    pub(super) fn holds(&mut self, at: (LocalId, Vec<usize>), e: Option<ExprId>) {
+    pub(super) fn holds_value(&mut self, at: (LocalId, Vec<usize>), e: Option<ExprId>) {
         if let Some(&v) = e.and_then(|e| self.opaque.given.get(&e)) {
             // The listing names a value by the first variable that holds it.
             let named = |l: LocalId| l != GIVEN && self.ck.body.locals[l.0 as usize].name != "<temp>";
@@ -187,7 +187,7 @@ impl Flow<'_, '_> {
     /// The branch that ends here gives what `e` gave.
     pub(super) fn gives(&mut self, e: ExprId) {
         if self.st.live {
-            self.holds((GIVEN, Vec::new()), Some(e));
+            self.holds_value((GIVEN, Vec::new()), Some(e));
         }
     }
 
