@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
-use dovy_hir::conds::{Set, Subject};
+use dovy_hir::conds::{Set, Subject, ranks};
 use dovy_hir::contracts::compat::{Answer, Question, Whole, implied};
 
 use crate::api::{Decl, Fun, Surface};
@@ -209,6 +209,8 @@ fn held(of: &Surface, path: &str, signature: &str, depth: usize) -> Option<Set> 
         "u8" => Set::between(0, end(8) - 1),
         "u16" => Set::between(0, end(16) - 1),
         "u32" => Set::between(0, end(32) - 1),
+        "f64" | "f32" => ranks(),
+        "String" => Set::between(0, i128::MAX),
         _ if base.starts_with("List <") => Set::between(0, i128::MAX),
         // Another type of the package, with a condition of its own or not.
         _ => {
@@ -219,9 +221,18 @@ fn held(of: &Surface, path: &str, signature: &str, depth: usize) -> Option<Set> 
                 return None;
             }
             let all = held(of, &name, &first.signature, depth + 1)?;
-            if first.cond.is_empty() { all } else { all.intersect(&dovy_hir::conds::written(&first.cond)?.1) }
+            if first.cond.is_empty() {
+                all
+            } else {
+                all.intersect(&dovy_hir::conds::written(&first.cond, written_base(&first.signature))?.1)
+            }
         }
     })
+}
+
+/// What the alias declared by `signature` names, as it is written.
+fn written_base(signature: &str) -> &str {
+    unconditioned(signature).split_once(" = ").map_or("", |b| b.1).trim()
 }
 
 /// A type whose condition changed and nothing else, or `None`. Callers
@@ -250,19 +261,23 @@ fn condition(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
         }
         (before, now) => format!("the condition changed from `{before}` to `{now}`"),
     };
-    let read = |d: &Decl| dovy_hir::conds::written(&d.cond);
+    let read = |d: &Decl| dovy_hir::conds::written(&d.cond, written_base(&d.signature));
     let bases = held(old, path, &was.signature, 0).zip(held(new, path, &is.signature, 0));
     let (Some((s, before)), Some((t, now)), Some((p, q))) = (read(was), read(is), bases) else {
         return Some(change(NotDecided, path, what, "whether the two mean the same is not decided"));
     };
-    if s != t {
+    let (before, now) = (before.intersect(&p), now.intersect(&q));
+    if s != t || s == Subject::Float && before != now {
         return Some(change(NotDecided, path, what, "whether the two mean the same is not decided"));
     }
-    let (before, now) = (before.intersect(&p), now.intersect(&q));
     let only = |a: &Set, b: &Set| {
         let least = a.intersect(&b.complement()).ends()?.0;
         let n = if Set::all().ends()?.0 == least { i128::from(i64::MIN) } else { least };
-        Some(if s == Subject::Count { format!("a list whose `count` is {n}") } else { n.to_string() })
+        Some(match s {
+            Subject::Count => format!("a list whose `count` is {n}"),
+            Subject::Bytes => format!("a string whose `byteCount` is {n}"),
+            _ => n.to_string(),
+        })
     };
     let effect = match (only(&before, &now), only(&now, &before)) {
         (Some(v), _) => format!("a caller that passes {v} compiled and is now refused"),
