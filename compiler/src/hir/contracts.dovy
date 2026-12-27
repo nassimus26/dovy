@@ -30,7 +30,7 @@ pub enum Comparing {
 
 // What a clause names: a parameter, by its position, or the result, -1;
 // `count` for the count of a list.
-pub value Named(pub param: Int, pub count: Bool)
+pub value ClauseName(pub param: Int, pub count: Bool)
 
 // A clause as written, over the places of its `Clause`.
 pub enum ClauseSaid {
@@ -45,7 +45,7 @@ pub class Clause(
     pub ensures: Bool,
     pub text: String,
     pub start: Int,
-    pub named: List<Named>,
+    pub named: List<ClauseName>,
     pub said: ClauseSaid,
     pub form: Form,
 )
@@ -89,7 +89,7 @@ class ClauseReader(
     pub var help = ""
     // The type of the result, in an `ensures`.
     var result: Type? = null
-    var named: List<Named> = []
+    var named: List<ClauseName> = []
     let numbers: CondReader = CondReader(tree)
 
     // The clause `node`. `ret` is the function's result type, when it is
@@ -357,7 +357,7 @@ class ClauseReader(
                 return notSum(whole, "`$name` is not an integer")
             }
         }
-        let one = Named(param, count)
+        let one = ClauseName(param, count)
         for i in 0..<named.count {
             if named[i] == one {
                 return SizedSum(placeSum(i), 1)

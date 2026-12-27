@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/contract.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, UNIT, BOOL, STR, INT, intBits, intSigned}
-import hir.{Clause, Named, ClauseSaid, Comparing, Linear, exact, small, constantSum}
+import hir.{Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum}
 
 // The clauses a call must meet, settled where its statement stands: for
 // each parameter the temporary that holds its argument, and the argument,
@@ -189,7 +189,7 @@ extend BodyCk {
     }
 
     // `to`, `xs.count` or `result`.
-    internal fun namedText(f: Int, n: Named): String {
+    internal fun namedText(f: Int, n: ClauseName): String {
         let name = if n.param < 0 then "result" else program.funcs[f].params[n.param].name
         return if n.count then "$name.count" else name
     }
@@ -203,7 +203,7 @@ extend BodyCk {
 
     fun saidTest(
         said: ClauseSaid,
-        named: List<Named>,
+        named: List<ClauseName>,
         reads: List<Int>,
         start: Int,
         end: Int,
@@ -225,7 +225,7 @@ extend BodyCk {
         logic: Int,
         a: ClauseSaid,
         b: ClauseSaid,
-        named: List<Named>,
+        named: List<ClauseName>,
         reads: List<Int>,
         start: Int,
         end: Int,
@@ -263,7 +263,7 @@ extend BodyCk {
         op: Comparing,
         a: Linear,
         b: Linear,
-        named: List<Named>,
+        named: List<ClauseName>,
         reads: List<Int>,
         start: Int,
         end: Int,

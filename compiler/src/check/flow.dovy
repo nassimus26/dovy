@@ -12,7 +12,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, NEVER, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
-import hir.{Clause, Named}
+import hir.{Clause}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm}
 import hir.{Linear, constantSum, placeSum, saidOf, saidWith, small, nearest, quotientOf}
 
