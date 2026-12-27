@@ -320,6 +320,9 @@ impl Sides {
 
     fn command(&self, command: &str, project: &str, args: &[&str]) -> (Output, Output) {
         let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            // Its warnings about functions too large to verify are the
+            // development build's alone: dovyc has no such check.
+            .env("DOVY_VERIFY_MIR", "0")
             .arg(command)
             .args(args)
             .current_dir(self.rust.join(project))
@@ -833,6 +836,39 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let bytes = bench_bytes(&tables);
     assert!(bytes.iter().any(|b| near_bytes(*b, 3856)) && bytes.iter().any(|b| near_bytes(*b, 26728)), "{bytes:?}");
     sides.bench("bench", &["making"]);
+
+    // Saved results (19.14): `--save`, `--compare` and `--check`.
+    let checked = |args: &[&str], passes: bool, wanted: &str| {
+        let (want, got) = sides.command("bench", "bench", args);
+        for (side, out) in [("rust", &want), ("dovy", &got)] {
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.success(), passes, "{side} {args:?}: {text}");
+            assert!(text.contains(wanted), "{side} {args:?} does not say `{wanted}`: {text}");
+        }
+    };
+    checked(&["making", "--dev", "--check"], false, "no results are saved as `baseline`: `dovy bench --save baseline`");
+    checked(&["making", "--dev", "--save", "a/b"], false, "`a/b` is no name for saved results");
+    checked(&["making", "--dev", "--save", "baseline"], true, "100 squares");
+    checked(&["making", "--dev", "--check", "--regress", "100000%"], true, "against `baseline`");
+    for side in [&sides.rust, &sides.dovy] {
+        // Before, 100 squares took two allocations.
+        let at = side.join("bench/target/bench/baseline.tsv");
+        let text = std::fs::read_to_string(&at).unwrap();
+        let lines: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let mut f: Vec<&str> = l.split('\t').collect();
+                assert_eq!(f.len(), 11, "{l}");
+                if f[2] == "100 squares" {
+                    f[8] = "2";
+                }
+                f.join("\t")
+            })
+            .collect();
+        std::fs::write(&at, lines.join("\n") + "\n").unwrap();
+    }
+    checked(&["making", "--dev", "--check", "--regress", "100000"], false, "allocates 10 per run, not 2");
+    checked(&["making", "--dev", "--compare", "baseline"], true, "making lists: 100 squares");
 
     // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).
     for side in [&sides.rust, &sides.dovy] {
