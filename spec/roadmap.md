@@ -434,6 +434,8 @@ From the survey of newer languages of 14 December 2026 ([docs/research/language-
 
 Agreed with the owner on 27 December 2026, after two outside reviews of the 0.5.3 specification: what would make Dovy the best-designed language on its own merits, each addition judged by the seven principles of the [design rules](../SPEC.md#design-rules) ("power without unnecessary complexity"). These rows are not weighted into the phases above, so the figures to 0.6 do not move with them. Only the first stage of facts comes before 0.6; the rest follows it, in this order.
 
+**Language evolution: about 15%** (15 of 100 units). This is the figure dovy.cc shows as step 9, apart from the figures to 0.6. The units: the design of chapter 32 (10) and of chapter 33 (5), both done; the first stage of facts in the Rust compiler (8) and in the compiler written in Dovy (7), in progress on their branches; the second stage (20); the third stage (20); costs and `@NoCopy` (10); `@Live` and the check-then-act lint (5); recorded runs (10); compatibility checking (5). A unit counts once it is on `main` with its tests passing.
+
 | | Item | When | Done |
 |---|---|---|---|
 | ⬜ | Facts about values, first stage ([chapter 32](32-facts.md)): `where` on a type alias (32.2), facts from `if` conditions on integers and `count` (32.3), a condition proved, disproved or checked where a value takes such a type (32.8), in both compilers, with conformance programs | Before 0.6 | 0% |
