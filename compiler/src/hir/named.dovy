@@ -471,8 +471,71 @@ extend Collector {
         factUses.add(FactUse(spot.file, spot.tree, spot.node, named, self.valueIn(ret, def)))
         program.retFacts[f] = (program.retFacts[f] ?? Tags()).also(tags)
         var all = program.vouched[f] ?? []
-        all.add(named.fact)
+        all.add((named.fact, ann))
         program.vouched[f] = all
+    }
+
+    // `dovy audit`: each named fact that the program trusts, with the package
+    // that answers for it and the functions that give it. `shown` are the
+    // names of the program's files.
+    internal fun trustedFacts(shown: List<String>): String {
+        var out = StringBuilder()
+        var facts = 0
+        var givers: Set<(Int, Int)> = Set()
+        for (id, def) in program.namedFacts.indexed() {
+            var by: List<(Int, Int, String)> = []
+            for (f, t) in program.retFacts {
+                let spot = funcSpots[f] ?? continue
+                if not t.all().any({ x -> x.fact == id }) {
+                    continue
+                }
+                var how = ""
+                for (fact, ann) in program.vouched[f] ?? [] {
+                    if fact == id and how == "" {
+                        how = program.annotationDefs[ann].name
+                    }
+                }
+                if how == "" and program.givers.contains(f) and pkgs.pkgOf(spot.file) == def.pkg {
+                    how = "Gives"
+                }
+                if how == "" {
+                    // It is held to what it says.
+                    continue
+                }
+                let at = spot.tree.starts[spot.tree.child(spot.node, Kind.NAME)]
+                by.add((spot.file, at, "    ${program.funcs[f].name}, `@$how`, ${self.placeOf(shown, spot.file, at)}\n"))
+            }
+            by.sortWith { a, b -> if a.0 != b.0 then a.0 - b.0 else a.1 - b.1 }
+            let loaded = program.loadedFact == id
+            if by.isEmpty and not loaded {
+                continue
+            }
+            let package = pkgs.names[def.pkg]
+            let name = if package == "" then def.name else "$package.${def.name}"
+            let whose = if package == "" then "the root package" else "package $package"
+            out.append("$name, ${self.placeOf(shown, def.file, def.start)}\n  given by $whose:\n")
+            if loaded {
+                out.append("    the methods of a `@Repository`, for the relations they read\n")
+            }
+            for b in by {
+                out.append(b.2)
+                givers.add((b.0, b.1))
+            }
+            facts += 1
+        }
+        let all = givers.count
+        if facts == 0 {
+            out.append("the program trusts no named fact\n")
+        } else {
+            out.append("$facts named fact${if facts == 1 then "" else "s"} trusted, given by $all function${if all == 1 then "" else "s"}\n")
+        }
+        out.append("not looked at: known vulnerabilities, `unsafe` and foreign code\n")
+        return out.build()
+    }
+
+    fun placeOf(shown: List<String>, file: Int, at: Int): String {
+        let name = if file < shown.count then shown[file] else ""
+        return "$name:${files[file].text.__slice(0, at).split("\n").count}"
     }
 
     // `own` on each value of a `ty` that the fact `def` is about: the orders

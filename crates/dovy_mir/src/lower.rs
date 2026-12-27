@@ -247,6 +247,7 @@ pub fn lower_for(
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     l.find_let_go();
+    l.program.locks = l.hir.locks.clone();
     if crate::recorded_build() {
         l.mark_seen();
     }
