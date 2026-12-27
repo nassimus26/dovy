@@ -120,55 +120,15 @@ impl Drop for Text {
     }
 }
 
-/// The most frames of a stack that are kept.
-pub(crate) const DEPTH: usize = 64;
+pub(crate) use crate::walk::DEPTH;
 
-/// The return addresses in Dovy code of the stack from `sp` to `high`,
-/// innermost first, and how many. `fp` is the frame pointer there, which
-/// is only trusted while it stays in the stack and leads to Dovy code:
-/// from code that keeps none (the runtime's, C's), the frames are searched
-/// for the first frame record of a Dovy function. Safe in a signal
-/// handler, and on a stack whose fiber runs on meanwhile, whose addresses
-/// may then be wrong but are Dovy code's all the same.
+/// [`crate::walk::walk`] in this program's code.
 ///
 /// # Safety
 /// The words from `sp` to `high` can be read.
 pub(crate) unsafe fn walk(sp: usize, fp: usize, high: usize, out: &mut [usize; DEPTH], from: usize) -> usize {
-    /// How far a frame record is searched for: the runtime's functions
-    /// and C's callbacks below a Dovy frame.
-    const SEARCH: usize = 64 * 1024;
-    let (low, end) = crate::trace::code();
-    let dovy = |a: usize| a > low && a <= end;
-    let mut n = from;
-    let mut at = sp.next_multiple_of(8);
-    let mut fp = fp;
-    // SAFETY: only addresses between `sp` and `high` are read.
-    let word = |a: usize| unsafe { (a as *const usize).read_volatile() };
-    let fits = |fp: usize, at: usize| fp >= at && fp.is_multiple_of(8) && fp + 16 <= high;
-    while n < out.len() {
-        if !(fits(fp, at) && dovy(word(fp + 8))) {
-            // The next pair of a frame pointer further up and a return
-            // address in Dovy code.
-            let stop = high.saturating_sub(16).min(at + SEARCH);
-            let mut a = at;
-            loop {
-                if a > stop {
-                    return n;
-                }
-                let next = word(a);
-                if dovy(word(a + 8)) && (next == 0 || (next > a && next < high && next.is_multiple_of(8))) {
-                    break;
-                }
-                a += 8;
-            }
-            fp = a;
-        }
-        out[n] = word(fp + 8);
-        n += 1;
-        at = fp + 16;
-        fp = word(fp);
-    }
-    n
+    // SAFETY: guaranteed by the caller.
+    unsafe { crate::walk::walk(crate::trace::code(), sp, fp, high, out, from) }
 }
 
 #[cfg(not(any(

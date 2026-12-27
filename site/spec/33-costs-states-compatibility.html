@@ -136,7 +136,7 @@
 <p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>@Live</code>, <code>dovy check --costs</code>, the <code>check-then-act</code> warning, <code>dovy check --compatibility</code> for signatures, annotations and waiting, and recorded runs work today; the rest is designed and not built yet.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
-<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, <code>@Live</code> with the lint <code>maybe-finished</code> (33.2), the lint <code>check-then-act</code> (33.3) and <code>dovy check --compatibility</code> (33.5), all built in both, and recorded runs (33.4), which are built in both compilers.</p>
+<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers, <code>@Live</code> with the lint <code>maybe-finished</code> (33.2), the lint <code>check-then-act</code> (33.3) and <code>dovy check --compatibility</code> (33.5), all built in both, and recorded runs (33.4), which are built in both compilers.</p>
 <p>It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: <code>@NoCopy</code> (33.1) and <code>@Live</code> (33.2). No syntax is added.</p>
 </details>
 <div class="table"><table>
@@ -149,7 +149,7 @@
 </table></div>
 <p>What they share: each one tells the programmer something the compiler already knows or can know by a fixed rule, and none asks the programmer to write more in a program that does not use it.</p>
 <h2 id="331-costs-made-visible">33.1 Costs made visible</h2>
-<p><code>dovy check --costs NAME</code> lists what a function does that its text does not show: a hidden copy, an allocation, a lock. The answer is the same in every build mode.</p>
+<p><code>dovy check --costs NAME</code> lists what a function does that its text does not show: a hidden copy, an allocation, a lock, a check. The answer is the same in every build mode.</p>
 <details class="deep"><summary>Read more</summary>
 <p><code>dovy build --release --explain</code> (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>) reports what the optimizer left inside loops, and it depends on the backend.</p>
 <p><code>dovy check --costs NAME</code> answers an earlier question, the same in every compiler and every build mode: <strong>what does the language make this function do that its text does not show</strong>, in a loop or not.</p>
@@ -264,7 +264,17 @@ append (store.dovy:12)
 <p>A generic function has one list for each way its instances differ. What only a failure runs is left out, and so is the code of a lambda, which is a function of its own.</p>
 <p>Whether a count is atomic is known only when the program runs: it is for an object that several fibers hold.</p>
 </details></li>
-<li><strong>Not listed yet:</strong> checks, until the proofs of chapter 32 say which remain. A report never says that a function has no checks.</li>
+<li><strong>Checks.</strong> A line lists what is tested when it runs and written nowhere…<details class="more"><summary>Read more</summary>
+<p>…that an index is in the list, that the result of an operation on integers fits its type, that a divisor is not 0, that a shift is less than the bits of its type, that a number fits the type it is converted to, and that a value meets the condition of its type or of a <code>requires</code> or an <code>ensures</code>.</p>
+<p>A check that is proved is not listed (<a href="32-facts.html#3210-using-proofs">32.10</a> says which proofs remove the check from the program). <code>dovy check --facts NAME</code> gives the proof, or what is missing for one.</p>
+</details></li>
+</ul>
+<p><code></code><code>kotlin dovy fun nth(xs: List&lt;Int&gt;, i: Int): Int { if i &lt; 0 or i &gt;= xs.count { return 0 } return xs[i] + 1 } </code><code></code></p>
+<p><code></code><code>text $ dovy check --costs nth nth (store.dovy:20) 24  return xs[i] + 1  check always: that the result fits </code>Int<code> total: 1 check always; nothing in a loop </code><code></code></p>
+<p>The index is proved, and the addition is not. A <code>require</code> or an <code>assert</code> of the program is in its text, so it is not listed, and neither is its message, which is made only when it fails. A check of an <code>ensures</code> where a <code>?</code> ends the function is made <code>if</code> it does.</p>
+<p>What a function of the standard library tests of its arguments, such as the position given to <code>removeAt</code>, belongs to that function and is not repeated at the call.</p>
+<p>In a generic function, an operation on a type parameter is not listed, since whether it is checked depends on the type.</p>
+<ul>
 <li>The report is produced from the checked program before any backend runs. What a backend removes afterwards is the business of <code>--explain</code>, and <code>--costs</code> never claims it.</li>
 </ul>
 </details>

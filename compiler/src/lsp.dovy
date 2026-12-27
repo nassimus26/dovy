@@ -728,6 +728,7 @@ internal class Server(internal std: String, internal prelude: String) {
         if not p.single and unit.root != "" {
             saved.layout.tests = true
         }
+        saved.layout.onlyChecked = true
         let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
         var files: List<LspFile> = []
         var k = 0

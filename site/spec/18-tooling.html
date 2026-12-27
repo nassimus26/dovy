@@ -172,7 +172,7 @@
 <tr><td><code>dovy tree</code> / <code>why</code></td><td>Show the dependency graph; <code>dovy tree --json</code> lists the packages with their versions, their source directories and whether the build with the features asked uses them (<a href="12-modules-and-packages.html#127-features-and-conditional-compilation">12.7</a>), for editors<details class="more"><summary>Read more</summary><ul><li><code>dovy tree --native</code> lists each Python package, the library of Dovy's own that replaces it, and the names the program takes from each (<a href="15-interop.html#1510-native-dovy-libraries-first">15.10</a>)</li></ul></details></td></tr>
 <tr><td><code>dovy fetch</code> / <code>vendor</code></td><td>Download locked dependencies; copy them into <code>vendor/</code> for offline builds</td></tr>
 <tr><td><code>dovy cache clean</code></td><td>Empty the machine's package cache</td></tr>
-<tr><td><code>dovy audit</code></td><td>Check dependencies against known vulnerabilities</td></tr>
+<tr><td><code>dovy audit</code></td><td>List what the program trusts, and check dependencies against known vulnerabilities</td></tr>
 <tr><td><code>dovy licences</code></td><td>Print the licence notices a distributed build must include (Dovy's and every linked dependency's); <code>--check</code> against the project's allowed licences (<a href="26-evolution.html#267-licence">26.7</a>)</td></tr>
 <tr><td><code>dovy release</code></td><td>Check the public API and create the version tag</td></tr>
 <tr><td><code>dovy publish</code>, <code>dovy search</code></td><td>Propose a released version to the registry, and search it (<a href="12-modules-and-packages.html#the-registry">12.4</a>)</td></tr>
@@ -427,8 +427,11 @@ import sql "migrations/"                     // the schema used to check queries
 <ul>
 <li><code>dovy.lock</code> records the commit and a content checksum for every dependency; a mismatch, or a version tag moved to another commit, fails the build.</li>
 <li>Compile-time code cannot reach the network or the file system outside the project (<a href="13-annotations-and-comptime.html">chapter 13</a>), so building a dependency cannot run arbitrary actions.</li>
-<li><code>dovy audit</code> reports dependencies with known vulnerabilities, and uses of <code>unsafe</code> and foreign code in the dependency tree.</li>
+<li><code>dovy audit</code> reports dependencies with known vulnerabilities, and uses of <code>unsafe</code> and foreign code in the dependency tree. It lists the named facts the program trusts too (<a href="13-annotations-and-comptime.html#136-annotations-that-act">13.6</a>): where each is declared, the package that answers for it, and the functions that give it, with the annotation that says so.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: <code>dovy audit [PATH]</code> lists the named facts, in both compilers, and says what it does not look at. Not yet: known vulnerabilities, <code>unsafe</code> and foreign code.</p>
+</details>
 <h2 id="1812-bill-of-materials-and-provenance">18.12 Bill of materials and provenance</h2>
 <p>A release build also writes the list of everything it contains, in a standard format (CycloneDX or SPDX). The same source always gives the same list.</p>
 <details class="deep"><summary>Read more</summary>

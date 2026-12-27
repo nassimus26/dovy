@@ -1087,6 +1087,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // What the checks of an `ensures` read of an `inout` parameter on
     // entry.
     internal var olds: List<OldRead> = []
+    // The expressions given another number, in order: from, to.
+    internal var moves: List<(Int, Int)> = []
     // The calls whose clauses are checked: the function, and where.
     internal var pledgedCalls: Set<(Int, Int, Int)> = Set()
     // The block about to be checked is the function's body: its last

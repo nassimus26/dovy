@@ -1135,6 +1135,10 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     }
     if stop {
         l.findLetGo()
+        let locks = l.hir.locksFound
+        l.program.lockNames = locks.names
+        l.program.lockTakes = locks.takes
+        l.program.lockEdges = locks.edges
     }
     if cx.recorded {
         l.program.recorded = true

@@ -331,8 +331,9 @@ impl BodyCk<'_> {
     }
 
     /// The expression `from` is now `to`: a `super.m()` still runs the
-    /// member it names.
+    /// member it names, and what is proved of it stays proved.
     pub(super) fn moved(&mut self, from: ExprId, to: ExprId) {
+        self.moves.push((from, to));
         for e in self.body.direct.iter_mut().filter(|e| **e == from) {
             *e = to;
         }

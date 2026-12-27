@@ -31,6 +31,8 @@ pub enum Effect { Alloc, Fail, Count, Park }
 // `through` is the functions on the path.
 pub class Breach(pub func: Int, pub effect: Effect, pub message: String, pub help: String, pub at: Loc? = null) {
     internal var through: List<Int> = []
+    // It is a cycle of locks (lockorder.dovy).
+    internal var order: Bool = false
 }
 
 fun annotationOf(effect: Effect): String = match effect {
@@ -102,6 +104,12 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
                     again[f] = true
                 }
             }
+        }
+        if last and found.any({ it.order }) {
+            // What a lock is taken by first may be anywhere.
+            moveReferences(program)
+            looks = [:]
+            return breachesWith(program, letGoOf(program, bare), &looks, [])
         }
         if last {
             for b in found {
@@ -301,20 +309,20 @@ fun paramName(f: Function, k: Int): String {
 // (`FROM_FREE`), or anything.
 const FROM_AT: Int = 16777216
 const FROM_KIND: Int = 1125899906842624
-const FROM_FUNC: Int = 0
-const FROM_PARAM: Int = 1
+internal const FROM_FUNC: Int = 0
+internal const FROM_PARAM: Int = 1
 const FROM_CAPTURE: Int = 2
-const FROM_FREE: Int = 3 * FROM_KIND
+internal const FROM_FREE: Int = 3 * FROM_KIND
 const FROM_ANY: Int = 4 * FROM_KIND
 
 fun fromOf(kind: Int, func: Int, at: Int): Int = kind * FROM_KIND + func * FROM_AT + at
 
-fun fromKind(from: Int): Int = from / FROM_KIND
+internal fun fromKind(from: Int): Int = from / FROM_KIND
 
 // The function and the place, which name a parameter.
 fun fromKey(from: Int): Int = from % FROM_KIND
 
-fun fromFunc(from: Int): Int = fromKey(from) / FROM_AT
+internal fun fromFunc(from: Int): Int = fromKey(from) / FROM_AT
 
 // `froms` with `from`, in order and once.
 fun withFrom(froms: List<Int>, from: Int): List<Int> {
@@ -389,14 +397,14 @@ fun whyOpen(f: Int): EffectWhy = EffectWhy("", f, true)
 // `to`, giving it what each argument holds, or, with `to` -1, calls the
 // function value that comes from `froms`, of the type with the number `ty`.
 // With `letGo`, it lets go of a reference, which may run `to`.
-value EffectStep(internal to: Int, internal froms: List<Int>, internal args: List<List<Int>>, internal text: String, internal ty: Int, internal letGo: Bool, internal at: Loc)
+internal value EffectStep(internal to: Int, internal froms: List<Int>, internal args: List<List<Int>>, internal text: String, internal ty: Int, internal letGo: Bool, internal at: Loc)
 
 // What was found for one effect. With `copies`, making a list's block
 // unshared may copy it, except in what `once` answers for: the `@NoCopy`
 // functions. With `any`, what parks at all, a `waitUntil` on the object
 // whose method waits does not count between the methods of one class: it
 // gives the lock back.
-class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effect, copies: Bool, once: EffectsFound?, any: EffectsFound?) {
+internal class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effect, copies: Bool, once: EffectsFound?, any: EffectsFound?) {
     internal var why: Map<Int, EffectWhy> = [:]
     // The function values a function may call that are given to it: the
     // parameters, its own or those of the function whose lambda it is,
@@ -419,7 +427,7 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
     internal var like: EffectsFound? = null
     internal var again: List<Bool> = []
     // The lambdas a function value of each type may be, for `Effect.Park`.
-    var lambdas: Map<Int, List<Int>> = [:]
+    internal var lambdas: Map<Int, List<Int>> = [:]
     // What the calls of one function make it do, while it is looked at.
     var runMe: Int = -1
     var runOpens: List<(Int, EffectWhy)> = []
@@ -800,7 +808,8 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
                     Stmt.Call(_, callee, args) -> match callee {
                         Callee.Func(g)         -> {
                             // What a marked function does is its own affair.
-                            if heldTo(program.functions[g], effect) == null {
+                            // It may take a lock all the same.
+                            if effect == Effect.Park or heldTo(program.functions[g], effect) == null {
                                 mine.add(EffectStep(g, [], givenFroms(held, f, me, args, effect), "", -1, false, s.loc))
                             }
                         }
@@ -825,9 +834,10 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
                             }
                         }
                         Callee.Indirect(p)     -> {
-                            if not markedAt(f, p, effect) {
+                            let what = knownAt(f, p)
+                            let method = what != null and what.kind != KNOWN_VALUE
+                            if not markedAt(f, p, effect) or (effect == Effect.Park and method) {
                                 let given = givenFroms(held, f, me, args, effect)
-                                let what = knownAt(f, p)
                                 if what != null and what.kind != KNOWN_VALUE {
                                     for g in methodsAt(program, what, p.offset) {
                                         mine.add(EffectStep(g, [], given, "", -1, false, s.loc))
@@ -951,6 +961,7 @@ fun underLocks(program: Program, ends: LetGo, any: EffectsFound): List<Breach> {
         }
         me += 1
     }
+    out.addAll(lockCycles(program, strict))
     return out
 }
 
@@ -975,6 +986,9 @@ fun underLock(program: Program, strict: EffectsFound, any: EffectsFound, pairs: 
             return null
         }
         let to = program.functions[s.to]
+        if to.noSuspend != null {
+            return null
+        }
         if to.lockOf != "" and not to.parksLocked {
             who = "`${textOf(to.name)}` holds the lock of `${to.lockOf}` while it runs this lambda,"
         } else if to.lockOf == "" and pairs[s.to] {

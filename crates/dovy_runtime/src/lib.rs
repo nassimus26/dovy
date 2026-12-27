@@ -44,6 +44,7 @@ mod stats;
 mod sys;
 mod unwind;
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+mod walk;
 mod watch;
 
 use core::ffi::{c_char, c_int};

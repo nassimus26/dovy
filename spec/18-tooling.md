@@ -28,7 +28,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy tree` / `why` | Show the dependency graph; `dovy tree --json` lists the packages with their versions, their source directories and whether the build with the features asked uses them ([12.7](12-modules-and-packages.md#127-features-and-conditional-compilation)), for editors; `dovy tree --native` lists each Python package, the library of Dovy's own that replaces it, and the names the program takes from each ([15.10](15-interop.md#1510-native-dovy-libraries-first)) |
 | `dovy fetch` / `vendor` | Download locked dependencies; copy them into `vendor/` for offline builds |
 | `dovy cache clean` | Empty the machine's package cache |
-| `dovy audit` | Check dependencies against known vulnerabilities |
+| `dovy audit` | List what the program trusts, and check dependencies against known vulnerabilities |
 | `dovy licences` | Print the licence notices a distributed build must include (Dovy's and every linked dependency's); `--check` against the project's allowed licences ([26.7](26-evolution.md#267-licence)) |
 | `dovy release` | Check the public API and create the version tag |
 | `dovy publish`, `dovy search` | Propose a released version to the registry, and search it ([12.4](12-modules-and-packages.md#the-registry)) |
@@ -260,7 +260,8 @@ Reports are coloured when standard error is a terminal, never when `NO_COLOR` is
 
 - `dovy.lock` records the commit and a content checksum for every dependency; a mismatch, or a version tag moved to another commit, fails the build.
 - Compile-time code cannot reach the network or the file system outside the project ([chapter 13](13-annotations-and-comptime.md)), so building a dependency cannot run arbitrary actions.
-- `dovy audit` reports dependencies with known vulnerabilities, and uses of `unsafe` and foreign code in the dependency tree.
+- `dovy audit` reports dependencies with known vulnerabilities, and uses of `unsafe` and foreign code in the dependency tree. It lists the named facts the program trusts too ([13.6](13-annotations-and-comptime.md#136-annotations-that-act)): where each is declared, the package that answers for it, and the functions that give it, with the annotation that says so.
+- Status: `dovy audit [PATH]` lists the named facts, in both compilers, and says what it does not look at. Not yet: known vulnerabilities, `unsafe` and foreign code.
 
 ## 18.12 Bill of materials and provenance
 

@@ -21,7 +21,7 @@
 
 import syntax.{Kind}
 import types.{Type, TypeKind, TypeTable, NO_SUSPEND}
-import hir.{Program, FuncKind, AdtKind, Collected, SOURCE_FUN, SOURCE_GENERATED, ITEM_ANNOTATION}
+import hir.{Program, LocksFound, FuncKind, AdtKind, Collected, SOURCE_FUN, SOURCE_GENERATED, ITEM_ANNOTATION}
 
 // The functions of the prelude that park by themselves.
 pub lazy let PARKS: List<String> = ["sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"]
@@ -1285,6 +1285,40 @@ internal class LockPass(internal ck: Checker) {
             n = src.tree.parents[n]
         }
         return src.tree.starts[src.node]
+    }
+
+    // What was found of the order of locks, for the lowered program.
+    internal fun locksFound(): LocksFound {
+        let out = LocksFound()
+        for i in 0..<program.adts.count {
+            if locks(i) and not cx.isPrelude(cx.adtFile(i)) {
+                out.names[i] = className(i)
+            }
+        }
+        // One class alone is in no order.
+        if out.names.count < 2 {
+            return out
+        }
+        for (n, t) in takes {
+            if isLambdaNode(n) {
+                continue
+            }
+            var mine: List<(Int, String)> = []
+            for a in t.keys.sorted() {
+                if out.names[a] != null {
+                    mine.add((a, takePath(n, a)))
+                }
+            }
+            if not mine.isEmpty {
+                out.takes[n] = mine
+            }
+        }
+        for e in edges {
+            if out.names[e.from] != null and out.names[e.to] != null and out.edges[(e.from, e.to)] == null {
+                out.edges[(e.from, e.to)] = e.text
+            }
+        }
+        return out
     }
 
     // Report each cycle of the lock-order graph once, with every edge.

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Tests whose answer is known, in every place a test can stand; what
 // `dovy fix` makes of them is in known.fixed.dovy.
 
