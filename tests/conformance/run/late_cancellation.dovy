@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cancellations the code sees late or never (chapter 11.4). A `timeout`
+// whose block meets no cancellation point gives the block's value, late,
+// and its request does not reach the code after it. It settles only its
+// own request: that of an outer `timeout` or of `task.cancel()` stays
+// pending through it. Cancelling a task that has finished, or that never
+// sees the request, leaves its value or its failure as it was.
+import sync.*
+import time.*
+
+/// Computes for `d` without meeting a cancellation point.
+fun compute(d: Duration): Int {
+    let end = Instant.now() + d
+    while Instant.now() < end {
+    }
+    return 42
+}
+
+/// Waits until `started` is set.
+fun wait(started: Atomic<Int>) {
+    while started.load() == 0 {
+        sleep(1ms)
+    }
+}
+
+fun broken(started: Atomic<Int>): Int {
+    started.store(1)
+    fail("broken by itself")
+}
+
+fun main() {
+    // The timeout's own request, never seen, is dropped with it.
+    print(timeout(20ms) { compute(80ms) } ?? -1)
+    checkCancelled()
+    print("nothing left behind")
+
+    // The outer limit passes inside the inner timeout's block.
+    let outer = timeout(20ms) {
+        let inner = timeout(30s) { compute(80ms) } ?? -1
+        print("inner $inner")
+        checkCancelled()
+        print("not reached")
+        "inner $inner went on"
+    }
+    print(outer ?? "outer timed out")
+
+    // `cancel()` during a nested timeout: the task's next look sees it.
+    let started = Atomic<Int>(0)
+    let cancelled = catchFailure {
+        let task = async {
+            let inner = timeout(30s) {
+                started.store(1)
+                compute(80ms)
+            } ?? -1
+            print("in the task $inner")
+            checkCancelled()
+            print("not reached")
+            inner
+        }
+        wait(started)
+        task.cancel()
+        await task
+    }
+    print(if cancelled is Err { "the task was cancelled" } else { "the task went on" })
+
+    // `cancel()` that the task never sees, then after it has finished.
+    let ready = Atomic<Int>(0)
+    let late = async {
+        ready.store(1)
+        compute(80ms)
+    }
+    wait(ready)
+    late.cancel()
+    print("late ${await late}")
+    let early = async { 7 }
+    sleep(20ms)
+    early.cancel()
+    print("early ${await early}")
+
+    // A task that had failed keeps its own failure.
+    let failed = catchFailure {
+        let began = Atomic<Int>(0)
+        let task = async { broken(began) }
+        wait(began)
+        compute(50ms)
+        task.cancel()
+        await task
+    }
+    match failed {
+        Ok(v) -> print("ok $v")
+        Err(f) -> print("failed: ${f.message}")
+    }
+}

@@ -95,8 +95,19 @@ regenerated. Further changes to the chapter should come from
 implementation problems, counterexamples or measured costs.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a design frozen the same way on 27 Dec;
-nothing of it is built, and its 24 review cases are the conformance
-programs to write when it is. Stage-1 code for both compilers is on
+only recorded runs are built, in part (33.4 says how far), and its 24 review
+cases are the conformance programs to write as the rest is.
+GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
+and replay rules. Covered: a timeout nobody sees, an outer limit or a
+`task.cancel()` through an inner timeout, a task that had already failed
+(`run/late_cancellation`); the chosen waiter, a late timeout, a deadlock
+without a cycle, a divergence, a wrong key (`tests/recorded_order.rs`; the
+order of atomic changes in its `atomics_and_lock_free_collections_replay`).
+Owed, with the designs they test: the runner that ends a stuck process (19.12:
+a test that ends in its grace period stays failed; two tests past their own
+limits both stay failed; a neighbour stopped before its limit runs again), a
+replay in which no fiber can go on, and the lint `unresponsive-cancellation`
+(a `break` before the check gives no warning, a `continue` past it does). Stage-1 code for both compilers is on
 `claude/lang-facts-stage1`, not yet run on its conformance programs.
 
 ## Where progress is recorded

@@ -330,6 +330,94 @@ fn timeouts_fire_in_a_replay_where_they_fired_in_the_recorded_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Waits whose outcome arrival does not decide, and a timeout nobody sees:
+/// eight fibers wait for different amounts of one balance, so that the one
+/// woken is often not the first that came, and a `timeout` passes while its
+/// block computes, whose value then comes late.
+const CHOSEN: &str = "import time.*
+
+shared class Pot {
+    var balance = 0
+
+    pub fun put(n: Int) {
+        balance += n
+    }
+
+    pub fun take(n: Int): Int {
+        waitUntil { balance >= n }
+        balance -= n
+        return balance
+    }
+}
+
+fun compute(d: Duration): Int {
+    let end = Instant.now() + d
+    while Instant.now() < end {
+    }
+    return 42
+}
+
+fun main() {
+    let pot = Pot()
+    var takers: List<Task<Unit>> = []
+    for i in 0..<8 {
+        takers.add(async {
+            for _ in 0..<5 {
+                let left = pot.take((8 - i) * 10)
+                print(\"taker $i leaves $left\")
+            }
+        })
+    }
+    for _ in 0..<180 {
+        pot.put(10)
+        sleep(50us)
+    }
+    for t in takers {
+        await t
+    }
+    print(\"late ${timeout(5ms) { compute(30ms) } ?? -1}\")
+    checkCancelled()
+    print(\"done\")
+}
+";
+
+#[test]
+fn the_chosen_waiter_and_a_timeout_nobody_sees_replay() {
+    let dir = project("chosen", CHOSEN);
+    let out = replays(&dir, 0);
+    assert_eq!(out.matches(" leaves ").count(), 40, "{out}");
+    assert!(out.ends_with("late 42\ndone\n"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every fiber waits and no lock is held in a cycle: the replay fails as
+/// the recorded run did, with the same message.
+#[test]
+fn a_program_where_every_fiber_waits_replays_its_deadlock() {
+    let program = "fun main() {
+    let a = Channel<Int>()
+    let b = Channel<Int>()
+    let other = async { b.receive() }
+    print(\"both wait\")
+    print(a.receive() ?? -1)
+    print(await other)
+}
+";
+    let dir = project("deadlock", program);
+    let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"]);
+    let failure = |err: &str| err.lines().find(|l| l.contains("deadlock")).map(str::to_string);
+    let err = text(&first.stderr);
+    assert_eq!(first.status.code(), Some(70), "{err}");
+    let message = failure(&err);
+    assert!(message.is_some(), "{err}");
+    let again = dovy(&dir, &["replay", "t.dovytrace"]);
+    let err = text(&again.stderr);
+    assert_eq!(again.status.code(), Some(70), "{err}");
+    assert_eq!(text(&again.stdout), text(&first.stdout));
+    assert_eq!(failure(&err), message, "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_task_that_fails_the_program_replays_with_its_status() {
     let program = "fun parse(text: String): Int {
