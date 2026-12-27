@@ -1953,8 +1953,11 @@ impl<'a> Prover<'a> {
                 me.make_owned(st, r, off, &me.program.layout(STRING).refs, born);
             }
         };
-        // The runtime goes by the table: with one, it counts the data.
-        if matches!(rt, R::RetainDyn | R::ReleaseDyn) && Self::null(st, vals[0]) && !Self::null(st, vals[1]) {
+        // The runtime goes by the table: with one, it counts the data. Only a
+        // null that was written says so: one that a test found (`x as? T`
+        // compared with null) has a null table too, or its path is never
+        // taken.
+        if matches!(rt, R::RetainDyn | R::ReleaseDyn) && vals[0] == Av::Int(0) && !Self::null(st, vals[1]) {
             return self.fail(pos, "counts a trait value whose data is gone and whose table is not".into());
         }
         match rt {
