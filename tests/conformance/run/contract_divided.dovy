@@ -1,0 +1,88 @@
+// `/` and `%` by a positive constant in a clause (32.3, 32.6), and a
+// function with a `requires` used as a value: it is checked on entry.
+fun half(n: Int): Int
+    requires n % 2 == 0
+    ensures result == n / 2
+{
+    return n / 2
+}
+
+fun middle(xs: List<Int>): Int
+    requires xs.isNotEmpty
+    ensures result == xs.count / 2
+{
+    return xs.count / 2
+}
+
+fun small(b: u8, k: i32): u8
+    requires b / 16 < 10 and k % 4 != 3
+    ensures result % 8 == 0
+{
+    return b / 8 * 8
+}
+
+fun cut(xs: inout List<Int>)
+    ensures xs.count == old(xs.count) / 2
+{
+    let left = xs.count / 2
+    while xs.count > left {
+        xs.removeLast()
+    }
+}
+
+fun wrong(n: Int): Int
+    ensures result == n / 4
+{
+    return n / 5
+}
+
+fun part(xs: List<Int>, at: Int): Int
+    requires at >= 0 and at < xs.count
+{
+    return xs[at]
+}
+
+fun note(n: Int)
+    requires n > 0
+{
+    print("note $n")
+}
+
+fun second(f: (List<Int>, Int) -> Int): Int = f([4, 5], 1)
+
+fun show(what: String, r: Result<Int, Failure>) {
+    match r {
+        Ok(n)  -> print("$what gives $n")
+        Err(e) -> print("$what fails: ${e.message}")
+    }
+}
+
+fun number(text: String): Int = text.toInt() ?? 0
+
+fun main() {
+    print(half(-6))
+    show("half", catchFailure { half(number("7")) })
+    show("negative", catchFailure { half(number("-7")) })
+    let xs = [1, 2, 3]
+    // The middle is an index of the list, with no check.
+    print(xs[middle(xs)])
+    print(small(u8(number("150")), i32(number("-7"))))
+    show("small", catchFailure { Int(small(u8(number("160")), 0)) })
+    show("rest", catchFailure { Int(small(8, i32(number("7")))) })
+    var ys = [1, 2, 3, 4, 5]
+    cut(&ys)
+    print(ys)
+    show("wrong", catchFailure { wrong(number("9")) })
+    show("wrong", catchFailure { wrong(number("20")) })
+    print(second(part))
+    print([4, 8].map(half))
+    let f = half
+    show("value", catchFailure { f(number("3")) })
+    let g = note
+    g(2)
+    let none = catchFailure {
+        g(number("0"))
+        1
+    }
+    show("note", none)
+}

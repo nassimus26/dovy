@@ -71,6 +71,13 @@ pub(crate) struct Fiber {
     /// As in the runtime: a cancellation that came while `cancel` held a
     /// timeout's, which follows when that timeout ends; 0 if none.
     queued_cancel: u64,
+    /// As in the runtime: how many `close()` calls of dying objects, and
+    /// of `use` bindings of failing blocks, it is inside, the first timer
+    /// armed inside the outermost, and the cancellation from outside that
+    /// waits for its end (chapter 11.4); 0 if none.
+    shield: u32,
+    shield_from: u64,
+    held_cancel: u64,
     /// The lock depth to restore when it gets a lock back.
     depth: u64,
     /// Its state while another fiber runs.
@@ -329,6 +336,17 @@ impl Machine<'_> {
         }
         let fb = &mut self.sched.fibers[f];
         if fb.done {
+            return;
+        }
+        if fb.shield > 0 && (reason == CANCELLED || reason < fb.shield_from) {
+            if fb.held_cancel == 0 {
+                fb.held_cancel = reason;
+            } else if fb.held_cancel < TASK_FAILED
+                && outranks(reason, fb.held_cancel)
+                && outranks(reason, fb.queued_cancel)
+            {
+                fb.queued_cancel = reason;
+            }
             return;
         }
         if fb.cancel == 0 {
@@ -676,6 +694,25 @@ impl Machine<'_> {
     /// of are cancelled, from now on; what it was.
     pub(crate) fn tasks_failing(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.sched.fibers[self.sched.cur].failing, on)
+    }
+
+    /// As the runtime's `shield`: enter or leave a `close()` that a
+    /// cancellation from outside waits for.
+    pub(crate) fn shield(&mut self, on: bool) {
+        let from = self.sched.next_timer;
+        let fb = &mut self.sched.fibers[self.sched.cur];
+        if on {
+            if fb.shield == 0 {
+                fb.held_cancel = std::mem::take(&mut fb.cancel);
+                fb.shield_from = from;
+            }
+            fb.shield += 1;
+        } else if fb.shield > 0 {
+            fb.shield -= 1;
+            if fb.shield == 0 && fb.held_cancel != 0 {
+                fb.cancel = std::mem::take(&mut fb.held_cancel);
+            }
+        }
     }
 
     pub(crate) fn catch_enter(&mut self) -> u64 {

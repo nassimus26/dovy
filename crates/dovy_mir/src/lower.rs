@@ -529,7 +529,8 @@ impl<'a> Lower<'a> {
 
     /// Which parameters of `f` take the reference of their argument
     /// (chapter 10.15): in a constructor, and where a `Map` or a `Set`
-    /// stores an entry, those that are one reference. Empty when none is.
+    /// stores an entry, those that hold references, whatever their value
+    /// is. Empty when none does.
     fn given(&mut self, f: hir::FuncId, targs: &[Ty]) -> Vec<bool> {
         let hir = self.hir;
         let def = hir.func(f);
@@ -549,15 +550,11 @@ impl<'a> Lower<'a> {
         for p in &body.params {
             let l = body.local(*p);
             let ty = self.tys.subst(l.ty, &subst);
-            let one = !l.is_self
-                && !l.inout
-                && !l.boxed
-                && self.managed(ty)
-                && {
-                    let refs = self.refs_of(ty);
-                    matches!(refs.as_slice(), [r] if r.guards.is_empty() && matches!(r.kind, crate::RcKind::Strong | crate::RcKind::Str))
-                };
-            out.push(one);
+            let owns = !l.is_self && !l.inout && !l.boxed && self.managed(ty) && {
+                let refs = self.refs_of(ty);
+                !refs.is_empty() && refs.iter().all(|r| r.kind != crate::RcKind::Weak)
+            };
+            out.push(owns);
         }
         if out.contains(&true) { out } else { Vec::new() }
     }
@@ -1983,7 +1980,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.store_ret(v);
             f.unwind(0, 0);
             f.term(Terminator::Return);
-            if let FuncKind::Method { adt, .. } = def.kind {
+            if let FuncKind::Method { adt, .. } = def.kind
+                && !f.l.hir.unlocked.contains(&f.owner)
+            {
                 f.hold_lock(adt);
             }
         }
@@ -2555,7 +2554,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::IsNull { value, negated } => {
                 let vt = self.ty(*value);
-                let v = self.expr(*value);
+                let v = match self.peek(*value) {
+                    Some(v) => v,
+                    None => self.expr(*value),
+                };
                 if vt == Ty::Null {
                     return Val::Op(self.int(i64::from(!*negated), MTy::I8));
                 }
@@ -3728,10 +3730,34 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.own(v, ty)
     }
 
+    /// The target of the weak field `e` reads, or null, not counted: for a
+    /// read that comes next, before any code that could let go of it. Only
+    /// for an object that no other fiber can reach (chapter 10.12).
+    fn peek(&mut self, e: ExprId) -> Option<Val> {
+        let ExprKind::Field { base, index } = self.body.expr(e).kind else { return None };
+        let of = self.ty(base);
+        let ty = self.ty(e);
+        if !self.l.is_weak(of, index) || self.l.hir.shareable_with(&mut self.l.tys, ty) {
+            return None;
+        }
+        let p = self.place(e)?;
+        let out = self.temp(MTy::Ptr);
+        let callee = Callee::Runtime(RuntimeFn::WeakPeek);
+        self.push(Stmt::Call { dest: Some(out), callee, args: vec![Operand::Copy(p)] });
+        Some(Val::Op(Operand::Copy(out)))
+    }
+
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
         let bt = self.ty(base);
         let result = self.l.mty(ty).map(|t| self.temp(t));
-        let v = self.subject(base, access);
+        // One field read through a weak reference, and nothing else.
+        let one = matches!(self.body.expr(access).kind, ExprKind::Field { base: b, index }
+            if matches!(self.body.expr(b).kind, ExprKind::Local(l) if l == tmp)
+                && (self.l.is_weak(self.ty(b), index) || !self.l.managed(self.ty(access))));
+        let v = match if one { self.peek(base) } else { None } {
+            Some(v) => v,
+            None => self.subject(base, access),
+        };
         let some = self.some_flag(v, bt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);

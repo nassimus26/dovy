@@ -288,7 +288,8 @@ impl BodyCk<'_> {
     fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
         let mut test = cond.numeric().then(|| self.set_test(tmp, ty, &cond.set, cond.subject, range));
         for c in &cond.opaque {
-            let Some(one) = self.clause_test(c, &[Some(tmp)], None, range) else { continue };
+            let reads: Vec<_> = c.named.iter().map(|n| (tmp, n.count)).collect();
+            let Some(one) = self.clause_test(c, &reads, &|_| Some(tmp), range) else { continue };
             test = Some(match test {
                 Some(t) => self.alloc(ExprKind::Logic(Logic::And, t, one), Ty::Bool, range),
                 None => one,
@@ -355,6 +356,10 @@ impl BodyCk<'_> {
             return;
         }
         match *self.kind(e) {
+            // A function that gives nothing keeps its word where it ends.
+            _ if self.ty(e) == Ty::Unit => {
+                self.ends.insert(e, None);
+            }
             ExprKind::If { then, els: Some(els), .. } => {
                 self.hold_result(then);
                 self.hold_result(els);
@@ -367,7 +372,7 @@ impl BodyCk<'_> {
                 let ty = self.ty(e);
                 if ensures && !matches!(ty, Ty::Error | Ty::Never) {
                     let tmp = self.temp(ty);
-                    self.ends.insert(e, tmp);
+                    self.ends.insert(e, Some(tmp));
                 }
             }
         }

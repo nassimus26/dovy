@@ -2111,6 +2111,12 @@ class Prover(program: Program, func: Function, pass: String) {
                 }
                 else -> refuse(pos, "makes a list unique without the address of its slot")
             }
+        } else if rt == RuntimeFn.WeakPeek {
+            // Borrowed, as what is read from a block is.
+            let d = dest ?? fail("the runtime function has a result")
+            let at = resolve(st, d, pos, born)
+            write(st, at.r, at.off, MTy.Ptr, Av.Sym(newSym(st, Origin.Heap, born)))
+            return true
         } else if rt == RuntimeFn.Alloc or rt == RuntimeFn.WeakLoad or rt == RuntimeFn.TaskFailure or rt == RuntimeFn.OnceFailure {
             let d = dest ?? fail("the runtime function has a result")
             let at = resolve(st, d, pos, born)

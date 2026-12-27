@@ -157,6 +157,9 @@ impl FnLower<'_, '_> {
         let first = self.in_handler.then(|| {
             let saved = self.new_local(MTy::Ptr);
             self.assign(Place::local(saved, MTy::Ptr), Rvalue::Use(Operand::Copy(exn_place)));
+            // The cleanup of a failing block is not interrupted: a
+            // cancellation from outside waits until it returns (11.4).
+            self.shield(1);
             saved
         });
         let (report, after) = (self.new_block(), self.new_block());
@@ -179,5 +182,13 @@ impl FnLower<'_, '_> {
             }
         }
         self.term_to(Terminator::Goto(after), after);
+        if first.is_some() {
+            self.shield(-1);
+        }
+    }
+
+    fn shield(&mut self, by: i64) {
+        let args = vec![self.int(by, MTy::I64)];
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Shield), args });
     }
 }

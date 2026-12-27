@@ -305,7 +305,13 @@ fun build<T>(g: Gathered): Result<T, ConfigError> {
     let made = validation.decoded<T, DecodeError> { json.__fromTree<T, 8>(inner, check = false) }
     let (out, found) = match made {
         Ok(r) -> r
-        Err(e) -> return Err(ConfigError([g.located(rooted(root, e.path), e.reason)]))
+        Err(e) -> {
+            // The reason may quote the value, which a hidden setting never shows.
+            let path = rooted(root, e.path)
+            let plain = if path.startsWith("\$.") { path.drop(2) } else { path }
+            let reason = if e.reason != "missing" and g.hidden(plain) { "the value cannot be read" } else { e.reason }
+            return Err(ConfigError([g.located(path, reason)]))
+        }
     }
     if found.count > 0 {
         return Err(ConfigError(found.map { g.located(rooted(root, it.path), it.message) }))
@@ -343,8 +349,12 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
     // The settings read from the secrets directory.
     internal var secret: List<String> = []
 
-    // Whether one of the settings `paths` is `@Hidden`.
-    internal fun hides(paths: List<String>): Bool = keys.any { it.hidden and paths.contains(it.path.join(".")) }
+    // Whether one of `paths` is in a `@Hidden` setting, or in none of this
+    // type's: another type may hide it.
+    internal fun hides(paths: List<String>): Bool = paths.any { path -> hidden(path) or not keys.any { within(path, it.path.join(".")) } }
+
+    // Whether `path` is a hidden setting, or a part of one.
+    internal fun hidden(path: String): Bool = keys.any { it.hidden and within(path, it.path.join(".")) } or secret.any { within(path, it) }
 
     internal fun originOf(path: String): String {
         var found = "default"
@@ -456,6 +466,9 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
     }
 }
 
+// Whether `path` is the setting `key`, an entry or an item of it.
+fun within(path: String, key: String): Bool = path == key or path.startsWith("$key.") or path.startsWith("$key[")
+
 // A table taken whole as a map: each entry's own tables have their keys
 // in the fields' spelling, `max-size` and `max_size` becoming `maxSize`.
 fun relaxedEntries(v: JsonValue): JsonValue = match v {
@@ -545,10 +558,8 @@ fun gatherKeys(sources: Sources, keys: List<Key>, prefix: String, root: List<Str
     // them.
     var dotEnv: List<(String, String)> = []
     if profiles.contains("dev") and sources.dotEnv != "" and fs.exists(sources.dotEnv) {
-        // It holds the hidden settings of a developer's machine, if any.
-        let hides = g.keys.any { it.hidden }
-        let text = if hides { secretText(sources.dotEnv) } else { fs.readText(sources.dotEnv) }
-        dotEnv = readDotEnv(text.ok() ?? "")
+        // It may hold hidden settings, of this type or of another one.
+        dotEnv = readDotEnv(secretText(sources.dotEnv).ok() ?? "")
     }
     var secrets = sources.secrets
     if secrets == "" {
@@ -674,7 +685,7 @@ fun store(g: Gathered, key: Key, text: String, origin: String) {
         g.put(key.path, JsonValue.Str(text), origin)
         return
     }
-    match convert(key.kind, text) {
+    match convert(key.kind, text, g.hidden(key.path.join("."))) {
         Ok(v) -> g.put(key.path, v, origin)
         Err(reason) -> g.problems.add("$origin: $reason")
     }
@@ -1028,7 +1039,7 @@ fun coerce(g: Gathered) {
         }
         match v {
             JsonValue.Str(s) -> {
-                match convert(key.kind, s) {
+                match convert(key.kind, s, g.hidden(key.path.join("."))) {
                     Ok(x) -> {
                         g.tree = set(g.tree, key.path, 0, x)
                     }
@@ -1163,17 +1174,18 @@ fun unitNanos(number: String, unit: String): Int? {
 }
 
 // The text of an environment variable or an option as a value of the
-// kind its setting has.
-fun convert(kind: String, text: String): Result<JsonValue, String> {
+// kind its setting has. The reason of an error quotes it unless `hidden`.
+fun convert(kind: String, text: String, hidden: Bool = false): Result<JsonValue, String> {
+    let shown = if hidden { "the value" } else { "`$text`" }
     if kind == "String" or kind == "Enum" or kind == "Text" {
         return Ok(JsonValue.Str(text))
     }
     if kind == "Int" {
-        let n = text.trim().replace("_", "").toInt() ?? return Err("`$text` is not a whole number")
+        let n = text.trim().replace("_", "").toInt() ?? return Err("$shown is not a whole number")
         return Ok(JsonValue.Integer(n))
     }
     if kind == "Float" {
-        let x = text.trim().toFloat() ?? return Err("`$text` is not a number")
+        let x = text.trim().toFloat() ?? return Err("$shown is not a number")
         return Ok(JsonValue.Number(x))
     }
     if kind == "Bool" {
@@ -1184,10 +1196,10 @@ fun convert(kind: String, text: String): Result<JsonValue, String> {
         if t == "false" or t == "0" or t == "no" or t == "off" {
             return Ok(JsonValue.Bool(false))
         }
-        return Err("`$text` is not `true` or `false`")
+        return Err("$shown is not `true` or `false`")
     }
     if kind == "Duration" {
-        let n = durationNanos(text) ?? Duration.parse(text.trim())?.nanos ?? return Err("`$text` is not a duration: write `90s`, `5min`, `1h30min` or `250ms`")
+        let n = durationNanos(text) ?? Duration.parse(text.trim())?.nanos ?? return Err("$shown is not a duration: write `90s`, `5min`, `1h30min` or `250ms`")
         return Ok(JsonValue.Str(Duration(n).show()))
     }
     // A list or anything else: JSON, or else a list of the comma-separated
@@ -1202,7 +1214,8 @@ fun convert(kind: String, text: String): Result<JsonValue, String> {
     return Ok(JsonValue.Str(text))
 }
 
-fun keys<T>(prefix: List<String>, out: Keys) {
+// `hidden` when the settings are those of a hidden group.
+fun keys<T>(prefix: List<String>, out: Keys, hidden: Bool = false) {
     comptime for f in T.fields {
         comptime if not f.skips(Direction.Decode) {
             var path = prefix.map { it }
@@ -1211,7 +1224,7 @@ fun keys<T>(prefix: List<String>, out: Keys) {
             comptime if f.annotation<Renamed>() != null {
                 renamed.add(f.annotation<Renamed>()?.from ?? "")
             }
-            key<f.type>(path, f.annotation<Hidden>() != null or f.skips(Direction.Encode), f.annotation<Fixed>() != null, renamed, out)
+            key<f.type>(path, hidden or f.annotation<Hidden>() != null or f.skips(Direction.Encode), f.annotation<Fixed>() != null, renamed, out)
         }
     }
 }
@@ -1227,7 +1240,7 @@ fun key<V>(path: List<String>, hidden: Bool, fixed: Bool, renamed: List<String>,
         out.items.add(Key(path, "Text", hidden, fixed, renamed))
     } else if V.kind == Value and V.fields.count == 1 {
         comptime for f in V.fields {
-            key<f.type>(path, hidden, fixed, renamed, out)
+            key<f.type>(path, hidden or f.annotation<Hidden>() != null, fixed, renamed, out)
         }
     } else if V.kind == Enum {
         var names: List<String> = []
@@ -1248,7 +1261,7 @@ fun key<V>(path: List<String>, hidden: Bool, fixed: Bool, renamed: List<String>,
     } else if V.name == "Map" {
         out.items.add(Key(path, "Other", hidden, fixed, renamed))
     } else if V.kind == Value or V.kind == Class {
-        keys<V>(path, out)
+        keys<V>(path, out, hidden)
     } else {
         out.items.add(Key(path, "Other", hidden, fixed, renamed))
     }

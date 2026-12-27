@@ -1,0 +1,22 @@
+error: `readLine` needs a live `File`, and `input` was closed on line 13
+  --> live_std.dovy:14:16
+   |
+14 |     let more = input.readLine()?
+   |                ^^^^^^^^^^^^^^^^
+   |
+help: call `readLine` before that, or give `input` a new object
+error: `write` needs a live `File`, and `output` was consumed on line 17
+  --> live_std.dovy:18:5
+   |
+18 |     output.write(more ?? "")?
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: call `write` before that, or give `output` a new object
+error: `readText` needs a live `TcpStream`, and `stream` was closed on line 28
+  --> live_std.dovy:29:11
+   |
+29 |     print(stream.readText()?)
+   |           ^^^^^^^^^^^^^^^^^
+   |
+help: call `readText` before that, or give `stream` a new object
+error: could not compile `live_std`: 3 errors

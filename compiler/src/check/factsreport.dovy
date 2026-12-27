@@ -76,16 +76,6 @@ fun withSources(text: String, source: String): String {
     return out.build()
 }
 
-fun lineAt(source: String, at: Int): Int {
-    var line = 1
-    for i in 0..<at {
-        if source.byteAt(i) == 10 {
-            line += 1
-        }
-    }
-    return line
-}
-
 fun counted(n: Int, what: String): String = if n == 1 then "1 $what" else "$n ${what}s"
 
 // Whether `a` stands before `b` in the listing.

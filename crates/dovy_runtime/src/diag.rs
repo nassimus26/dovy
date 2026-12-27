@@ -258,7 +258,14 @@ mod os {
     static STATE: AtomicU32 = AtomicU32::new(0);
     /// One of the signals is the runtime's.
     static TAKEN: AtomicBool = AtomicBool::new(false);
+    /// `dovy test` started the process: it ends once its stacks are written.
+    static ENDS: AtomicBool = AtomicBool::new(false);
     static WAKE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+
+    /// Set by `dovy test`, which ends a process whose test does not stop.
+    const ENDS_NAME: &[u8] = b"DOVY_QUIT_ENDS\0";
+    /// The exit status of a process that ended so: 128 and the signal.
+    const ENDED: i32 = 131;
 
     unsafe extern "C" fn on_signal(sig: c_int, _: *const u8, _: *const u8) {
         let asked = if sig == SIGQUIT { &QUIT } else { &ATTACH };
@@ -292,6 +299,15 @@ mod os {
     /// `DOVY_DIAGNOSTICS` is `off`.
     pub fn init() {
         core::hint::black_box(&MARK);
+        // For this process alone: not for the programs that it starts.
+        if sys::env_value(ENDS_NAME).is_some() {
+            unsafe extern "C" {
+                fn unsetenv(name: *const c_char) -> c_int;
+            }
+            ENDS.store(true, Ordering::Relaxed);
+            // SAFETY: a C string; no other thread runs yet.
+            unsafe { unsetenv(ENDS_NAME.as_ptr().cast()) };
+        }
         if sys::env_value(b"DOVY_DIAGNOSTICS\0") != Some(b"off") {
             let quit = sys::handle_free(SIGQUIT, on_signal);
             let attach = sys::handle_free(SIGURG, on_signal);
@@ -493,6 +509,9 @@ mod os {
                 out.push(b"\n");
                 crate::sampler::stacks(&mut out);
                 sys::write_stderr(out.bytes());
+                if ENDS.load(Ordering::Relaxed) {
+                    sys::exit_now(ENDED);
+                }
             }
             if fds[1].fd >= 0 && fds[1].revents != 0 {
                 // SAFETY: the listening socket; the address is not asked.

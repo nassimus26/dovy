@@ -44,6 +44,9 @@ enum Key {
     /// with the stamps its places had.
     Quotient(Linear, Vec<u32>, i64),
     Remainder(Linear, Vec<u32>, i64),
+    /// What a variable, or its count, held before a call that was given it
+    /// `inout`, or on entry for an `inout` parameter.
+    Old(LocalId, bool),
     /// A value written once that is none of these: the end of a `for`, or
     /// what stands at this place of the text.
     Value(Unnamed),
@@ -152,6 +155,8 @@ pub(super) struct Flow<'c, 'a> {
     /// before it can change while the lambda does not run.
     lambda: u32,
     loops: Vec<Frame>,
+    /// What the `ensures` name of `inout` parameters on entry.
+    olds: Vec<(usize, bool, Linear)>,
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     pub trying: usize,
@@ -165,7 +170,7 @@ pub(super) struct Flow<'c, 'a> {
 pub(super) fn settle(ck: &mut BodyCk) {
     ck.unpledged();
     let asks = std::mem::take(&mut ck.asks);
-    let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty();
+    let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty() || !ck.tries.is_empty();
     let needed = !asks.is_empty() || contracts || facts_report::asked() || (facts_report::of_checks() && can_fail(ck));
     let Some(root) = ck.body.root.filter(|_| needed) else { return };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
@@ -185,6 +190,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         shared,
         lambda: 0,
         loops: Vec::new(),
+        olds: Vec::new(),
         trying: 0,
         opaque,
         proofs: HashMap::new(),
@@ -200,6 +206,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         flow.begun(p);
     }
     flow.required();
+    flow.on_entry();
     flow.value(root);
     let mut proved: Vec<ExprId> = flow.proofs.iter().filter(|i| *i.1).map(|i| *i.0).collect();
     proved.sort_unstable_by_key(|e| e.0);
@@ -347,7 +354,7 @@ impl Flow<'_, '_> {
     /// The number of the place `key`, a new one with what its type says
     /// when it was not seen before.
     fn place(&mut self, key: Key, least: i128, most: i128) -> usize {
-        if !matches!(key, Key::Value(_))
+        if !matches!(key, Key::Value(_) | Key::Old(..))
             && let Some(at) = self.places.iter().position(|p| p.key == key)
         {
             return at;
@@ -356,7 +363,7 @@ impl Flow<'_, '_> {
         let fixed = match &key {
             Key::Local(l) | Key::Count(l) | Key::Field(l, _) | Key::FieldCount(l, _) => !mutable(l),
             Key::Quotient(a, ..) | Key::Remainder(a, ..) => a.terms.iter().all(|t| self.places[t.0].fixed),
-            Key::Value(_) => true,
+            Key::Value(_) | Key::Old(..) => true,
         };
         self.catch_up();
         let at = Linear::place(self.places.len());
@@ -762,6 +769,9 @@ impl Flow<'_, '_> {
         if let Some(&tmp) = self.ck.ends.get(&e) {
             v = self.ensured(e, tmp, v);
         }
+        if self.ck.tries.contains(&e) {
+            self.early(e);
+        }
         if self.ck.ty(e) == Ty::Never {
             self.st.live = false;
         }
@@ -818,14 +828,17 @@ impl Flow<'_, '_> {
                 if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
                     self.index(e, v[0].clone(), v[1].clone());
                 }
+                let ensures = self.ck.has_clause(func, true);
+                let olds =
+                    if ensures { self.before(func, &args, &mut v, parts.len() - args.len()) } else { Vec::new() };
                 let stamps: Vec<_> = v.iter().map(|v| v.as_ref().map(|v| self.stamps_of(v))).collect();
                 self.after_call(e);
-                if self.ck.has_clause(func, true) {
+                if ensures {
                     // An argument is the value it had: one whose place the
                     // call changed is known no more.
                     let same = |(v, s): (Option<Linear>, Option<Vec<u32>>)| v.zip(s).filter(|(v, s)| self.still(v, s));
                     let v: Vec<_> = v.into_iter().zip(stamps).map(|p| same(p).map(|p| p.0)).collect();
-                    return self.promised(e, func, &args, &v[usize::from(receiver.is_some())..]);
+                    return self.promised(e, func, &args, &v[usize::from(receiver.is_some())..], &olds);
                 }
                 (on_list && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
             }
@@ -1309,6 +1322,7 @@ impl Flow<'_, '_> {
             changed_by(self.ck, p, &mut roots);
         }
         let (entry, first) = (std::mem::take(&mut self.st), self.places.len());
+        let temps = self.temps.clone();
         let changed: Vec<usize> =
             (0..first).filter(|&p| self.places[p].key.path().is_some_and(|(l, _)| roots.contains(&l))).collect();
         let of_type: Vec<Form> =
@@ -1327,9 +1341,10 @@ impl Flow<'_, '_> {
             }
         }
         let head = |flow: &mut Self, standing: &[(Rc<Fact>, bool)]| {
+            // The numbers of the places are given again, so a temporary of
+            // the reading before is known by none.
             flow.places.truncate(first);
-            // Another reading numbers the places of the body again.
-            flow.temps.retain(|_, (v, _)| v.terms.iter().all(|t| t.0 < first));
+            flow.temps.clone_from(&temps);
             flow.st = State {
                 live: entry.live,
                 facts: Facts { list: standing.iter().map(|s| s.0.clone()).collect(), now: entry.facts.now },
@@ -1469,19 +1484,115 @@ impl Flow<'_, '_> {
         }
     }
 
+    /// What the `ensures` name with `old(...)` is a place of its own.
+    fn on_entry(&mut self) {
+        for c in self.ck.clauses(self.ck.func, true) {
+            for n in c.named.iter().filter(|n| n.old) {
+                let Some(i) = n.param.filter(|&i| !self.olds.iter().any(|o| (o.0, o.1) == (i, n.count))) else {
+                    continue;
+                };
+                let l = self.ck.own_params()[i];
+                let ty = self.ck.body.locals[l.0 as usize].ty;
+                let now = self.read(l, ty);
+                let old = self.kept_as_old(l, ty, now.as_ref());
+                self.here(self.ck.cx.hir.funcs[self.ck.func.0 as usize].span);
+                if let Some(f) = now.and_then(|now| old.equals(&now)) {
+                    self.st.facts.add(&f);
+                }
+                self.olds.push((i, n.count, old));
+            }
+        }
+    }
+
+    /// A new place for what `l`, read as `now`, holds here, with what is
+    /// known of it (32.5).
+    fn kept_as_old(&mut self, l: LocalId, ty: Ty, now: Option<&Linear>) -> Linear {
+        let count = !matches!(ty, Ty::Int(_));
+        let new = self.place_typed(Key::Old(l, count), ty);
+        if let Some(now) = now {
+            let place = now.terms[0].0;
+            let at = self.st.facts.now;
+            for f in self.st.facts.list.clone() {
+                if f.names(place) {
+                    self.st.facts.now = f.at;
+                    self.st.facts.add(&f.renamed(place, new));
+                }
+            }
+            self.st.facts.now = at;
+        }
+        Linear::place(new)
+    }
+
+    /// Before a call of `func`, which has an `ensures`: what each place
+    /// given `inout` holds is kept, where a clause or another argument
+    /// names it, and the arguments `v` are said of what is kept.
+    fn before(
+        &mut self,
+        func: FuncId,
+        args: &[(usize, ExprId)],
+        v: &mut [Option<Linear>],
+        first: usize,
+    ) -> Vec<(usize, Linear)> {
+        let clauses = self.ck.clauses(func, true);
+        let mut out = Vec::new();
+        for (k, &(i, a)) in args.iter().enumerate() {
+            let ExprKind::Local(l) = *self.ck.kind(a) else { continue };
+            if !self.ck.cx.hir.funcs[func.0 as usize].params[i].inout {
+                continue;
+            }
+            let ty = self.ck.ty(a);
+            let Some(now) = self.read(l, ty) else { continue };
+            let place = now.terms[0].0;
+            let given = |(j, v): (usize, &Option<Linear>)| {
+                j != first + k && v.as_ref().is_some_and(|v| v.terms.iter().any(|t| t.0 == place))
+            };
+            let said = clauses.iter().flat_map(|c| &c.named).any(|n| n.old && n.param == Some(i));
+            if !said && !v.iter().enumerate().any(given) {
+                continue;
+            }
+            let old = self.kept_as_old(l, ty, Some(&now));
+            for v in v.iter_mut().flatten() {
+                let by = v.terms.iter().find(|t| t.0 == place).map(|t| t.1);
+                let moved = by.and_then(|c| v.plus(&old.minus(&now)?.times(c.into())?));
+                *v = moved.unwrap_or_else(|| v.clone());
+            }
+            out.push((i, old));
+        }
+        out
+    }
+
+    /// What the clause `c` of `func` names, given what each name holds
+    /// before it is divided.
+    fn parted(&mut self, func: FuncId, c: &Clause, each: Vec<Linear>) -> Option<Vec<Linear>> {
+        if each.len() != c.named.len() {
+            return None;
+        }
+        let def = &self.ck.cx.hir.funcs[func.0 as usize];
+        let types: Vec<Ty> = c.named.iter().map(|n| n.param.map_or(def.ret, |i| def.params[i].ty)).collect();
+        let mut out = Vec::new();
+        for ((v, n), ty) in each.into_iter().zip(&c.named).zip(types) {
+            out.push(match n.part {
+                None => v,
+                Some((op, by)) => self.divided(v, by.into(), op, if n.count { Ty::INT } else { ty })?,
+            });
+        }
+        Some(out)
+    }
+
     /// What a clause of the function names, read in its body.
     fn parameters(&mut self, c: &Clause, result: Option<&Linear>) -> Option<Vec<Linear>> {
         let mut each = Vec::new();
         for n in &c.named {
             each.push(match n.param {
                 None => result?.clone(),
+                Some(i) if n.old => self.olds.iter().find(|o| (o.0, o.1) == (i, n.count))?.2.clone(),
                 Some(i) => {
                     let l = self.ck.own_params()[i];
                     self.read(l, self.ck.body.locals[l.0 as usize].ty)?
                 }
             });
         }
-        Some(each)
+        self.parted(self.ck.func, c, each)
     }
 
     /// The statement `at`, before a call whose arguments are computed: the
@@ -1491,22 +1602,32 @@ impl Flow<'_, '_> {
         for c in self.ck.clauses(pledge.func, false) {
             let mut each = Vec::new();
             for n in &c.named {
-                let Some((l, value)) = n.param.and_then(|i| pledge.args[i]) else { return };
+                let Some(i) = n.param else { return };
+                if let Some(at) = pledge.places[i] {
+                    let ty = self.ck.ty(at);
+                    let held = match *self.ck.kind(at) {
+                        ExprKind::Local(l) => self.read(l, ty),
+                        _ => None,
+                    };
+                    each.push(held.unwrap_or_else(|| Linear::place(self.place_typed(Key::Value(Unnamed::At(at)), ty))));
+                    continue;
+                }
+                let Some((l, value)) = pledge.args[i] else { return };
                 let ty = self.ck.body.locals[l.0 as usize].ty;
-                if !self.temps.contains_key(&l) {
+                if is_temp(self.ck, l) && !self.temps.contains_key(&l) {
                     let v = self.unnamed(value, ty);
                     let stamps = self.stamps_of(&v);
                     self.temps.insert(l, (v, stamps));
                 }
                 each.extend(self.read(l, ty));
             }
+            let each = self.parted(pledge.func, &c, each);
             if !c.calls.is_empty() {
-                let each = (each.len() == c.named.len()).then_some(each);
                 self.pledged_opaque(&c, pledge, each);
                 continue;
             }
-            let goal = (each.len() == c.named.len()).then(|| said_with(&c.form, &each, &[])).flatten();
-            if !self.settled(&c, pledge.func, goal, &each, pledge.call, "") {
+            let goal = each.as_ref().and_then(|each| said_with(&c.form, each, &[]));
+            if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, "") {
                 unproved.push(c);
             }
         }
@@ -1520,21 +1641,15 @@ impl Flow<'_, '_> {
 
     /// `e` was computed and is what the function gives: it meets what the
     /// function ensures.
-    fn ensured(&mut self, e: ExprId, tmp: LocalId, v: Option<Linear>) -> Option<Linear> {
+    fn ensured(&mut self, e: ExprId, tmp: Option<LocalId>, v: Option<Linear>) -> Option<Linear> {
         let ty = self.ck.ty(e);
         let numeric = matches!(ty, Ty::Int(_)) || self.is_list(ty);
         let what = if numeric { Some(v.unwrap_or_else(|| self.unnamed(e, ty))) } else { None };
-        let mut unproved = Vec::new();
-        for c in self.ck.clauses(self.ck.func, true) {
-            let each = self.parameters(&c, what.as_ref());
-            let given = self.opaque.given.get(&e).copied();
-            let calls = self.calls_of(&c, |f, i| i.map_or(given, |i| f.own_value(i)));
-            let goal = each.as_ref().zip(calls).and_then(|(each, calls)| said_with(&c.form, each, &calls));
-            let label = format!("ensures {}", c.text);
-            if !self.settled(&c, self.ck.func, goal, &each.unwrap_or_default(), self.ck.range(e), &label) {
-                unproved.push(c);
-            }
-        }
+        // The end of a body that no path reaches keeps every word.
+        let reached = self.st.live || tmp.is_some();
+        let given = self.opaque.given.get(&e).copied();
+        let unproved =
+            if reached { self.unproved(what.as_ref(), given, self.ck.end_range(e)) } else { Vec::new() };
         if self.trying == 0 && !unproved.is_empty() {
             self.ck.check_ensured(e, tmp, &unproved);
         }
@@ -1542,6 +1657,36 @@ impl Flow<'_, '_> {
             self.ck.ends.remove(&e);
         }
         what
+    }
+
+    /// The clauses the function ensures that need a check where it ends at
+    /// `range`, giving `result`.
+    fn unproved(&mut self, result: Option<&Linear>, given: Option<Arg>, range: dovy_syntax::TextRange) -> Vec<Clause> {
+        let mut out = Vec::new();
+        for c in self.ck.clauses(self.ck.func, true) {
+            let each = self.parameters(&c, result);
+            let calls = self.calls_of(&c, |f, i| i.map_or(given, |i| f.own_value(i)));
+            let goal = each.as_ref().zip(calls).and_then(|(each, calls)| said_with(&c.form, each, &calls));
+            let label = format!("ensures {}", c.text);
+            if !self.settled(&c, self.ck.func, goal, &each.unwrap_or_default(), range, &label) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The `?` at `e` may end the function, which keeps its word there.
+    /// What is learned of that end is not known after it.
+    fn early(&mut self, e: ExprId) {
+        let after = self.st.clone();
+        let unproved = if self.st.live { self.unproved(None, None, self.ck.range(e)) } else { Vec::new() };
+        self.go_to(after);
+        if self.trying == 0 {
+            if !unproved.is_empty() {
+                self.ck.check_early(e, &unproved);
+            }
+            self.ck.tries.remove(&e);
+        }
     }
 
     /// Whether the clause `c`, which says `goal` here, needs no check: it
@@ -1591,7 +1736,9 @@ impl Flow<'_, '_> {
         let known: Vec<String> = c.named.iter().zip(each).filter_map(known).collect();
         let why = if known.is_empty() { "what is known here rules it out".into() } else { known.join(", ") };
         let (word, help) = if c.ensures {
-            ("ensures", "give a result that meets the clause, or change the clause")
+            let gives = c.named.iter().any(|n| n.param.is_none());
+            let help = "give a result that meets the clause, or change the clause";
+            ("ensures", if gives { help } else { "meet the clause before the function ends here, or change it" })
         } else {
             ("requires", "test the values before the call, or pass others")
         };
@@ -1601,7 +1748,14 @@ impl Flow<'_, '_> {
     }
 
     /// The result of the call `e`, with what the callee ensures of it.
-    fn promised(&mut self, e: ExprId, func: FuncId, args: &[(usize, ExprId)], v: &[Option<Linear>]) -> Option<Linear> {
+    fn promised(
+        &mut self,
+        e: ExprId,
+        func: FuncId,
+        args: &[(usize, ExprId)],
+        v: &[Option<Linear>],
+        olds: &[(usize, Linear)],
+    ) -> Option<Linear> {
         let ty = self.ck.ty(e);
         let numeric = matches!(ty, Ty::Int(_)) || self.is_list(ty);
         let result = numeric.then(|| self.unnamed(e, ty));
@@ -1612,7 +1766,16 @@ impl Flow<'_, '_> {
             for n in &c.named {
                 let found = match n.param {
                     None => result.clone(),
-                    Some(i) => args.iter().position(|a| a.0 == i).and_then(|k| v[k].clone()),
+                    Some(i) if n.old => olds.iter().find(|o| o.0 == i).map(|o| o.1.clone()),
+                    // An `inout` parameter is what its place holds now.
+                    Some(i) => args.iter().position(|a| a.0 == i).and_then(|k| {
+                        let inout = self.ck.cx.hir.funcs[func.0 as usize].params[i].inout;
+                        match *self.ck.kind(args[k].1) {
+                            ExprKind::Local(l) if inout => self.read(l, self.ck.ty(args[k].1)),
+                            _ if inout => None,
+                            _ => v[k].clone(),
+                        }
+                    }),
                 };
                 // An argument that is no place: a place no fact names.
                 let blank = |f: &mut Self| {
@@ -1629,7 +1792,7 @@ impl Flow<'_, '_> {
                 None => given,
             };
             if let Some(calls) = self.calls_of(&c, value)
-                && let Some(f) = said_with(&c.form, &each, &calls)
+                && let Some(f) = self.parted(func, &c, each).and_then(|each| said_with(&c.form, &each, &calls))
             {
                 self.st.learn(&f);
             }
@@ -1759,6 +1922,10 @@ impl Flow<'_, '_> {
             Key::FieldCount(..) => format!("{}.count", self.field_text(p)),
             Key::Quotient(a, _, k) => of(a, "/", *k),
             Key::Remainder(a, _, k) => of(a, "%", *k),
+            Key::Old(l, count) => {
+                let name = &self.ck.body.locals[l.0 as usize].name;
+                if *count { format!("old({name}.count)") } else { format!("old({name})") }
+            }
             Key::Value(Unnamed::Start) => "the start".into(),
             Key::Value(Unnamed::End) => "the end".into(),
             Key::Value(Unnamed::At(e)) => facts_report::text_at(self.ck.range(*e)),

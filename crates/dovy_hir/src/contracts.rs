@@ -38,7 +38,13 @@ pub(crate) struct Named {
     pub param: Option<usize>,
     /// Its count, for a list.
     pub count: bool,
-    /// As a message writes it: `to`, `xs.count` or `result`.
+    /// What it held on entry, for an `inout` parameter: `old(xs.count)`.
+    pub old: bool,
+    /// `/` or `%` and a positive constant, for what is divided by it. What
+    /// it is made from is named too.
+    pub part: Option<(BinOp, i64)>,
+    /// As a message writes it: `to`, `xs.count`, `old(n)`, `result` or
+    /// `n / 2`.
     pub name: String,
 }
 
@@ -96,8 +102,29 @@ struct Reader<'a> {
     params: &'a [Param],
     /// The type of the result, in an `ensures`.
     result: Option<Ty>,
+    ensures: bool,
+    /// Inside `old(...)`.
+    old: bool,
+    /// An `inout` parameter is what it held on entry, with no `old`.
+    entry: bool,
     named: Vec<Named>,
     calls: Vec<Called>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(hir: &'a Hir, list: Option<AdtId>, params: &'a [Param], result: Option<Ty>, ensures: bool) -> Self {
+        Reader {
+            hir,
+            list,
+            params,
+            result,
+            ensures,
+            old: false,
+            entry: false,
+            named: Vec::new(),
+            calls: Vec::new(),
+        }
+    }
 }
 
 /// The clause `node` of a function with these parameters. `ret` is its
@@ -136,7 +163,7 @@ pub(crate) fn read_condition(
     result: Option<Ty>,
     ensures: bool,
 ) -> Result<Clause, Refused> {
-    let mut r = Reader { hir, list, params, result, named: Vec::new(), calls: Vec::new() };
+    let mut r = Reader::new(hir, list, params, result, ensures);
     let said = r.condition(cond)?;
     if r.named.len() > MOST_PLACES {
         return Err((cond.text_range(), format!("a clause names at most {MOST_PLACES} places"), HELP.into()));
@@ -265,7 +292,7 @@ impl Reader<'_> {
                     return refuse(&e, format!("`{word}` is `lazy`: a clause that names it would evaluate it"));
                 }
                 Some(i) if self.params[i].inout => {
-                    let what = format!("a clause does not name an `inout` parameter yet, and `{word}` is one");
+                    let what = format!("a clause does not call a predicate on an `inout` parameter yet, and `{word}` is one");
                     return refuse(&e, what);
                 }
                 Some(i) => Given::Param(i),
@@ -321,6 +348,12 @@ impl Reader<'_> {
                 let (Some(l), Some(r), Some(op)) = (sides.next(), sides.next(), op) else {
                     return refuse("this is not a sum".into());
                 };
+                if matches!(op.kind(), SLASH | PERCENT) {
+                    let by = self.sum(&r)?.sum;
+                    let of = self.sum(&l)?;
+                    let op = if op.kind() == SLASH { BinOp::Div } else { BinOp::Rem };
+                    return self.divided(node, of, by, op);
+                }
                 if !matches!(op.kind(), PLUS | MINUS | STAR) {
                     return refuse(format!("`{}` is not a sum a clause can state", text()));
                 }
@@ -343,9 +376,62 @@ impl Reader<'_> {
                 };
                 Ok(Sum { sum: sum.ok_or_else(large)?, size: a.size + b.size })
             }
+            CALL_EXPR if let Some(inner) = old_of(node) => self.on_entry(node, &inner),
             CALL_EXPR => refuse(format!("`{}` is a call, which a clause cannot make", text())),
             _ => refuse(format!("`{}` is not a sum a clause can state", text())),
         }
+    }
+
+    /// `of / by` or `of % by`, a place of its own.
+    fn divided(&mut self, node: &SyntaxNode, of: Sum, by: Linear, op: BinOp) -> Result<Sum, Refused> {
+        let refuse = |what: &str| Err((node.text_range(), what.to_string(), HELP.to_string()));
+        if !by.terms.is_empty() || by.k <= 0 {
+            return refuse("a clause divides by a positive constant only");
+        }
+        if of.sum.terms.is_empty() {
+            let k = if op == BinOp::Div { of.sum.k / by.k } else { of.sum.k % by.k };
+            return Ok(Sum { sum: Linear::constant(k), size: 0 });
+        }
+        let (&[(p, 1)], 0) = (of.sum.terms.as_slice(), of.sum.k) else {
+            return refuse("a clause divides one name, and this is a sum");
+        };
+        let base = self.named[p].clone();
+        if base.part.is_some() {
+            return refuse("a clause divides a name once");
+        }
+        // The divisor is a number of the type it divides.
+        let ty = if base.count { Some(Ty::INT) } else { base.param.map_or(self.result, |i| Some(self.params[i].ty)) };
+        let most = if let Some(Ty::Int(t)) = ty { t.max() } else { i128::MAX };
+        if by.k >= 1 << 31 || by.k > most {
+            return refuse("a number of this clause is too large");
+        }
+        let sign = if op == BinOp::Div { "/" } else { "%" };
+        let name = format!("{} {sign} {}", base.name, by.k);
+        let named = Named { part: Some((op, by.k as i64)), name, ..base };
+        Ok(Sum { sum: Linear::place(self.numbered(named)), size: 1 })
+    }
+
+    /// The place `named` is, a new one when no other names the same.
+    fn numbered(&mut self, named: Named) -> usize {
+        self.named.iter().position(|n| *n == named).unwrap_or_else(|| {
+            self.named.push(named);
+            self.named.len() - 1
+        })
+    }
+
+    /// `old(inner)`: each place of `inner` is what it held on entry.
+    fn on_entry(&mut self, node: &SyntaxNode, inner: &SyntaxNode) -> Result<Sum, Refused> {
+        if !self.ensures {
+            let what = "a `requires` is read on entry, where `old` says nothing more";
+            return Err((node.text_range(), what.into(), format!("write `{}`", one_line(&inner.text().to_string()))));
+        }
+        if self.old {
+            return Err((node.text_range(), "`old` inside `old` says nothing more".into(), "write it once".into()));
+        }
+        self.old = true;
+        let sum = self.sum(inner);
+        self.old = false;
+        sum
     }
 
     /// Whether neither side of a product is a constant.
@@ -376,11 +462,14 @@ impl Reader<'_> {
                     let what = format!("`{name}` is `lazy`: a clause that names it would evaluate it");
                     return refuse(what, "name a parameter that is not `lazy`");
                 }
-                if p.inout {
-                    let what = format!("a clause does not name an `inout` parameter yet, and `{name}` is one");
-                    return refuse(what, HELP);
+                if self.old && !p.inout {
+                    let what = format!("`{name}` never changes, so `old` says nothing of it");
+                    return refuse(what, "`old` is for an `inout` parameter: write the name alone");
                 }
                 (Some(i), p.ty)
+            }
+            None if name == "result" && self.old => {
+                return refuse("`result` has no value on entry".into(), "write it outside `old(...)`");
             }
             None if name == "result" => match self.result {
                 Some(t) => (None, t),
@@ -403,13 +492,21 @@ impl Reader<'_> {
             _ if list => return refuse(format!("`{name}` is a list"), "compare its count: `xs.count`"),
             _ => return refuse(format!("`{name}` is not an integer"), HELP),
         }
-        let named = Named { param, count, name: if count { format!("{name}.count") } else { name } };
-        let at = self.named.iter().position(|n| *n == named).unwrap_or_else(|| {
-            self.named.push(named);
-            self.named.len() - 1
-        });
-        Ok(Sum { sum: Linear::place(at), size: 1 })
+        let name = if count { format!("{name}.count") } else { name };
+        let old = self.old || self.entry && param.is_some_and(|i| self.params[i].inout);
+        let named = Named { param, count, old, part: None, name: if old { format!("old({name})") } else { name } };
+        Ok(Sum { sum: Linear::place(self.numbered(named)), size: 1 })
     }
+}
+
+/// What `old(...)` holds, when the call `node` is one.
+fn old_of(node: &SyntaxNode) -> Option<SyntaxNode> {
+    let mut parts = node.children();
+    let callee = parts.next().filter(|c| c.kind() == PATH_EXPR && c.text().to_string() == "old");
+    let (_, args) = (callee?, parts.next().filter(|a| a.kind() == ARG_LIST)?);
+    let mut args = args.children();
+    let arg = args.next().filter(|a| a.kind() == ARG && a.children().count() == 1)?;
+    if parts.next().is_some() || args.next().is_some() { None } else { arg.children().next() }
 }
 
 /// `a op b`, where a check adds up `a - b`, whose constant is an `Int`.
@@ -486,7 +583,7 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
         cx.error(span.file, own.range, what, Some(help));
     }
     let same = |a: &Clause, b: &Clause| {
-        let places = |c: &Clause| c.named.iter().map(|n| (n.param, n.count)).collect::<Vec<_>>();
+        let places = |c: &Clause| c.named.iter().map(|n| (n.param, n.count, n.old, n.part)).collect::<Vec<_>>();
         let calls = |c: &Clause| c.calls.iter().map(|c| (c.func, c.args.clone())).collect::<Vec<_>>();
         a.said == b.said && places(a) == places(b) && calls(a) == calls(b)
     };
