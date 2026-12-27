@@ -56,7 +56,14 @@ value PlaceKey(
 // `fixed`: nothing changes it once it has its value, and a lambda keeps
 // its facts. `seen`: where a field was first read, as the listing writes
 // it.
-value PlaceDef(key: PlaceKey, least: Exact, most: Exact, fixed: Bool, seen: Int = -1)
+value PlaceDef(
+    key: PlaceKey,
+    least: Exact,
+    most: Exact,
+    fixed: Bool,
+    seen: Int = -1,
+    cond: Int = -1,
+)
 
 // A variable, and the fields that lead to a part of it.
 value PartOf(local: Int, path: List<Int>, exact: Bool)
@@ -198,9 +205,9 @@ const COUNTED: List<String> = [
 ]
 
 // A change in place that a condition does not allow: the call, the function,
-// the place it changes, its variable, the condition of that and the one the
+// the place it changes, the condition of that and the one the
 // parameter asks for.
-value Broken(call: Int, func: Int, place: Int, root: Int, held: Int, asked: Int)
+value Broken(call: Int, func: Int, place: Int, held: Int, asked: Int)
 
 extend BodyCk {
     // Settles every value of the body that must meet a condition.
@@ -209,7 +216,7 @@ extend BodyCk {
         let turns = self.changesInPlace()
         let settled =
             asks.isEmpty and turns.isEmpty and pledges.isEmpty and ends.isEmpty and tries.isEmpty and gives.isEmpty
-        if body.root < 0 or (settled and not isListed() and not provesChecks()) {
+        if body.root < 0 or (settled and not tells() and not provesChecks()) {
             return
         }
         let flow = FactFlow(self)
@@ -243,29 +250,29 @@ extend BodyCk {
             for b in left {
                 let e = body.exprs[b.target]
                 let c = program.conds[b.cond]
-                listed(e, c.name, c.text, false, [])
+                listed("type", e, c.name, c.text, false, [], "")
                 checkHere(b)
             }
         }
         // So is a change in place, which cannot be checked once it is made.
         for e in flow.inPlace.keys.sorted() {
             let x = body.exprs[e]
-            self.mayBreak(e, x.a, body.exprs[x.b].a, flow.inPlace[e] ?? continue, true)
+            self.mayBreak(e, x.a, x.b, flow.inPlace[e] ?? continue, true)
         }
         asks = []
         checkTheRest()
     }
 
-    // The changes in place of the variables whose types have a condition
-    // (32.2). An `inout` parameter of the same type checks each write
+    // The changes in place of the variables and fields whose types have a
+    // condition (32.2). An `inout` parameter of the same type checks each write
     // itself. An operation of a list is to be proved, and is given back with
     // the condition. Every other one is an error.
     fun changesInPlace(): Map<Int, Int> {
         var turns: Map<Int, Int> = [:]
-        if program.paramConds.count == 0 and not met.any({ m -> body.locals[m.local].mutable }) {
+        let none = program.paramConds.count == 0 and not program.fieldConds
+        if none and not met.any({ m -> body.locals[m.local].mutable }) {
             return turns
         }
-        let flow = FactFlow(self)
         var broken: List<Broken> = []
         for e in 0..<body.exprs.count {
             let x = body.exprs[e]
@@ -277,22 +284,19 @@ extend BodyCk {
                         continue
                     }
                     let asked = program.paramConds[x.a * 4096 + p] ?? -1
-                    let root = flow.rootOf(x.items[i])
-                    let held = if root >= 0 then self.keptCond(root) else -1
-                    let whole = body.exprs[x.items[i]].kind == E_LOCAL
-                    if (asked >= 0 or held >= 0) and not (whole and asked == held) {
-                        broken.add(Broken(e, x.a, x.items[i], root, held, asked))
+                    let held = self.assignedCond(x.items[i])
+                    if asked != held {
+                        broken.add(Broken(e, x.a, x.items[i], held, asked))
                     }
                 }
-                let l = if x.b >= 0 then flow.rootOf(x.b) else -1
-                let c = if l >= 0 then self.keptCond(l) else -1
+                let c = if x.b >= 0 then self.assignedCond(x.b) else -1
                 if c >= 0 and self.changesReceiver(x.a) {
-                    if body.exprs[x.b].kind == E_LOCAL and COUNTED.contains(
+                    if COUNTED.contains(
                         program.funcs[x.a].name,
                     ) {
                         turns[e] = c
                     } else {
-                        broken.add(Broken(e, x.a, x.b, l, c, -1))
+                        broken.add(Broken(e, x.a, x.b, c, -1))
                     }
                 }
             } else if x.kind == E_BLOCK {
@@ -300,8 +304,7 @@ extend BodyCk {
                     if s.kind != S_ASSIGN and s.kind != S_COMPOUND {
                         continue
                     }
-                    let l = flow.rootOf(s.a)
-                    let c = if l >= 0 then self.keptCond(l) else -1
+                    let c = self.assignedCond(s.a)
                     if c < 0 {
                         continue
                     }
@@ -309,9 +312,19 @@ extend BodyCk {
                     let never = s.kind == S_ASSIGN and (t.kind == TypeKind.Error or t == NEVER)
                     let asked =
                         s.kind == S_ASSIGN and asks.any { a -> a.target == s.b and a.cond == c }
-                    if not never and not asked {
-                        broken.add(Broken(e, -1, s.a, l, c, -1))
+                    if not never and not asked and not (
+                        s.kind == S_ASSIGN and self.meetsAlready(s.b, c)
+                    ) {
+                        broken.add(Broken(e, -1, s.a, c, -1))
                     }
+                }
+            }
+        }
+        for e in 0..<body.exprs.count {
+            for p in self.askedParts(e) {
+                let t = body.exprs[p.local].ty
+                if t.kind != TypeKind.Error and t != NEVER and not self.asked(p.local, p.cond) {
+                    broken.add(Broken(e, -1, p.local, p.cond, -1))
                 }
             }
         }
@@ -323,7 +336,7 @@ extend BodyCk {
         }
         for b in broken {
             if b.func >= 0 and b.held >= 0 {
-                self.mayBreak(b.call, b.func, b.root, b.held, false)
+                self.mayBreak(b.call, b.func, b.place, b.held, false)
             } else if b.func >= 0 {
                 self.notDeclared(b.place, b.asked)
             }
@@ -380,39 +393,50 @@ extend BodyCk {
         return asked != null and listsFunction(asked, def.name)
     }
 
+    // Whether what is proved and what is not is listed, or what is not is
+    // reported (32.8).
+    internal fun tells(): Bool = ck.cx.unproved != "allow" or isListed()
+
     // Adds a line to the listing: the code of `e`, with the type `name` it
-    // must be, if it is one, and the facts that decide it.
+    // must be, if it is one, and the facts that decide it. `kind` and
+    // `limit` are those of `FactEntry`.
     internal fun listed(
+        kind: String,
         e: Expr,
         name: String,
         needs: String,
         proved: Bool,
         facts: List<(String, Int)>,
-        limit: String = "",
+        limit: String,
     ) {
-        listedAt(e.start, e.end, name, needs, proved, facts, "", if name == "" then "index" else "type", limit)
+        listedAt(kind, e.start, e.end, name, needs, proved, facts, limit, "")
     }
 
     // The same of `start..end` of the file, shown as `label` if it is one.
     internal fun listedAt(
+        kind: String,
         start: Int,
         end: Int,
         name: String,
         needs: String,
         proved: Bool,
         facts: List<(String, Int)>,
-        label: String,
-        kind: String,
         limit: String,
+        label: String,
     ) {
         // Code the compiler writes has no line of its own to show.
         let made = ck.cx.source(func).kind == SOURCE_GENERATED or (
             selfAdt >= 0 and program.lambdaClasses.contains(selfAdt)
         )
-        if isListed() and not made {
-            ck.factsListed.add(
-                FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit),
-            )
+        if made {
+            return
+        }
+        let entry = FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit)
+        if isListed() {
+            ck.factsListed.add(entry)
+        }
+        if not proved and ck.cx.unproved != "allow" {
+            ck.unproved.add((func, entry))
         }
     }
 }
@@ -570,7 +594,8 @@ class FactFlow(ck: BodyCk) {
 
     // The number of the place `key`, a new one with what its type says when
     // it was not seen before.
-    fun place(key: PlaceKey, least: Exact, most: Exact): Int {
+    // `cond` is the condition of the type of a field, or -1.
+    fun place(key: PlaceKey, least: Exact, most: Exact, cond: Int = -1): Int {
         var fixed = true
         if key.kind != K_VALUE and key.kind != K_OLD {
             for i in 0..<places.count {
@@ -588,7 +613,7 @@ class FactFlow(ck: BodyCk) {
             }
         }
         catchUp()
-        places.add(PlaceDef(key, least, most, fixed))
+        places.add(PlaceDef(key, least, most, fixed, cond = cond))
         catchUp()
         return places.count - 1
     }
@@ -614,9 +639,11 @@ class FactFlow(ck: BodyCk) {
         }
         // A variable that can change meets its type's condition throughout.
         let key = places[place].key
-        let held = if (
-            key.kind == K_LOCAL or key.kind == K_COUNT
-        ) and key.path.isEmpty then ck.keptCond(key.local) else -1
+        let named = key.kind == K_LOCAL or key.kind == K_COUNT
+        let held =
+            if not named then -1 else if key.path.isEmpty then ck.keptCond(
+                key.local,
+            ) else places[place].cond
         if held >= 0 and ck.program.conds[held].count == (key.kind == K_COUNT) {
             let f = asked(held, at) ?? return out
             match normalForm(f, true) {
@@ -717,7 +744,13 @@ class FactFlow(ck: BodyCk) {
             PlaceKey(K_COUNT, l, path = path),
             exact(0),
             exact(9223372036854775807),
-        ) else placeTyped(PlaceKey(K_LOCAL, l, path = path), t)
+            ck.assignedCond(e),
+        ) else place(
+            PlaceKey(K_LOCAL, l, path = path),
+            typeLeast(t),
+            typeMost(t),
+            ck.assignedCond(e),
+        )
         if places[p].seen < 0 {
             places[p].seen = e
         }
@@ -1164,6 +1197,9 @@ class FactFlow(ck: BodyCk) {
         }
         var v = values(parts)
         let onList = x.b >= 0 and isListType(body.exprs[x.b].ty)
+        if onList and v[0] == null and ["get", "set", "count"].contains(memberName(x.a)) {
+            v[0] = countAt(x.b)
+        }
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(e, v[0], v[1])
         }
@@ -1426,11 +1462,10 @@ class FactFlow(ck: BodyCk) {
         let proved = proof != null and proof.proved
         proofs[e] = proved and (proofs[e] ?? true)
         // What needs no fact, as `n / 2`, is not listed.
-        if ck.isListed() and not (proof != null and proof.proved and proof.used.isEmpty) {
-            let (_, facts) = reasons(goal)
+        if ck.tells() and not (proof != null and proof.proved and proof.used.isEmpty) {
+            let (_, facts, limit) = reasons(goal)
             let needs = if goal == null then words else if proved then shown(goal) else missing(goal, body.exprs[e])
-            let x = body.exprs[e]
-            ck.listedAt(x.start, x.end, "", needs, proved, facts, "", kind, limitOf(goal))
+            ck.listed(kind, body.exprs[e], "", needs, proved, facts, limit)
         }
     }
 
@@ -1446,9 +1481,16 @@ class FactFlow(ck: BodyCk) {
         }
     }
 
+    // The count of the list `e` as it is now, or a place of its own for a
+    // `var` field of a class: what its type says, and nothing more.
+    fun countAt(e: Int): Linear? {
+        let at = countOf(e)
+        return if at == null and ck.assignedCond(e) >= 0 then unnamed(e, body.exprs[e].ty) else at
+    }
+
     // Whether the list `e` is known to have an element.
     fun hasOne(e: Int): Bool {
-        let f = constantSum(exact(1)).atMost(countOf(e) ?? return false, 0) ?? return false
+        let f = constantSum(exact(1)).atMost(countAt(e) ?? return false, 0) ?? return false
         return st.facts.prove(f).proved
     }
 
@@ -1463,24 +1505,23 @@ class FactFlow(ck: BodyCk) {
     // error, since a check would come after the change.
     fun keeps(e: Int, c: Int, moved: Exact?, cleared: Bool) {
         let x = body.exprs[e]
-        let l = body.exprs[x.b].a
         var after: Linear? = null
         if cleared {
             after = constantSum(exact(0))
         } else if moved != null {
-            let at = read(l, body.locals[l].ty)
+            let at = countAt(x.b)
             after = if at == null then null else at.plus(constantSum(moved))
         }
         let counted = after
         let goal = if counted == null then null else asked(c, counted)
         let proved = not st.live or (goal != null and st.facts.prove(goal).proved)
-        if ck.isListed() {
-            let (_, facts) = reasons(goal)
+        if ck.tells() {
+            let (_, facts, limit) = reasons(goal)
             let cond = ck.program.conds[c]
-            ck.listed(x, cond.name, cond.text, proved, facts, limitOf(goal))
+            ck.listed("type", x, cond.name, cond.text, proved, facts, limit)
         }
         if not proved {
-            ck.mayBreak(e, x.a, l, c, true)
+            ck.mayBreak(e, x.a, x.b, c, true)
         }
     }
 
@@ -1869,7 +1910,7 @@ class FactFlow(ck: BodyCk) {
         let what = v ?? ownPlace(ask.target, count, t)
         let goal = asked(ask.cond, what)
         let proved = goal != null and st.facts.prove(goal).proved
-        if trying == 0 and ck.isListed() {
+        if trying == 0 and ck.tells() {
             list(ask, goal)
         }
         let never = goal != null and not proved and st.facts.refutes(goal)
@@ -1892,7 +1933,7 @@ class FactFlow(ck: BodyCk) {
     fun ownPlace(e: Int, count: Bool, t: Type): Linear {
         let at = placeSum(placeTyped(PlaceKey(K_VALUE, e), t))
         let x = body.exprs[e]
-        let c = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else if x.kind == E_LOCAL then ck.keptCond(x.a) else -1
+        let c = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e)
         if c >= 0 and ck.program.conds[c].count == count {
             learn(asked(c, at))
         }
@@ -2140,9 +2181,10 @@ class FactFlow(ck: BodyCk) {
         end: Int,
         label: String,
     ): Bool {
-        if trying == 0 and ck.isListed() {
-            let (proved, facts) = reasons(goal)
-            ck.listedAt(start, end, "", c.text, proved, facts, label, if label == "" then "requires" else "ensures", limitOf(goal))
+        if trying == 0 and ck.tells() {
+            let (proved, facts, limit) = reasons(goal)
+            let kind = if label == "" then "requires" else "ensures"
+            ck.listedAt(kind, start, end, "", c.text, proved, facts, limit, label)
         }
         if goal == null {
             return false
@@ -2304,22 +2346,22 @@ class FactFlow(ck: BodyCk) {
 
     // The entry of `ask` in `dovy check --facts` (32.12).
     fun list(ask: Ask, goal: Form?) {
-        let (proved, facts) = reasons(goal)
+        let (proved, facts, limit) = reasons(goal)
         let c = ck.program.conds[ask.cond]
-        ck.listed(body.exprs[ask.target], c.name, c.text, proved, facts, limitOf(goal))
+        ck.listed("type", body.exprs[ask.target], c.name, c.text, proved, facts, limit)
     }
 
-    // The limit that stopped the proof of `goal`, or empty.
-    fun limitOf(goal: Form?): String = if goal == null then "" else st.facts.prove(goal).limit
-
     // Whether `goal` is proved, with the facts of the proof, or those that
-    // are known where there is none, and where each was learned.
-    fun reasons(goal: Form?): (Bool, List<(String, Int)>) {
+    // are known where there is none, and where each was learned; then the
+    // limit that stopped the proof, empty when none did.
+    fun reasons(goal: Form?): (Bool, List<(String, Int)>, String) {
         let facts = st.facts.facts
         var shownAt: List<Int> = []
         var proved = false
+        var limit = ""
         if goal != null {
             let proof = st.facts.prove(goal)
+            limit = proof.limit
             proved = proof.proved
             if proved {
                 shownAt = proof.used
@@ -2350,7 +2392,7 @@ class FactFlow(ck: BodyCk) {
             }
             said.add((shown(facts[k]), at))
         }
-        return (proved, said)
+        return (proved, said, limit)
     }
 
     // `a` and `b` as one `==`, when each is the other the other way round.
@@ -2472,7 +2514,8 @@ class FactFlow(ck: BodyCk) {
             return if key.local == THE_START then "the start" else "the end"
         }
         let e = body.exprs[key.local]
-        return textBetween(e.start, e.end)
+        let text = textBetween(e.start, e.end)
+        return if isListType(e.ty) then "$text.count" else text
     }
 
     // What a message says is known of `what`, which cannot meet `c`.

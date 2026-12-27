@@ -44,15 +44,69 @@ extend BodyCk {
     // `target` must meet the condition `c`.
     internal fun hold(target: Int, c: Int) {
         let t = ty(target)
-        if t.kind != TypeKind.Error and t != NEVER {
+        if t.kind != TypeKind.Error and t != NEVER and not asked(target, c) {
             asks.add(Ask(target, c, temp(t)))
         }
     }
 
-    // The condition of the variable `target`, which is assigned, or -1.
+    // Whether `target` is already to meet the condition `c`.
+    internal fun asked(target: Int, c: Int): Bool =
+        asks.any { a -> a.target == target and a.cond == c }
+
+    // The condition the place `target` meets at every moment, or -1: a
+    // variable that can change, or a field.
     internal fun assignedCond(target: Int): Int {
         let x = body.exprs[target]
-        return if x.kind == E_LOCAL then keptCond(x.a) else -1
+        if x.kind == E_LOCAL {
+            return keptCond(x.a)
+        }
+        if x.kind == E_FIELD and program.fieldConds {
+            let adt = types.adtOf(body.exprs[x.a].ty)
+            if adt >= 0 and x.b < program.adts[adt].fields.count {
+                return program.adts[adt].fields[x.b].cond
+            }
+        }
+        return -1
+    }
+
+    // Whether `e` meets the condition `c` by how it is written: a variable
+    // or a field of this type, a call that ensures it.
+    internal fun meetsAlready(e: Int, c: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return met.any { m -> m.local == x.a and m.cond == c }
+        }
+        return if x.kind == E_CALL then program.retConds[x.a] == c else assignedCond(e) == c
+    }
+
+    // The parts of the value `e` makes that have a condition, with it: the
+    // arguments of a call, and the fields of a new instance.
+    internal fun askedParts(e: Int): List<Met> {
+        var out: List<Met> = []
+        let x = body.exprs[e]
+        if x.kind == E_CALL and program.paramConds.count > 0 {
+            for k in 0..<x.items.count {
+                let c = program.paramConds[x.a * 4096 + x.places[k]]
+                if c != null and not program.funcs[x.a].params[x.places[k]].isInout and not meetsAlready(x.items[k], c) {
+                    out.add(Met(x.items[k], c))
+                }
+            }
+        } else if x.kind == E_NEW and program.fieldConds {
+            let of = program.adts[x.a].fields
+            for k in 0..<x.items.count {
+                if k < of.count and of[k].cond >= 0 and not meetsAlready(x.items[k], of[k].cond) {
+                    out.add(Met(x.items[k], of[k].cond))
+                }
+            }
+        }
+        return out
+    }
+
+    // `e` is made by the compiler: its parts meet their conditions.
+    internal fun holdParts(e: Int) {
+        for p in askedParts(e) {
+            hold(p.local, p.cond)
+        }
     }
 
     // The condition a variable that can change meets at every moment, or
@@ -77,16 +131,34 @@ extend BodyCk {
         }
     }
 
-    // A change of `l` in place could break its condition `c` (32.2).
+    // The place `e` as a message names it: nothing for a copy the compiler
+    // made.
+    fun placeName(e: Int): String {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            let name = body.locals[x.a].name
+            return if name.startsWith("<") then "" else name
+        }
+        if x.kind != E_FIELD {
+            return ""
+        }
+        let adt = types.adtOf(body.exprs[x.a].ty)
+        let name = if adt >= 0 and x.b < program.adts[adt].fields.count then program.adts[adt].fields[x.b].name else ""
+        let of = placeName(x.a)
+        return if of == "" then name else "$of.$name"
+    }
+
+    // A change of `place` in place could break its condition `c` (32.2).
     // `tested`: a test before it could prove that it does not.
-    internal fun mayBreak(call: Int, f: Int, l: Int, c: Int, tested: Bool) {
+    internal fun mayBreak(call: Int, f: Int, place: Int, c: Int, tested: Bool) {
         let cond = program.conds[c]
         let parts = program.funcs[f].name.split(".")
         let a = article(cond.name)
+        let of = placeName(place)
         let x = body.exprs[call]
         error(
             x.start,
-            "`${parts[parts.count - 1]}` could leave in `${body.locals[l].name}` what is not $a `${cond.name}`",
+            "`${parts[parts.count - 1]}` could leave${if of == "" then "" else " in `$of`"} what is not $a `${cond.name}`",
             x.end,
             "$a `${cond.name}` meets `${cond.text}`: ${if tested then "test first that it still will, or " else ""}change a copy and assign it back",
         )

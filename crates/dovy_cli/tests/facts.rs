@@ -11,7 +11,7 @@ use std::process::Command;
 fn facts_are_listed_with_their_lines() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
     let mut actual = String::new();
-    for args in [&[][..], &["sort"], &["nope"]] {
+    for args in [&[][..], &["sort"], &["nope"], &["sort", "--json"], &["nope", "--json"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
             .args(["check", "listing.dovy", "--facts"])
             .args(args)

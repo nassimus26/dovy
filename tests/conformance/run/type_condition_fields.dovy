@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fields of a type with a condition (32.2): each read gives the condition,
+// and what makes a value or changes a field is proved, or checked before
+// the write.
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty = List<Int> where it.count > 0
+type Low = Port where it < 1024
+
+type Filled<T> = List<T> where it.count > 0
+
+value Address(port: Port = 80, tries: Int = 1)
+
+value Pair(first: Address, second: Address)
+
+class Server(pub let name: String, pub var port: Port, pub var names: NonEmpty = [1]) {
+    pub var last: Low = 22
+    pub let start: Port = port
+
+    init {
+        last = 23
+    }
+
+    pub fun next() { port += 1 }
+
+    pub fun rename(n: Int) {
+        names.add(n)
+        names[0] = n
+        if names.count > 1 {
+            print("more than one, now")
+        }
+    }
+
+    pub fun move(to: Int) { last = to }
+}
+
+open class Base(pub var port: Port) {
+    pub var low: Low = 5
+}
+
+class Child(port: Port, pub let more: Int): Base(port) {
+    init {
+        low = 6
+    }
+}
+
+fun open(p: Port): Int = p
+fun first(xs: NonEmpty): Int = xs[0]
+fun reset(p: inout Port) { p = 443 }
+
+fun half(a: Address): Int = 1000 / a.port
+
+class Holder(pub var all: List<Address>) {}
+
+shared class Cell(var port: Port) {
+    pub fun up() { port += 1 }
+    pub fun part(): Int = 100 / port
+}
+
+class Box<T>(pub var items: Filled<T>) {
+    pub fun head(): T = items[0]
+    pub fun shorten() {
+        var rest: List<T> = items
+        rest.removeLast()
+        if rest.count > 0 { items = rest }
+    }
+}
+
+@Data
+@Suppress("unproved-condition")
+class Point(pub let at: Port, @Hidden pub var secret: Port)
+
+fun made<T>(): T = T.construct { field ->
+    comptime if field.name == "port" { 12 } else { 13 }
+}
+
+fun cleared<T>(x: T, to: Int) {
+    comptime for field in T.fields {
+        comptime if field.name == "port" { x.set(field, to) }
+    }
+}
+
+fun main() {
+    var a = Address()
+    print(open(a.port))
+    a.port = 81
+    a.port += 1
+    print(half(a))
+    let b = a.copy(port = 90)
+    print(open(b.port))
+    var both = Pair(a, b)
+    both.first.port = both.second.port
+    reset(&both.second.port)
+    print(both)
+    let s = Server("s", 8080)
+    s.next()
+    s.rename(3)
+    s.move(7)
+    reset(&s.port)
+    print("${open(s.port)} ${first(s.names)} ${s.last} ${s.start}")
+    let c = Child(9, 1)
+    print("${open(c.port)} ${c.low}")
+    var (x, y) = (1, 2)
+    (a.port, x) = (7, y)
+    print("${a.port} $x")
+    let h = Holder([a, b])
+    h.all[1].port = 9
+    print(h.all)
+    let cell = Cell(9)
+    cell.up()
+    print(cell.part())
+    let box = Box(["a", "b"])
+    box.shorten()
+    box.shorten()
+    print("${box.head()} ${box.items}")
+    print(made<Address>())
+    let point = Point(4, 5)
+    print("$point ${point.copy(at = 6)} ${point == Point(4, 5)} ${100 / point.secret}")
+    cleared(s, 21)
+    print(s.port)
+    let n = "70000".toInt() ?? 0
+    let d = Address(n)
+    print(d)
+}

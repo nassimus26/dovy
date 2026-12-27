@@ -5,12 +5,15 @@
 // index, and each place where a value must meet the condition of a type,
 // whether it is proved or checked, and the facts that decide it.
 
+import hir.Problem
+
 // One condition of the listing: the value is at `start..end` of the file,
 // the type is `name`, empty for an index or a call, and `needs` is what is
 // needed. `label` is shown in place of the value: `ensures result >= 0`.
 // `facts` are those of the proof, or those known of the value, with where
-// each was established. `kind` is `index`, `type`, `requires` or `ensures`,
-// and `limit` the limit of the proof that was reached (32.9), or empty.
+// each was established, `kind` is `index`, `conversion`, `division`,
+// `overflow`, `requires`, `ensures` or `type`, and `limit` what stopped the
+// proof (32.9, 9), empty when nothing did.
 pub value FactEntry(
     pub file: Int,
     pub function: String,
@@ -68,7 +71,8 @@ fun shortened(text: String): String {
 }
 
 // `text` with the program's own text where `textBetween` stands.
-fun withSources(text: String, source: String): String = withTexts(text, source, { t -> shortened(t) })
+fun withSources(text: String, source: String): String =
+    withTexts(text, source, { t -> shortened(t) })
 
 // The same with those texts whole.
 pub fun withFullSources(text: String, source: String): String =
@@ -125,6 +129,33 @@ pub fun factsFound(all: List<FactEntry>, displays: List<String>, texts: List<Str
     // The standard library is not the program's, and the code of a member an
     // annotation makes stands after the text of the file.
     return inOrder(all.filter { e -> e.file < displays.count and not displays[e.file].startsWith("<") and e.end <= texts[e.file].byteCount })
+}
+
+// The lint `unproved-condition` (32.8), for a program without errors: each
+// condition of the project's own code that is checked at run time, but in
+// what `@Suppress` names. `texts` are those of the program's files.
+pub fun unprovedConditions(ck: Checker, texts: List<String>): List<Problem> {
+    let scopes = ck.cx.fileScopes
+    let own = ck.unproved.filter { u ->
+        u.1.file < scopes.count and scopes[u.1.file] == 0 and u.1.end <= texts[u.1.file].byteCount and not lintSuppressed(ck, u.0, UNPROVED)
+    }
+    return inOrder(own.map { u -> u.1 }).map { e -> unprovedProblem(e, texts[e.file]) }
+}
+
+const UNPROVED: String = "unproved-condition"
+
+fun unprovedProblem(e: FactEntry, source: String): Problem {
+    let needs = withFullSources(e.needs, source)
+    let what = if e.name == "" then "needs $needs" else "needs a `${e.name}`, which meets `$needs`"
+    let facts = e.facts.map { f -> "${withFullSources(f.0, source)} (line ${lineAt(source, f.1)})" }
+    let known = if facts.isEmpty then "nothing is known of it here" else "known: ${facts.join(", ")}"
+    return Problem(
+        e.file,
+        e.start,
+        e.end,
+        "$UNPROVED: this $what, and that is only checked when it runs",
+        "$known; test it before, as with `if` or `require`, or write `@Suppress(\"$UNPROVED\")` on the function to accept its checks",
+    )
 }
 
 // The report as printed. `displays` and `texts` are the names and the texts

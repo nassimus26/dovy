@@ -364,6 +364,8 @@ pub struct Hir {
     pub conds: Vec<conds::Cond>,
     pub param_conds: std::collections::HashMap<(FuncId, usize), u32>,
     pub ret_conds: std::collections::HashMap<FuncId, u32>,
+    /// Whether a field has a condition.
+    pub field_conds: bool,
     /// The `requires` and `ensures` of functions (32.6), in the order written.
     pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
     pub adts: Vec<AdtDef>,
@@ -1554,6 +1556,8 @@ pub struct FieldDef {
     /// `weak var`: a class reference that does not keep the instance
     /// alive, and reads as null once it is gone (chapter 10.5).
     pub weak: bool,
+    /// The condition its value always meets (32.2), among [`Hir::conds`].
+    pub cond: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2124,6 +2128,10 @@ pub struct ProjectScope {
     /// `[modules]` of its manifest (12.3): each module, by its package's
     /// name in the project, and the packages it may import.
     pub modules: Vec<(String, Vec<String>)>,
+    /// `[lints] unproved-condition` of its manifest (32.8), which counts for
+    /// the first project alone: whether a condition of its code that is
+    /// checked at run time is a warning (`Some(false)`) or an error.
+    pub unproved: Option<bool>,
     /// What it says of Dovy's own libraries in place of Python packages
     /// (15.10, [`native`]).
     pub native: Vec<String>,
@@ -2546,6 +2554,7 @@ pub fn project_warnings(
 /// Every warning of checking `all` as `check_parses` does.
 fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
     let mut cx = collect::collect_with(all, layout, TyTable::default());
+    cx.unproved_lint = layout.scopes.first().and_then(|s| s.unproved);
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
@@ -2557,6 +2566,7 @@ fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
         cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
+        cx.hir.warnings.extend(facts_report::unproved(&cx, all, layout.file_scope));
     }
     cx.hir.warnings
 }
@@ -2826,7 +2836,13 @@ pub(crate) fn check_parses(
     incr: incremental::Incr,
 ) -> (Hir, Vec<Diagnostic>, incremental::Incr) {
     let mut cx = collect::collect_with(all, layout, tys);
-    cx.incr = incr;
+    cx.unproved_lint = layout.scopes.first().and_then(|s| s.unproved);
+    // What a body kept from the last check does not prove is not kept.
+    cx.incr = if cx.unproved_lint.is_some() {
+        incremental::Incr { enabled: incr.enabled, ..Default::default() }
+    } else {
+        incr
+    };
     incremental::keep_or_drop(&mut cx);
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
@@ -2840,6 +2856,8 @@ pub(crate) fn check_parses(
         cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
+        let found = facts_report::unproved(&cx, all, layout.file_scope);
+        if cx.unproved_lint == Some(true) { diags = found } else { cx.hir.warnings.extend(found) }
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)

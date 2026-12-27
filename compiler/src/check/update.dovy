@@ -329,6 +329,7 @@ extend BodyCk {
         c.places = places
         c.tys = self.types.argsOf(t)
         let call = body.exprs.count - 1
+        self.holdParts(call)
         let blk = self.alloc(E_BLOCK, t, start, end)
         blk.stmts = [Stmt(S_LET, tmp, recv, -1)]
         blk.a = call

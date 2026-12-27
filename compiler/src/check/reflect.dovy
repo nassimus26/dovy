@@ -1889,6 +1889,7 @@ extend BodyCk {
         if not ok {
             return errorExpr(start, end)
         }
+        self.holdAssigned(target, value)
         let b = alloc(E_BLOCK, UNIT, start, end)
         b.stmts = [Stmt(S_ASSIGN, target, value, -1)]
         b.a = -1
@@ -2806,6 +2807,7 @@ extend BodyCk {
         c.items = items
         c.places = places
         c.tys = targs
+        self.holdParts(body.exprs.count - 1)
         return body.exprs.count - 1
     }
 }

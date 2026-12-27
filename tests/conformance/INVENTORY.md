@@ -344,7 +344,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_fast.dovy, run/script_full.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
 | 32.1 Conditions | run/contract_exact.dovy, run/field_facts.dovy, errors/contract_clause.dovy |
-| 32.2 Types with a condition | run/contract_counts.dovy, run/type_condition_arm_ends.dovy, run/type_condition_arms_whole.dovy, run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_generic_test.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_condition_var.dovy, run/type_conditions.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_places.dovy, errors/type_condition_reflection.dovy, errors/type_condition_tests.dovy, errors/type_condition_var.dovy, errors/type_conditions.dovy |
+| 32.2 Types with a condition | run/contract_counts.dovy, run/type_condition_arm_ends.dovy, run/type_condition_arms_whole.dovy, run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_fields.dovy, run/type_condition_generic_test.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_condition_var.dovy, run/type_conditions.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_fields.dovy, errors/type_condition_places.dovy, errors/type_condition_reflection.dovy, errors/type_condition_tests.dovy, errors/type_condition_var.dovy, errors/type_conditions.dovy |
 | 32.3 Where facts come from | run/contract_divided.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_loops.dovy, run/type_condition_select.dovy, run/type_condition_sums.dovy, errors/type_condition_exits.dovy |
 | 32.4 Loops | none |
 | 32.5 When a fact is lost | run/field_facts.dovy, run/type_condition_loops.dovy |
@@ -358,7 +358,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 32.13 Messages | none |
 | 32.14 A sort, stated completely | none |
 | 32.15 What was left out on purpose | none |
-| 32.16 What is built | errors/type_condition_callers.dovy, errors/type_condition_places.dovy |
+| 32.16 What is built | errors/type_condition_callers.dovy, errors/type_condition_fields.dovy, errors/type_condition_places.dovy |
 | 32.17 What it costs to compile | none |
 | 32.18 Compared with other languages | none |
 | 33.1 Costs made visible | run/collection_copy.dovy, run/no_copy.dovy, errors/no_copy.dovy |

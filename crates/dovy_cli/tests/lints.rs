@@ -37,3 +37,42 @@ fn the_lints_warn_where_the_programs_say() {
         assert_eq!(warned, marked, "{name}: the lines warned about, and those marked");
     }
 }
+
+/// `[lints] unproved-condition` (chapter 32.8): "warn" and "deny" report the
+/// lines that end in `// checked`, "allow" and no setting nothing.
+#[test]
+fn unproved_conditions_are_reported_as_the_manifest_says() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/warnings/unproved_condition.txt");
+    let text = std::fs::read_to_string(from).unwrap();
+    let marked: Vec<usize> =
+        text.lines().enumerate().filter(|(_, l)| l.ends_with("// checked")).map(|(i, _)| i + 1).collect();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/main.dovy"), &text).unwrap();
+    for (level, starts) in [("", None), ("allow", None), ("warn", Some("warning: ")), ("deny", Some("error: "))] {
+        let lints =
+            if level.is_empty() { String::new() } else { format!("[lints]\nunproved-condition = \"{level}\"\n") };
+        let manifest = format!("[package]\nname = \"unproved\"\nversion = \"0.1.0\"\n\n{lints}");
+        std::fs::write(dir.path().join("dovy.toml"), manifest).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("check")
+            .current_dir(dir.path())
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovy");
+        let report = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.success(), level != "deny", "{level}: {report}");
+        let Some(starts) = starts else {
+            assert_eq!(report, "", "{level}");
+            continue;
+        };
+        let lines: Vec<&str> = report.lines().collect();
+        let mut found: Vec<usize> = Vec::new();
+        for (i, _) in lines.iter().enumerate().filter(|(_, l)| l.starts_with(&format!("{starts}unproved-condition: ")))
+        {
+            found.push(lines[i + 1].split(':').nth(1).unwrap().parse().unwrap());
+        }
+        found.dedup();
+        assert_eq!(found, marked, "{level}: {report}");
+    }
+}

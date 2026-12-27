@@ -110,7 +110,7 @@ help: handle the missing case
 | Warning | Reported by every build | Unused binding or import, `dyn` in a non-migrated package, deprecated API, a test and an action on a shared object in two steps (`check-then-act`, [33.3](33-costs-states-compatibility.md#333-a-test-and-an-action-in-two-steps)), a loop that nothing can cancel (`unresponsive-cancellation`, [11.4](11-concurrency.md#114-cancellation-and-timeouts)), a call that needs a live object on one that may be closed (`maybe-finished`, [33.2](33-costs-states-compatibility.md#332-a-method-that-needs-a-live-object)) |
 | Suggestion | Reported by `dovy lint` | `class` that could be a `value`, `open class` that could be a trait, large value copied in a loop, possible reference cycle, tuple with more than three elements |
 
-A lint is silenced with `@Suppress("name")` on a declaration, or configured for the project in `dovy.toml`. `dovy lint --deny warnings` is the usual setting for continuous integration.
+A lint is silenced with `@Suppress("name")` on a declaration, or configured for the project under `[lints]` in `dovy.toml`: `unproved-condition = "warn"` or `"deny"` reports each condition that is checked at run time instead of proved ([32.8](32-facts.md#328-when-a-condition-is-not-proved)). `dovy lint --deny warnings` is the usual setting for continuous integration.
 
 ## 18.5 Editor support
 

@@ -1832,6 +1832,9 @@ pub class Collected(c: Collector) {
 
     pub get factsOf: String? = c.layout.factsOf
 
+    // What is made of a condition that is not proved (32.8).
+    pub get unproved: String = c.layout.unproved
+
     pub get onlyChecked: Bool = c.layout.onlyChecked
 
     pub get costsCounts: Bool = c.layout.costsCounts
@@ -2143,6 +2146,9 @@ pub class Collected(c: Collector) {
         }
         return true
     }
+
+    // The project of each file, the prelude left out.
+    pub get fileScopes: List<Int> = c.layout.fileScope
 
     // Whether `file` is of the project checked, not of a dependency.
     pub fun inProject(file: Int): Bool = file < c.files.count and (file >= c.layout.fileScope.count or c.layout.fileScope[file] == 0)

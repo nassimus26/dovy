@@ -10,10 +10,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dovy_syntax::TextRange;
 
+use crate::Diagnostic;
+
 /// One condition of the listing.
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub file: usize,
     pub func: String,
+    /// `index`, `conversion`, `division`, `overflow`, `requires`, `ensures`
+    /// or `type`.
+    pub kind: &'static str,
     /// The value.
     pub range: TextRange,
     /// The type, empty for an index or a call, and what is needed.
@@ -22,13 +28,12 @@ pub(crate) struct Entry {
     pub label: String,
     pub needs: String,
     pub proved: bool,
+    /// The limit of 32.9 that stopped the proof, `places`, `inequalities`
+    /// or `cases`; empty when none did.
+    pub limit: &'static str,
     /// The facts of the proof, or those known of the value, with where
     /// each was established.
     pub facts: Vec<(String, u32)>,
-    /// `index`, `type`, `requires` or `ensures`.
-    pub kind: &'static str,
-    /// The limit of the proof that was reached (32.9), or empty.
-    pub limit: &'static str,
 }
 
 /// One condition as data (`--facts --json`), its texts whole.
@@ -139,6 +144,61 @@ pub fn take_conditions(files: &[(&str, &str)]) -> Option<Vec<Condition>> {
         }
     };
     Some(in_order(found, files).into_iter().map(condition).collect())
+}
+
+/// The lint `unproved-condition` (32.8), for a program without errors: each
+/// condition of the project's own code that is checked at run time, but in
+/// what `@Suppress` names.
+pub(crate) fn unproved(cx: &crate::collect::Cx, all: &[dovy_syntax::Parse], scopes: &[usize]) -> Vec<Diagnostic> {
+    const LINT: &str = "unproved-condition";
+    if cx.unproved.is_empty() {
+        return Vec::new();
+    }
+    let texts: Vec<String> = all
+        .iter()
+        .enumerate()
+        .map(|(i, p)| if scopes.get(i) == Some(&0) { p.syntax().text().to_string() } else { String::new() })
+        .collect();
+    let mut found: Vec<&(crate::FuncId, Entry)> = cx
+        .unproved
+        .iter()
+        .filter(|(f, e)| {
+            let own = texts.get(e.file).is_some_and(|t| !t.is_empty() && usize::from(e.range.end()) <= t.len());
+            own && !cx.hir.lint_suppressed(*f, LINT)
+        })
+        .collect();
+    let key = |e: &Entry| (e.file, e.range.start(), e.range.end());
+    found.sort_by_key(|(_, e)| key(e));
+    found.dedup_by(|(_, a), (_, b)| key(a) == key(b) && a.name == b.name && a.needs == b.needs);
+    let said = |(_, e): &(crate::FuncId, Entry)| {
+        let source = &texts[e.file];
+        let line = |at: u32| source[..at as usize].matches('\n').count() + 1;
+        let needs = filled(&e.needs, source, one_line);
+        let what = if e.name.is_empty() {
+            format!("needs {needs}")
+        } else {
+            format!("needs a `{}`, which meets `{needs}`", e.name)
+        };
+        let facts: Vec<String> = e
+            .facts
+            .iter()
+            .map(|(text, at)| format!("{} (line {})", filled(text, source, one_line), line(*at)))
+            .collect();
+        let known = if facts.is_empty() {
+            "nothing is known of it here".into()
+        } else {
+            format!("known: {}", facts.join(", "))
+        };
+        Diagnostic {
+            file: e.file,
+            range: e.range,
+            message: format!("{LINT}: this {what}, and that is only checked when it runs"),
+            help: Some(format!(
+                "{known}; test it before, as with `if` or `require`, or write `@Suppress(\"{LINT}\")` on the function to accept its checks"
+            )),
+        }
+    };
+    found.into_iter().map(said).collect()
 }
 
 /// The report the last check made for [`request_report`]. `files` are the

@@ -39,7 +39,8 @@ pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int
 }
 
 // A field of a type or of an enum's variant.
-pub value FieldDef(pub name: String, pub ty: Type, pub mutable: Bool, pub isWeak: Bool)
+// `cond` is the condition its value always meets (32.2), or -1.
+pub value FieldDef(pub name: String, pub ty: Type, pub mutable: Bool, pub isWeak: Bool, pub cond: Int = -1)
 
 // A variant of an enum; `named` when its fields are written with names.
 pub value VariantDef(pub name: String, pub fields: List<FieldDef>, pub named: Bool)
@@ -261,6 +262,8 @@ pub class Program {
     pub var conds: List<TypeCond> = []
     pub var paramConds: Map<Int, Int> = [:]
     pub var retConds: Map<Int, Int> = [:]
+    // Whether a field has a condition.
+    pub var fieldConds: Bool = false
     // The `requires` and `ensures` of functions (32.6), in the order written.
     pub var contracts: Map<Int, List<Clause>> = [:]
     pub var params: List<GenericParam> = []
