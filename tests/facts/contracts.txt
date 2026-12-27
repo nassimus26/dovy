@@ -236,6 +236,5 @@
 # a stronger requires of an inout parameter
 - pub fun f(n: inout Int) requires n > 0 {}
 + pub fun f(n: inout Int) requires n > 1 {}
-=
 = breaking json/f: what it requires changed from `n > 0` to `n > 1`
 =     a call with `n` = 1 was accepted and is now refused

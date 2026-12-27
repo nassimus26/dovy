@@ -1055,6 +1055,7 @@ impl Flow<'_, '_> {
             changed_by(self.ck, p, &mut roots);
         }
         let (entry, first) = (std::mem::take(&mut self.st), self.places.len());
+        let temps = self.temps.clone();
         let changed: Vec<usize> = (0..first)
             .filter(|&p| matches!(self.places[p].key, Key::Local(l) | Key::Count(l) if roots.contains(&l)))
             .collect();
@@ -1073,7 +1074,10 @@ impl Flow<'_, '_> {
             }
         }
         let head = |flow: &mut Self, standing: &[(Rc<Fact>, bool)]| {
+            // The numbers of the places are given again, so a temporary of
+            // the reading before is known by none.
             flow.places.truncate(first);
+            flow.temps.clone_from(&temps);
             flow.st = State {
                 live: entry.live,
                 facts: Facts { list: standing.iter().map(|s| s.0.clone()).collect(), now: entry.facts.now },

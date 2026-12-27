@@ -1283,6 +1283,7 @@ class FactFlow(ck: BodyCk) {
         }
         let entry = leave()
         let first = places.count
+        let had = temps
         var moved: List<Int> = []
         var ofType: List<Form> = []
         for p in 0..<first {
@@ -1307,7 +1308,7 @@ class FactFlow(ck: BodyCk) {
                 break
             }
             round += 1
-            atHead(entry, first, moved, standing)
+            atHead(entry, first, had, moved, standing)
             trying += 1
             loops.add(LoopRead(candidatesOf(standing)))
             turn(x, ends)
@@ -1326,7 +1327,7 @@ class FactFlow(ck: BodyCk) {
                 break
             }
         }
-        atHead(entry, first, moved, standing)
+        atHead(entry, first, had, moved, standing)
         loops.add(LoopRead(candidatesOf(standing)))
         var end = turn(x, ends)
         let breaks = loops[loops.count - 1].breaks
@@ -1364,7 +1365,16 @@ class FactFlow(ck: BodyCk) {
     fun candidatesOf(all: List<Standing>): List<Standing> = all.filter { s -> s.candidate }
 
     // The state where a turn begins, with only the first `first` places.
-    fun atHead(entry: Point, first: Int, moved: List<Int>, standing: List<Standing>) {
+    // Their numbers are given again, so a temporary of the reading before
+    // is known by none: `had` are those known before the loop.
+    fun atHead(
+        entry: Point,
+        first: Int,
+        had: Map<Int, StampedSum>,
+        moved: List<Int>,
+        standing: List<Standing>,
+    ) {
+        temps = had
         while places.count > first {
             places.removeLast()
         }
