@@ -205,7 +205,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 19.4 Fallible tests | none |
 | 19.5 Parameterized and table tests | none |
 | 19.6 Fixtures, setup and cleanup | none |
-| 19.7 Mocks, stubs, spies and fakes | run/test_clock.dovy |
+| 19.7 Mocks, stubs, spies and fakes | run/test_clock.dovy, run/test_clock_exact.dovy |
 | 19.8 Property tests and fuzzing | none |
 | 19.9 Concurrency in tests | run/cluster_deterministic.dovy, run/deterministic_simulation.dovy, run/fs_simulated_disk.dovy |
 | 19.10 Snapshot tests | none |

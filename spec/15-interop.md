@@ -111,7 +111,7 @@ let total = np.sum(values) as f64
 
 ```
 $ dovy add --python pandas --typed
-  python   3.13.1 (pinned; none was set)
+  python   3.13.9 (pinned; none was set)
   resolve  pandas 2.2.3, numpy 2.1.3, python-dateutil 2.9.0, pytz 2024.2, tzdata 2024.2, six 1.16.0
   install  target/python/3.13 (6 wheels, from the shared cache)
   types    python.pandas, Dovy's typed binding

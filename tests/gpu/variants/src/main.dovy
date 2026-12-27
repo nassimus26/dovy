@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kernel variants (27.7) on a device that runs them: each gives a result
+// of its own, so what is printed says whose code ran.
+// crates/dovy_cli/tests/gpu.rs and selfhost_gpu.rs build it with each
+// compiler and compare what it prints with cpu.out, with metal.out on a
+// Mac's GPU or on the stand-in of tests/gpu/metal, and with vulkan.out,
+// where Vulkan has no variant and the portable kernels run.
+
+import gpu.{Device, GpuError, GpuSlice, Thread}
+import more.{scaleMore}
+import os
+
+@Kernel
+fun scale(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = k * xs[i]
+    }
+}
+
+@Kernel(variantOf = "scale", on = "Metal")
+fun scaleMetal(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = k * xs[i] + 100.0
+    }
+}
+
+@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")
+fun scaleHopper(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    scale(thread, k, xs)
+}
+
+fun label(x: f32): String = "$x"
+
+// A variant for the CPU may do what no GPU can, such as building text.
+@Kernel(variantOf = "scale", on = "Cpu")
+fun scaleCpu(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = k * xs[i] + f32(label(1.5).byteCount)
+    }
+}
+
+// Metal has no variant of this one: it runs the portable kernel, not the
+// one for the CPU.
+@Kernel
+fun shift(thread: Thread, by: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = xs[i] + by
+    }
+}
+
+@Kernel(variantOf = "shift", on = "Cpu")
+fun shiftCpu(thread: Thread, by: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = xs[i] - by
+    }
+}
+
+fun results(dev: Device): Result<List<List<f32>>, GpuError> {
+    let xs: List<f32> = [1.0, 2.0, 3.0]
+    let a = dev.upload(xs)?
+    launchScale(2.0, a.slice, on = dev, threads = 3)?
+    let b = dev.upload(xs)?
+    launchShift(10.0, b.slice, on = dev, threads = 3)?
+    // A kernel and a variant of the same names in another package, on
+    // the same device, which keeps the code of both; then the first again.
+    let c = dev.upload(xs)?
+    scaleMore(c.slice, dev)?
+    let d = dev.upload(xs)?
+    launchScale(4.0, d.slice, on = dev, threads = 3)?
+    return Ok([a.download()?, b.download()?, c.download()?, d.download()?])
+}
+
+// The CPU, or the device `DOVY_TEST_DEVICE` names.
+fun open(): Result<Device, GpuError> = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "metal" -> Device.openMetal()
+    "vulkan" -> Device.openVulkan()
+    else -> Ok(Device.cpu())
+}
+
+fun main(): Result<Unit> {
+    print(results(open()?)?)
+    return Ok(())
+}

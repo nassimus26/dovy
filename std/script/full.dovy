@@ -513,7 +513,7 @@ internal fun fullCompile(
     for (_, a) in cfg.apis {
         let asked = declaredApiVersion(source, a.name)
         if asked != null and asked != a.version {
-            return Err(ScriptError(name, [Diagnostic(name, 1, "the script is written for `${a.name}` version $asked; this host serves version ${a.version}")]))
+            return Err(ScriptError(name, [Diagnostic(name, 1, "the script is written for `${a.name}` version $asked; this host serves ${servedText(a)}")]))
         }
         version = a.version
     }

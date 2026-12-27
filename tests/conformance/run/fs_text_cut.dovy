@@ -4,8 +4,9 @@
 // A text read ends with a whole character, and reads no more than that
 // asks for, whatever the file holds (chapter 17.10).
 import fs
+import os
 
-const PATH: String = "target/conformance-fs-text-cut.txt"
+lazy let PATH: String = fs.join(os.tempDir(), "dovy-fs-text-cut-${__wallNanos()}")
 
 fun read(what: Bytes, max: Int): String {
     if fs.writeBytes(PATH, what).err() != null {

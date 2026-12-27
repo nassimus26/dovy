@@ -477,6 +477,17 @@ pub struct Fiber {
     /// `ERR_SITES` of them; `err_count` counts them all.
     err_sites: [*const u8; ERR_SITES],
     err_count: u32,
+    /// The test clock it belongs to (chapter 19.7), or null, see
+    /// [`ClockGroup`]; the one it runs for until it next waits, because a
+    /// fiber of that clock woke it, and the same from when it is woken
+    /// until it runs; and whether it waits, while its thread looks for
+    /// another fiber on its stack.
+    group: *mut ClockGroup,
+    lent: *mut ClockGroup,
+    lent_next: *mut ClockGroup,
+    waits: bool,
+    /// It waits for a clock's fibers to wait ([`dovy_rt_clock_group`]).
+    settles: bool,
 }
 
 /// How many sites an error return trace keeps.
@@ -980,6 +991,11 @@ const fn thread_fiber() -> Fiber {
         handed: false,
         err_sites: [core::ptr::null(); ERR_SITES],
         err_count: 0,
+        group: null_mut(),
+        lent: null_mut(),
+        lent_next: null_mut(),
+        waits: false,
+        settles: false,
     }
 }
 
@@ -2344,6 +2360,7 @@ fn make_ready_here(f: *mut Fiber) {
 /// before the fibers already waiting. `locked` says the caller holds
 /// `LOCK`; a carrier of the pool need not.
 fn ready_here(f: *mut Fiber, locked: bool) {
+    group_ready(f);
     let w = worker();
     // SAFETY: `f` is a live fiber in no queue, which only the caller
     // reaches; the queue it joins changes under its lock.
@@ -2383,7 +2400,7 @@ fn ready_here(f: *mut Fiber, locked: bool) {
         }
         qunlock(w);
     }
-    ready(f, locked);
+    enqueue(f, locked);
 }
 
 /// Queue `f` on its worker, waking the worker if it waits. `LOCK` held.
@@ -2397,6 +2414,12 @@ fn make_ready(f: *mut Fiber) {
 /// the fiber is in the queue, while the worker that goes to sleep looks
 /// at its queue once more with the queue's lock held.
 fn ready(f: *mut Fiber, locked: bool) {
+    group_ready(f);
+    enqueue(f, locked);
+}
+
+/// [`ready`] for a fiber already counted as running for its test clock.
+fn enqueue(f: *mut Fiber, locked: bool) {
     // SAFETY: `f` is a live fiber in no queue, which only the caller
     // reaches; the queue changes under its lock.
     unsafe {
@@ -2958,6 +2981,12 @@ fn cancelled() -> *mut u8 {
 /// run the next one of this worker. Called with `LOCK` held, which it
 /// releases.
 fn park_locked() {
+    group_park(current(), true);
+    park_counted();
+}
+
+/// [`park_locked`] once the fiber no longer counts for its test clock.
+fn park_counted() {
     let w = worker();
     let me = current();
     // SAFETY: `LOCK` is held until the switch; fibers stay on their
@@ -3115,6 +3144,10 @@ unsafe fn switch_to(w: *mut Worker, me: *mut Fiber, next: *mut Fiber) {
 unsafe fn runs_again(me: *mut Fiber) {
     // SAFETY: only the running fiber reads and clears its own field.
     unsafe {
+        if (*me).waits || !(*me).lent_next.is_null() {
+            (*me).waits = false;
+            (*me).lent = core::mem::replace(&mut (*me).lent_next, null_mut());
+        }
         if (*me).woken_at != 0 {
             let since = core::mem::replace(&mut (*me).woken_at, 0);
             crate::watch::waited_for_carrier(since);
@@ -3130,10 +3163,11 @@ unsafe fn runs_again(me: *mut Fiber) {
 fn park_free() {
     let w = worker();
     let me = current();
+    group_park(me, false);
     let next = pop_ready(w);
     if next.is_null() {
         lock();
-        park_locked();
+        park_counted();
     } else if next != me {
         // SAFETY: this thread's worker and its current fiber.
         unsafe { switch_to(w, me, next) }
@@ -3388,7 +3422,8 @@ fn after_switch(w: *mut Worker) {
                 off_cpu(p).store(true, Ordering::SeqCst);
                 (*p).moving = null_mut();
                 (*p).worker = to;
-                make_ready(p);
+                // It went on being counted while it moved.
+                enqueue(p, true);
                 unlock();
             }
         }
@@ -3719,6 +3754,7 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
             // The next ready fiber of this carrier, without `LOCK`, which
             // every task took as it ended; with none, the carrier looks
             // for work under it.
+            group_park(f, false);
             let next = pop_ready(w);
             if next.is_null() {
                 lock();
@@ -3729,6 +3765,8 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
             }
         }
     }
+    // Counted out here when it ends without `LOCK`, above: what it has
+    // left to give up then is nothing.
     park_locked();
     unreachable!("a finished fiber was resumed")
 }
@@ -3765,7 +3803,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
         let w = if w == DEDICATED { WORKERS } else { w };
         let context = if me.is_null() { null_mut() } else { (*me).context };
         crate::dovy_rt_retain(context);
-        f.write(Fiber { entry, arg, worker: w, off_cpu: true, fresh: true, context, ..thread_fiber() });
+        f.write(Fiber { entry, arg, worker: w, off_cpu: true, fresh: true, context, group: if me.is_null() { null_mut() } else { (*me).group }, ..thread_fiber() });
         if owned != 0 && !me.is_null() {
             // A task of its creator's call: a failure of one cancels the
             // others started in the same catch region (chapter 11.3).
@@ -4056,6 +4094,13 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
 /// that the request ends early, so a timeout and a cancellation reach it
 /// as they reach `sleep`.
 pub fn sleep_until_asked(nanos: u64, asked: impl Fn() -> bool) {
+    sleep_among(&raw mut ASKED_WAITERS, nanos, asked);
+}
+
+/// Sleep for `nanos` nanoseconds at most, among `waiters`, a list that
+/// changes with `LOCK` held: [`wake_among`] ends the sleep of all of them.
+/// Returns whether it did, or `asked` said so before.
+fn sleep_among(waiters: *mut *mut Fiber, nanos: u64, asked: impl Fn() -> bool) -> bool {
     let me = current();
     lock();
     // SAFETY: `LOCK` is held; `me` is running, so it is in no queue.
@@ -4063,8 +4108,9 @@ pub fn sleep_until_asked(nanos: u64, asked: impl Fn() -> bool) {
         // Read with `LOCK` held: a request that comes after this finds
         // the fiber among the waiters, since `wake_asked` takes `LOCK`.
         if (*me).cancel != 0 || asked() {
+            let cancelled = (*me).cancel != 0;
             unlock();
-            return;
+            return !cancelled;
         }
         let w = (*me).worker;
         (*me).wake_at = clock(w).saturating_add(nanos);
@@ -4074,24 +4120,27 @@ pub fn sleep_until_asked(nanos: u64, asked: impl Fn() -> bool) {
         due_by(w, (*me).wake_at);
         (*me).parked = Park::Sleep;
         SLEEPING += 1;
-        (*me).asked_next = ASKED_WAITERS;
-        ASKED_WAITERS = me;
+        (*me).asked_next = *waiters;
+        *waiters = me;
     }
     park_locked();
     lock();
+    let mut woken = true;
     // SAFETY: `LOCK` is held. Woken by its time or by a cancellation, the
     // fiber is still among the waiters.
     unsafe {
-        let mut link = &raw mut ASKED_WAITERS;
+        let mut link = waiters;
         while !(*link).is_null() && *link != me {
             link = &raw mut (**link).asked_next;
         }
         if *link == me {
             *link = (*me).asked_next;
+            woken = false;
         }
         (*me).asked_next = null_mut();
     }
     unlock();
+    woken
 }
 
 /// A signal the program listens for has come: wake the fibers that wait
@@ -4099,11 +4148,20 @@ pub fn sleep_until_asked(nanos: u64, asked: impl Fn() -> bool) {
 /// was set.
 pub fn wake_asked() {
     lock();
+    // SAFETY: `LOCK` is held.
+    unsafe { wake_among(&raw mut ASKED_WAITERS) };
+    unlock();
+}
+
+/// Wake the fibers [`sleep_among`] put in `waiters`, and empty it.
+///
+/// # Safety
+/// `LOCK` is held.
+unsafe fn wake_among(waiters: *mut *mut Fiber) {
     // SAFETY: `LOCK` is held; a fiber among the waiters is live, as it
     // takes itself out before it goes on.
     unsafe {
-        let mut f = ASKED_WAITERS;
-        ASKED_WAITERS = null_mut();
+        let mut f = core::mem::replace(&mut *waiters, null_mut());
         while !f.is_null() {
             let next = core::mem::replace(&mut (*f).asked_next, null_mut());
             // One that its time or a cancellation woke already is ready.
@@ -4118,7 +4176,265 @@ pub fn wake_asked() {
             f = next;
         }
     }
-    unlock();
+}
+
+// ----------------------------------------------------------- test clocks
+//
+// A test clock (chapter 19.7) moves on once every fiber it woke waits
+// again. Tests run together in one process, so "every fiber of the program
+// waits" would be the wrong question. The fibers of each clock are counted
+// instead, while they are ready or run: `ready` counts one in, parking
+// counts it out, and the last one out wakes whoever waits for the clock.
+//
+// A fiber of the clock may also hand work to one that is not, such as a
+// server started before the clock: the one it wakes is lent to the clock
+// until it next waits, and lends it on to those it wakes itself. The waker
+// counts the woken in before it is counted out, so the count reaches zero
+// only when nothing the clock's fibers set off still runs.
+
+/// The fibers of one test clock.
+pub struct ClockGroup {
+    /// Those ready or running, and the file operations they wait for,
+    /// which end by themselves.
+    active: AtomicI64,
+    /// Those that wait for something outside the program: a socket, a
+    /// pipe, the standard input.
+    outside: AtomicI64,
+    /// How many times one was made ready.
+    arrivals: AtomicU64,
+    /// Who waits for `active` to reach zero; changes with `LOCK` held.
+    waiters: AtomicPtr<Fiber>,
+    /// The clock its maker belongs to: the test's, for a clock made in a
+    /// test. Only its fibers, and those of no clock, are lent, so two
+    /// tests that meet at a lock never wait for each other.
+    parent: *mut ClockGroup,
+}
+
+/// Whether there is a test clock: a program without one pays for this
+/// load alone.
+static GROUPS: AtomicBool = AtomicBool::new(false);
+
+/// How long a move of the clock waits for fibers that go on running, such
+/// as one that loops until the test does something after the move.
+const SETTLE_NANOS: u64 = 10_000_000_000;
+/// While fibers wait for something outside, the clock's are looked at
+/// this often, and must stay still for some looks.
+const SETTLE_LOOK: u64 = 250_000;
+
+/// `f` is about to be made ready.
+#[inline]
+fn group_ready(f: *mut Fiber) {
+    if GROUPS.load(Ordering::Relaxed) {
+        // SAFETY: `f` is a live fiber in no queue, which only the caller
+        // reaches.
+        unsafe { group_enter(f) };
+    }
+}
+
+/// # Safety
+/// As for [`group_ready`].
+#[cold]
+unsafe fn group_enter(f: *mut Fiber) {
+    let w = worker();
+    // SAFETY: guaranteed by the caller; this thread's worker and its
+    // fiber. A group is never freed.
+    unsafe {
+        let me = if w.is_null() { null_mut() } else { (*w).current };
+        let own = (*f).group;
+        let lent = if me == f {
+            // It lets others run: as before.
+            (*f).lent
+        } else if me.is_null() || (*me).waits {
+            null_mut()
+        } else {
+            let from = if (*me).lent.is_null() { (*me).group } else { (*me).lent };
+            if !from.is_null() && from != own && (own.is_null() || own == (*from).parent) { from } else { null_mut() }
+        };
+        (*f).lent_next = lent;
+        for g in [own, lent] {
+            if !g.is_null() {
+                (*g).active.fetch_add(1, Ordering::SeqCst);
+                if !(*f).settles {
+                    (*g).arrivals.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+}
+
+/// The running fiber `me` is about to wait, or has ended. `locked` says
+/// the caller holds `LOCK`.
+#[inline]
+fn group_park(me: *mut Fiber, locked: bool) {
+    if GROUPS.load(Ordering::Relaxed) {
+        // SAFETY: the running fiber.
+        unsafe {
+            // One that moves to another carrier goes on there.
+            if (*me).waits || !(*me).moving.is_null() {
+                return;
+            }
+            (*me).waits = true;
+            let lent = core::mem::replace(&mut (*me).lent, null_mut());
+            group_leave((*me).group, locked);
+            group_leave(lent, locked);
+        }
+    }
+}
+
+/// One fiber less runs for `g`, or null: the last one wakes who waits for
+/// that.
+///
+/// # Safety
+/// The caller counted in `g`; `locked` says it holds `LOCK`.
+unsafe fn group_leave(g: *mut ClockGroup, locked: bool) {
+    // SAFETY: guaranteed by the caller; a group is never freed.
+    unsafe {
+        // Who waits joined `waiters` before it was counted out itself, so
+        // the one that reaches zero sees it.
+        if g.is_null()
+            || (*g).active.fetch_sub(1, Ordering::SeqCst) != 1
+            || (*g).waiters.load(Ordering::SeqCst).is_null()
+        {
+            return;
+        }
+        if !locked {
+            lock();
+        }
+        wake_among((*g).waiters.as_ptr());
+        if !locked {
+            unlock();
+        }
+    }
+}
+
+/// The groups the running fiber counts for, kept while it waits for the
+/// system: as running, for an operation that ends by itself, or as waiting
+/// for something outside.
+struct Held {
+    groups: [*mut ClockGroup; 2],
+    outside: bool,
+}
+
+fn hold_groups(outside: bool) -> Option<Held> {
+    if !GROUPS.load(Ordering::Relaxed) {
+        return None;
+    }
+    let me = current();
+    // SAFETY: the running fiber; a group is never freed.
+    unsafe {
+        let groups = [(*me).group, (*me).lent];
+        for g in groups {
+            if !g.is_null() {
+                let count = if outside { &(*g).outside } else { &(*g).active };
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        Some(Held { groups, outside })
+    }
+}
+
+impl Held {
+    /// The fiber runs again. It goes on for the clock it was lent to.
+    fn release(self) {
+        let me = current();
+        let [own, lent] = self.groups;
+        // SAFETY: as in `hold_groups`.
+        unsafe {
+            if self.outside {
+                for g in [own, lent] {
+                    if !g.is_null() {
+                        (*g).outside.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                return;
+            }
+            group_leave(own, false);
+            if (*me).lent.is_null() {
+                (*me).lent = lent;
+            } else {
+                group_leave(lent, false);
+            }
+        }
+    }
+}
+
+/// The prelude's `__clockGroup(op, group)`:
+///
+/// - 0: a new group. It lives as long as the program, which makes one per
+///   test and test clock.
+/// - 1: the running fiber, and those it starts from now on, belong to
+///   `group`, or to none when it is 0; the group it belonged to.
+/// - 2 and 3: wait until every fiber of `group` waits. The running fiber
+///   belongs to it. When some wait for something outside, which may come
+///   at any time, they must also stay still for a while in real time:
+///   longer with 2, before the clock first moves, than with 3.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_clock_group(op: i64, group: i64) -> i64 {
+    let me = current();
+    let g = group as usize as *mut ClockGroup;
+    // SAFETY: the running fiber; `group` came from op 0 and is never
+    // freed.
+    unsafe {
+        match op {
+            0 => {
+                GROUPS.store(true, Ordering::SeqCst);
+                let made = crate::raw_alloc(core::mem::size_of::<ClockGroup>()).cast::<ClockGroup>();
+                made.write(ClockGroup {
+                    active: AtomicI64::new(0),
+                    outside: AtomicI64::new(0),
+                    arrivals: AtomicU64::new(0),
+                    waiters: AtomicPtr::new(null_mut()),
+                    parent: (*me).group,
+                });
+                made as usize as i64
+            }
+            1 => {
+                if !g.is_null() {
+                    (*g).active.fetch_add(1, Ordering::SeqCst);
+                }
+                let before = core::mem::replace(&mut (*me).group, g);
+                group_leave(before, false);
+                before as usize as i64
+            }
+            _ => {
+                (*me).settles = true;
+                settle(g, if op == 2 { 20 } else { 4 });
+                (*me).settles = false;
+                0
+            }
+        }
+    }
+}
+
+/// Wait until every fiber of `g`, the running one among them, waits.
+///
+/// # Safety
+/// `g` is a group, and the running fiber belongs to it.
+unsafe fn settle(g: *mut ClockGroup, looks: usize) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        // This fiber's own wait counts it out, so the count reaches zero
+        // even when nothing else runs. It ends early for a cancellation,
+        // which the caller finds.
+        while sleep_among((*g).waiters.as_ptr(), SETTLE_NANOS, || false) {
+            if (*g).outside.load(Ordering::SeqCst) == 0 && core::ptr::read_volatile(&raw const EXTERNAL) == 0 {
+                return;
+            }
+            let seen = (*g).arrivals.load(Ordering::SeqCst);
+            let mut nobody = null_mut();
+            let mut still = 0;
+            while still < looks && (*g).arrivals.load(Ordering::SeqCst) == seen {
+                sleep_among(&raw mut nobody, SETTLE_LOOK, || false);
+                if (*current()).cancel != 0 {
+                    return;
+                }
+                still += 1;
+            }
+            if (*g).arrivals.load(Ordering::SeqCst) == seen {
+                return;
+            }
+        }
+    }
 }
 
 /// `checkCancelled()`: the failure of a cancellation, or null.
@@ -5884,9 +6200,15 @@ pub fn fs_status() -> i64 {
     unsafe { (*current()).fs_status }
 }
 
-pub fn offload(run: fn(*mut u8), arg: *mut u8) {
+/// `outside` says the call may wait for something outside the program, for
+/// as long as it takes (see [`ClockGroup`]).
+pub fn offload(run: fn(*mut u8), arg: *mut u8, outside: bool) {
     let since = sys::now();
+    let held = hold_groups(outside);
     offload_now(run, arg);
+    if let Some(held) = held {
+        held.release();
+    }
     crate::counters::count(C::BlockingCalls);
     crate::counters::add(C::BlockingNanos, sys::now().saturating_sub(since));
 }
@@ -6138,7 +6460,12 @@ pub fn wait_fd(handle: i64, write: bool) -> FdReady {
             crate::net::poll::wake(POLLER);
         }
     }
+    // Under `LOCK`, before the park counts the fiber out.
+    let held = hold_groups(true);
     park_locked();
+    if let Some(held) = held {
+        held.release();
+    }
     lock();
     // SAFETY: `LOCK` is held.
     let result = unsafe {
