@@ -7,7 +7,7 @@
 // longer is left alone. A client that does not read its answer is one too;
 // one that reads slowly is not.
 
-import http.{Server, Router, Response, HttpError}
+import http.{Server, Listening, Router, Response, HttpError}
 import net.{TcpStream, NetError}
 
 // What the server sends before it closes the connection.
@@ -83,29 +83,39 @@ fun read(port: Int, request: Bytes, wait: Duration, pause: Duration): Int {
     return n
 }
 
+// A server of `/`, `whole`, and `/small`, that gives its clients `patience`.
+fun answering(whole: String, patience: Duration): Result<(Listening, Router), HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 1, requestTimeout = patience).bind()?
+    return Ok((server, Router().get("/") { req -> Response.text(whole) }.get("/small") { req -> Response.text("small") }))
+}
+
 fun unread(): Result<Unit, HttpError> {
     // Much more than the systems keep on the way, up to about eight million
-    // bytes: a client may read that many before its system tells the
-    // server's that there is room again. The time is longer than reading
-    // them takes, and shorter than reading the whole answer.
+    // bytes, and made once: making it takes a while.
     let size = 32000000
-    let server = Server(host = "127.0.0.1", port = 0, workers = 1, requestTimeout = 1s).bind()?
-    let port = server.port
-    let router = Router().get("/") { req -> Response.text("x".repeat(size)) }.get("/small") { req -> Response.text("small") }
-    let serving = async { server.serve(router, connections = 6) }
+    let whole = "x".repeat(size)
     let plain = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes()
     // HTTP/2 from the first byte: settings, then GET /, and never a window
     // update.
     let h2 = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes() + (Bytes.fromHex("000000040000000000" + "000006010500000001828684410178") ?? Bytes.empty())
+    // Several times the server's patience: a system that makes more room
+    // on the way takes another piece, as if the client had read.
+    let (hasty, few) = answering(whole, 300ms)?
+    let first = async { hasty.serve(few, connections = 4) }
     for (name, request) in [("HTTP/1.1", plain), ("HTTP/2", h2)] {
-        let silent = async { read(port, request, 2s, 0ms) }
+        let silent = async { read(hasty.port, request, 2500ms, 0ms) }
         sleep(100ms)
-        print("$name, not read: the next is served ${left(port, "GET /small HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")}, it got all ${(await silent) >= size}")
+        print("$name, not read: the next is served ${left(hasty.port, "GET /small HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")}, it got all ${(await silent) >= size}")
     }
-    print("read slowly: all of it ${read(port, plain, 0ms, 15ms) >= size}")
-    // The time is for the client's next step, not for the whole answer.
-    let start = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes()
-    print("again: all of it ${read(port, start, 100ms, 10ms) >= size}")
-    (await serving)?
+    (await first)?
+    // A system may tell the server that there is room again only once the
+    // client has read all it kept: the time is longer than that takes, and
+    // shorter than reading the whole answer, since it is for the client's
+    // next step.
+    let (server, router) = answering(whole, 1s)?
+    let second = async { server.serve(router, connections = 2) }
+    print("read slowly: all of it ${read(server.port, plain, 0ms, 15ms) >= size}")
+    print("again: all of it ${read(server.port, plain, 100ms, 10ms) >= size}")
+    (await second)?
     return Ok(Unit)
 }
