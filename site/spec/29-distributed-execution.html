@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -134,7 +132,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>29. Distributed execution</h1>
-<p class="hero-lead">Running one program across many machines, with the fibers, channels, structured concurrency and supervision of <a href="11-concurrency.html">chapter 11</a> working the same way across them, is <strong>Locked</strong>. The design below is <strong>Locked</strong> as well. It is scheduled for Phases 5 and 9 of the <a href="roadmap.html">roadmap</a>; the compile-time rules of 29.3 constrain every feature from now on, as WebAssembly does.</p>
+<p class="hero-lead">Running one program across many machines, with the fibers, channels, structured concurrency and supervision of <a href="11-concurrency.html">chapter 11</a> working the same way across them, is <strong>Locked</strong>. The design below is <strong>Locked</strong> as well. It is scheduled for Phases 5 and 9 of the <a href="../roadmap.html">roadmap</a>; the compile-time rules of 29.3 constrain every feature from now on, as WebAssembly does.</p>
 </header>
 <h2 id="291-principles">29.1 Principles</h2>
 <p>Fibers already spread a program over every core of one machine. A cluster spreads it over many machines, and Dovy treats that as the next step of the same model, not as a separate framework:</p>

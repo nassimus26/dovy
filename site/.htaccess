@@ -37,6 +37,9 @@
 # The GENTA page moved; mod_alias redirect as well, for hosts where the rewrite rule above is skipped.
 <IfModule mod_alias.c>
   Redirect 301 /dovy-genta.html https://dovy.cc/genta.html
+  # The work roadmap and the decision log are not pages of the site any more.
+  RedirectMatch 301 ^/spec/roadmap\.(html|md)$ https://dovy.cc/roadmap.html
+  RedirectMatch 301 ^/spec/decisions\.(html|md)$ https://dovy.cc/spec/design-foundations.html
 </IfModule>
 
 # A deploy never deletes files on the host. These were uploaded once and must

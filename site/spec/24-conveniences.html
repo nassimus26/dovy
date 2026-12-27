@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -1015,7 +1013,7 @@ remove field posts.draft
 default field posts.tags = []
 drop index on posts (slug)
 drop collection posts</code></pre></div>
-<p><strong>Dovy-DB's other models</strong> go through the same file, history, order and lock (<a href="decisions.html">decision of 2026-12-26</a>):</p>
+<p><strong>Dovy-DB's other models</strong> go through the same file, history, order and lock (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decision of 2026-12-26</a>):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create key space sessions (ttl = 30min)
 create index on sessions (user)
 set ttl of sessions = 1h
@@ -1047,7 +1045,7 @@ drop rollup on metrics (1h avg)</code></pre></div>
 <p><code>embedded.schema(mode, models = types)</code> checks them at startup under <code>Validate</code> and <code>Migrate</code> (a difference stops the program, naming each), and builds them under <code>Create</code> and <code>CreateDrop</code>. <code>writeDiff(types, dir, name)</code> writes the next <code>.dovydb</code> migration with its down section. What no type declares any more (an index, a node or edge type, a rollup) is written as a comment, never dropped. <code>versions(dir)</code> gives each object's version, that of the last applied step that changed it. A <code>.dovydb</code> step against any other database is refused with a message that names <code>dovydb_migrate</code>.</p>
 <p><strong>When data must change too.</strong> A <code>.dovy</code> code migration reaches the models of its step with <code>models(db)</code>: <code>reshape(name) { ... }</code> rewrites documents or the values of a key space, and <code>reembed(name, config) { id, payload -&gt; ... }</code> makes a vector index again with new vectors. A change of dimension needs that, and so does leaving the cosine, whose index keeps its vectors normalized; <code>writeDiff</code> then fails with the call to write instead of emptying the index. Going to the cosine is a rebuild that cannot be undone, so its step has no down section. A node type, an edge type or a unique index that the data does not fit fails the step, naming the node, edge or key, and nothing of the step stays.</p>
 <p>Not covered: a <code>gist</code> or <code>gin</code> index is created by SQL, in a <code>.sql</code> step (<code>Embedded(db, extensions = [Gis()])</code> when the step uses an extension's types), and is not diffed from the types.</p>
-<p><strong>Schema versioning: the plan and its checklist</strong> (<a href="decisions.html">decision of 2026-12-20</a>). Flyway's model is the base (versioned plain-SQL files applied in order and recorded in a history table); Hibernate's generation from the model only writes files a developer reviews, never <code>ddl-auto=update</code> against a live database; Liquibase's rollback, preconditions and contexts are kept, without XML. The engine is the <code>migrate</code> package of the <code>db-drivers</code> group, not the standard library: a program links it only when it uses it. The toolchain keeps its integration: <code>dovy db</code> (and <code>dovyc db</code>) call it, the compiler builds the schema from the migrations to check queries, and <code>dovy db diff</code> writes migrations from the types.</p>
+<p><strong>Schema versioning: the plan and its checklist</strong> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decision of 2026-12-20</a>). Flyway's model is the base (versioned plain-SQL files applied in order and recorded in a history table); Hibernate's generation from the model only writes files a developer reviews, never <code>ddl-auto=update</code> against a live database; Liquibase's rollback, preconditions and contexts are kept, without XML. The engine is the <code>migrate</code> package of the <code>db-drivers</code> group, not the standard library: a program links it only when it uses it. The toolchain keeps its integration: <code>dovy db</code> (and <code>dovyc db</code>) call it, the compiler builds the schema from the migrations to check queries, and <code>dovy db diff</code> writes migrations from the types.</p>
 <ul>
 <li>[x] Numbered files in <code>migrations/</code>, <code>dovy db new|migrate|status|diff</code> on a development ledger, <code>db.apply</code>, diff from <code>@Table</code> types with <code>@Renamed</code> and commented drops, queries checked against the migrations' schema, in both compilers.</li>
 <li>[x] 1. The history table: version, description, checksum, installed_on, execution_time, success; a migration edited after it was applied is refused; gaps are refused unless <code>outOfOrder = true</code>.</li>
@@ -1065,7 +1063,7 @@ drop rollup on metrics (1h avg)</code></pre></div>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: all of the above is implemented in both compilers and tested on the in-memory driver, SQLite, PostgreSQL 16 (two processes migrating at once, undo, baseline, validate) and MariaDB 10.11. Dovy-DB's documents, key spaces, vector and geo indexes, graphs and time series are versioned by <code>dovydb_migrate</code> (below). A <code>dovydb://</code> URL goes through the <code>postgres</code> driver, whose dialect answers <code>dovydb</code> when the server keeps versions; it has not yet been run against a Dovy-DB server.</p>
-<p><strong>Dovy-DB's documents.</strong> Collections and their indexes live in Dovy-DB's storage layer, which SQL does not reach, so they are versioned by the <code>dovydb_migrate</code> package (<code>db/migrate</code>), on an embedded database (<a href="decisions.html">decision of 2026-12-23</a>). <code>Embedded(db)</code> wraps a <code>dovydb.Database</code> as a <code>sql.Database</code> and runs the same <code>Migrator</code> on it: tables and documents share one <code>dovy_migrations</code> history, one order and one lock. A document step is a file <code>NNNN_name.dovydb</code> of one command a line, with a <code>-- down</code> section, run in the step's transaction:</p>
+<p><strong>Dovy-DB's documents.</strong> Collections and their indexes live in Dovy-DB's storage layer, which SQL does not reach, so they are versioned by the <code>dovydb_migrate</code> package (<code>db/migrate</code>), on an embedded database (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decision of 2026-12-23</a>). <code>Embedded(db)</code> wraps a <code>dovydb.Database</code> as a <code>sql.Database</code> and runs the same <code>Migrator</code> on it: tables and documents share one <code>dovy_migrations</code> history, one order and one lock. A document step is a file <code>NNNN_name.dovydb</code> of one command a line, with a <code>-- down</code> section, run in the step's transaction:</p>
 </details>
 <h3 id="repositories">Repositories</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Row)

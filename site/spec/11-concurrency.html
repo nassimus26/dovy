@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -436,7 +434,7 @@ urls.parMap { url -&gt;
 <p>Interrupt handlers and hard real-time loops (<a href="23-targets-and-execution.html">23.8</a>) are the first users.</p>
 <p><strong>What remains dynamic.</strong> The proof covers object locks, the locks most code uses. A program can still wait forever on its own logic: a channel nobody sends on, a task that waits for its own awaiter, or explicit <code>Lock</code> objects taken in conflicting orders across <code>any</code> boundaries the compiler cannot see through. For those, the runtime keeps the graph of which fiber waits for which; a fiber whose wait would close a cycle fails with a <code>deadlock</code> failure that lists the fibers, what each waits for and their stacks, and a program whose every fiber waits fails the same way. The check runs only on the slow path of a wait.</p>
 <p><strong>Check, then act</strong> remains a lint, because it is about intent, not safety: each call is atomic, a sequence of calls is not. <code>if counter.value &lt; 10 { counter.increment() }</code> can exceed 10 when two fibers run it. The lint reports two calls on the same <code>shared class</code> instance where the result of the first decides the second, and suggests one method that does both under the lock.</p>
-<p>This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks (<a href="decisions.html#q4">Q4</a>).</p>
+<p>This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q4">Q4</a>).</p>
 </details>
 <h2 id="117-channels">11.7 Channels</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let jobs = Channel&lt;Job&gt;(capacity = 100)

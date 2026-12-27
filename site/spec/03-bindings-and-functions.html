@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -283,7 +281,7 @@ normalize(&amp;v)</code></pre></div>
 
 debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug logging is on</code></pre></div>
 <p>A <code>lazy</code> parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call. This is how <code>require</code>, <code>assert</code> messages, <code>??</code>-like helpers and the logging functions avoid work that is not needed. A <code>lazy</code> parameter cannot be <code>inout</code> or variadic.</p>
-<p>This is the one place where a call does not show how an argument is treated, while <code>inout</code> shows itself with <code>&amp;</code>. The difference is deliberate. An <code>inout</code> argument lets the callee change the caller's variable, so the caller must see it. A <code>lazy</code> argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says <code>lazy</code>, and the editor and the generated documentation show it. The wording of principle 3 was narrowed to this case (<a href="decisions.html">decision of 2026-12-27</a>).</p>
+<p>This is the one place where a call does not show how an argument is treated, while <code>inout</code> shows itself with <code>&amp;</code>. The difference is deliberate. An <code>inout</code> argument lets the callee change the caller's variable, so the caller must see it. A <code>lazy</code> argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says <code>lazy</code>, and the editor and the generated documentation show it. The wording of principle 3 was narrowed to this case (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decision of 2026-12-27</a>).</p>
 <ul>
 <li>The argument may be passed on to another <code>lazy</code> parameter, which stays unevaluated, and a lambda may keep the parameter and read it later. A <code>lazy</code> parameter has no default value.</li>
 <li>Status: implemented. The call allocates the argument's closure and its cache; removing that allocation when the callee does not let the parameter escape is a later optimization.</li>
@@ -294,7 +292,7 @@ debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug loggi
 let page = retry(3) { fetch(url) }</code></pre></div>
 <p>When the last parameter is a function, the lambda may be written after the parentheses. If it is the only argument, the parentheses may be omitted: <code>users.filter { it.active }</code>.</p>
 <h2 id="35-overloading">3.5 Overloading</h2>
-<p>Two functions in the same scope cannot share a name (<a href="decisions.html#q13">Q13</a>). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.</p>
+<p>Two functions in the same scope cannot share a name (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q13">Q13</a>). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.</p>
 <p>The same method name on different types, and the same extension function name on different receiver types, are not overloads and are allowed.</p>
 <h2 id="36-lambdas">3.6 Lambdas</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let double = { x: Int -&gt; x * 2 }
@@ -335,7 +333,7 @@ orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
 <details class="deep"><summary>More details</summary>
 <ul>
 <li>A captured <code>let</code> is captured by value: a copy for value types, the reference for classes.</li>
-<li>A captured <code>var</code> is shared with the enclosing scope, so a <code>forEach { sum += it.price }</code> can add to a <code>var sum</code> declared before it (<a href="decisions.html#q18">Q18</a>). The compiler places the variable on the heap only if the closure outlives the scope.</li>
+<li>A captured <code>var</code> is shared with the enclosing scope, so a <code>forEach { sum += it.price }</code> can add to a <code>var sum</code> declared before it (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q18">Q18</a>). The compiler places the variable on the heap only if the closure outlives the scope.</li>
 <li>An <code>async</code> block cannot capture a <code>var</code>. This would be a data race, and the compiler rejects it. Copy it into a <code>let</code> first.</li>
 <li>A closure that captures a non-shared class instance cannot be sent to another fiber.</li>
 </ul>

@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -194,7 +192,7 @@
 <details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Backup collector.</strong> For the rest, each fiber runs a cycle collector over its own objects (trial deletion). The objects are confined to the fiber, so the collector needs no locks and never stops other fibers. It runs when the fiber is idle or after a threshold of candidate objects.</li>
-<li><strong>Shared objects.</strong> References among instances of <code>shared class</code> must not form a cycle unless one link is <code>weak</code>, and the compiler checks it (<a href="decisions.html#q5">Q5</a>). The check is the one of *Acyclic by type*, made on the shared classes of the program: a <code>shared class</code> that can reach itself along fields that count, through a <code>var</code> field, an element of a collection, a trait value, a closure or a subclass of an open class, is a compile error that names the path of fields and suggests the link to make <code>weak</code>. It is made on types, so it also refuses a program whose objects would never form the cycle its types allow. *Status: not built (<a href="25-semantics.html#2510-conformance-suite">25.10</a>).* Only the compatibility runtime used by migrated code runs a concurrent cycle collector for them.</li>
+<li><strong>Shared objects.</strong> References among instances of <code>shared class</code> must not form a cycle unless one link is <code>weak</code>, and the compiler checks it (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q5">Q5</a>). The check is the one of *Acyclic by type*, made on the shared classes of the program: a <code>shared class</code> that can reach itself along fields that count, through a <code>var</code> field, an element of a collection, a trait value, a closure or a subclass of an open class, is a compile error that names the path of fields and suggests the link to make <code>weak</code>. It is made on types, so it also refuses a program whose objects would never form the cycle its types allow. *Status: not built (<a href="25-semantics.html#2510-conformance-suite">25.10</a>).* Only the compatibility runtime used by migrated code runs a concurrent cycle collector for them.</li>
 </ul>
 <p>A lint points to class fields that make a type potentially cyclic and suggests <code>weak</code> where the field looks like a back-pointer.</p>
 </details>
@@ -287,14 +285,14 @@
 <p><strong>Invariant O1 (confinement).</strong> An object owned by a fiber is reachable only from that fiber: from its stack and from other objects that fiber owns. The shareability rules (<a href="11-concurrency.html#115-what-may-cross-fibers">11.5</a>) are what enforce it: what an <code>async</code> block, <code>spawn</code>, a channel, a shared object's field and a global can hold is shareable, so none of them can hold a reference to a fiber's object.</p>
 <details class="deep"><summary>More details</summary>
 <p><strong>Invariant O2 (no edge from shared to owned).</strong> A shared object never refers to an object owned by a fiber, because its fields are shareable. References go the other way freely: a fiber's object may hold a shared object.</p>
-<p><strong>Transfer.</strong> An owned object changes owner in exactly one way: as part of a task's result. When a task's fiber ends, every object it still owns is reachable only through its result (O1), so at <code>await</code> the awaiting fiber becomes the owner of all of them, together with the ended fiber's cycle candidates. The end of a fiber and the return of <code>await</code> synchronize, so the plain counts written on one OS thread are seen correctly on the other. A <code>Unique&lt;T&gt;</code> handle that moves a structure between running fibers (<a href="decisions.html#q14">Q14</a>) would be a second way, with the same rule: the sender can no longer reach anything it hands over.</p>
+<p><strong>Transfer.</strong> An owned object changes owner in exactly one way: as part of a task's result. When a task's fiber ends, every object it still owns is reachable only through its result (O1), so at <code>await</code> the awaiting fiber becomes the owner of all of them, together with the ended fiber's cycle candidates. The end of a fiber and the return of <code>await</code> synchronize, so the plain counts written on one OS thread are seen correctly on the other. A <code>Unique&lt;T&gt;</code> handle that moves a structure between running fibers (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q14">Q14</a>) would be a second way, with the same rule: the sender can no longer reach anything it hands over.</p>
 <p>Work stealing moves a fiber between OS threads, not objects between fibers: its objects go with it and stay confined to it, so their counts stay plain.</p>
 </details>
 <h3 id="the-cycle-collector">The cycle collector</h3>
 <p><strong>Invariant C1 (cycles stay in one fiber).</strong> By O1 and O2, a cycle of references is either made only of objects owned by one fiber, or made only of shared objects. A cycle of shared objects is rejected at compile time unless one link is <code>weak</code> (<a href="#105-cycles">10.5</a>). Every cycle the native runtime can meet is therefore inside one fiber, and that fiber's own collector can find it.</p>
 <p><strong>Invariant C2 (no hidden references).</strong> The collector of a fiber runs only on that fiber, at a scheduling point: when it parks or yields, or at an allocation past its threshold. At that moment every reference the fiber holds is in a stack slot or in an object, and every reference in a stack slot either holds a count or is borrowed from one that does (<a href="#1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11</a>). Trial deletion treats the counts that come from stack slots and from shared objects as external, so an object still reachable from the stack, or from anything outside the candidate graph, is never collected.</p>
 <p><strong>Invariant C3 (one collector per object).</strong> Only the owning fiber's collector looks at an object, and no other fiber can reach the object to change its references meanwhile (O1). The collector takes no lock and stops no other fiber.</p>
-<p>The compatibility runtime of migrated code, where O2 does not hold, uses a concurrent collector instead (<a href="decisions.html#q5">Q5</a>).</p>
+<p>The compatibility runtime of migrated code, where O2 does not hold, uses a concurrent collector instead (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q5">Q5</a>).</p>
 <h3 id="destruction">Destruction</h3>
 <p>When an object's count reaches zero, or the collector finds it in a garbage cycle:</p>
 <ol>

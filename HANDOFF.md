@@ -47,6 +47,13 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   (steps of Phase 5, the Ecosystem) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
+- **The site, the README and the spec are for a reader learning Dovy** (owner,
+  2026-12-27). No history of how the design was made or reviewed, no process
+  notes, and no mention of the AI tools used. That holds for the text of the
+  spec, `spec/roadmap.md` and `spec/decisions.md` too. The decision log and the
+  detailed roadmap are not pages of the site (`work_page` in
+  `crates/dovy_cli/tests/tutorials.rs`).
+
 ## The design rule every lane applies (27 Dec)
 
 The owner's positioning is **power without unnecessary complexity**. A

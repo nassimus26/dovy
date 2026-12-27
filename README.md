@@ -313,31 +313,28 @@ Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, Ja
 
 ## Implementation status
 
-Details, risks and the full implementation checklist are in [the roadmap](spec/roadmap.md#implementation-status).
+The same steps are on [dovy.cc](https://dovy.cc/roadmap.html).
 
-| Phase | Estimate | Done | Ends with |
-|---|---|---|---|
-| 0. Foundation | Done | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
-| 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
-| 2. Tools and plugins | Done | ✅ 100% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
-| 2.1 Container images | 1 day | ✅ 100% | Dovy and every product as images on ghcr.io, Quay.io and Docker Hub; static builds that run on the smallest images, Alpine or empty |
-| 3. Services | Done | ✅ 100% | A real web service in one binary, with release builds, SIMD, conveniences and REST, gRPC and GraphQL APIs |
-| 4. A Dovy compiler written in Dovy | Done | ✅ 100% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
-| 5. Ecosystem | the sum of its steps | 🔄 95% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
-| 5.1 Database: Dovy-DB | 2 to 3 weeks | ✅ 100% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
-| 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | ✅ 100% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
-| 5.3 Message broker: Dovy-Stream | 2.5 to 4 weeks, after Phase 4 | ✅ 100% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
-| 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 85% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
-| 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | 🔄 96% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
-| 5.6 Jobs, expiry and counters | 1 to 2 weeks | ✅ 100% | Job queues, caches, sessions and counters without a second system: a `jobs` package on Dovy-DB, with Dovy-Cache as its second backend |
-| 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 7. Version 0.6: ready to use | 2 to 4 weeks | 🔄 89% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
-| 8. Version 0.7: every platform and every GPU | 2 to 4 weeks | 🔄 31% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| 9. Language evolution: the compiler proves what the code already says | In 0.6 | 🔄 19% | A type can carry a condition (`type Port = Int where it in 1..65535`), an ordinary `if` becomes a proof, and a check the compiler proves is removed. The design is in ([chapter 32](spec/32-facts.md), [chapter 33](spec/33-costs-states-compatibility.md)); the compilers follow in three stages |
-| **Total to 0.6, ready to use** (phases 0 to 5 and 7; the language evolution, step 9, is part of 0.6 and not counted here yet) | | **about 95%** | Everything a team needs every day, with nothing needed from outside the project |
-| **Total, every phase, code complete** | **about 6 to 7 months** | **about 86%** | Outside users and an outside security review set the final date |
-
-Latest (22 December 2026): the GPU renderer of Dovy-UI on Vulkan and native Metal, drawing only what changed and falling back to the CPU on any driver problem; iOS as a target; a larger transformer trained as fast as PyTorch with 40% less memory; the package registry and Go interop both ways; Dovy-3D, a 3D library for meshes, formats and rendering. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
+| Step | Done | What it gives you |
+|---|---|---|
+| 0. Foundation | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
+| 1. Core language | ✅ 100% | The whole language compiles and runs natively, with a debugger |
+| 2. Tools and plugins | ✅ 100% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
+| 2.1 Container images | ✅ 100% | Dovy and every product as images on ghcr.io, Quay.io and Docker Hub; static builds that run on the smallest images, Alpine or empty |
+| 3. Services | ✅ 100% | A real web service in one binary, with release builds, SIMD, conveniences and REST, gRPC and GraphQL APIs |
+| 4. A Dovy compiler written in Dovy | ✅ 100% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
+| 5. Ecosystem | 🔄 95% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
+| 5.1 Database: Dovy-DB | ✅ 100% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
+| 5.2 Distributed cache: Dovy-Cache | ✅ 100% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
+| 5.3 Message broker: Dovy-Stream | ✅ 100% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
+| 5.4 Deep learning: Dovy-AI | 🔄 85% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
+| 5.5 User interfaces: Dovy-UI | 🔄 96% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
+| 5.6 Jobs, expiry and counters | ✅ 100% | Job queues, caches, sessions and counters without a second system: a `jobs` package on Dovy-DB, with Dovy-Cache as its second backend |
+| 6. Migration demo | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
+| 7. Version 0.6: ready to use | 🔄 89% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
+| 8. Version 0.7: every platform and every GPU | 🔄 31% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
+| 9. Language evolution: the compiler proves what the code already says | 🔄 31% | A type can carry a condition (`type Port = Int where it in 1..65535`), an ordinary `if` becomes a proof, and a check the compiler proves is removed. The design is in ([chapter 32](spec/32-facts.md), [chapter 33](spec/33-costs-states-compatibility.md)); the compilers follow in three stages |
+| **Total to 0.6, ready to use** (phases 0 to 5 and 7; the language evolution, step 9, is part of 0.6 and not counted here yet) | **about 95%** | Everything a team needs every day, with nothing needed from outside the project |
 
 ## The specification
 
@@ -355,8 +352,8 @@ Start with [SPEC.md](SPEC.md). It links to:
 - [Building by module](docs/03-building-by-module.md): the language, the database, the UI and the AI framework build separately, so you build only what you use
 - [Collections](docs/04-collections.md): the trait tree from `Iterable` down, which collection to choose, their costs, and the thread-safe ones
 - [Dovy for Python developers](docs/05-dovy-for-python-developers.md): the language from a Python developer's side, and the forms whose results differ (part of the porting kit)
-- [First projects](docs/first-projects/README.md): designs for a sharded multi-model database and the genta AI rewrite, the Dovy features each needs, and the gaps they found in the specification
-- [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
+- [First projects](docs/first-projects/README.md): designs for a sharded multi-model database and the genta AI rewrite, the Dovy features each needs
+- [The roadmap](https://dovy.cc/roadmap.html)
 
 ## Built with Dovy
 
@@ -368,7 +365,7 @@ Besides running `dovy migrate` locally, projects can be migrated through a hoste
 
 ## Contributing
 
-Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test, and the terms of contributions. The [decision log](spec/decisions.md) records why the language is the way it is.
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test, and the terms of contributions.
 
 ## Support
 
