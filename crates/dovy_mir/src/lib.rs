@@ -1193,6 +1193,9 @@ pub enum RuntimeFn {
     /// that end with it are cancelled before they are waited for (chapter
     /// 11.3): with -1 from here on, giving what it was; with that, back.
     TasksFailing,
+    /// A handler calls the `close()` of a `use` binding: with 1 before, a
+    /// cancellation from outside waits until -1 after (chapter 11.4).
+    Shield,
     /// `(nanos) -> timer`: cancel the current fiber after `nanos`.
     TimeoutArm,
     /// `(timer)`: disarm a timer, forgetting the cancellation it caused.
@@ -1456,6 +1459,7 @@ impl RuntimeFn {
             RuntimeFn::CheckCancelled => "dovy_rt_check_cancelled",
             RuntimeFn::TaskCancel => "dovy_rt_task_cancel",
             RuntimeFn::TasksFailing => "dovy_rt_tasks_failing",
+            RuntimeFn::Shield => "dovy_rt_shield",
             RuntimeFn::TimeoutArm => "dovy_rt_timeout_arm",
             RuntimeFn::TimeoutDisarm => "dovy_rt_timeout_disarm",
             RuntimeFn::TimeoutFire => "dovy_rt_timeout_fire",
@@ -1586,7 +1590,7 @@ impl RuntimeFn {
             RuntimeFn::TaskFailed => (&[Ptr], None),
             RuntimeFn::CatchEnter => (&[], Some(I64)),
             RuntimeFn::TasksFailing => (&[I64], Some(I64)),
-            RuntimeFn::CatchLeave => (&[I64], None),
+            RuntimeFn::CatchLeave | RuntimeFn::Shield => (&[I64], None),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
             RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit => (&[Ptr], None),

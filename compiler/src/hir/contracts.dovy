@@ -29,9 +29,15 @@ pub enum Comparing {
 }
 
 // What a clause names: a parameter, by its position, or the result, -1;
-// `count` for the count of a list, and `name` as a message writes it: `to`,
-// `xs.count` or `result`.
-pub value ClauseName(pub param: Int, pub count: Bool, pub name: String)
+// `count` for the count of a list, `old` for what an `inout` parameter held
+// on entry, and `name` as a message writes it: `to`, `xs.count`, `old(n)`
+// or `result`.
+pub value ClauseName(
+    pub param: Int,
+    pub count: Bool,
+    pub old: Bool,
+    pub name: String,
+)
 
 // A clause as written, over the places of its `Clause`.
 pub enum ClauseSaid {
@@ -92,6 +98,11 @@ internal class ClauseReader(
     // The type of the result, in an `ensures`.
     internal var result: Type? = null
     internal var named: List<ClauseName> = []
+    internal var ensures = false
+    // An `inout` parameter is what it held on entry, with no `old`.
+    internal var entry = false
+    // Inside `old(...)`.
+    var isOld = false
     let numbers: CondReader = CondReader(tree)
 
     // The clause `node`. `ret` is the function's result type, when it is
@@ -106,6 +117,7 @@ internal class ClauseReader(
             return null
         }
         result = if ensures then ret else null
+        self.ensures = ensures
         named = []
         let said = condition(cond) ?? return null
         if named.count > MOST_PLACES {
@@ -264,6 +276,10 @@ internal class ClauseReader(
             return countOf(node)
         }
         if kind == Kind.CALL_EXPR {
+            let inner = oldOf(node)
+            if inner >= 0 {
+                return onEntry(node, inner)
+            }
             return notSum(node, "`${written(node)}` is a call, which a clause cannot make")
         }
         if kind != Kind.BIN_EXPR {
@@ -283,6 +299,35 @@ internal class ClauseReader(
         }
         let both = if op == Kind.PLUS then a.sum.plus(b.sum) else a.sum.minus(b.sum)
         return SizedSum(both ?? return tooLarge(node), a.size + b.size)
+    }
+
+    // What `old(...)` holds, when the call `node` is one, or -1.
+    fun oldOf(node: Int): Int {
+        let parts = tree.nodes(node)
+        if parts.count != 2 or tree.kinds[parts[0]] != Kind.PATH_EXPR or tree.textOf(parts[0]) != "old" or tree.kinds[parts[1]] != Kind.ARG_LIST {
+            return -1
+        }
+        let args = tree.nodes(parts[1])
+        if args.count != 1 or tree.kinds[args[0]] != Kind.ARG or tree.nodes(args[0]).count != 1 {
+            return -1
+        }
+        return tree.firstNode(args[0])
+    }
+
+    // `old(inner)`: each place of `inner` is what it held on entry.
+    fun onEntry(node: Int, inner: Int): SizedSum? {
+        if not ensures {
+            refuse(node, "a `requires` is read on entry, where `old` says nothing more", "write `${written(inner)}`")
+            return null
+        }
+        if isOld {
+            refuse(node, "`old` inside `old` says nothing more", "write it once")
+            return null
+        }
+        isOld = true
+        let s = sum(inner)
+        isOld = false
+        return s
     }
 
     // `places`: whether both sides name one.
@@ -334,11 +379,16 @@ internal class ClauseReader(
                 refuse(whole, "`$name` is `lazy`: a clause that names it would evaluate it", "name a parameter that is not `lazy`")
                 return null
             }
-            if p.isInout {
-                return notSum(whole, "a clause does not name an `inout` parameter yet, and `$name` is one")
+            if isOld and not p.isInout {
+                refuse(whole, "`$name` never changes, so `old` says nothing of it", "`old` is for an `inout` parameter: write the name alone")
+                return null
             }
             ty = p.ty
         } else if name == "result" {
+            if isOld {
+                refuse(whole, "`result` has no value on entry", "write it outside `old(...)`")
+                return null
+            }
             if result == null {
                 refuse(whole, "`result` is what the function gives, which a `requires` cannot name", "state it in an `ensures`")
                 return null
@@ -359,7 +409,9 @@ internal class ClauseReader(
                 return notSum(whole, "`$name` is not an integer")
             }
         }
-        let one = ClauseName(param, count, if count then "$name.count" else name)
+        let old = isOld or (entry and param >= 0 and params[param].isInout)
+        let shown = if count then "$name.count" else name
+        let one = ClauseName(param, count, old, if old then "old($shown)" else shown)
         for i in 0..<named.count {
             if named[i] == one {
                 return SizedSum(placeSum(i), 1)
@@ -539,7 +591,7 @@ fun sameClause(a: Clause, b: Clause): Bool {
         return false
     }
     for (i, n) in a.named.indexed() {
-        if n.param != b.named[i].param or n.count != b.named[i].count {
+        if n.param != b.named[i].param or n.count != b.named[i].count or n.old != b.named[i].old {
             return false
         }
     }
@@ -547,9 +599,9 @@ fun sameClause(a: Clause, b: Clause): Bool {
 }
 
 fun sameSaid(a: ClauseSaid, b: ClauseSaid): Bool = match (a, b) {
-    (ClauseSaid.All(p, q), ClauseSaid.All(r, s))                -> sameSaid(p, r) and sameSaid(q, s)
-    (ClauseSaid.Any(p, q), ClauseSaid.Any(r, s))                -> sameSaid(p, r) and sameSaid(q, s)
-    (ClauseSaid.Not(p), ClauseSaid.Not(r))                      -> sameSaid(p, r)
+    (ClauseSaid.All(p, q), ClauseSaid.All(r, s))               -> sameSaid(p, r) and sameSaid(q, s)
+    (ClauseSaid.Any(p, q), ClauseSaid.Any(r, s))               -> sameSaid(p, r) and sameSaid(q, s)
+    (ClauseSaid.Not(p), ClauseSaid.Not(r))                     -> sameSaid(p, r)
     (ClauseSaid.Compare(o, p, q), ClauseSaid.Compare(u, r, s)) -> o == u and p == r and q == s
-    else                                                        -> false
+    else                                                       -> false
 }

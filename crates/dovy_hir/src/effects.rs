@@ -739,7 +739,7 @@ pub(crate) const PARKS: [&str; 5] = ["sleep", "__sleepFor", "__clockSettle", "re
 
 pub(crate) fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
     match hir.funcs[f.0 as usize].kind {
-        FuncKind::Method { adt, .. } if locks(hir, adt) => Some(adt),
+        FuncKind::Method { adt, .. } if locks(hir, adt) && !hir.unlocked.contains(&f) => Some(adt),
         _ => None,
     }
 }
@@ -791,9 +791,12 @@ impl Pass<'_> {
         }
     }
 
-    fn recv(&self, body: &Body, e: Option<ExprId>) -> Recv {
+    /// The receiver `e` of a call in `func`. One that holds no lock calls
+    /// its own object as anything else does.
+    fn recv(&self, func: FuncId, body: &Body, e: Option<ExprId>) -> Recv {
         let Some(e) = e else { return Recv::None };
         match body.expr(e).kind {
+            ExprKind::Local(l) if body.local(l).is_self && self.hir.unlocked.contains(&func) => Recv::Other,
             ExprKind::Local(l) if body.local(l).is_self => Recv::SelfObj,
             ExprKind::Local(l) => Recv::Local(l),
             _ => Recv::Other,
@@ -892,7 +895,7 @@ impl Pass<'_> {
                 for (p, t) in generics.iter().zip(targs) {
                     self.insts.push((*p, *t));
                 }
-                let recv = self.recv(body, *receiver);
+                let recv = self.recv(func, body, *receiver);
                 let direct = body.direct.contains(&e);
                 let to = self.targets(*f, receiver.map(|r| body.expr(r).ty), direct);
                 for (k, v) in self.places.given(self.hir, body, *receiver, args) {
@@ -917,7 +920,7 @@ impl Pass<'_> {
                 let ty = body.expr(*base).ty;
                 if let Some(adt) = locked_class(self.hir, ty)
                     && self.hir.adts[adt.0 as usize].fields.get(*index).is_some_and(|f| f.mutable)
-                    && self.recv(body, Some(*base)) != Recv::SelfObj
+                    && self.recv(func, body, Some(*base)) != Recv::SelfObj
                 {
                     facts.takes.push(adt);
                 }
@@ -1213,7 +1216,7 @@ impl Walk<'_, '_> {
             }
             ExprKind::Call { func: f, receiver, args, .. } => {
                 let f = *f;
-                let recv = self.pass.recv(self.body, *receiver);
+                let recv = self.pass.recv(self.func, self.body, *receiver);
                 let held_here = held.iter().any(|(_, r)| *r == recv && recv != Recv::Other && recv != Recv::None);
                 let name = self.hir().funcs[f.0 as usize].name.clone();
                 if Some(f) == self.pass.locked_fn {
@@ -1290,7 +1293,7 @@ impl Walk<'_, '_> {
             }
             ExprKind::Field { base, index } => {
                 let ty = self.body.expr(*base).ty;
-                let recv = self.pass.recv(self.body, Some(*base));
+                let recv = self.pass.recv(self.func, self.body, Some(*base));
                 if let Some(adt) = locked_class(self.hir(), ty)
                     && self.hir().adts[adt.0 as usize].fields.get(*index).is_some_and(|f| f.mutable)
                     && recv != Recv::SelfObj
@@ -1330,7 +1333,7 @@ impl Walk<'_, '_> {
                         });
                     }
                     if let Some(adt) = locked_class(self.hir(), ty) {
-                        let recv = self.pass.recv(self.body, Some(*a));
+                        let recv = self.pass.recv(self.func, self.body, Some(*a));
                         if !held.iter().any(|(_, r)| *r == recv && recv != Recv::Other) {
                             let class = self.class(adt);
                             self.edge(held, adt, span, format!("takes `{class}` with `locked`"));
