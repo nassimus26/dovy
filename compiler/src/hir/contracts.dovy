@@ -63,10 +63,10 @@ pub fun comparedSums(op: Comparing, a: Linear, b: Linear): Form? = match op {
 fun apart(a: Linear, b: Linear): Form? =
     Form.Any([a.atMost(b, -1) ?? return null, b.atMost(a, -1) ?? return null])
 
-fun formOf(said: ClauseSaid): Form? = match said {
-    ClauseSaid.All(a, b)         -> Form.All([formOf(a) ?? return null, formOf(b) ?? return null])
-    ClauseSaid.Any(a, b)         -> Form.Any([formOf(a) ?? return null, formOf(b) ?? return null])
-    ClauseSaid.Not(a)            -> contraryOf(formOf(a) ?? return null)
+fun clauseForm(said: ClauseSaid): Form? = match said {
+    ClauseSaid.All(a, b)         -> Form.All([clauseForm(a) ?? return null, clauseForm(b) ?? return null])
+    ClauseSaid.Any(a, b)         -> Form.Any([clauseForm(a) ?? return null, clauseForm(b) ?? return null])
+    ClauseSaid.Not(a)            -> contraryOf(clauseForm(a) ?? return null)
     ClauseSaid.Compare(op, a, b) -> comparedSums(op, a, b)
 }
 
@@ -109,7 +109,7 @@ class ClauseReader(
         if named.count > MOST_PLACES {
             return none(cond, "a clause names at most $MOST_PLACES places")
         }
-        let form = formOf(said) ?? return none(cond, "a number of this clause is too large")
+        let form = clauseForm(said) ?? return none(cond, "a number of this clause is too large")
         return Clause(ensures, oneLine(tree.textOf(cond)), tree.starts[cond], named, said, form)
     }
 
