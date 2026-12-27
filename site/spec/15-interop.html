@@ -264,7 +264,7 @@ statistics has no types: it is Python's own, or outside the project's environmen
 <div class="table"><table>
 <tr><th>Python</th><th>Dovy</th></tr>
 <tr><td><code>int</code></td><td><code>Int</code> when it fits, otherwise <code>BigInt</code></td></tr>
-<tr><td><code>float</code>, <code>bool</code>, <code>str</code>, <code>bytes</code></td><td><code>f64</code>, <code>Bool</code>, <code>String</code>, <code>List&lt;u8&gt;</code></td></tr>
+<tr><td><code>float</code>, <code>bool</code>, <code>str</code>, <code>bytes</code></td><td><code>f64</code>, <code>Bool</code>, <code>String</code>, <code>Bytes</code></td></tr>
 <tr><td><code>None</code></td><td><code>null</code></td></tr>
 <tr><td><code>list</code>, <code>tuple</code>, <code>dict</code>, <code>set</code></td><td>Viewed as <code>dyn</code>; converted to <code>List</code>, tuple, <code>Map</code>, <code>Set</code> with <code>as</code></td></tr>
 <tr><td>Object, module, function</td><td><code>dyn</code>, or a typed binding when stubs exist</td></tr>
@@ -325,7 +325,7 @@ fun roundTrip(o: Order): Result&lt;Order, RustError&lt;json.Error&gt;&gt; {
 fun count(text: String): Result&lt;Int, RustError&lt;tokenizers.Error&gt;&gt; {
     let tok = tokenizers.Tokenizer.from_pretrained("bert-base-uncased", null)?
     let enc = tok.encode(text, true)?
-    return Ok(enc.get_ids().size)
+    return Ok(enc.get_ids().count)
 }</code></pre></div>
 <h3 id="adding-a-crate">Adding a crate</h3>
 <ul>
@@ -343,7 +343,7 @@ fun count(text: String): Result&lt;Int, RustError&lt;tokenizers.Error&gt;&gt; {
 <details class="deep"><summary>More details</summary>
 <div class="table"><table>
 <tr><th>Rust</th><th>Dovy</th></tr>
-<tr><td><code>i8</code> to <code>i128</code>, <code>u8</code> to <code>u128</code>, <code>f32</code>, <code>f64</code>, <code>bool</code>, <code>char</code></td><td>The same types; <code>isize</code> and <code>usize</code> are <code>Int</code>, checked when a value does not fit</td></tr>
+<tr><td><code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>, <code>f32</code>, <code>f64</code>, <code>bool</code>, <code>char</code></td><td>The same types; <code>i128</code> and <code>u128</code> are <code>BigInt</code>; <code>isize</code> and <code>usize</code> are <code>Int</code>, checked when a value does not fit</td></tr>
 <tr><td><code>String</code>, <code>&amp;str</code></td><td><code>String</code>; a <code>&amp;str</code> argument borrows the Dovy string's UTF-8 bytes for the call, without a copy</td></tr>
 <tr><td><code>Vec&lt;T&gt;</code>, <code>&amp;[T]</code>, <code>&amp;mut [T]</code></td><td><code>List&lt;T&gt;</code>; a slice is a read-only view for the call, and <code>&amp;mut [T]</code> is an <code>inout</code> parameter, with the rules of 15.9</td></tr>
 <tr><td><code>[T; N]</code>, tuples</td><td><code>Array&lt;T, N&gt;</code>, tuples</td></tr>
@@ -386,7 +386,7 @@ pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"
 groovy = { coordinates = "org.apache.groovy:groovy:4.0.24", mode = "jvm" }</code></pre></div>
 <p>A Java library runs in one of two ways, chosen per dependency:</p>
 <ul>
-<li><strong>Compiled ahead of time (<code>mode = "native"</code>, the default).</strong> <code>dovy build</code> compiles the jars, with only the classes and methods the program reaches, into a native library with GraalVM Native Image, which <code>dovy</code> downloads and pins like the JDK. It generates the entry points for exactly the members the Dovy program uses (Native Image's <code>@CEntryPoint</code> methods, one per member), so Dovy calls the library through the C ABI as it calls C (15.2): no JVM, no class loading and no warm-up at run time, the library's own garbage collector inside it, and one executable to ship. Reflection, resources and proxies that the library needs are found by running its use under Native Image's tracing agent where the library does not ship that configuration itself (the same agent the Java migration index uses, 16.3), and are kept in <code>java-config/</code> beside <code>dovy.toml</code> for review.</li>
+<li><strong>Compiled ahead of time (<code>mode = "native"</code>, the default).</strong> <code>dovy build</code> compiles the jars, with only the classes and methods the program reaches, into a native library with GraalVM Native Image, which <code>dovy</code> downloads and pins like the JDK. It generates the entry points for exactly the members the Dovy program uses (Native Image's <code>@CEntryPoint</code> methods, one per member), so Dovy calls the library through the C ABI as it calls C (15.2): no JVM, no class loading and no warm-up at run time, the library's own garbage collector inside it, and one executable to ship. Reflection, resources and proxies that the library needs are found by running its use under Native Image's tracing agent where the library does not ship that configuration itself (the same agent the Java migration index uses, 16.2), and are kept in <code>java-config/</code> beside <code>dovy.toml</code> for review.</li>
 <li><strong>In a JVM inside the process (<code>mode = "jvm"</code>).</strong> For a library Native Image cannot compile (one that generates bytecode at run time or loads classes it cannot know of), the program starts a JVM inside its own process on first use and calls it through JNI. In development it is the pinned JDK from <code>dovy</code>'s cache. A release build ships a runtime made by <code>jlink</code> with only the modules the jars use, in <code>lib/java/</code> next to the executable, so the machine that runs the program needs nothing installed. It costs the JVM's memory and start-up, and <code>dovy build</code> says which dependencies need it and why.</li>
 </ul>
 <details class="deep"><summary>More details</summary>

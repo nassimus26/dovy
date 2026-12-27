@@ -537,7 +537,7 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state</code>
     assert net.run { totalReserved() } == Ok(expectedTotal)
 }</code></pre></div>
 <ul>
-<li><strong>What the simulation covers, and what it does not.</strong> Inside <code>test.cluster</code>, every node is a set of fibers on one deterministic scheduler, and everything the runtime does for them is simulated: the network, the clocks (each node's monotonic clock drifts within <code>maxDrift</code> by the seeded source, so lease bugs show up), timers, <code>test.fs</code> disks and the cluster runtime itself. The run is exactly reproducible as long as the code under test reaches the outside world only through these. A call that leaves the simulation (a real socket, a real file, a foreign library with its own threads, the wall clock through a foreign call) is a compile error inside a <code>test.cluster</code> block unless it goes through a declared stub (<code>net.stub(sql.connect) { ... }</code>), and one reached only at run time, through reflection or a plugin, fails the test with <code>left-simulation</code> and the call's stack, never a silently unrepeatable run. Real threads inside foreign code and real hardware timing are outside the model; <code>test.cluster(real = true)</code> runs the same test over real processes and loopback sockets, with fault injection but without replay.</li>
+<li><strong>What the simulation covers, and what it does not.</strong> Inside <code>test.cluster</code>, every node is a set of fibers on one deterministic scheduler, and everything the runtime does for them is simulated: the network, the clocks (each node's monotonic clock drifts within <code>maxDrift</code> by the seeded source, so lease bugs show up), timers, <code>test.disk</code> disks and the cluster runtime itself. The run is exactly reproducible as long as the code under test reaches the outside world only through these. A call that leaves the simulation (a real socket, a real file, a foreign library with its own threads, the wall clock through a foreign call) is a compile error inside a <code>test.cluster</code> block unless it goes through a declared stub (<code>net.stub(sql.connect) { ... }</code>), and one reached only at run time, through reflection or a plugin, fails the test with <code>left-simulation</code> and the call's stack, never a silently unrepeatable run. Real threads inside foreign code and real hardware timing are outside the model; <code>test.cluster(real = true)</code> runs the same test over real processes and loopback sockets, with fault injection but without replay.</li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
@@ -559,7 +559,7 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state</code>
 <li>The <code>freestanding</code> profile (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>) has no cluster runtime.</li>
 </ul>
 <h2 id="2913-performance-requirements">29.13 Performance requirements</h2>
-<p>Targets, not measurements. They join the benchmark gates of <a href="27-performance.html">chapter 27</a> when the cluster runtime lands:</p>
+<p>Targets, not measurements. They join the benchmark gates of <a href="27-performance.html">chapter 27</a> as each is measured:</p>
 <div class="table"><table>
 <tr><th>Measure</th><th>Target</th></tr>
 <tr><td>A remote call with small arguments, nodes in one data centre</td><td>At most 20 µs above the network round trip, at the 99th percentile</td></tr>

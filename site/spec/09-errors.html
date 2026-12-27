@@ -221,7 +221,7 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 <ol>
 <li>The temporaries of the current statement that are already built (the results of <code>a()</code> and <code>b()</code> when <code>c()</code> fails) are released, in reverse order of creation.</li>
 <li>The <code>use</code> bindings of every block being left are closed, innermost block first and in reverse order within a block; a <code>Finish</code> among them is abandoned, not finished (<a href="#97-deterministic-cleanup">9.7</a>).</li>
-<li>The function's other locals are released, in reverse order of declaration.</li>
+<li>The function's other locals that are still held are released, in reverse order of declaration. A local already released at its last use (<a href="25-semantics.html#255-order-of-evaluation-and-initialization">25.5</a>) is not touched again.</li>
 </ol>
 <p>Nothing that was built is leaked, and nothing that was not built is released. The same order applies to <code>return</code>, <code>break</code>, a failure and cancellation.</p>
 </details>
@@ -258,7 +258,7 @@ enum ConfigError : Error {
 }</code></pre></div>
 <ul>
 <li>An error is any type that implements <code>Error</code>. Enums are the usual choice, since <code>match</code> can then handle each case.</li>
-<li><code>any Error</code> holds any error; <code>any Error?</code> means <code>(any Error)?</code>, as for every <code>any</code> type. In dev builds it records a stack trace at the point where the concrete error was converted.</li>
+<li><code>any Error</code> holds any error; <code>any Error?</code> means <code>(any Error)?</code>, as for every <code>any</code> type. Where it came from is its error return trace, recorded the same way in every build mode (<a href="#error-return-traces">above</a>); no stack trace is taken when an error is converted.</li>
 <li><code>e.cause</code> chains errors. <code>r.context("...")</code> wraps an error with a message and keeps the original as the cause.</li>
 <li><code>e is ConfigError</code> and <code>e as? ConfigError</code> recover the concrete type from an <code>any Error</code>.</li>
 </ul>
@@ -310,14 +310,14 @@ fun copy(from: Path, to: Path): Result&lt;Unit&gt; {
     Ok(Unit)
 }           // success: output is finished, then input closed. Any error: output is abandoned</code></pre></div>
 <ul>
-<li><code>use</code> binds a <code>Closeable</code> and calls <code>close()</code> when the block ends: on normal exit, on <code>return</code>, on <code>?</code>, on <code>break</code>, on a failure and on cancellation.</li>
+<li><code>use</code> binds a <code>Closeable</code> and calls <code>close()</code> when the block ends: on normal exit, on <code>return</code>, on <code>?</code>, on <code>break</code>, on a failure and on cancellation. One runtime is the exception: in a <code>freestanding</code> program a failure ends the program at once and runs no <code>close()</code> (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>); every other exit closes as here.</li>
 <li>Several <code>use</code> bindings close in reverse order.</li>
 <li>Only a class can implement <code>Closeable</code>: a value is copied and has no last reference, so there is no one moment to close it.</li>
 <li><code>close()</code> runs at most once per object, whichever of <code>use</code>, an explicit call or the last release reaches it first; later calls do nothing.</li>
-<li>If <code>close()</code> fails while a failure is already unwinding, the first failure goes on and the second is attached to it as suppressed, shown with it in the report. The remaining cleanups still run. The full destruction rules are in <a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>.</li>
 </ul>
 <details class="deep"><summary>More details</summary>
 <ul>
+<li>If <code>close()</code> fails while a failure is already unwinding, the first failure goes on and the second is attached to it as suppressed, shown with it in the report. The remaining cleanups still run. The full destruction rules are in <a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>.</li>
 <li>A <code>Closeable</code> that is not bound with <code>use</code> is closed when its last reference goes away, which reference counting makes prompt. <code>use</code> guarantees the moment, and using the object afterwards is a compile error where the compiler can see it and a failure otherwise.</li>
 </ul>
 <p><strong>Releasing cannot fail; completing can.</strong> Closing a lock, a reader or a socket that is being read releases it and has nothing to report. Closing a file being written, a transaction or a compressed stream is different: it flushes, syncs or commits, and that can fail. A cleanup that hides that failure loses data silently, and a cleanup that raises it from a destructor loses the original error. Dovy separates the two:</p>
