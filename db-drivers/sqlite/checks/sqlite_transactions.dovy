@@ -11,7 +11,7 @@ import sqlite
 class Service(db: sql.Database) {
     fun add(): Result<Int> {
         db.execute("insert into t values (1)")?
-        return sql.number(db, "select count(*) from t", [])
+        return Ok(sql.number(db, "select count(*) from t", [])?)
     }
 
     @Transactional(isolation = Isolation.Serializable)

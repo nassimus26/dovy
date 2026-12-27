@@ -136,13 +136,8 @@
 <p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>dovy check --costs</code> and recorded runs work today; the rest is designed and not built yet.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
-<<<<<<< HEAD
-<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), which are built in both compilers but for <code>--record-key</code>, <code>--secrets</code> and <code>@Secret</code>.</p>
-<p>It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: <code>@NoCopy</code> (33.1) and <code>@Live</code> (33.2). No syntax is added.</p>
-=======
 <p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), which are built in both compilers. It holds five additions.</p>
 <p>Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: <code>@NoCopy</code> (33.1) and <code>@Live</code> (33.2). No syntax is added.</p>
->>>>>>> origin/main
 </details>
 <div class="table"><table>
 <tr><th>Section</th><th>What it adds</th><th>Kind</th></tr>
@@ -504,8 +499,6 @@ unsafe fun cAbs(n: c.Int): c.Int</code></pre></div>
 <p>That covers each place the configuration reads them from: an environment variable, a file of the secrets directory, a <code>${env:...}</code> or <code>${file:...}</code> in a hidden setting, and the <code>.env</code> file, as a whole.</p>
 <p>A replay never performs a real operation, not even to read a secret again, so it takes them from a file:</p>
 </details></li>
-<<<<<<< HEAD
-=======
 </ul>
 <p><code></code><code>bash dovy replay prog.dovytrace --secrets mine.txt </code><code></code></p>
 <p><code></code><code>text APP_DATABASE_PASSWORD=hunter2 /run/secrets/tls-key=@tls-key.pem </code><code></code></p>
@@ -520,7 +513,6 @@ unsafe fun cAbs(n: c.Int): c.Int</code></pre></div>
 <p>The recording is encrypted part by part as it is written, with ChaCha20-Poly1305: nothing of it is on the disk in clear, a program that is killed leaves a recording that can be replayed up to there, and a recording that was changed, or a key that is not its own, is refused by name.</p>
 <p>Keep the key apart from the recording: whoever has both reads it.</p>
 </details></li>
->>>>>>> origin/main
 <li><strong>Size and cost.</strong> An ordered operation takes about 4 to 6 bytes, a reading of the clock 20, another input about 12 to 20 and its value.<details class="more"><summary>Read more</summary>
 <ul>
 <li>On an Apple M5 Pro, in release builds, a program that only computes takes the same processor time recorded or not;</li>
