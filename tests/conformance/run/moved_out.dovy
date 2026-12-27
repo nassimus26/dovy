@@ -138,7 +138,35 @@ value TooBig(n: Int) : Error {
     pub get message: String = "$n is too big"
 }
 
+trait Shape {
+    fun area(): Int
+}
+
+class Square(pub var side: Int) : Shape {
+    fun area(): Int = side * side
+}
+
+fun shape(n: Int): (any Shape)? = if n > 1 then Square(n) else null
+
+// `made` is counted once more for the list, and may be a `Square`, or not
+// be one, on the way there.
+fun joined(sides: List<Int>): Int {
+    var out: List<any Shape> = []
+    for n in sides {
+        let made = shape(n) ?? continue
+        let square = made as? Square
+        let last = if out.isEmpty { null } else { out[out.count - 1] as? Square }
+        if square != null and last != null and last.side > 5 {
+            last.side = square.side
+        } else {
+            out.add(made)
+        }
+    }
+    return out.count
+}
+
 fun main() {
+    print("joined ${joined([1, 2, 7, 3, 4])}")
     for n in [1, 2, 3] {
         match askTwice(n) {
             Ok(node) -> print("twice ${node.v}")
