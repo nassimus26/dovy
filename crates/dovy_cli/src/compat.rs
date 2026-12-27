@@ -330,11 +330,19 @@ pub struct Summary {
     params: BTreeSet<String>,
     /// Each class whose lock it takes, with the path.
     locks: BTreeMap<String, String>,
-    /// What `--effects` says of allocating, then of failing, where the
-    /// program holds code of the function: `may fail: PATH`, `fails as `f`
-    /// does`, `never fails`.
-    does: [Option<String>; 2],
+    /// What is said of allocating and of failing, where the program holds
+    /// code of the function, and of copying a buffer: `may fail: PATH`,
+    /// `fails as `f` does`, `never fails`. In the order of [`DOES`].
+    does: [Option<String>; 3],
 }
+
+/// The marks that refuse each thing of `Summary::does`, and how a line
+/// about it starts.
+const DOES: [(&str, [&str; 3]); 3] = [
+    ("NoAlloc", ["may allocate", "never allocates", "allocates "]),
+    ("NoFail", ["may fail", "never fails", "fails "]),
+    ("NoCopy", ["may copy", "never copies", "copies "]),
+];
 
 /// The summaries of a package: its functions, by file and by where their
 /// names start, and the locks taken while another is held.
@@ -365,8 +373,11 @@ impl Summaries {
                     at.locks.insert(class.to_string(), path.to_string());
                 }
                 ["does", said] => {
-                    let fails = ["may fail", "never fails", "fails "].iter().any(|w| said.starts_with(w));
-                    at.does[usize::from(fails)] = Some(said.to_string());
+                    let starts = |w: &&str| said.starts_with(*w);
+                    let of = DOES.iter().position(|(_, words)| words.iter().any(starts));
+                    if let Some(of) = of {
+                        at.does[of] = Some(said.to_string());
+                    }
                 }
                 ["order", from, to, how] => {
                     out.orders.entry((from.to_string(), to.to_string())).or_insert_with(|| how.to_string());
@@ -432,7 +443,7 @@ pub fn inferred(old: (&Surface, &Summaries), new: (&Surface, &Summaries)) -> Vec
                 out.push(change(Compatible, path, format!("no longer takes the lock of `{class}`"), ""));
             }
             // A mark that is gone was told with the annotations.
-            for ((mark, before), after) in ["NoAlloc", "NoFail"].iter().zip(&was.does).zip(&is.does) {
+            for (((mark, _), before), after) in DOES.iter().zip(&was.does).zip(&is.does) {
                 let (Some(before), Some(after)) = (before, after) else { continue };
                 let more = |s: &str| if s.starts_with("may ") { 2 } else { usize::from(!s.starts_with("never ")) };
                 if more(after) > more(before) && !marked(mark) {
@@ -559,7 +570,7 @@ pub fn report(changes: &[Change], tag: &str, last: Option<&dovy_pkg::version::Ve
     if count(Verdict::NotDecided) > 0 {
         out += "what is not decided counts as breaking, unless `dovy release` is given `--compatible NAME`\n";
     }
-    out + "compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute\n"
+    out + "compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n"
 }
 
 /// `dovy check --compatibility TAG`.
