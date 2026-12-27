@@ -690,10 +690,8 @@ fn start() -> ExitCode {
     dovy_hir::inject::set_profile(cli.profile.clone());
     // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
     // (24.3).
-    if matches!(
-        cli.command,
-        Command::Run { .. } | Command::Replay { .. } | Command::Test(..) | Command::Explain { .. }
-    ) {
+    if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..) | Command::Explain { .. })
+    {
         dovy_hir::inject::set_command_profile(Some("dev".into()));
     }
     if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..)) {
@@ -2720,6 +2718,15 @@ fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
 
 /// Run the program with `more` added to its environment.
 pub(crate) fn run_with(exe: &Path, args: &[String], more: &[(&str, String)]) -> Result<ExitCode, Failure> {
+    Ok(match run_status(exe, args, more)? {
+        Some(code) => ExitCode::from(code as u8),
+        None => ExitCode::from(1),
+    })
+}
+
+/// Run the program with `more` added to its environment: its exit
+/// status, or `None` when a signal ended it.
+pub(crate) fn run_status(exe: &Path, args: &[String], more: &[(&str, String)]) -> Result<Option<i32>, Failure> {
     let mut command = match STARTED_BY.get().and_then(|words| words.split_first()) {
         Some((program, words)) => {
             if !args.is_empty() {
@@ -2736,10 +2743,7 @@ pub(crate) fn run_with(exe: &Path, args: &[String], more: &[(&str, String)]) -> 
     command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));
     command.envs(more.iter().map(|(k, v)| (k, v)));
     let status = command.args(args).status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-    Ok(match status.code() {
-        Some(code) => ExitCode::from(code as u8),
-        None => ExitCode::from(1),
-    })
+    Ok(status.code())
 }
 
 /// `dovy interpret`: run the program's MIR, unoptimized, in the

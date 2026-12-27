@@ -43,7 +43,6 @@ pub struct Recording {
     /// What `dovy run --record` wrote about the build: its identity, then
     /// `key value` lines.
     pub build: String,
-    pub arguments: Vec<String>,
     /// The operations before the one that ends it.
     pub operations: u64,
     pub end: End,
@@ -114,9 +113,9 @@ fn parse(bytes: &[u8]) -> Result<Recording, &'static str> {
     r.take(16 + 32).ok_or(cut)?;
     let build = String::from_utf8_lossy(r.text().ok_or(cut)?).into_owned();
     let _target = r.text().ok_or(cut)?;
-    let mut arguments = Vec::new();
+    // The arguments, which the runtime gives the replayed program.
     for _ in 0..r.number().ok_or(cut)? {
-        arguments.push(String::from_utf8_lossy(r.text().ok_or(cut)?).into_owned());
+        r.text().ok_or(cut)?;
     }
     let mut operations = 0;
     let mut end = End::Cut;
@@ -141,7 +140,7 @@ fn parse(bytes: &[u8]) -> Result<Recording, &'static str> {
         }
         break;
     }
-    Ok(Recording { build, arguments, operations, end })
+    Ok(Recording { build, operations, end })
 }
 
 /// The bytes `--record-limit` names: a number, or one followed by K, M or
@@ -248,13 +247,13 @@ pub fn replay(file: &Path, mut args: BuildArgs) -> Result<ExitCode, Failure> {
         .into());
     }
     let env = [("DOVY_REPLAY", absolute(file)?.display().to_string())];
-    let code = crate::run_with(&outputs[0], &[], &env)?;
+    let code = crate::run_status(&outputs[0], &[], &env)?;
     if let End::Ended(status) = recording.end
-        && code == ExitCode::from(status as u8)
+        && code == Some(status as i32)
     {
         eprintln!("Replayed {} operations of {}", recording.operations, file.display());
     }
-    Ok(code)
+    Ok(ExitCode::from(code.unwrap_or(1) as u8))
 }
 
 fn short(identity: &str) -> &str {
@@ -303,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recording_says_its_build_its_arguments_and_how_it_ended() {
+    fn a_recording_says_its_build_and_how_it_ended() {
         let mut bytes = header();
         operation(&mut bytes, 1, &[0; 8]);
         operation(&mut bytes, 2, &[0; 300]);
@@ -312,7 +311,6 @@ mod tests {
         assert_eq!(r.identity(), "abc123");
         assert_eq!(r.value("path"), Some("/tmp/p"));
         assert_eq!(r.value("release"), Some("1"));
-        assert_eq!(r.arguments, ["prog", "--fast"]);
         assert_eq!((r.operations, r.end), (2, End::Ended(3)));
     }
 
