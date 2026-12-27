@@ -61,7 +61,7 @@ fun give(address: Int, size: Int) {
     _ = LIVE.add(-1)
 }
 
-class Node(val number: Int, var next: Node?)
+class Node(pub number: Int, pub next: Node?)
 
 fun chain(count: Int): Int {
     var first: Node? = null
@@ -70,9 +70,10 @@ fun chain(count: Int): Int {
     }
     var total = 0
     var at = first
-    while at != null {
-        total += at.number
-        at = at.next
+    while true {
+        let node = at ?? break
+        total += node.number
+        at = node.next
     }
     return total
 }
@@ -91,9 +92,10 @@ fun main() {
         names.add("a name long enough for a block of its own, $i")
     }
     print(names[99])
-    print((await async { names.count }) + (names.map { it.byteCount }.sum()))
-    var all: List<Int> = []
+    let all = names
+    print((await async { all.count }) + all.map { it.byteCount }.sum())
+    var more: List<Int> = []
     while true {
-        all.add(all.count)
+        more.add(more.count)
     }
 }

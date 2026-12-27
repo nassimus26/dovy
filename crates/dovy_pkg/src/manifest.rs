@@ -258,13 +258,14 @@ fn pools(name: &str, t: &toml::Table) -> Result<Vec<(u32, u32)>, String> {
         )
     };
     let mut out = Vec::new();
-    for (size, count) in v.as_table().ok_or_else(wrong)? {
-        let size = size.parse::<u32>().ok().filter(|n| (16..=32768).contains(n) && n % 16 == 0);
+    for (key, count) in v.as_table().ok_or_else(wrong)? {
+        let size = key.parse::<u32>().ok().filter(|n| (16..=32768).contains(n) && n % 16 == 0);
+        let size = size.filter(|n| n.to_string() == *key);
         let count = count.as_integer().and_then(|n| u32::try_from(n).ok()).filter(|n| (1..=65535).contains(n));
         out.push(size.zip(count).ok_or_else(wrong)?);
     }
     out.sort_unstable();
-    if out.len() > POOLS || out.windows(2).any(|w| w[0].0 == w[1].0) {
+    if out.len() > POOLS {
         return Err(wrong());
     }
     Ok(out)
@@ -1730,6 +1731,7 @@ mod tests {
             ("[target.thumbv7em-none]\npools = 4", "how many blocks there are of each size"),
             ("[target.thumbv7em-none]\npools = { 20 = 4 }", "a multiple of 16 bytes"),
             ("[target.thumbv7em-none]\npools = { 32 = 0 }", "how many blocks there are of each size"),
+            ("[target.thumbv7em-none]\npools = { 0x20 = 1 }", "how many blocks there are of each size"),
         ] {
             let e = m(bad).unwrap_err();
             assert!(e.contains(says), "{bad}: {e}");
