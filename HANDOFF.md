@@ -4030,6 +4030,8 @@ that compares their dumps.
    functions of generic types, and routes, providers and GraphQL operations
    in a composed one (`BROUGHT`, `run/composed_routes`). Left:
    `@Repository`, `@Query` and `@Derive` there, read from the syntax.
+   This lane is paused since 27 Dec, 10:20 (owner's decision); its rows left
+   open: Your own annotations (88%), Aspects (95%), Fluent assertions (94%).
    Spec examples of syntax designed but not parsed yet (composed
    annotations, object expressions, `for ... where`, validation forms,
    multi-key `with`, `bench` with a parameter) are tagged
