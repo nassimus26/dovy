@@ -1,0 +1,14 @@
+80
+12
+90
+Pair(first=Address(port=90, tries=1), second=Address(port=443, tries=1))
+more than one, now
+443 3 7 8080
+9 6
+7 2
+[Address(port=7, tries=1), Address(port=9, tries=1)]
+10
+a [a]
+Address(port=12, tries=13)
+Point(at=4) Point(at=6) true 20
+21

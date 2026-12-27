@@ -40,8 +40,8 @@ impl Flow<'_, '_> {
         (!x.is_nan()).then(|| Linear::constant(rank(x)))
     }
 
-    /// The float `key` is.
-    pub(super) fn float_place(&mut self, key: Key, t: FloatTy) -> Linear {
+    /// The float `key` is; `cond` is the condition of the type of a field.
+    pub(super) fn float_place(&mut self, key: Key, t: FloatTy, cond: Option<u32>) -> Linear {
         if !matches!(key, Key::Value(_) | Key::Old(..))
             && let Some(at) = self.places.iter().position(|p| p.key == key)
         {
@@ -51,9 +51,9 @@ impl Flow<'_, '_> {
             Some((l, path)) => Key::Low(l, path.to_vec()),
             None => key.clone(),
         };
-        let above = self.add_place(key, Some(t), |_| Vec::new());
+        let above = self.add_place(key, Some(t), cond, |_| Vec::new());
         // Equal for a number; below every rank and above every one for NaN.
-        self.add_place(low, Some(t), |below| below.at_most(&Linear::place(above), 0).into_iter().collect());
+        self.add_place(low, Some(t), cond, |below| below.at_most(&Linear::place(above), 0).into_iter().collect());
         Linear::place(above)
     }
 
@@ -120,14 +120,14 @@ impl Flow<'_, '_> {
     /// `calls`, the places of its calls of predicates.
     pub(in crate::check) fn said_of_all(&self, c: &Clause, each: &[Linear], calls: &[usize]) -> Option<Form> {
         let known = |(n, v): (&Named, &Linear)| {
-            n.float.is_none_or(|t| self.float(Ty::Float(t)).is_some())
-                && (n.float.is_none() || v.terms.iter().all(|t| self.places[t.0].float.is_some()))
+            n.float().is_none_or(|t| self.float(Ty::Float(t)).is_some())
+                && (n.float().is_none() || v.terms.iter().all(|t| self.places[t.0].float.is_some()))
         };
         if each.len() != c.named.len() || !c.named.iter().zip(each).all(known) {
             return None;
         }
         // An integer has no other rank, and its place there is never named.
-        let low = c.named.iter().zip(each).map(|(n, v)| if n.float.is_some() { Self::low(v) } else { v.clone() });
+        let low = c.named.iter().zip(each).map(|(n, v)| if n.float().is_some() { Self::low(v) } else { v.clone() });
         let both: Vec<Linear> = each.iter().cloned().chain(low).collect();
         said_with_calls(&c.form, &both, calls)
     }

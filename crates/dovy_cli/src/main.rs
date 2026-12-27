@@ -206,7 +206,8 @@ enum Command {
         deep: bool,
         /// Print each place where a value must meet the condition of a
         /// type, whether it is proved or checked, and why (chapter 32.12):
-        /// in the functions of this name, or in all of them.
+        /// in the functions of this name, or in all of them. With `--json`,
+        /// for tools.
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
         facts: Option<String>,
         /// With `--costs`, the reference counts and the copies of large
@@ -743,8 +744,14 @@ fn start() -> ExitCode {
     dovy_hir::inject::set_profile(cli.profile.clone());
     // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
     // (24.3).
-    if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..) | Command::Explain { .. } | Command::Audit { .. })
-    {
+    if matches!(
+        cli.command,
+        Command::Run { .. }
+            | Command::Replay { .. }
+            | Command::Test(..)
+            | Command::Explain { .. }
+            | Command::Audit { .. }
+    ) {
         dovy_hir::inject::set_command_profile(Some("dev".into()));
     }
     if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..)) {
@@ -1342,6 +1349,10 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     let features = dovy_hir::facts::features();
     if !features.is_empty() {
         layout.push_str(&format!("features {}\n", features.join(",")));
+    }
+    // `[lints] unproved-condition` (32.8).
+    if let Some(deny) = unit.scopes.first().and_then(|s| s.unproved) {
+        layout.push_str(if deny { "unproved deny\n" } else { "unproved warn\n" });
     }
     // What `embed` and `embedBytes` read (13.4), by file and path.
     let embeds = project::embeds(&unit);

@@ -17,8 +17,9 @@ use super::{Facts, Flow, Form, Key, Linear};
 use crate::check::contract::has_clause;
 use crate::check::known::said_with;
 use crate::collect::Cx;
+use crate::facts_report::{self, Listed};
 use crate::incremental::move_range;
-use crate::{Builtin, ExprId, ExprKind, FuncId, Hir, Span, facts_report};
+use crate::{Builtin, ExprId, ExprKind, FuncId, Hir, Span};
 
 /// The checks of one function that its calls are asked to prove at most, in
 /// the order of the body.
@@ -32,7 +33,7 @@ struct Open {
     check: ExprId,
     goal: Form,
     /// Where it stands in the listing of the conditions.
-    listed: Option<usize>,
+    listed: Listed,
 }
 
 /// What is known at a call, once its arguments are computed.
@@ -59,7 +60,7 @@ impl Left {
     /// a check that does not list the conditions of that body again.
     pub fn shift(&mut self, delta: i64) {
         for o in &mut self.open {
-            o.listed = None;
+            o.listed = Listed::default();
         }
         for c in &mut self.calls {
             c.at.range = move_range(c.at.range, delta);
@@ -90,11 +91,13 @@ pub(crate) type Callers = BTreeMap<FuncId, Left>;
 
 /// What a check still needs, or `None` when that is not said by the
 /// parameters alone, and where it is listed.
-pub(super) type Waiting = BTreeMap<u32, (Option<Vec<Form>>, Option<usize>)>;
+pub(super) type Waiting = BTreeMap<u32, (Option<Vec<Form>>, Listed)>;
 
 /// Whether the calls of `func` can prove its checks.
 pub(super) fn asks_callers(cx: &Cx, func: FuncId) -> bool {
-    facts_report::of_checks() && super::inferred::is_private(cx, func) && !has_clause(&cx.hir, func, false)
+    (cx.unproved_lint.is_some() || facts_report::of_checks())
+        && super::inferred::is_private(cx, func)
+        && !has_clause(&cx.hir, func, false)
 }
 
 /// The functions that run other than by a call written in a body: what
@@ -168,7 +171,10 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
         {
             body.proved.insert(at, o.check);
         }
-        if let Some(at) = o.listed {
+        if let Some(at) = o.listed.unproved {
+            cx.unproved[at].1.proved = true;
+        }
+        if let Some(at) = o.listed.report {
             facts_report::proved_by_calls(at, calls.iter().map(|(_, c)| (c.at.file, c.at.range.start().into())));
         }
     }
@@ -212,7 +218,7 @@ impl Flow<'_, '_> {
     }
 
     /// The check `e` is made unless every call proves what is `left`.
-    pub(super) fn wait(&mut self, e: ExprId, left: Option<Vec<Form>>, listed: Option<usize>) {
+    pub(super) fn wait(&mut self, e: ExprId, left: Option<Vec<Form>>, listed: Listed) {
         if !self.asks_callers || self.trying > 0 {
             return;
         }
@@ -225,7 +231,7 @@ impl Flow<'_, '_> {
 
     /// The same of the checks that were just written after the expression
     /// `from`, one for each of `left`.
-    pub(super) fn wait_all(&mut self, from: usize, left: Vec<(Option<Vec<Form>>, Option<usize>)>) {
+    pub(super) fn wait_all(&mut self, from: usize, left: Vec<(Option<Vec<Form>>, Listed)>) {
         let made = |e: &usize| matches!(self.ck.body.exprs[*e].kind, ExprKind::Builtin(Builtin::Require, _));
         let made: Vec<usize> = (from..self.ck.body.exprs.len()).filter(made).collect();
         if made.len() == left.len() {

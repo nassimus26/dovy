@@ -19,6 +19,9 @@ internal class Action(internal title: String, internal kind: String, internal pr
     // program does the same after it, "compiles" when someone has to
     // choose it; "" for a refactoring.
     internal var fixClass: String = ""
+    // The problems it removes the useless tests of: such an edit is tried
+    // before it is offered.
+    internal var tests: List<Int> = []
 }
 
 // Every problem of the program's files: the checker's, then the lints.
@@ -579,6 +582,7 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
                 // someone chooses.
                 let fixClass = if cleaned.same and p.severity == 2 then "proven" else "compiles"
                 add(&out, "Remove this $what", cleaned.edits, true, i, fixClass)
+                out[out.count - 1].tests = [i]
             }
             onKnown = onKnown or p.severity == 2
         } else if code == "possible-cycle" {
@@ -613,10 +617,21 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
     let cleaned = if tests.isEmpty then null else withoutTests(a, file, tests)
     if cleaned != null {
         let title = "Remove every useless test of this file"
-        if onKnown and tests.count > 1 {
-            out.add(Action(title, "quickfix", -1, cleaned.edits, false))
+        var all: List<Int> = []
+        for k in 0..<problems.count {
+            let p = problems[k]
+            if p.file == file and p.severity == 2 and p.code == "known-condition" {
+                all.add(k)
+            }
         }
-        out.add(Action(title, "source.fixAll.dovy", -1, cleaned.edits, false))
+        if onKnown and tests.count > 1 {
+            let every = Action(title, "quickfix", -1, cleaned.edits, false)
+            every.tests = all
+            out.add(every)
+        }
+        let whole = Action(title, "source.fixAll.dovy", -1, cleaned.edits, false)
+        whole.tests = all
+        out.add(whole)
     }
     for x in addType(a, file, s, e) {
         out.add(x)

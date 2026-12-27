@@ -750,6 +750,8 @@ internal fun movedBody(body: Body, delta: Int): Body {
     out.liveLanes = body.liveLanes
     out.tested = body.tested.map { t -> t.moved(delta) }
     out.proved = body.proved
+    out.settled = body.settled
+    out.neverTaken = body.neverTaken
     for l in body.locals {
         let c = LocalDef(l.name, l.ty, l.mutable, l.isSelf)
         c.boxed = l.boxed
@@ -962,7 +964,7 @@ extend Checker {
             var k = 0
             while k < adt.fields.count and k + 1 < c.exports.count {
                 let old = adt.fields[k]
-                adt.fields[k] = FieldDef(old.name, c.exports[k + 1], old.mutable, old.isWeak)
+                adt.fields[k] = FieldDef(old.name, c.exports[k + 1], old.mutable, old.isWeak, old.cond)
                 k += 1
             }
         }

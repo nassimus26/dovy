@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A test whose answer is already known is not in the program made, nor is
+// the code that never runs because of it; a function called there still is
+// called (32.10). No text that says `DEAD` is in the executable.
+type Port = Int where it in 1..65535
+
+fun noisy(n: Int): Int {
+    print("noisy $n")
+    return max(n, 1)
+}
+
+fun tests(p: Port, n: Int, xs: List<Int>, s: String) {
+    if p < 1 { print("DEAD if") } else { print("live else") }
+    let a = if p > 0 then "live value" else "DEAD value"
+    print(a)
+    if p > 0 and n > 3 { print("live and") }
+    if n > 3 or p > 70000 { print("live or") }
+    if n > 3 and p > 70000 { print("DEAD and") }
+    if not (p > 0) { print("DEAD not") }
+    if p in 0..70000 { print("live in") } else { print("DEAD in") }
+    require(p > 0, "DEAD require")
+    while p > 70000 {
+        print("DEAD while")
+    }
+    if noisy(n) < 1 { print("DEAD noisy") }
+    require(noisy(n) >= 1, "DEAD noisy require")
+    while noisy(n) >= 1 {
+        break
+    }
+    while noisy(n) < 1 {
+        print("DEAD noisy while")
+    }
+    if xs.isEmpty or s.isEmpty then return
+    if xs.count == 0 { print("DEAD count") }
+    if s.byteCount == 0 { print("DEAD text") }
+    if n == 4 {
+        match n {
+            4 -> print("live arm")
+            5 -> print("DEAD arm")
+            else -> print("other arm")
+        }
+    }
+    let word = if xs.count > 0 then s else "DEAD word"
+    print(word)
+    if p < 1 { return }
+    var turns = 0
+    while turns < 3 {
+        if turns > 5 { print("DEAD turns") }
+        turns += 1
+    }
+    print("end $turns")
+}
+
+fun main() {
+    let n = "a,b,c,d".split(",").count
+    tests(80, n, [n], "text $n")
+    more(80, n)
+}
+
+fun more(p: Port, n: Int) {
+    if noisy(n) > 3 and p > 70000 { print("DEAD noisy and") }
+    if noisy(n) > 3 or p > 0 { print("live noisy or") } else { print("DEAD noisy or") }
+    if p > 0 or noisy(n) > 3 { print("live no noise") }
+    if p > 70000 and noisy(n) > 3 { print("DEAD no noise") }
+    let both = p > 0 and n > 100
+    let either = n > 100 or p > 70000
+    print("$both $either")
+}

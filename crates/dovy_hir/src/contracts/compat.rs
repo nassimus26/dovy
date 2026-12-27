@@ -15,7 +15,7 @@ use smallvec::smallvec;
 
 use dovy_syntax::SyntaxKind::*;
 
-use super::{COUNTED, Named, Reader, Said, form_of, old_of};
+use super::{COUNTED, Named, Reader, Said, form_of, no_field, old_of};
 use crate::check::known::Linear;
 use crate::check::prove::{BY_TYPE, Exact, Fact, Facts, Form, Ineq};
 use crate::ty::IntTy;
@@ -161,7 +161,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
         q.params.iter().filter_map(|w| Some((w, Param { inout: w.inout, ..param(&w.name, &w.base)? }))).collect();
     let params: Vec<Param> = known.iter().map(|k| k.1.clone()).collect();
     let result = q.result.as_ref().and_then(|w| type_of(&w.base));
-    let mut r = Reader::new(&hir, &TYPES, &params, result, q.ensures);
+    let mut r = Reader::new(&hir, &no_field, &TYPES, &params, result, q.ensures);
     let all = |r: &mut Reader, texts: &[String]| {
         texts.iter().filter(|t| !opaque(t)).map(|t| read(r, t)).collect::<Option<Vec<Said>>>()
     };
@@ -182,7 +182,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     for (param_at, w) in wholes {
         for text in w.conds.iter().filter(|t| !opaque(t)) {
             let it = [param("it", &w.base)?];
-            let mut r = Reader::new(&hir, &TYPES, &it, None, false);
+            let mut r = Reader::new(&hir, &no_field, &TYPES, &it, None, false);
             let said = read(&mut r, text)?;
             let [of] = r.named.as_slice() else { return None };
             // A place that changes meets it on entry and at the end.

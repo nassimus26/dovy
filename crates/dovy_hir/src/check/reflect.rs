@@ -1654,6 +1654,7 @@ impl BodyCk<'_> {
         if !ok {
             return self.error_expr(range);
         }
+        self.hold_assigned(target, value);
         self.alloc(ExprKind::Block { stmts: vec![Stmt::Assign { target, value }], tail: None }, Ty::Unit, range)
     }
 
@@ -1933,7 +1934,9 @@ impl BodyCk<'_> {
             call_args.push((k, e));
         }
         let call = ExprKind::Call { func: def.ctor, receiver: None, args: call_args, defaults: Vec::new(), targs };
-        Some(self.alloc(call, t, range))
+        let call = self.alloc(call, t, range);
+        self.hold_parts(call);
+        Some(call)
     }
 
     /// Whether `t` implements the trait that the type argument of
