@@ -57,6 +57,70 @@ extend BodyCk {
         }
     }
 
+    // The condition of the variable `target`, which is assigned, or -1.
+    internal fun assignedCond(target: Int): Int {
+        let x = body.exprs[target]
+        return if x.kind == E_LOCAL then keptCond(x.a) else -1
+    }
+
+    // The condition a variable that can change meets at every moment, or
+    // -1.
+    internal fun keptCond(l: Int): Int {
+        if met.isEmpty or not body.locals[l].mutable {
+            return -1
+        }
+        for m in met {
+            if m.local == l {
+                return m.cond
+            }
+        }
+        return -1
+    }
+
+    // `value` is about to be assigned to `target`.
+    internal fun holdAssigned(target: Int, value: Int) {
+        let c = assignedCond(target)
+        if c >= 0 {
+            hold(value, c)
+        }
+    }
+
+    // A change of `l` in place could break its condition `c` (32.2).
+    // `tested`: a test before it could prove that it does not.
+    internal fun mayBreak(call: Int, f: Int, l: Int, c: Int, tested: Bool) {
+        let cond = program.conds[c]
+        let parts = program.funcs[f].name.split(".")
+        let a = article(cond.name)
+        let x = body.exprs[call]
+        error(
+            x.start,
+            "`${parts[parts.count - 1]}` could leave in `${body.locals[l].name}` what is not $a `${cond.name}`",
+            x.end,
+            "$a `${cond.name}` meets `${cond.text}`: ${if tested then "test first that it still will, or " else ""}change a copy and assign it back",
+        )
+    }
+
+    // The variable `a` is passed to an `inout` parameter with the
+    // condition `c`, which it does not have.
+    internal fun notDeclared(a: Int, c: Int) {
+        let name = program.conds[c].name
+        let art = article(name)
+        let x = body.exprs[a]
+        error(
+            x.start,
+            "the parameter is an `inout` of $art `$name`, and this is not declared $art `$name`",
+            x.end,
+            "declare the variable with the type `$name`, so that it meets the condition before and after",
+        )
+    }
+
+    // `target` is changed by code that does not check the condition `c`.
+    internal fun notChecked(target: Int, c: Int) {
+        let name = program.conds[c].name
+        let x = body.exprs[target]
+        error(x.start, "this change of ${article(name)} `$name` is not checked yet", x.end, "assign the whole value with `=`")
+    }
+
     // `target is Port`: whether it meets the condition.
     internal fun meetsTest(target: Int, c: Int, start: Int, end: Int): Int {
         let tmp = temp(ty(target))
@@ -294,7 +358,8 @@ extend BodyCk {
         }
         for k in 0..<items.count {
             let c = program.paramConds[f * 4096 + places[k]]
-            if c != null {
+            // A variable passed `inout` keeps its own condition.
+            if c != null and not program.funcs[f].params[places[k]].isInout {
                 hold(items[k], c)
             }
         }
@@ -306,11 +371,15 @@ extend BodyCk {
     internal fun holdResult(e: Int) {
         let c = program.retConds[func] ?? -1
         let ensures = hasClause(func, true)
-        if c < 0 and not ensures {
+        let infers = infersFor(ty(e))
+        if c < 0 and not ensures and not infers {
             return
         }
         let x = body.exprs[e]
-        if x.kind == E_IF and x.c >= 0 {
+        if x.ty == UNIT {
+            // A function that gives nothing keeps its word where it ends.
+            ends[e] = -1
+        } else if x.kind == E_IF and x.c >= 0 {
             holdResult(x.b)
             holdResult(x.c)
         } else if x.kind == E_BLOCK and x.a >= 0 {
@@ -320,6 +389,9 @@ extend BodyCk {
                 hold(e, c)
             }
             let t = ty(e)
+            if infers {
+                gives.add(e)
+            }
             if ensures and t.kind != TypeKind.Error and t != NEVER {
                 ends[e] = temp(t)
             }

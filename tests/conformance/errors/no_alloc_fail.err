@@ -8,7 +8,7 @@ help: move what allocates out of it, or remove `@NoAlloc`
 error: `mix` is `@NoFail`, but may fail: mix → an integer overflow (no_alloc_fail.dovy:40)
   --> no_alloc_fail.dovy:40:5
    |
-40 | fun mix(n: Int): Int = n / 2 + 1
+40 | fun mix(n: Int): Int = n * 2 + 1
    |     ^^^
    |
 help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`

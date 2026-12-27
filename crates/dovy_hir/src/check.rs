@@ -222,10 +222,15 @@ fn returns_implementation(cx: &mut Cx, want: Ty, got: Ty) -> bool {
 /// Check a body now, if it has not been checked yet: called in order, and
 /// early when another body needs the result type it infers.
 fn ensure_body(cx: &mut Cx, id: FuncId) {
-    let i = id.0 as usize;
-    if cx.checked[i] != Progress::NotStarted {
-        return;
+    if cx.checked[id.0 as usize] == Progress::NotStarted {
+        cx.incr.running.push((id, Vec::new()));
+        check_body(cx, id);
+        cx.incr.running.pop();
     }
+}
+
+fn check_body(cx: &mut Cx, id: FuncId) {
+    let i = id.0 as usize;
     cx.checked[i] = Progress::Running;
     autoshard::rewrite(cx, id);
     if cx.ret_state[i] == RetState::Infer {
@@ -274,7 +279,9 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         let (file, extent) = incremental::extent(source, cx.hir.funcs[i].span);
         // A body read while it was still being checked (a cycle, which is
         // an error) gives no stable fact to compare: check again next time.
-        let settled = reads.iter().all(|g| cx.checked[g.0 as usize] == Progress::Done || generic_only(cx, *g));
+        let words = cx.incr.running.last_mut().map(|r| std::mem::take(&mut r.1)).unwrap_or_default();
+        let settled = !cx.incr.unsettled.contains(&id)
+            && reads.iter().all(|g| cx.checked[g.0 as usize] == Progress::Done || generic_only(cx, *g));
         // Expansions are made afresh by each check, so their ids change.
         let expands = expansion.is_some()
             || body
@@ -304,6 +311,8 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
                 body: body.clone(),
                 template: cx.reflect.is_template(id),
                 exports: exports(cx, id),
+                word: cx.hir.inferred.get(&id).cloned(),
+                words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned())).collect(),
                 diags,
                 reads: reads.iter().map(|g| (*g, exports(cx, *g))).collect(),
                 // A default value is checked against its function's
@@ -372,7 +381,7 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
         if incremental::remap_ids(&mut c.body, &new_of).is_none() {
             return false;
         }
-        for (g, _) in &mut c.reads {
+        for g in c.reads.iter_mut().map(|r| &mut r.0).chain(c.words.iter_mut().map(|w| &mut w.0)) {
             match new_of.get(g) {
                 Some(n) => *g = *n,
                 None => return false,
@@ -402,6 +411,12 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
             return false;
         }
     }
+    for (g, want) in &c.words {
+        // One that calls this one makes a cycle, which is checked afresh.
+        if *g != id && !flow::inferred::ready(cx, *g) || cx.hir.inferred.get(g) != want.as_ref() {
+            return false;
+        }
+    }
     let (_, extent) = incremental::extent(&cx.sources[i], cx.hir.funcs[i].span);
     let delta = u32::from(extent.start()) as i64 - u32::from(c.start) as i64;
     incremental::shift(&mut c.body, &mut c.diags, delta);
@@ -411,6 +426,10 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     cx.pending_dyn.extend(c.dyn_uses.iter().copied());
     c.start = extent.start();
     cx.hir.funcs[i].ret = c.exports[0];
+    match &c.word {
+        Some(f) => cx.hir.inferred.insert(id, f.clone()),
+        None => cx.hir.inferred.remove(&id),
+    };
     if let FuncKind::Ctor { adt } = cx.hir.funcs[i].kind {
         for (f, t) in cx.hir.adts[adt.0 as usize].fields.iter_mut().zip(&c.exports[1..]) {
             f.ty = *t;
@@ -605,7 +624,15 @@ struct BodyCk<'a> {
     /// that must meet what the function ensures (32.6), each with the
     /// temporary of its check.
     pledges: std::collections::HashMap<ExprId, contract::Pledge>,
-    ends: std::collections::HashMap<ExprId, LocalId>,
+    ends: std::collections::HashMap<ExprId, Option<LocalId>>,
+    /// What a private function gives, of which its callers are told what
+    /// is known (32.6).
+    gives: std::collections::HashSet<ExprId>,
+    /// The `?`s that may end the function, which has an `ensures`.
+    tries: std::collections::HashSet<ExprId>,
+    /// What the checks of an `ensures` read of an `inout` parameter on
+    /// entry: its index, whether it is its count, and the temporary.
+    olds: Vec<(usize, bool, LocalId)>,
     /// The calls whose clauses are checked, by the function and where.
     pledged: std::collections::HashSet<(FuncId, TextRange)>,
     /// The statement of a block being checked, when it is an expression:
@@ -799,6 +826,9 @@ impl<'a> BodyCk<'a> {
             asks: Vec::new(),
             pledges: std::collections::HashMap::new(),
             ends: std::collections::HashMap::new(),
+            gives: std::collections::HashSet::new(),
+            tries: std::collections::HashSet::new(),
+            olds: Vec::new(),
             pledged: std::collections::HashSet::new(),
             met: Vec::new(),
             teaches: None,
@@ -956,6 +986,11 @@ impl<'a> BodyCk<'a> {
         ck.keep_constraints();
         if !ck.deferred.is_empty() {
             assigned::check(&mut ck);
+        }
+        // Its result type is known now, for the bodies read meanwhile.
+        let state = &mut ck.cx.ret_state[func.0 as usize];
+        if *state == RetState::Inferring && ck.cx.hir.funcs[func.0 as usize].ret != Ty::Error {
+            *state = RetState::Known;
         }
         flow::settle(&mut ck);
         for (l, range) in std::mem::take(&mut ck.inout_roots) {
@@ -2544,6 +2579,9 @@ impl<'a> BodyCk<'a> {
             self.result_block = true;
             let root = self.block(&block, expect);
             self.result_block = false;
+            if ret == Ty::Unit {
+                self.hold_result(root);
+            }
             root
         } else if let Some(expr) = body.children().next() {
             let root = match self.ret {
@@ -3598,9 +3636,9 @@ impl<'a> BodyCk<'a> {
             WILDCARD_PAT => None,
             _ => return self.destructuring_let(node, &pat, mutable),
         };
-        // `let p: Port = e`: a `let` that is given its value keeps the
+        // `let p: Port = e`: a variable that is given its value keeps the
         // condition of its type (32.2).
-        let plain = mutable || initializer(node).is_none();
+        let plain = initializer(node).is_none();
         let (declared, cond) = match written_type(node) {
             Some(t) if plain => (Some(self.cx.resolve_type(self.file, &t, self.self_adt)), None),
             Some(t) => {
@@ -4049,6 +4087,7 @@ impl<'a> BodyCk<'a> {
                 ExprKind::Call { func, receiver: Some(read), args: vec![(0, value)], defaults: Vec::new(), targs };
             let call = self.alloc(call, out, op.text_range());
             self.coerce(call, target_ty);
+            self.hold_assigned(target, call);
             return Some(Stmt::Assign { target, value: call });
         }
         let value = self.expr(&rhs, Expect::Ty(target_ty));
@@ -4056,7 +4095,10 @@ impl<'a> BodyCk<'a> {
             return None;
         }
         match bin {
-            None => Some(Stmt::Assign { target, value }),
+            None => {
+                self.hold_assigned(target, value);
+                Some(Stmt::Assign { target, value })
+            }
             Some(op_kind) => {
                 let ty = self.binary_result(op_kind, op.text(), target, value, op.text_range());
                 if op_kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
@@ -4070,6 +4112,15 @@ impl<'a> BodyCk<'a> {
                 }
                 if let Some(kept) = self.kept_compound(target, op_kind, value, op.text_range()) {
                     return Some(kept);
+                }
+                // `p += 1` is `p = p + 1`, whose value is checked first.
+                if self.assigned_cond(target).is_some()
+                    && let Some(read) = self.reread(target)
+                {
+                    let range = self.range(target).cover(self.range(value));
+                    let sum = self.alloc(ExprKind::Binary(op_kind, read, value), target_ty, range);
+                    self.hold_assigned(target, sum);
+                    return Some(Stmt::Assign { target, value: sum });
                 }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }
@@ -6038,8 +6089,12 @@ impl<'a> BodyCk<'a> {
                 (i, self.alloc(ExprKind::Local(*l), t, range))
             })
             .collect();
+        let given = args.iter().zip(&locals).map(|(a, l)| Some((*l, a.1))).collect();
         let call = ExprKind::Call { func: f, receiver: None, args, defaults: Vec::new(), targs: Vec::new() };
-        let body = self.alloc(call, ret, range);
+        let mut body = self.alloc(call, ret, range);
+        if self.has_clause(f, false) {
+            body = self.checked_entry(f, given, body);
+        }
         let frame = self.lambdas.pop().unwrap();
         self.scopes.pop();
         let ty = self.cx.hir.fn_(params.iter().map(|(_, t)| *t).collect(), ret);
@@ -6091,15 +6146,15 @@ impl<'a> BodyCk<'a> {
                     );
                     return self.error_expr(range);
                 }
-                if self.has_clause(f, false) {
-                    self.error_help(
-                        range,
-                        format!("`{name}` has a `requires`, which a call through a function value does not check yet"),
-                        format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
-                    );
-                    return self.error_expr(range);
-                }
                 if let Some(e) = self.c_callback(f, expect, range) {
+                    if self.has_clause(f, false) {
+                        self.error_help(
+                            range,
+                            format!("`{name}` has a `requires`, which nothing checks when C calls it"),
+                            "leave the clause out, and test the values in the body",
+                        );
+                        return self.error_expr(range);
+                    }
                     return e;
                 }
                 self.function_value(f, &name, range)
@@ -7258,6 +7313,9 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         };
         let e = self.alloc(ExprKind::Try(value), ty, range);
+        if self.lambdas.is_empty() && self.has_clause(self.func, true) {
+            self.tries.insert(e);
+        }
         if let Some(exits) = self.exits.as_mut() {
             exits.push(e);
         }
@@ -7419,7 +7477,13 @@ impl<'a> BodyCk<'a> {
                 if ret != Ty::Unit && ret != Ty::Error {
                     self.error(range, format!("this function returns `{}`; give `return` a value", self.show(ret)));
                 }
-                None
+                if ret == Ty::Unit && self.lambdas.is_empty() && self.has_clause(self.func, true) {
+                    let unit = self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
+                    self.hold_result(unit);
+                    Some(unit)
+                } else {
+                    None
+                }
             }
         };
         let e = self.alloc(ExprKind::Return(value), Ty::Never, range);

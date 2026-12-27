@@ -31,7 +31,7 @@ impl Flow<'_, '_> {
 
     /// Whether what is known of a value of this type is its count.
     pub(super) fn has_count(&self, ty: Ty) -> bool {
-        ty == Ty::Str || self.is_list(ty)
+        ty == Ty::Str || self.is_counted(ty)
     }
 
     /// The constant `x`, of the type `t`.
@@ -42,7 +42,7 @@ impl Flow<'_, '_> {
 
     /// The float `key` is.
     pub(super) fn float_place(&mut self, key: Key, t: FloatTy) -> Linear {
-        if !matches!(key, Key::Value(_))
+        if !matches!(key, Key::Value(_) | Key::Old(..))
             && let Some(at) = self.places.iter().position(|p| p.key == key)
         {
             return Linear::place(at);

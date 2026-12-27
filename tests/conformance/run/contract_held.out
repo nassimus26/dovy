@@ -1,0 +1,7 @@
+while fails: this is not a `Positive`, which meets `it > 0`: it is -1
+for fails: this is not a `Positive`, which meets `it > 0`: it is -7
+good gives 3
+checking 0
+check fails: `check` ensures `n > 0`: n is 0
+return fails: `returns` ensures `n > 0`: n is 0
+early fails: `early` ensures `n > 0`: n is 0

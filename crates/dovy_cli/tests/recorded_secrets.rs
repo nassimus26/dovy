@@ -135,3 +135,185 @@ fn a_recording_holds_no_hidden_setting() {
     assert!(text(&absent.stderr).contains("`--secrets absent`: no such file"), "{}", text(&absent.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const PARTS: &str = r#"import config
+
+@Derive(Config)
+@ConfigRoot("server")
+value Server(port: Int = 80)
+
+value Login(user: String, password: String)
+
+value Wrapped(@Hidden text: String)
+
+@Derive(Config)
+@ConfigRoot("db")
+value Database(@Hidden password: String, @Hidden login: Login, @Hidden keys: Map<String, String>, wrapped: Wrapped)
+
+@Derive(Config)
+value Pin(@Hidden pin: Int)
+
+fun main() {
+    print(config.load<Server>())
+    print(config.load<Database>().ok() != null)
+    print(config.explain<Database>().ok() ?? "refused")
+    print(config.load<Pin>())
+}
+"#;
+
+/// A type with no hidden setting reads the same sources first; a hidden
+/// group, map or wrapped value hides what is in it; an error shows no
+/// hidden value.
+#[test]
+fn a_hidden_setting_is_hidden_whatever_holds_it() {
+    let dir = std::env::temp_dir().join(format!("dovy-secret-parts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(dir.join("t.dovy"), PARTS).unwrap();
+    std::fs::write(
+        dir.join("config/app.toml"),
+        "[db]\nwrapped = \"${env:FOUR}\"\n[db.login]\nuser = \"ana\"\npassword = \"${env:TWO}\"\n[db.keys]\na = \"${env:THREE}\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join(".env"), "APP_DB_PASSWORD=secret-one\n").unwrap();
+    let env = [
+        ("DOVY_PROFILE", "dev"),
+        ("TWO", "secret-two"),
+        ("THREE", "secret-three"),
+        ("FOUR", "secret-four"),
+        ("APP_PIN", "secret-five"),
+    ];
+    for mode in
+        [&["run", "--record", "t.dovytrace", "t.dovy"][..], &["run", "--release", "--record", "t.dovytrace", "t.dovy"]]
+    {
+        let run = dovy(&dir, mode, &env);
+        let (out, err) = (text(&run.stdout), text(&run.stderr));
+        assert!(run.status.success(), "{err}");
+        assert!(out.contains("Ok(Server(port=80))\ntrue\n"), "{out}");
+        assert!(out.contains("db.login.password = ****") && out.contains("db.wrapped = ****"), "{out}");
+        assert!(out.contains("Err(env APP_PIN: the value is not a whole number)"), "{out}");
+        let bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
+        for s in ["secret-one", "secret-two", "secret-three", "secret-four", "secret-five"] {
+            assert!(!out.contains(s), "the program shows `{s}`: {out}");
+            assert!(!bytes.windows(s.len()).any(|w| w == s.as_bytes()), "the recording holds `{s}`");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const HELD: &str = r#"import config
+
+value Pool(url: String, @Hidden password: String)
+
+value Tree(name: String, kids: List<Tree> = [])
+
+enum Store {
+    Local
+    Remote(host: String, at: Pool)
+}
+
+value Login(user: String, password: String)
+
+@Derive(Config)
+value Settings(
+    @Hidden token: String,
+    @Hidden login: Login,
+    pools: Map<String, Pool>,
+    all: List<Pool>,
+    url: String,
+    both: String,
+    tree: Tree,
+    store: Store = Store.Local,
+)
+
+@Derive(Config)
+@ConfigRoot("bad")
+value Bad(@Hidden key: String)
+
+fun main() {
+    match config.load<Settings>() {
+        Ok(s) -> print("${s.url.byteCount} ${s.both.byteCount} ${s.pools["main"]?.password?.byteCount ?? 0}")
+        Err(e) -> print(e)
+    }
+    print(config.explain<Settings>().ok() ?? "refused")
+    print(config.load<Bad>())
+}
+"#;
+
+const HELD_CONFIG: &str = r#"url = "http://me:${token}@host"
+token = "${env:TOKEN}"
+both = "x-${env:TOKEN}"
+all = [{ url = "a", password = "${env:LISTED}" }]
+
+[login]
+user = "ana"
+password = "in the file"
+
+[pools.main]
+url = "b"
+password = "${env:MAPPED}"
+
+[tree]
+name = "root"
+kids = [{ name = "k", kids = [{ name = "kk" }] }]
+"#;
+
+const HELD_BY_A_VARIANT: &str = r#"[store.Remote]
+host = "h"
+at = { url = "c", password = "${env:STORED}" }
+"#;
+
+/// The hidden fields of values held in a map, a list or a variant, and the
+/// settings made of a hidden one, are hidden, and nothing else is; the
+/// error of a placeholder quotes no hidden value.
+#[test]
+fn what_holds_or_repeats_a_hidden_setting_is_masked() {
+    let dir = std::env::temp_dir().join(format!("dovy-secret-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("dovy.toml"), "[package]\nname = \"held\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(dir.join("src/main.dovy"), HELD).unwrap();
+    std::fs::write(dir.join("config/app.toml"), HELD_CONFIG).unwrap();
+    std::fs::write(dir.join("more.toml"), HELD_BY_A_VARIANT).unwrap();
+    let env = [
+        ("DOVY_CONFIG", "more.toml"),
+        ("TOKEN", "secret-token"),
+        ("LISTED", "secret-listed"),
+        ("MAPPED", "secret-mapped"),
+        ("STORED", "secret-stored"),
+        ("APP_BAD_KEY", "secret-start${secret-end}"),
+    ];
+    for release in [false, true] {
+        let mut words = vec!["run", "--record", "t.dovytrace"];
+        if release {
+            words.push("--release");
+        }
+        let run = dovy(&dir, &words, &env);
+        let (out, err) = (text(&run.stdout), text(&run.stderr));
+        assert!(run.status.success(), "{err}");
+        for line in [
+            "27 14 13",
+            r#"pools = {"main":{"url":"b","password":"****"}}  (config/app.toml)"#,
+            r#"all = [{"url":"a","password":"****"}]  (config/app.toml)"#,
+            "login.password = ****  (config/app.toml)",
+            "url = ****  (config/app.toml)",
+            "both = ****  (config/app.toml)",
+            r#"tree.kids = [{"name":"k","kids":[{"name":"kk","kids":[]}]}]  (config/app.toml)"#,
+            r#"store = {"Remote":{"host":"h","at":{"url":"c","password":"****"}}}  (more.toml)"#,
+            "Err(bad.key: a `${...}` in the value cannot be resolved (from env APP_BAD_KEY))",
+        ] {
+            assert!(out.lines().any(|l| l == line), "no line `{line}` in\n{out}\n{err}");
+        }
+        let bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
+        for s in ["secret-token", "secret-listed", "secret-mapped", "secret-stored", "secret-start", "secret-end"] {
+            assert!(!out.contains(s), "the program shows `{s}`: {out}");
+            assert!(!bytes.windows(s.len()).any(|w| w == s.as_bytes()), "the recording holds `{s}`");
+        }
+    }
+    // A secret of a hidden group written in the file.
+    let check = dovy(&dir, &["check"], &[]);
+    let said = text(&check.stdout) + &text(&check.stderr);
+    assert!(said.contains("`login.password` is a secret (`@Hidden`), written here in plain text"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

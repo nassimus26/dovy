@@ -207,6 +207,11 @@ pub extern "C" fn dovy_rt_weak_load(b: W) -> W {
     b
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_weak_peek(b: W) -> W {
+    if b == 0 || head(b).count & STRONG == 0 { 0 } else { b }
+}
+
 /// The block of a string's bytes: none for an empty or an inline one.
 fn str_block(word: W) -> W {
     if word == 0 || word & 1 != 0 { 0 } else { word - 16 }

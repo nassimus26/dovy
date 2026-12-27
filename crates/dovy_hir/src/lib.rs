@@ -37,6 +37,7 @@ pub mod embed;
 mod exhaust;
 pub mod facts;
 pub mod facts_report;
+mod finished;
 pub mod foreign;
 mod formats;
 pub mod fused;
@@ -444,6 +445,9 @@ pub struct Hir {
     pub virtuals: std::collections::HashSet<FuncId>,
     /// Each `override` of a superclass member, and the member it replaces.
     pub overrides: std::collections::HashMap<FuncId, FuncId>,
+    /// What each private function was found to say of its result, place 0,
+    /// and of its parameters, from place 1 (32.6).
+    pub(crate) inferred: std::collections::HashMap<FuncId, check::prove::Form>,
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
@@ -493,6 +497,10 @@ pub struct Hir {
     /// Methods marked `@ParksLocked`: they may park holding their object's
     /// lock, by the author's choice (chapter 11.6).
     pub parks_locked: Vec<FuncId>,
+    /// Methods made by the compiler that only call the object's own methods
+    /// (`__dynCall`, chapter 2.15): each of those takes the lock, so these
+    /// hold none, while they convert the arguments and the result.
+    pub unlocked: std::collections::HashSet<FuncId>,
     /// The functions held to `@NoCopy` (chapter 33.1): a call makes their
     /// `inout` arguments held once before it.
     pub no_copy: std::collections::HashSet<FuncId>,
@@ -2546,6 +2554,7 @@ fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+        cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
     }
@@ -2759,6 +2768,7 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     annotations::must_use(&cx.hir, diags);
     annotations::experimental(cx, diags);
     consume::check(&cx.hir, diags);
+    finished::check(&cx.hir, all, diags);
     requires::check(cx, diags);
     kernel::check_backends(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
@@ -2827,6 +2837,7 @@ pub(crate) fn check_parses(
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+        cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
     }

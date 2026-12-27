@@ -681,6 +681,9 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         if coverage {
             env["DOVY_COVERAGE_OUT"] = keysOf(turn)
         }
+        if through.isEmpty {
+            env[QUIT_ENDS] = "1"
+        }
         env[TESTS_DONE] = done
         match os.start(runs, argv, dir = root, env = env, stdin = os.Stdio.Null, stdout = os.Stdio.Pipe, stderr = os.Stdio.Inherit) {
             Ok(p)  -> Ok(p)

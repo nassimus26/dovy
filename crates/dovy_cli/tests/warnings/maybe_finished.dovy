@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lint `maybe-finished` (33.2).
+class Doc(pub name: String) : Closeable {
+    @Live
+    pub fun note(n: Int) {
+        print("$name $n")
+    }
+
+    @Live
+    @Consumes
+    pub fun send() {
+        print("sent $name")
+    }
+
+    pub fun close() {}
+}
+
+fun branch(doc: Doc, flag: Bool) {
+    if flag {
+        doc.close()
+    }
+    doc.note(1)
+}
+
+fun loop(doc: Doc) {
+    for i in 0..<3 {
+        doc.note(i)
+        doc.close()
+    }
+}
+
+fun turned(doc: Doc, flag: Bool) {
+    for i in 0..<3 {
+        doc.note(i)
+        if flag {
+            doc.send()
+            continue
+        }
+        print(i)
+    }
+    doc.note(4)
+}
+
+fun renewedInLoop() {
+    var doc = Doc("a")
+    doc.close()
+    while true {
+        doc.note(5)
+        doc = Doc("b")
+    }
+}
+
+fun nullable(doc: Doc?) {
+    for i in 0..<2 {
+        doc?.send()
+    }
+}
+
+fun either(doc: Doc, flag: Bool) {
+    if flag and shut({ -> doc.close() }) {
+        print("closed")
+    }
+    doc.note(6)
+}
+
+@Suppress("maybe-finished")
+fun silenced(doc: Doc, flag: Bool) {
+    if flag {
+        doc.close()
+    }
+    doc.note(7)
+}
+
+fun main() {
+    branch(Doc("x"), true)
+}
+
+fun shut(f: () -> Unit): Bool {
+    f()
+    return true
+}

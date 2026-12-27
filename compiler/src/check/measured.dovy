@@ -10,7 +10,7 @@
 // written in Rust.
 
 import types.{Type, F32, F64, STR, TypeKind}
-import hir.{Exact, Form, Ineq, Linear, OF_FLOAT, constantSum, exact, ofRank, rankOf, roundTo, saidOf, saidWith, small}
+import hir.{Form, Ineq, Linear, OF_FLOAT, constantSum, exact, ofRank, rankOf, roundTo, saidOf, saidWith, small}
 
 // Whether facts are kept of the floats of this type.
 internal fun isKeptFloat(t: Type): Bool = t.kind == TypeKind.Float and (t.id == F64 or t.id == F32)

@@ -290,7 +290,8 @@ fn condition(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
 /// The type written `ty` as a clause compares it: what it is made of, and
 /// the conditions on the way there.
 fn whole(of: &Surface, path: &str, name: &str, ty: &str) -> Whole {
-    let mut out = Whole { name: name.into(), base: ty.into(), conds: Vec::new() };
+    let (inout, ty) = ty.strip_prefix("inout ").map_or((false, ty), |ty| (true, ty));
+    let mut out = Whole { name: name.into(), base: ty.into(), conds: Vec::new(), inout };
     let package = path.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
     for _ in 0..20 {
         let head = out.base.split(" <").next().unwrap_or_default().to_string();
@@ -333,6 +334,7 @@ fn contracts(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
             new: now,
             assumed: if ensures { was.fun.requires.clone() } else { Vec::new() },
             params: was.fun.params.iter().map(|(n, t)| whole(old, path, n, t)).collect(),
+            ensures,
             result: ensures.then(|| whole(new, path, "result", &is.fun.ret)),
         };
         let at = |found: &[(String, String)]| {
@@ -418,6 +420,9 @@ pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
             let found: Option<Vec<Change>> =
                 gone.chain(come).map(|(x, added)| annotated(old, new, path, rest, x, added)).collect();
             out.extend(found.unwrap_or_else(|| vec![changed()]));
+            if is.required && !was.required {
+                out.push(change(Breaking, path, "no longer has a body", "what implements the trait must now have it"));
+            }
             out.extend(contracts(old, new, path, was, is));
         }
     }
@@ -870,6 +875,11 @@ mod tests {
                 "compatible json/f: added",
             ]
         );
+        // A body gone from a trait's member, and one it gains.
+        let with = "pub trait T {\n    fun a(): Int = 4\n    fun b(): Int\n}\n";
+        let without = "pub trait T {\n    fun a(): Int\n    fun b(): Int = 4\n}\n";
+        assert_eq!(told(with, without), ["breaking json/T.a: no longer has a body"]);
+        assert_eq!(told(without, with), ["breaking json/T.b: no longer has a body"]);
         // An overload more, and one that changes.
         let one = "pub fun f(n: Int) {}\n";
         let two = "pub fun f(n: Int) {}\npub fun f(s: String) {}\n";

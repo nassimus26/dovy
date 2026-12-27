@@ -49,11 +49,13 @@ fun contractOf(tree: Tree, n: Int): Contract {
         if kind == Kind.PARAM_LIST {
             for p in tree.nodes(c) {
                 let parts = tree.nodes(p).filter { tree.kinds[it] != Kind.ANNOTATION }
-                let isPlain = tree.token(p, Kind.INOUT_KW) < 0 and tree.token(p, Kind.LAZY_KW) < 0
+                let isPlain = tree.token(p, Kind.LAZY_KW) < 0
                 if tree.kinds[p] == Kind.PARAM and parts.count > 1 and isPlain {
                     let ty = nodeWords(tree, parts[1]).join(" ")
                     let isMany = tree.token(p, Kind.DOT3) >= 0
-                    params.add((tree.textOf(parts[0]), if isMany then "List < $ty >" else ty))
+                    let whole = if isMany then "List < $ty >" else ty
+                    let isInout = tree.token(p, Kind.INOUT_KW) >= 0
+                    params.add((tree.textOf(parts[0]), if isInout then "inout $whole" else whole))
                 }
             }
         } else if kind == Kind.RET_TYPE and tree.firstNode(c) >= 0 {

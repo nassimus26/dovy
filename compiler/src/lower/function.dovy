@@ -869,6 +869,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if inHandler {
             saved = newLocal(MTy.Ptr)
             assign(localPlace(saved, MTy.Ptr), Rvalue.Use(Operand.Copy(exnPlace)))
+            // The cleanup of a failing block is not interrupted: a
+            // cancellation from outside waits until it returns (11.4).
+            shield(1)
         }
         let report = newBlock()
         let after = newBlock()
@@ -887,6 +890,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             push(Stmt.Call(null, rt(RuntimeFn.CloseFailed), [Operand.Copy(exnPlace)]))
         }
         termTo(Terminator.Goto(after), after)
+        if saved >= 0 {
+            shield(-1)
+        }
+    }
+
+    fun shield(by: Int) {
+        push(Stmt.Call(null, rt(RuntimeFn.Shield), [intOp(by, MTy.I64)]))
     }
 
     fun releaseVar(local: Int, t: Type) {
@@ -1463,7 +1473,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_IS_NULL {
             let vt = ty(x.a)
-            let v = expr(x.a)
+            let v = self.peek(x.a) ?? expr(x.a)
             if vt.kind == TypeKind.Null {
                 return Val.Op(intOp(if x.flag then 0 else 1, MTy.I8))
             }

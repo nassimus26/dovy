@@ -9,19 +9,28 @@
 // what a callee ensures as facts. It follows
 // crates/dovy_hir/src/check/contract.rs of the compiler written in Rust.
 
-import types.{Type, TypeKind, UNIT, BOOL, STR, INT, intBits, intSigned}
-import hir.{Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum}
+import types.{Type, TypeKind, UNIT, NEVER, BOOL, STR, INT, intBits, intSigned}
+import hir.{Clause, ClauseSaid, Comparing, Linear, exact, small, constantSum}
 
 // The clauses a call must meet, settled where its statement stands: for
 // each parameter the temporary that holds its argument, and the argument,
-// or -1.
+// or -1; `held` is the place given to an `inout` parameter, or -1.
 internal value Pledge(
     internal func: Int,
     internal start: Int,
     internal end: Int,
     internal locals: List<Int>,
     internal values: List<Int>,
+    internal held: List<Int>,
+    internal now: List<Int>,
 )
+
+// What an `inout` parameter, or its count, held on entry, kept in `local`.
+internal value OldRead(internal param: Int, internal count: Bool, internal local: Int)
+
+// What a clause names, read by a check: a local, or its count, and what
+// divides it.
+value NamedRead(local: Int, count: Bool, by: Int = 0, isRest: Bool = false)
 
 fun comparisonOp(op: Comparing): Int = match op {
     Comparing.Less    -> B_LT
@@ -62,12 +71,24 @@ extend BodyCk {
             checkEnsured(value, tmp, clauses)
         }
         ends = [:]
+        for e in tries.toList().sorted() {
+            checkEarly(e, clauses)
+        }
+        tries = Set()
+        keepOlds()
     }
 
     // The arguments of a call of `f`, which has a `requires`: each is
     // computed into a temporary, those left out too, and the statement
     // that checks the clauses comes after them.
-    internal fun pledge(f: Int, receiver: Int, written: Written, inf: Infer, start: Int, end: Int): Written {
+    internal fun pledge(
+        f: Int,
+        receiver: Int,
+        written: Written,
+        inf: Infer,
+        start: Int,
+        end: Int,
+    ): Written {
         pledgedCalls.add((f, start, end))
         if receiver >= 0 {
             holdReceiver(f, receiver)
@@ -88,9 +109,23 @@ extend BodyCk {
         }
         var locals = params.map { _ -> -1 }
         var values = params.map { _ -> -1 }
+        var held = params.map { _ -> -1 }
+        // What an `inout` place holds, or its count, where a clause names
+        // it: made with the call, among the variables of the lambda the
+        // call stands in.
+        var now = params.map { _ -> -1 }
+        let clauses = clausesOf(f, false)
         for k in 0..<items.count {
             let i = places[k]
             if params[i].isInout {
+                held[i] = items[k]
+                for c in clauses {
+                    for n in c.named {
+                        if n.param == i and now[i] < 0 {
+                            now[i] = temp(if n.count then INT else ty(items[k]))
+                        }
+                    }
+                }
                 continue
             }
             let t = ty(items[k])
@@ -105,42 +140,200 @@ extend BodyCk {
         alloc(E_BLOCK, UNIT, start, end)
         let at = body.exprs.count - 1
         inoutPre.add(exprStmt(at))
-        pledges[at] = Pledge(f, start, end, locals, values)
+        pledges[at] = Pledge(f, start, end, locals, values, held, now)
         return Written(items, places)
+    }
+
+    // `call`, of a function with a `requires` that is used as a value: the
+    // clauses are checked first, on the parameters of its lambda.
+    internal fun checkedEntry(f: Int, locals: List<Int>, args: List<Int>, call: Int): Int {
+        let x = body.exprs[call]
+        pledgedCalls.add((f, x.start, x.end))
+        alloc(E_BLOCK, UNIT, x.start, x.end)
+        let at = body.exprs.count - 1
+        let none = args.map { _ -> -1 }
+        pledges[at] = Pledge(f, x.start, x.end, locals, args, none, none)
+        let whole = alloc(E_BLOCK, x.ty, x.start, x.end)
+        whole.stmts = [exprStmt(at)]
+        whole.a = call
+        return body.exprs.count - 1
     }
 
     // Checks the clauses at `at`, the statement before the call.
     internal fun checkPledge(at: Int, clauses: List<Clause>, p: Pledge) {
         let x = body.exprs[at]
         var stmts: List<Stmt> = []
+        var kept: List<Int> = []
         for c in clauses {
-            stmts.add(clauseCheck(p.func, c, p.locals, -1, x.start, x.end) ?? continue)
+            var reads: List<NamedRead> = []
+            for n in c.named {
+                if n.param < 0 {
+                    continue
+                }
+                if p.locals[n.param] >= 0 {
+                    reads.add(NamedRead(p.locals[n.param], n.count))
+                } else if p.held[n.param] >= 0 {
+                    // An `inout` parameter begins with what its place holds.
+                    let local = p.now[n.param]
+                    if not kept.contains(local) {
+                        let place = copiedPlace(p.held[n.param])
+                        let read =
+                            if n.count then memberOf(
+                                place,
+                                countName(body.exprs[place].ty),
+                                x.start,
+                                x.start,
+                                x.end,
+                            ) else place
+                        stmts.add(Stmt(S_LET, local, read, -1))
+                        kept.add(local)
+                    }
+                    reads.add(NamedRead(local, false))
+                }
+            }
+            stmts.add(clauseCheck(p.func, c, reads, x.start, x.end) ?? continue)
         }
         body.exprs[at].stmts = stmts
     }
 
+    // The place `e` read again: a variable, or a field reached from one.
+    fun copiedPlace(e: Int): Int {
+        let x = body.exprs[e]
+        let isPart =
+            x.kind == E_FIELD or x.kind == E_NON_NULL or x.kind == E_DOWNCAST or x.kind == E_UPCAST
+        let a = if isPart then copiedPlace(x.a) else x.a
+        let copy = alloc(x.kind, x.ty, x.start, x.end)
+        copy.a = a
+        copy.b = x.b
+        copy.target = x.target
+        return body.exprs.count - 1
+    }
+
+    // Where the function's word is said to be kept for `value`: at the `}`
+    // of a body that gives nothing.
+    internal fun endStart(value: Int): Int {
+        let x = body.exprs[value]
+        return if x.kind == E_BLOCK and x.a < 0 and x.end > x.start then x.end - 1 else x.start
+    }
+
+    // The checks of the function's clauses on its result, `tmp`, or -1.
+    fun ownChecks(clauses: List<Clause>, tmp: Int, start: Int, end: Int): List<Stmt> {
+        var out: List<Stmt> = []
+        for c in clauses {
+            var reads: List<NamedRead> = []
+            for n in c.named {
+                if n.param >= 0 and n.old {
+                    reads.add(NamedRead(oldLocal(n.param, n.count), false))
+                } else if n.param >= 0 {
+                    reads.add(NamedRead(ownParams()[n.param], n.count))
+                } else if tmp >= 0 {
+                    reads.add(NamedRead(tmp, n.count))
+                }
+            }
+            out.add(clauseCheck(func, c, reads, start, end) ?? continue)
+        }
+        return out
+    }
+
     // Checks the clauses of the function on its result, where `value` is
-    // computed, keeping its number.
+    // computed, keeping its number. `tmp` holds it, or is -1 for `()`.
     internal fun checkEnsured(value: Int, tmp: Int, clauses: List<Clause>) {
         let old = body.exprs[value]
-        let start = old.start
-        let end = old.end
-        var checks: List<Stmt> = []
-        for c in clauses {
-            checks.add(clauseCheck(func, c, ownParams(), tmp, start, end) ?? continue)
+        let start = endStart(value)
+        let checks = ownChecks(clauses, tmp, start, old.end)
+        let whole = Expr(E_BLOCK, old.ty, old.start, old.end)
+        if tmp >= 0 {
+            let tail = alloc(E_LOCAL, old.ty, start, old.end)
+            tail.a = tmp
+            whole.a = body.exprs.count - 1
         }
-        let tail = alloc(E_LOCAL, old.ty, start, end)
-        tail.a = tmp
-        let tailId = body.exprs.count - 1
-        let whole = Expr(E_BLOCK, old.ty, start, end)
-        whole.stmts = [Stmt(S_LET, tmp, body.exprs.count, -1)]
+        let next = body.exprs.count
+        whole.stmts = [if tmp >= 0 then Stmt(S_LET, tmp, next, -1) else exprStmt(next)]
         for s in checks {
             whole.stmts.add(s)
         }
-        whole.a = tailId
+        replaceWith(value, whole)
+    }
+
+    // `value` is now `whole`, and what it was has the next number.
+    fun replaceWith(value: Int, whole: Expr) {
+        let old = body.exprs[value]
         body.exprs[value] = whole
         body.exprs.add(old)
         moved(value, body.exprs.count - 1)
+    }
+
+    // Checks the clauses where the `?` at `e` ends the function: what it
+    // tests is computed first, and they are checked when it is an `Err` or
+    // null.
+    internal fun checkEarly(e: Int, clauses: List<Clause>) {
+        let x = body.exprs[e]
+        let value = x.a
+        let t = ty(value)
+        let local = temp(t)
+        let read = alloc(E_LOCAL, t, x.start, x.end)
+        read.a = local
+        let readId = body.exprs.count - 1
+        let isErr = types.adtOf(t) >= 0 and types.adtOf(t) == preludeAdt("Result")
+        let cond = alloc(if isErr then E_MATCHES else E_IS_NULL, BOOL, x.start, x.end)
+        cond.a = readId
+        let condId = body.exprs.count - 1
+        if isErr {
+            let p = self.allocPat(P_VARIANT, t, x.start, x.end)
+            p.a = types.adtOf(t)
+            p.b = 1
+            cond.b = body.pats.count - 1
+        }
+        let checks = ownChecks(clauses, -1, x.start, x.end)
+        let yes = alloc(E_BLOCK, UNIT, x.start, x.end)
+        yes.stmts = checks
+        let yesId = body.exprs.count - 1
+        let test = alloc(E_IF, UNIT, x.start, x.end)
+        test.a = condId
+        test.b = yesId
+        let testId = body.exprs.count - 1
+        let again = alloc(E_LOCAL, t, x.start, x.end)
+        again.a = local
+        x.a = body.exprs.count - 1
+        let whole = Expr(E_BLOCK, x.ty, x.start, x.end)
+        whole.stmts = [Stmt(S_LET, local, value, -1), exprStmt(testId)]
+        whole.a = body.exprs.count
+        replaceWith(e, whole)
+    }
+
+    // The temporary that holds what the parameter `i` held on entry.
+    fun oldLocal(i: Int, count: Bool): Int {
+        for o in olds {
+            if o.param == i and o.count == count {
+                return o.local
+            }
+        }
+        let local = temp(if count then INT else body.locals[ownParams()[i]].ty)
+        olds.add(OldRead(i, count, local))
+        return local
+    }
+
+    // The body begins by keeping what its checks read on entry.
+    fun keepOlds() {
+        let root = body.root
+        if root < 0 or olds.isEmpty {
+            return
+        }
+        let x = body.exprs[root]
+        var stmts: List<Stmt> = []
+        for o in olds {
+            let read = readNamed(NamedRead(ownParams()[o.param], o.count), x.start, x.end)
+            stmts.add(Stmt(S_LET, o.local, read, -1))
+        }
+        olds = []
+        let gives = x.ty != UNIT and x.ty != NEVER
+        if not gives {
+            stmts.add(exprStmt(root))
+        }
+        let whole = alloc(E_BLOCK, x.ty, x.start, x.end)
+        whole.stmts = stmts
+        whole.a = if gives then root else -1
+        body.root = body.exprs.count - 1
     }
 
     // The expression `from` is now `to`: a `super.m()` still runs the
@@ -161,7 +354,12 @@ extend BodyCk {
     // The clauses of a function expanded for its types are not checked.
     internal fun refuseReflective(f: Int, start: Int, end: Int) {
         if program.contracts[f] != null {
-            error(start, "`${program.funcs[f].name}` reads its types while compiling, and its `requires` or `ensures` is not checked yet", end, "leave the clauses out, and write `require(...)` in the body (32.16)")
+            error(
+                start,
+                "`${program.funcs[f].name}` reads its types while compiling, and its `requires` or `ensures` is not checked yet",
+                end,
+                "leave the clauses out, and write `require(...)` in the body (32.16)",
+            )
         }
     }
 
@@ -213,36 +411,40 @@ extend BodyCk {
         body.exprs[at] = read
     }
 
+    // What a clause names is read from `reads`:
     // `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
     fun clauseCheck(
         f: Int,
         c: Clause,
-        params: List<Int>,
-        result: Int,
+        reads: List<NamedRead>,
         start: Int,
         end: Int,
     ): Stmt? {
-        var reads: List<Int> = []
-        for n in c.named {
-            let local = if n.param < 0 then result else params[n.param]
-            if local < 0 {
-                return null
-            }
-            reads.add(local)
+        if reads.count != c.named.count {
+            return null
         }
-        let test = saidTest(c.said, c.named, reads, start, end)
+        var divided = reads
+        for k in 0..<reads.count {
+            let n = c.named[k]
+            divided[k] = NamedRead(reads[k].local, reads[k].count, n.by, n.isRest)
+        }
+        let test = saidTest(c.said, divided, start, end)
         let word = if c.ensures then "ensures" else "requires"
         var texts: List<String> = []
         var items: List<Int> = []
         var before = "`${shortName(f)}` $word `${c.text}`"
         for k in 0..<c.named.count {
+            // What is divided is shown, and not what the division gives.
+            if c.named[k].by > 0 {
+                continue
+            }
             before += if k == 0 then ": " else ", "
             before += "${c.named[k].name} is "
             texts.add(before)
             items.add(-1)
             before = ""
             texts.add("")
-            items.add(readNamed(reads[k], c.named[k].count, start, end))
+            items.add(readNamed(reads[k], start, end))
         }
         if before != "" {
             texts.add(before)
@@ -263,34 +465,46 @@ extend BodyCk {
         return parts[parts.count - 1]
     }
 
-    fun readNamed(local: Int, count: Bool, start: Int, end: Int): Int {
-        let read = alloc(E_LOCAL, body.locals[local].ty, start, end)
-        read.a = local
-        let id = body.exprs.count - 1
-        return if count then memberOf(id, countName(body.locals[local].ty), start, start, end) else id
+    fun readNamed(n: NamedRead, start: Int, end: Int): Int {
+        let own = body.locals[n.local].ty
+        let read = alloc(E_LOCAL, own, start, end)
+        read.a = n.local
+        var id = body.exprs.count - 1
+        if n.count {
+            id = memberOf(id, countName(own), start, start, end)
+        }
+        if n.by == 0 {
+            return id
+        }
+        let t = if n.count then INT else own
+        let by = clauseNumber(n.by, t, start, end)
+        let part = alloc(E_BINARY, t, start, end)
+        part.c = if n.isRest then B_REM else B_DIV
+        part.a = id
+        part.b = by
+        return body.exprs.count - 1
     }
 
     fun saidTest(
         said: ClauseSaid,
-        named: List<ClauseName>,
-        reads: List<Int>,
+        reads: List<NamedRead>,
         start: Int,
         end: Int,
     ): Int =
         match said {
-            ClauseSaid.All(a, b)         -> bothTests(0, a, b, named, reads, start, end)
-            ClauseSaid.Any(a, b)         -> bothTests(1, a, b, named, reads, start, end)
+            ClauseSaid.All(a, b)         -> bothTests(0, a, b, reads, start, end)
+            ClauseSaid.Any(a, b)         -> bothTests(1, a, b, reads, start, end)
             ClauseSaid.Not(a)            -> {
-                let test = saidTest(a, named, reads, start, end)
+                let test = saidTest(a, reads, start, end)
                 let no = alloc(E_UNARY, BOOL, start, end)
                 no.b = U_NOT
                 no.a = test
                 body.exprs.count - 1
             }
-            ClauseSaid.Compare(op, a, b) -> compareSums(op, a, b, named, reads, start, end)
+            ClauseSaid.Compare(op, a, b) -> compareSums(op, a, b, reads, start, end)
             ClauseSaid.Bound(op, at, than) -> {
-                let read = readNamed(reads[at], false, start, end)
-                let lit = alloc(E_LIT, body.locals[reads[at]].ty, start, end)
+                let read = readNamed(reads[at], start, end)
+                let lit = alloc(E_LIT, body.locals[reads[at].local].ty, start, end)
                 lit.lit = Lit(L_FLOAT, 0, "$than")
                 comparedBy(op, read, body.exprs.count - 1, start, end)
             }
@@ -300,13 +514,12 @@ extend BodyCk {
         logic: Int,
         a: ClauseSaid,
         b: ClauseSaid,
-        named: List<ClauseName>,
-        reads: List<Int>,
+        reads: List<NamedRead>,
         start: Int,
         end: Int,
     ): Int {
-        let first = saidTest(a, named, reads, start, end)
-        let second = saidTest(b, named, reads, start, end)
+        let first = saidTest(a, reads, start, end)
+        let second = saidTest(b, reads, start, end)
         let both = alloc(E_LOGIC, BOOL, start, end)
         both.c = logic
         both.a = first
@@ -338,12 +551,11 @@ extend BodyCk {
         op: Comparing,
         a: Linear,
         b: Linear,
-        named: List<ClauseName>,
-        reads: List<Int>,
+        reads: List<NamedRead>,
         start: Int,
         end: Int,
     ): Int {
-        let typeAt = { p: Int -> if named[p].count then INT else body.locals[reads[p]].ty }
+        let typeAt = { p: Int -> if reads[p].count then INT else body.locals[reads[p].local].ty }
         if isPlain(a) and isPlain(b) {
             let t =
                 if not a.isConstant() then typeAt(a.places[0]) else if not b.isConstant() then typeAt(b.places[0]) else INT
@@ -352,12 +564,7 @@ extend BodyCk {
             }
             if t.kind == TypeKind.Int and fits(a) and fits(b) {
                 let sides = [a, b].map { s ->
-                    if s.isConstant() then clauseNumber(small(s.k) ?? 0, t, start, end) else readNamed(
-                        reads[s.places[0]],
-                        named[s.places[0]].count,
-                        start,
-                        end,
-                    )
+                    if s.isConstant() then clauseNumber(small(s.k) ?? 0, t, start, end) else readNamed(reads[s.places[0]], start, end)
                 }
                 return comparedBy(op, sides[0], sides[1], start, end)
             }
@@ -367,7 +574,7 @@ extend BodyCk {
         var sum = exactCall("__exact", [clauseNumber(small(diff.k) ?? 0, INT, start, end)], start, end)
         for i in 0..<diff.places.count {
             let p = diff.places[i]
-            let read = readNamed(reads[p], named[p].count, start, end)
+            let read = readNamed(reads[p], start, end)
             let unsigned = isUnsigned64(typeAt(p))
             var value = read
             if not unsigned and typeAt(p) != INT {

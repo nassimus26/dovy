@@ -32,6 +32,8 @@ pub struct Whole {
     pub base: String,
     /// The conditions of its type, as written.
     pub conds: Vec<String>,
+    /// An `inout` parameter, which can end with another value.
+    pub inout: bool,
 }
 
 /// What is asked: the old clauses and the new ones, of one kind, and what
@@ -43,6 +45,8 @@ pub struct Question {
     /// The old `requires`, when the clauses are `ensures`.
     pub assumed: Vec<String>,
     pub params: Vec<Whole>,
+    /// The clauses are `ensures`.
+    pub ensures: bool,
     /// The result, when the clauses may name it.
     pub result: Option<Whole>,
 }
@@ -131,13 +135,17 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     let hir = Hir::default();
     // A parameter of another type is left out: a clause that names it is
     // one that cannot be read.
-    let known: Vec<(&Whole, Param)> = q.params.iter().filter_map(|w| Some((w, param(&w.name, &w.base)?))).collect();
+    let known: Vec<(&Whole, Param)> =
+        q.params.iter().filter_map(|w| Some((w, Param { inout: w.inout, ..param(&w.name, &w.base)? }))).collect();
     let params: Vec<Param> = known.iter().map(|k| k.1.clone()).collect();
     let result = q.result.as_ref().and_then(|w| type_of(&w.base));
-    let mut r = Reader { hir: &hir, list: Some(LIST), params: &params, result, named: Vec::new() };
-    let mut all = |texts: &[String]| texts.iter().map(|t| read(&mut r, t)).collect::<Option<Vec<Said>>>();
+    let mut r = Reader::new(&hir, Some(LIST), &params, result, q.ensures);
+    let all = |r: &mut Reader, texts: &[String]| texts.iter().map(|t| read(r, t)).collect::<Option<Vec<Said>>>();
     // The places are numbered in this order, whichever way is asked.
-    let (old, new, assumed) = (all(&q.old)?, all(&q.new)?, all(&q.assumed)?);
+    let (old, new) = (all(&mut r, &q.old)?, all(&mut r, &q.new)?);
+    // A `requires` is said of what an `inout` parameter held on entry.
+    r.entry = q.ensures;
+    let assumed = all(&mut r, &q.assumed)?;
     let named = r.named;
     let forms = |said: &[Said]| said.iter().map(|s| form_of(s, named.len())).collect::<Option<Vec<Form>>>();
     let (from, to) = if back { (forms(&new)?, forms(&old)?) } else { (forms(&old)?, forms(&new)?) };
@@ -150,14 +158,19 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     for (param_at, w) in wholes {
         for text in &w.conds {
             let it = [param("it", &w.base)?];
-            let mut r = Reader { hir: &hir, list: Some(LIST), params: &it, result: None, named: Vec::new() };
+            let mut r = Reader::new(&hir, Some(LIST), &it, None, false);
             let said = read(&mut r, text)?;
             let [of] = r.named.as_slice() else { return None };
-            let Some(p) = named.iter().position(|n| n.param == param_at && n.count == of.count) else { continue };
-            given.push(moved(form_of(&said, 1)?, p));
-            let mut own = Vec::new();
-            compared(&said, &mut own);
-            lines.extend(own.into_iter().map(|l| Linear { terms: l.terms.iter().map(|t| (p, t.1)).collect(), k: l.k }));
+            // A place that changes meets it on entry and at the end.
+            for (p, _) in
+                named.iter().enumerate().filter(|(_, n)| n.param == param_at && n.count == of.count && n.part.is_none())
+            {
+                given.push(moved(form_of(&said, 1)?, p));
+                let mut own = Vec::new();
+                compared(&said, &mut own);
+                let at = |l: Linear| Linear { terms: l.terms.iter().map(|t| (p, t.1)).collect(), k: l.k };
+                lines.extend(own.into_iter().map(at));
+            }
         }
     }
     let at_least = |p: usize, n: i128| Form::One(Ineq { terms: smallvec![(p, -1)], k: Exact::new(-n) });
@@ -177,6 +190,11 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     }
     if to.iter().all(|f| facts.prove(f).proved) {
         return Some(Answer::Implied);
+    }
+
+    // A quotient is not a number to choose.
+    if named.iter().any(|n| n.part.is_some()) {
+        return None;
     }
 
     // What each place may hold: the numbers it is compared with and their

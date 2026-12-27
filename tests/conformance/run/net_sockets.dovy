@@ -101,7 +101,10 @@ fun main(): Result<Unit, NetError> {
         Ok(_) -> print("unexpected connection")
         Err(e) -> print("refused: ${e.kind == NetErrorKind.ConnectionRefused}, transient: ${e.isTransient}")
     }
-    match server.accept() {
+    // The same listener under another name, which the compiler does not
+    // follow (33.2): the call fails when it runs.
+    let closed = server
+    match closed.accept() {
         Ok(_) -> print("unexpected accept")
         Err(e) -> print(e.kind)
     }

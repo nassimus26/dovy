@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>33. Costs, finished objects, recorded runs and compatibility · Dovy specification</title>
-<meta name="description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs, the check-then-act warning, dovy check --compatibility for si…">
+<meta name="description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), @Live, dovy check --costs, the check-then-act warning, dovy check --compatibility…">
 <link rel="canonical" href="https://dovy.cc/spec/33-costs-states-compatibility.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/33-costs-states-compatibility.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="33. Costs, finished objects, recorded runs and compatibility · Dovy specification">
-<meta property="og:description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs, the check-then-act warning, dovy check --compatibility for si…">
+<meta property="og:description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), @Live, dovy check --costs, the check-then-act warning, dovy check --compatibility…">
 <meta property="og:url" content="https://dovy.cc/spec/33-costs-states-compatibility.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "33. Costs, finished objects, recorded runs and compatibility",
-  "description": "Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs, the check-then-act warning, dovy check --compatibility for si…",
+  "description": "Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), @Live, dovy check --costs, the check-then-act warning, dovy check --compatibility…",
   "url": "https://dovy.cc/spec/33-costs-states-compatibility.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -133,10 +133,10 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>33. Costs, finished objects, recorded runs and compatibility</h1>
-<p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>dovy check --costs</code>, the <code>check-then-act</code> warning, <code>dovy check --compatibility</code> for signatures, annotations and waiting, and recorded runs work today; the rest is designed and not built yet.</p>
+<p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>@Live</code>, <code>dovy check --costs</code>, the <code>check-then-act</code> warning, <code>dovy check --compatibility</code> for signatures, annotations and waiting, and recorded runs work today; the rest is designed and not built yet.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
-<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, the lint <code>check-then-act</code> (33.3) and <code>dovy check --compatibility</code> (33.5), both built in both, and recorded runs (33.4), which are built in both compilers.</p>
+<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, <code>@Live</code> with the lint <code>maybe-finished</code> (33.2), the lint <code>check-then-act</code> (33.3) and <code>dovy check --compatibility</code> (33.5), all built in both, and recorded runs (33.4), which are built in both compilers.</p>
 <p>It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: <code>@NoCopy</code> (33.1) and <code>@Live</code> (33.2). No syntax is added.</p>
 </details>
 <div class="table"><table>
@@ -333,33 +333,40 @@ fun settle(tx: Tx): Result&lt;Unit&gt; {
 <ul>
 <li>Reading a field, comparing, or closing again stays allowed.</li>
 <li>If the object is closed on some paths only, you get a warning instead of an error.</li>
-<li>Code that uses the type has nothing to write.</li>
+<li>Code that uses the type has nothing to write. Files, sockets and HTTP streams of the standard library are marked already.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <p><a href="09-errors.html#97-deterministic-cleanup">9.7</a> promises that using an object after its <code>use</code> block is "a compile error where the compiler can see it and a failure otherwise". This section says where the compiler sees it.</p>
 <p>Most things remain correct on a closed object: reading what it holds, asking whether it failed, comparing it, removing it from a pool, calling <code>close()</code> or <code>finish()</code> again (9.7 defines both). So nothing is refused by default.</p>
 <p>The author of a type says which methods cannot work once the object is finished, with one annotation, and programs that use the type write nothing.</p>
-<p><strong><code>@Live</code></strong> is written on a method of a class that is <code>Closeable</code> or has a <code>@Consumes</code> method (<a href="10-memory.html#1014-types-that-must-be-consumed">10.14</a>), or on a trait method, where it binds every implementation. It is the author's declaration that the method needs a live object.</p>
+<p><strong><code>@Live</code></strong> is written on a method of a class that is <code>Closeable</code> or has a <code>@Consumes</code> method (<a href="10-memory.html#1014-types-that-must-be-consumed">10.14</a>), or on a trait method, where it binds every implementation. On an <code>open</code> method it binds every method that replaces it, and <code>@Consumes</code> binds in the same two ways.</p>
+<p>Written on anything else, where nothing could finish the object, it is an error. It is the author's declaration that the method needs a live object.</p>
 <p>The compiler trusts it and does not verify it: like <code>@Consumes</code>, it is a compile-time rule only, and what the method does at run time on a finished object is the type's own code, as today.</p>
-<p>So the error reports a call the author declared wrong, which for the standard library is a call that fails.</p>
+<p>So the error reports a call the author declared wrong, which for the standard library is a call that fails, or that gives something to read with which fails (<code>lines()</code> of a closed file).</p>
 <p><strong>When an object is finished.</strong> A <em>name</em> is a <code>let</code>, a parameter, or a <code>var</code> that no lambda changes; <code>self</code> is not one.</p>
-<p>The object a name holds becomes finished, until the name is assigned again or passed <code>inout</code> (the callee may have put another object there: after <code>file.close(); reopen(&amp;file)</code>, <code>file.readAll()</code> is accepted), after one of these, written as a statement through the name:</p>
+<p>The object a name holds becomes finished, until the name is assigned again or passed <code>inout</code> (the callee may have put another object there: after <code>file.close(); reopen(&amp;file)</code>, <code>file.readAll()</code> is accepted), after one of these, written through the name:</p>
 <ul>
 <li><code>name.close()</code>, the <code>close</code> of <code>Closeable</code> (9.7), not another method of that name;</li>
 <li>a call of a <code>@Consumes</code> method whose result is <code>Unit</code>;</li>
-<li>a call of a <code>@Consumes</code> method or of the <code>finish()</code> of <code>Finish</code> (9.7) whose result is a <code>Result</code>, followed directly by <code>?</code>, as a statement or inside a larger expression (<code>let n = name.commit()?</code>). Past the <code>?</code>, it succeeded.</li>
+<li>a call of a <code>@Consumes</code> method whose result is a <code>Result</code>, such as <code>finish()</code> of a file, followed directly by <code>?</code>, as a statement or inside a larger expression (<code>let n = name.commit()?</code>). Past the <code>?</code>, it succeeded.</li>
 </ul>
 <p>Nothing else finishes it: not <code>name?.close()</code>, not a <code>Result</code> that is matched or stored (the <code>Err</code> case is the program's to handle, as in <code>settle</code>), not a finish made by a callee, through another name or a field, by another fiber or inside a lambda.</p>
 <p>The body of a lambda starts with nothing finished, whatever was closed before it was written, since it may run at another time.</p>
 <p><strong>The error.</strong> Calling a <code>@Live</code> method through a name is a compile error where the object is finished on every path that arrives.</p>
 <p>Where it is finished on some paths only (<code>if flag { file.close() }</code>, or a <code>close()</code> in a loop's body seen from the top of the next turn), the lint <code>maybe-finished</code> warns. Every other use of a finished object is accepted.</p>
+<p><code>@Suppress("maybe-finished")</code> on the function or on its type silences the lint, like any lint (<a href="18-tooling.html#184-lints">18.4</a>).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: `readAll` needs a live `File`, and `file` was closed on line 4
+help: call `readAll` before that, or give `file` a new object
+
+warning: maybe-finished: `write` needs a live `File`, and `file` may have been closed on line 12</code></pre></div>
 <ul>
 <li>The error does not depend on who else holds the object: an object this function has closed is closed for everyone. That is why no ownership is needed.</li>
 <li>No run-time check is added or removed. A call that certainly breaks the declared need for a live object becomes a compile error.</li>
 <li>This is the per-function analysis <code>@MustConsume</code> already runs (10.14), reading the same calls.<details class="more"><summary>Read more</summary>
 <p><code>@MustConsume</code> reports an instance that is not consumed on a path; this reports a <code>@Live</code> call after it certainly was. <code>@Consumes</code> keeps its meaning: it discharges an obligation and does not by itself forbid anything afterwards.</p>
 </details></li>
-<li>The standard library marks the reading and writing methods of files, sockets, streams, transactions and responses. Until a type marks its methods, nothing changes for it.</li>
+<li>The standard library marks the methods that need an open object of files (<code>fs.File</code>), sockets (<code>net.TcpStream</code>, <code>TcpListener</code>, <code>UdpSocket</code>), TLS connections, WebSockets, event sources and streamed HTTP requests and responses. Until a type marks its methods, nothing changes for it.</li>
+<li>The programs that show it: <code>run/live.dovy</code>, <code>errors/live.dovy</code>, <code>errors/live_std.dovy</code>.</li>
 </ul>
 </details>
 <h2 id="333-a-test-and-an-action-in-two-steps">33.3 A test and an action in two steps</h2>
@@ -642,7 +649,7 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <tr><td><code>@NoFail</code>, <code>@NoAlloc</code>, <code>@NoSuspend</code>, <code>@NoCopy</code> on a <code>pub</code> function</td><td>Removing one is breaking.<details class="more"><summary>Read more</summary><ul><li>Adding one is compatible, with two exceptions that are breaking: on a trait method or an <code>open</code> method, whose implementations and overrides in other packages must now meet it; and <code>@NoCopy</code> on a function with an <code>inout</code> collection or string parameter, which moves a copy to its callers</li></ul></details></td></tr>
 <tr><td><code>@Live</code> on a method (33.2)</td><td>Adding it is breaking: a caller can now be refused. Removing it is compatible</td></tr>
 <tr><td><code>@MustConsume</code> on a type, <code>@Consumes</code> on a method</td><td>Adding <code>@MustConsume</code> is breaking.<details class="more"><summary>Read more</summary><ul><li>Removing <code>@Consumes</code> from a method of a <code>@MustConsume</code> type is breaking.</li><li>Adding <code>@Consumes</code> is breaking when the type has a <code>@Live</code> method, since a call after it can now be refused, and compatible otherwise.</li><li>Removing <code>@MustConsume</code> is compatible</li></ul></details></td></tr>
-<tr><td>A method added to a <code>pub</code> trait with no default body</td><td>Breaking: every implementation in another package stops compiling</td></tr>
+<tr><td>A method added to a <code>pub</code> trait with no default body, or one that loses its default body</td><td>Breaking: every implementation in another package that does not write it stops compiling</td></tr>
 <tr><td>A trait an <code>extend</code> block no longer implements for a type, or implements for fewer (<code>extend&lt;T&gt; List&lt;T&gt;: Show</code> becoming <code>extend&lt;T: Ord&gt; List&lt;T&gt;: Show</code>)</td><td>Breaking: a value used as that trait stops compiling. One newly implemented is compatible</td></tr>
 <tr><td>A case added to a <code>pub</code> enum</td><td>A <strong>note</strong>: a <code>match</code> in another package that names every case, with no <code>else</code>, stops compiling (<a href="08-control-flow.html#82-match">8.2</a>). It is not breaking, so that an enum can grow in a minor version, as it could before</td></tr>
 <tr><td>Any other declaration added</td><td>Compatible</td></tr>

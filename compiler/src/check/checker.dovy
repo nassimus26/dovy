@@ -10,7 +10,7 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32, SHARED, effectsOf}
-import hir.{closestName, reflects, resultHelp, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
+import hir.{Form, closestName, reflects, resultHelp, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_TRAIT_INIT, SOURCE_FIELD_SETTER}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
@@ -89,6 +89,19 @@ pub class Checker(pub cx: Collected) {
     pub var names: TypeNames = cx.program.names()
     internal var checked: List<Int> = []
     internal var retState: List<Int> = []
+    // What each private function was found to say of its result, place 0,
+    // and of its parameters, from place 1 (32.6).
+    internal var said: Map<Int, Form> = [:]
+    // The functions whose bodies are being checked, innermost last, and of
+    // each those whose word it read.
+    internal var running: List<Int> = []
+    internal var wordsRead: List<List<Int>> = []
+    // The functions that call themselves, by others or not, each with the
+    // first of its cycle to be checked: they say nothing of their results.
+    internal var cycles: Map<Int, Int> = [:]
+    // Those of them that do it by others, and what was read too deep: the
+    // next check reads them again.
+    internal var unsettled: Set<Int> = Set()
     pub var bodies: Map<Int, Body> = [:]
     // The ambient types each function requires of its callers, as the
     // checks of Dovy-UI infer them (30.11): the type's name and the
@@ -508,6 +521,15 @@ pub class Checker(pub cx: Collected) {
         return false
     }
 
+    internal fun isUnread(f: Int): Bool = checked[f] == NOT_STARTED
+
+    // The result type of `f` is known now, for the bodies read meanwhile.
+    internal fun hasResult(f: Int) {
+        if retState[f] == RET_INFERRING and program.funcs[f].ret.kind != TypeKind.Error {
+            retState[f] = RET_KNOWN
+        }
+    }
+
     pub fun retKnown(f: Int): Bool = retState[f] == RET_KNOWN
 
     pub fun error(file: Int, start: Int, message: String, end: Int = -1, help: String = "") {
@@ -519,9 +541,16 @@ pub class Checker(pub cx: Collected) {
     // Check the body of `f` now, if it has not been checked yet: called in
     // order, and early when another body needs the result it infers.
     pub fun ensure(f: Int) {
-        if checked[f] != NOT_STARTED {
-            return
+        if checked[f] == NOT_STARTED {
+            running.add(f)
+            wordsRead.add([])
+            self.checkBody(f)
+            _ = running.removeLast()
+            _ = wordsRead.removeLast()
         }
+    }
+
+    fun checkBody(f: Int) {
         // An `@AutoShard` function gets its twin and its new body first,
         // while it counts as being checked.
         checked[f] = RUNNING
@@ -629,7 +658,7 @@ pub class Checker(pub cx: Collected) {
             let key = bodyKey(cx, f)
             // Bodies that leave records outside themselves, or call what
             // the checker writes afresh each time, are checked each time.
-            var settled = key != null and body != null and ck.unported == "" and expansions[f] == null and program.funcs.count == funcsBefore and program.problems.count == problemsBefore and made.count == madeBefore and distributedStages.count == stagesBefore and remoteTasks == tasksBefore
+            var settled = key != null and body != null and ck.unported == "" and expansions[f] == null and program.funcs.count == funcsBefore and program.problems.count == problemsBefore and made.count == madeBefore and distributedStages.count == stagesBefore and remoteTasks == tasksBefore and not unsettled.contains(f)
             for g in reads {
                 if g != f and checked[g] != DONE and not self.genericOnly(g) {
                     settled = false
@@ -645,6 +674,7 @@ pub class Checker(pub cx: Collected) {
                 if settled and selfContained(cx, f, body, own) {
                     let c = Cached(key, declStartOf(cx, f), movedBody(body, 0))
                     c.exports = self.exportsOf(f)
+                    c.says = said[f]
                     c.reflective = reflective[f] ?? false
                     c.errors = own
                     c.idents = identsOf(cx, f)
@@ -656,6 +686,8 @@ pub class Checker(pub cx: Collected) {
                             c.readExports.add(self.exportsOf(g))
                         }
                     }
+                    c.words = wordsRead[wordsRead.count - 1]
+                    c.wordSays = c.words.map { g -> said[g] }
                     incr.produced[f] = c
                 }
             }
@@ -1037,9 +1069,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var met: List<Met> = []
     // The statements that check what a callee requires, and the values
     // that must meet what the function ensures (32.6), each with the
-    // temporary of its check.
+    // temporary of its check, or -1 for `()`.
     internal var pledges: Map<Int, Pledge> = [:]
     internal var ends: Map<Int, Int> = [:]
+    // The `?`s that may end the function, which has an `ensures`.
+    internal var tries: Set<Int> = Set()
+    // What a private function gives, of which its callers are told what is
+    // known (32.6).
+    internal var gives: Set<Int> = Set()
+    // What the checks of an `ensures` read of an `inout` parameter on
+    // entry.
+    internal var olds: List<OldRead> = []
     // The calls whose clauses are checked: the function, and where.
     internal var pledgedCalls: Set<(Int, Int, Int)> = Set()
     // The block about to be checked is the function's body: its last
@@ -1501,6 +1541,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if deferred.count > 0 {
             self.checkAssigned()
         }
+        ck.hasResult(func)
         self.settleAsks()
         var r = 0
         while r < inoutRoots.count {
@@ -1719,6 +1760,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             resultBlock = true
             body.root = block(blk, if r == UNIT then DISCARD else want(r))
             resultBlock = false
+            if r == UNIT {
+                self.holdResult(body.root)
+            }
             return
         }
         let e = tree.firstNode(fb)
@@ -2630,9 +2674,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let tn = ck.cx.writtenTypeOf(tree, node)
         let i = initializer(tree, node)
-        // `let p: Port = e`: a `let` that is given its value keeps the
+        // `let p: Port = e`: a variable that is given its value keeps the
         // condition of its type (32.2).
-        let held = tn >= 0 and not mutable and i >= 0
+        let held = tn >= 0 and i >= 0
         let declared: Type? = if tn >= 0 then resolve(tn, held) else null
         let cond = if held then ck.cx.condFound() else -1
         if i < 0 {
@@ -2895,6 +2939,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let call = self.operatorCall(o, readId, value, tree.starts[op], tree.ends[op])
             coerce(call, targetTy)
+            self.holdAssigned(target, call)
             return Stmt(S_ASSIGN, target, call, -1)
         }
         let value = expr(rhs, want(targetTy))
@@ -2902,6 +2947,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return null
         }
         if bin < 0 {
+            self.holdAssigned(target, value)
             return Stmt(S_ASSIGN, target, value, -1)
         }
         let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op], tree.ends[op])
@@ -2917,6 +2963,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let kept = self.keptCompound(target, bin, value, tree.starts[op], tree.ends[op])
         if kept != null {
             return kept
+        }
+        // `p += 1` is `p = p + 1`, whose value is checked first.
+        if self.assignedCond(target) >= 0 {
+            let readId = self.reread(target)
+            if readId >= 0 {
+                let sum = alloc(E_BINARY, targetTy, body.exprs[target].start, body.exprs[value].end)
+                sum.c = bin
+                sum.a = readId
+                sum.b = value
+                let sumId = body.exprs.count - 1
+                self.holdAssigned(target, sumId)
+                return Stmt(S_ASSIGN, target, sumId, -1)
+            }
         }
         return Stmt(S_COMPOUND, target, value, bin)
     }
@@ -4009,12 +4068,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 position += 1
             }
-            if self.hasClause(item.id, false) {
-                error(start, "`$name` has a `requires`, which a call through a function value does not check yet", end, "call it in a lambda: `{ ... -> $name(...) }`")
-                return errorExpr(start, end)
-            }
             let cb = self.cCallback(item.id, expect, start, end)
             if cb != -2 {
+                if self.hasClause(item.id, false) {
+                    error(start, "`$name` has a `requires`, which nothing checks when C calls it", end, "leave the clause out, and test the values in the body")
+                    return errorExpr(start, end)
+                }
                 return cb
             }
             return self.functionValue(item.id, name, start, end)
@@ -5131,6 +5190,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if r != UNIT and r.kind != TypeKind.Error {
             errorAt(node, "this function returns `${show(r)}`; give `return` a value")
         }
+        if value < 0 and r == UNIT and lambdaStarts.count == 0 and self.hasClause(func, true) {
+            mk(E_LIT, UNIT, node)
+            v = body.exprs.count - 1
+            self.holdResult(v)
+        }
         let e = mk(E_RETURN, NEVER, node)
         e.a = v
         let made = body.exprs.count - 1
@@ -5637,6 +5701,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let e = mk(E_TRY, t, node)
         e.a = value
         let made = body.exprs.count - 1
+        if lambdaStarts.count == 0 and self.hasClause(func, true) {
+            tries.add(made)
+        }
         if learning {
             exits.add(made)
         }
@@ -6047,7 +6114,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.a = f
         c.items = args
         c.places = places
-        let callId = body.exprs.count - 1
+        var callId = body.exprs.count - 1
+        if self.hasClause(f, false) {
+            callId = self.checkedEntry(f, locals, args, callId)
+        }
         lambdaStarts.removeLast()
         let captures = lambdaCaptures.removeLast() ?? []
         scopes.pop()

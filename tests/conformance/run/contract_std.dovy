@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the standard library ensures (32.6): the count of a collection after
+// an operation that changes it, and the result of `min`, `max` and `clamp`.
+// Each function here keeps its word with no check.
+type Byte = Int where 0 <= it and it <= 255
+type Percent = Int where 0 <= it and it <= 100
+
+fun byte(b: Byte): Int = b
+fun percent(p: Percent): Int = p
+
+fun grow(xs: inout List<Int>, more: List<Int>)
+    ensures xs.count == old(xs.count) + more.count + 2
+{
+    xs.addAll(more)
+    xs.insert(0, 7)
+    xs.include(8)
+    xs.sort()
+}
+
+fun twice(xs: inout List<Int>)
+    ensures xs.count == old(xs.count) + old(xs.count)
+{
+    let own = xs
+    xs.addAll(own)
+}
+
+fun shrink(xs: inout List<Int>)
+    ensures xs.count <= old(xs.count)
+    ensures old(xs.count) <= xs.count + 1
+{
+    xs.removeLast()
+}
+
+fun pop(xs: inout List<Int>)
+    requires xs.count > 2
+    ensures xs.count == old(xs.count) - 2
+{
+    xs.removeLast()
+    xs.removeAt(0)
+}
+
+fun evens(xs: inout List<Int>)
+    ensures xs.count <= old(xs.count)
+{
+    xs.removeWhere { it % 2 == 1 }
+}
+
+fun empty(xs: inout List<Int>)
+    ensures xs.count == 0
+{
+    xs.clear()
+}
+
+fun least(a: Int, b: Int): Int
+    ensures result <= a and result <= b
+    ensures result == a or result == b
+{
+    return min(a, b)
+}
+
+fun entries(names: List<String>): Int {
+    var seen: Map<String, Int> = [:]
+    var all = Set<String>()
+    if names.count < 2 {
+        return 0
+    }
+    seen[names[0]] = 1
+    seen[names[1]] = 2
+    all.add(names[0])
+    let most = percent(min(seen.count, 100))
+    seen.remove(names[0])
+    return most * 100 + seen.count * 10 + all.count
+}
+
+fun main() {
+    var xs = [3, 1]
+    grow(&xs, [5, 6])
+    print(xs)
+    twice(&xs)
+    print(xs.count)
+    shrink(&xs)
+    pop(&xs)
+    evens(&xs)
+    print(xs)
+    empty(&xs)
+    shrink(&xs)
+    print(xs.count)
+    print(least(4, -2))
+    for n in [-5, 40, 900] {
+        print(
+            "${byte(clamp(n, 0, 255))} ${percent(max(0, min(n, 100)))} ${byte(clamp(high = 9, low = 1, x = n))}",
+        )
+    }
+    print(entries(["a", "b"]))
+}

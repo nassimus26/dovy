@@ -4141,7 +4141,7 @@ pub(crate) fn fun_signature(
             cx.error(file, prange, format!("there are two parameters named `{pname}`"), None);
         }
         let ty = match written_type(&p) {
-            Some(t) if inout || lazy || variadic || !conditioned => cx.resolve_type(file, &t, self_adt),
+            Some(t) if lazy || variadic || !conditioned => cx.resolve_type(file, &t, self_adt),
             Some(t) => {
                 let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
                 if let Some(c) = cond {

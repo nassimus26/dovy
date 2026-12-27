@@ -184,7 +184,7 @@ pub(crate) const NOT_BOUNDS: &str = "a condition on a float compares `it` with c
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
-     top-level function, or of a `let` that is given its value (32.16)";
+     top-level function, or of a `let` or `var` that is given its value (32.16)";
 
 /// What the condition `node`, on a type `base`, says.
 pub(crate) fn read(node: &SyntaxNode, base: Base) -> Result<Read, TextRange> {

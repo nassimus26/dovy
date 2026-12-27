@@ -5,7 +5,8 @@
 // driver is asked for the level, a driver or a transaction that does not
 // have it is an error and the method does not run, and past `timeout` the
 // work is rolled back and the call gives `TimedOut`, whether the body
-// waits or not.
+// waits or not. What waits runs in simulated time, so that the machine's
+// load changes nothing.
 
 import sql
 import sql.{DbError, DbErrorKind, Driver, Exec, MemoryDriver, Rows, SqlValue}
@@ -158,14 +159,14 @@ fun main(): Result<Unit> {
     print("strictInStrict: ${shop.strictInStrict(5)}")
     print("nestedInside: ${shop.nestedInside(6)}")
     print(rows(db))
-    print("waits: ${shop.waits(10)}")
+    deterministic { print("waits: ${shop.waits(10)}") }
     print("works: ${shop.works(11)}")
     print("inTime: ${shop.inTime(12)}")
-    print("forgets: ${shop.forgets(13)}")
-    print("keeps: ${shop.keeps(15)}")
-    print("again: ${shop.again(17)}, runs: ${shop.runs}")
+    deterministic { print("forgets: ${shop.forgets(13)}") }
+    deterministic { print("keeps: ${shop.keeps(15)}") }
+    deterministic { print("again: ${shop.again(17)}, runs: ${shop.runs}") }
     print(rows(db))
-    print("slow: ${timeout(20ms) { shop.slow(20) }}")
+    deterministic { print("slow: ${timeout(20ms) { shop.slow(20) }}") }
     print(rows(db))
     print("usual: ${shop.usual(21)}")
     print(db.run(Propagation.Supports, false, isolation = Isolation.Serializable) { shop.usual(22) })

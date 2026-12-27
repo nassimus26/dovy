@@ -446,6 +446,22 @@ pub(crate) struct Fact {
     pub at: u32,
 }
 
+impl Form {
+    /// The same said of `to` where this names `from`.
+    pub(crate) fn renamed(&self, from: usize, to: usize) -> Form {
+        let all = |parts: &[Form]| parts.iter().map(|p| p.renamed(from, to)).collect();
+        match self {
+            Form::One(i) => {
+                let mut terms: Terms = i.terms.iter().map(|&(p, c)| (if p == from { to } else { p }, c)).collect();
+                terms.sort_unstable_by_key(|t| t.0);
+                Form::One(Ineq { terms, k: i.k.clone() })
+            }
+            Form::All(parts) => Form::All(all(parts)),
+            Form::Any(parts) => Form::Any(all(parts)),
+        }
+    }
+}
+
 /// Where a fact stands that a place's integer type gives.
 pub(crate) const BY_TYPE: u32 = u32::MAX;
 
@@ -560,6 +576,18 @@ impl Facts {
             }
             other => self.prove_part(&other),
         }
+    }
+
+    /// Whether `goal` can hold nowhere the facts do. Facts that contradict
+    /// each other prove any contrary, and refute nothing: the code that has
+    /// them does not run (32.8).
+    pub(crate) fn refutes(&self, goal: &Form) -> bool {
+        if !self.prove(&goal.contrary()).proved {
+            return false;
+        }
+        let Some(&line) = goal.lines().first() else { return true };
+        let one = Form::One(line.clone());
+        !(self.prove(&one).proved && self.prove(&one.contrary()).proved)
     }
 
     fn prove_part(&self, g: &Form) -> Proof {
