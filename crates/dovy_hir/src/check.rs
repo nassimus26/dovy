@@ -5686,14 +5686,27 @@ impl<'a> BodyCk<'a> {
         if t == Ty::Error {
             return self.error_expr(range);
         }
-        // `Port(x)` and `Pair(...)` would make a value nothing checked.
-        if self.cx.aliases[id].cond.is_some() {
-            self.error_help(
-                name_range,
-                format!("`{name}` has a condition, which is not checked here yet"),
-                crate::conds::UNCHECKED,
-            );
-            return self.error_expr(range);
+        // `Port(x)` converts as `Int(x)` does, and then meets the condition.
+        if let Some(c) = self.cx.aliases[id].cond {
+            let [arg] = args else {
+                self.error_help(
+                    range,
+                    format!("`{name}(...)` takes the one value that must meet the condition"),
+                    format!("write `{name}(x)`"),
+                );
+                return self.error_expr(range);
+            };
+            let Some(node) = arg.expr() else { return self.error_expr(range) };
+            let made = if matches!(t, Ty::Int(_)) {
+                let value = self.expr(&node, Expect::Hint(t));
+                if self.ty(value) == t { value } else { self.converted(name, t, value, range) }
+            } else {
+                self.expr(&node, Expect::Ty(t))
+            };
+            if self.ty(made) == t {
+                self.hold(made, c);
+            }
+            return made;
         }
         let made = match self.cx.hir.adt_of(t) {
             Some((adt, targs)) if self.cx.aliases[id].generics.is_empty() => Some((adt, targs.to_vec())),

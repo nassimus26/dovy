@@ -123,6 +123,52 @@ impl BodyCk<'_> {
         }
     }
 
+    /// `value is Port`: whether it meets the condition.
+    pub(super) fn meets_test(&mut self, value: ExprId, c: u32, range: TextRange) -> ExprId {
+        let (tmp, test) = self.kept_test(value, c, range);
+        let stmts = vec![Stmt::Let { local: tmp, init: Some(value) }];
+        self.alloc(ExprKind::Block { stmts, tail: Some(test) }, Ty::Bool, range)
+    }
+
+    /// `value as? Port`: the value where it meets the condition, or null.
+    pub(super) fn met_or_null(&mut self, value: ExprId, c: u32, range: TextRange) -> ExprId {
+        let ty = self.ty(value);
+        let (tmp, test) = self.kept_test(value, c, range);
+        let held = self.cx.hir.nullable(ty);
+        let read = self.alloc(ExprKind::Local(tmp), ty, range);
+        let then = self.alloc(ExprKind::Lift(read), held, range);
+        let none = self.alloc(ExprKind::Lit(Lit::Null), held, range);
+        let whole = self.alloc(ExprKind::If { cond: test, then, els: Some(none) }, held, range);
+        let stmts = vec![Stmt::Let { local: tmp, init: Some(value) }];
+        self.alloc(ExprKind::Block { stmts, tail: Some(whole) }, held, range)
+    }
+
+    /// A temporary for `value`, and the test that it meets the condition.
+    fn kept_test(&mut self, value: ExprId, c: u32, range: TextRange) -> (LocalId, ExprId) {
+        let ty = self.ty(value);
+        let tmp = self.temp(ty);
+        let cond = self.cx.hir.conds[c as usize].clone();
+        (tmp, self.test_of(tmp, ty, &cond.set, cond.subject, range))
+    }
+
+    /// Whether a value of the type `from` can be tested for the condition
+    /// `c` of a type `to`: it has the base type itself. Reports why not.
+    pub(super) fn condition_fits(&mut self, from: Ty, to: Ty, c: u32, range: TextRange) -> bool {
+        if from == Ty::Error || to == Ty::Error {
+            return false;
+        }
+        if from != to {
+            let name = self.cx.hir.conds[c as usize].name.clone();
+            let (from, to) = (self.show(from), self.show(to));
+            self.error_help(
+                range,
+                format!("`{name}` is a condition on `{to}`, and this is {} `{from}`", article(&from)),
+                format!("test a value of the type `{to}`"),
+            );
+        }
+        from == to
+    }
+
     /// `value` cannot meet the condition: `why` says what is known.
     pub(super) fn never_meets(&mut self, value: ExprId, c: u32, why: &str) {
         let cond = self.cx.hir.conds[c as usize].clone();

@@ -104,7 +104,9 @@ struct Flow<'c, 'a> {
     /// The values of the compiler's own temporaries, with the stamps
     /// their places had.
     temps: HashMap<LocalId, (Linear, Vec<u32>)>,
-    asks: HashMap<ExprId, Ask>,
+    /// What each value must still meet: `n as Low` given to a parameter
+    /// of another type is asked twice.
+    asks: HashMap<ExprId, Vec<Ask>>,
     /// The variables a lambda changes: never a place (32.5).
     shared: Vec<LocalId>,
     /// The first local of the innermost lambda: a variable declared
@@ -120,7 +122,7 @@ struct Flow<'c, 'a> {
 pub(super) fn settle(ck: &mut BodyCk) {
     let asks = std::mem::take(&mut ck.asks);
     let Some(root) = ck.body.root.filter(|_| !asks.is_empty()) else { return };
-    let mut shared = Vec::new();
+    let (mut shared, mut order) = (Vec::new(), Vec::new());
     changed_by_lambdas(ck, root, &mut shared);
     let mut flow = Flow {
         ck,
@@ -128,20 +130,24 @@ pub(super) fn settle(ck: &mut BodyCk) {
         places: Vec::new(),
         stamp: 0,
         temps: HashMap::new(),
-        asks: asks.iter().map(|a| (a.value, *a)).collect(),
+        asks: HashMap::new(),
         shared,
         lambda: 0,
         loops: Vec::new(),
         trying: 0,
     };
+    for a in asks {
+        flow.asks.entry(a.value).or_default().push(a);
+        order.push(a.value);
+    }
     for p in flow.ck.body.params.clone() {
         flow.declare(p, None);
     }
     flow.value(root);
     // Code kept beside the body, which was not read, is checked as it runs.
     let mut left = flow.asks;
-    for a in asks {
-        if left.remove(&a.value).is_some() {
+    for value in order {
+        for a in left.remove(&value).unwrap_or_default() {
             ck.check_here(a);
         }
     }
@@ -471,6 +477,13 @@ impl Flow<'_, '_> {
                 }
                 self.test(tail)
             }
+            ExprKind::Matches { value, pat } => {
+                let v = self.value(value);
+                let (says, whole) = self.pattern(pat, v.as_ref());
+                let fails = says.as_ref().filter(|_| whole).map(Form::contrary);
+                let st = std::mem::take(&mut self.st);
+                Test { yes: st.clone().with(&says), no: st.with(&fails), holds: says, fails }
+            }
             _ => {
                 let holds = self.comparison(e);
                 let fails = holds.as_ref().map(Form::contrary);
@@ -532,9 +545,15 @@ impl Flow<'_, '_> {
     /// Evaluates `e`: the integer it gives, or the count of the list, as a
     /// sum of places, where it is one.
     fn value(&mut self, e: ExprId) -> Option<Linear> {
-        let v = self.computed(e);
-        if let Some(&ask) = self.asks.get(&e) {
-            self.settle(ask, v.clone());
+        let mut v = self.computed(e);
+        // While a loop is read for its candidates nothing is settled.
+        let asks = if self.trying == 0 { self.asks.remove(&e) } else { self.asks.get(&e).cloned() };
+        for ask in asks.unwrap_or_default() {
+            v = self.settle(ask, v);
+            // It cannot meet this one: that is said once.
+            if v.is_none() {
+                break;
+            }
         }
         if self.ck.ty(e) == Ty::Never {
             self.st.live = false;
@@ -1019,8 +1038,10 @@ impl Flow<'_, '_> {
         said_of(&self.ck.cx.hir.conds[c as usize].form, what)
     }
 
-    /// The value of `ask` was just computed; `v` is its number or count.
-    fn settle(&mut self, ask: Ask, v: Option<Linear>) {
+    /// The value of `ask` was just computed; `v` is its number or count,
+    /// where it is known. Gives the sum it is known by from here on,
+    /// or nothing when it cannot meet the condition.
+    fn settle(&mut self, ask: Ask, v: Option<Linear>) -> Option<Linear> {
         let subject = self.ck.cx.hir.conds[ask.cond as usize].subject;
         let ty = if subject == Subject::It { self.ck.ty(ask.value) } else { Ty::Unit };
         // A value that is no sum of places is one of its own, with what a
@@ -1040,7 +1061,6 @@ impl Flow<'_, '_> {
         let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
         let never = !proved && goal.as_ref().is_some_and(|g| self.st.facts.prove(&g.contrary()).proved);
         if self.trying == 0 {
-            self.asks.remove(&ask.value);
             if never {
                 let why = self.known_of(ty, &what, ask.cond);
                 self.ck.never_meets(ask.value, ask.cond, &why);
@@ -1052,6 +1072,7 @@ impl Flow<'_, '_> {
         if let Some(g) = goal.filter(|_| !proved && !never) {
             self.st.facts.add(&g);
         }
+        (!never).then_some(what)
     }
 
     /// What a message says is known of `what`, which cannot meet `c`.

@@ -400,6 +400,9 @@ impl BodyCk<'_> {
                                     self.cx.aliases[id].cond.is_some()
                                 } =>
                             {
+                                if let Some(kind) = self.condition_pattern(id, ty, nrange) {
+                                    return self.alloc_pat(kind, ty, range);
+                                }
                                 self.error_help(
                                     nrange,
                                     format!("`{name}` has a condition, which is not checked here yet"),
@@ -505,6 +508,31 @@ impl BodyCk<'_> {
             _ => PatKind::Wild,
         };
         self.alloc_pat(kind, ty, range)
+    }
+
+    /// `Port ->` in a `match` of an integer: the ranges of its condition.
+    fn condition_pattern(&mut self, alias: usize, ty: Ty, range: TextRange) -> Option<PatKind> {
+        let c = self.cx.aliases[alias].cond?;
+        let cond = self.cx.hir.conds[c as usize].clone();
+        let to = self.cx.alias_type(alias);
+        let Ty::Int(t) = to else { return None };
+        if !self.condition_fits(ty, to, c, range) {
+            return Some(PatKind::Wild);
+        }
+        let mut parts = Vec::new();
+        for &(lo, hi) in &cond.set.0 {
+            let (lo, hi) = (lo.max(t.min()), hi.min(t.max()));
+            let kind = match lo.cmp(&hi) {
+                std::cmp::Ordering::Greater => continue,
+                std::cmp::Ordering::Equal => PatKind::Lit(Lit::Int(lo)),
+                std::cmp::Ordering::Less => PatKind::Range { lo: Lit::Int(lo), hi: Lit::Int(hi), inclusive: true },
+            };
+            parts.push(self.alloc_pat(kind, ty, range));
+        }
+        Some(match parts.as_slice() {
+            [one] => self.body.pat(*one).kind.clone(),
+            _ => PatKind::Or(parts),
+        })
     }
 
     fn enum_of(&self, ty: Ty) -> Option<AdtId> {
