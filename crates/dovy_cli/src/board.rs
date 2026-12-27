@@ -254,6 +254,11 @@ const BARE: [&str; 11] = [
     "dovy_rt_release_dyn",
 ];
 
+/// What the runtime takes the program's blocks with, whose place others take
+/// (`blocks.rs`) in a program with an `@Allocate` function or `pools`.
+const BLOCKS: [&str; 4] =
+    ["dovy_board_block", "dovy_board_block_class", "dovy_board_block_room", "dovy_board_block_free"];
+
 /// Why a program was not linked: what the linker said, and the functions
 /// it did not find.
 pub struct Unlinked {
@@ -288,7 +293,8 @@ fn gives_memory(object: &Path) -> bool {
 
 pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Result<(), Unlinked> {
     let chosen = CHOSEN.get().ok_or_else(|| "no chip was named with `--chip`".to_string())?;
-    if chosen.heap.is_none() && gives_memory(object) {
+    let gives = gives_memory(object);
+    if chosen.heap.is_none() && gives {
         return Err("a program with an `@Allocate` function says how much memory it leaves to the stacks of its \
              tasks: write `heap` in dovy.toml, under `[target.NAME]`, like `heap = \"16 KB\"`; `board.spare` is the rest"
             .to_string()
@@ -305,6 +311,9 @@ pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Resu
         // Nothing is ever counted or freed, and a failure stops the
         // program: the runtime's own versions of these stay out of it.
         cmd.args(BARE.map(|f| format!("--wrap={f}")));
+    }
+    if gives || !chosen.pools.is_empty() {
+        cmd.args(BLOCKS.map(|f| format!("--wrap={f}")));
     }
     cmd.arg(object).arg(runtime).arg("-o").arg(output);
     let shown = format!("{cmd:?}");

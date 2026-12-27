@@ -5,8 +5,61 @@
 //! 23.8): the functions it marks `@Allocate` and `@Deallocate`, or else the
 //! `pools` of its `dovy.toml`, and the heap for what no pool takes. The
 //! stacks of the tasks and the runtime's own records are always the heap's.
+//!
+//! Most programs have the heap alone. The runtime calls the functions
+//! `dovy_board_block…`, which are the heap's, and only a program with an
+//! allocator or pools is linked with the rest of this file in their
+//! place, called `__wrap_dovy_board_block…` (`dovy_cli`'s `board.rs`): the
+//! others carry none of this.
 
 use crate::heap;
+
+// What the runtime calls. Kept whole, so that the linker can put the others
+// in their place.
+
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn dovy_board_block(size: usize) -> usize {
+    heap::alloc(size)
+}
+
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn dovy_board_block_class(class: usize) -> usize {
+    heap::alloc_class(class)
+}
+
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn dovy_board_block_room(b: usize) -> usize {
+    heap::room(b)
+}
+
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn dovy_board_block_free(b: usize) {
+    heap::free(b)
+}
+
+/// A block of `size` bytes, or 0.
+pub fn alloc(size: usize) -> usize {
+    dovy_board_block(size)
+}
+
+/// A block of the compiler's class `class`, steps of 16 bytes, or 0.
+pub fn alloc_class(class: usize) -> usize {
+    dovy_board_block_class(class)
+}
+
+/// The bytes the block `b` has room for.
+pub fn room(b: usize) -> usize {
+    dovy_board_block_room(b)
+}
+
+/// Give back a block of [`alloc`] or [`alloc_class`].
+pub fn free(b: usize) {
+    dovy_board_block_free(b)
+}
 
 unsafe extern "C" {
     /// The pools, smallest blocks first: the size of a block and how many
@@ -33,7 +86,7 @@ static mut BUSY: bool = false;
 /// the block aligned to 16 bytes.
 const HEAD: usize = 16;
 
-fn own() -> bool {
+fn has_own() -> bool {
     dovy_board_allocate as *const () as usize != dovy_board_quiet as *const () as usize
 }
 
@@ -78,8 +131,9 @@ fn alone<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// A block of `size` bytes, or 0.
-pub fn alloc(size: usize) -> usize {
-    if own() {
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_dovy_board_block(size: usize) -> usize {
+    if has_own() {
         // SAFETY: the function of the program, proved to neither allocate
         // nor wait; what it gives is a block of the size asked for.
         unsafe {
@@ -113,25 +167,25 @@ pub fn alloc(size: usize) -> usize {
     heap::alloc(size)
 }
 
-/// A block of the compiler's class `class`, steps of 16 bytes, or 0.
-pub fn alloc_class(class: usize) -> usize {
-    alloc(class * 16)
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_dovy_board_block_class(class: usize) -> usize {
+    __wrap_dovy_board_block(class * 16)
 }
 
-/// The bytes the block `b` has room for.
-pub fn room(b: usize) -> usize {
-    if own() {
-        // SAFETY: written by `alloc`.
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_dovy_board_block_room(b: usize) -> usize {
+    if has_own() {
+        // SAFETY: written by `__wrap_dovy_board_block`.
         return unsafe { *((b - HEAD) as *const usize) };
     }
     pool_of(b).map_or_else(|| heap::room(b), |p| p.1)
 }
 
-/// Give back a block of [`alloc`] or [`alloc_class`].
-pub fn free(b: usize) {
-    if own() {
-        let size = room(b) + HEAD;
-        // SAFETY: as in `alloc`.
+#[unsafe(no_mangle)]
+extern "C" fn __wrap_dovy_board_block_free(b: usize) {
+    if has_own() {
+        let size = __wrap_dovy_board_block_room(b) + HEAD;
+        // SAFETY: as in `__wrap_dovy_board_block`.
         return alone(|| unsafe { dovy_board_deallocate((b - HEAD) as i64, size as i64) });
     }
     match pool_of(b) {
