@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -207,7 +208,7 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
 <details class="deep"><summary>More details</summary>
 <ul>
 <li>A <code>const</code> used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so <code>match n { LIMIT -&gt; ... }</code> behaves like <code>match n { 10 -&gt; ... }</code>. Its value must be a number, character, <code>Bool</code> or string of the type matched; a constant of any other type is a compile error that suggests a guard (<code>p if p == ORIGIN</code>). An arm repeating a constant's value, written either way, is reported as never matching. Status: implemented.</li>
-<li>A class is taken apart by the fields its constructor's header declares, in their order or by name: <code>User(name, 36)</code>, <code>Node(v, rest)</code>, <code>Pair(first = 1)</code>. A field the code here cannot see is a compile error unless the pattern is <code>_</code>. A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (<code>run/class_patterns.dovy</code>).</li>
+<li>A named class pattern such as <code>Node(v, rest)</code> works without <code>@Data</code>. The tuple pattern <code>(v, rest)</code> on a class requires <code>@Data</code> (2.7). A named pattern uses the fields the constructor’s header declares, in their order or by name: <code>User(name, 36)</code>, <code>Node(v, rest)</code>, <code>Pair(first = 1)</code>. A field the code here cannot see is a compile error unless the pattern is <code>_</code>. A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (<code>run/class_patterns.dovy</code>).</li>
 <li>Patterns nest: <code>Ok(Point(x, 0))</code>, <code>[Circle(r), ...rest]</code>.</li>
 <li>Status: literal, range, binding, variant, value, class, tuple, <code>null</code> and type-test (<code>is T</code>, <code>u is T</code>) and list patterns (<code>[]</code>, <code>[x]</code>, <code>[first, ...rest]</code>, <code>[..., last]</code>, <code>[a, ...middle, z]</code>) are implemented. List patterns count toward exhaustiveness by length, so <code>[]</code> and <code>[head, ...tail]</code> cover every list. A <code>...rest</code> binding may be read in the arm's guard, and bound in every alternative of <code>|</code> when each leaves out as many elements before and after it: <code>["a", ...rest] | ["b", ...rest]</code>.</li>
 <li>All alternatives in <code>a | b</code> must bind the same names with the same types.</li>

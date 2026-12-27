@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -185,7 +186,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)</code></pre></div>
 <tr><td><code>@Kernel</code></td><td>Functions</td><td>Compile for GPUs; <a href="27-performance.html#277-gpu-programming">chapter 27</a></td></tr>
 <tr><td><code>@Hot</code></td><td>Functions</td><td>Report every remaining check, count and allocation in its loops; <a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">chapter 27</a></td></tr>
 <tr><td><code>@AsWritten</code></td><td>Functions</td><td>Compile the function as written, never as an algorithm the compiler recognises in it; <a href="27-performance.html">27.5</a></td></tr>
-<tr><td><code>@NoSuspend</code>, <code>@NoAlloc</code>, <code>@NoFail</code></td><td>Functions</td><td>Prove that the function never parks, never allocates, never fails, through every call it may make; <a href="11-concurrency.html#116-shared-class">chapter 11</a></td></tr>
+<tr><td><code>@NoSuspend</code>, <code>@NoAlloc</code>, <code>@NoFail</code></td><td>Functions</td><td>Prove that the function never parks, never allocates, never fails, through every call it may make; <a href="11-concurrency.html#116-shared-class">chapter 11</a>. <code>@NoSuspend</code> can also be written before a function type; <a href="34-effects.html">chapter 34</a></td></tr>
 <tr><td><code>@NoCopy</code></td><td>Functions</td><td>Refuse a copy of a buffer that the program did not write as <code>copy()</code>, through every call the function makes; <a href="33-costs-states-compatibility.html#331-costs-made-visible">chapter 33</a></td></tr>
 <tr><td><code>@Interrupt(line)</code></td><td>Functions</td><td>The function a microcontroller runs when the interrupt line asks; <a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">chapter 23</a></td></tr>
 <tr><td><code>@PanicHandler</code></td><td>Functions</td><td>The function a microcontroller runs when its program stops by a failure; <a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">chapter 23</a></td></tr>
@@ -377,7 +378,7 @@ fun main() {
 <ul>
 <li><strong>A fact belongs to the static type of an expression</strong>, written <code>T[f1, f2]</code>; <code>T[f1]</code> is a subtype of <code>T</code>, and <code>T[f1, f2]</code> of <code>T[f1]</code>. A function's parameter and result types can name facts; nothing else can.</li>
 <li><strong>Introduction.</strong> Only a function the fact's declaring package marks with <code>gives(...)</code> introduces a fact, and the package is trusted for it, as a library is trusted for its <code>unsafe</code> code. A library generating such a function must establish what the fact promises in the code it generates (for <code>Loaded("orders")</code>, that the relation was read). Whether a package's facts are trustworthy is a review question like any <code>unsafe</code>; <code>dovy audit</code> lists every fact a build trusts and who gives it.</li>
-<li><strong>Joins.</strong> Where two branches meet (<code>if</code>, <code>match</code>, <code>?:</code>) the result keeps the facts both have. A collection's element type keeps the facts every element has: a list of loaded and unloaded rows is <code>List&lt;Row&gt;</code>.</li>
+<li><strong>Joins.</strong> Where two branches meet (<code>if</code>, <code>match</code>, <code>??</code>) the result keeps the facts both have. A collection's element type keeps the facts every element has: a list of loaded and unloaded rows is <code>List&lt;Row&gt;</code>.</li>
 <li><strong>Copies.</strong> <code>copy(...)</code> keeps the facts that do not depend on the replaced fields. Each fact declares what it depends on (<code>fact Loaded(path: String) on Row depends path</code>): <code>copy(orders = xs)</code> keeps <code>Loaded("orders")</code> only if <code>xs</code> itself has the facts the relation needs, otherwise it drops it.</li>
 <li><strong>Invalidation.</strong> Assigning a field that a fact depends on drops the fact from that variable from then on. A <code>var</code> of type <code>T[f]</code> cannot receive a <code>T</code> without the fact.</li>
 <li><strong>Generics.</strong> A bound may require facts: <code>fun total&lt;R: Row[Loaded("orders")]&gt;(r: R)</code>. Type arguments carry their facts.</li>
@@ -525,7 +526,7 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }</code></pre></div>
     comptime fun apply(target: TypeDecl) {
         target.visit(object : DeclVisitor {
             override fun field(f: FieldDecl) {
-                if f.type.isNullable &amp;&amp; f.annotation&lt;Id&gt;() != null {
+                if f.type.isNullable and f.annotation&lt;Id&gt;() != null {
                     f.error("an @Id field cannot be nullable")
                 }
             }
@@ -555,7 +556,7 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }</code></pre></div>
             pub class Builder {
                 $(fields.map { p -&gt; quote { var ${p.name}: ${p.type}? = null } })
                 pub fun build(): ${target.asType} =
-                    ${target.asType}($(fields.map { p -&gt; quote { ${p.name} ?: fail("${p.name} is required") } }))
+                    ${target.asType}($(fields.map { p -&gt; quote { ${p.name} ?? fail("${p.name} is required") } }))
             }
         })
         target.addStaticMethod(quote { pub fun builder(): Builder = Builder() })

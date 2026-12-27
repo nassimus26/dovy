@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -202,7 +203,8 @@ BenchDecl     = "bench" StringLit Block ;</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Type          = TypeAtom { "?" } ;
 TypeAtom      = Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
               | "(" [ Type { "," Type } ] ")" [ "-&gt;" Type ]
-              | Annotation "(" [ Type { "," Type } ] ")" "-&gt;" Type     (* @Convention(C) (A) -&gt; R *)
+              | Annotation { Annotation } [ "shared" ] "(" [ Type { "," Type } ] ")" "-&gt;" Type
+                                       (* @Convention(C) (A) -&gt; R, @NoSuspend (A) -&gt; R *)
               | ( "any" | "some" ) Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
               | "dyn" | "Self" ;
 TypeArg       = Type | Expr ;</code></pre></div>

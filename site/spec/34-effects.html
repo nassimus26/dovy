@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>34. Effects in function types · Dovy specification</title>
+<meta name="description" content="An effect is something a call may do besides giving its result. Three matter enough to be proved absent: a call may park its fiber, allocate on Dovy's heap, or fail. 11.6 gives a mark for each, written on a function: @NoSuspend, @NoAlloc, @NoFail. This chapter lets the same three marks be written…">
+<link rel="canonical" href="https://dovy.cc/spec/34-effects.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/34-effects.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy specification, 34. Effects in function types">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="34. Effects in function types · Dovy specification">
+<meta property="og:description" content="An effect is something a call may do besides giving its result. Three matter enough to be proved absent: a call may park its fiber, allocate on Dovy's heap, or fail. 11.6 gives a mark for each, written on a function: @NoSuspend, @NoAlloc, @NoFail. This chapter lets the same three marks be written…">
+<meta property="og:url" content="https://dovy.cc/spec/34-effects.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "34. Effects in function types",
+  "description": "An effect is something a call may do besides giving its result. Three matter enough to be proved absent: a call may park its fiber, allocate on Dovy's heap, or fail. 11.6 gives a mark for each, written on a function: @NoSuspend, @NoAlloc, @NoFail. This chapter lets the same three marks be written…",
+  "url": "https://dovy.cc/spec/34-effects.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Specification", "item": "https://dovy.cc/spec/index.html"}, {"@type": "ListItem", "position": 3, "name": "34. Effects in function types", "item": "https://dovy.cc/spec/34-effects.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy specification">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
+<details class="side-menu" open>
+<summary>Specification</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="00-tour.html">A tour of Dovy</a></li>
+</ul>
+<p class="side-group">Chapters</p>
+<ul>
+<li><a href="01-lexical.html">1. Lexical structure</a></li>
+<li><a href="02-types.html">2. Types</a></li>
+<li><a href="03-bindings-and-functions.html">3. Bindings and functions</a></li>
+<li><a href="04-type-members.html">4. Type members</a></li>
+<li><a href="05-traits-and-inheritance.html">5. Traits and inheritance</a></li>
+<li><a href="06-visibility.html">6. Visibility</a></li>
+<li><a href="07-expressions.html">7. Expressions and operators</a></li>
+<li><a href="08-control-flow.html">8. Control flow and pattern matching</a></li>
+<li><a href="09-errors.html">9. Null, errors and cleanup</a></li>
+<li><a href="10-memory.html">10. Memory model</a></li>
+<li><a href="11-concurrency.html">11. Concurrency</a></li>
+<li><a href="12-modules-and-packages.html">12. Modules, packages and projects</a></li>
+<li><a href="13-annotations-and-comptime.html">13. Annotations and compile-time code</a></li>
+<li><a href="14-numerics-and-ai.html">14. Numerics, mathematics and AI</a></li>
+<li><a href="15-interop.html">15. Interoperability</a></li>
+<li><a href="16-migration.html">16. Migration from Java, Python, PHP and Rust</a></li>
+<li><a href="17-standard-library.html">17. Standard library</a></li>
+<li><a href="18-tooling.html">18. Tooling</a></li>
+<li><a href="19-testing.html">19. Testing</a></li>
+<li><a href="20-debugging.html">20. Debugging and observability</a></li>
+<li><a href="21-implementation.html">21. Implementation architecture</a></li>
+<li><a href="22-grammar.html">22. Grammar</a></li>
+<li><a href="23-targets-and-execution.html">23. Targets and execution model</a></li>
+<li><a href="24-conveniences.html">24. Built-in conveniences</a></li>
+<li><a href="25-semantics.html">25. Semantic rules and conformance</a></li>
+<li><a href="26-evolution.html">26. Versions, evolution and governance</a></li>
+<li><a href="27-performance.html">27. Performance goals and benchmark gates</a></li>
+<li><a href="28-collections-and-streams.html">28. Collections and streams</a></li>
+<li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
+<li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
+<li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+<li><a href="32-facts.html">32. Facts about values</a></li>
+<li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html" aria-current="page">34. Effects in function types</a></li>
+</ul>
+<p class="side-group">Design and status</p>
+<ul>
+<li><a href="decisions.html">Decision log</a></li>
+<li><a href="design-foundations.html">Design foundations</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+<li><a href="../dovy-3d/index.html">Dovy-3D documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Specification</a></p>
+<h1>34. Effects in function types</h1>
+<p class="hero-lead">An effect is something a call may do besides giving its result. Three matter enough to be proved absent: a call may <strong>park</strong> its fiber, <strong>allocate</strong> on Dovy's heap, or <strong>fail</strong>. <a href="11-concurrency.html#116-shared-class">11.6</a> gives a mark for each, written on a function: <code>@NoSuspend</code>, <code>@NoAlloc</code>, <code>@NoFail</code>. This chapter lets the same three marks be written on a function type, and states one rule for all of them.</p>
+</header>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun onSample(f: @NoSuspend @NoAlloc (f32) -&gt; f32) {
+    ...
+}
+
+onSample { it * 0.5 }                  // proved
+onSample { log(it) }                   // error: this lambda may park</code></pre></div>
+<p><strong>The compiler infers effects; a program writes a mark only to forbid one.</strong> A function without a mark is never asked to declare what it does, and there is no way to write "may park". A program that uses no mark meets nothing of this chapter.</p>
+<div class="table"><table>
+<tr><th>Principle</th><th>What it decides here</th></tr>
+<tr><td>Readability</td><td>A mark reads the same on a function and on a type, before what it restricts. No effect variables, no rows, no set of effects to read in a signature</td></tr>
+<tr><td>Writability</td><td>Nothing is written on lambdas or on the functions they call. A mark is needed only where a function value is stored or handed to code that must not have the effect</td></tr>
+<tr><td>Understandability</td><td>Whether a mark is accepted depends on the function, what it calls and the types it names, never on which lambdas happen to exist elsewhere in the program</td></tr>
+<tr><td>Safety</td><td>A marked function or value cannot have the effect. Where the compiler cannot see, the answer is no</td></tr>
+<tr><td>Performance</td><td>Marks are erased: a marked function value has the layout and the call of a plain one</td></tr>
+<tr><td>Consistency</td><td>The annotations of 11.6, in the place where <code>@Convention(C)</code> already stands, with the conversions <code>shared</code> already has</td></tr>
+<tr><td>Verifiability</td><td>An error names the path to the effect, and <code>dovy check --effects</code> prints what was inferred</td></tr>
+</table></div>
+<h2 id="341-the-rule">34.1 The rule</h2>
+<div class="note"><p><strong>A marked body may call only what is proved free of the effect.</strong> Its own operations are looked at directly. A call counts as follows:</p>
+</div>
+<div class="table"><table>
+<tr><th>Call</th><th>Free of the effect when</th></tr>
+<tr><td>A function or method the build sees</td><td>It is marked, or what is inferred for its body is free of it</td></tr>
+<tr><td>A trait's method, or an <code>open</code> method</td><td>The method is marked where it is declared, or every implementation and override the call may reach is free of it</td></tr>
+<tr><td>A function value whose type has the mark</td><td>Always</td></tr>
+<tr><td>A function value the compiler can name: a lambda, a function, or a <code>let</code> bound to one in the same body</td><td>That function is</td></tr>
+<tr><td>Any other function value: a parameter, a field, an element, a result, a <code>var</code></td><td>Never: its type does not say so</td></tr>
+<tr><td>Code the build cannot see</td><td>Its summary says so (<a href="11-concurrency.html#116-shared-class">11.6</a>)</td></tr>
+</table></div>
+<p>A call of something marked counts for nothing, even when that function breaks its own mark: the error is given once, where the mark is.</p>
+<p>The rule is the same for the three effects. What an operation does by itself is the list of 11.6 for each: <code>sleep</code>, <code>await</code>, a wait and a block that starts a task park; a new string, instance, closure or a growing collection allocates; <code>fail</code>, <code>require</code> and a check that is not proved away fails.</p>
+<h2 id="342-marks-on-function-types">34.2 Marks on function types</h2>
+<ul>
+<li><strong>Where.</strong> One or more marks stand before a function type, in any order, and before <code>shared</code>: <code>@NoSuspend shared (Event) -&gt; Unit</code>. A mark restricts the arrow it stands before: in <code>(@NoFail (Int) -&gt; Int) -&gt; Int</code>, only the parameter is restricted. Other annotations than the three marks and <code>@Convention(C)</code> are refused there, and so is the same mark twice.</li>
+<li><strong>Part of the type.</strong> <code>@NoFail (Int) -&gt; Int</code> and <code>(Int) -&gt; Int</code> are two types. As type arguments they are different, like any two types: a <code>List&lt;@NoFail (Int) -&gt; Int&gt;</code> is not a <code>List&lt;(Int) -&gt; Int&gt;</code>.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
+<li><strong>A mark can be dropped.</strong> A value whose type has more marks is accepted where fewer are asked for, as a <code>shared</code> function is accepted where a plain one is.</li>
+<li><strong>A mark is gained in one way</strong>: a lambda, or the name of a function, written where a marked type is expected. It is then held to the mark as a marked function is. A plain function value never becomes marked, even when every function it could be is free of the effect; the program gives the marked type to the variable, field or parameter it comes from.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class Player(pub let mix: @NoAlloc @NoSuspend (f32) -&gt; f32)
+
+let gain: @NoAlloc (f32) -&gt; f32 = { it * 0.5 }   // proved here
+let plain: (f32) -&gt; f32 = gain                   // the mark is dropped
+let back: @NoAlloc (f32) -&gt; f32 = plain          // error: expected `@NoAlloc (f32) -&gt; f32`, found `(f32) -&gt; f32`</code></pre></div>
+<ul>
+<li><strong>Inference does not add marks.</strong> <code>let f = { it + 1 }</code> has a plain function type. A mark is written, or comes from the type expected.</li>
+<li><strong>Conditions are apart.</strong> A parameter or result type with a condition (<a href="32-facts.html#326-across-functions-requires-and-ensures">32.6</a>) stays inside the parentheses or after the arrow: <code>@NoSuspend (Port) -&gt; Int</code>. The two never interact, except that the checked entry of a function with <code>requires</code> can fail, so such a function is not a <code>@NoFail</code> value.</li>
+<li><strong>C function pointers</strong> take no mark beside <code>@Convention(C)</code>: what a C function does is stated on its declaration.</li>
+</ul>
+</details>
+<h2 id="343-a-function-that-takes-a-function">34.3 A function that takes a function</h2>
+<p>A function without a mark needs nothing. Its summary says which of its parameters it may call, itself or by handing them on, and each call answers for the function value it gives:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun twice(f: () -&gt; Unit) {
+    f()
+    f()
+}
+
+@NoSuspend
+fun tick(): Int {
+    var n = 0
+    twice { n += 1 }              // proved: `twice` does what its lambda does
+    return n
+}</code></pre></div>
+<p>So <code>map</code>, <code>filter</code>, <code>forEach</code> and the rest of the library serve marked and unmarked code alike, with one declaration and no annotation. This is what other languages write with effect variables; here it is inferred.</p>
+<p>A function <strong>with</strong> a mark makes a promise to every caller, whatever they give it. So a parameter it calls must have the mark in its type:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@NoSuspend
+fun twiceQuick(f: () -&gt; Unit) {   // error: `twiceQuick` is `@NoSuspend`, but may park:
+    f()                           //   twiceQuick → a call through `f`, whose type is not `@NoSuspend`
+    f()
+}</code></pre></div>
+<ul>
+<li>A lambda that is only stored does nothing by being stored. Calling it later, through the field or the list it went to, is a call of a function value, and the type found there decides.</li>
+<li>A parameter's default value is a function value the call gives, like a written one.</li>
+</ul>
+<h2 id="344-traits-and-open-methods">34.4 Traits and <code>open</code> methods</h2>
+<p>A mark on a trait's method, or on an <code>open</code> method, is a duty of every implementation and override: each is held to it as if it carried the mark itself, and the error names both. A call through the trait or the parent then relies on the declaration alone, so an implementation added later cannot break a caller.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">trait Sink {
+    @NoSuspend
+    fun put(x: Int)
+}
+
+class Remote : Sink {
+    fun put(x: Int) {             // error: `Remote.put` is `@NoSuspend` as `Sink.put` is, but may park: ...
+        sleep(1ms)
+    }
+}</code></pre></div>
+<p>An implementation may carry marks the trait does not: they serve calls on its own type. A lambda written where a trait with one method is expected (<a href="05-traits-and-inheritance.html">5.3</a>) is held to that method's marks.</p>
+<h2 id="345-packages">34.5 Packages</h2>
+<ul>
+<li>What is inferred for a function is a summary, under the one rule of <a href="21-implementation.html#inferred-summaries">21.3</a>: it answers a proof that a mark or a lock asks for, and never changes a type.</li>
+<li>A function's summary in the package's metadata holds, for each effect, whether the function may have it, and which parameters it may call. It is computed, not written.</li>
+<li>For the comparison of two versions (<a href="33-costs-states-compatibility.html#335-compatibility-checked-by-the-compiler">33.5</a>), a mark in a type is part of the type, so adding or removing one in a <code>pub</code> signature is a changed signature, which is breaking.</li>
+<li>Marks are never switchable by the configuration (<a href="13-annotations-and-comptime.html">13</a>).</li>
+</ul>
+<h2 id="346-the-listing">34.6 The listing</h2>
+<p><code>dovy check --effects NAME</code> prints, for each function called <code>NAME</code>, the three effects, the locks of 11.6, and the parameters it may call. <code>dovy check --effects</code> with no name prints one line for each function of the project that has a mark or takes a function, constructors aside.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy check --effects twice
+twice
+  parks as `f` does
+  allocates as `f` does
+  fails as `f` does</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy check --effects
+twice: parks as `f` does
+quick: @NoSuspend, never parks</code></pre></div>
+<p>An effect is <code>never</code>, <code>may</code> with the path, or <code>as</code> the parameters it depends on.</p>
+<h2 id="347-what-is-left-out-on-purpose">34.7 What is left out on purpose</h2>
+<div class="table"><table>
+<tr><th>Not in the design</th><th>Why</th></tr>
+<tr><td>Effect variables (<code>fun map&lt;e&gt;(f: () -&gt; Unit with e) with e</code>)</td><td>34.3 infers what they say for every function the build sees</td></tr>
+<tr><td>Writing that a function may have an effect</td><td>It restricts nothing, and every caller up the chain would have to repeat it</td></tr>
+<tr><td>Effects a program declares, and handlers</td><td>A second way to pass a capability; research (<a href="roadmap.html">roadmap</a>)</td></tr>
+<tr><td>Marking a plain function value by a check at run time</td><td>Nothing in a function value says what it does</td></tr>
+<tr><td><code>@NoCopy</code> in a function type</td><td>It also decides where the caller copies an <code>inout</code> argument (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>), so it would change the call and not only restrict it. It stays on functions</td></tr>
+</table></div>
+<h2 id="348-compared-with-other-languages">34.8 Compared with other languages</h2>
+<div class="table"><table>
+<tr><th></th><th>Effects are</th><th>On a function value</th></tr>
+<tr><td><strong>Dovy</strong></td><td>Inferred; three marks forbid one each</td><td>In its type, only where written</td></tr>
+<tr><td><strong>Koka</strong></td><td>Inferred and part of every function's type, with effect variables</td><td>Always in the type</td></tr>
+<tr><td><strong>Swift</strong></td><td><code>async</code> and <code>throws</code> are written on every function that has them, <code>rethrows</code> for those that pass one on</td><td>In the type, as a permission</td></tr>
+<tr><td><strong>Rust</strong></td><td><code>async</code> in the signature; allocation and panics are not tracked</td><td><code>async</code> closures; nothing for the others</td></tr>
+<tr><td><strong>Java</strong></td><td>Checked exceptions, written on every method</td><td>Not expressible for a lambda except by the interface it implements</td></tr>
+<tr><td><strong>Nim</strong></td><td>Inferred; <code>raises</code> and <code>tags</code> restrict</td><td>In a procedure type, only where written</td></tr>
+</table></div>
+<p>Dovy is nearest to Nim here. What it takes from Koka is the inference for functions that take functions.</p>
+<h2 id="349-what-is-built">34.9 What is built</h2>
+<div class="table"><table>
+<tr><th>Piece</th><th>Rust compiler</th><th>Compiler written in Dovy</th></tr>
+<tr><td><code>@NoSuspend</code> by the rule of 34.1, on functions, trait methods and <code>open</code> methods</td><td>Built (<code>errors/function_effects.dovy</code>)</td><td>Built, with the same messages</td></tr>
+<tr><td><code>@NoSuspend</code> in function types</td><td>Built (<code>run/function_effects.dovy</code>, <code>errors/function_effects_lambdas.dovy</code>, <code>errors/function_effect_types.dovy</code>)</td><td>The same</td></tr>
+<tr><td><code>@NoAlloc</code> and <code>@NoFail</code> in function types</td><td>Not built: refused with a message. On functions they are checked as 11.6 says</td><td>The same</td></tr>
+<tr><td><code>dovy check --effects</code></td><td>Parking and locks by name, and parking for the whole project without a name. Allocation and failure are not listed</td><td>The same</td></tr>
+</table></div>
+<p><strong>Known gap.</strong> The lock proof of 11.6 does not yet use the rule of 34.1 for a function value that is stored and then handed to another function while a lock is held: <code>each(self.handler)</code> in a method of a <code>shared class</code> is accepted although <code>handler</code> may park. Calling <code>self.handler()</code> there is refused, and so is the same code in a function marked <code>@NoSuspend</code>.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="33-costs-states-compatibility.html"><small>Previous</small>33. Costs, finished objects, recorded runs and compatibility</a><a class="next" href="decisions.html"><small>Next</small>Decision log</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#341-the-rule">34.1 The rule</a></li>
+<li><a href="#342-marks-on-function-types">34.2 Marks on function types</a></li>
+<li><a href="#343-a-function-that-takes-a-function">34.3 A function that takes a function</a></li>
+<li><a href="#344-traits-and-open-methods">34.4 Traits and open methods</a></li>
+<li><a href="#345-packages">34.5 Packages</a></li>
+<li><a href="#346-the-listing">34.6 The listing</a></li>
+<li><a href="#347-what-is-left-out-on-purpose">34.7 What is left out on purpose</a></li>
+<li><a href="#348-compared-with-other-languages">34.8 Compared with other languages</a></li>
+<li><a href="#349-what-is-built">34.9 What is built</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

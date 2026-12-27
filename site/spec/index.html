@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -162,7 +163,7 @@
 <a class="card" href="18-tooling.html"><strong>18. Tooling</strong><span>One tool for everything is Locked.</span></a>
 <a class="card" href="19-testing.html"><strong>19. Testing</strong><span>Everything in this chapter is Locked.</span></a>
 <a class="card" href="20-debugging.html"><strong>20. Debugging and observability</strong><span>Debugging support from the first release is a Locked requirement.</span></a>
-<a class="card" href="21-implementation.html"><strong>21. Implementation architecture</strong><span>The compiler is written in Rust today and is rewritten in Dovy in Phase 4 of the roadmap, keeping the architecture of this chapter: the Dovy-written compiler is in compiler/, is built by the Rust one </span></a>
+<a class="card" href="21-implementation.html"><strong>21. Implementation architecture</strong><span>Dovy has two compilers.</span></a>
 <a class="card" href="22-grammar.html"><strong>22. Grammar</strong><span>This grammar is Locked and normative for syntax (chapter 25).</span></a>
 <a class="card" href="23-targets-and-execution.html"><strong>23. Targets and execution model</strong><span>Compiling directly to native code with no bytecode, for every supported operating system, and compiling to WebAssembly, are Locked requirements.</span></a>
 <a class="card" href="24-conveniences.html"><strong>24. Built-in conveniences</strong><span>Everything in this chapter is Locked.</span></a>
@@ -175,6 +176,7 @@
 <a class="card" href="31-scripting.html"><strong>31. Scripts in a running program</strong><span>A Dovy program can load Dovy source while it runs and run it without being rebuilt or restarted.</span></a>
 <a class="card" href="32-facts.html"><strong>32. Facts about values</strong><span>A fact is something the compiler knows to hold for a value at a point of the program: that a name is not null, that it is a Circle, that an index is below a count, that a port lies between 1 and 65535</span></a>
 <a class="card" href="33-costs-states-compatibility.html"><strong>33. Costs, finished objects, recorded runs and compatibility</strong><span>Everything in this chapter is a design, except @NoCopy, copy() and dovy check --costs (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), whos</span></a>
+<a class="card" href="34-effects.html"><strong>34. Effects in function types</strong><span>An effect is something a call may do besides giving its result.</span></a>
 </div>
 <h2 id="design-and-status">Design and status</h2>
 <div class="cards">
