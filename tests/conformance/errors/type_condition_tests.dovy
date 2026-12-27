@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tests and conversions of a type with a condition (32.2) that are refused:
+// a value of another type, one that never meets the condition, and a
+// pattern on the count of a list.
+
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty<T> = List<T> where it.count > 0
+fun main() {
+    let n = "5".toInt() ?? 0
+    let s = "x"
+    print(s is Port)
+    print(0 as Port)
+    print(Port(70000))
+    print(Port())
+    print(Port(1, 2))
+    print(n.toString() as Port)
+    print(u8(3) is Port)
+    match s {
+        Port -> print("a")
+        else -> print("b")
+    }
+    match [1] {
+        NonEmpty -> print("a")
+        else -> print("b")
+    }
+    match n {
+        Port -> print("a")
+    }
+}

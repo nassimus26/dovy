@@ -4,11 +4,10 @@
 // Types with a condition (32.2), first stage: a function the compiler may
 // call itself is not checked yet (32.16), since no call written in the
 // program passes its arguments: `main`, and a function with an annotation,
-// such as a route or an export to C. So are the tests and
-// conversions of 32.2, and a base type that holds no value of the type.
+// such as a route or an export to C. A base type that holds no value of the
+// type is refused as well.
 
 type Port = Int where 1 <= it and it <= 65535
-type Pair = List<Int> where it.count == 2
 type Tiny = i8 where it > 200
 type Fewer = List<Int> where it.count < 0
 
@@ -25,14 +24,5 @@ fun wire(port: Port): Int = port
 
 fun main(port: Port) {
     let n = "5".toInt() ?? 0
-    let a = n is Port
-    let b = n as? Port
-    let e = n as Port
-    let c = Port(n)
-    let d = Pair([1, 2])
-    match n {
-        Port -> print("a port")
-        else -> print("not a port")
-    }
-    print("$a $b $c $d $e ${wire(port)}")
+    print("$n ${wire(port)}")
 }

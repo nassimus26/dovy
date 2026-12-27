@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A condition that facts about several names rule out (32.8, 2) is an
+// error where the value takes the type.
+
+type Port = Int where 1 <= it and it <= 65535
+type Percent = Int where it in 0..100
+type NonEmpty<T> = List<T> where it.count > 0
+
+fun port(p: Port): Int = p
+fun percent(p: Percent): Int = p
+fun head(xs: NonEmpty<Int>): Int = xs[0]
+
+fun main() {
+    print(compared(1, 2))
+    print(added(3))
+    print(divided(4))
+    print(empty([]))
+}
+
+fun compared(a: Int, b: Int): Int {
+    if a > b and b >= 100 then return percent(a)
+    return 0
+}
+
+fun added(p: Port): Int = port(p + 65535)
+
+fun divided(p: Percent): Int = port(p / 101)
+
+fun empty(xs: List<Int>): Int {
+    let none: List<Int> = []
+    if xs.count <= none.count then return head(xs)
+    return head(none)
+}

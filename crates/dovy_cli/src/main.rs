@@ -203,6 +203,11 @@ enum Command {
         /// With `--costs`, the functions it calls as well.
         #[arg(long, requires = "costs")]
         deep: bool,
+        /// Print each place where a value must meet the condition of a
+        /// type, whether it is proved or checked, and why (chapter 32.12):
+        /// in the functions of this name, or in all of them.
+        #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
+        facts: Option<String>,
         /// With `--costs`, the reference counts and the copies of large
         /// values this compiler leaves.
         #[arg(long, requires = "costs")]
@@ -801,6 +806,7 @@ fn command(cli: Cli) -> ExitCode {
             effects,
             costs,
             deep,
+            facts,
             counts,
             python_types,
             json,
@@ -813,6 +819,7 @@ fn command(cli: Cli) -> ExitCode {
                 watch,
                 effects.as_deref(),
                 costs.as_deref().map(|c| (c, deep, counts)),
+                facts.as_deref(),
                 python_types,
                 json,
             )
@@ -1970,6 +1977,7 @@ fn check(
     watching: bool,
     effects: Option<&str>,
     costs: Option<(&str, bool, bool)>,
+    facts: Option<&str>,
     python_types: bool,
     json: bool,
 ) -> Result<ExitCode, Failure> {
@@ -1985,6 +1993,9 @@ fn check(
         }
         if let Some((name, deep, counts)) = costs {
             dovy_hir::costs_report::request_report(name, deep, counts);
+        }
+        if let Some(name) = facts {
+            dovy_hir::facts_report::request_report(name);
         }
         if python_types {
             dovy_hir::request_python_used();
@@ -2010,6 +2021,10 @@ fn check(
             |f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()),
             |name, file, line| dovy_mir::counts::report(&program, name, file, line, |l| source(file, l)),
         ) {
+            print!("{text}");
+        }
+        let named: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
+        if let Some(text) = dovy_hir::facts_report::take_report(&named) {
             print!("{text}");
         }
         if let Some(used) = dovy_hir::take_python_used() {

@@ -848,8 +848,11 @@ internal class LockPass(internal ck: Checker) {
         // The prelude's own locks are never held while a program's code runs.
         let told = { a: Int -> cx.adtPkg(a) != cx.preludePkg() }
         var out = StringBuilder()
+        let report = EffectsReport(false, "")
         for g in asked {
-            out.append("fun\t${fileOf(g)}\t${ownerStart(g)}\n")
+            let place = "fun\t${fileOf(g)}\t${ownerStart(g)}"
+            out.append("$place\n")
+            report.of.add(EffectsListed(g, place, "", true))
             let s = marks.summary(g)
             if s.0 != null {
                 out.append("parks\t${s.0 ?? ""}\n")
@@ -883,7 +886,6 @@ internal class LockPass(internal ck: Checker) {
         for o in orders.toList().sorted() {
             out.append(o)
         }
-        let report = EffectsReport(true, "")
         report.summaries = out.build()
         return report
     }

@@ -1,0 +1,36 @@
+error: this is never a `Percent`: what is known here about it rules it out
+  --> type_condition_sums.dovy:23:47
+   |
+23 |     if a > b and b >= 100 then return percent(a)
+   |                                               ^
+   |
+help: a `Percent` meets `it in 0..100`
+error: this is never a `Port`: what is known here about it rules it out
+  --> type_condition_sums.dovy:27:32
+   |
+27 | fun added(p: Port): Int = port(p + 65535)
+   |                                ^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: what is known here about it rules it out
+  --> type_condition_sums.dovy:29:37
+   |
+29 | fun divided(p: Percent): Int = port(p / 101)
+   |                                     ^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `NonEmpty`: what is known here about its count rules it out
+  --> type_condition_sums.dovy:33:48
+   |
+33 |     if xs.count <= none.count then return head(xs)
+   |                                                ^^
+   |
+help: a `NonEmpty` meets `it.count > 0`
+error: this is never a `NonEmpty`: its count is 0
+  --> type_condition_sums.dovy:34:17
+   |
+34 |     return head(none)
+   |                 ^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`
+error: could not compile `type_condition_sums`: 5 errors
