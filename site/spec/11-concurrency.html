@@ -233,7 +233,7 @@ let page  = raceOk([{ fetchFrom(primary) }, { fetchFrom(mirror) }])   // first O
 <tr><td>It fails, or its fiber is cancelled</td><td>Cancelled, then awaited, before the failure goes on</td></tr>
 <tr><td>A task is cancelled with <code>task.cancel()</code></td><td>That task alone fails with <code>cancelled</code> at its next cancellation point</td></tr>
 </table></div>
-<p>The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The wait at a block's end is not a cancellation point of its own, so a cleanup that waits for its task while its fiber unwinds finishes; a cancellation that arrives during the wait is passed on to the tasks, and the block fails with it once they have stopped (<a href="#114-cancellation-and-timeouts">11.4</a>).</p>
+<p>The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. When the block fails, the tasks that go with its lists, maps and tuples are cancelled first, as those of its variables are (<code>run/failing_holder_cancels.dovy</code>). Awaiting a task twice gives its result twice. The wait at a block's end is not a cancellation point of its own, so a cleanup that waits for its task while its fiber unwinds finishes; a cancellation that arrives during the wait is passed on to the tasks, and the block fails with it once they have stopped (<a href="#114-cancellation-and-timeouts">11.4</a>).</p>
 <h3 id="loops">Loops</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">for url in urls {
     let page = await async { fetch(url) }     // one at a time: same as `fetch(url)`
