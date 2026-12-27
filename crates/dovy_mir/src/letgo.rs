@@ -1,0 +1,453 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Which releases of a lowered program may be of the last reference to an
+//! object, and so run its `close()` (chapter 10.12): what the proofs of
+//! [`crate::effects`] count as calls.
+//!
+//! A reference that was only added to one that something else holds ends
+//! nothing when it is given back: what lets go of the other one is where
+//! the object may end. So a local counts when what it holds is new, was
+//! moved out of a field, or is the result of a call that gives such a one.
+//! A call gives a borrowed one when the function returns only references it
+//! added to: a getter, `List.get`. Blocks reached only when something
+//! failed do not count.
+//!
+//! The compiler written in Dovy has the same (`compiler/src/mir/letgo.dovy`).
+
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+
+use crate::{
+    Base, BinOp, Callee, Const, FuncId, Function, LocalId, Operand, Place, Program, RuntimeFn, Rvalue, Stmt, Terminator,
+};
+
+/// What a local is given.
+#[derive(Clone, Copy)]
+enum From {
+    /// What this place holds.
+    Place(Place),
+    /// The result of this function.
+    Call(FuncId),
+    /// A reference the fiber holds too.
+    Held,
+    New,
+}
+
+/// One function, as far as references are concerned.
+struct Body {
+    /// The blocks reached only when something failed.
+    failing: Vec<bool>,
+    /// The blocks each block comes from, found when first asked for.
+    from: OnceCell<Vec<Vec<usize>>>,
+    /// The places a reference was added to.
+    kept: HashSet<(Base, u32)>,
+    /// What is written to each local, with the offset, and whether that is
+    /// all of it that is written.
+    given: HashMap<LocalId, Vec<(u32, bool, From)>>,
+    /// The locals whose object the fiber was given to hold.
+    held: HashSet<LocalId>,
+    /// The parameters whose references the caller keeps.
+    lent: HashSet<LocalId>,
+}
+
+pub(crate) struct LetGo<'a> {
+    program: &'a Program,
+    bodies: Vec<Body>,
+    /// The functions whose result is borrowed.
+    gives: Vec<bool>,
+    /// The program has no heap (`freestanding`).
+    pub(crate) bare: bool,
+}
+
+impl<'a> LetGo<'a> {
+    pub(crate) fn new(program: &'a Program) -> LetGo<'a> {
+        // The prelude's `__contextSwap` and `__fiberScopeSwap`.
+        let swaps = |f: &Function| {
+            let mut all = f.blocks.iter().flat_map(|b| &b.stmts);
+            all.any(|s| {
+                matches!(
+                    &s.kind,
+                    Stmt::Call { callee: Callee::Runtime(RuntimeFn::ContextSwap | RuntimeFn::FiberScopeSwap), .. }
+                )
+            })
+        };
+        let keeps: HashSet<FuncId> =
+            program.functions.iter().enumerate().filter(|(_, f)| swaps(f)).map(|(i, _)| FuncId(i as u32)).collect();
+        let bodies = program.functions.iter().map(|f| Body::new(f, &keeps)).collect();
+        let mut out = LetGo { program, bodies, gives: vec![true; program.functions.len()], bare: false };
+        // Taken to be so until one of what it returns is not.
+        loop {
+            let mut changed = false;
+            for (i, f) in program.functions.iter().enumerate() {
+                let Some(ret) = f.ret_local.filter(|_| out.gives[i]) else { continue };
+                if !f.ret_refs.iter().all(|r| out.local(i, ret, r.offset, &mut Vec::new())) {
+                    out.gives[i] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return out;
+            }
+        }
+    }
+
+    /// Whether the release of what is at `p`, statement `k` of the block `b`
+    /// of `f`, may end an object.
+    pub(crate) fn may_end(&self, f: FuncId, (b, k): (usize, usize), p: &Place) -> bool {
+        let i = f.0 as usize;
+        !self.bodies[i].failing[b]
+            && match p.base {
+                Base::Local(l) => {
+                    // A local whose reference was moved holds nothing.
+                    let func = &self.program.functions[i];
+                    let body = &self.bodies[i];
+                    let from = || body.from.get_or_init(|| came_from(func, &body.failing));
+                    !self.local(i, l, p.offset, &mut Vec::new())
+                        && !is_null_at(func, from(), b, k, (l, p.offset))
+                        && !given_back(func, body, from(), b, k, (l, p.offset))
+                }
+                Base::Deref(_) => true,
+            }
+    }
+
+    /// Whether what the local `l` of the function `f` holds at `offset` is
+    /// always borrowed.
+    fn local(&self, f: usize, l: LocalId, offset: u32, seen: &mut Vec<(LocalId, u32)>) -> bool {
+        if seen.contains(&(l, offset)) {
+            return true;
+        }
+        seen.push((l, offset));
+        let body = &self.bodies[f];
+        let kept = |base: Base, offset: u32| body.kept.contains(&(base, offset));
+        if body.held.contains(&l) {
+            return true;
+        }
+        let writes = body.given.get(&l).into_iter().flatten();
+        let mut any = body.lent.contains(&l);
+        for (at, whole, from) in writes {
+            if *at > offset || *whole && *at != offset {
+                continue;
+            }
+            any = true;
+            let ok = match from {
+                From::Held => true,
+                From::New => false,
+                From::Call(g) => self.gives[g.0 as usize],
+                From::Place(q) => {
+                    let inside = q.offset + offset - at;
+                    kept(q.base, inside)
+                        || match q.base {
+                            Base::Local(m) => self.local(f, m, inside, seen),
+                            Base::Deref(_) => kept(Base::Local(l), offset),
+                        }
+                }
+            };
+            if !ok {
+                return false;
+            }
+        }
+        any
+    }
+}
+
+impl Body {
+    /// The local `l` is a copy of, or `l`.
+    fn root(&self, mut l: LocalId) -> LocalId {
+        for _ in 0..self.given.len() {
+            match self.given.get(&l).map(Vec::as_slice) {
+                Some([(0, true, From::Place(Place { base: Base::Local(m), offset: 0, .. }))]) => l = *m,
+                _ => break,
+            }
+        }
+        l
+    }
+
+    /// Whether the reference `l` holds is given to something else in the
+    /// end: neither it nor a local it is copied to lets go of one.
+    fn goes_on(&self, f: &Function, from: &[Vec<usize>], l: LocalId) -> bool {
+        let mut all = vec![l];
+        let mut i = 0;
+        while i < all.len() {
+            for (to, writes) in &self.given {
+                let copied = |w: &(u32, bool, From)| matches!(&w.2, From::Place(p) if p.base == Base::Local(all[i]));
+                if !all.contains(to) && writes.iter().any(copied) {
+                    all.push(*to);
+                }
+            }
+            i += 1;
+        }
+        let ends = |b: usize, k: usize, s: &Stmt| match s {
+            Stmt::Call { callee: Callee::Runtime(RuntimeFn::Release | RuntimeFn::ReleaseDyn), args, .. } => {
+                matches!(args.first(), Some(Operand::Copy(Place { base: Base::Local(m), offset, .. }))
+                    if all.contains(m) && !is_null_at(f, from, b, k, (*m, *offset)))
+            }
+            _ => false,
+        };
+        let blocks = f.blocks.iter().enumerate().filter(|(b, _)| !self.failing[*b]);
+        !blocks.into_iter().any(|(b, block)| block.stmts.iter().enumerate().any(|(k, s)| ends(b, k, &s.kind)))
+    }
+
+    fn new(f: &Function, keeps: &HashSet<FuncId>) -> Body {
+        let mut failing = vec![true; f.blocks.len()];
+        let mut todo = vec![0];
+        while let Some(b) = todo.pop() {
+            if !std::mem::replace(&mut failing[b], false) {
+                continue;
+            }
+            match &f.blocks[b].term {
+                Terminator::Goto(to) => todo.push(to.0 as usize),
+                Terminator::Branch { then, els, .. } => todo.extend([then.0 as usize, els.0 as usize]),
+                _ => {}
+            }
+        }
+        let mut kept = HashSet::new();
+        let mut held: HashSet<LocalId> = HashSet::new();
+        let mut given: HashMap<LocalId, Vec<(u32, bool, From)>> = HashMap::new();
+        let mut put = |to: &Place, whole: bool, from: From| {
+            if let Base::Local(l) = to.base {
+                given.entry(l).or_default().push((to.offset, whole, from));
+            }
+        };
+        for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+            match &s.kind {
+                // Null holds nothing.
+                Stmt::Assign(_, Rvalue::Use(Operand::Const(Const::Int(0, _)))) => {}
+                Stmt::Assign(to, Rvalue::Use(Operand::Copy(from))) => put(to, true, From::Place(*from)),
+                Stmt::Assign(to, _) => put(to, true, From::New),
+                Stmt::Copy { dst, src } => put(dst, false, From::Place(*src)),
+                Stmt::Call { dest, callee, args } => {
+                    if let Callee::Func(g) = callee
+                        && keeps.contains(g)
+                        && let Some(Operand::Copy(Place { base: Base::Local(l), .. })) = args.first()
+                    {
+                        held.insert(*l);
+                    }
+                    let from = match callee {
+                        Callee::Func(g) => From::Call(*g),
+                        // What the fiber has around it: what a `with` set
+                        // is still its caller's.
+                        Callee::Runtime(
+                            RuntimeFn::ContextGet
+                            | RuntimeFn::ContextSwap
+                            | RuntimeFn::FiberScopeGet
+                            | RuntimeFn::FiberScopeSwap,
+                        ) => From::Held,
+                        _ => From::New,
+                    };
+                    if let Some(d) = dest {
+                        put(d, !d.ty.is_agg(), from);
+                    }
+                    if let Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainDyn) = callee
+                        && let Some(Operand::Copy(p)) = args.first()
+                    {
+                        kept.insert((p.base, p.offset));
+                    }
+                }
+            }
+        }
+        // And what those were copied from.
+        let mut todo: Vec<LocalId> = held.iter().copied().collect();
+        while let Some(l) = todo.pop() {
+            for (_, _, from) in given.get(&l).into_iter().flatten() {
+                if let From::Place(Place { base: Base::Local(m), .. }) = from
+                    && held.insert(*m)
+                {
+                    todo.push(*m);
+                }
+            }
+        }
+        let lent = f.params.iter().filter(|p| !f.given.contains(p)).copied().collect();
+        Body { from: OnceCell::new(), failing, kept, given, held, lent }
+    }
+}
+
+/// The blocks that go on to each block of `f`, among those reached when
+/// nothing failed.
+fn came_from(f: &Function, failing: &[bool]) -> Vec<Vec<usize>> {
+    let mut out = vec![Vec::new(); f.blocks.len()];
+    for (b, block) in f.blocks.iter().enumerate().filter(|(b, _)| !failing[*b]) {
+        match &block.term {
+            Terminator::Goto(to) => out[to.0 as usize].push(b),
+            Terminator::Branch { then, els, .. } => {
+                out[then.0 as usize].push(b);
+                out[els.0 as usize].push(b);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What a statement does to a slot of a local.
+enum Done {
+    Left,
+    Null,
+    /// Gives it what this one holds.
+    Moved((LocalId, u32)),
+    Written,
+}
+
+fn done_to(s: &Stmt, slot: (LocalId, u32)) -> Done {
+    let covers = |p: &Place, offset: u32| p.base == Base::Local(slot.0) && slot.1 >= offset;
+    let written = match s {
+        Stmt::Assign(to, rv) => {
+            if to.base != Base::Local(slot.0) || to.offset != slot.1 {
+                return Done::Left;
+            }
+            return match rv {
+                Rvalue::Use(Operand::Const(Const::Int(0, _))) => Done::Null,
+                Rvalue::Use(Operand::Copy(Place { base: Base::Local(m), offset, .. })) => Done::Moved((*m, *offset)),
+                _ => Done::Written,
+            };
+        }
+        Stmt::Copy { dst, .. } => covers(dst, dst.offset),
+        Stmt::Call { dest, args, .. } => {
+            dest.as_ref().is_some_and(|d| covers(d, d.offset))
+                || args.iter().any(|a| matches!(a, Operand::Addr(p) if covers(p, 0)))
+        }
+    };
+    if written { Done::Written } else { Done::Left }
+}
+
+/// Whether `slot` holds null at statement `at` of the block `block`: on
+/// every path there it was written null, or its reference was moved.
+fn is_null_at(f: &Function, from: &[Vec<usize>], block: usize, at: usize, slot: (LocalId, u32)) -> bool {
+    let mut seen = HashSet::new();
+    let mut todo = vec![(block, at, slot)];
+    'paths: while let Some((b, end, mut want)) = todo.pop() {
+        for s in f.blocks[b].stmts[..end].iter().rev() {
+            match done_to(&s.kind, want) {
+                Done::Left => {}
+                Done::Null => continue 'paths,
+                Done::Moved(from) => want = from,
+                Done::Written => return false,
+            }
+        }
+        if b == 0 {
+            return false;
+        }
+        for p in &from[b] {
+            if seen.insert((*p, want)) {
+                todo.push((*p, f.blocks[*p].stmts.len(), want));
+            }
+        }
+    }
+    true
+}
+
+/// Whether the release of `slot`, statement `at` of the block `block`, is of
+/// what a field held, and ends nothing: the field was just tested to be
+/// null, or what it held was taken first, and goes on to who called.
+///
+/// ```text
+/// let all = idle
+/// idle = []       // here
+/// return all
+/// ```
+///
+/// Looks back along the blocks that lead only here, while nothing may have
+/// changed the field.
+fn given_back(f: &Function, body: &Body, from: &[Vec<usize>], block: usize, at: usize, slot: (LocalId, u32)) -> bool {
+    let before = &f.blocks[block].stmts[..at];
+    let Some(k) = before.iter().rposition(|s| !matches!(done_to(&s.kind, slot), Done::Left)) else { return false };
+    let Some((_, Place { base: Base::Deref(object), offset: field, .. })) = loaded(&before[k].kind, Some(slot)) else {
+        return false;
+    };
+    let object = body.root(object);
+    let same = |p: &Place| matches!(p.base, Base::Deref(d) if p.offset == field && body.root(d) == object);
+    let (mut b, mut end) = (block, k);
+    // A local that is true (or not) here, and a slot that is null.
+    let mut test: Option<(LocalId, bool)> = None;
+    let mut null: Option<(LocalId, u32)> = None;
+    for _ in 0..f.blocks.len() {
+        for s in f.blocks[b].stmts[..end].iter().rev() {
+            if let Some((c, yes)) = test
+                && let Stmt::Assign(Place { base: Base::Local(to), offset: 0, .. }, rv) = &s.kind
+                && *to == c
+            {
+                test = None;
+                match rv {
+                    Rvalue::Use(Operand::Copy(Place { base: Base::Local(x), offset: 0, .. })) => test = Some((*x, yes)),
+                    Rvalue::Bin(
+                        BinOp::Xor,
+                        _,
+                        Operand::Copy(Place { base: Base::Local(x), offset: 0, .. }),
+                        Operand::Const(Const::Int(1, _)),
+                        _,
+                    ) => test = Some((*x, !yes)),
+                    Rvalue::Bin(
+                        op @ (BinOp::Eq | BinOp::Ne),
+                        _,
+                        Operand::Copy(p),
+                        Operand::Const(Const::Int(0, _)),
+                        _,
+                    ) if (*op == BinOp::Eq) == yes => {
+                        if same(p) {
+                            return true;
+                        }
+                        if let Base::Local(x) = p.base {
+                            null = Some((x, p.offset));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((to, p)) = loaded(&s.kind, None)
+                && same(&p)
+            {
+                let counted = body.kept.contains(&(p.base, p.offset)) || body.kept.contains(&(Base::Local(to.0), to.1));
+                if null == Some(to) || counted && body.goes_on(f, from, to.0) {
+                    return true;
+                }
+            }
+            if null.is_some_and(|n| !matches!(done_to(&s.kind, n), Done::Left)) {
+                null = None;
+            }
+            if may_change(&s.kind, field) {
+                return false;
+            }
+        }
+        let [p] = from[b][..] else { return false };
+        test = match &f.blocks[p].term {
+            Terminator::Branch { cond: Operand::Copy(Place { base: Base::Local(c), offset: 0, .. }), then, els }
+                if then != els =>
+            {
+                Some((*c, then.0 as usize == b))
+            }
+            _ => None,
+        };
+        (b, end) = (p, f.blocks[p].stmts.len());
+    }
+    false
+}
+
+/// The slot of a local `s` loads, `want` when given, and from where.
+fn loaded(s: &Stmt, want: Option<(LocalId, u32)>) -> Option<((LocalId, u32), Place)> {
+    let (to, from) = match s {
+        Stmt::Assign(to, Rvalue::Use(Operand::Copy(from))) => (to, from),
+        Stmt::Copy { dst, src } => (dst, src),
+        _ => return None,
+    };
+    let Base::Local(l) = to.base else { return None };
+    (want.is_none_or(|w| w == (l, to.offset))).then_some(((l, to.offset), *from))
+}
+
+/// Whether `s` may change what the field at `offset` of an object holds, or
+/// let another fiber do it.
+fn may_change(s: &Stmt, offset: u32) -> bool {
+    match s {
+        Stmt::Assign(to, _) => matches!(to.base, Base::Deref(_)) && to.offset == offset,
+        Stmt::Copy { dst, .. } => matches!(dst.base, Base::Deref(_)) && dst.offset <= offset,
+        Stmt::Call { callee, .. } => !matches!(
+            callee,
+            Callee::Runtime(
+                RuntimeFn::Retain
+                    | RuntimeFn::RetainStr
+                    | RuntimeFn::RetainDyn
+                    | RuntimeFn::ReleaseStr
+                    | RuntimeFn::Alloc
+            )
+        ),
+    }
+}

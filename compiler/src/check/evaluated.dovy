@@ -450,7 +450,7 @@ fun impureName(name: String): String = match name {
     "__cancelTask" -> "cancels a task"
     "readLine" -> "reads the input"
     "__printError" -> "prints"
-    "__fs" | "__fsStatus" -> "reads or writes files"
+    "__fs" | "__fsNow" | "__fsStatus" -> "reads or writes files"
     "__argAt" | "__argCount" -> "reads the command line"
     "__setExitStatus" -> "sets the exit status"
     "__contextGet" -> "reads the context"

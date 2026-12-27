@@ -62,7 +62,9 @@ pub fn of_a_system(program: &Program) -> Vec<(Vec<FuncId>, String)> {
         let Some(file) = program.files.get(f.loc.file as usize) else { continue };
         let Some((_, what)) = OF_A_SYSTEM.iter().find(|(name, _)| *name == file.display) else { continue };
         let asks = |s: &crate::Statement| match &s.kind {
-            Stmt::Call { callee: Callee::Func(g), .. } => program.functions[g.0 as usize].name == "__fs",
+            Stmt::Call { callee: Callee::Func(g), .. } => {
+                matches!(program.functions[g.0 as usize].name.as_str(), "__fs" | "__fsNow")
+            }
             Stmt::Call { callee: Callee::Runtime(r), .. } => *r == crate::RuntimeFn::Fs,
             _ => false,
         };

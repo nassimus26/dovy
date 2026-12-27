@@ -16,6 +16,7 @@
 
 pub mod counts;
 pub mod effects;
+mod letgo;
 pub mod lower;
 pub mod moved;
 pub mod opt;
@@ -163,6 +164,10 @@ pub struct Program {
     data_ids: std::collections::HashMap<Vec<u8>, DataId>,
     pub layouts: Vec<Layout>,
     pub vtables: Vec<VTable>,
+    /// What letting go of the last reference to each kind of value may run,
+    /// by the numbers in [`effects::Marks::releases`].
+    #[serde(skip)]
+    pub let_go: Vec<Vec<FuncId>>,
     pub type_infos: Vec<TypeInfo>,
     /// The enum tags the debug information names.
     pub tags: Vec<TagNames>,
@@ -285,6 +290,7 @@ impl Program {
             data_ids: Default::default(),
             layouts: vec![s],
             vtables: Vec::new(),
+            let_go: Vec::new(),
             type_infos: Vec::new(),
             tags: Vec::new(),
             entry: None,
@@ -717,7 +723,7 @@ pub struct Statement {
     pub unwind: Option<BlockId>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Base {
     Local(LocalId),
     /// The memory a pointer local points to.

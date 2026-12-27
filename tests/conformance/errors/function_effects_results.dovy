@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 34.2: a function that gives back a marked function type is held
+// to the mark.
+fun pick(): @NoFail (Int) -> Int = ({ it + 1 })
+
+fun main() {
+    print(pick()(2))
+}

@@ -1,0 +1,8 @@
+error: `drop` is `@NoAlloc`, but may allocate: drop → List.clear<Slot> → Slot.close → a new string (hidden_calls_no_alloc.dovy:8)
+  --> hidden_calls_no_alloc.dovy:13:5
+   |
+13 | fun drop(all: inout List<Slot>) {
+   |     ^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: could not compile `hidden_calls_no_alloc`: 1 error
