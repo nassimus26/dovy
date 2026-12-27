@@ -24,52 +24,52 @@ import types.{Type, TypeKind, TypeTable, Bind, STR, NEVER, ERROR}
 import hir.{Program, FuncKind, AdtKind, Collected, ON_FUNC, MEMBER_METHOD, SOURCE_LAZY_GETTER}
 
 // A local, or a field of a place that is a value.
-value CostPlace(internal local: Int, internal path: List<Int>)
+internal value CostPlace(internal local: Int, internal path: List<Int>)
 
 // Which buffers of a new value nothing else holds: none, all, all when
 // each of `funcs` returns a fresh buffer, field by field (`fields` and
 // `parts`), those that every one of `parts` leaves so, or those the local
 // `fields[0]` has held once: its block ended with it.
-const FRESH_NO: Int = 0
-const FRESH_ALL: Int = 1
-const FRESH_IF: Int = 2
-const FRESH_FIELDS: Int = 3
-const FRESH_BOTH: Int = 4
-const FRESH_MOVED: Int = 5
+internal const FRESH_NO: Int = 0
+internal const FRESH_ALL: Int = 1
+internal const FRESH_IF: Int = 2
+internal const FRESH_FIELDS: Int = 3
+internal const FRESH_BOTH: Int = 4
+internal const FRESH_MOVED: Int = 5
 
-class CostFresh(internal kind: Int, internal funcs: List<Int> = [], internal fields: List<Int> = [], internal parts: List<CostFresh> = [])
+internal class CostFresh(internal kind: Int, internal funcs: List<Int> = [], internal fields: List<Int> = [], internal parts: List<CostFresh> = [])
 
 // What an expression gives: the places whose buffers it may hold, the
 // place it is, when it is one, and which of its buffers are new.
-value CostGiven(internal carry: List<CostPlace>, internal direct: CostPlace?, internal fresh: CostFresh)
+internal value CostGiven(internal carry: List<CostPlace>, internal direct: CostPlace?, internal fresh: CostFresh)
 
 fun newGiven(fresh: Int): CostGiven = CostGiven([], null, CostFresh(fresh))
 
 // An `inout` argument: the place, when it is one, its parameter (counting
 // `self` first), how it is written, and whether another argument of the
 // call holds it too, or a loop goes over it.
-value CostLent(internal place: CostPlace?, internal param: Int, internal ty: Type, internal text: String, internal held: Bool)
+internal value CostLent(internal place: CostPlace?, internal param: Int, internal ty: Type, internal text: String, internal held: Bool)
 
 // Who holds a place: a local it was assigned to, a parameter that may keep
 // it (only when one of these functions does), or anything else, in words.
-const HOLD_LOCAL: Int = 0
-const HOLD_PARAM: Int = 1
-const HOLD_OTHER: Int = 2
+internal const HOLD_LOCAL: Int = 0
+internal const HOLD_PARAM: Int = 1
+internal const HOLD_OTHER: Int = 2
 
-value CostHolder(internal kind: Int, internal id: Int, internal funcs: List<Int> = [], internal text: String = "")
+internal value CostHolder(internal kind: Int, internal id: Int, internal funcs: List<Int> = [], internal text: String = "")
 
 // The steps, with what their fields hold.
-const STEP_NOTHING: Int = 0
-const STEP_READ: Int = 1
-const STEP_SET: Int = 2      // place, ty, fresh, text: where from
-const STEP_HOLD: Int = 3     // place, holder
-const STEP_SEAL: Int = 4     // local: a `var` a lambda captures
-const STEP_CHANGE: Int = 5   // place, ty, text, why, always, leaves, grows, looped
-const STEP_CALL: Int = 6     // targets, lent
-const STEP_UNKNOWN: Int = 7
-const STEP_RETURN: Int = 8   // place, ty, fresh; `gives` when it has a value
+internal const STEP_NOTHING: Int = 0
+internal const STEP_READ: Int = 1
+internal const STEP_SET: Int = 2      // place, ty, fresh, text: where from
+internal const STEP_HOLD: Int = 3     // place, holder, sure: what is held is the place itself
+internal const STEP_SEAL: Int = 4     // local: a `var` a lambda captures
+internal const STEP_CHANGE: Int = 5   // place, ty, text, why, always, leaves, grows, looped
+internal const STEP_CALL: Int = 6     // targets, lent
+internal const STEP_UNKNOWN: Int = 7
+internal const STEP_RETURN: Int = 8   // place, ty, fresh; `gives` when it has a value
 
-class CostNode(internal var kind: Int, internal start: Int) {
+internal class CostNode(internal var kind: Int, internal start: Int) {
     internal var next: List<Int> = []
     internal var place: CostPlace? = null
     internal var ty: Type = ERROR
@@ -82,6 +82,7 @@ class CostNode(internal var kind: Int, internal start: Int) {
     internal var leaves: Bool = false
     internal var grows: Bool = false
     internal var looped: Bool = false
+    internal var sure: Bool = false
     internal var gives: Bool = false
     internal var inLambda: Bool = false
     internal var targets: List<Int> = []
@@ -92,23 +93,23 @@ class CostNode(internal var kind: Int, internal start: Int) {
 // hold it, possibly shared, or captured by a lambda, for good; with the
 // step that made it so. Not there: possibly shared since the function was
 // entered.
-const HELD_ONCE: Int = 0
-const HELD_SHARED: Int = 1099511627776
-const HELD_MAYBE: Int = 2199023255552
-const HELD_SEALED: Int = 3298534883328
+internal const HELD_ONCE: Int = 0
+internal const HELD_SHARED: Int = 1099511627776
+internal const HELD_MAYBE: Int = 2199023255552
+internal const HELD_SEALED: Int = 3298534883328
 
-fun heldKind(s: Int): Int = s - s % HELD_SHARED
+internal fun heldKind(s: Int): Int = s - s % HELD_SHARED
 
-fun heldStep(s: Int): Int = s % HELD_SHARED
+internal fun heldStep(s: Int): Int = s % HELD_SHARED
 
-class CostStates(internal at: Map<Int, Int>)
+internal class CostStates(internal at: Map<Int, Int>)
 
 // A value given to a parameter: the local, or the parameter of this
 // function, the functions it is given to and which parameter of theirs.
-value CostGift(internal from: Int, internal to: List<Int>, internal param: Int)
+internal value CostGift(internal from: Int, internal to: List<Int>, internal param: Int)
 
 // One body, with the lambdas in it, as steps.
-class CostGraph {
+internal class CostGraph {
     internal var nodes: List<CostNode> = []
     // Where the function starts, then each lambda.
     internal var entries: List<Int> = []
@@ -141,13 +142,13 @@ class CostGraph {
 
 // Why a function may copy: the text and where, or the function called and
 // its entry.
-value CostWhy(internal what: String, internal file: Int, internal start: Int, internal via: Int = -1, internal mode: Int = 0)
+internal value CostWhy(internal what: String, internal file: Int, internal start: Int, internal via: Int = -1, internal mode: Int = 0)
 
 // The entry of a function: its `inout` parameters held once, or not known.
-const ENTRY_ONCE: Int = 0
-const ENTRY_UNKNOWN: Int = 1
+internal const ENTRY_ONCE: Int = 0
+internal const ENTRY_UNKNOWN: Int = 1
 
-const NOT_A_PLACE: String = "only a local, a parameter or a field of one is known to be held once"
+internal const NOT_A_PLACE: String = "only a local, a parameter or a field of one is known to be held once"
 
 fun startsWithPath(a: List<Int>, b: List<Int>): Bool {
     if b.count > a.count {
@@ -248,7 +249,7 @@ internal fun noCopyProof(ck: Checker): List<BodyError> {
     return out
 }
 
-class CostPass(internal ck: Checker, internal marked: Set<Int>) {
+internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     internal let cx: Collected = ck.cx
     internal let program: Program = ck.program
     internal let types: TypeTable = ck.program.types
@@ -257,7 +258,7 @@ class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     internal let set: Int = ck.cx.preludeAdt("Set")
     internal var graphs: Map<Int, CostGraph> = [:]
     // The functions with a graph, in order.
-    var order: List<Int> = []
+    internal var order: List<Int> = []
     // The methods that replace each one.
     var replaced: Map<Int, List<Int>> = [:]
     // `func * 256 + parameter`, for each of the answers.
@@ -268,7 +269,7 @@ class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     // `func * 2 + entry`.
     var copies: Map<Int, CostWhy> = [:]
 
-    fun nameStart(f: Int): Int {
+    internal fun nameStart(f: Int): Int {
         let src = cx.source(f)
         if src.node < 0 {
             return 0
@@ -283,10 +284,22 @@ class CostPass(internal ck: Checker, internal marked: Set<Int>) {
         return if m.kind == MEMBER_METHOD and program.funcs[m.id].params.isEmpty and program.funcs[m.id].ret == STR then m.id else -1
     }
 
-    fun nameOf(f: Int): String = program.funcs[f].name
+    // Whether a value of type `ty` has a buffer that a holder may share.
+    internal fun hasBuffer(p: CostPlace, ty: Type): Bool = not placesIn(p, ty).isEmpty
+
+    // Whether a call of `f` may run a method that replaces it.
+    internal fun isReplaced(f: Int): Bool = replaced[f] != null
+
+    // The functions of the prelude that park by themselves.
+    internal fun parksItself(f: Int): Bool {
+        let name = nameOf(f)
+        return (name == "sleep" or name == "__sleepFor" or name == "__clockSettle" or name == "readLine" or name == "__fs") and cx.isPrelude(cx.source(f).file)
+    }
+
+    internal fun nameOf(f: Int): String = program.funcs[f].name
 
     // The line of a place in the file of `f`, from 1.
-    fun lineIn(f: Int, start: Int): Int {
+    internal fun lineIn(f: Int, start: Int): Int {
         let text = cx.source(f).tree.text
         var out = 1
         var i = 0
@@ -351,7 +364,7 @@ class CostPass(internal ck: Checker, internal marked: Set<Int>) {
         return if b.params.count > 0 and b.locals[b.params[0]].isSelf then 1 else 0
     }
 
-    fun lastName(f: Int): String {
+    internal fun lastName(f: Int): String {
         let name = nameOf(f)
         let parts = name.split(".")
         return parts[parts.count - 1]
@@ -698,7 +711,7 @@ class CostPass(internal ck: Checker, internal marked: Set<Int>) {
 
     // The states before every step of `f`, entered as `mode` says; null
     // for a step that nothing reaches.
-    fun states(f: Int, mode: Int): List<CostStates?> {
+    internal fun states(f: Int, mode: Int): List<CostStates?> {
         let graph = graphs[f] ?? CostGraph()
         let body = bodyOf(f) ?? Body()
         var start: Map<Int, Int> = [:]
@@ -767,7 +780,7 @@ class CostPass(internal ck: Checker, internal marked: Set<Int>) {
             if x.holder.kind == HOLD_PARAM and not mayKeep(x.holder.funcs, x.holder.id) {
                 return s
             }
-            let now = if x.holder.kind == HOLD_LOCAL then HELD_SHARED + n else HELD_MAYBE + n
+            let now = if x.holder.kind == HOLD_LOCAL and x.sure then HELD_SHARED + n else HELD_MAYBE + n
             for k in s.keys {
                 if overlap(graph.places[k], p) and heldKind(s[k] ?? 0) != HELD_SEALED {
                     s[k] = now
@@ -853,7 +866,7 @@ class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     fun isSealed(graph: CostGraph, s: Map<Int, Int>, q: CostPlace): Bool = lookup(graph, s, q) >= HELD_SEALED
 
     // The worst state among the buffers of `p`; -1 when one is not known.
-    fun stateOf(graph: CostGraph, s: Map<Int, Int>, p: CostPlace, ty: Type): Int {
+    internal fun stateOf(graph: CostGraph, s: Map<Int, Int>, p: CostPlace, ty: Type): Int {
         var worst = HELD_ONCE
         for q in placesIn(p, ty) {
             let v = lookup(graph, s, q)
@@ -878,7 +891,7 @@ class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     }
 
     // Whether an `inout` argument is as a `@NoCopy` function takes it.
-    fun ready(graph: CostGraph, s: Map<Int, Int>, l: CostLent): Bool {
+    internal fun ready(graph: CostGraph, s: Map<Int, Int>, l: CostLent): Bool {
         if l.held {
             return false
         }
@@ -1093,7 +1106,7 @@ class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     }
 
     // Why a place is not known to be held once, in words.
-    fun reason(f: Int, graph: CostGraph, s: Map<Int, Int>, place: CostPlace?, ty: Type, looped: Bool, otherwise: String): String {
+    internal fun reason(f: Int, graph: CostGraph, s: Map<Int, Int>, place: CostPlace?, ty: Type, looped: Bool, otherwise: String): String {
         let p = place ?? return otherwise
         if looped {
             return "a `for` goes over it"
@@ -1190,17 +1203,17 @@ fun sortedOnce(all: List<Int>): List<Int> {
 }
 
 // An open loop: its head, and the steps its `break`s leave from.
-class CostLoop(internal head: Int) {
+internal class CostLoop(internal head: Int) {
     internal var out: List<Int> = []
 }
 
 // What calling a function value runs: a lambda written here, or null; a
 // parameter of the function, by number; or anything.
-const RUNS_LAMBDA: Int = -1
-const RUNS_ANYTHING: Int = -2
+internal const RUNS_LAMBDA: Int = -1
+internal const RUNS_ANYTHING: Int = -2
 
 // Builds the graph of one function.
-class CostBuild(internal c: CostPass, internal body: Body) {
+internal class CostBuild(internal c: CostPass, internal body: Body) {
     internal let program: Program = c.program
     internal let graph: CostGraph = CostGraph()
     // The steps the next one follows.
@@ -1238,6 +1251,11 @@ class CostBuild(internal c: CostPass, internal body: Body) {
         return n
     }
 
+    fun added(kind: Int, start: Int): CostNode {
+        let n = push(kind, start)
+        return graph.nodes[n]
+    }
+
     // The value `v` of `e` leaves the function or the lambda.
     fun leave(e: Int, v: CostGiven) {
         if from.isEmpty {
@@ -1249,7 +1267,7 @@ class CostBuild(internal c: CostPass, internal body: Body) {
             }
         }
         let p = v.direct
-        let x = graph.nodes[push(STEP_RETURN, body.exprs[e].start)]
+        let x = added(STEP_RETURN, body.exprs[e].start)
         x.place = if p != null and looped(p) then null else p
         x.fresh = v.fresh
         x.ty = body.exprs[e].ty
@@ -1261,6 +1279,8 @@ class CostBuild(internal c: CostPass, internal body: Body) {
 
     // The value `v` comes to be held by `holder`.
     fun hold(v: CostGiven, holder: CostHolder, start: Int) {
+        // A `var` that holds it may take another value later.
+        let sure = v.direct != null and not (holder.kind == HOLD_LOCAL and body.locals[holder.id].mutable)
         for p in v.carry {
             if holder.kind == HOLD_LOCAL {
                 graph.flows.add((p.local, holder.id))
@@ -1272,9 +1292,10 @@ class CostBuild(internal c: CostPass, internal body: Body) {
             if moved.contains(p.local) {
                 continue
             }
-            let x = graph.nodes[push(STEP_HOLD, start)]
+            let x = added(STEP_HOLD, start)
             x.place = p
             x.holder = holder
+            x.sure = sure
         }
     }
 
@@ -1346,7 +1367,7 @@ class CostBuild(internal c: CostPass, internal body: Body) {
     fun reach(e: Int) {
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
-            _ = push(STEP_READ, x.start)
+            added(STEP_READ, x.start).local = x.a
         } else if x.kind == E_FIELD or x.kind == E_NON_NULL {
             reach(x.a)
         } else if isElement(x) {
@@ -1370,7 +1391,7 @@ class CostBuild(internal c: CostPass, internal body: Body) {
             why = "text is added in place only to a `var` of the function itself"
         }
         let shown = text(on)
-        let x = graph.nodes[push(STEP_CHANGE, body.exprs[at].start)]
+        let x = added(STEP_CHANGE, body.exprs[at].start)
         let r = p
         x.looped = r != null and looped(r)
         x.place = p
@@ -1402,7 +1423,7 @@ class CostBuild(internal c: CostPass, internal body: Body) {
             return none()
         }
         if k == E_LOCAL {
-            _ = push(STEP_READ, start)
+            added(STEP_READ, start).local = x.a
             return givenPlace(e)
         }
         if k == E_FIELD {
@@ -1706,7 +1727,7 @@ class CostBuild(internal c: CostPass, internal body: Body) {
         if to.count > 0 {
             to = sortedOnce(to)
             calls.addAll(to)
-            graph.nodes[push(STEP_CALL, start)].targets = to
+            added(STEP_CALL, start).targets = to
         }
     }
 
@@ -1756,11 +1777,12 @@ class CostBuild(internal c: CostPass, internal body: Body) {
             let d = body.locals[l]
             graph.kept.add(l)
             if d.mutable or d.isInout or d.isSelf {
-                graph.nodes[push(STEP_SEAL, start)].local = l
+                added(STEP_SEAL, start).local = l
             } else if holds(d.ty) {
-                let x = graph.nodes[push(STEP_HOLD, start)]
+                let x = added(STEP_HOLD, start)
                 x.place = CostPlace(l, [])
                 x.holder = other("a lambda captures it")
+                x.sure = true
             }
         }
         let oldFrom = from
@@ -1773,7 +1795,7 @@ class CostBuild(internal c: CostPass, internal body: Body) {
         enter(inside)
         // What it shares with the code around it is not known in it.
         for l in captures {
-            graph.nodes[push(STEP_SEAL, start)].local = l
+            added(STEP_SEAL, start).local = l
         }
         leave(inside, expr(inside))
         inLambda = outer
@@ -1812,7 +1834,7 @@ class CostBuild(internal c: CostPass, internal body: Body) {
     }
 
     fun set(p: CostPlace, ty: Type, fresh: CostFresh, source: String, start: Int) {
-        let x = graph.nodes[push(STEP_SET, start)]
+        let x = added(STEP_SET, start)
         x.place = p
         x.ty = ty
         x.fresh = fresh
@@ -1954,7 +1976,7 @@ class CostBuild(internal c: CostPass, internal body: Body) {
     // A call of the default value `d`.
     fun fallback(d: Int, start: Int) {
         calls.add(d)
-        graph.nodes[push(STEP_CALL, start)].targets = [d]
+        added(STEP_CALL, start).targets = [d]
     }
 
     fun call(e: Int, x: Expr): CostGiven {
@@ -2047,7 +2069,7 @@ class CostBuild(internal c: CostPass, internal body: Body) {
                 n.why = "another argument of the call holds it"
             }
         } else {
-            let n = graph.nodes[push(STEP_CALL, start)]
+            let n = added(STEP_CALL, start)
             n.targets = targets
             n.lent = lent
         }

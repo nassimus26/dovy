@@ -1,8 +1,584 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-pub fn asked() -> bool {
-    false
+//! `dovy check --costs NAME` (chapter 33.1): what each line of a function
+//! costs, from the checked program, before any backend runs. The copies
+//! come from the analysis of [`crate::costs`]; the rest is read from the
+//! body.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Mutex;
+
+use crate::costs::{self, Call, Change, Costs, Files, Holder, State, States, Step, ONCE, UNKNOWN};
+use crate::effects::{PARKS, children};
+use crate::{
+    AdtKind, BinOp, Body, Builtin, ExprId, ExprKind, FuncId, FuncKind, Hir, InterpPart, LocalId, Span, Ty,
+};
+
+/// What `--costs` asks for.
+#[derive(Clone)]
+struct Asked {
+    name: String,
+    deep: bool,
 }
 
-pub(crate) fn make(_hir: &crate::Hir, _files: &crate::costs::Files) {}
+/// What was asked for, and the text made for each function of the name
+/// with its file.
+static REPORT: Mutex<(Option<Asked>, Option<Vec<(usize, String)>>)> = Mutex::new((None, None));
+
+/// Asks the next check for the costs of the functions called `name` (`f`,
+/// `Type.f` or the end of a qualified name), with those of what they call
+/// when `deep`.
+pub fn request_report(name: &str, deep: bool) {
+    *REPORT.lock().unwrap() = (Some(Asked { name: name.to_string(), deep }), None);
+}
+
+/// The report the last check made for [`request_report`]. `file` gives the
+/// name to show for a file of the program: a function of the program is
+/// what is meant, before one of the standard library.
+pub fn take_report(file: impl Fn(usize) -> String) -> Option<String> {
+    let (asked, parts) = std::mem::take(&mut *REPORT.lock().unwrap());
+    let mut parts = parts?;
+    let own = |n: &usize| !file(*n).starts_with('<');
+    if parts.iter().any(|(n, _)| own(n)) {
+        parts.retain(|(n, _)| own(n));
+    }
+    if parts.is_empty() {
+        return Some(format!("no function with a body is called `{}`\n", asked?.name));
+    }
+    let mut out = String::new();
+    for (_, text) in &parts {
+        let mut rest = text.as_str();
+        while let Some((before, after)) = rest.split_once('\u{1}') {
+            let (n, after) = after.split_once('\u{1}')?;
+            out += before;
+            out += &file(n.parse().ok()?);
+            rest = after;
+        }
+        out += rest;
+    }
+    Some(out)
+}
+
+pub fn asked() -> bool {
+    REPORT.lock().unwrap().0.is_some()
+}
+
+pub(crate) fn make(hir: &Hir, files: &Files) {
+    let Some(asked) = REPORT.lock().unwrap().0.clone() else { return };
+    let parts = report(hir, files, &asked);
+    REPORT.lock().unwrap().1 = Some(parts);
+}
+
+/// The kinds of cost, in the order the totals name them: one, several.
+const KINDS: [(&str, &str); 9] = [
+    ("allocation", "allocations"),
+    ("buffer copy", "buffer copies"),
+    ("box", "boxes"),
+    ("dynamic call", "dynamic calls"),
+    ("lock", "locks"),
+    ("park", "parks"),
+    ("transfer", "transfers"),
+    ("unknown call", "unknown calls"),
+    ("", ""),
+];
+const ALLOC: usize = 0;
+const COPY: usize = 1;
+const BOX: usize = 2;
+const DYNAMIC: usize = 3;
+const LOCK: usize = 4;
+const PARK: usize = 5;
+const TRANSFER: usize = 6;
+const OPAQUE: usize = 7;
+/// Not a cost: a copy that is not made, or a call to look at.
+const NOTE: usize = 8;
+
+struct Item {
+    line: usize,
+    kind: usize,
+    always: bool,
+    text: String,
+    /// The line of the innermost loop around it.
+    within: Option<usize>,
+    /// The functions `--deep` lists under it.
+    calls: Vec<FuncId>,
+}
+
+fn report(hir: &Hir, files: &Files, asked: &Asked) -> Vec<(usize, String)> {
+    let mut hits: Vec<FuncId> = Vec::new();
+    for (i, def) in hir.funcs.iter().enumerate() {
+        let f = FuncId(i as u32);
+        if (def.name == asked.name || def.name.ends_with(&format!(".{}", asked.name)))
+            && costs::body_of(hir, f).is_some()
+        {
+            hits.push(f);
+        }
+    }
+    // The function of that name, before the methods.
+    let exact = |f: &FuncId| hir.funcs[f.0 as usize].name == asked.name;
+    if hits.iter().any(exact) {
+        hits.retain(exact);
+    }
+    let costs = Costs::new(hir, files, &hits);
+    let mut r = Report { c: costs, items: HashMap::new(), costly: HashSet::new() };
+    r.solve();
+    let mut parts = Vec::new();
+    for f in hits {
+        let mut out = String::new();
+        r.function(f, &mut out);
+        if asked.deep {
+            let mut done = HashSet::from([f]);
+            r.deep(f, &mut vec![f], &mut done, 1, &mut out);
+        }
+        parts.push((hir.funcs[f.0 as usize].span.file, out));
+    }
+    parts
+}
+
+fn of_prelude(hir: &Hir, f: FuncId) -> bool {
+    hir.funcs[f.0 as usize].span.file == hir.prelude_file
+}
+
+struct Report<'a> {
+    c: Costs<'a>,
+    /// What each function reached costs, by itself.
+    items: HashMap<FuncId, Vec<Item>>,
+    /// Those that cost something, by themselves or through a call.
+    costly: HashSet<FuncId>,
+}
+
+impl Report<'_> {
+    fn solve(&mut self) {
+        let funcs: Vec<FuncId> = self.c.graphs.keys().copied().collect();
+        for f in &funcs {
+            let items = self.collect(*f);
+            if items.iter().any(|i| i.kind != NOTE) {
+                self.costly.insert(*f);
+            }
+            self.items.insert(*f, items);
+        }
+        loop {
+            let mut changed = false;
+            for f in &funcs {
+                if !self.costly.contains(f)
+                    && self.items[f].iter().any(|i| i.calls.iter().any(|g| self.costly.contains(g)))
+                {
+                    changed |= self.costly.insert(*f);
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
+    }
+
+    fn name(&self, f: FuncId) -> &str {
+        &self.c.hir.funcs[f.0 as usize].name
+    }
+
+    /// The functions called in `item` that cost something.
+    fn seen(&self, item: &Item) -> Vec<FuncId> {
+        // The method of a lambda given as a trait only calls the lambda.
+        let shown = |g: &FuncId| self.costly.contains(g) && !self.name(*g).starts_with("__Lambda_");
+        item.calls.iter().copied().filter(shown).collect()
+    }
+
+    fn function(&self, f: FuncId, out: &mut String) {
+        let def = &self.c.hir.funcs[f.0 as usize];
+        *out += &format!("{} (\u{1}{}\u{1}:{})\n", def.name, def.span.file, self.c.files.line(def.span));
+        // Each line with what it costs, in the order of the text.
+        let mut lines: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for i in &self.items[&f] {
+            let at = lines.entry(i.line).or_default();
+            let mut add = |t: String| {
+                if !at.contains(&t) {
+                    at.push(t);
+                }
+            };
+            if !i.text.is_empty() {
+                add(i.text.clone());
+            }
+            for g in self.seen(i) {
+                add(format!("see {}", self.name(g)));
+            }
+        }
+        lines.retain(|_, items| !items.is_empty());
+        if lines.is_empty() {
+            *out += "  no cost\n";
+            return;
+        }
+        let source = |line: &usize| {
+            let text = self.c.files.text(def.span.file, *line);
+            match text.chars().count() > WIDTH {
+                true => text.chars().take(WIDTH - 1).chain(['…']).collect::<String>(),
+                false => text.to_string(),
+            }
+        };
+        let number = lines.keys().map(|l| l.to_string().len()).max().unwrap_or(0);
+        let width = lines.keys().map(|l| source(l).chars().count()).max().unwrap_or(0);
+        for (line, items) in &lines {
+            let text = source(line);
+            let pad = " ".repeat(width - text.chars().count());
+            for (k, item) in items.iter().enumerate() {
+                match k {
+                    0 => *out += &format!("  {line:>number$}  {text}{pad}  {item}\n"),
+                    _ => *out += &format!("  {}  {}  {item}\n", " ".repeat(number), " ".repeat(width)),
+                }
+            }
+        }
+        *out += &format!("  total: {}\n", self.total(f));
+    }
+
+    /// The lines of each kind, those of loops apart.
+    fn total(&self, f: FuncId) -> String {
+        let mut by: BTreeMap<Option<usize>, BTreeSet<(usize, bool, usize, &str)>> = BTreeMap::new();
+        for i in self.items[&f].iter().filter(|i| i.kind != NOTE) {
+            // Two of one kind on a line are two places.
+            by.entry(i.within).or_default().insert((i.kind, !i.always, i.line, &i.text));
+        }
+        let count = |set: &BTreeSet<(usize, bool, usize, &str)>| {
+            let mut out = Vec::new();
+            for (kind, (one, many)) in KINDS.iter().enumerate() {
+                for maybe in [false, true] {
+                    let n = set.iter().filter(|(k, m, ..)| *k == kind && *m == maybe).count();
+                    if n > 0 {
+                        let when = if maybe { "if" } else { "always" };
+                        out.push(format!("{n} {} {when}", if n == 1 { one } else { many }));
+                    }
+                }
+            }
+            out.join(", ")
+        };
+        let mut parts = vec![by.get(&None).map_or("nothing outside loops".to_string(), count)];
+        let loops: Vec<String> = by
+            .iter()
+            .filter_map(|(l, set)| l.map(|l| format!("in the loop of line {l}: {}", count(set))))
+            .collect();
+        match loops.is_empty() {
+            true if by.is_empty() => return "nothing of its own".into(),
+            true => parts.push("nothing in a loop".into()),
+            false => parts.extend(loops),
+        }
+        parts.join("; ")
+    }
+
+    /// The functions `f` calls, each with its own lines, through the calls.
+    fn deep(&self, f: FuncId, path: &mut Vec<FuncId>, done: &mut HashSet<FuncId>, depth: usize, out: &mut String) {
+        let mut calls: Vec<FuncId> = Vec::new();
+        for i in &self.items[&f] {
+            for g in self.seen(i) {
+                if !calls.contains(&g) {
+                    calls.push(g);
+                }
+            }
+        }
+        let indent = "  ".repeat(depth);
+        for g in calls {
+            if of_prelude(self.c.hir, g) {
+                continue;
+            }
+            let name = self.name(g);
+            if path.contains(&g) {
+                *out += &format!("{indent}{name}: recursive\n");
+                continue;
+            }
+            if !done.insert(g) {
+                *out += &format!("{indent}see {name}, above\n");
+                continue;
+            }
+            let mut text = String::new();
+            self.function(g, &mut text);
+            for line in text.lines() {
+                *out += &format!("{indent}{line}\n");
+            }
+            path.push(g);
+            self.deep(g, path, done, depth + 1, out);
+            path.pop();
+        }
+    }
+
+    /// What `f` costs by itself, and the calls it makes.
+    fn collect(&mut self, f: FuncId) -> Vec<Item> {
+        let hir = self.c.hir;
+        let (body, root) = costs::body_of(hir, f).unwrap();
+        let file = hir.funcs[f.0 as usize].span.file;
+        let mode = if hir.no_copy.contains(&f) { ONCE } else { UNKNOWN };
+        let mut out = Collect { hir, files: self.c.files, body, file, f, loops: Vec::new(), items: Vec::new() };
+        out.walk(root);
+        let states = self.c.states(f, mode);
+        let graph = self.c.graphs.remove(&f).unwrap();
+        // The locals something may still read after each step.
+        let live = graph.live();
+        for (n, node) in graph.nodes.iter().enumerate() {
+            let Some(s) = &states[n] else { continue };
+            match &node.step {
+                Step::Hold(p, Holder::Local(l), true) => {
+                    let ty = body.local(p.local).ty;
+                    if p.local != *l && self.c.state(s, p, ty).is_some() && !body.local(p.local).name.starts_with('<') {
+                        out.add(node.span, NOTE, true, "no copy: the buffer is now shared".into());
+                    }
+                }
+                Step::Change(c) => {
+                    let x = Copied { graph: &graph, s, live: &live[n] };
+                    self.change(f, &x, c, node.span, &mut out);
+                }
+                Step::Call(c) => {
+                    let x = Copied { graph: &graph, s, live: &live[n] };
+                    self.lent(f, &x, c, node.span, &mut out);
+                    let parks = |g: &FuncId| of_prelude(hir, *g) && PARKS.contains(&hir.funcs[g.0 as usize].name.as_str());
+                    out.call(node.span, c.targets.iter().copied().filter(|g| !parks(g)).collect());
+                }
+                Step::Unknown => {}
+                _ => {}
+            }
+        }
+        self.c.graphs.insert(f, graph);
+        out.items.sort_by_key(|i| i.line);
+        out.items
+    }
+
+    /// Whether the buffer is copied for certain: a `let` holds it, and is
+    /// read later.
+    fn certain(&self, f: FuncId, x: &Copied, state: Option<State>) -> bool {
+        let Some(State::Shared(n)) = state else { return false };
+        let Step::Hold(_, Holder::Local(l), true) = &x.graph.nodes[n].step else { return false };
+        let (body, _) = costs::body_of(self.c.hir, f).unwrap();
+        !body.local(*l).mutable && x.live.contains(l)
+    }
+
+    fn change(&mut self, f: FuncId, x: &Copied, c: &Change, span: Span, out: &mut Collect) {
+        let state = c.place.as_ref().and_then(|p| self.c.state(x.s, p, c.ty)).flatten();
+        let text = c.ty == Ty::Str;
+        let count = c.text.trim_matches('`');
+        let size = if text { format!("{count}.byteCount") } else { format!("{count}.count") };
+        let grows = if c.text.starts_with('`') { format!(", grows with {size}") } else { ", grows with its size".into() };
+        if !c.looped && c.place.is_some() && state == Some(State::Once) {
+            if c.grows {
+                out.add(span, ALLOC, false, format!("allocation if the buffer is full{grows}"));
+            } else {
+                out.add(span, NOTE, true, "no copy: the buffer is held once".into());
+            }
+            return;
+        }
+        let why = self.c.reason(f, x.graph, x.s, c.place.as_ref(), c.ty, c.looped, &c.why);
+        let certain = c.looped || self.certain(f, x, state) || (text && c.place.is_none());
+        let when = match (c.always, certain) {
+            (true, true) => "always",
+            (true, false) => "if shared",
+            (false, true) => "if it writes",
+            (false, false) => "if it writes and the buffer is shared",
+        };
+        let always = c.always && certain;
+        out.add(span, COPY, always, format!("copy of the buffer {when}: {why}{grows}"));
+        match (always, c.grows) {
+            (true, _) => out.add(span, ALLOC, true, "allocation always: the copy".into()),
+            (false, true) => out.add(span, ALLOC, false, "allocation if it is copied or the buffer is full".into()),
+            (false, false) => out.add(span, ALLOC, false, "allocation if it is copied".into()),
+        }
+    }
+
+    /// The buffers a call of a `@NoCopy` function makes held once first.
+    fn lent(&mut self, f: FuncId, x: &Copied, c: &Call, span: Span, out: &mut Collect) {
+        let Some(g) = c.targets.iter().find(|g| self.c.hir.no_copy.contains(g)) else { return };
+        let name = self.name(*g).to_string();
+        for l in &c.lent {
+            if self.c.ready(x.s, l) {
+                continue;
+            }
+            let state = l.place.as_ref().and_then(|p| self.c.state(x.s, p, l.ty)).flatten();
+            let certain = l.held || self.certain(f, x, state);
+            let why = self.c.reason(f, x.graph, x.s, l.place.as_ref(), l.ty, l.held, costs::ELEMENT);
+            let when = if certain { "always" } else { "if shared" };
+            out.add(span, COPY, certain, format!("copy of the buffer of {} {when}, to call `{name}`: {why}", l.text));
+            let when = if certain { "always: the copy" } else { "if it is copied" };
+            out.add(span, ALLOC, certain, format!("allocation {when}"));
+        }
+    }
+}
+
+/// How much of a line of source is shown.
+const WIDTH: usize = 48;
+
+/// Where a change is made: the states before it, and what is read after.
+struct Copied<'a> {
+    graph: &'a costs::Graph,
+    s: &'a States,
+    live: &'a BTreeSet<LocalId>,
+}
+
+/// The costs a body shows without following a value.
+struct Collect<'a> {
+    hir: &'a Hir,
+    files: &'a Files,
+    body: &'a Body,
+    file: usize,
+    f: FuncId,
+    /// What runs again at each turn of a loop, with the loop's line.
+    loops: Vec<(Span, usize)>,
+    items: Vec<Item>,
+}
+
+impl Collect<'_> {
+    fn add(&mut self, span: Span, kind: usize, always: bool, text: String) {
+        self.item(span, kind, always, text, Vec::new());
+    }
+
+    fn call(&mut self, span: Span, calls: Vec<FuncId>) {
+        self.item(span, NOTE, true, String::new(), calls);
+    }
+
+    fn item(&mut self, span: Span, kind: usize, always: bool, text: String, calls: Vec<FuncId>) {
+        // What an annotation or a default brings is not in the text here.
+        if span.file != self.file {
+            return;
+        }
+        let inside = self.loops.iter().filter(|(s, _)| s.range.contains_range(span.range));
+        let within = inside.min_by_key(|(s, _)| s.range.len()).map(|(_, l)| *l);
+        self.items.push(Item { line: self.files.line(span), kind, always, text, within, calls });
+    }
+
+    fn walk(&mut self, e: ExprId) {
+        let span = self.body.expr(e).span;
+        let line = |b: &Self, s: Span| b.files.line(s);
+        match &self.body.expr(e).kind {
+            ExprKind::While { cond, body } => {
+                let at = line(self, span);
+                self.loops.push((self.body.expr(*cond).span, at));
+                self.loops.push((self.body.expr(*body).span, at));
+            }
+            ExprKind::ForEach { body, .. } | ExprKind::ForRange { body, .. } => {
+                let at = line(self, span);
+                self.loops.push((self.body.expr(*body).span, at));
+            }
+            ExprKind::ListLit(items) if !items.is_empty() => {
+                self.add(span, ALLOC, true, "allocation always: a list".into());
+            }
+            ExprKind::Interp(parts) => {
+                let plain = match parts.as_slice() {
+                    [] | [InterpPart::Text(_)] => true,
+                    [InterpPart::Expr(x)] => self.body.expr(*x).ty == Ty::Str,
+                    _ => false,
+                };
+                if !plain {
+                    self.add(span, ALLOC, true, "allocation always: a new string".into());
+                }
+            }
+            ExprKind::Binary(BinOp::Add, ..) if self.body.expr(e).ty == Ty::Str => {
+                self.add(span, ALLOC, true, "allocation always: a new string".into());
+            }
+            ExprKind::Lambda { captures, .. } if !captures.is_empty() => {
+                self.add(span, ALLOC, true, "allocation always: a lambda that captures".into());
+            }
+            ExprKind::Async(l) => {
+                self.add(span, ALLOC, true, "allocation always: a task".into());
+                // The task holds what its lambda captures.
+                if let ExprKind::Lambda { body, .. } = &self.body.expr(*l).kind {
+                    return self.walk(*body);
+                }
+            }
+            ExprKind::Await(_) => self.add(span, PARK, false, "park if the task is not done".into()),
+            ExprKind::Builtin(Builtin::WaitUntil, _) => {
+                self.add(span, PARK, false, "park if the condition is not met".into());
+            }
+            ExprKind::ToDyn(x) if !self.object(*x) => {
+                let to = self.hir.show(self.body.expr(e).ty);
+                self.add(span, BOX, true, format!("box always: a value made `{to}`"));
+            }
+            ExprKind::CallValue { callee, .. } => {
+                let known = matches!(self.body.expr(*callee).kind, ExprKind::Lambda { .. });
+                if !known {
+                    let name = match &self.body.expr(*callee).kind {
+                        ExprKind::Local(l) => format!("the function value `{}`", self.body.local(*l).name),
+                        _ => "a function value".into(),
+                    };
+                    self.add(span, DYNAMIC, true, format!("dynamic call always: {name}, unknown here"));
+                }
+            }
+            ExprKind::CallC { .. } => self.add(span, OPAQUE, true, "unknown: a C function".into()),
+            ExprKind::New { adt, .. } => self.object_made(adt.0 as usize, span),
+            ExprKind::Call { func, receiver, .. } => self.called(e, *func, *receiver, span),
+            _ => {}
+        }
+        for c in children(self.body, e) {
+            self.walk(c);
+        }
+    }
+
+    /// Whether `x` is a reference already, which a box is not made for.
+    fn object(&self, x: ExprId) -> bool {
+        let ty = self.body.expr(x).ty;
+        let ty = self.hir.inner(ty).unwrap_or(ty);
+        self.trait_value(ty)
+            || self.hir.adt_of(ty).is_some_and(|(a, _)| self.hir.adts[a.0 as usize].kind == AdtKind::Class)
+    }
+
+    fn trait_value(&self, ty: Ty) -> bool {
+        matches!(self.hir.inner(ty).unwrap_or(ty), Ty::Dyn(_))
+    }
+
+    /// A constructor's own object, which its parents' constructors fill, is
+    /// counted where it is called.
+    fn object_made(&mut self, adt: usize, span: Span) {
+        let def = &self.hir.adts[adt];
+        let mut own = match self.hir.funcs[self.f.0 as usize].kind {
+            FuncKind::Ctor { adt } => Some(adt),
+            _ => None,
+        };
+        while let Some(a) = own {
+            if a.0 as usize == adt {
+                return;
+            }
+            own = self.hir.adts[a.0 as usize].parent.and_then(|t| self.hir.adt_of(t)).map(|(a, _)| a);
+        }
+        if def.kind == AdtKind::Class {
+            self.add(span, ALLOC, true, format!("allocation always: a `{}`", def.name));
+        }
+    }
+
+    fn called(&mut self, e: ExprId, f: FuncId, receiver: Option<ExprId>, span: Span) {
+        let def = &self.hir.funcs[f.0 as usize];
+        let short = def.name.rsplit('.').next().unwrap_or("").to_string();
+        if let FuncKind::Ctor { adt } = def.kind {
+            self.object_made(adt.0 as usize, span);
+            return;
+        }
+        let direct = self.body.direct.contains(&e);
+        if let Some(r) = receiver {
+            let ty = self.body.expr(r).ty;
+            let open = !direct && self.hir.overrides.iter().any(|(_, of)| *of == f);
+            if matches!(def.kind, FuncKind::Trait { .. }) && self.trait_value(ty) {
+                let shown = self.hir.show(ty);
+                self.add(span, DYNAMIC, true, format!("dynamic call always: `{short}` of `{shown}`"));
+            } else if open {
+                self.add(span, DYNAMIC, true, format!("dynamic call always: `{}` is `open`", def.name));
+            }
+            if let Some(adt) = crate::effects::lock_of(self.hir, f)
+                && !matches!(self.body.expr(r).kind, ExprKind::Local(l) if self.body.local(l).is_self)
+            {
+                let name = &self.hir.adts[adt.0 as usize].name;
+                self.add(span, LOCK, true, format!("lock always: that of a `{name}`"));
+            }
+        }
+        if of_prelude(self.hir, f) && PARKS.contains(&def.name.as_str()) {
+            self.add(span, PARK, true, format!("park always: `{}`", def.name));
+        }
+        if self.hir.foreign.contains(&f) {
+            self.add(span, OPAQUE, true, format!("unknown: the C function `{}`", def.name));
+            return;
+        }
+        // An intrinsic that makes text; those that give a part of what is
+        // there make none.
+        let shares = ["__slice", "__typeKey", "message", "trace", "__argAt"].contains(&short.as_str());
+        if costs::intrinsic(self.hir, f) && def.ret == Ty::Str && !shares {
+            self.add(span, ALLOC, true, "allocation always: a new string".into());
+        }
+        if self.hir.file_packages[def.span.file] == "gpu" {
+            let what = match def.name.as_str() {
+                "GpuBuffer.download" | "GpuBuffer.read" => "from the device",
+                "GpuBuffer.write" | "GpuBuffer.writeAt" | "Device.upload" => "to the device",
+                _ => return,
+            };
+            self.add(span, TRANSFER, true, format!("transfer always: {what}"));
+        }
+    }
+}

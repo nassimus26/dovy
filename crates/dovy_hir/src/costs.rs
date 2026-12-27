@@ -98,7 +98,9 @@ pub(crate) enum Step {
     Read(LocalId),
     /// The place takes a new value.
     Set(Place, Ty, Fresh, String),
-    Hold(Place, Holder),
+    /// The place's buffer has a holder; for certain only when what is held
+    /// is the place itself.
+    Hold(Place, Holder, bool),
     /// A `var` a lambda captures: the lambda may give its buffer to
     /// anything, whenever it runs.
     Seal(LocalId),
@@ -187,6 +189,32 @@ pub(crate) struct Graph {
     pub at: HashMap<ExprId, usize>,
 }
 
+impl Graph {
+    /// The locals that something may still read after each step.
+    pub fn live(&self) -> Vec<BTreeSet<LocalId>> {
+        let mut after: Vec<BTreeSet<LocalId>> = vec![BTreeSet::new(); self.nodes.len()];
+        loop {
+            let mut changed = false;
+            for n in (0..self.nodes.len()).rev() {
+                let mut now = BTreeSet::new();
+                for m in &self.nodes[n].next {
+                    now.extend(after[*m].iter().copied());
+                    if let Step::Read(l) = self.nodes[*m].step {
+                        now.insert(l);
+                    }
+                }
+                if now.len() != after[n].len() {
+                    after[n] = now;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return after;
+            }
+        }
+    }
+}
+
 /// The text of the files checked, for the lines the messages name.
 pub(crate) struct Files(Vec<String>);
 
@@ -210,7 +238,7 @@ impl Files {
 
 /// Why a function may copy: the text, or the function called.
 #[derive(Debug, Clone)]
-enum Why {
+pub(crate) enum Why {
     Here { what: String, span: Span },
     Via(FuncId, usize),
 }
@@ -346,6 +374,11 @@ pub(crate) fn body_of(hir: &Hir, f: FuncId) -> Option<(&Body, ExprId)> {
     let body = hir.funcs[f.0 as usize].body.as_ref()?;
     let root = body.root?;
     (!matches!(body.expr(root).kind, ExprKind::Builtin(Builtin::Intrinsic, _))).then_some((body, root))
+}
+
+/// Whether the compiler itself gives `f`'s body.
+pub(crate) fn intrinsic(hir: &Hir, f: FuncId) -> bool {
+    hir.funcs[f.0 as usize].body.is_some() && body_of(hir, f).is_none()
 }
 
 /// The function's parameters with `self` first, when it has one.
@@ -694,11 +727,11 @@ impl<'a> Costs<'a> {
                     s.insert(q, if now { State::Once } else { State::Maybe(n) });
                 }
             }
-            Step::Hold(p, holder) => {
+            Step::Hold(p, holder, sure) => {
                 if matches!(holder, Holder::Param(to, k) if !self.may_keep(to, *k)) {
                     return;
                 }
-                let new = if matches!(holder, Holder::Local(_)) { State::Shared(n) } else { State::Maybe(n) };
+                let new = if *sure && matches!(holder, Holder::Local(_)) { State::Shared(n) } else { State::Maybe(n) };
                 for (q, v) in s.iter_mut() {
                     if q.local == p.local
                         && (q.path.starts_with(&p.path) || p.path.starts_with(&q.path))
@@ -794,7 +827,7 @@ impl<'a> Costs<'a> {
     }
 
     /// Whether an `inout` argument is as a `@NoCopy` function takes it.
-    fn ready(&mut self, s: &States, l: &Lent) -> bool {
+    pub fn ready(&mut self, s: &States, l: &Lent) -> bool {
         if l.held {
             return false;
         }
@@ -1000,15 +1033,15 @@ impl<'a> Costs<'a> {
             Some(State::Shared(n) | State::Maybe(n) | State::Sealed(n)) => n,
         };
         match &graph.nodes[n].step {
-            Step::Hold(_, Holder::Local(l)) => {
+            Step::Hold(_, Holder::Local(l), _) => {
                 let holds = if sure { "holds" } else { "may hold" };
                 format!("`{}` {holds} it (line {})", body.local(*l).name, self.files.line(graph.nodes[n].span))
             }
-            Step::Hold(_, Holder::Param(to, k)) => {
+            Step::Hold(_, Holder::Param(to, k), _) => {
                 let g = to.iter().find(|g| self.may_keep(&[**g], *k)).unwrap_or(&to[0]);
                 format!("it is passed to `{}`, which may keep it", self.def(*g).name)
             }
-            Step::Hold(_, Holder::Other(what)) => what.clone(),
+            Step::Hold(_, Holder::Other(what), _) => what.clone(),
             Step::Seal(_) => "a lambda captures it".into(),
             Step::Set(_, _, _, from) => from.clone(),
             Step::Call(c) => format!("`{}` may leave it shared", self.def(c.targets[0]).name),
@@ -1023,7 +1056,7 @@ fn under(p: &Place, leaves: Vec<Vec<usize>>) -> Vec<Place> {
     leaves.into_iter().map(|l| Place { local: p.local, path: p.path.iter().copied().chain(l).collect() }).collect()
 }
 
-const ELEMENT: &str = "only a local, a parameter or a field of one is known to be held once";
+pub(crate) const ELEMENT: &str = "only a local, a parameter or a field of one is known to be held once";
 
 /// The states where two paths meet.
 fn join(a: &States, b: &States) -> States {
@@ -1132,6 +1165,8 @@ impl<'a> Build<'a, '_> {
 
     /// The value `v` comes to be held by `holder`.
     fn hold(&mut self, v: &Given, holder: Holder, span: Span) {
+        // A `var` that holds it may take another value later.
+        let sure = v.direct.is_some() && !matches!(holder, Holder::Local(l) if self.body.local(l).mutable);
         for p in &v.carry {
             match &holder {
                 Holder::Local(l) => self.graph.flows.push((p.local, *l)),
@@ -1139,7 +1174,7 @@ impl<'a> Build<'a, '_> {
                 Holder::Other(_) => self.graph.kept.push(p.local),
             }
             if !self.moved.contains(&p.local) {
-                self.push(Step::Hold(p.clone(), holder.clone()), span);
+                self.push(Step::Hold(p.clone(), holder.clone(), sure), span);
             }
         }
     }
@@ -1604,7 +1639,7 @@ impl<'a> Build<'a, '_> {
                 self.push(Step::Seal(*l), span);
             } else if self.holds(d.ty) {
                 let p = Place { local: *l, path: Vec::new() };
-                self.push(Step::Hold(p, Holder::Other("a lambda captures it".into())), span);
+                self.push(Step::Hold(p, Holder::Other("a lambda captures it".into()), true), span);
             }
         }
         let from = std::mem::take(&mut self.from);

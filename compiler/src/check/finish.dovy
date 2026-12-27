@@ -57,6 +57,9 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
     // Copies of buffers that `@NoCopy` refuses (chapter 33.1).
     if found.count == 0 {
         found = noCopyProof(ck)
+        if ck.cx.costsOf != "" {
+            ck.costsReport = costsReport(ck, ck.cx.costsOf, ck.cx.costsDeep)
+        }
     }
     // What generic code hands to other fibers (chapter 11.5).
     if found.count == 0 {
