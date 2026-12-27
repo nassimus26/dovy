@@ -163,6 +163,9 @@ pub(crate) struct Parser<'i> {
     /// When parsing a function receiver type, the position of the
     /// function's name: path types stop before it.
     pub(crate) type_stop: Option<usize>,
+    /// The type after `as` or `is` is parsed: a `[` after it reads an
+    /// element, and does not begin its facts.
+    pub(crate) tested_type: bool,
     /// How deeply the constructs being parsed nest, and whether the limit
     /// was reported (once per file).
     nesting: u32,
@@ -194,6 +197,7 @@ impl<'i> Parser<'i> {
             no_trailing_lambda: false,
             in_type_args: false,
             type_stop: None,
+            tested_type: false,
             nesting: 0,
             too_deep: false,
             too_long: false,

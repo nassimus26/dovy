@@ -550,6 +550,10 @@ class CostCollect(internal c: CostPass, internal body: Body, internal f: Int) {
             // The compiler's own is written nowhere: its test stands where
             // it does.
             if x.items.count > 1 and standsAt(x.items[0], x) {
+                // Every call of the function proves it.
+                if body.proved.contains(e) {
+                    return
+                }
                 let text = said(body.exprs[x.items[1]])
                 add(start, COST_CHECK, not early, if early then "check if `?` ends the function: $text" else "check always: $text")
                 return

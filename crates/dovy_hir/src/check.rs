@@ -11,12 +11,12 @@ mod contract;
 mod dynamic;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
-mod flow;
+pub(crate) mod flow;
 mod infer;
 pub(crate) mod known;
 mod lanes;
 mod late;
-mod loaded;
+mod named;
 mod pattern;
 pub(crate) mod prove;
 mod reflect;
@@ -57,6 +57,7 @@ pub(crate) fn check_bodies(cx: &mut Cx) {
         ensure_body(cx, FuncId(i as u32));
     }
     late::expand_late(cx);
+    flow::callers::settle_callers(cx);
     crate::inherit::settle_fields(cx);
     crate::collect::shared_fields(cx);
     crate::inherit::lint_open(cx);
@@ -313,6 +314,7 @@ fn check_body(cx: &mut Cx, id: FuncId) {
                 exports: exports(cx, id),
                 word: cx.hir.inferred.get(&id).cloned(),
                 words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned())).collect(),
+                left: cx.callers.get(&id).cloned(),
                 diags,
                 reads: reads.iter().map(|g| (*g, exports(cx, *g))).collect(),
                 // A default value is checked against its function's
@@ -378,7 +380,8 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     if old != id || !cx.incr.prior_ids.is_empty() {
         let new_of: std::collections::HashMap<FuncId, FuncId> =
             cx.incr.old_of.as_ref().map(|m| m.iter().map(|(n, o)| (*o, *n)).collect()).unwrap_or_default();
-        if incremental::remap_ids(&mut c.body, &new_of).is_none() {
+        let left = c.left.as_mut().map_or(Some(()), |l| l.remap(&new_of));
+        if left.is_none() || incremental::remap_ids(&mut c.body, &new_of).is_none() {
             return false;
         }
         for g in c.reads.iter_mut().map(|r| &mut r.0).chain(c.words.iter_mut().map(|w| &mut w.0)) {
@@ -420,6 +423,10 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     let (_, extent) = incremental::extent(&cx.sources[i], cx.hir.funcs[i].span);
     let delta = u32::from(extent.start()) as i64 - u32::from(c.start) as i64;
     incremental::shift(&mut c.body, &mut c.diags, delta);
+    if let Some(left) = &mut c.left {
+        left.shift(delta);
+        cx.callers.insert(id, left.clone());
+    }
     for u in &mut c.dyn_uses {
         u.2 = incremental::move_range(u.2, delta);
     }
@@ -740,14 +747,17 @@ struct BodyCk<'a> {
     open_inf: Option<Infer>,
     /// The locals passed `inout`, checked at the end not to be captured.
     inout_roots: Vec<(LocalId, TextRange)>,
-    /// The relation paths loaded on each row local (24.6): facts that
-    /// `let`, `for` and `@Loaded` parameters carry.
-    loaded: Vec<(LocalId, Vec<String>)>,
-    /// The paths loaded on the value of an expression: a repository's
-    /// result, or a loaded relation's rows.
-    expr_loaded: std::collections::HashMap<ExprId, Vec<String>>,
-    /// The paths loaded on each element of the list a `for` walks.
-    for_loaded: Option<Vec<String>>,
+    /// The facts of the values of locals and expressions (13.6), and the
+    /// lambdas a `return` leaves, by their first local.
+    tagged: std::collections::HashMap<LocalId, crate::named::Tags>,
+    expr_tags: std::collections::HashMap<ExprId, crate::named::Tags>,
+    left_early: std::collections::HashSet<u32>,
+    /// What the parameters of the lambda about to be checked have, and the
+    /// element of the list a `for` walks.
+    lambda_facts: Vec<crate::named::Tags>,
+    for_facts: Option<crate::named::Tags>,
+    /// The call whose arguments are about to be checked.
+    calling: Option<(FuncId, Option<ExprId>)>,
     /// Loaded relations read as their rows, by the relation's name.
     unwrapped: std::collections::HashMap<ExprId, String>,
     /// In the guard of a stored field (chapter 4.4): the field, which
@@ -873,9 +883,12 @@ impl<'a> BodyCk<'a> {
             metas: Vec::new(),
             unsafe_blocks: Vec::new(),
             inout_roots: Vec::new(),
-            loaded: Vec::new(),
-            expr_loaded: std::collections::HashMap::new(),
-            for_loaded: None,
+            tagged: Default::default(),
+            expr_tags: Default::default(),
+            left_early: Default::default(),
+            lambda_facts: Vec::new(),
+            for_facts: None,
+            calling: None,
             unwrapped: std::collections::HashMap::new(),
             guard: None,
         };
@@ -990,6 +1003,7 @@ impl<'a> BodyCk<'a> {
         if !ck.deferred.is_empty() {
             assigned::check(&mut ck);
         }
+        ck.settle_facts();
         // Its result type is known now, for the bodies read meanwhile.
         let state = &mut ck.cx.ret_state[func.0 as usize];
         if *state == RetState::Inferring && ck.cx.hir.funcs[func.0 as usize].ret != Ty::Error {
@@ -1269,6 +1283,7 @@ impl<'a> BodyCk<'a> {
 
     /// `{ params -> body }`, typed from the function type expected here.
     fn lambda(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let facts = std::mem::take(&mut self.lambda_facts);
         if let Some((kind, row, whole)) = self.sql_lambda_target(expect) {
             return self.sql_lambda(node, kind, row, whole);
         }
@@ -1384,6 +1399,9 @@ impl<'a> BodyCk<'a> {
                 self.body.locals[l.0 as usize].def = Some(name.1);
                 params.push(l);
             }
+        }
+        for (l, t) in params.iter().zip(facts) {
+            self.tag(*l, t);
         }
         let want_ret = want.as_ref().and_then(|(_, r)| *r);
         let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
@@ -1832,8 +1850,8 @@ impl<'a> BodyCk<'a> {
     fn loop_var(&mut self, name: String, ty: Ty) -> LocalId {
         let l = self.add_local(name, ty, false, false);
         self.body.locals[l.0 as usize].def = self.for_name.take();
-        if let Some(paths) = self.for_loaded.take() {
-            self.loaded.push((l, paths));
+        if let Some(t) = self.for_facts.take() {
+            self.tag(l, t);
         }
         l
     }
@@ -2123,6 +2141,7 @@ impl<'a> BodyCk<'a> {
         }
         let tmp = self.temp(ty);
         let mut call_args = Vec::new();
+        let new: Vec<(usize, ExprId)> = given.iter().enumerate().filter_map(|(i, g)| Some((i, (*g)?))).collect();
         for (i, g) in given.into_iter().enumerate() {
             let e = match g {
                 Some(e) => e,
@@ -2139,11 +2158,13 @@ impl<'a> BodyCk<'a> {
             ty,
             range,
         );
-        self.alloc(
+        let whole = self.alloc(
             ExprKind::Block { stmts: vec![Stmt::Let { local: tmp, init: Some(recv) }], tail: Some(call) },
             ty,
             range,
-        )
+        );
+        self.tag_copy(whole, recv, adt, &new);
+        whole
     }
 
     /// `show()` and `hash()` on a type that has them generated, not
@@ -2559,7 +2580,7 @@ impl<'a> BodyCk<'a> {
                 self.meets(l, c);
             }
         }
-        self.loaded_params(decl);
+        self.own_facts();
         let Some(body) = child(decl, FUN_BODY) else { return };
         // A reflective function is checked in each of its expansions only.
         // The names its body reads still use their imports, expanded or
@@ -3595,6 +3616,7 @@ impl<'a> BodyCk<'a> {
         }
         let local = self.add_local(name, ty, false, false);
         self.body.locals[local.0 as usize].def = Some(range);
+        self.tag_from(local, init);
         let func = self.cx.hir.trait_def(closeable).members[0].func;
         let span = self.span(range);
         let recv = self.alloc(ExprKind::Local(local), ty, span.range);
@@ -3618,6 +3640,7 @@ impl<'a> BodyCk<'a> {
         };
         let ty = declared.unwrap_or(self.ty(init));
         let tmp = self.temp(ty);
+        self.tag_from(tmp, init);
         let lets = self.let_pattern(pat, ty, tmp, mutable);
         self.pending.extend(lets);
         Some(Stmt::Let { local: tmp, init: Some(init) })
@@ -3693,8 +3716,8 @@ impl<'a> BodyCk<'a> {
         if let Some(c) = given {
             self.meets(local, c);
         }
-        if !mutable && let Some(paths) = self.loaded_of(init) {
-            self.loaded.push((local, paths));
+        if !mutable {
+            self.tag_from(local, init);
         }
         if mutable
             && let ExprKind::Field { base, .. } = self.body.exprs[init.0 as usize].kind
@@ -4390,7 +4413,7 @@ impl<'a> BodyCk<'a> {
             return self.comptime_for(node, node.text_range());
         }
         self.for_pat = None;
-        self.for_loaded = None;
+        self.for_facts = None;
         self.read_label(node);
         let parts: Vec<SyntaxNode> = node.children().filter(|n| n.kind() != LABEL).collect();
         let (Some(pat), Some(head)) = (parts.first(), parts.get(1)) else {
@@ -4561,7 +4584,12 @@ impl<'a> BodyCk<'a> {
     /// element is taken apart first.
     fn for_body(&mut self, var: LocalId, elem: Ty, parts: &[SyntaxNode], range: TextRange) -> ExprId {
         let lets = match self.for_pat.take() {
-            Some(p) => self.let_pattern(&p, elem, var, false),
+            Some(p) => {
+                if let Some(t) = self.for_facts.take() {
+                    self.tag(var, t);
+                }
+                self.let_pattern(&p, elem, var, false)
+            }
             None => Vec::new(),
         };
         let body = match parts.iter().find(|n| n.kind() == BLOCK) {
@@ -4599,7 +4627,7 @@ impl<'a> BodyCk<'a> {
                 list = pieces;
             }
         }
-        self.for_loaded = self.loaded_of(list);
+        self.for_facts = Some(self.element_facts(list));
         self.for_each_of(node, name, list, parts)
     }
 
@@ -6149,6 +6177,14 @@ impl<'a> BodyCk<'a> {
                     );
                     return self.error_expr(range);
                 }
+                if let Some(shown) = self.asks_facts(f) {
+                    self.error_help(
+                        range,
+                        format!("`{name}` needs `{shown}`, which a call through a function value does not check"),
+                        format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
+                    );
+                    return self.error_expr(range);
+                }
                 if let Some(e) = self.c_callback(f, expect, range) {
                     if self.has_clause(f, false) {
                         self.error_help(
@@ -6172,6 +6208,10 @@ impl<'a> BodyCk<'a> {
                     format!("`{name}` is an annotation"),
                     format!("write it before a declaration: `@{name}`"),
                 );
+                self.error_expr(range)
+            }
+            Some(Item::Fact(_)) => {
+                self.error_help(range, format!("`{name}` is a fact"), format!("a type names it: `Type[{name}]` (13.6)"));
                 self.error_expr(range)
             }
             Some(Item::Alias(_)) => {
@@ -7490,6 +7530,9 @@ impl<'a> BodyCk<'a> {
             }
         };
         let e = self.alloc(ExprKind::Return(value), Ty::Never, range);
+        if let Some(l) = self.lambdas.last() {
+            self.left_early.insert(l.start);
+        }
         if self.lambdas.is_empty() {
             self.returns.push(e);
         }
@@ -7752,6 +7795,10 @@ impl<'a> BodyCk<'a> {
                     format!("`{name}` is a trait, so it cannot be made"),
                     format!("make a type that implements it: `class Name : {name} {{ ... }}`"),
                 );
+                self.error_expr(range)
+            }
+            Some(Item::Fact(_)) => {
+                self.error_help(range, format!("`{name}` is a fact"), format!("a type names it: `Type[{name}]` (13.6)"));
                 self.error_expr(range)
             }
             None if qualified => self.error_expr(range),
@@ -8611,6 +8658,7 @@ impl<'a> BodyCk<'a> {
             }
         };
         let tmp = self.temp(inner);
+        self.tag_from(tmp, base);
         let brange = self.range(base);
         let recv = self.alloc(ExprKind::Local(tmp), inner, brange);
         let access = access(self, recv);
@@ -8895,7 +8943,9 @@ impl<'a> BodyCk<'a> {
             .filter(|p| p.name != crate::wrap::SITE_PARAM)
             .take_while(|p| crate::wrap::is_view_param(self.cx, p))
             .count();
+        self.calling = Some((func, receiver));
         let written = self.match_args(&fname, &params, args, range, &mut inf, &inout);
+        self.calling = None;
         self.arg_modes.clear();
         self.c_varargs = false;
         let Some(mut written) = written else { return self.error_expr(range) };
@@ -8957,17 +9007,12 @@ impl<'a> BodyCk<'a> {
                 range,
             );
         }
-        let loads = self.repository_loads(func, &written);
         self.hold_arguments(func, &written);
         if self.has_clause(func, false) {
             self.pledge(func, receiver, &mut written, &inf, range);
         }
         let defaults = given(&written);
-        let call = self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range);
-        if let Some(paths) = loads {
-            self.expr_loaded.insert(call, paths);
-        }
-        call
+        self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range)
     }
 
     /// The storage an `inout` argument names: a `var` local and the value
@@ -9419,6 +9464,7 @@ impl<'a> BodyCk<'a> {
         let mut ok = true;
         let extra = self.extra_arg.take();
         let modes = std::mem::take(&mut self.arg_modes);
+        let calling = self.calling.take();
         // Taken now: checking an argument that is itself a call resets it.
         let c_varargs = std::mem::take(&mut self.c_varargs);
         let variadic = modes.iter().position(|m| m.1);
@@ -9637,6 +9683,11 @@ impl<'a> BodyCk<'a> {
                 }
                 e
             } else {
+                if expr.kind() == LAMBDA
+                    && let Some((func, receiver)) = calling
+                {
+                    self.lambda_facts = self.facts_for_lambda(func, receiver, index, &given);
+                }
                 self.expr(&expr, Expect::Ty(pt))
             };
             if given[index].is_some() {
@@ -9655,6 +9706,9 @@ impl<'a> BodyCk<'a> {
             let pt = inf.apply(&mut self.cx.hir, params[index].1);
             self.open_inf = Some(inf.clone());
             let e = if matches!(expr.kind(), LAMBDA | BLOCK) {
+                if let Some((func, receiver)) = calling {
+                    self.lambda_facts = self.facts_for_lambda(func, receiver, index, &given);
+                }
                 self.lambda(&expr, Expect::Ty(pt))
             } else {
                 self.expr(&expr, Expect::Hint(pt))

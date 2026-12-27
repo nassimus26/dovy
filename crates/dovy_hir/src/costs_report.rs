@@ -604,6 +604,10 @@ impl Collect<'_> {
                 if self.body.expr(args[0]).span == span
                     && let Some(m) = args.get(1)
                 {
+                    // Every call of the function proves it.
+                    if self.is_proved(e) {
+                        return;
+                    }
                     let text = self.said(*m);
                     match self.early {
                         true => self.add(span, CHECK, false, format!("check if `?` ends the function: {text}")),
@@ -638,9 +642,13 @@ impl Collect<'_> {
         }
     }
 
+    fn is_proved(&self, e: ExprId) -> bool {
+        self.body.proved.binary_search_by_key(&e.0, |p| p.0).is_ok()
+    }
+
     /// The operation `e` is checked, unless it is proved not to fail.
     fn checked(&mut self, e: ExprId, span: Span, what: String) {
-        if self.body.proved.binary_search_by_key(&e.0, |p| p.0).is_err() {
+        if !self.is_proved(e) {
             self.add(span, CHECK, true, format!("check always: {what}"));
         }
     }

@@ -38,6 +38,11 @@ pub(super) struct Pledge {
 /// what divides it.
 type Read = (LocalId, bool, Option<(BinOp, i64)>);
 
+/// Whether `func` has a clause of this kind.
+pub(super) fn has_clause(hir: &crate::Hir, func: FuncId, ensures: bool) -> bool {
+    hir.contracts.get(&func).is_some_and(|all| all.iter().any(|c| c.ensures == ensures))
+}
+
 impl BodyCk<'_> {
     /// The clauses of a function expanded for its types are not checked.
     pub(super) fn refuse_reflective(&mut self, func: FuncId, name: &str, range: TextRange) {
@@ -52,7 +57,7 @@ impl BodyCk<'_> {
 
     /// Whether `func` has a clause of this kind.
     pub(super) fn has_clause(&self, func: FuncId, ensures: bool) -> bool {
-        self.cx.hir.contracts.get(&func).is_some_and(|all| all.iter().any(|c| c.ensures == ensures))
+        has_clause(&self.cx.hir, func, ensures)
     }
 
     /// The clauses of `func` of one kind, in the order written.
@@ -189,7 +194,7 @@ impl BodyCk<'_> {
                     // An `inout` parameter begins with what its place holds.
                     if !kept.contains(&local) {
                         let read = self.copied_place(at);
-                        let read = if n.count { self.member_of(read, "count", range, range) } else { read };
+                        let read = if n.count { self.count_member(read, range) } else { read };
                         stmts.push(Stmt::Let { local, init: Some(read) });
                         kept.push(local);
                     }
@@ -393,10 +398,16 @@ impl BodyCk<'_> {
         name.rsplit('.').next().unwrap_or(name).to_string()
     }
 
+    /// The count of the collection `read`, or the `byteCount` of a string.
+    fn count_member(&mut self, read: ExprId, range: TextRange) -> ExprId {
+        let member = if self.ty(read) == Ty::Str { "byteCount" } else { "count" };
+        self.member_of(read, member, range, range)
+    }
+
     fn read_named(&mut self, (local, count, part): Read, range: TextRange) -> ExprId {
         let ty = self.body.locals[local.0 as usize].ty;
         let read = self.alloc(ExprKind::Local(local), ty, range);
-        let read = if count { self.member_of(read, "count", range, range) } else { read };
+        let read = if count { self.count_member(read, range) } else { read };
         let Some((op, by)) = part else { return read };
         let ty = if count { Ty::INT } else { ty };
         let by = self.alloc(ExprKind::Lit(Lit::Int(by.into())), ty, range);
@@ -416,6 +427,11 @@ impl BodyCk<'_> {
                 self.alloc(ExprKind::Unary(crate::UnOp::Not, a), Ty::Bool, range)
             }
             Said::Compare(op, a, b) => self.compare(*op, a, b, reads, range),
+            Said::Bound(op, at, x) => {
+                let read = self.read_named(reads[*at], range);
+                let x = self.alloc(ExprKind::Lit(Lit::Float(*x)), self.ty(read), range);
+                self.alloc(ExprKind::Binary(*op, read, x), Ty::Bool, range)
+            }
         }
     }
 

@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Named facts (chapter 13.6): `Order[Paid]` is an `Order` that a function
+// of the package that declares `Paid` gave. The compiler follows it through
+// a body, and it costs nothing at run time.
+
+value Line(item: String, price: Int)
+
+value Order(id: Int, note: String, lines: List<Line>) {
+    pub fun total(): Int = lines.sumOf { it.price }
+}
+
+fact Paid on Order depends lines
+
+fact Checked(field: String) on Order depends field
+
+@Gives
+fun pay(o: Order, amount: Int): Result<Order[Paid], String> =
+    if amount >= o.total() { Ok(o) } else { Err("${o.total()} due, $amount given") }
+
+@Gives
+fun payAll(all: List<Order>): List<Order[Paid]> = all
+
+@Gives
+fun checked(o: Order, field: String): Order[Checked(field)] = o
+
+// A parameter asks for a fact, and so does a receiver.
+fun ship(o: Order[Paid]): String = "shipped ${o.id}, ${o.note}"
+
+fun Order[Paid].receipt(): String = "receipt ${id}: ${total()}"
+
+fun shipEach(all: Order[Paid]...): Int = shipAll(all)
+
+fun shipAll(all: List<Order[Paid]>): Int {
+    var n = 0
+    for o in all {
+        print(ship(o))
+        n += 1
+    }
+    return n
+}
+
+fun noted(o: Order[Checked("note"), Paid]): String = o.note
+
+@Gives
+fun both(o: Order[Checked("note")]): Order[Checked("note"), Paid] = o
+
+// A result that names a fact is held to it, with no `@Gives`.
+fun first(all: List<Order[Paid]>): Order[Paid]? = if all.count > 0 { all[0] } else { null }
+
+fun either(a: Order[Paid], b: Order[Paid], left: Bool): Order[Paid] {
+    if left {
+        return a
+    }
+    return b
+}
+
+fun renamed(o: Order[Paid], note: String): Order[Paid] = o.copy(note = note)
+
+fun same<T>(x: T): T = x
+
+fun pair<A, B>(a: A, b: B): (A, B) = (a, b)
+
+value Box<T>(inside: T)
+
+trait Desk {
+    fun take(o: Order[Paid]): Order[Paid]
+}
+
+value Plain(name: String) : Desk {
+    fun take(o: Order[Paid]): Order[Paid] = o.copy(note = "$name took it")
+}
+
+fun order(id: Int): Order = Order(id, "order $id", [Line("tea", 3), Line("cup", 4)])
+
+fun main(): Result<Unit, String> {
+    let o = pay(order(1), 10)?
+    print(ship(o))
+    print(o.receipt())
+    // Through `let`, a call that gives back what it is given, a pair and a
+    // value that holds it.
+    let again = same(o)
+    print(ship(again))
+    let (left, n) = pair(o, 2)
+    print("${ship(left)} $n")
+    print(ship(Box(o).inside))
+    // Where branches meet, what both have.
+    let one = if n > 1 { o } else { again }
+    print(ship(one))
+    match pay(order(2), 3) {
+        Ok(x)    -> print(ship(x))
+        Err(why) -> print("not paid: $why")
+    }
+    match pay(order(3), 7) {
+        Ok(x)    -> print(ship(x))
+        Err(why) -> print("not paid: $why")
+    }
+    // Collections, and the lambdas called on what they hold.
+    let all = payAll([order(4), order(5)])
+    print(shipAll(all))
+    print(shipAll([o, again]))
+    print(shipEach(o, again))
+    let named = [("one", o), ("two", again)]
+    for (name, x) in named {
+        print("$name: ${ship(x)}")
+    }
+    match all {
+        [a, ...rest] -> print("${ship(a)}, then ${shipAll(rest)}")
+        else         -> print("none")
+    }
+    print([1, 2].fold(0) { n, i -> n + i + shipAll(all) })
+    print(all.map { ship(it) }.join("; "))
+    print(all.filter { it.id > 4 }.map { x -> x.receipt() })
+    print(shipAll(all.filter { it.id == 4 }))
+    print(first(all)?.receipt() ?? "none")
+    print(ship(first([]) ?? o))
+    // A copy keeps the facts that do not speak of what it changes.
+    print(ship(o.copy(note = "gift")))
+    print(ship(renamed(o, "in a hurry")))
+    print(ship(either(o, renamed(o, "late"), false)))
+    print(noted(both(checked(order(6), "note"))))
+    let desk: any Desk = Plain("Ada")
+    print(ship(desk.take(o)))
+    return Ok(())
+}

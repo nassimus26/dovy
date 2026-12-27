@@ -85,6 +85,10 @@ the design of the language": facts about values (chapter 32, lane
 `claude/lang-facts-9788cb`), effects in function types, `@NoCount` (planned as `@Owned`, 10.15; built in both compilers: `lower/borrow` and `mir/moved` make the loans and the moves, `mir/effects` proves), a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
+Named facts (13.6: `fact`, `T[f]`, `@Gives`) are in `named.rs` and `check/named.rs` of
+`dovy_hir`, `hir/named.dovy` and `check/named.dovy` of the other compiler: a tree `Tags`
+beside each type, found when asked for, checked once the body is whole. Left: facts in a
+bound, a fact a member needs, `target.gives`, `dovy audit` and the editor, map literals.
 What chapter 32 holds to: no contract is trusted in release builds, a value of a
 type with a condition meets it at every moment (changes in place proved
 or refused), the compiler adds no pass over a collection, function
@@ -159,6 +163,11 @@ leaves the proofs of arithmetic out (`facts_report::only_check`) unless a progra
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
+A float is known by its *rank*, its bits as a signed ordinal, and is two places, one for
+`<` and `<=` and the next for `>` and `>=` (32.9, rule 11; `check/flow/measured.rs`,
+`check/measured.dovy`): NaN is above every rank in the first and below every one in the
+second, so no test that is false for NaN proves anything of it. They are kept only in a
+program that has a condition or a clause on a float. A string is known by its `byteCount`.
 A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
 Recorded runs, where things are: the format and the replay in

@@ -332,6 +332,16 @@ extend BodyCk {
         let blk = self.alloc(E_BLOCK, t, start, end)
         blk.stmts = [Stmt(S_LET, tmp, recv, -1)]
         blk.a = call
-        return body.exprs.count - 1
+        let whole = body.exprs.count - 1
+        var changed: List<Int> = []
+        var at: List<Int> = []
+        for (i, v) in given.indexed() {
+            if v >= 0 {
+                changed.add(v)
+                at.add(i)
+            }
+        }
+        self.tagCopy(whole, recv, adt, changed, at)
+        return whole
     }
 }

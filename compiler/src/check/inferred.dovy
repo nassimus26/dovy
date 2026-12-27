@@ -20,9 +20,18 @@ const MOST_CALLS_DEEP = 128
 
 extend Checker {
     // Whether what `f` says of its result is inferred: a private function
-    // or method that states no `ensures`, has no annotation, and is neither
-    // written nor called by the compiler itself.
+    // or method that states no `ensures`.
     internal fun infersWord(f: Int): Bool {
+        if not self.isPrivateFun(f) {
+            return false
+        }
+        let clauses = program.contracts[f] ?? return true
+        return not clauses.any { c -> c.ensures }
+    }
+
+    // Whether `f` is a private function or method that has no annotation,
+    // and is neither written nor called by the compiler itself.
+    internal fun isPrivateFun(f: Int): Bool {
         let src = cx.source(f)
         if src.kind != SOURCE_FUN or src.node < 0 or src.file == cx.files.count - 1 {
             return false
@@ -49,11 +58,7 @@ extend Checker {
         if def.name == "main" or def.name.startsWith("@") or cx.generatedAt(f, false) >= 0 {
             return false
         }
-        if (reflective[f] ?? false) or expansions[f] != null {
-            return false
-        }
-        let clauses = program.contracts[f] ?? return true
-        return not clauses.any { c -> c.ensures }
+        return not (reflective[f] ?? false) and expansions[f] == null
     }
 
     // Whether what `f` says of its result can be read: its body is checked

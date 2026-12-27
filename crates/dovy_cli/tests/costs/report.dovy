@@ -181,3 +181,9 @@ fun early(n: Int): Result<Int> ensures n >= 0 {
     let a = asked(n)?
     return Ok(a)
 }
+
+fun below(n: Int): Port {
+    return n - 1
+}
+
+pub fun belowTwice(): Int = below(3) + below(80)
