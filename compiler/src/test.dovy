@@ -444,6 +444,10 @@ internal fun knownRunners(host: String, target: String): List<List<String>>? {
     if targetSystem == "macos" and hostOs == "macos" and hostArch == "arm64" {
         return null
     }
+    // A module for WASI: a host that sees the working directory.
+    if target == "wasm32-wasi" {
+        return [["wasmtime", "run", "--dir=."], ["wasmer", "run", "--dir=."]]
+    }
     if targetSystem == "windows" and hostOs != "windows" and arch == hostArch {
         return [["wine64"], ["wine"]]
     }
@@ -623,7 +627,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     // reports stay in `target/test`.
     let buildDir = if args.release then fs.join(outDir, "release") else outDir
     let _ = fs.createDir(buildDir, parents = true)
-    let exe = fs.join(buildDir, "${unit.name}_test${if targetOs(unit.target) == "windows" then ".exe" else ""}")
+    let exe = fs.join(buildDir, "${unit.name}_test${if targetOs(unit.target) == "windows" then ".exe" else if unit.target.startsWith("wasm32") then ".wasm" else ""}")
     request.output = exe
     buildUnit(request, unit, view, times)?
     if args.noRun {

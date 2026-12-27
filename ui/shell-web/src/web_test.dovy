@@ -6,7 +6,7 @@
 // `node` and `playwright` are there), driven like a person and like a
 // screen reader.
 
-import ui.{Column, Row, Button, TextField, Switch, Text, Avatar, LazyColumn, Modifier, dp, state, View, Window, Screen, byText, ContextMenu, MenuItem, Insets, PointerKind}
+import ui.{InputEvent, Scroll, Column, Row, Button, TextField, Switch, Text, Avatar, LazyColumn, Modifier, dp, state, View, Window, Screen, byText, ContextMenu, MenuItem, Insets, PointerKind}
 import os
 import json
 
@@ -82,6 +82,39 @@ test "the DOM layer goes to the page as changes" {
     assert(not next.contains("\"order\""))
     assert(next.contains("\"focus\":\"x\""))
     assert(next.split("\"op\":\"put\"").count == 2)
+}
+
+@View
+fun Lines() {
+    Column {
+        Text("Above")
+        Scroll(modifier = Modifier.height(100.dp) + Modifier.width(200.dp)) {
+            for i in 1..40 {
+                Text("line $i")
+            }
+        }
+    }
+}
+
+test "a scroll moves its container's elements as one" {
+    let w = Window("Lines") { Lines() }
+    w.width = 300
+    w.height = 200
+    w.settle()
+    let nodes = domNodes(w)
+    let held = nodes.filter { it.group != null }
+    assert(held.count == nodes.count - 1 and held.count >= 40)
+    let d = DomDiff()
+    let first = d.next(nodes, null, w.title) ?? fail("no first message")
+    assert(first.split("\"in\":").count == held.count + 1)
+    assert(first.split("\"at\":").count == 2)
+    w.send(InputEvent.PointerMove(50, 60))
+    w.send(InputEvent.Wheel(50, 60, 30))
+    w.settle()
+    let next = d.next(domNodes(w), null, w.title) ?? fail("no change sent")
+    assert(next.startsWith("{\"t\":\"dom\",\"ops\":[],\"groups\":[{\"id\":"))
+    assert(next.contains(",\"at\":[0,-30]}]"))
+    assert(d.next(domNodes(w), null, w.title) == null)
 }
 
 test "a frame message is a header and the box's pixels" {

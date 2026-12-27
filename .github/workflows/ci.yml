@@ -189,18 +189,18 @@ jobs:
   # Builds for other targets (chapter 23.4): a dovy carrying the runtimes
   # of 64-bit Arm Linux, musl and MinGW builds programs and C libraries
   # for them, run under qemu and Wine, and one carrying the page's
-  # (`wasm32-web`, 23.5) builds programs run in Node and in Chrome.
+  # (`wasm32-web`, 23.5) and WASI's builds programs run in Node and Chrome.
   cross:
     name: cross builds from linux-x64
     if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !inputs.probe
     runs-on: ubuntu-24.04
     env:
-      DOVY_RUNTIME_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
+      DOVY_RUNTIME_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown,wasm32-wasip2
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
+          targets: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown,wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
       - name: Toolchains
         run: |
@@ -224,4 +224,4 @@ jobs:
           wasm-ld --version
           node --version
           google-chrome --version
-          cargo test --release -p dovy_cli --test web -- --nocapture
+          cargo test --release -p dovy_cli --test web --test wasi --test selfhost_wasm -- --nocapture

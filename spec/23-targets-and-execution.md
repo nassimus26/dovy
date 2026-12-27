@@ -123,7 +123,7 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 | Code generation | LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization |
 | Memory | Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used |
 | Integers | `Int` remains 64-bit. An address is 32-bit for the engine and for C, but a stored reference, a string and a list keep the layout of the 64-bit targets, 8 bytes a reference, so that a program is lowered once and shares its hashes, tables and inline strings with them |
-| Fibers | Where the engine provides stack switching, the runtime uses it. Elsewhere a task runs, whole, where it is awaited, and what would have to wait fails with a message that says so; transforming the functions that can park into state machines ([Q22](decisions.md#q22)) is not done |
+| Fibers | Where the engine provides stack switching, the runtime uses it. Elsewhere a fiber that has to wait runs the tasks that have not started on its own stack until what it waits for is there, so tasks that take turns waiting for each other fail with a message that says so, and a task that never ends keeps the one below it from going on; transforming the functions that can park into state machines ([Q22](decisions.md#q22)) is not done |
 | Parallelism | One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers |
 | Blocking calls | `fetch`, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no `await` on promises |
 | Failures | Unwind with the exception-handling extension where available, otherwise by explicit return paths |
@@ -133,24 +133,24 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 ### In the browser
 
 ```kotlin dovy
-import web.{document, fetch}
+import browser.{document, fetch}
 
 @Export
-pub fun showUser(id: Int): Result<Unit> {
-    let user = fetch("/api/users/$id")?.json<User>()?
-    document.query("#name")?.text = user.name
-    Ok(Unit)
+fun showUser(id: Int) {
+    let name = fetch("/api/users/$id/name").orFail("no name").text().orFail("no name")
+    let place = document().call("querySelector", ["#name"]).orFail("no place")
+    place.set("textContent", name)
 }
 ```
 
 - `dovy build --target wasm32-web` produces the `.wasm` file, a JavaScript loader and TypeScript declarations for every `@Export`.
-- The `web` package provides typed bindings to browser APIs, generated from their interface definitions.
+- The `browser` package reaches everything the page has: `Js` holds a value of JavaScript, with `get`, `set`, `call`, `construct` and `on` for events; `settled()` waits for a promise while other tasks run; `jsFunction` makes a function JavaScript calls, on a fiber of its own, so it gets a promise back; `jsModule` loads a module; `fetch` is the browser's. What JavaScript throws is a `JsError`. (`web` is the package of controllers, 24.5.) Typed bindings, generated from the interface definitions of browser APIs, are planned on top of it.
 - `import js "./chart.js" as chart` imports a JavaScript module; its values are `dyn` unless TypeScript declarations are present.
 - Strings, lists and values cross the boundary by copy; large numeric buffers are shared as typed-array views.
 
 This lets a team write validation, models and business rules once and run them on the server natively and in the browser.
 
-**Status (`wasm32-web`).** The compiler written in Rust builds for it; the one written in Dovy does not yet.
+**Status (`wasm32-web`).** Both compilers build for it.
 
 - `dovy build --target wasm32-web app.dovy` writes `app.wasm`, `app.js` (an ES module), `app.d.ts` and `app.html`, a page that shows it. Serve the folder over HTTP; `--release` optimizes for size.
 - `import { start } from "./app.js"` loads the program and runs `main`, which leaves it in the page: `await program.call("add", 1n, 2n)` calls an `@Export` function, on a fiber of its own, so a call may wait while others run. An `Int` is a `bigint`. A failure prints its message, ends the program with status 70 and rejects the call.
@@ -158,14 +158,24 @@ This lets a team write validation, models and business rules once and run them o
 - Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137 and later, Node 26). A long computation gives way every 2 ms while something else waits. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
 - `fs`, `os.env`, sockets, processes and `crypto` answer that they are not supported.
 - It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
+- `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
 - `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
-- Not yet: the `web` package, `import js`, stack traces (a failure gives the place it was raised), C function pointers in both directions, C libraries, workers.
+- Not yet: typed bindings to browser APIs, `import js`, stack traces (a failure gives the place it was raised), C function pointers in both directions, C libraries, workers.
 
 ### On the server and at the edge
 
 - `wasm32-wasi` output is a WebAssembly component. Its `pub` API is described in the standard interface language, so it can be called from any language that runs components.
 - `import wit "wasi:http/proxy"` imports an interface, which is how a Dovy component plugs into an edge platform's request handler.
 - The standard library's `http`, `fs`, `net`, `time` and `log` modules work unchanged on WASI where the host grants the capability.
+
+**Status (`wasm32-wasi`).** Both compilers build for it.
+
+- `dovy build --target wasm32-wasi app.dovy` writes `app.wasm`, a module of WASI preview 1 that starts at `_start`: `wasmtime run --dir=. app.wasm`, or any host of preview 1. A component is not written yet.
+- A program has its arguments, the environment, the standard streams, the clocks, random numbers and `fs`, on the directories its host opens. A failure prints its message and ends with status 70.
+- There is one stack, so tasks run as the table above says for an engine without stack switching. `sleep` waits in the host.
+- `dovy test --target wasm32-wasi` runs the tests with `wasmtime` or `wasmer` when one is installed.
+- Built from source, `dovy` carries the runtime when `DOVY_RUNTIME_TARGETS` lists `wasm32-wasip2`.
+- Not yet: components and `import wit`, tasks that take turns, sockets and HTTP, `crypto`, stack traces, C libraries. File permissions are not in preview 1.
 
 ### Hosting WebAssembly from Dovy
 
