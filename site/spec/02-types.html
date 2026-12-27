@@ -111,6 +111,7 @@
 <li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
+<li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -501,6 +502,7 @@ if x is String then print(x.upper())        // narrowed to String</code></pre></
 <p>These apply to class hierarchies, trait objects and <code>dyn</code>. Numeric conversion uses the type name, not <code>as</code>.</p>
 <ul>
 <li>A test names a type the program can tell at run time: a subclass of a class, a type that implements the trait of an <code>any</code> value, or the <code>T</code> of a <code>T?</code>. A test that can never hold, or that names a type parameter, is a compile error; one that always holds is a warning. <code>x as? T</code> gives <code>null</code> where <code>x as T</code> fails with the message <code>the value is not a T</code>.</li>
+<li><code>x is Port</code>, <code>x as? Port</code> and <code>x as Port</code>, for a type with a condition (<a href="32-facts.html#322-types-with-a-condition">32.2</a>), test the condition *(a design, with chapter 32)*.</li>
 <li>After <code>x is T</code> in a condition, a <code>let</code> local or a parameter <code>x</code> is a <code>T</code> where the test holds, as after a null check; in a <code>match</code>, an <code>is T</code> arm narrows the subject the same way.</li>
 <li>Status: implemented for class hierarchies, <code>any</code> values, nullable values and <code>dyn</code> values.</li>
 </ul>
