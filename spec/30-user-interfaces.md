@@ -392,7 +392,7 @@ Direct access to every element (30.10), semantics that are always on (30.1) and 
 |---|---|
 | `wasm32-web` and JavaScript interop | Phase 7 |
 | iOS and Android application targets and the Gradle plugin | Built in Phase 5 with the toolkit's mobile shells |
-| GPU access to Metal, Vulkan, Direct3D 12 and WebGPU | Shared with `@Kernel` ([14](14-numerics-and-ai.md)): Metal from Dovy-AI (Phase 5), the others built for the renderer by Dovy-UI (Phase 5) and reused by `@Kernel` in Phase 8 |
+| GPU access to Metal, Vulkan, Direct3D 12 and WebGPU | Shared with `@Kernel` ([14](14-numerics-and-ai.md)): Metal from Dovy-AI (Phase 5), the others built for the renderer by Dovy-UI (Phase 5) and reused by `@Kernel` in Phase 9 |
 | Text shaping, Unicode segmentation, locales | The standard library ([17.4](17-standard-library.md), [17.6](17-standard-library.md)) |
 | Fibers on the UI thread, structured concurrency, shareability | [11](11-concurrency.md) |
 
