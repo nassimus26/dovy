@@ -201,17 +201,22 @@ pub fn os() -> String {
         // By its name (`wasm32-web`) or its triple.
         "wasm32" if t.contains("wasi") => "wasi".into(),
         "wasm32" => "web".into(),
-        t if t.starts_with("thumb") => "none".into(),
+        t if t.starts_with("thumb") || t.starts_with("riscv32") => "none".into(),
         _ => os.to_string(),
     }
 }
 
 /// The target's architecture: `x64`, `arm64`, `wasm32`, or that of a
-/// microcontroller: `thumbv6m`, `thumbv7m`, `thumbv7em` or `thumbv8m`.
+/// microcontroller: `thumbv6m`, `thumbv7m`, `thumbv7em`, `thumbv8m` or
+/// `riscv32`.
 pub fn arch() -> String {
     let t = target();
     if t.starts_with("wasm32") {
         return "wasm32".into();
+    }
+    // `riscv32imac-none`: the extensions are the target's.
+    if t.starts_with("riscv32") {
+        return "riscv32".into();
     }
     // `thumbv8m-none`, or its triple `thumbv8m.main-none-eabi`.
     if t.starts_with("thumb") {

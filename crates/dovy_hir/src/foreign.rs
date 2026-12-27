@@ -316,7 +316,11 @@ fn interrupt(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) {
         .find_map(|a| a.children().find(|n| n.kind() == ARG_LIST));
     let text: String = written.map(|a| a.text().to_string().split_whitespace().collect()).unwrap_or_default();
     let text = text.trim_start_matches('(').trim_end_matches(')').trim_start_matches("line=").replace('_', "");
-    let lines = if crate::facts::arch() == "thumbv6m" { 32 } else { 240 };
+    let lines = match crate::facts::arch().as_str() {
+        "thumbv6m" => 32,
+        "riscv32" => 128,
+        _ => 240,
+    };
     let Some(line) = text.parse::<u32>().ok().filter(|n| *n < lines) else {
         let help = "write it as the chip's manual numbers it, like `@Interrupt(28)`";
         cx.error(file, range, format!("an interrupt line is a number from 0 to {}", lines - 1), Some(help.into()));

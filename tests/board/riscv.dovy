@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `any.dovy` for a RISC-V (chapter 23.8), whose interrupt controller takes
+// requests from devices only: the serial port of QEMU's `virt` asks here,
+// each time it is told to say that it has nothing to send.
+
+import board.{Interrupt, SharedInt, Volatile, critical}
+
+const TICKS: SharedInt = SharedInt(0)
+
+const PORT: Int = 0x1000_0000
+
+@Interrupt(10) @NoAlloc @NoSuspend
+fun counted() {
+    unsafe { Volatile<u8>(PORT + 1).write(0) }
+    if TICKS.add(1) == 3 {
+        Interrupt(10).wake()
+    }
+}
+
+fun ask() {
+    unsafe { Volatile<u8>(PORT + 1).write(2) }
+}
+
+fun main() {
+    let text = async {
+        sleep(20ms)
+        "a task"
+    }
+    print(await text)
+    let third = async {
+        Interrupt(10).wait()
+        TICKS.load()
+    }
+    for _ in 0..<3 {
+        ask()
+        sleep(1ms)
+    }
+    print(await third)
+    let still = critical {
+        ask()
+        TICKS.load() == 3
+    }
+    print("$still ${TICKS.load()}")
+    let big = 1_000_000_007 * 998_244_353
+    print("$big ${big / 1_000_003} ${big % 97}")
+    print(1.5 * 2.25)
+    var words: List<String> = []
+    for i in 0..<20 {
+        words.add("n$i")
+    }
+    print(words.join(" ").bytes().count)
+    let left = TICKS.load() - 4
+    print(100 / left)
+}

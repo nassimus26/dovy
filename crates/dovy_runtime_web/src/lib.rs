@@ -30,7 +30,7 @@ mod fiber;
 #[path = "../../dovy_runtime/src/half.rs"]
 mod half;
 mod heap;
-#[cfg_attr(target_arch = "arm", path = "board.rs")]
+#[cfg_attr(any(target_arch = "arm", target_arch = "riscv32"), path = "board.rs")]
 mod host;
 mod rc;
 #[path = "../../dovy_runtime/src/search.rs"]

@@ -21,31 +21,33 @@ struct Chip {
 
 const K: u32 = 1024;
 
-/// The chips `dovy` knows, with the clock each starts on. `microbit`,
-/// `mps2-an385`, `mps2-an386` and `mps2-an505` are boards QEMU emulates for
+/// The chips `dovy` knows, with the clock each starts on, or that of
+/// a RISC-V's timer. `microbit`, `mps2-an385`, `mps2-an386`, `mps2-an505` and
+/// `qemu-virt` are boards QEMU emulates for
 /// tests. The clock of tasks needs the processor's SysTick timer, which the
 /// chip of a real micro:bit leaves out.
-const CHIPS: [Chip; 15] = [
-    chip("stm32f072", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 16), 8),
-    chip("stm32g071", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 36), 16),
-    chip("stm32g0b1", "thumbv6m-none", (0x0800_0000, 512), (0x2000_0000, 144), 16),
-    chip("microbit", "thumbv6m-none", (0, 256), (0x2000_0000, 16), 16),
-    chip("stm32f103", "thumbv7m-none", (0x0800_0000, 64), (0x2000_0000, 20), 8),
-    chip("mps2-an385", "thumbv7m-none", (0, 4096), (0x2000_0000, 4096), 25),
-    chip("stm32f401", "thumbv7em-none", (0x0800_0000, 256), (0x2000_0000, 64), 16),
-    chip("stm32f405", "thumbv7em-none", (0x0800_0000, 1024), (0x2000_0000, 128), 16),
-    chip("stm32f407", "thumbv7em-none", (0x0800_0000, 1024), (0x2000_0000, 128), 16),
-    chip("stm32f411", "thumbv7em-none", (0x0800_0000, 512), (0x2000_0000, 128), 16),
-    chip("mps2-an386", "thumbv7em-none", (0, 4096), (0x2000_0000, 4096), 25),
-    chip("stm32l552", "thumbv8m-none", (0x0800_0000, 512), (0x2000_0000, 256), 4),
-    chip("stm32u575", "thumbv8m-none", (0x0800_0000, 2048), (0x2000_0000, 768), 4),
-    chip("stm32h563", "thumbv8m-none", (0x0800_0000, 2048), (0x2000_0000, 640), 32),
-    chip("mps2-an505", "thumbv8m-none", (0x1000_0000, 4096), (0x3800_0000, 4096), 20),
+const CHIPS: [Chip; 17] = [
+    chip("stm32f072", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 16), 8_000_000),
+    chip("stm32g071", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 36), 16_000_000),
+    chip("stm32g0b1", "thumbv6m-none", (0x0800_0000, 512), (0x2000_0000, 144), 16_000_000),
+    chip("microbit", "thumbv6m-none", (0, 256), (0x2000_0000, 16), 16_000_000),
+    chip("stm32f103", "thumbv7m-none", (0x0800_0000, 64), (0x2000_0000, 20), 8_000_000),
+    chip("mps2-an385", "thumbv7m-none", (0, 4096), (0x2000_0000, 4096), 25_000_000),
+    chip("stm32f401", "thumbv7em-none", (0x0800_0000, 256), (0x2000_0000, 64), 16_000_000),
+    chip("stm32f405", "thumbv7em-none", (0x0800_0000, 1024), (0x2000_0000, 128), 16_000_000),
+    chip("stm32f407", "thumbv7em-none", (0x0800_0000, 1024), (0x2000_0000, 128), 16_000_000),
+    chip("stm32f411", "thumbv7em-none", (0x0800_0000, 512), (0x2000_0000, 128), 16_000_000),
+    chip("mps2-an386", "thumbv7em-none", (0, 4096), (0x2000_0000, 4096), 25_000_000),
+    chip("stm32l552", "thumbv8m-none", (0x0800_0000, 512), (0x2000_0000, 256), 4_000_000),
+    chip("stm32u575", "thumbv8m-none", (0x0800_0000, 2048), (0x2000_0000, 768), 4_000_000),
+    chip("stm32h563", "thumbv8m-none", (0x0800_0000, 2048), (0x2000_0000, 640), 32_000_000),
+    chip("mps2-an505", "thumbv8m-none", (0x1000_0000, 4096), (0x3800_0000, 4096), 20_000_000),
+    chip("fe310", "riscv32imac-none", (0x2001_0000, 4032), (0x8000_0000, 16), 32_768),
+    chip("qemu-virt", "riscv32imac-none", (0x8000_0000, 4096), (0x8040_0000, 4096), 10_000_000),
 ];
 
-/// The sizes are in KB and the clock in MHz.
-const fn chip(name: &'static str, target: &'static str, flash: (u32, u32), ram: (u32, u32), mega: u32) -> Chip {
-    let hertz = mega * 1_000_000;
+/// The sizes are in KB.
+const fn chip(name: &'static str, target: &'static str, flash: (u32, u32), ram: (u32, u32), hertz: u32) -> Chip {
     Chip { name, target, flash: (flash.0, flash.1 * K), ram: (ram.0, ram.1 * K), hertz }
 }
 
@@ -161,17 +163,19 @@ __dovy_clock = {};
 __task_stack = {};
 __dovy_start = {};
 __ram_start = {:#x};
+__flash_start = ORIGIN(FLASH);
+__flash_end = ORIGIN(FLASH) + LENGTH(FLASH);
 __stack_top = ORIGIN(RAM);
 SECTIONS {{
   .vectors ORIGIN(FLASH) : {{ KEEP(*(.vectors)) }} > FLASH
   .text : {{ *(.text .text.*) }} > FLASH
-  .rodata : ALIGN(8) {{ *(.rodata .rodata.*) . = ALIGN(8); }} > FLASH
-  .data : ALIGN(8) {{ __data_start = .; *(.data .data.*) . = ALIGN(8); __data_end = .; }} > RAM AT > FLASH
+  .rodata : ALIGN(8) {{ *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(8); }} > FLASH
+  .data : ALIGN(8) {{ __data_start = .; *(.data .data.* .sdata .sdata.*) . = ALIGN(8); __data_end = .; }} > RAM AT > FLASH
   __data_load = LOADADDR(.data);
-  .bss (NOLOAD) : ALIGN(8) {{ __bss_start = .; *(.bss .bss.* COMMON) . = ALIGN(8); __bss_end = .; }} > RAM
+  .bss (NOLOAD) : ALIGN(8) {{ __bss_start = .; *(.sbss .sbss.* .bss .bss.* COMMON) . = ALIGN(8); __bss_end = .; }} > RAM
   __heap_base = .;
   __heap_end = ORIGIN(RAM) + LENGTH(RAM);
-  /DISCARD/ : {{ *(.ARM.exidx .ARM.exidx.* .ARM.extab .ARM.extab.*) }}
+  /DISCARD/ : {{ *(.ARM.exidx .ARM.exidx.* .ARM.extab .ARM.extab.* .eh_frame) }}
 }}
 ",
         chip.flash.0,

@@ -20,7 +20,7 @@ import syntax.{Tree, Kind, parse}
 // The operating systems a target may have (`Target.os()`).
 const WHEN_OSES: List<String> = ["linux", "macos", "ios", "android", "windows", "wasi", "web", "none"]
 // The architectures a target may have (`Target.arch()`).
-const WHEN_ARCHES: List<String> = ["x64", "arm64", "wasm32", "thumbv6m", "thumbv7m", "thumbv7em", "thumbv8m"]
+const WHEN_ARCHES: List<String> = ["x64", "arm64", "wasm32", "thumbv6m", "thumbv7m", "thumbv7em", "thumbv8m", "riscv32"]
 // The build profiles.
 const WHEN_PROFILES: List<String> = ["dev", "release"]
 

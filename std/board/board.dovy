@@ -5,7 +5,7 @@
 /// system under it (chapter 23.8): registers and interrupts. On other
 /// targets a use of it fails.
 // The interrupt lines the processor has room for.
-const LINES: Int = if Target.arch() == "thumbv6m" then 32 else 240
+const LINES: Int = if Target.arch() == "thumbv6m" then 32 else if Target.arch() == "riscv32" then 128 else 240
 
 unsafe fun readAt<T>(address: Int): T {
     comptime if T.name == "u8" {

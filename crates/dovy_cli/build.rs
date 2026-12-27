@@ -50,7 +50,7 @@ fn main() {
         // A page and a microcontroller have a runtime of their own
         // (chapters 23.5 and 23.8).
         let web = manifest_dir.join("../dovy_runtime_web");
-        let source = if t.starts_with("wasm32") || t.contains("-none-eabi") { &web } else { &runtime };
+        let source = if t.starts_with("wasm32") || t.contains("-none-") { &web } else { &runtime };
         let lib = build_runtime(with, source, &target_dir, t);
         table.push_str(&format!("    ({t:?}, include_bytes!({:?}) as &[u8]),\n", lib.display().to_string()));
         if *t == target {

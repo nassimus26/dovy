@@ -60,7 +60,16 @@ impl Backend for Llvm {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            architectures: vec!["x86_64", "aarch64", "wasm32", "thumbv6m", "thumbv7m", "thumbv7em", "thumbv8m.main"],
+            architectures: vec![
+                "x86_64",
+                "aarch64",
+                "wasm32",
+                "thumbv6m",
+                "thumbv7m",
+                "thumbv7em",
+                "thumbv8m.main",
+                "riscv32imac",
+            ],
             optimizes: true,
         }
     }
@@ -115,7 +124,7 @@ fn is_wasm(triple: &Triple) -> bool {
 /// Whether the target is a microcontroller (chapter 23.8), whose addresses
 /// have 32 bits as WebAssembly's do.
 fn is_board(triple: &Triple) -> bool {
-    matches!(triple.architecture, target_lexicon::Architecture::Arm(_))
+    matches!(triple.architecture, target_lexicon::Architecture::Arm(_) | target_lexicon::Architecture::Riscv32(_))
 }
 
 // ------------------------------------------------------------------ types
@@ -1073,6 +1082,10 @@ impl<'p> Module<'p> {
 
 /// The triple as LLVM spells it.
 fn llvm_triple(triple: &Triple) -> String {
+    // LLVM takes the extensions of a RISC-V apart (`asm.rs`).
+    if matches!(triple.architecture, target_lexicon::Architecture::Riscv32(_)) {
+        return "riscv32-unknown-none-elf".into();
+    }
     // target-lexicon and LLVM spell triples alike (LLVM takes `aarch64`
     // for Apple's `arm64` too).
     triple.to_string()

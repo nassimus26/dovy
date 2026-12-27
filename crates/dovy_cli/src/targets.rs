@@ -29,6 +29,7 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("thumbv7m-none", "thumbv7m-none-eabi"),
     ("thumbv7em-none", "thumbv7em-none-eabi"),
     ("thumbv8m-none", "thumbv8m.main-none-eabi"),
+    ("riscv32imac-none", "riscv32imac-unknown-none-elf"),
 ];
 
 /// The runtime library built for each target this `dovy` carries: the
@@ -98,7 +99,7 @@ pub fn web(triple: &str) -> bool {
 /// Whether `triple` is a microcontroller's, with no operating system
 /// (chapter 23.8).
 pub fn board(triple: &str) -> bool {
-    triple.contains("-none-eabi")
+    triple.contains("-none-eabi") || triple.starts_with("riscv32") && triple.ends_with("-none-elf")
 }
 
 /// Whether `triple` has 32-bit addresses: LLVM alone writes its code, and

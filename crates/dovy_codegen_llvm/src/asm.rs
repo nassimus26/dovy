@@ -213,14 +213,16 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             let level = if release { "-Oz" } else { "-O1" };
             // A Cortex-M0 reads and writes 32 bits in one step, which LLVM
             // calls a function for unless told.
-            let steps: &[&str] = if target.starts_with("thumbv6m") {
-                &["-Xclang", "-target-feature", "-Xclang", "+atomics-32"]
+            let own: &[&str] = if target.starts_with("riscv32") {
+                &["-march=rv32imac", "-mabi=ilp32"]
+            } else if target.starts_with("thumbv6m") {
+                &["-mfloat-abi=soft", "-Xclang", "-target-feature", "-Xclang", "+atomics-32"]
             } else {
-                &[]
+                &["-mfloat-abi=soft"]
             };
             run(Command::new(&clang)
-                .args(["-target", &target, "-mfloat-abi=soft", "-ffunction-sections", "-fdata-sections"])
-                .args(steps)
+                .args(["-target", &target, "-ffunction-sections", "-fdata-sections"])
+                .args(own)
                 .args(["-x", "ir", "-c", level])
                 .arg(&ll)
                 .arg("-o")

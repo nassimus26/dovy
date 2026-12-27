@@ -71,7 +71,9 @@ fn emulate(program: &Path) -> (String, String, Option<i32>) {
 
 fn emulate_on(machine: &str, program: &Path) -> (String, String, Option<i32>) {
     let file = |end: &str| program.with_extension(end);
-    let mut child = Command::new("qemu-system-arm")
+    let riscv = machine == "virt" || machine.starts_with("sifive");
+    let mut child = Command::new(if riscv { "qemu-system-riscv32" } else { "qemu-system-arm" })
+        .args(if riscv { ["-bios", "none"].as_slice() } else { &[] })
         .args(["-M", machine, "-display", "none", "-monitor", "none", "-serial"])
         .arg(format!("file:{}", file("serial").display()))
         .args(["-semihosting-config", "enable=on,target=native", "-kernel"])
@@ -80,7 +82,7 @@ fn emulate_on(machine: &str, program: &Path) -> (String, String, Option<i32>) {
         .stdout(std::fs::File::create(file("stdout")).unwrap())
         .stderr(std::fs::File::create(file("stderr")).unwrap())
         .spawn()
-        .expect("qemu-system-arm runs");
+        .expect("the emulator runs");
     let start = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {
@@ -393,5 +395,47 @@ fn every_cortex_runs_the_same_program() {
         let bytes = flash(&bare_for(target, &dir, "lamp", sold, true));
         eprintln!("lamp on {sold}: {bytes} bytes");
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+/// Tasks, the clock and interrupts on a RISC-V: the board of QEMU's own,
+/// and a chip with 16 KB of memory.
+#[test]
+fn a_program_runs_on_a_riscv() {
+    let Some(dir) = ready("board-riscv") else { return };
+    let target = "riscv32imac-none";
+    let board = root().join("tests/board");
+    let deep = "fun deep(n: Int): Int = if n == 0 then 0 else deep(n + 1) + n % 7\n\nfun main() {\n    BODY\n}\n";
+    let main = dir.join("deep-main.dovy");
+    std::fs::write(&main, deep.replace("BODY", "print(deep(1))")).unwrap();
+    let task = dir.join("deep-task.dovy");
+    std::fs::write(&task, deep.replace("BODY", "let t = async { deep(1) }\n    print(await t)")).unwrap();
+    let mut wrong = Vec::new();
+    for (source, chip, machine, says, ends) in [
+        (board.join("riscv.dovy"), "qemu-virt", "virt", "division by zero", 70),
+        (board.join("fe310.dovy"), "fe310", "sifive_e,revb=on", "", 0),
+        (main.clone(), "qemu-virt", "virt", "stack overflow", 70),
+        (main, "fe310", "sifive_e,revb=on", "stack overflow", 70),
+        (task, "qemu-virt", "virt", "stack overflow", 70),
+    ] {
+        let name = source.file_stem().unwrap().to_str().unwrap();
+        // A release turns the calls of `deep` into a loop.
+        let builds: &[bool] = if name.starts_with("deep") { &[false] } else { &[false, true] };
+        for &release in builds {
+            let out = dir.join(format!("{name}-{chip}-{release}"));
+            let o = build_for(target, &source, &out, chip, release);
+            if !o.status.success() {
+                wrong.push(format!("{name}: {}", text(&o.stderr)));
+                continue;
+            }
+            let want = std::fs::read_to_string(source.with_extension("out")).unwrap_or_default();
+            let (got, err, status) = emulate_on(machine, &out);
+            if got != want || !err.contains(says) || status != Some(ends) {
+                wrong.push(format!("{name} on {chip}, release {release}: {status:?}\n{got}{err}"));
+            }
+        }
+    }
+    let bytes = flash(&bare_for(target, &dir, "lamp", "fe310", true));
+    eprintln!("lamp on fe310: {bytes} bytes");
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }
