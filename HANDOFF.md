@@ -713,6 +713,20 @@ that compares their dumps.
      server waited for idle kept-alive connections, which the S3 client
      keeps. `Listening.close()` now closes idle connections and `serve`
      returns Ok (main 659047f, `run/server_close_idle.dovy`).
+   27 Dec, paused by the owner at 10:20, nothing left unpushed. Main's full
+   run 52077150087 (722505c3, the first with all of these fixes) was still
+   going; what to read in it:
+   - windows-x64 had been stopped at its 350 minutes. On a runner (`CI`
+     set) the interpreter's suite now runs three programs at once and the
+     incremental check one per processor. Whether windows-x64 now fits is
+     not confirmed.
+   - macos-arm64 was cancelled there after 15 minutes without a runner:
+     run that job again alone once the run has ended.
+   - `rust-cache` in ci.yml is shared between Ubuntu versions: a probe on
+     ubuntu-22.04 must go without it, or aws-lc does not link.
+   - Rehearse release.yml's Linux steps on ubuntu-22.04, which it uses,
+     not on ubuntu-latest: its clang is 14, and `dovy-monitor` needs 15
+     (installed since 05842093).
    Fixed on 15 Dec:
    - `os.run` no longer ends the program with SIGPIPE on macOS when the
      child stops reading its input (`F_SETNOSIGPIPE` on the pipe). EPIPE
