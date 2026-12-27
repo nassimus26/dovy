@@ -27,16 +27,18 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 | 12 | `dovy check --compatibility` accepts a trait method that lost its default body | High | compatibility (33.5) |
 | 13 | The error of a hidden setting shows its value | Medium | configuration (24.3) |
 | 14 | The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point | Medium | cancellation (11.4) |
-| 15 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
-| 16 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
-| 17 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
-| 18 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
-| 19 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
-| 20 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
+| 15 | `@NoAlloc` refuses a function that must check a condition | Medium | facts and effects (32.1, 11.6) |
+| 16 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
+| 17 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
+| 18 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
+| 19 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
+| 20 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
+| 21 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
+| 22 | The two compilers print different `--costs` for a value that is shown | Low | costs (33.1) |
 
 ## 1. In a loop, a call with a `requires` and an `ensures` proves a false fact
 
-**How serious:** Critical. A condition is reported as proved, its check is gone, and a value that breaks it runs through the program. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+**How serious:** Critical. A condition is reported as proved, its check is gone, and a value that breaks it runs through the program. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/requires_in_loop.dovy](bughunt/requires_in_loop.dovy):
 
@@ -76,7 +78,7 @@ fun main() {
 
 ## 2. An `ensures` of a function that gives no value is never checked, and callers believe it
 
-**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/ensures_unit.dovy](bughunt/ensures_unit.dovy):
 
@@ -110,7 +112,7 @@ fun main() {
 
 ## 3. An `ensures` is not checked where `?` leaves the function, and callers believe it
 
-**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/ensures_try.dovy](bughunt/ensures_try.dovy):
 
@@ -145,7 +147,7 @@ fun main() {
 
 ## 4. A recorded run holds the hidden settings of the `.env` file in clear
 
-**How serious:** High. A secret that the chapter promises to leave out is in the recording, in a program as the guide writes them, with one configuration type for each part. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+**How serious:** High. A secret that the chapter promises to leave out is in the recording, in a program as the guide writes them, with one configuration type for each part. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/recorded_dotenv/t.dovy](bughunt/recorded_dotenv/t.dovy):
 
@@ -192,7 +194,7 @@ rm -f .env t.dovytrace t.dovytrace.key
 
 ## 5. `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording
 
-**How serious:** High. A password is printed by `--config-explain`, which programs run in production. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+**How serious:** High. A password is printed by `--config-explain`, which programs run in production. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/hidden_group/t.dovy](bughunt/hidden_group/t.dovy):
 
@@ -247,7 +249,7 @@ rm -f t.dovytrace t.dovytrace.key
 
 ## 6. A recorded run holds a `${env:...}` in an entry of a `@Hidden` map
 
-**How serious:** High. A secret that the chapter promises to leave out is in the recording. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+**How serious:** High. A secret that the chapter promises to leave out is in the recording. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/recorded_hidden_map/t.dovy](bughunt/recorded_hidden_map/t.dovy):
 
@@ -498,7 +500,7 @@ fun main() {
 
 ## 12. `dovy check --compatibility` accepts a trait method that lost its default body
 
-**How serious:** High. A breaking change is reported as none, so `dovy release` lets it out in a minor version. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+**How serious:** High. A breaking change is reported as none, so `dovy release` lets it out in a minor version. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/compatibility_default/run.sh](bughunt/compatibility_default/run.sh):
 
@@ -533,7 +535,7 @@ cat src/lib.dovy
 
 ## 13. The error of a hidden setting shows its value
 
-**How serious:** Medium. Found while testing recordings. The value goes to the log of any program that prints the error. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+**How serious:** Medium. Found while testing recordings. The value goes to the log of any program that prints the error. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/hidden_error.dovy](bughunt/hidden_error.dovy):
 
@@ -558,7 +560,7 @@ fun main() {
 
 ## 14. The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point
 
-**How serious:** Medium. The warning is missing in the case the chapter names. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+**How serious:** Medium. The warning is missing in the case the chapter names. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/unresponsive_trait.dovy](bughunt/unresponsive_trait.dovy):
 
@@ -604,7 +606,34 @@ fun main() {
 
 **Where:** `crates/dovy_hir/src/lints.rs`, in the calls of `Meets::ways`: `to.iter().all(...)`, where one implementation is enough.
 
-## 15. A program with a `compare` or a `hash` that parks does not compile
+## 15. `@NoAlloc` refuses a function that must check a condition
+
+**How serious:** Medium. `@NoAlloc` code cannot call a function with a condition or a `requires` unless the condition is proved. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
+
+[bughunt/no_alloc_condition.dovy](bughunt/no_alloc_condition.dovy):
+
+```kotlin
+// 32.1: "a check allocates nothing". The check of a condition that is not
+// proved makes its message, and `@NoAlloc` refuses the function.
+type Port = Int where 1 <= it and it <= 65535
+
+fun wire(port: Port): Int = port
+
+@NoAlloc
+fun send(n: Int): Int = wire(n)
+
+fun main() {
+    print(send(80))
+}
+```
+
+**Command:** `dovy run bughunt/no_alloc_condition.dovy`
+
+**Expected:** `80`. 32.1: "a check allocates nothing and can fail only because the condition is false". The check of an index, `xs[i]`, is accepted in the same place.
+
+**Real:** ``` `send` is `@NoAlloc`, but may allocate: send → a new string ```: the text of the failure. The same for a call of a function with `requires n > 0`.
+
+## 16. A program with a `compare` or a `hash` that parks does not compile
 
 **How serious:** Medium. A valid program is refused, with an error in a file the user does not have. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -650,7 +679,7 @@ fun main() {
 
 **Where:** a call of a bound's method counts every implementation in the program, also in the prelude's own shared classes, whose type arguments are known.
 
-## 16. `f(a < b)` does not parse when the next statement has a `>` before a `(`
+## 17. `f(a < b)` does not parse when the next statement has a `>` before a `(`
 
 **How serious:** Medium. Found while testing facts; not new in 0.6. A valid program is refused, with a message that names something else. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -675,7 +704,7 @@ fun main() {
 
 **Where:** the search for the matching `>` goes past the closing `)` and the end of the statement.
 
-## 17. A condition in code that cannot run is refused as "never", with an empty reason
+## 18. A condition in code that cannot run is refused as "never", with an empty reason
 
 **How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -711,7 +740,7 @@ fun main() {
 
 **Where:** the goal has 4 cases and the pattern 3, which passes the limit of 8 cases, so the goal is "not proved"; then its contrary, asked in two parts, is proved from the same contradiction. The contradiction should be looked for before a value is called impossible.
 
-## 18. `@NoCount` refuses `xs[i] = v` of an object made there
+## 19. `@NoCount` refuses `xs[i] = v` of an object made there
 
 **How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -741,7 +770,7 @@ fun main() {
 
 **Real:** ``` `put` is `@NoCount`, but must count a reference: put → List.set<Node> → it keeps a reference that something else still holds (<prelude>:170) ```. `dovy check --costs put --counts` lists no count for `put`.
 
-## 19. `@NoCount` refuses `?` on a `Result` that a call gave
+## 20. `@NoCount` refuses `?` on a `Result` that a call gave
 
 **How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -777,7 +806,7 @@ fun main() {
 
 **Real:** ``` `read` is `@NoCount`, but must count a reference: it keeps `this value`, which something else still holds ```. Nothing else holds it, and the name is not one of the program.
 
-## 20. `@NoCount` refuses to read through an element of a map
+## 21. `@NoCount` refuses to read through an element of a map
 
 **How serious:** Low. Refused although only a list's element would be accepted, and not among the cases the chapter lists as refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -805,3 +834,36 @@ fun main() {
 **Expected:** `1` and `2`. What is read from an element is lent, and "Reading needs none". The chapter's list of what is counted although nothing requires it names putting into a `Map`, not reading from one.
 
 **Real:** ``` `ofMap` is `@NoCount`, but must count a reference: ofMap → Map.get<Int, Node> → it keeps `this value`, which something else still holds (<prelude>:2573) ```. `ofList` is accepted.
+
+## 22. The two compilers print different `--costs` for a value that is shown
+
+**How serious:** Low. A report of a tool; no program is accepted or refused on it. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
+
+[bughunt/costs_show.dovy](bughunt/costs_show.dovy):
+
+```kotlin
+// 33.1: the lines of the report are "decided by rules this section fixes, so
+// that two compilers print the same ones".
+value Point(x: Int, y: Int)
+
+class Named(pub let name: String) : Show {
+    override fun show(): String = "<$name>"
+}
+
+fun main() {
+    let p = Point(1, 2)
+    let n = Named("a")
+    print(p)
+    print("p is $p")
+    print(p.show())
+    print(n)
+    print("n is $n")
+    print([p])
+}
+```
+
+**Command:** `dovy check bughunt/costs_show.dovy --costs main`
+
+**Expected:** the same report from both, with `see Point.show` on lines 12, 13, 14 and 17: "a line that calls a function says `see NAME`, when something it does [...] is a cost", and the text of a `Point` is a new string.
+
+**Real:** `dovyc` prints these four; `dovy` prints none of them, and leaves lines 12 and 14 out. For a class with its own `show`, lines 15 and 16, both say `see Named.show`.

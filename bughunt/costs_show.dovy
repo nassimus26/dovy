@@ -1,0 +1,18 @@
+// 33.1: the lines of the report are "decided by rules this section fixes, so
+// that two compilers print the same ones".
+value Point(x: Int, y: Int)
+
+class Named(pub let name: String) : Show {
+    override fun show(): String = "<$name>"
+}
+
+fun main() {
+    let p = Point(1, 2)
+    let n = Named("a")
+    print(p)
+    print("p is $p")
+    print(p.show())
+    print(n)
+    print("n is $n")
+    print([p])
+}

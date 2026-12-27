@@ -1,0 +1,12 @@
+// 32.1: "a check allocates nothing". The check of a condition that is not
+// proved makes its message, and `@NoAlloc` refuses the function.
+type Port = Int where 1 <= it and it <= 65535
+
+fun wire(port: Port): Int = port
+
+@NoAlloc
+fun send(n: Int): Int = wire(n)
+
+fun main() {
+    print(send(80))
+}
