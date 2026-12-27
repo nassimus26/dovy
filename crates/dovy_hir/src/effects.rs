@@ -42,9 +42,10 @@
 //! The cycles of the lock-order graph are found again each time, from the
 //! edges: that is cheap, and an error names edges of many bodies.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
+use crate::handed::{self, Handed, Places};
 use crate::incremental::{self, Incr};
 use crate::{
     AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, LocalId, ParamId, Span, Stmt,
@@ -89,6 +90,10 @@ pub(crate) struct Facts {
     /// Calls through function values that are not parameters, by the
     /// function type called.
     value_calls: Vec<Ty>,
+    /// The function's own parameters called here, by place.
+    pub(crate) param_calls: Vec<usize>,
+    /// Function values given to one of these functions, at this place.
+    pub(crate) hands: Vec<(Vec<FuncId>, usize, Handed)>,
     /// Locks taken right here: an unlocked access to a `var` field of
     /// another shared object, or `locked(a, b)`.
     takes: Vec<AdtId>,
@@ -112,6 +117,10 @@ pub(crate) struct Pass<'a> {
     locked_fn: Option<FuncId>,
     /// [`param_like`] of the body being collected.
     params: BTreeSet<LocalId>,
+    /// Which parameter each of its locals is.
+    places: Places,
+    /// The parameters each function may call.
+    called: HashSet<(FuncId, usize)>,
     /// The types each type parameter is given somewhere in the program,
     /// for telling which lambdas a function value of a generic type may be.
     insts: Vec<(ParamId, Ty)>,
@@ -169,6 +178,8 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
         takes: HashMap::new(),
         locked_fn: locked_fn.map(|i| FuncId(i as u32)),
         params: BTreeSet::new(),
+        places: Places::default(),
+        called: HashSet::new(),
         insts: Vec::new(),
         shapes: Shapes::default(),
     };
@@ -196,6 +207,7 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
                 let insts = pass.insts.len();
                 let mut facts = Facts::default();
                 pass.params = param_like(body);
+                pass.places = Places::new(hir, id, body);
                 pass.collect(id, body, root, &mut facts);
                 for e in &body.exprs {
                     pass.note_insts(e.ty);
@@ -242,6 +254,17 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
     // A trait's `Self` stands for every type implementing it.
     for t in &hir.traits {
         pass.shapes.values.insert(t.self_param, None);
+    }
+    // A function value given to what calls it is called here too.
+    pass.called = handed::called(&pass.facts);
+    for x in pass.facts.values_mut() {
+        for (to, k, v) in &x.hands {
+            if let Handed::Held(t) = v
+                && to.iter().any(|g| pass.called.contains(&(*g, *k)))
+            {
+                x.value_calls.push(*t);
+            }
+        }
     }
     let facts = incremental::hash(&(&pass.facts, &pass.lambdas, &pass.shapes.values));
     match incr.prior_solved.take().filter(|s| s.facts == facts) {
@@ -308,6 +331,7 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
             func: id,
             body,
             params,
+            places: Places::new(hir, id, body),
             edges: &mut edges,
             parked: None,
             under: None,
@@ -734,8 +758,18 @@ impl Pass<'_> {
             ExprKind::Await(_) => {
                 facts.parks.get_or_insert(Why::Here("`await`".into()));
             }
-            ExprKind::Builtin(Builtin::WaitUntil, _) => {
-                facts.self_wait = true;
+            ExprKind::Builtin(b, args) => {
+                facts.self_wait |= *b == Builtin::WaitUntil;
+                for a in args {
+                    let mut values = Vec::new();
+                    self.places.values(self.hir, body, *a, 0, &mut values);
+                    for v in values {
+                        match v {
+                            Handed::Param(k) => facts.param_calls.push(k),
+                            Handed::Held(t) => facts.value_calls.push(t),
+                        }
+                    }
+                }
             }
             ExprKind::Call { func: f, receiver, args, defaults, targs } => {
                 let name = &self.hir.funcs[f.0 as usize].name;
@@ -756,7 +790,11 @@ impl Pass<'_> {
                 }
                 let recv = self.recv(body, *receiver);
                 let direct = body.direct.contains(&e);
-                facts.calls.push((self.targets(*f, receiver.map(|r| body.expr(r).ty), direct), recv));
+                let to = self.targets(*f, receiver.map(|r| body.expr(r).ty), direct);
+                for (k, v) in self.places.given(self.hir, body, *receiver, args) {
+                    facts.hands.push((to.clone(), k, v));
+                }
+                facts.calls.push((to, recv));
                 for i in defaults {
                     if let Some(d) = self.hir.funcs[f.0 as usize].params.get(*i).and_then(|p| p.default) {
                         facts.calls.push((vec![d], Recv::None));
@@ -765,6 +803,7 @@ impl Pass<'_> {
             }
             ExprKind::CallValue { callee, .. } => {
                 let param = matches!(body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
+                facts.param_calls.extend(self.places.param(body, *callee));
                 // A value of a type marked `@NoSuspend` never parks (34.1).
                 if !param && !self.hir.fn_marks(body.expr(*callee).ty).no_suspend {
                     facts.value_calls.push(body.expr(*callee).ty);
@@ -966,6 +1005,7 @@ struct Walk<'a, 'b> {
     func: FuncId,
     body: &'a Body,
     params: BTreeSet<LocalId>,
+    places: Places,
     /// Walking a lambda given to this method, which holds this lock while
     /// it runs the lambda.
     under: Option<(FuncId, AdtId)>,
@@ -1014,6 +1054,19 @@ impl Walk<'_, '_> {
         self.parked = Some(Diagnostic { file: span.file, range: span.range, message, help: Some(help) });
     }
 
+    /// A function value of the type `called` runs here.
+    fn value(&mut self, held: &[(AdtId, Recv)], span: Span, called: Ty, what: String) {
+        let may = self
+            .pass
+            .lambdas
+            .iter()
+            .find(|(n, t)| self.pass.shapes.may_be(self.hir(), called, *t, 0) && self.pass.any.contains_key(n));
+        if let Some((n, _)) = may {
+            let path = self.pass.park_path(*n, false);
+            self.park(held, span, what, Some(path));
+        }
+    }
+
     fn edge(&mut self, held: &[(AdtId, Recv)], to: AdtId, span: Span, how: String) {
         for (from, _) in held {
             let text = format!("{} holds {} and {how}", self.hir().funcs[self.func.0 as usize].name, self.class(*from));
@@ -1037,10 +1090,22 @@ impl Walk<'_, '_> {
                 return;
             }
             ExprKind::Await(_) => self.park(held, span, "`await`".into(), None),
-            ExprKind::Builtin(Builtin::WaitUntil, _) => {
-                // Gives back the lock of its own object only.
-                let others: Vec<(AdtId, Recv)> = held.iter().filter(|(_, r)| *r != Recv::SelfObj).copied().collect();
-                self.park(&others, span, "`waitUntil`".into(), None);
+            ExprKind::Builtin(b, args) => {
+                if *b == Builtin::WaitUntil {
+                    // Gives back the lock of its own object only.
+                    let others: Vec<(AdtId, Recv)> =
+                        held.iter().filter(|(_, r)| *r != Recv::SelfObj).copied().collect();
+                    self.park(&others, span, "`waitUntil`".into(), None);
+                }
+                for a in args {
+                    let mut values = Vec::new();
+                    self.places.values(self.hir(), self.body, *a, 0, &mut values);
+                    for v in values {
+                        if let Handed::Held(t) = v {
+                            self.value(held, span, t, "a function value".into());
+                        }
+                    }
+                }
             }
             ExprKind::Call { func: f, receiver, args, .. } => {
                 let f = *f;
@@ -1052,7 +1117,8 @@ impl Walk<'_, '_> {
                     return;
                 }
                 let direct = self.body.direct.contains(&e);
-                for g in self.pass.targets(f, receiver.map(|r| self.body.expr(r).ty), direct) {
+                let to = self.pass.targets(f, receiver.map(|r| self.body.expr(r).ty), direct);
+                for g in to.iter().copied() {
                     let gname = self.hir().funcs[g.0 as usize].name.clone();
                     if let Some(adt) = lock_of(self.hir(), g)
                         && !held_here
@@ -1081,6 +1147,16 @@ impl Walk<'_, '_> {
                 if prelude && PARKS.contains(&name.as_str()) {
                     self.park(held, span, format!("`{name}`"), None);
                 }
+                // A function value given to what calls it.
+                if !held.is_empty() {
+                    for (k, v) in self.places.given(self.hir(), self.body, *receiver, args) {
+                        if let Handed::Held(t) = v
+                            && to.iter().any(|g| self.pass.called.contains(&(*g, k)))
+                        {
+                            self.value(held, span, t, format!("a function value given to `{name}`"));
+                        }
+                    }
+                }
                 // A lambda given to a method that holds a lock runs under it.
                 if let Some(adt) = lock_of(self.hir(), f) {
                     let mut inner = held.to_vec();
@@ -1104,14 +1180,8 @@ impl Walk<'_, '_> {
             ExprKind::CallValue { callee, .. } => {
                 let param = matches!(self.body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
                 let called = self.body.expr(*callee).ty;
-                if !param
-                    && !self.hir().fn_marks(called).no_suspend
-                    && let Some((n, _)) = self.pass.lambdas.iter().find(|(n, t)| {
-                        self.pass.shapes.may_be(self.hir(), called, *t, 0) && self.pass.any.contains_key(n)
-                    })
-                {
-                    let path = self.pass.park_path(*n, false);
-                    self.park(held, span, "a function value".into(), Some(path));
+                if !param && !self.hir().fn_marks(called).no_suspend {
+                    self.value(held, span, called, "a function value".into());
                 }
             }
             ExprKind::Field { base, index } => {

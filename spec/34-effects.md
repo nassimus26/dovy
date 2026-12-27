@@ -172,7 +172,7 @@ Dovy is nearest to Nim here. What it takes from Koka is the inference for functi
 | `@NoAlloc` and `@NoFail` by the same rule, on functions, trait methods and `open` methods, and in function types | Built, on the lowered program (`run/function_effects_alloc_fail.dovy`, `errors/function_effects_alloc_fail.dovy`) | The same |
 | `dovy check --effects` | Built, by name and for the whole project | The same |
 
-**Known gap.** The lock proof of 11.6 does not yet use the rule of 34.1 for a function value that is stored and then handed to another function while a lock is held: `each(self.handler)` in a method of a `shared class` is accepted although `handler` may park. Calling `self.handler()` there is refused, and so is the same code in a function marked `@NoSuspend`.
+The lock proof of 11.6 counts a function value the same way: under a lock, `each(self.handler)` is refused when a function of that type may park, as `self.handler()` is, and handing it to a function that only keeps it is not (`errors/lock_given_function.dovy`).
 
 ---
 
