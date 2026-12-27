@@ -1,0 +1,78 @@
+error: `isWord` takes a `String`, and `it` is an `Int`
+  --> opaque_types.dovy:21:22
+   |
+21 | type Bad = Int where isWord(it)
+   |                      ^^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: cannot find the function `isLost`
+  --> opaque_types.dovy:23:23
+   |
+23 | type Lost = Int where isLost(it)
+   |                       ^^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: this part of the condition of `Other` is not read yet
+  --> opaque_types.dovy:25:30
+   |
+25 | type Other = Int where isOdd(n)
+   |                              ^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: this is not known to be a `Some`, which meets `isOrdered(it) and it.count > 0`
+  --> opaque_types.dovy:38:18
+   |
+38 |     return least(xs)
+   |                  ^^
+   |
+help: test it: `if xs is Some { ... }`, or `Some(xs)`, which fails where it is not one
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> opaque_types.dovy:41:35
+   |
+41 | fun made(xs: List<Int>): Sorted = xs
+   |                                   ^^
+   |
+help: test it: `if xs is Sorted { ... }`, or `Sorted(xs)`, which fails where it is not one
+error: `Odd` has a condition, which is not checked here yet
+  --> opaque_types.dovy:44:5
+   |
+44 |     Odd -> 1
+   |     ^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` or `var` that is given its value (32.16)
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> opaque_types.dovy:50:15
+   |
+50 |     print(has(raw))
+   |               ^^^
+   |
+help: test it: `if raw is Sorted { ... }`, or `Sorted(raw)`, which fails where it is not one
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> opaque_types.dovy:51:15
+   |
+51 |     print(has([1, 2]))
+   |               ^^^^^^
+   |
+help: test it: `Sorted(...)` runs the test, and fails where it is not one
+error: this is not known to be a `Word`, which meets `isWord(it)`
+  --> opaque_types.dovy:53:17
+   |
+53 |     print(greet("a"))
+   |                 ^^^
+   |
+help: test it: `Word(...)` runs the test, and fails where it is not one
+error: this is not known to be an `Odd`, which meets `isOdd(it)`
+  --> opaque_types.dovy:54:16
+   |
+54 |     print(half(3))
+   |                ^
+   |
+help: test it: `Odd(...)` runs the test, and fails where it is not one
+error: `has` takes a `Sorted`, `xs`, whose condition a call through a function value does not check yet
+  --> opaque_types.dovy:55:13
+   |
+55 |     let f = has
+   |             ^^^
+   |
+help: call it in a lambda: `{ ... -> has(...) }`
+error: could not compile `opaque_types`: 11 errors

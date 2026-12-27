@@ -4385,6 +4385,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             extendBuiltin(e)
         }
         parentParts()
+        self.resolvePredicates()
         self.inheritContracts()
         resolveBounds()
         resolveDefaults()

@@ -159,6 +159,11 @@ extend Collector {
         if expr < 0 {
             return inherited
         }
+        for n in expr..<a.tree.afters[expr] {
+            if a.tree.kinds[n] == Kind.CALL_EXPR {
+                return opaqueCond(a, expr, t, inherited)
+            }
+        }
         if t.kind == TypeKind.Error {
             return inherited
         }
@@ -203,14 +208,16 @@ extend Collector {
             return inherited
         }
         var text = oneLine(a.tree.textOf(expr))
+        var opaque: List<Clause> = []
         if inherited >= 0 {
             let first = program.conds[inherited]
+            opaque = first.opaque
             if first.subject == subject {
                 set = set.intersect(first.set)
                 form = Form.All([first.form, form])
                 let own = bounds
                 let outer = first.bounds
-                bounds = if own != null and outer != null then Bounds.All([outer, own]) else null
+                bounds = if own != null and outer != null then Bounds.All([outer, own]) else own ?? outer
                 text = "${first.text} and $text"
             }
         }
@@ -223,7 +230,49 @@ extend Collector {
         if set.intersect(reach).isEmpty() {
             problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
         }
-        program.conds.add(TypeCond(a.name, text, subject, set, form, bounds))
+        program.conds.add(TypeCond(a.name, text, subject, set, form, t, bounds, opaque))
+        return program.conds.count - 1
+    }
+
+    // The condition `expr` of the alias `a` of the type `t`, which calls a
+    // predicate (32.7).
+    fun opaqueCond(a: AliasDecl, expr: Int, t: Type, inherited: Int): Int {
+        if t.kind == TypeKind.Error {
+            return inherited
+        }
+        let types = program.types
+        let it = Param("it", t, -1, false, false, false)
+        let reader = ClauseReader(a.tree, [it], countedTypes(), { u: Type -> types.adtOf(u) })
+        let clause = reader.readCondition(expr) ?? {
+            let float = reader.help == CLAUSE_BOUNDS
+            let what = if float then "is not a bound on a float" else "is not read yet"
+            problem(a.file, a.tree, reader.at, "this part of the condition of `${a.name}` $what", if float then NOT_BOUNDS else UNREAD)
+            return inherited
+        }
+        for c in clause.calls {
+            c.file = a.file
+        }
+        var text = clause.text
+        var set = allNumbers()
+        var form = Form.All([])
+        var bounds: Bounds? = null
+        var opaque: List<Clause> = []
+        if inherited >= 0 {
+            let first = program.conds[inherited]
+            text = "${first.text} and $text"
+            set = first.set
+            form = first.form
+            bounds = first.bounds
+            opaque = first.opaque
+        }
+        opaque.add(clause)
+        let subject = match t.kind {
+            TypeKind.Int   -> OF_IT
+            TypeKind.Float -> OF_FLOAT
+            TypeKind.Str   -> OF_BYTES
+            else           -> OF_COUNT
+        }
+        program.conds.add(TypeCond(a.name, text, subject, set, form, t, bounds, opaque))
         return program.conds.count - 1
     }
 
