@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a host of WASI gives a program (chapter 23.5).
+
+import fs
+import os
+
+fun waited(): String {
+    let slow = async {
+        sleep(20ms)
+        "slow"
+    }
+    let quick = async { "quick" }
+    return "${await quick} ${await slow}"
+}
+
+fun produced(): Int {
+    let c = Channel<Int>(capacity = 8)
+    let t = async {
+        for i in 1..5 {
+            c.send(i)
+        }
+        c.close()
+    }
+    var sum = 0
+    for x in c {
+        sum += x
+    }
+    await t
+    return sum
+}
+
+const OS: String = Target.os()
+const ARCH: String = Target.arch()
+
+fun main(args: List<String>): Int {
+    print("${args}")
+    print("${os.env("GREETING")} ${os.env("NOT_SET")}")
+    print("[${readLine()}] [${readLine()}] [${readLine()}]")
+    print("${waited()} ${produced()}")
+    let start = __wallNanos()
+    sleep(30ms)
+    print(__wallNanos() - start >= 30_000_000)
+    print("${fs.readText("/not/opened/here").isErr()} ${fs.exists("input.txt")}")
+    print("$OS $ARCH ${os.currentDir()}")
+    return 3
+}

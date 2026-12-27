@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A fiber is not moved to another thread inside an operation of a
+// lock-free collection (chapter 28.4): what keeps the blocks it reads
+// alive is counted by thread. Sixty-four fibers, more than there are
+// carriers, each stay inside an operation for longer than a turn, and
+// look at the thread's number when they enter and before they leave.
+
+import sync.{Counter}
+import time
+
+fun main() {
+    let moved = Counter()
+    var tasks: List<Task<Unit>> = []
+    for _ in 0..<64 {
+        tasks.add(async {
+            for _ in 0..<3 {
+                __epochEnter()
+                let before = __stripe()
+                let start = time.Instant.now()
+                while (time.Instant.now() - start).millis < 15 {
+                }
+                if __stripe() != before {
+                    moved.increment()
+                }
+                __epochLeave()
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    print("moved inside an operation: ${moved.sum()}")
+}
