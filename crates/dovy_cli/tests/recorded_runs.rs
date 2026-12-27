@@ -31,7 +31,7 @@ fn finish(mut command: Command) -> Output {
 }
 
 fn dovy(dir: &Path, words: &[&str], env: &[(&str, &str)]) -> Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    let mut c = Command::new(option_env!("DOVY_RECORDER").unwrap_or(env!("CARGO_BIN_EXE_dovy")));
     c.args(words).current_dir(dir).env("NO_COLOR", "1").env_remove("RECORDED_VALUE");
     for (k, v) in env {
         c.env(k, v);

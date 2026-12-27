@@ -271,7 +271,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
             runtime("dovy_rt_free_class", ["ptr", "i64"], null, false)
             let inner = counting("dovy_rt_release_into") ?? fail("a counting helper")
             let name = "@\"dovy.rc.release_exact\""
-            let push = if poolSlot then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  %fi = add i64 %class, 68\n  %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n  %fn = load i64, ptr %fc, align 8\n  %fn1 = add i64 %fn, 1\n  store i64 %fn1, ptr %fc, align 8\n  ret void\ncall:\n" else ""
+            let push = if poolSlot and not program.recorded then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  %fi = add i64 %class, 68\n  %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n  %fn = load i64, ptr %fc, align 8\n  %fn1 = add i64 %fn, 1\n  store i64 %fn1, ptr %fc, align 8\n  ret void\ncall:\n" else ""
             declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %one = icmp eq i64 %c, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  br label %free\nfree:\n  %sized = icmp ne i64 %class, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
             return name
         }
@@ -302,7 +302,9 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     // runtime gets the address of a copy of the variable: a list variable
     // whose own address goes nowhere stays in a register.
     pub fun reserving(rt: String): String? {
-        if rt != "dovy_rt_list_reserve" {
+        // In a program built for a recorded run, whether a list is held by
+        // its variable alone may depend on another fiber, and is recorded.
+        if rt != "dovy_rt_list_reserve" or program.recorded {
             return null
         }
         let name = "@\"dovy.list.reserve\""
@@ -502,8 +504,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         while i < p.typeInfos.count {
             let info = p.typeInfos[i]
             var fields: List<String> = [funcRef(info.drop), funcRef(info.trace)]
-            let flags = (if info.cyclic then 1 else 0) + (if info.shallow then 2 else 0)
-            fields.add("i64 $flags")
+            fields.add("i64 ${info.flags}")
             fields.add(funcRef(info.close))
             let parent = info.parent
             fields.add(if parent != null then "ptr ${typeInfoName(parent)}" else "ptr null")

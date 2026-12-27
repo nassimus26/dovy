@@ -722,7 +722,8 @@ extend FnLower {
         }
         // A leaf of a Rust bridge calls nothing and keeps nothing on the
         // stack: it needs no other than the fiber's, so no thunk either.
-        if c.symbol.startsWith(hexOf("dovyrs_leaf_")) {
+        // A recorded run (33.4) sees every call.
+        if c.symbol.startsWith(hexOf("dovyrs_leaf_")) and not l.cx.recorded {
             var given: List<Operand> = []
             for o in ops {
                 if o != null {
@@ -751,7 +752,14 @@ extend FnLower {
         let cr = c.ret
         let rm: MTy? = if cr != null then cr.ty else null
         let ret = self.slotResult(pack, offset, rm)
-        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.FfiCall)), [Operand.Const(Const.FuncAddr(made.thunk)), Operand.Addr(pack)]))
+        var call = [Operand.Const(Const.FuncAddr(made.thunk)), Operand.Addr(pack)]
+        let shape = if l.cx.recorded and l.hir.foreignReads.contains(func0) then slotsShape(c) else -1
+        if shape >= 0 {
+            // The runtime records the result (chapter 33.4).
+            call.add(intOp(shape, MTy.I64))
+            call.add(intOp(c.params.count, MTy.I64))
+        }
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(if shape >= 0 then RuntimeFn.FfiRecorded else RuntimeFn.FfiCall)), call))
         return self.slotValue(pack, offset, rm, ret)
     }
 

@@ -35,7 +35,7 @@ fn dovy(dir: &Path, words: &[&str]) -> Output {
 }
 
 fn dovy_with(dir: &Path, words: &[&str], env: &[(&str, &str)]) -> Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    let mut c = Command::new(option_env!("DOVY_RECORDER").unwrap_or(env!("CARGO_BIN_EXE_dovy")));
     c.args(words).current_dir(dir).env("NO_COLOR", "1").envs(env.iter().copied());
     finish(c)
 }

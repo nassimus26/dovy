@@ -182,6 +182,11 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var retains: Map<String, Int> = [:]
     internal var closers: Map<String, Int> = [:]
     internal var infos: Map<String, Int> = [:]
+    // Each type `infos` holds, and the slots of each closure with type
+    // information, with their index there or -1: what a recorded run needs
+    // to know (seen.dovy).
+    internal var infoTypes: List<(Type, Int)> = []
+    internal var envSlots: List<(List<Slot>, Int)> = []
     internal var cyclic: Map<String, Bool> = [:]
     // What the function being made needs that is not ported yet, met
     // outside its own code; empty when nothing.

@@ -290,6 +290,10 @@ pub class Program {
     // The prelude's `Tuple2` to `Tuple8`, and `CFunction` (-1 when absent).
     pub var tuples: List<Int> = []
     pub var cfunction: Int = -1
+    // The `@Foreign` functions declared `writes = false`: they write no
+    // memory of Dovy's and call nothing back, so a recorded run holds
+    // their result (chapter 33.4).
+    pub var foreignReads: Set<Int> = []
     pub var problems: List<Problem> = []
     // What is allowed but likely a mistake, in the order found.
     pub var warnings: List<Problem> = []
