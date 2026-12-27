@@ -551,6 +551,8 @@ extend Collector {
         if target >= 0 {
             t = resolveWithCond(a.file, a.tree, target, -1)
             inherited = condFound
+            // Not the condition of the type that named this alias.
+            condFound = -1
         }
         a.cond = aliasCond(id, t, inherited)
         scope = outer
