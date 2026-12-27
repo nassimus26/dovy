@@ -250,8 +250,10 @@ internal class Direct(internal conn: Connection, internal wire: Wire, request: R
     }
 
     // Whether another request can follow: what the handler left of the body
-    // is read past, unless it is long.
-    internal fun isReusable(): Bool {
+    // is read past, unless it is long or slow to come.
+    internal fun isReusable(): Bool = timeout(DRAINED) { readPast() } ?? false
+
+    fun readPast(): Bool {
         var left = 1048576
         while keeps and not body.isEnded {
             let piece = receive() ?? break

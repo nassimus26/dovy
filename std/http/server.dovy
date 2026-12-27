@@ -110,7 +110,7 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
 }
 
 // How long a connection is read for once its last answer is sent.
-const DRAINED: Duration = 2s
+internal const DRAINED: Duration = 2s
 
 // The largest request line or header line, and the most header lines.
 const MAX_LINE: Int = 16384
