@@ -2080,7 +2080,10 @@ that compares their dumps.
      sleeps) fails with the message about turns: neither is in the list of
      `wasi.rs`. The same crate serves the boards: `host.rs` and `board.rs`
      must offer the same functions (`SLEEPS`, `sleep_until`, `alarm`); no
-     thumb target is installed on the Mac, so CI alone builds that one. Left: typed bindings, `import js`,
+     thumb target is installed on the Mac, so CI alone builds that one. A text
+     field of the page holds the program's text and caret (`told`, `sync`
+     in `host.js`, `fieldState` in `web.dovy`): iOS's accents delete and
+     type again, so emptying it loses letters. Left: typed bindings, `import js`,
      components, taking turns on WASI, traces, C libraries, workers.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
