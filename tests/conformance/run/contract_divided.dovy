@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `/` and `%` by a positive constant in a clause (32.3, 32.6), and a
 // function with a `requires` used as a value: it is checked on entry.
 fun half(n: Int): Int

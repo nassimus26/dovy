@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What `old(...)` cannot say, and clauses about an `inout` parameter that
 // never hold (32.6).
 

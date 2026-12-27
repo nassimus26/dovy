@@ -34,8 +34,9 @@ pub enum Kind {
     Date,
     Instant,
     Url,
-    /// An enum, by the names of its variants.
-    Enum(Vec<String>),
+    /// An enum, by the names of its variants, then of those that hold
+    /// values: each is written as a table of one key, its name.
+    Enum(Vec<String>, Vec<String>),
     List(Box<Kind>),
     /// A table whose keys are the program's, not the type's.
     Map(Box<Kind>),
@@ -54,7 +55,7 @@ impl Kind {
             Kind::Date => "a date (`2026-12-09`)".into(),
             Kind::Instant => "an instant (`2026-12-09T10:15:30Z`)".into(),
             Kind::Url => "a URL (`https://host/path`)".into(),
-            Kind::Enum(v) => format!("one of {}", v.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")),
+            Kind::Enum(v, _) => format!("one of {}", v.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")),
             Kind::List(k) => format!("a list of {}", k.short()),
             Kind::Map(k) => format!("a table of {}", k.short()),
             Kind::Other => "a value".into(),
@@ -72,7 +73,7 @@ impl Kind {
             Kind::Date => "dates".into(),
             Kind::Instant => "instants".into(),
             Kind::Url => "URLs".into(),
-            Kind::Enum(_) => "names".into(),
+            Kind::Enum(..) => "names".into(),
             Kind::List(_) => "lists".into(),
             Kind::Map(_) => "tables".into(),
             Kind::Other => "values".into(),
@@ -91,6 +92,9 @@ pub struct Prop {
     pub default: Option<String>,
     pub doc: Option<String>,
     pub hidden: bool,
+    /// The hidden fields of the values it holds, by their paths, where `*`
+    /// is the name of any entry: `pools.*.password`.
+    pub hidden_in: Vec<Vec<String>>,
     pub required: bool,
     pub min: Option<i128>,
     pub max: Option<i128>,
@@ -128,6 +132,24 @@ pub struct Group {
 pub struct Meta {
     pub props: Vec<Prop>,
     pub groups: Vec<Group>,
+}
+
+impl Prop {
+    /// Whether what is at `path`, this setting or a part of it, is hidden.
+    pub fn hides(&self, path: &[String]) -> bool {
+        self.hidden || self.hidden_in.iter().any(|h| under(h, path))
+    }
+}
+
+/// Whether `path` is what `pattern` names, or a part of it. A `*` stands
+/// for one name or more: an entry's may hold dots.
+fn under(pattern: &[String], path: &[String]) -> bool {
+    match (pattern.split_first(), path.split_first()) {
+        (None, _) => true,
+        (_, None) => false,
+        (Some((star, rest)), Some(_)) if star == "*" => (1..=path.len()).any(|k| under(rest, &path[k..])),
+        (Some((a, rest)), Some((b, more))) => norm(a) == norm(b) && under(rest, more),
+    }
 }
 
 /// `maxSize`, `max-size`, `max_size` and `MAX_SIZE` are the same key.
@@ -232,23 +254,11 @@ impl Meta {
         self.groups.iter().find(|g| norm_path(&g.path) == n)
     }
 
-    /// A map setting that holds `path`, and how many keys of `path` are
-    /// its own.
-    pub fn map_holding(&self, path: &[String]) -> Option<&Prop> {
+    /// The setting that `path` goes inside: an entry of a map, a part of a
+    /// list's items or of a variant.
+    pub fn above(&self, path: &[String]) -> Option<&Prop> {
         let n = norm_path(path);
-        self.props.iter().find(|p| {
-            matches!(p.kind, Kind::Map(_)) && n.len() > p.path.len() && n[..p.path.len()] == norm_path(&p.path)[..]
-        })
-    }
-
-    /// A setting that is not a table, which `path` goes inside.
-    pub fn scalar_above(&self, path: &[String]) -> Option<&Prop> {
-        let n = norm_path(path);
-        self.props.iter().find(|p| {
-            !matches!(p.kind, Kind::Map(_) | Kind::Other)
-                && n.len() > p.path.len()
-                && n[..p.path.len()] == norm_path(&p.path)[..]
-        })
+        self.props.iter().find(|p| n.len() > p.path.len() && n[..p.path.len()] == norm_path(&p.path)[..])
     }
 
     /// The keys right under `table`: settings and tables, each once.
@@ -298,7 +308,7 @@ impl Meta {
                     "sourceType": p.owner,
                     "source": place(&p.def),
                 });
-                if let Kind::Enum(vs) = &p.kind {
+                if let Kind::Enum(vs, _) = &p.kind {
                     v["values"] = json!(vs);
                 }
                 if p.min.is_some() || p.max.is_some() {
@@ -326,7 +336,8 @@ impl Meta {
                 Kind::Bool => json!({ "type": "boolean" }),
                 Kind::Int => json!({ "type": "integer" }),
                 Kind::Float => json!({ "type": "number" }),
-                Kind::Str | Kind::Other => json!({ "type": "string" }),
+                Kind::Str => json!({ "type": "string" }),
+                Kind::Other => json!({}),
                 Kind::Duration => {
                     json!({ "type": ["string", "integer"], "pattern": "^\\s*(\\d+(\\.\\d+)?\\s*(ns|us|µs|ms|s|min|h|d))+\\s*$" })
                 }
@@ -336,7 +347,17 @@ impl Meta {
                 Kind::Date => json!({ "type": "string", "format": "date" }),
                 Kind::Instant => json!({ "type": "string", "format": "date-time" }),
                 Kind::Url => json!({ "type": "string", "format": "uri" }),
-                Kind::Enum(v) => json!({ "enum": v }),
+                Kind::Enum(v, holding) if holding.is_empty() => json!({ "enum": v }),
+                Kind::Enum(v, holding) => {
+                    let plain: Vec<&String> = v.iter().filter(|n| !holding.contains(n)).collect();
+                    let held: serde_json::Map<String, Value> =
+                        holding.iter().map(|n| (n.clone(), json!({ "type": "object" }))).collect();
+                    json!({ "anyOf": [
+                        { "enum": plain },
+                        { "type": "object", "properties": held, "additionalProperties": false,
+                          "minProperties": 1, "maxProperties": 1 },
+                    ] })
+                }
                 Kind::List(e) => json!({ "type": "array", "items": kind_schema(e) }),
                 Kind::Map(e) => json!({ "type": "object", "additionalProperties": kind_schema(e) }),
             }
@@ -419,6 +440,15 @@ fn annotations(node: &SyntaxNode) -> Vec<Ann> {
             Ann { name: short_name(&name).to_string(), args }
         })
         .collect()
+}
+
+/// The style of the keys of a type's fields (`@Naming`).
+fn naming_of(anns: &[Ann]) -> String {
+    anns.iter()
+        .find(|a| a.name == "Naming")
+        .and_then(|a| a.args.first())
+        .map(|(_, n)| n.text().to_string().rsplit('.').next().unwrap_or("Camel").to_string())
+        .unwrap_or_else(|| "Camel".into())
 }
 
 fn short_name(name: &str) -> &str {
@@ -512,6 +542,8 @@ impl Collect<'_> {
                     let name = crate::lsp::short_type_name(&def.name);
                     match (name, args) {
                         ("Duration", _) => Kind::Duration,
+                        // Whatever a file holds.
+                        ("JsonValue", _) => Kind::Other,
                         // The standard types written as text, whose values a
                         // file is checked for; another such type is a string.
                         _ if hir.text_forms.contains_key(&adt) => match name {
@@ -524,7 +556,11 @@ impl Collect<'_> {
                         ("List" | "Set", [t]) => Kind::List(Box::new(self.kind_of(*t).0)),
                         ("Map", [_, t]) => Kind::Map(Box::new(self.kind_of(*t).0)),
                         _ if def.kind == AdtKind::Enum => {
-                            Kind::Enum(def.variants.iter().map(|v| v.name.clone()).collect())
+                            let holding = def.variants.iter().filter(|v| !v.fields.is_empty());
+                            Kind::Enum(
+                                def.variants.iter().map(|v| v.name.clone()).collect(),
+                                holding.map(|v| v.name.clone()).collect(),
+                            )
                         }
                         _ if def.kind == AdtKind::Value && def.fields.len() == 1 && !self.is_config(adt) => {
                             self.kind_of(def.fields[0].ty).0
@@ -556,6 +592,73 @@ impl Collect<'_> {
         (!plain && matches!(def.kind, AdtKind::Value | AdtKind::Class)).then_some(adt)
     }
 
+    /// The paths of the hidden fields of the values that a `ty` at `path`
+    /// holds, in `found`; those not looked into, `depth` levels down, in
+    /// `deep`.
+    fn hiding(
+        &self,
+        ty: Ty,
+        path: Vec<String>,
+        depth: usize,
+        found: &mut Vec<Vec<String>>,
+        deep: &mut Vec<Vec<String>>,
+    ) {
+        if let Some(inner) = self.hir.inner(ty) {
+            return self.hiding(inner, path, depth, found, deep);
+        }
+        let Some((adt, args)) = self.hir.adt_of(ty) else { return };
+        let def = self.hir.adt(adt);
+        let name = crate::lsp::short_type_name(&def.name);
+        if matches!(name, "Duration" | "JsonValue") || self.hir.text_forms.contains_key(&adt) {
+            return;
+        }
+        if depth == 0 {
+            deep.push(path);
+            return;
+        }
+        let under = |name: &str| {
+            let mut p = path.clone();
+            p.push(name.to_string());
+            p
+        };
+        match (name, args) {
+            ("List" | "Set", [t]) => return self.hiding(*t, path, depth - 1, found, deep),
+            ("Map", [_, t]) => return self.hiding(*t, under("*"), depth - 1, found, deep),
+            _ => {}
+        }
+        if def.kind == AdtKind::Enum {
+            for v in &def.variants {
+                for f in &v.fields {
+                    let mut p = under(&v.name);
+                    p.push(f.name.clone());
+                    self.hiding(f.ty, p, depth - 1, found, deep);
+                }
+            }
+            return;
+        }
+        let Some((_, node)) = self.decl(adt) else { return };
+        let Some(header) = node.children().find(|n| n.kind() == HEADER) else { return };
+        let naming = naming_of(&annotations(&node));
+        // A value of one field is written as that field.
+        let one = def.kind == AdtKind::Value && def.fields.len() == 1;
+        for field in header.children().filter(|n| n.kind() == FIELD) {
+            let Some(name_node) = field.children().find(|n| n.kind() == NAME) else { continue };
+            let fname = name_node.text().to_string();
+            let Some(fdef) = def.fields.iter().find(|f| f.name == fname) else { continue };
+            let anns = annotations(&field);
+            if anns.iter().any(|a| a.name == "Skip") {
+                continue;
+            }
+            let given = anns.iter().find(|a| a.name == "Name").and_then(first_string).unwrap_or(fname);
+            let at = if one { path.clone() } else { under(&rename(&given, &naming)) };
+            if anns.iter().any(|a| a.name == "Hidden") {
+                found.push(at);
+            } else {
+                self.hiding(fdef.ty, at, depth - 1, found, deep);
+            }
+        }
+    }
+
     /// `hidden` and `fixed` when the settings are those of such a group.
     fn walk(&mut self, adt: AdtId, prefix: Vec<String>, env: &str, depth: usize, hidden: bool, fixed: bool) {
         if depth > 8 {
@@ -564,12 +667,7 @@ impl Collect<'_> {
         let Some((fi, node)) = self.decl(adt) else { return };
         let owner = crate::lsp::short_type_name(&self.hir.adt(adt).name).to_string();
         let type_anns = annotations(&node);
-        let naming = type_anns
-            .iter()
-            .find(|a| a.name == "Naming")
-            .and_then(|a| a.args.first())
-            .map(|(_, n)| n.text().to_string().rsplit('.').next().unwrap_or("Camel").to_string())
-            .unwrap_or_else(|| "Camel".into());
+        let naming = naming_of(&type_anns);
         let Some(header) = node.children().find(|n| n.kind() == HEADER) else { return };
         let def = self.hir.adt(adt).clone();
         for field in header.children().filter(|n| n.kind() == FIELD) {
@@ -613,6 +711,11 @@ impl Collect<'_> {
                 continue;
             }
             let (kind, nullable) = self.kind_of(fdef.ty);
+            let (mut hidden_in, mut deep) = (Vec::new(), Vec::new());
+            self.hiding(fdef.ty, path.clone(), 6, &mut hidden_in, &mut deep);
+            if !hidden_in.is_empty() {
+                hidden_in.append(&mut deep);
+            }
             let (mut min, mut max) = (None, None);
             if let Some(r) = anns.iter().find(|a| a.name == "Range") {
                 for (named, n) in &r.args {
@@ -651,6 +754,7 @@ impl Collect<'_> {
                 default,
                 doc,
                 hidden,
+                hidden_in,
                 min,
                 max,
                 renamed,
@@ -733,6 +837,7 @@ pub fn collect(hir: &Hir, files: &[Source]) -> Meta {
             default: Some("false".into()),
             doc: Some(format!("Whether the component `{owner}` exists.")),
             hidden: false,
+            hidden_in: Vec::new(),
             required: false,
             min: None,
             max: None,

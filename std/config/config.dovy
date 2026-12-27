@@ -1139,6 +1139,14 @@ fun coerce(g: Gathered) {
                         }
                     }
                 }
+                // One that holds values: a table of one key, its name.
+                JsonValue.Object(members) -> {
+                    for name in key.names {
+                        if members.count == 1 and norm(name) == norm(members[0].key) {
+                            g.tree = set(g.tree, key.path, 0, JsonValue.Object([JsonMember(name, members[0].value)]))
+                        }
+                    }
+                }
                 else -> {}
             }
             continue
