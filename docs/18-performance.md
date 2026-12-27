@@ -92,7 +92,7 @@ Reading it:
 - **List growth, which may allocate** in a building loop is expected; it is amortized, each list doubling when full.
 - A floating-point sum (`sum += a[i] * b[i]` over `f64`) is **not** vectorized: floats must be added in the order written, or the result changes. Use `Simd<f64, N>` lanes ([AI and numbers](13-ai-and-numbers.md)) when you accept a different rounding.
 
-## What a function costs: `--costs`
+## What a function costs
 
 `dovy check --costs NAME` lists what a function does that its text does not show. The answer is the same in every build:
 

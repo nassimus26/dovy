@@ -14,7 +14,7 @@ One command does everything: it builds, runs, tests, formats and documents progr
 | `dovy check [file]` | Checks for errors without generating code: the fastest feedback (`--json` for tools; `--group`, `-p` for the members of a workspace, several at once: `--jobs N`) |
 | `dovy fix [file]` | Applies the fixes that keep what the program does, and lists the others |
 | `dovy check --facts [NAME]` | Lists the [conditions](08-language-guide.md#conditions-the-compiler-checks) that are proved, and those checked when the program runs |
-| `dovy check --costs NAME` | Lists the copies, allocations, locks and checks of a function that its text does not show ([Performance](18-performance.md#what-a-function-costs---costs)) |
+| `dovy check --costs NAME` | Lists the copies, allocations, locks and checks of a function that its text does not show ([Performance](18-performance.md#what-a-function-costs)) |
 | `dovy run --record`, `dovy replay FILE` | Records a run, then runs it again the same way ([Testing](14-testing.md#a-failure-that-shows-once-record-it)) |
 | `dovy targets` | Lists the targets and whether this `dovy` can build for each |
 | `dovy toolchain list` | Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit `[package] dovy`; `--all` adds pre-releases and nightly builds |
