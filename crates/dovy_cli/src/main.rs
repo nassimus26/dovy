@@ -143,6 +143,11 @@ enum Command {
         /// there with a breakpoint on `dovy_replay_reached`.
         #[arg(long, value_name = "N")]
         until: Option<u64>,
+        /// The `@Hidden` settings of the recorded run, of which the
+        /// recording holds only digests: a line `NAME=value` for each, or
+        /// `NAME=@PATH` for the content of a file.
+        #[arg(long, value_name = "FILE")]
+        secrets: Option<PathBuf>,
         /// The key of an encrypted recording, as `dovy run --record` was
         /// given it.
         #[arg(long, value_name = "FILE")]
@@ -763,9 +768,9 @@ fn command(cli: Cli) -> ExitCode {
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
-        Command::Replay { file, until, record_key, build: args } => {
+        Command::Replay { file, until, secrets, record_key, build: args } => {
             KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
-            let code = replay::replay(&file, args, until, record_key.as_deref());
+            let code = replay::replay(&file, args, until, record_key.as_deref(), secrets.as_deref());
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }

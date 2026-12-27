@@ -17,7 +17,7 @@ use crate::{BuildArgs, Failure};
 const MAGIC: &[u8] = b"DOVYTRACE\n";
 /// The format and the stage this `dovy` reads, as the runtime writes them.
 const FORMAT: u32 = 2;
-const STAGE: u32 = 4;
+const STAGE: u32 = 5;
 /// An encrypted recording (`--record-key`): what it starts with, its
 /// format, the size of what comes before its parts, and the largest part.
 const SEALED_MAGIC: &[u8] = b"DOVYCRYPT\n";
@@ -330,11 +330,15 @@ pub fn replay(
     mut args: BuildArgs,
     until: Option<u64>,
     sealed: Option<&Path>,
+    secrets: Option<&Path>,
 ) -> Result<ExitCode, Failure> {
     if until == Some(0) {
         return Err("`--until 0`: operations are numbered from 1".to_string().into());
     }
     let recording = read(file, sealed.map(|k| sealing_key(k, false)).transpose()?.as_ref())?;
+    if let Some(secrets) = secrets.filter(|s| !s.is_file()) {
+        return Err(format!("`--secrets {}`: no such file", secrets.display()).into());
+    }
     // The digests' key is beside the recording, never in it.
     let key = key_file(file);
     if !key.is_file() {
@@ -364,6 +368,9 @@ pub fn replay(
         .into());
     }
     let mut env = vec![("DOVY_REPLAY", absolute(file)?.display().to_string())];
+    if let Some(secrets) = secrets {
+        env.push(("DOVY_REPLAY_SECRETS", absolute(secrets)?.display().to_string()));
+    }
     if let Some(n) = until {
         env.push(("DOVY_REPLAY_UNTIL", n.to_string()));
     }

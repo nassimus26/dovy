@@ -543,7 +543,7 @@ Every value remembers where it came from, so every message, `config.explain` and
 
 ### Secrets
 
-- `@Hidden` marks a setting as a secret: masked as `****` by `show()`, `config.explain` and the observability endpoints (24.8), and never written to logs.
+- `@Hidden` marks a setting as a secret: masked as `****` by `show()`, `config.explain` and the observability endpoints (24.8), and never written to logs. A recorded run holds a digest of it only ([33.4](33-costs-states-compatibility.md#334-recorded-runs)).
 - `Sources(secrets = "/run/secrets")` or `DOVY_CONFIG_SECRETS` reads a directory of one file per setting, named by its key (`database-url`, `pool.max-size`) or by its environment variable name: the layout of Kubernetes secrets and Docker secrets. Every value read from it is hidden as well.
 - Writing a `@Hidden` setting in plain text in a configuration file kept in the repository is a warning in the build and the editor, which suggests `${env:...}` or `${file:...}`.
 
