@@ -107,9 +107,12 @@ const SET_MODE: i64 = 33;
 
 /// Flags added to an operation, in thousands: bytes rather than text, and
 /// direct I/O, whose transfers go through a buffer aligned to
-/// [`DIRECT_ALIGN`] (the package checks the offsets and counts).
+/// [`DIRECT_ALIGN`] (the package checks the offsets and counts); and, for
+/// `READ` and `ENV`, a result that is a secret (a `@Hidden` setting), of
+/// which a recording holds the digest only (33.4).
 const BINARY: i64 = 1;
 const DIRECT: i64 = 2;
+const SECRET: i64 = 4;
 const DIRECT_ALIGN: usize = 4096;
 
 /// `IoErrorKind` in the package, counted from 1.
@@ -338,9 +341,10 @@ enum Recorded {
     Computed,
 }
 
-fn recorded(op: i64) -> Recorded {
+fn recorded(op: i64, flags: i64) -> Recorded {
     use crate::record::{FILE, NETWORK, PROCESS, SIGNAL, SYSTEM};
     match op {
+        READ | ENV if flags & SECRET != 0 => Recorded::Input(crate::record::SECRET, true),
         ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED => {
             Recorded::Input(SYSTEM, true)
         }
@@ -455,7 +459,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     let (op, flags) = (op % 1000, op / 1000);
     let mut noted = None;
     if crate::record::on() {
-        match recorded(op) {
+        match recorded(op, flags) {
             Recorded::Input(kind, with_arguments) => {
                 if let Some((status, bytes)) = crate::record::system_replayed(kind, asked, a, b, with_arguments) {
                     let s = if status == 0 {
