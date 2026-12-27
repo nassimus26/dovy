@@ -385,6 +385,24 @@ fun told(old: String, new: String): List<String> {
     return changes.sortedWith({ a, b -> a.compare(b) }).map { "${it.word()} ${it.name}: ${it.what}" }
 }
 
+test "an implementation that is gone breaks" {
+    let point = "pub class Point(pub let x: Int)\npub trait Show {\n    fun show(): String\n}\npub trait Area {}\n"
+    let ext: (String) -> String = { head -> "${point}extend$head {\n    fun show(): String = \"\"\n}\n" }
+    let lost = ["breaking json/Point: no longer implements `Show`"]
+    assert told(ext(" Point: Show"), point) == lost
+    assert told(ext(" Point: Area, Show"), ext(" Point: Area")) == lost
+    assert told(point, ext(" Point: Show")) == ["compatible json/Point: now implements `Show`"]
+    assert told(ext(" Point: Area, Show"), ext(" Point: Show, Area")).isEmpty
+    assert told(ext(" Point: Show by a"), ext(" Point: Show by b")).isEmpty
+    assert told(ext("<T> List<T>: Show"), ext("<T: Ord> List<T>: Show")) == ["breaking json/List<T>: Show: `extend < T > List < T > : Show` is now `extend < T : Ord > List < T > : Show`"]
+    // It goes with its type and its trait, and counts only for callers who
+    // can name both.
+    assert told(ext(" Point: Show"), point.replace("pub class Point(pub let x: Int)\n", "")) == ["breaking json/Point: removed"]
+    let private = point.replace("pub trait Area", "trait Area")
+    assert told("${private}extend Point: Area {}\n", private).isEmpty
+    assert told("${private}extend Point: geo.Area {}\n", private).count == 1
+}
+
 test "each annotation of the public surface has its verdict" {
     let f = "pub fun f(n: Int): Int = n\n"
     for mark in ["NoFail", "NoAlloc", "NoSuspend", "NoCopy"] {

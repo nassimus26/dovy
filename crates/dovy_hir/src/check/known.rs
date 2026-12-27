@@ -16,22 +16,22 @@ use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, Loc
 /// A sum of places, each with its coefficient, and a constant: the places
 /// in order, no coefficient zero.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(super) struct Linear {
+pub(crate) struct Linear {
     pub terms: Vec<(usize, i64)>,
     pub k: i128,
 }
 
 impl Linear {
-    pub(super) fn constant(k: i128) -> Linear {
+    pub(crate) fn constant(k: i128) -> Linear {
         Linear { terms: Vec::new(), k }
     }
 
-    pub(super) fn place(p: usize) -> Linear {
+    pub(crate) fn place(p: usize) -> Linear {
         Linear { terms: vec![(p, 1)], k: 0 }
     }
 
     /// `None` when a number passes what the procedure holds.
-    pub(super) fn times(&self, n: i128) -> Option<Linear> {
+    pub(crate) fn times(&self, n: i128) -> Option<Linear> {
         if n == 0 {
             return Some(Linear::default());
         }
@@ -40,7 +40,7 @@ impl Linear {
         Some(Linear { terms, k: self.k.checked_mul(n)? })
     }
 
-    pub(super) fn plus(&self, o: &Linear) -> Option<Linear> {
+    pub(crate) fn plus(&self, o: &Linear) -> Option<Linear> {
         let mut terms = self.terms.clone();
         for &(p, c) in &o.terms {
             match terms.binary_search_by_key(&p, |t| t.0) {
@@ -52,7 +52,7 @@ impl Linear {
         Some(Linear { terms, k: self.k.checked_add(o.k)? })
     }
 
-    pub(super) fn minus(&self, o: &Linear) -> Option<Linear> {
+    pub(crate) fn minus(&self, o: &Linear) -> Option<Linear> {
         self.plus(&o.times(-1)?)
     }
 
@@ -72,13 +72,34 @@ impl Linear {
     }
 }
 
+/// What `a op b` says.
+pub(crate) fn compared(op: BinOp, a: &Linear, b: &Linear) -> Option<Form> {
+    match op {
+        BinOp::Lt => a.at_most(b, -1),
+        BinOp::Le => a.at_most(b, 0),
+        BinOp::Gt => b.at_most(a, -1),
+        BinOp::Ge => b.at_most(a, 0),
+        BinOp::Eq => a.equals(b),
+        BinOp::Ne => Some(Form::Any(vec![a.at_most(b, -1)?, b.at_most(a, -1)?])),
+        _ => None,
+    }
+}
+
 /// `form`, a condition over place 0, said of `it`.
 pub(super) fn said_of(form: &Form, it: &Linear) -> Option<Form> {
-    let all = |parts: &[Form]| parts.iter().map(|p| said_of(p, it)).collect::<Option<Vec<_>>>();
+    said_with(form, std::slice::from_ref(it))
+}
+
+/// `form`, a condition over the places 0, 1 and on, said of `each`.
+pub(super) fn said_with(form: &Form, each: &[Linear]) -> Option<Form> {
+    let all = |parts: &[Form]| parts.iter().map(|p| said_with(p, each)).collect::<Option<Vec<_>>>();
     Some(match form {
         Form::One(i) => {
-            let c = i.terms.first().map_or(0, |t| t.1);
-            it.times(c.into())?.at_most(&Linear::constant(i.k.number()?), 0)?
+            let mut sum = Linear::default();
+            for &(p, c) in &i.terms {
+                sum = sum.plus(&each[p].times(c.into())?)?;
+            }
+            sum.at_most(&Linear::constant(i.k.number()?), 0)?
         }
         Form::All(parts) => Form::All(all(parts)?),
         Form::Any(parts) => Form::Any(all(parts)?),
@@ -191,7 +212,16 @@ impl BodyCk<'_> {
         facts: Vec<(String, u32)>,
     ) -> crate::facts_report::Entry {
         let func = self.cx.hir.funcs[self.func.0 as usize].name.clone();
-        crate::facts_report::Entry { file: self.file, func, range, name: name.into(), needs, proved, facts }
+        crate::facts_report::Entry {
+            file: self.file,
+            func,
+            range,
+            name: name.into(),
+            label: String::new(),
+            needs,
+            proved,
+            facts,
+        }
     }
 
     /// Checks the condition where the value is computed, keeping its id:
@@ -280,14 +310,27 @@ impl BodyCk<'_> {
     /// each branch of an `if` and the last value of a block on their own,
     /// so a constant is proved where another branch is checked.
     pub(super) fn hold_result(&mut self, e: ExprId) {
-        let Some(&c) = self.cx.hir.ret_conds.get(&self.func) else { return };
+        let c = self.cx.hir.ret_conds.get(&self.func).copied();
+        let ensures = self.has_clause(self.func, true);
+        if c.is_none() && !ensures {
+            return;
+        }
         match *self.kind(e) {
             ExprKind::If { then, els: Some(els), .. } => {
                 self.hold_result(then);
                 self.hold_result(els);
             }
             ExprKind::Block { tail: Some(tail), .. } => self.hold_result(tail),
-            _ => self.hold(e, c),
+            _ => {
+                if let Some(c) = c {
+                    self.hold(e, c);
+                }
+                let ty = self.ty(e);
+                if ensures && !matches!(ty, Ty::Error | Ty::Never) {
+                    let tmp = self.temp(ty);
+                    self.ends.insert(e, tmp);
+                }
+            }
         }
     }
 }

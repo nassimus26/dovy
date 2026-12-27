@@ -280,6 +280,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            given: Vec::new(),
             // A lambda is compiled as its function is.
             optimize: l.hir.has_builtin(hir::Annotated::Func(owner), "Optimize"),
             inline: crate::Inline::Default,

@@ -47,4 +47,11 @@ error: `call` is `@NoCount`, but may count a reference: call → a call through 
    |     ^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
-error: could not compile `no_count`: 7 errors
+error: `draw` is `@NoCount`, but must count a reference: draw → Drawn → it keeps `shape`, which something else still holds (no_count.dovy:67)
+  --> no_count.dovy:73:5
+   |
+73 | fun draw(): Drawn = Drawn(Square(2))
+   |     ^^^^
+   |
+help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
+error: could not compile `no_count`: 8 errors

@@ -1,0 +1,50 @@
+// The clauses of a callee in loops, lambdas, tasks and generic functions,
+// and with a variable the call changes (32.6).
+
+fun pick<T>(xs: List<T>, at: Int): T
+    requires 0 <= at and at < xs.count
+{
+    return xs[at]
+}
+
+fun after(n: Int): Int ensures result > n = n + 1
+
+// `a` is the value `i` had: nothing says `i` is one more than itself.
+fun bump(a: Int, b: inout Int): Int
+    requires a >= 0
+    ensures result == a + 1
+{
+    b = a + 1
+    return b
+}
+
+fun failed(block: () -> Unit) {
+    match catchFailure(block) {
+        Ok(_)  -> print("no failure")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let names = ["Ada", "Grace", "Edsger"]
+    for i in 0..<names.count {
+        print(pick(names, i))
+    }
+    var i = 0
+    while i < 20 {
+        i = after(i) * 3
+    }
+    print(i)
+    let r = bump(i, &i)
+    print("$i $r")
+    let past = i
+    failed { print(pick(names, past)) }
+    let t = async { pick([1, 2, 3], after(0)) }
+    print(await t)
+    let at = { k: Int -> pick(names, k) }
+    print(at(2))
+    failed { print(at(3)) }
+    failed { print(names.map { pick([it], names.count - it.byteCount) }) }
+    print(pick(names, if i > 3 then 1 else 0))
+    print(pick(names, 0) + pick(names, pick([2, 1], 1)))
+}

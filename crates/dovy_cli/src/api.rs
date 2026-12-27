@@ -8,7 +8,7 @@
 //! not. The surface is read from the syntax alone: it needs no checking,
 //! and a previous version is read from its tag as it was written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dovy_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 
@@ -32,11 +32,27 @@ pub struct Decl {
 /// `src/` with their text.
 pub fn surface(files: &[(String, String)]) -> Surface {
     let mut out = Surface::new();
+    let mut hidden: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut implemented = Vec::new();
     for (path, text) in files {
         let package = path.rsplit_once('/').map_or("", |(d, _)| d);
         let prefix = if package.is_empty() { String::new() } else { format!("{package}/") };
-        let parse = dovy_syntax::parse(text);
-        walk(&parse.syntax(), path, &prefix, None, &mut out);
+        let root = dovy_syntax::parse(text).syntax();
+        walk(&root, path, &prefix, None, &mut out);
+        for c in root.children().filter(is_decl) {
+            if c.kind() == SyntaxKind::EXTEND_DECL {
+                implemented.extend(implementations(&c, path, &prefix).into_iter().map(|i| (prefix.clone(), i)));
+            } else if let Some(name) = name_of(&c).filter(|_| !is_public(&c)) {
+                hidden.insert((prefix.clone(), name.text().to_string()));
+            }
+        }
+    }
+    // What a caller cannot name, it cannot rely on.
+    for (prefix, (path, words, decl)) in implemented {
+        let named = |i: usize| (i == 0 || words[i - 1] != ".") && hidden.contains(&(prefix.clone(), words[i].clone()));
+        if !(0..words.len()).any(named) {
+            out.entry(path).or_default().push(decl);
+        }
     }
     for sigs in out.values_mut() {
         sigs.sort();
@@ -92,6 +108,43 @@ fn signature(n: &SyntaxNode) -> String {
         }
     }
     parts.join(" ")
+}
+
+/// The words of a node, without comments.
+fn words(n: &SyntaxNode) -> Vec<String> {
+    let tokens = n.descendants_with_tokens().filter_map(|e| e.into_token());
+    tokens.filter(|t| !t.kind().is_trivia()).map(|t| t.text().to_string()).collect()
+}
+
+/// The traits `extend Point: Show, Area { ... }` implements, each as a
+/// declaration `Point: Show`, with the words of the type and the trait.
+fn implementations(n: &SyntaxNode, file: &str, prefix: &str) -> Vec<(String, Vec<String>, Decl)> {
+    let parts: Vec<SyntaxNode> = n.children().filter(|c| c.kind() != SyntaxKind::ANNOTATION).collect();
+    let Some(ty) = parts.iter().find(|c| c.kind() != SyntaxKind::TYPE_PARAMS) else { return Vec::new() };
+    let Some(parents) = parts.iter().find(|c| c.kind() == SyntaxKind::PARENTS) else { return Vec::new() };
+    let mut out = Vec::new();
+    // The trait alone: what `by` delegates to is the block's own affair.
+    for t in parents.children().filter_map(|p| p.children().next()) {
+        let mut signature = vec!["extend".to_string()];
+        for part in parts.iter().filter(|p| p.kind() != SyntaxKind::BODY) {
+            if part == parents {
+                signature.push(":".into());
+                signature.extend(words(&t));
+            } else {
+                signature.extend(words(part));
+            }
+        }
+        let decl = Decl {
+            signature: signature.join(" "),
+            required: false,
+            file: file.to_string(),
+            start: t.text_range().start().into(),
+            cond: String::new(),
+        };
+        let both = words(ty).into_iter().chain([":".to_string()]).chain(words(&t)).collect();
+        out.push((format!("{prefix}{}: {}", words(ty).concat(), words(&t).concat()), both, decl));
+    }
+    out
 }
 
 /// What a type alias writes after `where`, on one line.

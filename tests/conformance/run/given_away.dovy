@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A constructor with a superclass, an `init` or a computed field, and a
+// `Map` or a `Set` that stores an entry, take over what they are given
+// (10.15): nothing is counted at a last use, and each object still ends
+// exactly once, when the call fails too.
+
+class T(pub let v: Int) : Closeable {
+    fun close() { print("close $v") }
+}
+
+open class Kept(pub let t: T)
+
+class Named(t: T, pub let u: T) : Kept(t)
+
+class Log(pub let first: T, pub var last: T) {
+    init { require(first.v > 0, "a log starts above 0") }
+}
+
+class Twice(pub let t: T, let text: String) {
+    pub let twice = t.v * 2
+    pub let shown = "$text$twice"
+}
+
+// Given the same object twice, or one that is read afterwards.
+class Pair(a: T, pub let b: T) : Kept(a) {
+    pub let same = a.v == b.v
+}
+
+@NoCount
+fun named(n: Int): Named {
+    let t = T(n)
+    return Named(t, T(n + 1))
+}
+
+@NoCount
+fun log(n: Int): Log = Log(T(n), T(n + 1))
+
+@NoCopy
+@NoCount
+fun fill(m: inout Map<Int, T>, s: inout Set<Int>, n: Int) {
+    for i in 0..<n {
+        m[i] = T(i)
+        _ = s.add(i % 3)
+    }
+}
+
+@NoCopy
+@NoCount
+fun turn(xs: inout List<T>) {
+    var i = 0
+    while i < xs.count / 2 {
+        xs.swap(i, xs.count - 1 - i)
+        i += 1
+    }
+}
+
+fun objects() {
+    let n = named(1)
+    print(n.t.v + n.u.v)
+    let l = log(3)
+    l.last = n.t
+    print(l.last.v)
+    let t = T(5)
+    let p = Pair(t, t)
+    print("${p.same} ${t.v}")
+    let w = Twice(t, "x")
+    print("${w.shown} ${w.t.v}")
+    let r = catchFailure { Log(T(-1), T(-2)) }
+    match r {
+        Ok(_)  -> print("made")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun maps() {
+    var m: Map<Int, T> = [:]
+    var s: Set<Int> = Set()
+    fill(&m, &s, 5)
+    print("${m.count} $s")
+    let held = T(100)
+    m[1] = held
+    m[1] = held
+    let other = m
+    for i in 0..<20 {
+        m[200 + i] = held
+        _ = m.remove(199 + i)
+    }
+    print("${m.count} ${other.count} ${m[1]?.v} ${other[3]?.v}")
+    var f: Map<Float, T> = [:]
+    let r = catchFailure { f[0.0 / 0.0] = T(77) }
+    match r {
+        Ok(_)  -> print("set")
+        Err(e) -> print(e.message)
+    }
+    var names: Map<String, String> = [:]
+    for i in 0..<12 {
+        let k = "k${i % 4}"
+        names[k] = "$k$i"
+    }
+    print("$names")
+}
+
+fun lists() {
+    var xs = [T(31), T(32), T(33)]
+    turn(&xs)
+    let ys = xs
+    xs.swap(0, 1)
+    xs.swap(2, 2)
+    print("${xs[0].v} ${xs[1].v} ${xs[2].v} ${ys[0].v}")
+}
+
+fun main() {
+    objects()
+    maps()
+    lists()
+}

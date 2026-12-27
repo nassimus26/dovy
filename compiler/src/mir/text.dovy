@@ -465,6 +465,7 @@ pub fun readMir(text: String): Program {
                     "localref" -> f.localRefs.add(LocalKind(number(w[1]), RcKind.parse(w[2]) ?? fail("MIR text: `${w[2]}` is not a kind of reference")))
                     "byref" -> f.byRef.add(ByRef(number(w[1])))
                     "byrefslot" -> f.byRef[f.byRef.count - 1].slots.add(readSlot(w, 2))
+                    "given" -> f.given.add(number(w[1]))
                     "fields" -> f.fields.add(LocalFlag(number(w[1]), truth(w[2])))
                     "fieldat" -> f.fieldAt.add(LocalNumber(number(w[1]), number(w[2])))
                     "listblock" -> f.listBlocks.add(number(w[1]))
@@ -664,6 +665,9 @@ fun writeFunction(out: StringBuilder, f: Function, names: KeyNames? = null) {
         for r in b.slots {
             out.append("byrefslot ${b.local} ${showSlot(r)}\n")
         }
+    }
+    for l in f.given {
+        out.append("given $l\n")
     }
     for x in f.fields {
         out.append("fields ${x.local} ${showFlag(x.flag)}\n")
