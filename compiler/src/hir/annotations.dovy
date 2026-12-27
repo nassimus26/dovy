@@ -34,7 +34,7 @@ internal fun wrapKey(on: Int, id: Int, index: Int, ann: Int): String =
 // The built-in annotations, besides constraints and those of
 // serialization, that a composed one can list: the compiler finds them by
 // the declaration they are on, never by the text written there.
-const BROUGHT: List<String> = ["Component", "Controller", "Named", "Order", "Primary", "Init", "Destroy", "Transactional", "Deprecated", "Experimental", "MustUse", "MustConsume", "NoAlloc", "NoFail", "NoSuspend", "Inline", "NoInline", "Cold", "Hot"]
+const BROUGHT: List<String> = ["Component", "Controller", "Named", "Order", "Primary", "Init", "Destroy", "Provides", "Get", "Post", "Put", "Patch", "Delete", "Produces", "GraphQL", "Mutation", "Subscription", "Field", "Batch", "Transactional", "Deprecated", "Experimental", "MustUse", "MustConsume", "NoAlloc", "NoFail", "NoSuspend", "Inline", "NoInline", "Cold", "Hot"]
 
 pub fun placeIndex(field: Int, place: Int): Int = field + place * 65536
 pub fun placeField(index: Int): Int = index % 65536
@@ -434,6 +434,13 @@ extend Collector {
             } else if isSerial(found) or isBrought(found) {
                 if on == ON_FIELD and not isSerial(found) and program.adts[id].name.startsWith("__") {
                     problem(via.at.file, via.at.tree, via.at.node, "a composed annotation that lists `@${program.annotationDefs[found].name}`, on a parameter, is not compiled yet")
+                    continue
+                }
+                // The class of an `@HttpClient` trait is written from what
+                // its members say, before any annotation is read.
+                let listed = program.annotationDefs[found]
+                if on == ON_FUNC and program.funcs[id].kind == FuncKind.Member and listed.builtin and ROUTE_VERBS.contains(listed.name) {
+                    problem(via.at.file, via.at.tree, via.at.node, "`@${via.name}` brings `@${listed.name}`, which a member of a trait says itself")
                     continue
                 }
                 let _ = readUse(c.file, c.tree, part, on, id, index, target, via)

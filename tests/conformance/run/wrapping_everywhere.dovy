@@ -56,6 +56,19 @@ value Shop(pub city: String, pub size: Int) {
 class Box<T>(pub item: T) {
     @Logged("box")
     pub fun paired<U>(other: U): (T, U) = (item, other)
+
+    @Logged("box of")
+    pub static fun of(item: T): Box<T> = Box(item)
+
+    @Logged("both")
+    @Twice
+    pub static fun both<U>(item: T, other: U): (T, U) = (item, other)
+
+    @Logged("counted")
+    pub static fun add(xs: inout List<T>, x: T): Int {
+        xs.add(x)
+        return xs.count
+    }
 }
 
 extend<T> List<T> {
@@ -118,4 +131,10 @@ fun main() {
     print(orElse(false, costly()))
     print(minus(1, 10))
     print(plain())
+    print(Box<Int>.of(4).item)
+    print(Box.of("inferred").item)
+    print(Box<Int>.both(5, "five"))
+    var zs = ["a"]
+    print(Box<String>.add(&zs, "b"))
+    print(zs)
 }
