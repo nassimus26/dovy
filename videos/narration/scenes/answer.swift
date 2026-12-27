@@ -1,5 +1,5 @@
 // Renders the answer to the opening question (desktop "a", mobile "m"), frame by frame, over a clean background
-// plate: "Dovy refuses the choice". The Dovy code of the opening on one card, the benchmark's first rows on another,
+// plate: "Dovy refuses to choose". The Dovy code of the opening on one card, the benchmark's first rows on another,
 // under the headline "Readable code. Native speed." said as a statement. The desktop scene ends on who Dovy is for,
 // as the "Meet Dovy" scene it replaces did. The numbers are the speed index of the benchmark scene that follows
 // (Dovy 100, C 86, Rust 81, Python 4; dovy.cc/#benchmarks, December 2026).
@@ -117,10 +117,15 @@ func F(_ s: String) -> Run { Run(text: s, color: fn) }
 let label = "THE LANGUAGE"
 
 // Seconds after the voice starts.
-let sh = mobile ? 0.0 : 1.32        // desktop: "Meet Dovy." and its pause come first
-let tRead = mobile ? 1.7 : 2.0 + sh      // "it reads like a high-level language" / "Readable code"
-let tFast = mobile ? 2.8 : 4.0 + sh      // "runs as fast as C" / "first in our benchmark"
-let tWho: [Double] = [7.45, 8.7, 9.95, 11.3]   // the audience line is voiced in two parts, "and many others" last   // desktop: mathematicians, data scientists, AI developers, many others
+// 27 December 2026, the slogan "Power, clarity or speed? Dovy refuses to choose.": the headline asks the question
+// with the voice, then states the three as the voice gives them.
+// The slogan, question and answer, is now the first slide of the video (`opening.swift`): this scene neither asks
+// nor answers it again. The headline is the statement from the start, and the voice goes from "Meet Dovy." to what
+// Dovy is.
+let tAsk = -9.0, tAsk2 = -9.0, tState = -9.0
+let tRead = mobile ? 2.8 : 2.6      // "easy to read": the code card lights
+let tFast = mobile ? 5.05 : 6.3     // "the speed of C" / "first in our benchmark": the bars
+let tWho: [Double] = [8.4, 9.65, 10.9, 12.4]   // desktop: mathematicians, data scientists, AI developers, many others
 
 func header(_ ctx: CGContext) {
     if !mobile {
@@ -155,8 +160,7 @@ func card(_ ctx: CGContext, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFlo
 }
 let code: [[Run]] = [
     [K("fun"), P(" "), F("names"), P("(users: "), T("List"), P("<"), T("User"), P(">) =")],
-    [P("    users."), F("filter"), P(" { it."), Run(text: "active", color: teal), P(" }")],
-    [P("         ."), F("map"), P(" { it."), Run(text: "name", color: teal), P(" }")],
+    [P("    users."), F("filter"), P(" { it."), Run(text: "active", color: teal), P(" }."), F("map"), P(" { it."), Run(text: "name", color: teal), P(" }")],
 ]
 func codeCard(_ ctx: CGContext, _ t: Double, _ x: CGFloat, _ y0: CGFloat, _ w: CGFloat, _ h: CGFloat) {
     let (a, r) = appear(t, 0.0, 0.4)
@@ -183,7 +187,7 @@ func benchCard(_ ctx: CGContext, _ t: Double, _ x: CGFloat, _ y0: CGFloat, _ w: 
     let y = y0 + r
     card(ctx, x, y, w, h, a, glow: CGFloat(1 - ease((s - tFast - 1.6) / 0.5)) * a)
     let nameF = font(semi, mobile ? 30 : 25), numF = font(mono, mobile ? 28 : 24)
-    let bx = x + (mobile ? 190 : 170), bw = w - (mobile ? 320 : 290), step: CGFloat = mobile ? 62 : 46
+    let bx = x + (mobile ? 190 : 170), bw = w - (mobile ? 320 : 290), step: CGFloat = mobile ? 56 : 46   // 56: the mobile card must hold four lines of small print (the link sat on its edge)
     let top = y + (mobile ? 78 : 58)
     for (i, row) in rows.enumerated() {
         let yy = top + CGFloat(i) * step
@@ -198,9 +202,9 @@ func benchCard(_ ctx: CGContext, _ t: Double, _ x: CGFloat, _ y0: CGFloat, _ w: 
     let ny = top + CGFloat(rows.count) * step + (mobile ? 20 : 8)
     if mobile {
         text(ctx, "Speed index  ·  higher is faster", noteF, muted, x + w / 2, ny, align: 1, alpha: a)
-        text(ctx, "24 programs  ·  9 languages  ·  Linux x86-64", noteF, muted, x + w / 2, ny + 36, align: 1, alpha: a)
-        text(ctx, "Rust excludes regex  ·  Dec 2026", noteF, muted, x + w / 2, ny + 72, align: 1, alpha: a)
-        text(ctx, "dovy.cc/#benchmarks", noteF, teal, x + w / 2, ny + 108, align: 1, alpha: a)
+        text(ctx, "24 programs  ·  9 languages  ·  Linux x86-64", noteF, muted, x + w / 2, ny + 32, align: 1, alpha: a)
+        text(ctx, "Rust excludes regex  ·  Dec 2026", noteF, muted, x + w / 2, ny + 64, align: 1, alpha: a)
+        text(ctx, "dovy.cc/#benchmarks", noteF, teal, x + w / 2, ny + 96, align: 1, alpha: a)
     } else {
         text(ctx, "Speed index  ·  higher is faster  ·  24 programs, 9 languages", noteF, muted, x + 40, ny, alpha: a)
         text(ctx, "dovy.cc/#benchmarks", noteF, teal, x + w - 40, ny, align: 2, alpha: a)
@@ -224,31 +228,38 @@ func chips(_ ctx: CGContext, _ t: Double) {
 func scene(_ ctx: CGContext, _ t: Double) {
     let s = t - v
     let (ta, tr) = appear(t, 0.05, 0.4)
-    let fast = appear(t, v + tFast - 0.1, 0.4)
+    let ask1 = appear(t, v + tAsk - 0.1, 0.35)
+    let ask2 = appear(t, v + tAsk2 - 0.1, 0.35)
+    let st = CGFloat(ease((s - tState) / 0.35))
     if mobile {
-        text(ctx, "Readable code.", font(bold, 96), white, WF / 2, 400 + tr, align: 1, alpha: ta)
-        text(ctx, "Native speed.", font(bold, 96), teal, WF / 2, 512 + fast.1, align: 1, alpha: fast.0)
+        text(ctx, "Power, clarity", font(bold, 96), white, WF / 2, 400 + ask1.1, align: 1, alpha: ask1.0 * (1 - st))
+        text(ctx, "or speed?", font(bold, 96), teal, WF / 2, 512 + ask2.1, align: 1, alpha: ask2.0 * (1 - st))
+        text(ctx, "Power. Clarity.", font(bold, 96), white, WF / 2, 400, align: 1, alpha: st)
+        text(ctx, "Speed.", font(bold, 96), teal, WF / 2, 512, align: 1, alpha: st)
         codeCard(ctx, t, 40, 620, 1000, 290)
         benchCard(ctx, t, 40, 930, 1000, 440)
+        text(ctx, "Meet Dovy.", font(bold, 56), teal, WF / 2, 300 + tr, align: 1, alpha: ta)
         captions(ctx, t, [
-            (-9, ["Dovy refuses the choice."]),
-            (tRead - 0.1, ["Readable code, and first", "in our benchmark,"]),
-            (3.85, ["ahead of C, Rust, and Python."]),
+            (-9, ["Meet Dovy."]),
+            (1.4, ["Simple to write, easy to read,", "and fully powerful."]),
+            (tFast, ["First in our benchmark,"]),
+            (6.65, ["ahead of C, Rust, and Python."]),
         ])
     } else {
         text(ctx, "Meet Dovy.", font(bold, 46), teal, 102, 276 + tr, alpha: ta)
-        text(ctx, "Readable code.", font(bold, 84), white, 101, 380 + tr, alpha: ta)
-        text(ctx, "Native speed.", font(bold, 84), teal, 101, 486 + fast.1, alpha: fast.0)
-        let both = appear(t, v + 5.0 + sh, 0.4)
-        text(ctx, "No choice to make.", font(semi, 40), muted, 104, 570 + both.1, alpha: both.0)
+        text(ctx, "Power, clarity", font(bold, 84), white, 101, 380 + ask1.1, alpha: ask1.0 * (1 - st))
+        text(ctx, "or speed?", font(bold, 84), teal, 101, 486 + ask2.1, alpha: ask2.0 * (1 - st))
+        text(ctx, "Power. Clarity.", font(bold, 84), white, 101, 380, alpha: st)
+        text(ctx, "Speed.", font(bold, 84), teal, 101, 486, alpha: st)
+        let both = appear(t, v + 1.5, 0.4)
+        text(ctx, "All three.", font(semi, 40), muted, 104, 570 + both.1, alpha: both.0)
         codeCard(ctx, t, 900, 212, 920, 232)
         benchCard(ctx, t, 900, 468, 920, 272)
         chips(ctx, t)
         captions(ctx, t, [
             (-9, ["Meet Dovy."]),
-            (1.3, ["It refuses the choice."]),
-            (tRead - 0.1, ["It reads like a high-level language,", "and runs as fast as C."]),
-            (7.1, ["Built for mathematicians, data scientists,", "AI developers, and many others."]),
+            (1.5, ["Simple to write and easy to read, with the full", "power of a systems language, and the speed of C."]),
+            (8.1, ["Built for mathematicians, data scientists,", "AI developers, and many others."]),
         ])
     }
     _ = s

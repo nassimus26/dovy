@@ -151,7 +151,7 @@ true
 
 ### On a device
 
-On a GPU the switch is the device's: `dev.useMixedPrecision()` makes what supports it read its inputs as `bf16` and sum in `f32`, with tensors, weights, gradients and the optimizer's state left in `f32`. Today that is the convolutions on the matrix hardware of an Apple M5's cores, forward and backward, about twice as fast there, within 1% of `f32`. `bf16` has the range of `f32`, so no `LossScaler` is needed. `gpu.tensor.mixedRefusal(dev)` says why it does not run where it does not.
+On a GPU the switch is the device's: `dev.useMixedPrecision()` makes what supports it read its inputs as `bf16` and sum in `f32`, with tensors, weights, gradients and the optimizer's state left in `f32`. Today that is the convolutions on the matrix hardware of an Apple M5's cores, forward and backward, about twice as fast there, within 1% of `f32`, and the large matrix products on that hardware, which read `bf16` copies of their inputs. `bf16` has the range of `f32`, so no `LossScaler` is needed. `gpu.tensor.mixedRefusal(dev)` says why it does not run where it does not.
 
 ```kotlin dovy
 import gpu.{Device}

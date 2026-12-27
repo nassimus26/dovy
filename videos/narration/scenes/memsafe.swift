@@ -298,14 +298,14 @@ func sceneB(_ ctx: CGContext, _ t: Double) {
         ("Out-of-bounds write", "stopped at the write", amber, 3.9),
         ("Use after free", "cannot be written", green, 6.6),
         ("Null", "does not compile", green, 8.8),
-        ("Data race", "does not compile", green, 10.4),
-        ("Uninitialized value", "does not compile", green, 11.3),
-        ("Integer overflow", "checked in every build", amber, 14.8),
+        ("Data race", "does not compile", green, 9.75),
+        ("Uninitialized value", "does not compile", green, 10.7),
+        ("Integer overflow", "checked in every build", amber, 15.0),
     ]
     for (i, g) in grid.enumerated() {
         tile(ctx, t, x0 + CGFloat(i % 2) * (tw + 20), gy + CGFloat(i / 2) * (th + 12), tw, th, g.0, g.1, g.2, at: v + g.3)
     }
-    let ticks: [(String, Double)] = [("No garbage collector", 18.0), ("No borrow checker", 19.3), ("C and C++ stay, behind unsafe", 20.7)]
+    let ticks: [(String, Double)] = [("No garbage collector", 18.2), ("No borrow checker", 19.5), ("C and C++ stay, behind unsafe", 20.9)]
     for (i, k) in ticks.enumerated() {
         let (ka, kr) = appear(t, v + k.1, 0.35)
         if ka <= 0 { continue }
@@ -319,9 +319,9 @@ func sceneB(_ ctx: CGContext, _ t: Double) {
         (-9, ["In Dovy, safety is the language, not a tool."]),
         (3.0, ["The same mistake stops at the write,", "and nothing else is touched."]),
         (6.4, ["A use after free cannot be written."]),
-        (8.6, ["A value that may be null, a data race, a value read", "before it is set: none of them compiles."]),
-        (14.6, ["Integer overflow is checked in every build."]),
-        (17.3, ["No garbage collector, no borrow checker.", "Your C and C++ libraries stay, behind unsafe."]),
+        (8.6, ["A null value, a data race, or a value read before it is set:", "all of them are stopped by the compiler."]),
+        (14.75, ["Integer overflow is checked in every build."]),
+        (17.5, ["No garbage collector, no borrow checker.", "Your C and C++ libraries stay, behind unsafe."]),
     ])
 }
 
