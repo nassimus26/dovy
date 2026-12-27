@@ -177,15 +177,13 @@ impl BodyCk<'_> {
             Subject::Count => "its count",
         };
         if known.intersect(&cond.set).is_empty() {
-            let is = match known.ends() {
-                Some((lo, hi)) if lo == hi => format!("{what} is {lo}"),
-                Some((lo, hi)) => format!("{what} is {}", span_text(lo, hi)),
-                None => "no value reaches here".to_string(),
-            };
+            // Each interval the value can lie in: `0`, `from 1 to 9`, `at least 3`.
+            let spans: Vec<String> = known.0.iter().map(|&(lo, hi)| span_text(lo, hi)).collect();
+            let a = article(&cond.name);
             self.error_help(
                 range,
-                format!("this is never a `{}`: {is}", cond.name),
-                format!("a `{}` meets `{}`", cond.name, cond.text),
+                format!("this is never {a} `{}`: {what} is {}", cond.name, spans.join(" or ")),
+                format!("{a} `{}` meets `{}`", cond.name, cond.text),
             );
             return value;
         }
@@ -193,7 +191,7 @@ impl BodyCk<'_> {
         let tmp = self.temp(ty);
         let test = self.test_of(tmp, ty, &cond.set, cond.subject, range);
         let read = self.read_subject(tmp, ty, cond.subject, range);
-        let text = format!("this is not a `{}`, which meets `{}`: {what} is ", cond.name, cond.text);
+        let text = format!("this is not {} `{}`, which meets `{}`: {what} is ", article(&cond.name), cond.name, cond.text);
         let message = self.alloc(ExprKind::Interp(vec![InterpPart::Text(text), InterpPart::Expr(read)]), Ty::Str, range);
         let check = self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range);
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
@@ -282,9 +280,15 @@ impl BodyCk<'_> {
     }
 }
 
-/// `1 to 9`, `at most 9`, `at least 1`.
+/// `a` or `an`, before the name of a type.
+pub(super) fn article(name: &str) -> &'static str {
+    if name.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" }
+}
+
+/// `5`, `from 1 to 9`, `at most 9`, `at least 1`.
 fn span_text(lo: i128, hi: i128) -> String {
     match (lo <= LEAST, hi >= MOST) {
+        _ if lo == hi => lo.to_string(),
         (true, true) => "any number".to_string(),
         (true, false) => format!("at most {hi}"),
         (false, true) => format!("at least {lo}"),

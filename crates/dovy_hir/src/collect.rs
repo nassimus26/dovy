@@ -915,7 +915,11 @@ impl Cx {
         let fits = match subject {
             _ if t == Ty::Error => return inherited,
             Subject::It => matches!(t, Ty::Int(_)),
-            Subject::Count => self.hir.adt_of(t).is_some_and(|(a, _)| Some(a) == self.hir.list),
+            // Read from the prelude: an alias can be resolved before `Hir::list` is set.
+            Subject::Count => {
+                let list = self.prelude_item("List");
+                self.hir.adt_of(t).is_some_and(|(a, _)| matches!(list, Some(Item::Adt(l)) if l == a))
+            }
         };
         if !fits {
             let (what, needs) = match subject {

@@ -1,0 +1,156 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types with a condition (32.2), first stage: each side of every limit a
+// condition states. A value that is not known to meet the condition is
+// checked where it takes the type (32.8), and the failure gives the
+// condition and the value. What an `if` already tested is not checked
+// again (32.3).
+
+type Port = Int where 1 <= it and it <= 65535
+type Percent = Int where it in 0..100
+type Index = Int where it in 0..<10
+type Digit = u8 where it < 10
+type NotZero = Int where it != 0
+type Outside = Int where it not in 1..9
+type Edge = Int where it < -5 or it > 5
+type Negative = Int where not (it >= 0)
+type Low = Port where it < 1024
+type Answer = Int where it == 42
+type NonEmpty<T> = List<T> where it.count > 0
+type Pair = List<Int> where it.count == 2
+type Few = List<String> where it.count <= 2
+
+fun port(n: Int): Port = n
+fun percent(n: Int): Percent = n
+fun index(n: Int): Index = n
+fun digit(n: u8): Digit = n
+fun notZero(n: Int): NotZero = n
+fun outside(n: Int): Outside = n
+fun edge(n: Int): Edge = n
+fun negative(n: Int): Negative = n
+fun low(n: Int): Low = n
+fun answer(n: Int): Answer = n
+fun nonEmpty(xs: List<Int>): NonEmpty<Int> = xs
+fun pair(xs: List<Int>): Pair = xs
+fun few(xs: List<String>): Few = xs
+
+fun head(xs: NonEmpty<Int>): Int = xs[0]
+
+fun attempt<T>(what: String, body: () -> T) {
+    match catchFailure(body) {
+        Ok(_) -> print("$what: yes")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
+
+// The same limits, known from an `if`: nothing is checked inside.
+fun known(n: Int): String {
+    if n >= 1 and n <= 65535 {
+        let p: Port = n
+        return "port $p"
+    }
+    if n == 0 {
+        let p: Percent = n
+        return "percent $p"
+    }
+    if n < -5 {
+        let e: Edge = n
+        return "edge $e"
+    }
+    if not (n <= 65535) {
+        let z: NotZero = n
+        return "not zero $z"
+    }
+    return "none"
+}
+
+// One end known, the other checked.
+fun above(n: Int): Port {
+    if n < 1 then return 1
+    return n
+}
+
+fun counted(xs: List<Int>): String {
+    if xs.count == 2 {
+        let p: Pair = xs
+        return "pair of ${head(p)}"
+    }
+    if xs.count >= 1 {
+        return "from ${head(xs)}"
+    }
+    if xs.isEmpty {
+        return "empty"
+    }
+    return "?"
+}
+
+fun main() {
+    attempt("port 0") { port(0) }
+    attempt("port 1") { port(1) }
+    attempt("port 65535") { port(65535) }
+    attempt("port 65536") { port(65536) }
+    attempt("percent -1") { percent(-1) }
+    attempt("percent 0") { percent(0) }
+    attempt("percent 100") { percent(100) }
+    attempt("percent 101") { percent(101) }
+    attempt("index 9") { index(9) }
+    attempt("index 10") { index(10) }
+    attempt("digit 9") { digit(9) }
+    attempt("digit 10") { digit(10) }
+    attempt("not zero -1") { notZero(-1) }
+    attempt("not zero 0") { notZero(0) }
+    attempt("not zero 1") { notZero(1) }
+    attempt("outside 0") { outside(0) }
+    attempt("outside 1") { outside(1) }
+    attempt("outside 9") { outside(9) }
+    attempt("outside 10") { outside(10) }
+    attempt("edge -6") { edge(-6) }
+    attempt("edge -5") { edge(-5) }
+    attempt("edge 5") { edge(5) }
+    attempt("edge 6") { edge(6) }
+    attempt("negative -1") { negative(-1) }
+    attempt("negative 0") { negative(0) }
+    attempt("low 0") { low(0) }
+    attempt("low 1023") { low(1023) }
+    attempt("low 1024") { low(1024) }
+    attempt("answer 41") { answer(41) }
+    attempt("answer 42") { answer(42) }
+    attempt("answer 43") { answer(43) }
+    attempt("non-empty []") { nonEmpty([]) }
+    attempt("non-empty [7]") { nonEmpty([7]) }
+    attempt("pair [1]") { pair([1]) }
+    attempt("pair [1, 2]") { pair([1, 2]) }
+    attempt("pair [1, 2, 3]") { pair([1, 2, 3]) }
+    attempt("few 2") { few(["a", "b"]) }
+    attempt("few 3") { few(["a", "b", "c"]) }
+
+    print(known(1))
+    print(known(65535))
+    print(known(0))
+    print(known(-6))
+    print(known(100))
+    print(known(65536))
+    print(known(-5))
+    print(above(-9))
+    print(above(65535))
+    attempt("above 65536") { above(65536) }
+    print(counted([4, 5]))
+    print(counted([6]))
+    print(counted([]))
+
+    // Constants and literals are settled while compiling.
+    let first: Port = 1
+    let last: Port = 65535
+    let two: Pair = [first, last]
+    let one: NonEmpty<Int> = [9]
+    print(head(two) + head(one))
+
+    // A value of the type is still a value of its base type (32.2).
+    let wide: Int = last
+    print(wide + 1)
+
+    // The greatest `Int` is not a `Port`; the least is `Negative`.
+    attempt("port greatest") { port(9223372036854775807) }
+    attempt("negative least") { negative(-9223372036854775807 - 1) }
+}

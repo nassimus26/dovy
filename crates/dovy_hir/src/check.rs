@@ -6019,8 +6019,9 @@ impl<'a> BodyCk<'a> {
                     self.error_help(
                         range,
                         format!(
-                            "`{name}` takes a `{cname}`, `{pname}`, whose condition a call through a function value \
-                             does not check yet"
+                            "`{name}` takes {} `{cname}`, `{pname}`, whose condition a call through a function value \
+                             does not check yet",
+                            known::article(&cname)
                         ),
                         format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
                     );

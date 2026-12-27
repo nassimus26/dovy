@@ -70,7 +70,7 @@ fun main() {
     }
     print(first(["a", "b"]))
 
-    // Checked once: the second call knows it.
+    // Checked at each use: a `let` of the type is how the fact is kept.
     let asked = "8081".toInt() ?? 0
     print(wire(asked))
     print(wire(asked) + 1)
