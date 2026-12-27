@@ -283,12 +283,13 @@ fn editing_a_body_checks_that_body_alone() {
 
 #[test]
 fn a_changed_signature_checks_only_the_bodies_that_name_it() {
-    let before = "fun scale(x: Int): Int = x * 3\n\nfun other(x: Int): Int = x + 1\n\nfun user(): Int = scale(2)\n\nfun main() {\n    print(user() + other(1))\n}\n";
+    let before = "fun scale(x: Int): Int = x * 3\n\nfun other(x: Int): Int = x + 1\n\nfun user(): Int = scale(2)\n\nfun main() {\n    print(user())\n    print(other(1))\n}\n";
     let mut s = Session::new();
     let (_, diags) = s.check(&[before]);
     assert!(diags.is_empty(), "{diags:?}");
     // `scale` takes and gives a `Float` now: `scale` and `user`, which
-    // names it, are checked again; `other` and `main` are reused.
+    // names it, are checked again; `other` and `main` are reused, as
+    // nothing in `main` rests on what `user` was known to give.
     let changed = before.replace("fun scale(x: Int): Int = x * 3", "fun scale(x: Float): Float = x * 3.0");
     let (_, diags) = s.check(&[&changed]);
     let st = s.stats();
