@@ -325,7 +325,7 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
   - Errors point into the block and say for which types it failed.
   - Facts, in both compilers: `fact`, `T[f]` in receivers, parameters, results and bounds, `@Gives`, `@Requires(Paid)`, and the rules above. Loaded relations (24.6) are the fact `Loaded` of the `sql` package. A `var` has no facts, whatever it is assigned.
-  - Not yet: static functions of generic types, `quote` and `implement`; `target.gives`, messages written by the library, and facts in `dovy audit` and in the editor.
+  - Not yet: static functions of generic types, `quote` and `implement`; `target.gives`, messages written by the library, and facts in `dovy audit`.
 
 ### Aspects: wrapping a whole type, and composed annotations
 

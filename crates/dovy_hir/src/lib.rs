@@ -1662,6 +1662,9 @@ pub struct Body {
     /// check: `xs[i]`, read or written, integer arithmetic, conversions,
     /// and `x += 1` by its `x`. In order.
     pub proved: Vec<ExprId>,
+    /// The named facts (13.6) of the variables that have any, for the
+    /// language server.
+    pub facts: Vec<(LocalId, named::Tags)>,
 }
 
 impl Body {

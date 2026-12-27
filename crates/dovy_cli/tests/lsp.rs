@@ -337,6 +337,55 @@ fn language_server_answers_an_editor() {
     assert!(status.success());
 }
 
+const GIVEN: &str = "value Order(let id: Int)
+
+fact Paid on Order depends id
+
+@Gives
+fun pay(o: Order): Order[Paid] = o
+
+fun ship(orders: List<Order[Paid]>, at: Int): Int = orders[at].id
+
+fun main() {
+    let paid = pay(Order(1))
+    let plain = Order(2)
+    print(ship([paid], plain.id - 2))
+}
+";
+
+/// A variable and a signature show the named facts of their values (13.6).
+#[test]
+fn hovering_shows_named_facts() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, GIVEN).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": GIVEN } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new(), "the program checks");
+    for (needle, shown) in [
+        ("paid]", "let paid: Order[Paid]"),
+        ("plain.id", "let plain: Order\n"),
+        ("pay(Order", "fun pay(o: Order): Order[Paid]"),
+        ("ship([", "fun ship(orders: List<Order[Paid]>, at: Int): Int"),
+        ("orders[at]", "orders: List<Order[Paid]>"),
+    ] {
+        let h = c.request(
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": doc }, "position": at(GIVEN, needle, 0, 0) }),
+        );
+        let text = h["contents"]["value"].as_str().unwrap_or_default();
+        assert!(text.contains(shown), "{needle}: {h}");
+    }
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
 #[test]
 fn errors_point_at_their_utf16_columns() {
     let (_dir, root) = project();
