@@ -197,12 +197,6 @@ impl BodyCk<'_> {
         let message = self.alloc(ExprKind::Interp(vec![InterpPart::Text(text), InterpPart::Expr(read)]), Ty::Str, range);
         let check = self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range);
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
-        // The value was checked: the same `let`, read again, needs no check.
-        if let ExprKind::Local(l) = *self.kind(value)
-            && !self.body.locals[l.0 as usize].mutable
-        {
-            self.meets(l, c);
-        }
         let stmts = vec![Stmt::Let { local: tmp, init: Some(value) }, Stmt::Expr(check)];
         self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range)
     }

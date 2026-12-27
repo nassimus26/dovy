@@ -883,6 +883,8 @@ impl<'a> BodyCk<'a> {
                         None => ck.expr(&expr, Expect::Infer),
                     };
                     let root = if lazy_init { ck.travelling_key(root, &expr, func) } else { root };
+                    // The default of a parameter whose type has a condition.
+                    let root = ck.hold_result(root);
                     ck.finish_inferred(root);
                     ck.body.root = Some(root);
                 }
@@ -6007,6 +6009,23 @@ impl<'a> BodyCk<'a> {
                 )
             }
             Some(Item::Func(f)) => {
+                // Nothing checks what a function value is called with (32.6).
+                if let Some(i) = (0..self.cx.hir.funcs[f.0 as usize].params.len())
+                    .find(|i| self.cx.hir.param_conds.contains_key(&(f, *i)))
+                {
+                    let c = self.cx.hir.param_conds[&(f, i)];
+                    let (pname, cname) =
+                        (self.cx.hir.funcs[f.0 as usize].params[i].name.clone(), self.cx.hir.conds[c as usize].name.clone());
+                    self.error_help(
+                        range,
+                        format!(
+                            "`{name}` takes a `{cname}`, `{pname}`, whose condition a call through a function value \
+                             does not check yet"
+                        ),
+                        format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
+                    );
+                    return self.error_expr(range);
+                }
                 if let Some(e) = self.c_callback(f, expect, range) {
                     return e;
                 }
