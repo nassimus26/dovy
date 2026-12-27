@@ -66,7 +66,7 @@ Everything else is refused in a condition, with an error at the condition that n
 
 ## 32.2 Types with a condition
 
-```kotlin dovy design
+```kotlin dovy
 type Port = Int where 1 <= it and it <= 65535
 type Percent = Int where it in 0..100
 type Probability = f64 where 0.0 <= it and it <= 1.0
@@ -93,7 +93,7 @@ type Name = String where it.byteCount in 1..200
   - *A broken condition of a type is never noted and passed over.* Inside `validation.collecting`, where a broken constraint is noted so that every violation is reported, a value with a field whose type's condition is broken is not built. The violation is noted and the constructor call does not return: control leaves to the end of the decoder's field being read, or of the block when the program called the constructor itself, as a failure caught there would. The decoder goes on reading the other fields to report theirs, and no value is made: `T.checked` and a decoder give their `Err`, and `validation.decoded` gives the violations without a value. No `Port` holding 0 exists, even for a moment.
   - *The annotations of 24.1 give no fact.* `@Range`, `@NotEmpty` and the others stay checks made where a value is built or changed. A value they reject can still exist as an ordinary value of its type, inside `validation.collecting`, returned by `validation.decoded`, in a field whose type names a type parameter, or in a group that was not run, and a function that takes that type cannot know how its argument was made. So reading a field with `@NotEmpty` says nothing about its count; a field of type `NonEmpty<Int>` does. A rule a program relies on is a type.
 
-```kotlin dovy design
+```kotlin dovy
 var port: Port = 8080
 port = next                      // proved, or checked before the write
 reset(&port)                     // error when `reset` takes an `inout Int`: it could store 0
@@ -141,7 +141,7 @@ A fact is in force from the point that establishes it to the end of the scope of
 
 `debugAssert(c)` gives no fact: it is not checked in release builds, and a fact is the same in every build.
 
-```kotlin dovy design
+```kotlin dovy
 fun average(xs: NonEmpty<f64>): f64 = xs.sum() / f64(xs.count)
 
 fun report(xs: List<f64>) {
@@ -170,7 +170,7 @@ There are no loop invariants to write. Where the body needs a fact the head does
 
 The example proves that every index is in range, and nothing more: for the answer to be right the list must be ordered, which is the `requires` of `search` in 32.14.
 
-```kotlin dovy design
+```kotlin dovy
 fun indexOf(xs: List<Int>, target: Int): Int? {
     var lo = 0
     var hi = xs.count
@@ -219,7 +219,7 @@ Where two branches meet, a fact of one branch is kept when 32.9 proves it from t
 
 A parameter type with a condition is the first tool, and usually enough. A condition that relates several parameters, or the result to them, is written after the signature:
 
-```kotlin dovy design
+```kotlin dovy
 pub fun slice<T>(xs: List<T>, from: Int, to: Int): List<T>
     requires 0 <= from and from <= to and to <= xs.count
     ensures result.count == to - from
@@ -242,7 +242,7 @@ Each clause starts with its word, on the line of the signature or on a line of i
 - **Traits and `open` methods.** A trait's method, and an `open` method of a class, state the contract. Every implementation and override is held to it: it has the same `requires` and cannot write one, its body is proved or checked against the stated `ensures`, and it may add `ensures`. Nothing is inferred for an `open` method, whatever its visibility. A call through the trait or the parent proves or checks the stated `requires` at the call.
 - **Function values.** A function type keeps the conditions of its parameter and result types: a `(Port) -> Int` is called with a `Port`, proved or checked at the call, and is not accepted where an `(Int) -> Int` is expected; an `(Int) -> Int` is accepted as a `(Port) -> Int`. A `requires` clause is not part of a function type. What a function with `requires` clauses becomes as a value depends on the work a clause needs. A clause the compiler decides (numbers, null, enum cases, flags, and types whose own conditions are decided) is a bounded test: the function is used as its **checked entry**, where such clauses are tested on entry, in every build, and a failure names the function and where it became a value; a call of such a value can fail, and `@NoFail` counts it ([11.6](11-concurrency.md#116-shared-class)). A function with an opaque `requires` (32.7) cannot be used as a value: a predicate would run at every call through it, and a named fact has nothing to run. The program writes the lambda, where the fact about a captured `let` is still in force: `let lookup = { t -> search(table, t) }`.
 
-```kotlin dovy design
+```kotlin dovy
 fun half(x: Int): Int
     requires x > 0
 {
@@ -367,7 +367,7 @@ A compiler must not prove more. The optimizer may still remove more checks in a 
 - **`@NoFail`.** A proved condition cannot fail, so it does not count against `@NoFail`. This replaces the present rule, where what counts depends on what lowering happened to remove.
 - **Null and type.** `x.name` after `x != null`, and a member of `Circle` after `x is Circle`, as today.
 
-```kotlin dovy design
+```kotlin dovy
 fun listen(port: Port) {
     let wire = u16(port)         // proved: 1..65535 fits a u16
     let low = u8(port)           // checked at run time: a port can be up to 65535
@@ -435,7 +435,7 @@ note: this is an error because `unproved-condition` is denied in dovy.toml
 
 A contract that says only "the result is ordered and as long as the input" is met by a function that returns a list of zeros. The contract of a sort has three parts, and the third is the one that is easy to forget:
 
-```kotlin dovy design
+```kotlin dovy
 fun isOrdered(xs: List<Int>): Bool {
     for i in 1..<xs.count {
         if xs[i - 1] > xs[i] then return false

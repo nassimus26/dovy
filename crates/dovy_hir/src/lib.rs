@@ -24,6 +24,7 @@ pub mod comptime;
 pub mod conds;
 mod constraints;
 mod consume;
+mod contracts;
 pub mod costs;
 pub mod costs_report;
 mod declared;
@@ -357,6 +358,8 @@ pub struct Hir {
     pub conds: Vec<conds::Cond>,
     pub param_conds: std::collections::HashMap<(FuncId, usize), u32>,
     pub ret_conds: std::collections::HashMap<FuncId, u32>,
+    /// The `requires` and `ensures` of functions (32.6), in the order written.
+    pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
     pub adts: Vec<AdtDef>,
     pub traits: Vec<TraitDef>,
     pub funcs: Vec<FuncDef>,

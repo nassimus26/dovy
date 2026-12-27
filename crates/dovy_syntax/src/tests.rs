@@ -224,6 +224,8 @@ fn spec_examples() {
     for entry in std::fs::read_dir(root.join("spec")).unwrap() {
         files.push(entry.unwrap().path());
     }
+    // `spec/short` holds the short versions of the chapters.
+    files.retain(|f| f.is_file());
     files.sort();
     let mut failures = Vec::new();
     let mut count = 0;
@@ -328,6 +330,9 @@ fn formatter_is_stable_on_the_repository() {
     let mut examples = 0;
     for entry in std::fs::read_dir(root.join("spec")).unwrap() {
         let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
         let text = std::fs::read_to_string(&path).unwrap();
         let mut block: Option<String> = None;
         for line in text.lines() {
@@ -481,4 +486,47 @@ fn files_parsed_together_are_those_parsed_alone() {
         assert_eq!(p.text(), *text);
         assert_eq!(p.debug_tree(), alone.debug_tree());
     }
+}
+
+/// `requires` and `ensures` after a signature (32.6), and nowhere else.
+#[test]
+fn contracts_follow_a_signature() {
+    let text = "\
+fun half(x: Int): Int requires x > 0 = x / 2
+
+pub fun slice<T>(xs: List<T>, from: Int, to: Int): List<T>
+    requires 0 <= from and
+    from <= to
+    requires (to <= xs.count)
+    ensures result.count == to - from
+{
+    let requires = from
+    let ensures = requires + 1
+    return xs
+}
+
+trait Shape {
+    fun area(): Int ensures result >= 0
+    fun name(): String
+}
+";
+    let p = crate::parse(text);
+    assert!(p.errors().is_empty(), "{:?}", p.errors());
+    let clauses: Vec<String> = p
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::CONTRACT)
+        .map(|n| n.text().to_string().split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        clauses,
+        [
+            "requires x > 0",
+            "requires 0 <= from and from <= to",
+            "requires (to <= xs.count)",
+            "ensures result.count == to - from",
+            "ensures result >= 0"
+        ]
+    );
+    assert_eq!(crate::format::format(text).unwrap(), text);
 }

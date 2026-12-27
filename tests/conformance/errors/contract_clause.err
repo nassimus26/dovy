@@ -1,0 +1,120 @@
+error: `a * b` multiplies two places
+ --> contract_clause.dovy:5:43
+  |
+5 | fun product(a: Int, b: Int): Int requires a * b > 0 = a
+  |                                           ^^^^^
+  |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: `size(a)` is a call, which a clause cannot make
+ --> contract_clause.dovy:7:34
+  |
+7 | fun called(a: Int): Int requires size(a) > 0 = a
+  |                                  ^^^^^^^
+  |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: a clause names the function's parameters, and `limit` is not one
+ --> contract_clause.dovy:9:39
+  |
+9 | fun unknown(a: Int): Int requires a > limit = a
+  |                                       ^^^^^
+  |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: `s` is not a list
+  --> contract_clause.dovy:11:35
+   |
+11 | fun text(s: String): Int requires s.count > 0 = 1
+   |                                   ^^^^^^^
+   |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: `xs` is a list
+  --> contract_clause.dovy:13:39
+   |
+13 | fun list(xs: List<Int>): Int requires xs > 0 = 1
+   |                                       ^^
+   |
+help: compare its count: `xs.count`
+error: `x` is not an integer
+  --> contract_clause.dovy:15:33
+   |
+15 | fun float(x: f64): f64 requires x > 0 = x
+   |                                 ^
+   |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: `result` is what the function gives, which a `requires` cannot name
+  --> contract_clause.dovy:17:33
+   |
+17 | fun early(a: Int): Int requires result > a = a + 1
+   |                                 ^^^^^^
+   |
+help: state it in an `ensures`
+error: a function with an `ensures` spells out its result type
+  --> contract_clause.dovy:19:23
+   |
+19 | fun unwritten(a: Int) ensures result > a = a + 1
+   |                       ^^^^^^^^^^^^^^^^^^
+   |
+help: write it after the parameters: `(...): Type`
+error: a function with an `ensures` has no parameter named `result`
+  --> contract_clause.dovy:21:29
+   |
+21 | fun named(result: Int): Int ensures result > 0 = result
+   |                             ^^^^^^^^^^^^^^^^^^
+   |
+help: give the parameter another name
+error: `a` is `lazy`: a clause that names it would evaluate it
+  --> contract_clause.dovy:23:38
+   |
+23 | fun later(a: lazy Int): Int requires a > 0 = 1
+   |                                      ^
+   |
+help: name a parameter that is not `lazy`
+error: a clause does not name an `inout` parameter yet, and `a` is one
+  --> contract_clause.dovy:25:35
+   |
+25 | fun change(a: inout Int) requires a > 0 {
+   |                                   ^
+   |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: `a / 2` is not a sum a clause can state
+  --> contract_clause.dovy:29:35
+   |
+29 | fun divided(a: Int): Int requires a / 2 > 0 = a
+   |                                   ^^^^^
+   |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: a number of this clause is too large
+  --> contract_clause.dovy:31:33
+   |
+31 | fun large(a: Int): Int requires a * 2000000000 > 0 = a
+   |                                 ^^^^^^^^^^^^^^
+   |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: `a` is not a condition a clause can state
+  --> contract_clause.dovy:33:33
+   |
+33 | fun plain(a: Int): Int requires a = a
+   |                                 ^
+   |
+help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
+error: `requires` is checked for now only on a top-level function with a body and no annotation
+  --> contract_clause.dovy:38:26
+   |
+38 |     fun up(by: Int): Int requires by > 0 = x + by
+   |                          ^^^^^^^^^^^^^^^
+   |
+help: write `require(...)` in the body (32.16)
+error: `one` has a `requires`, which a call through a function value does not check yet
+  --> contract_clause.dovy:42:13
+   |
+42 |     let f = one
+   |             ^^^
+   |
+help: call it in a lambda: `{ ... -> one(...) }`
+error: a local function cannot have a `requires` or an `ensures`
+  --> contract_clause.dovy:43:28
+   |
+43 |     fun inner(a: Int): Int requires a > 0 = a
+   |                            ^^^^^^^^^^^^^^
+   |
+help: declare it at the top level of the file
+error: could not compile `contract_clause`: 17 errors

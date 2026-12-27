@@ -1,0 +1,64 @@
+// `requires` and `ensures` after a signature (32.6): what a function asks
+// of its caller is proved or checked at each call, what it promises at
+// each `return`, and both are facts on the other side.
+
+fun half(x: Int): Int
+    requires x > 0
+{
+    return x / 2
+}
+
+fun window(xs: List<Int>, from: Int, to: Int): List<Int>
+    requires 0 <= from and from <= to and to <= xs.count
+    ensures result.count == to - from
+{
+    var out: List<Int> = []
+    for i in from..<to {
+        out.add(xs[i])
+    }
+    return out
+}
+
+fun clampTo(n: Int, low: Int, high: Int = 10): Int
+    requires low <= high
+    ensures low <= result and result <= high
+{
+    if n < low {
+        return low
+    }
+    return if n > high then high else n
+}
+
+// On one line, with an expression for a body.
+fun next(n: Int): Int requires n < 100 ensures result == n + 1 = n + 1
+
+fun firstOf(xs: List<Int>): Int requires xs.isNotEmpty = xs[0]
+
+fun said(what: String, n: Int): Int {
+    print(what)
+    return n
+}
+
+fun failed(block: () -> Unit) {
+    match catchFailure(block) {
+        Ok(_) -> print("no failure")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let xs = [4, 8, 15, 16, 23, 42]
+    print(window(xs, 1, 4))
+    let w = window(xs, 2, 5)
+    print(firstOf(w))
+    print(half(next(3)))
+    print(clampTo(12, 0))
+    // The arguments are computed in the order written, once, and then checked.
+    print(clampTo(high = said("high", 7), n = said("n", 1), low = said("low", 2)))
+    for n in [6, 0] {
+        failed { print(half(n)) }
+    }
+    failed { print(window(xs, 3, xs.count + said("one more", 1))) }
+    failed { print(window(xs, said("from", 5), 2)) }
+    failed { print(clampTo(1, said("low", 11))) }
+}

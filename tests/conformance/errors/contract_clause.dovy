@@ -1,0 +1,45 @@
+// What a clause cannot state for now, or never can (32.1, 32.6).
+
+fun size(n: Int): Int = n
+
+fun product(a: Int, b: Int): Int requires a * b > 0 = a
+
+fun called(a: Int): Int requires size(a) > 0 = a
+
+fun unknown(a: Int): Int requires a > limit = a
+
+fun text(s: String): Int requires s.count > 0 = 1
+
+fun list(xs: List<Int>): Int requires xs > 0 = 1
+
+fun float(x: f64): f64 requires x > 0 = x
+
+fun early(a: Int): Int requires result > a = a + 1
+
+fun unwritten(a: Int) ensures result > a = a + 1
+
+fun named(result: Int): Int ensures result > 0 = result
+
+fun later(a: lazy Int): Int requires a > 0 = 1
+
+fun change(a: inout Int) requires a > 0 {
+    a += 1
+}
+
+fun divided(a: Int): Int requires a / 2 > 0 = a
+
+fun large(a: Int): Int requires a * 2000000000 > 0 = a
+
+fun plain(a: Int): Int requires a = a
+
+fun one(a: Int): Int requires a > 0 = a
+
+value Point(x: Int) {
+    fun up(by: Int): Int requires by > 0 = x + by
+}
+
+fun main() {
+    let f = one
+    fun inner(a: Int): Int requires a > 0 = a
+    print(inner(1))
+}

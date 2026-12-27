@@ -299,7 +299,16 @@ impl Report<'_> {
         let (body, root) = costs::body_of(hir, f).unwrap();
         let file = hir.funcs[f.0 as usize].span.file;
         let mode = if hir.no_copy.contains(&f) { ONCE } else { UNKNOWN };
-        let mut out = Collect { hir, files: self.c.files, body, file, f, loops: Vec::new(), items: Vec::new(), made: BTreeSet::new() };
+        let mut out = Collect {
+            hir,
+            files: self.c.files,
+            body,
+            file,
+            f,
+            loops: Vec::new(),
+            items: Vec::new(),
+            made: BTreeSet::new(),
+        };
         out.walk(root);
         let states = self.c.states(f, mode);
         let graph = self.c.graphs.remove(&f).unwrap();

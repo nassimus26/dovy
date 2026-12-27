@@ -1,0 +1,51 @@
+// A clause is read in exact integers (32.1): a sum in it never overflows,
+// and a check fails only where the clause does not hold.
+
+fun apart(a: Int, b: Int, least: Int): Bool
+    requires a - b >= least
+{
+    return true
+}
+
+fun scaled(a: Int, b: u64): Bool
+    requires 3 * a + 5 <= 2 * b
+{
+    return true
+}
+
+fun small(a: u8, b: i16): Bool
+    requires a == b or -b > a
+{
+    return true
+}
+
+// It says its result is above both, which the greatest number is not.
+fun above(a: Int, b: Int): Int
+    ensures result >= a and result + 1 > b + 1
+{
+    return [a, b][0]
+}
+
+fun held(block: () -> Bool): String = match catchFailure(block) {
+    Ok(_) -> "holds"
+    Err(e) -> e.message
+}
+
+fun main() {
+    let most = 9223372036854775807
+    let least = -most - 1
+    for (a, b, by) in [(most, least, most), (least, most, least), (least, most, 0), (5, 3, 2), (5, 3, 3)] {
+        print(held { apart(a, b, by) })
+    }
+    let large: List<u64> = [18446744073709551615, 13835058055282163713, 13835058055282163712]
+    for b in large {
+        print(held { scaled(most, b) })
+    }
+    print(held { scaled([-2][0], 0) })
+    print(held { scaled([-1][0], 0) })
+    for (a, b) in [(200, 200), (3, -4), (3, -3), (0, 0)] {
+        print(held { small(u8(a), i16(b)) })
+    }
+    print(above(4, 2))
+    print(held { above(2, 4) > 0 })
+}

@@ -48,7 +48,7 @@ Every line of the report says three separate things: **when** the cost is paid (
 
 They combine: `copy of the buffer if shared, grows with data.count`.
 
-```kotlin dovy design
+```kotlin dovy
 fun append(record: Record) {
     var data = loadRecords()
     let backup = data
@@ -94,7 +94,7 @@ append (store.dovy:12)
 
 ### `@NoCopy`
 
-```kotlin dovy design
+```kotlin dovy
 @NoCopy
 fun normalize(samples: inout List<f32>, gain: f32) {
     for i in 0..<samples.count {
@@ -165,7 +165,7 @@ Nothing else finishes it: not `name?.close()`, not a `Result` that is matched or
 
 [11.6](11-concurrency.md#116-shared-class) already has this lint: "two calls on the same `shared class` instance where the result of the first decides the second". [32.1](32-facts.md#321-conditions) refuses for the same reason to treat `account.balance >= n` as a fact. This section makes the lint exact, so that both compilers report the same places, and extends it to the thread-safe collections. It stays a **warning**: the compiler does not know the meaning of the test, and some of these are intended.
 
-```kotlin dovy design
+```kotlin dovy
 shared class Account(pub(read) var balance: Int) {
     pub fun withdraw(n: Int) { balance -= n }
     pub fun withdrawIfCovered(n: Int): Bool {
@@ -247,7 +247,7 @@ A run is reproduced by its inputs and by the order of those operations, without 
 
 `dovy release` already compares a package's public API with its previous version tag and refuses a breaking change without the version that chapter 12 asks for, the major one, or the minor one before 1.0 ([26.1](26-evolution.md#261-what-is-versioned), [12](12-modules-and-packages.md)). That comparison is of signatures: a removed declaration or a changed signature is breaking, and this section leaves it as it is, types and nullability included. With chapter 32 a signature also carries conditions and contracts, and 11.6 already makes a function's summary part of the interface. `dovy check --compatibility TAG` prints the whole comparison without releasing anything, and this section says what counts for conditions, contracts, summaries and the annotations that check. A changed signature stays breaking; what the table adds is when a changed condition or contract is not.
 
-```kotlin dovy design
+```kotlin dovy
 // 1.4.0
 pub type Port = Int where it in 1..65535
 

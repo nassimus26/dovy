@@ -3974,6 +3974,47 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
     cx.scope.clear();
 }
 
+/// The `requires` and `ensures` written after a signature (32.6).
+/// `checked` is a function whose calls are checked: a top-level one, with
+/// a body and no annotation. `ret` is its result type, when written.
+fn contract_of(
+    cx: &mut Cx,
+    file: usize,
+    decl: &SyntaxNode,
+    checked: bool,
+    params: &[Param],
+    ret: Option<Ty>,
+) -> Vec<crate::contracts::Clause> {
+    let mut out = Vec::new();
+    let list = match cx.prelude_item("List") {
+        Some(Item::Adt(a)) => Some(a),
+        _ => None,
+    };
+    for node in decl.children().filter(|n| n.kind() == CONTRACT) {
+        let ensures = node.first_token().is_some_and(|t| t.kind() == ENSURES_KW);
+        if !checked {
+            let word = if ensures { "ensures" } else { "requires" };
+            cx.error(
+                file,
+                node.text_range(),
+                format!("`{word}` is checked for now only on a top-level function with a body and no annotation"),
+                Some("write `require(...)` in the body (32.16)".into()),
+            );
+            return Vec::new();
+        }
+        if ensures && let Some(p) = params.iter().find(|p| matches!(p.name.as_str(), "result" | "old")) {
+            let what = format!("a function with an `ensures` has no parameter named `{}`", p.name);
+            cx.error(file, node.text_range(), what, Some("give the parameter another name".into()));
+            return Vec::new();
+        }
+        match crate::contracts::read(&cx.hir, list, &node, params, ret) {
+            Ok(c) => out.push(c),
+            Err((range, message, help)) => cx.error(file, range, message, Some(help)),
+        }
+    }
+    out
+}
+
 pub(crate) fn fun_signature(
     cx: &mut Cx,
     file: usize,
@@ -4161,6 +4202,8 @@ pub(crate) fn fun_signature(
         }
         None => (Ty::Unit, RetState::Known),
     };
+    let written_ret = matches!(state, RetState::Known).then_some(ret);
+    let contract = contract_of(cx, file, decl, conditioned, &params, written_ret);
     // A C function is declared without a body (chapter 15.2).
     let foreign = crate::foreign::is_foreign_decl(decl);
     if body.is_none() && !body_optional && !foreign {
@@ -4174,6 +4217,9 @@ pub(crate) fn fun_signature(
     }
     if let Some(c) = ret_cond {
         cx.hir.ret_conds.insert(id, c);
+    }
+    if !contract.is_empty() {
+        cx.hir.contracts.insert(id, contract);
     }
     if foreign || modifiers(decl).iter().any(|t| t.kind() == UNSAFE_KW) {
         cx.hir.unsafe_funcs.insert(id);

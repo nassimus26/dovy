@@ -1,0 +1,17 @@
+[8, 15, 16]
+15
+2
+10
+high
+n
+low
+2
+3
+no failure
+`half` requires `x > 0`: x is 0
+one more
+`window` requires `0 <= from and from <= to and to <= xs.count`: from is 3, to is 7, xs.count is 6
+from
+`window` requires `0 <= from and from <= to and to <= xs.count`: from is 5, to is 2, xs.count is 6
+low
+`clampTo` requires `low <= high`: low is 11, high is 10
