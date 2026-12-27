@@ -981,7 +981,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     }
     if !def.generics.is_empty() {
         for ((_, u), o) in list.iter().zip(&others) {
-            for (by, _) in o.iter().filter(|(_, o)| o.as_ref().is_some_and(|(_, m)| !m.states.is_empty())) {
+            if let Some((by, _)) = o.iter().find(|(_, o)| o.as_ref().is_some_and(|(_, m)| !m.states.is_empty())) {
                 let (name, by) = (ann_name(cx, u.ann), by.rsplit('.').next().unwrap_or(by));
                 cx.error(
                     u.span.file,
