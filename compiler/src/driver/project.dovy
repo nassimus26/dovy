@@ -79,8 +79,12 @@ pub class BuildUnit(pub name: String) {
     // `[profile.dev] deps = "release"`: dev builds optimize the
     // dependencies and the standard library.
     pub var releaseDeps: Bool = false
+    // `[profile] flight-recorder`, packed as `Manifest.recorder` says.
+    pub var recorder: Int = 0
     // `[target.NAME] runner` of the manifest (19.12).
     pub var runners: List<(String, List<String>)> = []
+    // `[test.recursive-comparison]` of the manifest (19.3).
+    pub var compared: String = ""
     pub var graph: Graph? = null
     // The `.sql` files of `migrations/`, sorted by name, as
     // `sql.Database.migrate` applies them: names (`migrations/001.sql`)
@@ -414,9 +418,11 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.graph = graph
     unit.releaseDeps = top.releaseDeps
     unit.runners = top.runners
+    unit.compared = top.compared
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
     unit.runtime = top.runtime ?? ""
+    unit.recorder = top.recorder
     runsOnTarget(graph)?
     unit.switches = switchesOf(root, top.injectProfile, how.profile)?
     loadMigrations(unit)?

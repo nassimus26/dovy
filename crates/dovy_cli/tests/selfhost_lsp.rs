@@ -645,6 +645,124 @@ fun main() {
 }
 "#;
 
+/// A project whose own annotation has the name of a standard one, `@Cold`.
+const MARKS: &str = r#"/// Counts the calls, up to `level`.
+pub annotation Cold(level: Int = 1)
+    on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+pub annotation Chilly = [Cold(3)]
+"#;
+
+const SHADOWING: &str = r#"import marks.{Cold, Chilly}
+
+@Cold(2)
+fun ice(): Int = 1
+
+@Chilly
+fun snow(): Int = 2
+
+@Inline
+fun rain(): Int = 3
+
+fun main() {
+    print(ice() + snow() + rain())
+}
+"#;
+
+const SHADOWING_TEST: &str = r#"import marks.{Cold}
+
+test "without it" {
+    disabling(Cold) {
+        assert ice() == 1
+    }
+}
+"#;
+
+/// Annotations that write members, a nested type and a declaration.
+const WRITING: &str = r#"annotation Fluent on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.addNestedType(quote {
+            pub class Steps {
+                pub var taken: Int = 0
+            }
+        })
+        target.addStaticMethod(quote { fun steps(): Steps = Steps() })
+    }
+}
+
+annotation Table on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.addDeclaration(quote { fun rowOf${target.name}(x: ${target.name}): String = "row" })
+    }
+}
+
+annotation Stored = [Table, Fluent]
+
+annotation Marked on Type
+
+@Data
+@Table
+class User(pub name: String)
+
+@Stored
+value Note(pub text: String)
+
+@Marked
+@Data
+class Plain(pub n: Int)
+
+fun main() {
+    print(rowOfUser(User("a")))
+    print(rowOfNote(Note("n")))
+    print(Note.steps().taken)
+    print(Plain(1))
+}
+"#;
+
+#[test]
+fn an_annotation_shows_the_code_it_wrote() {
+    let (_dir, root) = project(WRITING);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "writing");
+    c.initialize(&root, json!({}));
+    c.open(&doc, WRITING);
+    c.diagnostics("diagnostics of the writing program", &doc);
+    for needle in ["Table\nclass User", "Data\n@Table", "Stored\nvalue", "Marked\n@Data", "User(pub", "Note(pub"] {
+        let place = json!({ "textDocument": { "uri": doc }, "position": at(WRITING, needle, 0, 1) });
+        c.request(&format!("hover at {needle:?}"), "textDocument/hover", place.clone());
+        c.request(&format!("generated code at {needle:?}"), "dovy/generatedCode", place);
+    }
+    c.finish();
+}
+
+#[test]
+fn an_annotation_is_followed_to_its_own_declaration() {
+    let (_dir, root) = project(SHADOWING);
+    std::fs::create_dir(root.join("src/marks")).unwrap();
+    std::fs::write(root.join("src/marks/marks.dovy"), MARKS).unwrap();
+    std::fs::write(root.join("src/main_test.dovy"), SHADOWING_TEST).unwrap();
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "shadowing");
+    c.initialize(&root, json!({}));
+    c.open(&doc, SHADOWING);
+    c.diagnostics("diagnostics of the shadowing program", &doc);
+    let mut place = json!({ "textDocument": { "uri": doc } });
+    for needle in ["Cold(2)", "Cold, Chilly", "Chilly\nfun", "Inline"] {
+        place["position"] = at(SHADOWING, needle, 0, 1);
+        c.request(&format!("hover of the annotation at {needle:?}"), "textDocument/hover", place.clone());
+        c.request(&format!("definition of the annotation at {needle:?}"), "textDocument/definition", place.clone());
+    }
+    place["position"] = at(SHADOWING, "Cold(2)", 0, 1);
+    place["newName"] = json!("Frozen");
+    c.request("rename of an annotation", "textDocument/rename", place.clone());
+    place["position"] = at(SHADOWING, "2)", 0, 0);
+    c.request("completion in an annotation's arguments", "textDocument/completion", place.clone());
+    c.request("colours of annotations", "textDocument/semanticTokens/full", place);
+    c.finish();
+}
+
 #[test]
 fn a_function_shows_the_annotations_that_wrap_it() {
     let (_dir, root) = project(WRAPPED);

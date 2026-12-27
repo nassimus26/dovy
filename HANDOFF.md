@@ -713,6 +713,20 @@ that compares their dumps.
      server waited for idle kept-alive connections, which the S3 client
      keeps. `Listening.close()` now closes idle connections and `serve`
      returns Ok (main 659047f, `run/server_close_idle.dovy`).
+   27 Dec, paused by the owner at 10:20, nothing left unpushed. Main's full
+   run 52077150087 (722505c3, the first with all of these fixes) was still
+   going; what to read in it:
+   - windows-x64 had been stopped at its 350 minutes. On a runner (`CI`
+     set) the interpreter's suite now runs three programs at once and the
+     incremental check one per processor. Whether windows-x64 now fits is
+     not confirmed.
+   - macos-arm64 was cancelled there after 15 minutes without a runner:
+     run that job again alone once the run has ended.
+   - `rust-cache` in ci.yml is shared between Ubuntu versions: a probe on
+     ubuntu-22.04 must go without it, or aws-lc does not link.
+   - Rehearse release.yml's Linux steps on ubuntu-22.04, which it uses,
+     not on ubuntu-latest: its clang is 14, and `dovy-monitor` needs 15
+     (installed since 05842093).
    Fixed on 15 Dec:
    - `os.run` no longer ends the program with SIGPIPE on macOS when the
      child stops reading its input (`F_SETNOSIGPIPE` on the pipe). EPIPE
@@ -3000,9 +3014,10 @@ that compares their dumps.
    `packages/`, and `[modules]` of `dovy.toml` (`module_refusal` in
    crates/dovy_hir/src/packages.rs, `moduleRefusal` in
    compiler/src/hir/packages.dovy). Tests: `cargo test -p dovy_cli --test
-   build -- modules_import the_service_packages`. `batch` and
-   `outbox` were tried by hand on PostgreSQL 17 and MySQL 8.4 (no test in
-   the repository does it). The gateway streams, keeps connections
+   build -- modules_import the_service_packages`. `batch`,
+   `outbox` and `kv` run on real servers in `cargo test -p dovy_cli --test
+   models_sql`, when `DOVY_POSTGRES_URL` and `DOVY_MYSQL_URL` name them
+   (CI names none). The gateway streams, keeps connections
    (`http.Pool`, std/http/pool.dovy) and carries WebSockets
    (`http.tunnel`). Left: HTTP/2 to the services; two processes fighting
    over one batch run, tried only in one process; publishing the packages
@@ -3814,7 +3829,10 @@ that compares their dumps.
      Test `cargo test -p dovy_cli --test monitor`.
    - `profile wall` is the tool's own (it asks `stacks` again and again);
      `waits` also records `carrier` (ready to running) and `holder`.
-   - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
+   - `[profile] flight-recorder` (27 Dec) is packed by both manifests
+    (`Manifest.recorder`), carried in the last header word of every trace
+    table and read by `trace::recorder()`; it is in dovyc's cache keys.
+  - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
      takes a `shared` lock again at once starves the one that waits (no
      hand-over after a time).
    - The scheduler's ticker wakes the sleepers of a carrier whose fiber
@@ -3843,7 +3861,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 94% on 27 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. When
@@ -3857,7 +3875,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 82% on 27 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 88% on 27 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3886,6 +3904,10 @@ that compares their dumps.
    `if __annotationSwapped(...)` around the levels they name, and the
    choice is a context key of the prelude (`__annotationSwaps`). Test:
    the projects of `tests/swaps/`, run by `selfhost_test`.
+   Annotations in the editor: the checker keeps where each name is written
+   and what it means (`Hir.annotation_names` / `Program.annotationNames`,
+   filled by `named_at` / `namedAt`); a new place that reads an
+   annotation's name must call it.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`
@@ -5114,8 +5136,17 @@ compiles and is always null (`is` likewise).
       `__saturate_T`; `run/integer_wrapping`.
     - Dovy-DB's `alter table ... add column`: `Column.missing` is what the
       rows written before the column read (`Catalog.addColumns`,
-      `Session.addColumns`). Left: `drop column` and changing a column's
-      type (0A000), which the `-- down` part of a migration needs.
+      `Session.addColumns`). `drop column`, which the `-- down` part of a
+      migration needs, and `alter column ... type` are done since 27 Dec:
+      `db/sql/src/reshape.dovy` (`Session.changeColumns`) writes the rows
+      again through `Catalog.reshape`, which keeps the row ids, so the
+      indexes and keys on the other columns stay as they are. Left:
+      `cascade`, types of extensions, and tables that keep their history or
+      feed a replication (0A000).
+    - Dovy-DB's updatable views (27 Dec): `db/sql/src/updatable.dovy`,
+      `Session.throughViews` turns a write on a view into one on its table,
+      `with check option` is the first letter of the view's definition
+      (`v`, `c` cascaded, `l` local; `m` is a materialized view).
     - The spec no longer promises a lint on star imports: the guide, the
       databases and the examples use them (`import ui.*`, `import dovydb.*`),
       so it would warn on what the documentation teaches.

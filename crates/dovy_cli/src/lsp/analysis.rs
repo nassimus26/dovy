@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use dovy_hir::{AdtId, AdtKind, Body, ExprKind, FuncId, FuncKind, Hir, LocalId, PatKind, TraitId, Ty};
+use dovy_hir::{AdtId, AdtKind, AnnId, Body, ExprKind, FuncId, FuncKind, Hir, LocalId, PatKind, TraitId, Ty};
 use dovy_syntax::SyntaxKind::{self, *};
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, TextRange, TextSize};
 
@@ -38,6 +38,7 @@ pub enum Target {
     Variant(AdtId, usize),
     Adt(AdtId),
     Trait(TraitId),
+    Annotation(AnnId),
 }
 
 /// A name in the source and what it refers to.
@@ -196,6 +197,10 @@ impl Analysis {
             Target::Trait(t) => {
                 let (f, i) = (*self.trait_decls.get(t.0 as usize)?)?;
                 Some((f, self.decls[f][i].name_range))
+            }
+            Target::Annotation(a) => {
+                let span = self.hir.annotation_defs.get(a.0 as usize)?.span;
+                (span.file < self.files.len()).then_some((span.file, span.range))
             }
             Target::Field(a, index) => {
                 let def = self.hir.adts.get(a.0 as usize)?;
@@ -372,6 +377,24 @@ impl Analysis {
                 occs.push(Occ { file: f, range: self.decls[f][i].name_range, target, def: true });
             }
         }
+        // Annotations, by the declaration the checker found: one of the
+        // program's or of a package may have the name of a standard one.
+        let mut imported: HashMap<&str, Vec<Target>> = HashMap::new();
+        for (i, def) in self.hir.annotation_defs.iter().enumerate() {
+            let Some(f) = self.files.get(def.span.file) else { continue };
+            let target = Target::Annotation(AnnId(i as u32));
+            if f.user {
+                occs.push(Occ { file: def.span.file, range: def.span.range, target, def: true });
+            }
+            if !def.builtin {
+                imported.entry(&def.name).or_default().push(target);
+            }
+        }
+        for (span, ann) in &self.hir.annotation_names {
+            if self.files.get(span.file).is_some_and(|f| f.user) {
+                occs.push(Occ { file: span.file, range: span.range, target: Target::Annotation(*ann), def: false });
+            }
+        }
         // Names the checker leaves no trace of (types in annotations, the
         // type before a variant or a static member): read by name.
         let mut by_name: HashMap<&str, Vec<Target>> = HashMap::new();
@@ -399,7 +422,11 @@ impl Analysis {
                 if mine.get(at).is_some_and(|o| o.range == r) {
                     continue;
                 }
-                if let Some([target]) = by_name.get(t.text()).map(Vec::as_slice) {
+                let mut named = by_name.get(t.text());
+                if named.is_none() && t.parent_ancestors().any(|n| n.kind() == IMPORT) {
+                    named = imported.get(t.text());
+                }
+                if let Some([target]) = named.map(Vec::as_slice) {
                     extra.push(Occ { file: fi, range: r, target: *target, def: false });
                 }
             }
@@ -455,7 +482,7 @@ impl Analysis {
     /// ends there (the cursor just after a name).
     /// The type declared around `offset`, the annotation under it if any,
     /// and the code the compiler wrote for that type (chapter 18.5).
-    pub fn generated_at(&self, file: usize, offset: usize) -> Option<(AdtId, Option<TextRange>, Vec<&str>)> {
+    pub fn generated_at(&self, file: usize, offset: usize) -> Option<(AdtId, Option<TextRange>, Vec<String>)> {
         let root = self.files[file].parse.syntax();
         let at = TextSize::from(offset as u32);
         if at > root.text_range().end() {
@@ -466,9 +493,67 @@ impl Analysis {
         let decl = token.parent_ancestors().find(|n| matches!(n.kind(), VALUE_DECL | CLASS_DECL | ENUM_DECL))?;
         let name = decl.children().find(|n| n.kind() == NAME)?;
         let Target::Adt(adt) = self.occ_at(file, name.text_range().start().into())?.target else { return None };
-        let code: Vec<&str> = self.hir.generated.iter().filter(|(a, _)| *a == adt).map(|(_, t)| t.as_str()).collect();
         let annotation = annotation.filter(|n| n.parent().as_ref() == Some(&decl)).map(|n| n.text_range());
-        Some((adt, annotation, code))
+        // On an annotation, only what that one wrote.
+        let by = annotation.and_then(|r| self.makers(file, r));
+        let code = self.pieces(adt).into_iter().filter(|(ann, _)| match &by {
+            None => true,
+            Some(None) => ann.is_none(),
+            Some(Some(names)) => ann.is_some_and(|a| names.contains(&a)),
+        });
+        Some((adt, annotation, code.map(|(_, text)| text).collect()))
+    }
+
+    /// The code written for a type, each piece with the annotation of the
+    /// program that wrote it (13.9), or none for the compiler's own.
+    fn pieces(&self, adt: AdtId) -> Vec<(Option<&str>, String)> {
+        let mut out: Vec<(Option<&str>, String)> = Vec::new();
+        for (_, text) in self.hir.generated.iter().filter(|(a, _)| *a == adt) {
+            out.push(match self.hir.quoted.iter().find(|(a, _, _, t)| *a == adt && t == text) {
+                Some((_, ann, true, _)) => (Some(ann), format!("static {text}")),
+                Some((_, ann, false, _)) => (Some(ann), text.clone()),
+                None => (None, text.clone()),
+            });
+        }
+        // The types and the declarations written beside it.
+        if let Some((file, _)) = self.adt_decls[adt.0 as usize] {
+            let name = short(&self.hir.adt(adt).name);
+            let beside = self.hir.declared.iter().filter(|(f, _, _, on)| *f == file && on == name);
+            out.extend(beside.map(|(_, ann, code, _)| (Some(ann.as_str()), code.clone())));
+        }
+        out
+    }
+
+    /// The annotations that write code where the one at `range` is used:
+    /// itself and those it is composed of. `Some(None)` for a standard one,
+    /// whose code is the compiler's.
+    fn makers(&self, file: usize, range: TextRange) -> Option<Option<Vec<&str>>> {
+        let inside = |file: usize, range: TextRange| {
+            let names = self.hir.annotation_names.iter();
+            names
+                .filter(move |(s, _)| s.file == file && range.contains_range(s.range))
+                .map(|(s, a)| (s.range.start(), *a))
+        };
+        let (_, used) = inside(file, range).min_by_key(|(at, _)| *at)?;
+        if self.hir.annotation_defs[used.0 as usize].builtin {
+            return Some(None);
+        }
+        let mut all = vec![used];
+        let mut next = 0;
+        while let Some(a) = all.get(next).copied() {
+            next += 1;
+            let span = self.hir.annotation_defs[a.0 as usize].span;
+            let Some(f) = self.files.get(span.file) else { continue };
+            let name = f.parse.syntax().covering_element(span.range);
+            let Some(decl) = name.ancestors().find(|n| n.kind() == ANNOTATION_DECL) else { continue };
+            let Some(list) = decl.children().find(|n| n.kind() == LIST_EXPR) else { continue };
+            for (_, part) in inside(span.file, list.text_range()) {
+                if !all.contains(&part) {
+                    all.push(part);
+                }
+            }
+        }
+        Some(Some(all.iter().map(|a| self.hir.annotation_defs[a.0 as usize].name.as_str()).collect()))
     }
 
     pub fn occ_at(&self, file: usize, offset: usize) -> Option<&Occ> {
@@ -589,7 +674,36 @@ impl Analysis {
                 let def = hir.trait_def(t);
                 format!("trait {}{}", short(&def.name), self.generics(&def.generics))
             }
+            Target::Annotation(a) => self.annotation_text(a),
         }
+    }
+
+    /// Says that an annotation has the name of a standard one, whose place
+    /// it takes in the files that import it (13.6).
+    pub fn stands_for(&self, target: Target) -> Option<String> {
+        let Target::Annotation(a) = target else { return None };
+        let def = &self.hir.annotation_defs[a.0 as usize];
+        let standard = |d: &dovy_hir::AnnotationDef| d.builtin || self.hir.std_files.contains(&d.span.file);
+        let shadows = !standard(def) && self.hir.annotation_defs.iter().any(|d| d.name == def.name && standard(d));
+        shadows.then(|| format!("In place of the standard `@{}`.", def.name))
+    }
+
+    /// An annotation as its declaration writes it, on one line and without
+    /// its body.
+    fn annotation_text(&self, a: AnnId) -> String {
+        let def = &self.hir.annotation_defs[a.0 as usize];
+        let short = format!("annotation {}", def.name);
+        let Some(f) = self.files.get(def.span.file) else { return short };
+        let root = f.parse.syntax();
+        if def.span.range.end() > root.text_range().end() {
+            return short;
+        }
+        let decl = root.covering_element(def.span.range).ancestors().find(|n| n.kind() == ANNOTATION_DECL);
+        let Some(decl) = decl else { return short };
+        let end =
+            decl.children().find(|n| n.kind() == BODY).map_or(decl.text_range().end(), |b| b.text_range().start());
+        let rest = self.text(def.span.file, TextRange::new(def.span.range.start(), end));
+        format!("annotation {}", rest.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
     fn generics(&self, params: &[dovy_hir::ParamId]) -> String {
@@ -664,6 +778,7 @@ impl Analysis {
                     | CONST_DECL
                     | LET_DECL
                     | TYPE_ALIAS
+                    | ANNOTATION_DECL
             )
         })?;
         let mut lines = Vec::new();
@@ -1115,6 +1230,7 @@ impl Analysis {
                 AdtKind::Enum => ENUM,
             },
             Target::Trait(_) => INTERFACE,
+            Target::Annotation(_) => TYPE,
         }
     }
 }

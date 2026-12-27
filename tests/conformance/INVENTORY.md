@@ -201,7 +201,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 18.12 Bill of materials and provenance | none |
 | 19.1 Tests | none |
 | 19.2 Test access: every member, whatever its visibility | none |
-| 19.3 Assertions | run/assert_fails.dovy, run/assert_more.dovy, run/assert_packages.dovy, run/assert_that.dovy, run/assert_that_more.dovy, run/assert_values.dovy, errors/assert_message.dovy |
+| 19.3 Assertions | run/assert_allocations.dovy, run/assert_fails.dovy, run/assert_more.dovy, run/assert_packages.dovy, run/assert_that.dovy, run/assert_that_more.dovy, run/assert_values.dovy, errors/assert_message.dovy |
 | 19.4 Fallible tests | none |
 | 19.5 Parameterized and table tests | none |
 | 19.6 Fixtures, setup and cleanup | none |
@@ -212,7 +212,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 19.11 Benchmarks | none |
 | 19.12 Running tests | none |
 | 19.13 Migrated tests | none |
-| 19.14 Performance and profiling tests | run/perf_measure.dovy |
+| 19.14 Performance and profiling tests | run/assert_allocations.dovy, run/perf_measure.dovy |
 | 20.1 Debug information | none |
 | 20.2 The debugger | none |
 | 20.3 Fibers in the debugger | none |

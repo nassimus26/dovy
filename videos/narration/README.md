@@ -368,3 +368,69 @@ without saying that Dovy gives both. `scenes/answer.swift` and `scenes/make_answ
   after; the whole plays 1.0697 times faster: 599.7 s. `Dovy-Presentation.1x.srt` already holds the slowed opening.
   The owner then found "and many others" rushed: the audience line is voiced in two parts, the last at speed 0.88
   after 0.28 s; the clip is 404 frames, the file 641.07 s before the opening is slowed, played 1.0703 times faster.
+
+## "Power, clarity or speed? Dovy refuses to choose." (27 December 2026)
+
+The slogan changed (the owner: Dovy "is not just about readability"), and the opening of both videos follows it.
+
+- The two opening slides are drawn by `scenes/opening.swift` and voiced by `scenes/make_opening.py`:
+  "Power and speed, but at what cost?" over Rust code, then "Or clarity, with nothing given up?" over the same
+  function in Dovy with "No lifetimes. No borrow checker." under it. The owner asked for Rust that is harder to read,
+  that shows "the constraints taken into consideration when a developer codes, mainly borrowing", with comments that
+  can be read, and for a more readable Dovy version: the Rust names the owner, the one `&mut`, the borrow, the
+  lifetime `'a` and the move to the caller in bright comments; the Dovy is two lines. Both compile and print the same
+  result. `opening a plate_clean.png outDir 195 30 0 fonts`, `opening m plate_mob.png outDir 180 30 0 fonts`; clips
+  of 6.5 s and 6.0 s with the voices at 0.35 and 3.2.
+- The answer scene (`scenes/answer.swift`, `scenes/make_answer.py`): "Meet Dovy. Power, clarity, or speed? It refuses
+  to choose. Simple to write and easy to read, with the full power of a systems language, and the speed of C." The
+  owner: say simple to write as well as easy to read, and powerful, because "when people hear easy they think less
+  powerful". Mobile: "Power, clarity, or speed? Dovy refuses to choose. Simple to write, easy to read, and fully
+  powerful. First in our benchmark, ahead of C, Rust, and Python." Clips of 17.6 s (528 frames) and 11.5 s (345).
+- Cut in with `cutin.py outD15.mp4 outD16.mp4 0-19.966667 clipO clipQ4` and `cutin.py outM11.mp4 outM12.mp4 0-13.1
+  clipOM clipQM2` (`cutin.py` now takes a cut at 0). The opening is voiced at the pace of the rest, so it is no longer
+  slowed by 0.89. Desktop: 645.2 s at normal speed, played 1.0757 times faster. Mobile: 295.9 s.
+- In zsh write `${K}[a]` in a filter graph: `$K[a]` is read as an array subscript and the audio label disappears.
+
+### The same day, third form: the first 30 seconds as one piece
+
+The owner refused the cut above: "the beginning is too fast", "you tried to compress many things in a super short
+time", the dilemma was heard twice (the slides asked it and the answer asked it again), the mobile video had no
+"Meet Dovy", and "the first 30 sec are the most important". What replaced it, and is the current state:
+
+- `opening.swift` draws three slides in 16.8 s (504 frames), voices from `make_opening.py` at 0.5, 2.6, 5.1 and 12.1:
+  the slogan ("Power, clarity, or speed?" / "Dovy refuses to choose.", 4.6 s), the Rust slide ("In Rust, power and
+  speed come at a cost.", 7 s: typed in 3.4 s, held 3 s), the Dovy slide ("In Dovy, the same function takes two
+  lines.", then "No lifetimes. No borrow checker.").
+- `answer.swift` / `make_answer.py`: "Meet Dovy." then what Dovy is, in both formats; it neither asks nor answers the
+  question again. Desktop 14.6 s (438 frames), mobile 9.9 s (297 frames), voice at 0.6.
+- `cutin.py outD15.mp4 outD16.mp4 0-19.966667 clipO clipQ4` gives 652.5 s, played 1.0879 times faster (599.77 s);
+  `cutin.py outM11.mp4 outM12.mp4 0-13.1 clipOM clipQM2` gives 305.1 s. The figures in the section above (factor
+  1.0757, 645.2 s, 295.9 s, the two-slide opening and its lines) are superseded.
+- A comment placed inside the `lines` dictionary of `make_opening.py` before its comma broke the script once and left
+  slides saying "price" over a voice saying "cost": after changing a line, check the transcript against the captions.
+
+### The same day, after the owner's review of the third form
+
+- "After the come at cost there's a long pause... just reduce it": the Rust slide lasts 4.5 s (typed in 2.6 s), the
+  opening 14.3 s (429 frames); voices at 0.5, 2.6, 5.1 and 9.4. No spoken line was added.
+- The viewer "would think that Rust is putting those constraints for a good reason": the Dovy slide says the safety
+  stays. Voice: "In Dovy, the same function takes two lines, and stays fast and memory-safe." On screen:
+  "No lifetimes. No borrow checker. No GC." then "Still fast and memory-safe." (the owner's wordings; the README
+  states memory safety by default with no garbage collector).
+- The mobile benchmark card's link sat on the card's edge: rows 56 apart, small print 32 apart.
+- Desktop 650.0 s played 1.0837 times faster (599.8 s); mobile 302.6 s.
+- Cartocrypt is one scene (desktop only; the mobile video has none): `scenes/cartocrypt.swift` and
+  `make_cartocrypt.py`, 9.6 s (288 frames, voice at 0.6) over a still of the first of the three old scenes
+  (`outD15.mp4` at 594.0 s), cut in with `cutin.py outD15.mp4 outD15c.mp4 588.366667-608.2 clipCC.mp4` before the
+  opening is cut into `outD15c.mp4`. The owner asked for the stack to be named and listed a UI: Cartocrypt's pages are
+  HTML and JavaScript served by its Dovy program, so the fourth chip is "Dashboard server". Desktop 639.77 s, played
+  1.0667 times faster.
+- The safety scene's Dovy half (`safe-b`, desktop) says "A null value, a data race, or a value read before it is set:
+  all of them are stopped by the compiler." (the owner found the list of three badly spoken). The scene keeps its
+  780 frames and its voice at 0.5; `memsafe.swift` is retimed to the new voice. Cut in with
+  `cutin.py outD15c.mp4 outD15d.mp4 53.633333-79.633333 clipSB.mp4`, then the opening into `outD15d.mp4`.
+- While `/private/tmp/claude-501/dovy-gpu-busy` exists, run encodes with `nice -n 15` and `-threads 4`, one at a time.
+- The pages reference the videos as `videos/presentation.mp4?v=DATE`: the host lets browsers cache a video for an hour,
+  and a file replaced under the same address stalled for the owner at 1:08 (cached pieces of the old file mixed with
+  the new one). Change the `?v=` in `site/index.html`, `site/dovy-vs-php.html` and `site/why-dovy.html` whenever a
+  video is replaced.
