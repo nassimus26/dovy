@@ -194,7 +194,7 @@ impl BodyCk<'_> {
                     // An `inout` parameter begins with what its place holds.
                     if !kept.contains(&local) {
                         let read = self.copied_place(at);
-                        let read = if n.count { self.member_of(read, "count", range, range) } else { read };
+                        let read = if n.count { self.count_member(read, range) } else { read };
                         stmts.push(Stmt::Let { local, init: Some(read) });
                         kept.push(local);
                     }
@@ -397,10 +397,16 @@ impl BodyCk<'_> {
         name.rsplit('.').next().unwrap_or(name).to_string()
     }
 
+    /// The count of the collection `read`, or the `byteCount` of a string.
+    fn count_member(&mut self, read: ExprId, range: TextRange) -> ExprId {
+        let member = if self.ty(read) == Ty::Str { "byteCount" } else { "count" };
+        self.member_of(read, member, range, range)
+    }
+
     fn read_named(&mut self, (local, count, part): Read, range: TextRange) -> ExprId {
         let ty = self.body.locals[local.0 as usize].ty;
         let read = self.alloc(ExprKind::Local(local), ty, range);
-        let read = if count { self.member_of(read, "count", range, range) } else { read };
+        let read = if count { self.count_member(read, range) } else { read };
         let Some((op, by)) = part else { return read };
         let ty = if count { Ty::INT } else { ty };
         let by = self.alloc(ExprKind::Lit(Lit::Int(by.into())), ty, range);
@@ -420,6 +426,11 @@ impl BodyCk<'_> {
                 self.alloc(ExprKind::Unary(crate::UnOp::Not, a), Ty::Bool, range)
             }
             Said::Compare(op, a, b) => self.compare(*op, a, b, reads, range),
+            Said::Bound(op, at, x) => {
+                let read = self.read_named(reads[*at], range);
+                let x = self.alloc(ExprKind::Lit(Lit::Float(*x)), self.ty(read), range);
+                self.alloc(ExprKind::Binary(*op, read, x), Ty::Bool, range)
+            }
         }
     }
 

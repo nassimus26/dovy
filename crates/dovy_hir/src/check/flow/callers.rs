@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use dovy_syntax::TextRange;
 
-use super::{Facts, Flow, Form, Key, Linear, said_with};
+use super::{Facts, Flow, Form, Key, Linear};
 use crate::check::contract::has_clause;
+use crate::check::known::said_with;
 use crate::collect::Cx;
 use crate::{Builtin, ExprId, ExprKind, FuncId, Hir, Span, facts_report};
 
@@ -23,7 +24,8 @@ use crate::{Builtin, ExprId, ExprKind, FuncId, Hir, Span, facts_report};
 const MOST_ASKED: usize = 16;
 
 /// A check that is left out where every call proves `goal`, in which the
-/// place `i` is the parameter `i`.
+/// place `i` is the parameter `i`, and for the rank from below of a float
+/// (`measured.rs`) as many more as there are parameters.
 struct Open {
     func: FuncId,
     check: ExprId,
@@ -107,8 +109,13 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
     for o in open.iter().filter(|o| !kept.contains(&o.func)) {
         let calls = &calls[&o.func];
         let proves = |c: &Call| {
-            let given = |p: &usize| c.args.get(*p).is_some_and(|a| a.is_some());
-            let each: Vec<Linear> = c.args.iter().map(|a| a.clone().unwrap_or_default()).collect();
+            let n = c.args.len();
+            let given = |p: &usize| *p < 2 * n && c.args[p % n].is_some();
+            let mut each: Vec<Linear> = c.args.iter().map(|a| a.clone().unwrap_or_default()).collect();
+            each.extend_from_within(..);
+            for low in &mut each[n..] {
+                *low = Flow::low(low);
+            }
             o.goal.places().iter().all(given) && said_with(&o.goal, &each).is_some_and(|g| c.facts.prove(&g).proved)
         };
         if !calls.iter().all(proves) {
@@ -147,6 +154,9 @@ impl Flow<'_, '_> {
         let locals = &self.ck.body.locals;
         let given = |p: usize| match self.places[p].key {
             Key::Local(l) | Key::Count(l) if !locals[l.0 as usize].mutable => params.iter().position(|q| *q == l),
+            Key::Low(l, ref path) if path.is_empty() && !locals[l.0 as usize].mutable => {
+                params.iter().position(|q| *q == l).map(|i| params.len() + i)
+            }
             _ => None,
         };
         let each: Vec<Linear> =
