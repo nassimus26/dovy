@@ -99,7 +99,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.5 Cycles | run/c_structs.dovy, run/http2_limits.dovy, errors/c_structs.dovy |
 | 10.6 Lifetime of resources | none |
 | 10.7 Safety guarantees | run/memory_safety.dovy, errors/memory_safety.dovy |
-| 10.8 `unsafe` | run/c_calls.dovy, run/simd_pointer.dovy, errors/c_calls.dovy, errors/memory_safety.dovy |
+| 10.8 `unsafe` | run/c_calls.dovy, run/simd_pointer.dovy, errors/c_calls.dovy, errors/memory_safety.dovy, errors/unsafe_show.dovy |
 | 10.9 Controlling layout | run/c_enums.dovy, errors/enum_backing.dovy |
 | 10.10 Allocation | run/memory_budget.dovy |
 | 10.11 Why safe code is memory safe without a borrow checker | run/memory_safety.dovy |
@@ -155,7 +155,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 15.3 Python | none |
 | 15.4 Rust | none |
 | 15.5 Java | run/javalib_wire.dovy |
-| 15.6 C++ | run/cpp_callbacks.dovy, run/cpp_import.dovy, run/cpp_more.dovy, run/cpp_results.dovy, run/cpp_types.dovy, errors/cpp_callbacks.dovy, errors/cpp_import.dovy, errors/cpp_more.dovy, errors/cpp_results.dovy, errors/cpp_types.dovy |
+| 15.6 C++ | run/cpp_callbacks.dovy, run/cpp_import.dovy, run/cpp_more.dovy, run/cpp_results.dovy, run/cpp_types.dovy, errors/cpp_callbacks.dovy, errors/cpp_import.dovy, errors/cpp_more.dovy, errors/cpp_operators.dovy, errors/cpp_results.dovy, errors/cpp_types.dovy |
 | 15.7 WebAssembly and JavaScript | none |
 | 15.8 Foreign calls and fibers | run/c_callback_lock.dovy, run/c_callbacks.dovy, run/c_calls.dovy |
 | 15.9 Safety at the boundary | run/c_callback_failure.dovy |

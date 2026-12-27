@@ -55,30 +55,44 @@ pub value GoError(pub text: String, pub type: String, pub value: GoValue?) : Err
     pub fun show(): String = text
 }
 
+/// The number of a Go handle. Only the bindings make one: from two numbers
+/// alike, safe code could make two objects for one Go value and use them
+/// from two fibers.
+pub(read) value GoHandle(pub id: Int) {
+    /// The handle numbered `id`, which nothing else owns.
+    pub unsafe static fun of(id: Int): GoHandle = GoHandle(id)
+}
+
 /// A Go value held by a handle (`runtime/cgo.Handle`): Go keeps it alive
 /// while Dovy holds it. The handle is released when the last reference
 /// goes away, or by `close()`. A binding's class for a Go type extends it,
 /// and any `GoValue` can be passed where Go expects an interface; Go
 /// checks its type then, and a wrong one fails the call.
 ///
-/// It is a `shared class` without `var` fields, so it takes no lock: Go
-/// values cross fibers, channels and `async` blocks as Go values cross
-/// goroutines, and Go's rules for the type apply (a type Go documents as
-/// unsafe for concurrent use must not be used from two fibers at once).
-pub open shared class GoValue(pub handle: Int) : Closeable {
+/// It stays on the fiber that has it, as an instance of a plain class does
+/// (chapter 11.5): Go checks nothing when two goroutines use one value at
+/// once, so the compiler refuses to let two fibers do it. A type that Go
+/// documents as safe for concurrent use is named in `[go] concurrent` of
+/// `dovy.toml`, and its class extends `SharedGoValue`. It is written
+/// `shared class` for its count alone, which fibers of Dovy's pool that Go
+/// calls may change; the compiler knows it by its name.
+pub open shared class GoValue(protected let handle: GoHandle) : Closeable {
     /// Releases the handle; releasing it again does nothing.
     pub fun close() {
-        let h = handle
+        let h = handle.id
         unsafe { dovygo_release(h) }
     }
 
+    // The handle's number, for the bindings.
+    internal fun number(): Int = handle.id
+
     /// The Go value as `fmt.Sprint` prints it: its `String()` when it has one.
-    pub open fun show(): String = showOf(handle)
+    pub open fun show(): String = unsafe { showOf(handle.id) }
 
     /// Its Go type, as `fmt.Sprintf("%T")` names it: `*strings.Builder`.
     pub get goType: String = unsafe {
         let s = slots(5)
-        let st = dovygo_type(handle, s)
+        let st = dovygo_type(handle.id, s)
         check(st, s)
         let t = takeString(s, 0)
         freeSlots(s)
@@ -87,12 +101,12 @@ pub open shared class GoValue(pub handle: Int) : Closeable {
 
     /// Whether both handles hold the same Go value (`==` in Go, for a
     /// comparable type).
-    pub fun same(other: GoValue): Bool = unsafe { dovygo_same(handle, other.handle) == 1 }
+    pub fun same(other: GoValue): Bool = unsafe { dovygo_same(handle.id, other.number()) == 1 }
 
     /// The value, if it is a Go string.
     pub fun asString(): String? = unsafe {
         let s = slots(5)
-        let st = dovygo_unbox(handle, 0, s)
+        let st = dovygo_unbox(handle.id, 0, s)
         check(st, s)
         let out: String? = if st == 1 { takeString(s, 0) } else { null }
         freeSlots(s)
@@ -102,7 +116,7 @@ pub open shared class GoValue(pub handle: Int) : Closeable {
     /// The value, if it is a Go integer that fits an `Int`.
     pub fun asInt(): Int? = unsafe {
         let s = slots(5)
-        let st = dovygo_unbox(handle, 1, s)
+        let st = dovygo_unbox(handle.id, 1, s)
         check(st, s)
         let out: Int? = if st == 1 { s.read() } else { null }
         freeSlots(s)
@@ -112,7 +126,7 @@ pub open shared class GoValue(pub handle: Int) : Closeable {
     /// The value, if it is a Go floating-point number.
     pub fun asFloat(): f64? = unsafe {
         let s = slots(5)
-        let st = dovygo_unbox(handle, 2, s)
+        let st = dovygo_unbox(handle.id, 2, s)
         check(st, s)
         let out: f64? = if st == 1 { s.cast<f64>().read() } else { null }
         freeSlots(s)
@@ -122,7 +136,7 @@ pub open shared class GoValue(pub handle: Int) : Closeable {
     /// The value, if it is a Go `bool`.
     pub fun asBool(): Bool? = unsafe {
         let s = slots(5)
-        let st = dovygo_unbox(handle, 3, s)
+        let st = dovygo_unbox(handle.id, 3, s)
         check(st, s)
         let out: Bool? = if st == 1 { s.read() != 0 } else { null }
         freeSlots(s)
@@ -132,12 +146,20 @@ pub open shared class GoValue(pub handle: Int) : Closeable {
     /// The value, if it is a Go `[]byte`.
     pub fun asBytes(): Bytes? = unsafe {
         let s = slots(5)
-        let st = dovygo_unbox(handle, 4, s)
+        let st = dovygo_unbox(handle.id, 4, s)
         check(st, s)
         let out: Bytes? = if st == 1 { takeBytes(s, 0) } else { null }
         freeSlots(s)
         out
     }
+}
+
+/// A Go value of a type that `[go] concurrent` names: Go documents it as
+/// safe for concurrent use, so any fiber may use it. Closing it while
+/// another fiber calls it is safe too: Go never gives a handle's number
+/// again, so the call gets the value, or fails because it is closed.
+pub open shared class SharedGoValue(handle: GoHandle) : GoValue(handle) {
+    override fun show(): String = unsafe { showOf(handle.id) }
 }
 
 /// An error to return to Go from a Dovy function Go calls (a Go `func`
@@ -146,32 +168,35 @@ pub open shared class GoValue(pub handle: Int) : Closeable {
 pub fun error(text: String): GoError = GoError(text, "", null)
 
 /// A Go `string`, to pass where Go takes an `any` or an interface.
-pub fun string(s: String): GoValue = unsafe { GoValue(dovygo_box_string(s.toC(), s.byteCount)) }
+pub fun string(s: String): GoValue = unsafe { GoValue(held(dovygo_box_string(s.toC(), s.byteCount))) }
 
 /// A Go `int`.
-pub fun int(v: Int): GoValue = unsafe { GoValue(dovygo_box_int(v)) }
+pub fun int(v: Int): GoValue = unsafe { GoValue(held(dovygo_box_int(v))) }
 
 /// A Go `float64`.
-pub fun float(v: f64): GoValue = unsafe { GoValue(dovygo_box_float(v)) }
+pub fun float(v: f64): GoValue = unsafe { GoValue(held(dovygo_box_float(v))) }
 
 /// A Go `bool`.
-pub fun bool(v: Bool): GoValue = unsafe { GoValue(dovygo_box_bool(v)) }
+pub fun bool(v: Bool): GoValue = unsafe { GoValue(held(dovygo_box_bool(v))) }
 
 /// A Go `[]byte`, a copy of `b`.
 pub fun bytes(b: Bytes): GoValue = unsafe {
     let p = bytesIn(b)
     let h = dovygo_box_bytes(p, b.count)
     freeBytes(p)
-    GoValue(h)
+    GoValue(held(h))
 }
 
 // ------------------------------------------------ used by the bindings
 
+// A handle Go gave, for the object that owns it.
+pub unsafe fun held(h: Int): GoHandle = unsafe { GoHandle.of(h) }
+
 // The handle of `v`, or 0 for null: Go's nil.
-pub fun handleOf(v: GoValue?): Int = if v == null { 0 } else { v.handle }
+pub unsafe fun handleOf(v: GoValue?): Int = if v == null { 0 } else { v.number() }
 
 // `fmt.Sprint` of the value behind `h`.
-pub fun showOf(h: Int): String = unsafe {
+pub unsafe fun showOf(h: Int): String = unsafe {
     let s = slots(5)
     let st = dovygo_show(h, s)
     check(st, s)
@@ -222,7 +247,7 @@ pub unsafe fun takeError(s: Ptr<i64>): GoError {
         let type = takeString(s, 2)
         let h = s.offset(4).read()
         freeSlots(s)
-        return GoError(text, type, if h == 0 { null } else { GoValue(h) })
+        return GoError(text, type, if h == 0 { null } else { GoValue(held(h)) })
     }
 }
 
@@ -401,7 +426,7 @@ pub unsafe fun putBytes(s: Ptr<i64>, i: Int, b: Bytes) {
 }
 
 // A new handle to the Go value of `v` (0 for null): Go takes it.
-pub fun handleFor(v: GoValue?): Int = if v == null { 0 } else { unsafe { dovygo_dup(v.handle) } }
+pub unsafe fun handleFor(v: GoValue?): Int = if v == null { 0 } else { unsafe { dovygo_dup(v.number()) } }
 
 // An `Err` returned to Go: its own error value when it came from Go,
 // else its text.

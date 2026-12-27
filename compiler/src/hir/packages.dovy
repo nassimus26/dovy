@@ -202,6 +202,9 @@ internal class Packages {
 
     internal fun pkgOf(file: Int): Int = filePkg[file]
 
+    // The full name of the package of `file`: `std.golang`.
+    internal fun nameOf(file: Int): String = names[filePkg[file]]
+
     // The typed wrapper of the class `name` of the Python module `file`
     // imports under `module`, when its stub declares it (15.3).
     internal fun pythonClass(file: Int, module: String, name: String): Item? {

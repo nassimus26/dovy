@@ -1368,7 +1368,12 @@ impl<'a> BodyCk<'a> {
         let found: Vec<(String, Ty, bool)> = captures
             .iter()
             .map(|c| &self.body.locals[c.0 as usize])
-            .filter(|l| l.boxed || !(trusted || self.cx.hir.shareable(l.ty)))
+            .filter(|l| {
+                l.boxed
+                    || !(trusted
+                        || self.cx.hir.shareable(l.ty)
+                        || crate::gohandles::moves(&self.cx.hir, self.cx.pkgs.name_of(self.file), l.ty))
+            })
             .map(|l| (l.name.clone(), l.ty, l.boxed))
             .collect();
         for (v, ty, boxed) in found {

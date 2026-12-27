@@ -745,6 +745,9 @@ fn hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
     }
 }
 
+const UNSAFE_SHOW: &str = "`show()` cannot be `unsafe`: `print` and text call it from safe code";
+const UNSAFE_SHOW_HELP: &str = "give the `unsafe` method another name";
+
 /// The generated `show()` of each type that does not write one.
 pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
     for &(id, file, at) in adts {
@@ -759,6 +762,12 @@ pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
             Some(Member::Method(f)) => {
                 let def = &cx.hir.funcs[f.0 as usize];
                 if def.params.is_empty() && def.ret == Ty::Str {
+                    // `print` and `"${x}"` call it, in safe code too.
+                    if cx.hir.unsafe_funcs.contains(&f) && matches!(def.kind, FuncKind::Method { adt, .. } if adt == id)
+                    {
+                        let span = def.span;
+                        cx.error(span.file, span.range, UNSAFE_SHOW.to_string(), Some(UNSAFE_SHOW_HELP.into()));
+                    }
                     cx.hir.show_methods.insert(id, f);
                 }
                 continue;
