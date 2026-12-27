@@ -129,6 +129,14 @@ pub(crate) fn read(node: &SyntaxNode) -> Result<(Subject, Set), TextRange> {
     Ok((subject.ok_or(node.text_range())?, set))
 }
 
+/// The same for a condition given as text, or `None` when this stage does
+/// not read it.
+pub fn written(text: &str) -> Option<(Subject, Set)> {
+    let tree = dovy_syntax::parse(&format!("type T = Int where {text}\n")).syntax();
+    let clause = tree.descendants().find(|n| n.kind() == WHERE_CLAUSE)?;
+    read(&clause.children().next()?).ok()
+}
+
 fn set_of(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<Set, TextRange> {
     let fail = Err(node.text_range());
     match node.kind() {

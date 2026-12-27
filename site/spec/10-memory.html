@@ -483,7 +483,7 @@ fun transfer(flag: Bool) {
 </details>
 <h2 id="1015-nocount-no-reference-counting-proved">10.15 <code>@NoCount</code>: no reference counting, proved</h2>
 <p><code>@NoCount</code> on a function asks the compiler to prove that it never changes a reference count, for the hottest loops. The error names the line that would.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">class Tree(pub let value: Int, pub let left: Tree?, pub let right: Tree?)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Tree(pub let value: Int, pub let left: Tree?, pub let right: Tree?)
 
 @NoCount
 fun sum(t: Tree?): Int {

@@ -13,6 +13,7 @@
 // the old one in a temporary directory. As crates/dovy_cli/src/compat.rs.
 
 import fs
+import hir.{NumSet, allNumbers, between, writtenCond}
 import os
 
 // The verdicts, the worst first.
@@ -285,6 +286,121 @@ fun ownerGone(path: String, of: Surface, from: Surface): Bool {
     return from.of(owner) != null and of.of(owner) == null
 }
 
+// A signature without the condition of a type.
+fun unconditioned(signature: String): String = annotationsOf(signature).1.split(" where ")[0]
+
+// The numbers the type a conditioned type is made of can hold, `it.count`
+// being one from 0 up: what a value of either version can be. Null for a
+// type whose numbers the surface does not say.
+fun heldBy(of: Surface, path: String, signature: String, depth: Int): NumSet? {
+    let parts = unconditioned(signature).split(" = ")
+    if parts.count < 2 {
+        return null
+    }
+    let base = parts[1]
+    let most = 1 << 62
+    if base == "Int" or base == "i64" {
+        return allNumbers()
+    }
+    if base == "u64" or base.startsWith("List <") {
+        return between(0, most)
+    }
+    for bits in [8, 16, 32] {
+        if base == "i$bits" {
+            return between(-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
+        }
+        if base == "u$bits" {
+            return between(0, (1 << bits) - 1)
+        }
+    }
+    // Another type of the package, with a condition of its own or not.
+    let cut = rsplitOnce(path, "/")
+    let name = "${if cut != null then "${cut.0}/" else ""}${base.split(" <")[0]}"
+    let first = of.of(name) ?? return null
+    if first.count != 1 or depth > 20 or not hasWord(first[0].signature, "type") {
+        return null
+    }
+    let all = heldBy(of, name, first[0].signature, depth + 1) ?? return null
+    if first[0].cond == "" {
+        return all
+    }
+    let own = writtenCond(first[0].cond) ?? return null
+    return all.intersect(own.1)
+}
+
+// The least value that `a` holds and `b` does not, or null.
+fun onlyIn(a: NumSet, b: NumSet, count: Bool): String? {
+    let left = a.intersect(b.complement())
+    if left.isEmpty() {
+        return null
+    }
+    let least = left.spans[0].lo
+    let n = if least == allNumbers().spans[0].lo then "-9223372036854775808" else "$least"
+    return if count then "a list whose `count` is $n" else n
+}
+
+// A type whose condition changed and nothing else, or null. Callers build
+// its values and read them, so both conditions must mean the same. Each is
+// a set of numbers, and the least one that only one of them holds is the
+// witness 33.5's search finds first.
+fun conditionChange(old: Surface, new: Surface, path: String, was: Decl, now: Decl): Change? {
+    let alias = hasWord(
+        was.signature,
+        "type",
+    ) and unconditioned(was.signature) == unconditioned(now.signature)
+    if not alias or annotationsOf(
+        was.signature,
+    ).0 != annotationsOf(now.signature).0 or was.cond == now.cond {
+        return null
+    }
+    if was.cond == "" {
+        return Change(
+            BREAKING,
+            path,
+            "now has a condition: `${now.cond}`",
+            "a caller may pass any value",
+        )
+    }
+    if now.cond == "" {
+        return Change(
+            BREAKING,
+            path,
+            "no longer has the condition `${was.cond}`",
+            "a caller that relied on it is no longer promised it",
+        )
+    }
+    let what = "the condition changed from `${was.cond}` to `${now.cond}`"
+    let unknown = Change(NOT_DECIDED, path, what, "whether the two mean the same is not decided")
+    let first = writtenCond(was.cond) ?? return unknown
+    let second = writtenCond(now.cond) ?? return unknown
+    let p = heldBy(old, path, was.signature, 0) ?? return unknown
+    let q = heldBy(new, path, now.signature, 0) ?? return unknown
+    if first.0 != second.0 {
+        return unknown
+    }
+    let before = first.1.intersect(p)
+    let after = second.1.intersect(q)
+    let lost = onlyIn(before, after, first.0)
+    if lost != null {
+        return Change(
+            BREAKING,
+            path,
+            what,
+            "a caller that passes $lost compiled and is now refused",
+        )
+    }
+    let gained = onlyIn(after, before, first.0)
+    if gained != null {
+        return Change(
+            BREAKING,
+            path,
+            what,
+            "a caller can now be given $gained, which the old condition refused",
+        )
+    }
+    return Change(COMPATIBLE, path, what, "the two hold the same values")
+}
+
 // The differences of the signatures.
 internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
     var out: List<Change> = []
@@ -307,7 +423,14 @@ internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
                 "`$was`${if now.count == 1 then " is now `${now[0].signature}`" else " is gone"}",
             )
             if to[k] < 0 {
-                out.add(changed)
+                let one = if to.count == 1 and now.count == 1 then conditionChange(
+                    old,
+                    new,
+                    path,
+                    old.decls[i][k],
+                    now[0],
+                ) else null
+                out.add(one ?? changed)
                 continue
             }
             let a = annotationsOf(was)

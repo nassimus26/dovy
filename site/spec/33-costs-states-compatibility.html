@@ -552,7 +552,7 @@ note         State.Lost: added
 compatible   half: added
 1 breaking change: the next version is 2.0.0
 compared: signatures, annotations, and which functions park or take a lock; not what they compute</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">// 1.4.0
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// 1.4.0
 pub type Port = Int where it in 1..65535</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">breaking     net/Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
              a caller that passes 1 compiled and is now refused</code></pre></div>
@@ -575,9 +575,9 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <p>Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.</p>
 </details></li>
 </ul>
-<p><strong>What is built.</strong> All of the above, in both compilers. The rows of the table on conditions, contracts and predicates are a design, and come with the contracts of <a href="32-facts.html">chapter 32</a>; so is the row of notes on what a function newly may do.</p>
-<p>An <code>extend</code> block that no longer implements a trait is not reported yet.</p>
-<p><strong>Conditions and contracts (a design).</strong> With chapter 32 a signature also carries conditions, and a changed one is not always breaking:</p>
+<p><strong>What is built.</strong> All of the above, in both compilers, and the condition of a <code>pub</code> type, for the conditions that <a href="32-facts.html#3216-what-is-built">32.16</a> reads today: comparisons of <code>it</code> or <code>it.count</code> with constants.</p>
+<p>The rows of the table on contracts and predicates are a design, and come with the contracts of <a href="32-facts.html">chapter 32</a>; so is the row of notes on what a function newly may do. An <code>extend</code> block that no longer implements a trait is not reported yet.</p>
+<p><strong>Conditions and contracts.</strong> With chapter 32 a signature also carries conditions, and a changed one is not always breaking:</p>
 <p><strong>The rule for a condition.</strong> Let <em>old</em> and <em>new</em> be the two conditions on the same thing. "<em>a</em> implies <em>b</em>" is decided by the procedure of <a href="32-facts.html#329-what-is-proved">32.9</a>, so every compiler gives the same answer, and it has three outcomes: proved, disproved, and not decided.</p>
 <p><strong>What is assumed.</strong></p>
 <p>An implication is asked under the <em>standing assumptions</em>, and a witness must meet them too, so that no value a legal caller could never produce decides anything: the conditions of the types of every place named, <code>count &gt;= 0</code> for every count, and the relations 32.6 gives between a place, its value on entry and the result.</p>

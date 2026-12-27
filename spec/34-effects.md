@@ -4,7 +4,7 @@
 
 An effect is something a call may do besides giving its result. Three matter enough to be proved absent: a call may **park** its fiber, **allocate** on Dovy's heap, or **fail**. [11.6](11-concurrency.md#116-shared-class) gives a mark for each, written on a function: `@NoSuspend`, `@NoAlloc`, `@NoFail`. This chapter lets the same three marks be written on a function type, and states one rule for all of them.
 
-```kotlin dovy design
+```kotlin dovy
 fun onSample(f: @NoSuspend @NoAlloc (f32) -> f32) {
     ...
 }
@@ -49,7 +49,7 @@ The rule is the same for the three effects. What an operation does by itself is 
 - **A mark can be dropped.** A value whose type has more marks is accepted where fewer are asked for, as a `shared` function is accepted where a plain one is.
 - **A mark is gained in one way**: a lambda, or the name of a function, written where a marked type is expected. It is then held to the mark as a marked function is. A plain function value never becomes marked, even when every function it could be is free of the effect; the program gives the marked type to the variable, field or parameter it comes from.
 
-```kotlin dovy design
+```kotlin dovy
 class Player(pub let mix: @NoAlloc @NoSuspend (f32) -> f32)
 
 let gain: @NoAlloc (f32) -> f32 = { it * 0.5 }   // proved here
@@ -65,7 +65,7 @@ let back: @NoAlloc (f32) -> f32 = plain          // error: expected `@NoAlloc (f
 
 A function without a mark needs nothing. Its summary says which of its parameters it may call, itself or by handing them on, and each call answers for the function value it gives:
 
-```kotlin dovy design
+```kotlin dovy
 fun twice(f: () -> Unit) {
     f()
     f()
@@ -83,7 +83,7 @@ So `map`, `filter`, `forEach` and the rest of the library serve marked and unmar
 
 A function **with** a mark makes a promise to every caller, whatever they give it. So a parameter it calls must have the mark in its type:
 
-```kotlin dovy design
+```kotlin dovy
 @NoSuspend
 fun twiceQuick(f: () -> Unit) {   // error: `twiceQuick` is `@NoSuspend`, but may park:
     f()                           //   twiceQuick → a call through `f`, whose type is not `@NoSuspend`

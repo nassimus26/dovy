@@ -2106,6 +2106,10 @@ pub fun twice(f: () -> Unit) {}
 
 pub enum State { Open, Closed }
 
+pub type Dozen = Int where it in 1..12
+
+pub type Pack = Int where it in 1..99
+
 pub trait Shape {
     fun area(): Int
 }
@@ -2143,6 +2147,8 @@ extend List<Int> {
         .replace("Closed }", "Closed, Lost }")
         .replace("fun area(): Int\n", "fun area(): Int\n    fun name(): String\n")
         .replace("get double: Int = n", "get double: Int? = n")
+        .replace("in 1..12", ">= 1 and it < 13")
+        .replace("in 1..99", "in 10..99")
         .replace("fun second()", "fun third()");
     write(&pkg, "src/shop.dovy", &v2);
     let (code, told) = both(&["check", "--compatibility", "shop/v1.4.0"]);
@@ -2150,6 +2156,8 @@ extend List<Int> {
     let want = "\
 breaking     Box.double: `pub get double : Int` is now `pub get double : Int ?`
 breaking     List<Int>.second: removed
+breaking     Pack: the condition changed from `it in 1..99` to `it in 10..99`
+             a caller that passes 1 compiled and is now refused
 breaking     Shape.name: added to a trait, with no body
              what implements the trait must now have it
 breaking     Stock: its lock is now taken while that of `Ledger` is held: Ledger.move holds Ledger and calls Stock.take
@@ -2164,11 +2172,13 @@ breaking     twice: now parks as `f` does
              a caller that holds a lock, or is marked `@NoSuspend`, stops compiling
 note         State.Lost: added
              a `match` that names every case, with no `else`, stops compiling
+compatible   Dozen: the condition changed from `it in 1..12` to `it >= 1 and it < 13`
+             the two hold the same values
 compatible   Ledger.move: added
 compatible   List<Int>.third: added
 compatible   price: is now `@NoFail`
              it promises that it never fails
-8 breaking changes: the next version is 2.0.0
+9 breaking changes: the next version is 2.0.0
 compared: signatures, annotations, and which functions park or take a lock; not what they compute
 ";
     assert_eq!(told, want);

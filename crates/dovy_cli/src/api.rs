@@ -24,6 +24,8 @@ pub struct Decl {
     /// Its file, relative to `src/`, and where its name starts in it.
     pub file: String,
     pub start: usize,
+    /// The condition of a type (32.2) as it is written, or nothing.
+    pub cond: String,
 }
 
 /// The surface of a package's source files, given as paths relative to
@@ -92,6 +94,13 @@ fn signature(n: &SyntaxNode) -> String {
     parts.join(" ")
 }
 
+/// What a type alias writes after `where`, on one line.
+fn condition(n: &SyntaxNode) -> String {
+    let clause = n.children().find(|c| n.kind() == SyntaxKind::TYPE_ALIAS && c.kind() == SyntaxKind::WHERE_CLAUSE);
+    let text = clause.and_then(|c| c.children().next()).map(|e| e.text().to_string()).unwrap_or_default();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The public declarations of `node`, the body of a declaration of kind
 /// `of` or a file.
 fn walk(node: &SyntaxNode, file: &str, prefix: &str, of: Option<&str>, out: &mut Surface) {
@@ -128,6 +137,7 @@ fn walk(node: &SyntaxNode, file: &str, prefix: &str, of: Option<&str>, out: &mut
             required: of == Some("TRAIT_DECL") && matches!(kind.as_str(), "FUN_DECL" | "PROPERTY") && bodiless,
             file: file.to_string(),
             start,
+            cond: condition(&c),
         });
         if let Some(body) = c.children().find(|b| kind_name(b) == "BODY") {
             walk(&body, file, &format!("{prefix}{name}."), Some(&kind), out);
@@ -282,6 +292,7 @@ pub let LIMIT: Int = 3
                     required: false,
                     file: String::new(),
                     start: 0,
+                    cond: String::new(),
                 });
             }
         }

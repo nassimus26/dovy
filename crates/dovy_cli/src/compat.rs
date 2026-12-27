@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+use dovy_hir::conds::{Set, Subject};
+
 use crate::api::{Decl, Surface};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -180,6 +182,89 @@ fn pairs<'a>(old: &'a [Decl], new: &'a [Decl]) -> Vec<(&'a Decl, Option<&'a Decl
     out
 }
 
+/// A signature without the condition of a type.
+fn unconditioned(signature: &str) -> &str {
+    annotations(signature).1.split(" where ").next().unwrap_or_default()
+}
+
+/// The numbers the type a conditioned type is made of can hold, `it.count`
+/// being one from 0 up: what a value of either version can be. `None` for
+/// a type whose numbers the surface does not say.
+fn held(of: &Surface, path: &str, signature: &str, depth: usize) -> Option<Set> {
+    let base = unconditioned(signature).split_once(" = ")?.1;
+    let end = |bits: u32| 1i128 << bits;
+    Some(match base {
+        "Int" | "i64" => Set::all(),
+        "u64" => Set::between(0, i128::MAX),
+        "i8" => Set::between(-end(7), end(7) - 1),
+        "i16" => Set::between(-end(15), end(15) - 1),
+        "i32" => Set::between(-end(31), end(31) - 1),
+        "u8" => Set::between(0, end(8) - 1),
+        "u16" => Set::between(0, end(16) - 1),
+        "u32" => Set::between(0, end(32) - 1),
+        _ if base.starts_with("List <") => Set::between(0, i128::MAX),
+        // Another type of the package, with a condition of its own or not.
+        _ => {
+            let package = path.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
+            let name = format!("{package}{}", base.split(" <").next()?);
+            let [first] = of.get(&name)?.as_slice() else { return None };
+            if depth > 20 || !has_word(&first.signature, "type") {
+                return None;
+            }
+            let all = held(of, &name, &first.signature, depth + 1)?;
+            if first.cond.is_empty() { all } else { all.intersect(&dovy_hir::conds::written(&first.cond)?.1) }
+        }
+    })
+}
+
+/// A type whose condition changed and nothing else, or `None`. Callers
+/// build its values and read them, so both conditions must mean the same.
+/// Each is a set of numbers, and the least one that only one of them holds
+/// is the witness 33.5's search finds first.
+fn condition(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) -> Option<Change> {
+    use Verdict::{Breaking, Compatible, NotDecided};
+    let ((a, _), (b, _)) = (annotations(&was.signature), annotations(&is.signature));
+    if a != b || !has_word(&was.signature, "type") || unconditioned(&was.signature) != unconditioned(&is.signature) {
+        return None;
+    }
+    let what = match (was.cond.as_str(), is.cond.as_str()) {
+        ("", "") => return None,
+        ("", now) => {
+            return Some(change(
+                Breaking,
+                path,
+                format!("now has a condition: `{now}`"),
+                "a caller may pass any value",
+            ));
+        }
+        (before, "") => {
+            let effect = "a caller that relied on it is no longer promised it";
+            return Some(change(Breaking, path, format!("no longer has the condition `{before}`"), effect));
+        }
+        (before, now) => format!("the condition changed from `{before}` to `{now}`"),
+    };
+    let read = |d: &Decl| dovy_hir::conds::written(&d.cond);
+    let bases = held(old, path, &was.signature, 0).zip(held(new, path, &is.signature, 0));
+    let (Some((s, before)), Some((t, now)), Some((p, q))) = (read(was), read(is), bases) else {
+        return Some(change(NotDecided, path, what, "whether the two mean the same is not decided"));
+    };
+    if s != t {
+        return Some(change(NotDecided, path, what, "whether the two mean the same is not decided"));
+    }
+    let (before, now) = (before.intersect(&p), now.intersect(&q));
+    let only = |a: &Set, b: &Set| {
+        let least = a.intersect(&b.complement()).ends()?.0;
+        let n = if Set::all().ends()?.0 == least { i128::from(i64::MIN) } else { least };
+        Some(if s == Subject::Count { format!("a list whose `count` is {n}") } else { n.to_string() })
+    };
+    let effect = match (only(&before, &now), only(&now, &before)) {
+        (Some(v), _) => format!("a caller that passes {v} compiled and is now refused"),
+        (_, Some(v)) => format!("a caller can now be given {v}, which the old condition refused"),
+        _ => return Some(change(Compatible, path, what, "the two hold the same values")),
+    };
+    Some(change(Breaking, path, what, effect))
+}
+
 /// The differences of the signatures.
 pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
     use Verdict::{Breaking, Compatible, Note};
@@ -201,7 +286,8 @@ pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
                 change(Breaking, path, format!("`{}`{is}", was.signature), "")
             };
             let Some(is) = is else {
-                out.push(changed());
+                let one = (decls.len() == 1 && now.len() == 1).then(|| condition(old, new, path, was, &now[0]));
+                out.push(one.flatten().unwrap_or_else(changed));
                 continue;
             };
             let ((a, rest), (b, _)) = (annotations(&was.signature), annotations(&is.signature));
@@ -485,6 +571,32 @@ mod tests {
         let (found, rest) = annotations(s);
         assert_eq!(rest, "pub fun f ( )");
         assert_eq!(found.iter().map(|a| shown(a)).collect::<Vec<_>>(), ["@NoFail", "@Deprecated(...)", "@a.B"]);
+    }
+
+    #[test]
+    fn a_changed_condition_names_the_value_that_shows_it() {
+        let effect = |from: &str, to: &str| {
+            let all = signatures(&of(&format!("{from}\n")), &of(&format!("{to}\n")));
+            all.iter().map(|c| format!("{}: {}", c.verdict.word(), c.effect)).collect::<Vec<_>>()
+        };
+        let port = |c: &str| format!("pub type Port = Int where {c}");
+        let passes = |n: &str| [format!("breaking: a caller that passes {n} compiled and is now refused")];
+        let same = ["compatible: the two hold the same values"];
+        assert_eq!(effect(&port("it in 1..65535"), &port("it in 1024..65535")), passes("1"));
+        let given = ["breaking: a caller can now be given 0, which the old condition refused"];
+        assert_eq!(effect(&port("it in 1..9"), &port("it in 0..9")), given);
+        assert_eq!(effect(&port("it in 1..9"), &port("1 <= it and it < 10")), same);
+        assert_eq!(effect(&port("it < 5"), &port("it in 0..<5")), passes("-9223372036854775808"));
+        assert_eq!(effect("pub type D = u8 where it < 10", "pub type D = u8 where it in 0..9"), same);
+        let some = |c: &str| format!("pub type Some<T> = List<T> where it.count {c}");
+        assert_eq!(effect(&some("> 0"), &some(">= 3")), passes("a list whose `count` is 1"));
+        let low = |c: &str| format!("pub type Port = Int where it >= 0\npub type Low = Port where {c}");
+        assert_eq!(effect(&low("it < 5"), &low("it in 0..4")), same);
+        assert_eq!(effect("pub type Port = Int", &port("it > 0")), ["breaking: a caller may pass any value"]);
+        let relied = ["breaking: a caller that relied on it is no longer promised it"];
+        assert_eq!(effect(&port("it > 0"), "pub type Port = Int"), relied);
+        let unknown = ["not decided: whether the two mean the same is not decided"];
+        assert_eq!(effect("pub type P = Other where it > 0", "pub type P = Other where it > 1"), unknown);
     }
 
     /// The table of 33.5, row by row.

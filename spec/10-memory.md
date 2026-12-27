@@ -246,7 +246,7 @@ The rules, which the compiler checks over each function body:
 
 *Status: a design, not in the compilers yet.* Marked `@NoCount`, a function must not raise a reference count, through any call it may make. Where one is needed, the compiler refuses the function and names the reference that needs it. Nothing else is written: no lifetime, no kind of reference, no kind of parameter.
 
-```kotlin dovy design
+```kotlin dovy
 class Tree(pub let value: Int, pub let left: Tree?, pub let right: Tree?)
 
 @NoCount

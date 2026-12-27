@@ -19,6 +19,8 @@ internal value Decl(
     internal required: Bool,
     internal file: String,
     internal start: Int,
+    // The condition of a type (32.2) as it is written, or nothing.
+    internal cond: String = "",
 )
 
 // Each public declaration, by its path (`json/Parser.parse`): several for
@@ -143,6 +145,13 @@ fun signatureOf(tree: Tree, n: Int): String {
     return parts.join(" ")
 }
 
+// What a type alias writes after `where`, on one line.
+fun conditionOf(tree: Tree, n: Int): String {
+    let clause = if tree.kinds[n] == Kind.TYPE_ALIAS then tree.child(n, Kind.WHERE_CLAUSE) else -1
+    let first = if clause >= 0 then tree.firstNode(clause) else -1
+    return if first >= 0 then tree.textOf(first).replace("\n", " ").split(" ").filter { it != "" }.join(" ") else ""
+}
+
 // The public declarations of `node`, the body of a declaration of kind
 // `of` or a file.
 fun surfaceWalk(tree: Tree, node: Int, file: String, prefix: String, of: Kind?, out: Surface) {
@@ -180,7 +189,7 @@ fun surfaceWalk(tree: Tree, node: Int, file: String, prefix: String, of: Kind?, 
         }
         let name = tree.textOf(at)
         let required = of == Kind.TRAIT_DECL and (kind == Kind.FUN_DECL or kind == Kind.PROPERTY) and tree.child(c, Kind.FUN_BODY) < 0
-        out.add("$prefix$name", Decl(signatureOf(tree, c), required, file, tree.starts[at]))
+        out.add("$prefix$name", Decl(signatureOf(tree, c), required, file, tree.starts[at], conditionOf(tree, c)))
         let body = tree.child(c, Kind.BODY)
         if body >= 0 {
             surfaceWalk(tree, body, file, "$prefix$name.", kind, out)

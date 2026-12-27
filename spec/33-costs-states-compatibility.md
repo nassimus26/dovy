@@ -303,11 +303,11 @@ compared: signatures, annotations, and which functions park or take a lock; not 
 - **The annotations that promise or ask something**, by the table below. Another annotation that differs is a changed signature. `@Deprecated` and `@Suppress` are always compatible.
 - **What its body may do** ([11.6](11-concurrency.md#116-shared-class)): park, park as a parameter does, take a lock. Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.
 
-**What is built.** All of the above, in both compilers. The rows of the table on conditions, contracts and predicates are a design, and come with the contracts of [chapter 32](32-facts.md); so is the row of notes on what a function newly may do. An `extend` block that no longer implements a trait is not reported yet.
+**What is built.** All of the above, in both compilers, and the condition of a `pub` type, for the conditions that [32.16](32-facts.md#3216-what-is-built) reads today: comparisons of `it` or `it.count` with constants. The rows of the table on contracts and predicates are a design, and come with the contracts of [chapter 32](32-facts.md); so is the row of notes on what a function newly may do. An `extend` block that no longer implements a trait is not reported yet.
 
-**Conditions and contracts (a design).** With chapter 32 a signature also carries conditions, and a changed one is not always breaking:
+**Conditions and contracts.** With chapter 32 a signature also carries conditions, and a changed one is not always breaking:
 
-```kotlin dovy design
+```kotlin dovy
 // 1.4.0
 pub type Port = Int where it in 1..65535
 ```
