@@ -729,6 +729,8 @@ struct BodyCk<'a> {
     loop_calls: Option<std::collections::HashSet<u32>>,
     /// The `lazy` parameters of the function: a read runs `Lazy.get`.
     lazy_locals: Vec<LocalId>,
+    /// The reads of a name in a null test that an earlier test answered.
+    tested_again: Vec<ExprId>,
     /// The `let`s declared without a value, with their written types.
     deferred: Vec<(LocalId, Ty)>,
     loops: Vec<Loop>,
@@ -870,6 +872,7 @@ impl<'a> BodyCk<'a> {
             loop_calls: None,
             view_tail: 0,
             lazy_locals: Vec::new(),
+            tested_again: Vec::new(),
             deferred: Vec::new(),
             loops: Vec::new(),
             loop_label: None,
@@ -6211,7 +6214,11 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
             Some(Item::Fact(_)) => {
-                self.error_help(range, format!("`{name}` is a fact"), format!("a type names it: `Type[{name}]` (13.6)"));
+                self.error_help(
+                    range,
+                    format!("`{name}` is a fact"),
+                    format!("a type names it: `Type[{name}]` (13.6)"),
+                );
                 self.error_expr(range)
             }
             Some(Item::Alias(_)) => {
@@ -6644,6 +6651,7 @@ impl<'a> BodyCk<'a> {
                 _ => None,
             };
             if let Some(value) = value {
+                let value = self.before_narrowing(value);
                 let vt = self.ty(value);
                 if !matches!(vt, Ty::Nullable(_) | Ty::Null | Ty::Error | Ty::Never) {
                     let t = self.show(vt);
@@ -6693,6 +6701,22 @@ impl<'a> BodyCk<'a> {
             return self.float_pow(l, r, ty, range);
         }
         self.alloc(ExprKind::Binary(kind, l, r), ty, range)
+    }
+
+    /// A name declared as a `T?` that a test made a `T` is read as a `T?`
+    /// again: testing it once more is of no use, and not an error.
+    fn before_narrowing(&mut self, value: ExprId) -> ExprId {
+        let mut at = value;
+        while let ExprKind::NonNull(x) | ExprKind::Downcast(x) = *self.kind(at) {
+            at = x;
+        }
+        match *self.kind(at) {
+            ExprKind::Local(l) if at != value && self.cx.hir.inner(self.body.locals[l.0 as usize].ty).is_some() => {
+                self.tested_again.push(at);
+                at
+            }
+            _ => value,
+        }
     }
 
     /// `a ** b` on floats (7.3): the prelude's `a.pow(b)`, C's `pow`.
@@ -7798,7 +7822,11 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
             Some(Item::Fact(_)) => {
-                self.error_help(range, format!("`{name}` is a fact"), format!("a type names it: `Type[{name}]` (13.6)"));
+                self.error_help(
+                    range,
+                    format!("`{name}` is a fact"),
+                    format!("a type names it: `Type[{name}]` (13.6)"),
+                );
                 self.error_expr(range)
             }
             None if qualified => self.error_expr(range),

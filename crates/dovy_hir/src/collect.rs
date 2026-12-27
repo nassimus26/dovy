@@ -4195,11 +4195,12 @@ pub(crate) fn fun_signature(
             cx.error(file, prange, format!("there are two parameters named `{pname}`"), None);
         }
         let written = written_type(&p);
-        if let Some(list) = written.as_ref().filter(|_| inout || lazy).and_then(|t| {
-            t.descendants().find(|n| n.kind() == FACT_LIST)
-        }) {
+        if let Some(list) =
+            written.as_ref().filter(|_| inout || lazy).and_then(|t| t.descendants().find(|n| n.kind() == FACT_LIST))
+        {
             let what = if inout { "an `inout`" } else { "a `lazy`" };
-            let help = if inout { "what it holds changes; take the value, and give the new one back" } else { "drop `lazy`" };
+            let help =
+                if inout { "what it holds changes; take the value, and give the new one back" } else { "drop `lazy`" };
             cx.error(file, list.text_range(), format!("{what} parameter does not name facts"), Some(help.into()));
         }
         cx.facts_at = written.as_ref().map(|t| (file, t.text_range()));

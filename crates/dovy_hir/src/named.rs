@@ -278,7 +278,8 @@ pub(crate) fn read(cx: &mut Cx) {
                 if matches!(params[i].1, Ty::Str | Ty::Error) {
                     depends.push(Depends::Path(i));
                 } else {
-                    let what = format!("`{name}` holds no name of a field: a fact depends on a parameter that is a `String`");
+                    let what =
+                        format!("`{name}` holds no name of a field: a fact depends on a parameter that is a `String`");
                     cx.error(file, n.text_range(), what, None);
                 }
                 continue;
@@ -351,7 +352,9 @@ pub(crate) fn in_type(cx: &mut Cx, file: usize, node: &SyntaxNode, ty: Ty, param
 /// A fact as `Tags`: loaded paths with the shorter ones.
 fn stated(cx: &Cx, named: Named) -> Tags {
     match named.args.as_slice() {
-        [Value::Text(p)] if cx.hir.loaded_fact == Some(named.fact) => loaded(named.fact, std::slice::from_ref(p), Known::Here),
+        [Value::Text(p)] if cx.hir.loaded_fact == Some(named.fact) => {
+            loaded(named.fact, std::slice::from_ref(p), Known::Here)
+        }
         _ => {
             let known = if cx.hir.loaded_fact == Some(named.fact) { Known::Here } else { Known::No };
             Tags { known, own: vec![named], ..Tags::default() }
@@ -443,7 +446,16 @@ fn constant(e: &SyntaxNode, params: &[String]) -> Option<Value> {
 /// The annotations beside which a parameter may name facts: they change
 /// neither what a function is called with nor who calls it.
 const BESIDE: &[&str] = &[
-    "Gives", "Deprecated", "Inline", "NoInline", "Cold", "NoAlloc", "NoFail", "NoSuspend", "Requires", "Unwrapped",
+    "Gives",
+    "Deprecated",
+    "Inline",
+    "NoInline",
+    "Cold",
+    "NoAlloc",
+    "NoFail",
+    "NoSuspend",
+    "Requires",
+    "Unwrapped",
     "Experimental",
 ];
 
@@ -456,7 +468,8 @@ pub(crate) fn note(cx: &mut Cx, id: FuncId, decl: &SyntaxNode, params: Vec<(usiz
         let own = ret.all().iter().any(|f| cx.hir.named_facts[f.fact as usize].pkg == pkg);
         if !own {
             let what = "`@Gives` is for a function whose result type names a fact that this package declares";
-            let help = "write the fact in the result type, `Order[Paid]`; only the package that declares a fact gives it";
+            let help =
+                "write the fact in the result type, `Order[Paid]`; only the package that declares a fact gives it";
             cx.error(file, a.text_range(), what, Some(help.into()));
         } else {
             cx.hir.givers.insert(id);
@@ -480,10 +493,8 @@ fn asked(cx: &mut Cx, id: FuncId, decl: &SyntaxNode, place: usize, tags: Tags) {
     if tags.is_plain() {
         return;
     }
-    let other = decl
-        .children()
-        .filter(|n| n.kind() == ANNOTATION)
-        .find(|a| !BESIDE.contains(&annotation_name(a).as_str()));
+    let other =
+        decl.children().filter(|n| n.kind() == ANNOTATION).find(|a| !BESIDE.contains(&annotation_name(a).as_str()));
     let def = &cx.hir.funcs[id.0 as usize];
     let names: Vec<String> = def.params.iter().map(|p| p.name.clone()).collect();
     let file = def.span.file;
@@ -647,7 +658,10 @@ pub(crate) fn check(cx: &mut Cx) {
                 None => false,
             };
             if changes {
-                let what = format!("`{}` depends on `{name}`, a `var` field, which can change once the fact is given", def.name);
+                let what = format!(
+                    "`{}` depends on `{name}`, a `var` field, which can change once the fact is given",
+                    def.name
+                );
                 cx.error(def.file, def.range, what, Some("a fact rests on fields that do not change".into()));
             }
         }
@@ -678,7 +692,10 @@ pub(crate) fn check(cx: &mut Cx) {
             if field(cx, u.ty, &first) == Some(false) {
                 cx.error(u.file, u.range, format!("`{shown}` has no field `{first}`"), None);
             } else if changing(cx, u.ty, &first) {
-                let what = format!("`{}` depends on `{first}`, a `var` field, which can change once the fact is given", def.name);
+                let what = format!(
+                    "`{}` depends on `{first}`, a `var` field, which can change once the fact is given",
+                    def.name
+                );
                 cx.error(u.file, u.range, what, Some("a fact rests on fields that do not change".into()));
             }
         }

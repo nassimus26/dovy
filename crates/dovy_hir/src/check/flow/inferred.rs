@@ -103,7 +103,7 @@ impl Flow<'_, '_> {
         }
         let says = self.said_at_end(v);
         self.results = Some(match self.results.take() {
-            Some(before) => before.meet(&says),
+            Some(before) => before.meet(&says, false),
             None => says,
         });
     }

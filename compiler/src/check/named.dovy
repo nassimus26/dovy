@@ -373,10 +373,10 @@ extend BodyCk {
         let x = body.exprs[e]
         if x.kind == E_LIT {
             return match x.lit.kind {
-                L_STR -> FactArg(GIVEN_TEXT, x.lit.text, 0)
-                L_INT -> FactArg(GIVEN_NUMBER, "", x.lit.int)
+                L_STR  -> FactArg(GIVEN_TEXT, x.lit.text, 0)
+                L_INT  -> FactArg(GIVEN_NUMBER, "", x.lit.int)
                 L_BOOL -> FactArg(GIVEN_FLAG, "", x.lit.int)
-                else -> null
+                else   -> null
             }
         }
         if x.kind != E_LOCAL {

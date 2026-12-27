@@ -97,7 +97,8 @@ pub value Tags(
     pub args: List<Tags> = [],
 ) {
     // Nothing is said of the value nor of what it holds.
-    pub fun isPlain(): Bool = not never and known == KNOWN_NO and own.isEmpty and args.all { a -> a.isPlain() }
+    pub fun isPlain(): Bool =
+        not never and known == KNOWN_NO and own.isEmpty and args.all { a -> a.isPlain() }
 
     pub fun with(f: NamedFact): Tags {
         if own.contains(f) {
@@ -154,7 +155,9 @@ pub value Tags(
         }
         var below: List<Tags> = []
         for i in 0..<max(args.count, o.args.count) {
-            below.add(if i >= args.count then o.args[i] else if i >= o.args.count then args[i] else args[i].also(o.args[i]))
+            below.add(
+                if i >= args.count then o.args[i] else if i >= o.args.count then args[i] else args[i].also(o.args[i]),
+            )
         }
         return Tags(false, out.known, out.own, below)
     }

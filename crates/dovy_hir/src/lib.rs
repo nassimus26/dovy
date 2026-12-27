@@ -22,7 +22,6 @@ mod codecs;
 mod collect;
 pub mod comptime;
 pub mod conds;
-pub mod named;
 mod constraints;
 mod consume;
 pub mod contracts;
@@ -57,6 +56,7 @@ pub mod live;
 pub mod manifest;
 mod mapper;
 mod marks;
+pub mod named;
 mod names;
 pub mod native;
 mod packages;
@@ -72,6 +72,7 @@ mod sharing;
 mod signatures;
 mod swaps;
 pub mod switches;
+pub mod tested;
 pub mod testing;
 mod tx;
 pub mod ty;
@@ -592,6 +593,8 @@ pub struct Hir {
     pub derive_default: Vec<(AdtId, Span)>,
     /// Warnings, such as unused imports: they do not stop the build.
     pub warnings: Vec<Diagnostic>,
+    /// What only an editor shows: true, and maybe wanted as it is.
+    pub hints: Vec<Diagnostic>,
     /// The remote tasks the compiler made, `on.run(node) { ... }`
     /// (chapter 29.4), for the cluster manifest (29.8).
     pub remote_tasks: Vec<RemoteTask>,
@@ -1653,6 +1656,8 @@ pub struct Body {
     /// variable, and the loop as written, which lowering takes instead
     /// when a lambda captures the variable.
     pub live_lanes: Vec<(ExprId, LocalId, ExprId)>,
+    /// The tests of the body, for the lint `known-condition` (18.4).
+    pub tested: Vec<tested::Tested>,
     /// The operations proved not to fail (32.10), which are made without a
     /// check: `xs[i]`, read or written, integer arithmetic, conversions,
     /// and `x += 1` by its `x`. In order.
@@ -2566,6 +2571,7 @@ fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
         cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
+        tested::check(&mut cx.hir, all, layout.file_scope);
     }
     cx.hir.warnings
 }
@@ -2849,6 +2855,7 @@ pub(crate) fn check_parses(
         cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
+        tested::check(&mut cx.hir, all, layout.file_scope);
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)
