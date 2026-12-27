@@ -1536,7 +1536,8 @@ internal fun explainCommand(args: List<String>): Int {
 
 // `dovyc expand FILE`, as `dovy expand`: the file in its project, with
 // the members its annotations generated (13.9); with `explain`, the
-// wrapped functions (`wrappers`) or the routes (`security`) instead.
+// wrapped functions (`wrappers`), the routes (`security`) or the facts it
+// trusts (`audit`) instead.
 internal fun expandCommand(args: List<String>, explain: String = ""): Int {
     var build = ["build"]
     var path = ""
@@ -1622,6 +1623,10 @@ internal fun expandCommand(args: List<String>, explain: String = ""): Int {
             }
         }
         let _ = fs.stdout().write(annotationList(cx.program, shown, own, all))
+        return 0
+    }
+    if explain == "audit" {
+        let _ = fs.stdout().write(cx.trustedFacts(unit.files.map { f -> shownOf(f) }))
         return 0
     }
     if explain == "security" {

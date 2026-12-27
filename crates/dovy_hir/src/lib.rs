@@ -380,7 +380,7 @@ pub struct Hir {
     pub(crate) givers: std::collections::HashSet<FuncId>,
     /// The facts that an annotation of their package gives the result of a
     /// function, with `target.gives(...)`.
-    pub(crate) vouched: std::collections::HashMap<FuncId, Vec<u32>>,
+    pub(crate) vouched: std::collections::HashMap<FuncId, Vec<(u32, AnnId)>>,
     /// `sql.Loaded`, the fact of a loaded relation (24.6).
     pub(crate) loaded_fact: Option<u32>,
     pub adts: Vec<AdtDef>,

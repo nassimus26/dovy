@@ -238,6 +238,62 @@ impl Hir {
     }
 }
 
+/// `dovy audit`: each named fact that the program trusts, with the package
+/// that answers for it and the functions that give it. `files` are the names
+/// and the texts of the program's files, `packages` their packages.
+pub fn trusted(hir: &Hir, files: &[(&str, &str)], packages: &[&str]) -> String {
+    let place = |file: usize, range: TextRange| {
+        let (name, text) = files.get(file).copied().unwrap_or_default();
+        format!("{name}:{}", text[..usize::from(range.start()).min(text.len())].matches('\n').count() + 1)
+    };
+    let (mut out, mut facts) = (String::new(), 0);
+    let mut all: std::collections::BTreeSet<(usize, u32)> = Default::default();
+    for (id, def) in hir.named_facts.iter().enumerate() {
+        let id = id as u32;
+        let mut by: Vec<(usize, u32, String)> = Vec::new();
+        for (f, t) in &hir.ret_facts {
+            if !t.all().iter().any(|x| x.fact == id) {
+                continue;
+            }
+            let func = &hir.funcs[f.0 as usize];
+            let ann = hir.vouched.get(f).and_then(|v| v.iter().find(|v| v.0 == id)).map(|v| v.1);
+            let how = match ann {
+                Some(a) => hir.annotation_defs[a.0 as usize].name.clone(),
+                None if hir.givers.contains(f) && packages.get(func.span.file) == packages.get(def.file) => {
+                    "Gives".to_string()
+                }
+                // It is held to what it says.
+                None => continue,
+            };
+            let line = format!("    {}, `@{how}`, {}\n", func.name, place(func.span.file, func.span.range));
+            by.push((func.span.file, func.span.range.start().into(), line));
+        }
+        by.sort();
+        by.dedup();
+        let loaded = hir.loaded_fact == Some(id);
+        if by.is_empty() && !loaded {
+            continue;
+        }
+        let package = packages.get(def.file).copied().unwrap_or_default();
+        let shown = if package.is_empty() { def.name.clone() } else { format!("{package}.{}", def.name) };
+        let whose = if package.is_empty() { "the root package".into() } else { format!("package {package}") };
+        out += &format!("{shown}, {}\n  given by {whose}:\n", place(def.file, def.range));
+        if loaded {
+            out += "    the methods of a `@Repository`, for the relations they read\n";
+        }
+        by.iter().for_each(|b| out += &b.2);
+        facts += 1;
+        all.extend(by.iter().map(|b| (b.0, b.1)));
+    }
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    if facts == 0 {
+        out += "the program trusts no named fact\n";
+    } else {
+        out += &format!("{} trusted, given by {}\n", count(facts, "named fact"), count(all.len(), "function"));
+    }
+    out + "not looked at: known vulnerabilities, `unsafe` and foreign code\n"
+}
+
 /// `sql.Loaded(path)`, and what a longer path says of the shorter ones:
 /// `orders.lines` are loaded only where `orders` are.
 pub(crate) fn loaded(fact: u32, paths: &[String], known: Known) -> Tags {
@@ -479,7 +535,7 @@ fn vouched(cx: &mut Cx, f: FuncId, u: &crate::AnnotationUse, named: &Named, def:
     cx.fact_uses.push(Use { file: u.span.file, range: u.span.range, named: named.clone(), ty });
     let had = cx.hir.ret_facts.remove(&f).unwrap_or_default();
     cx.hir.ret_facts.insert(f, had.also(&tags));
-    cx.hir.vouched.entry(f).or_default().push(named.fact);
+    cx.hir.vouched.entry(f).or_default().push((named.fact, u.ann));
 }
 
 /// `own` on each value of a `ty` that a fact `on` is about: the orders of a

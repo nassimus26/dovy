@@ -326,8 +326,8 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - `registry.add(entry)` collects entries at compile time, such as `@On`'s event subscriptions. `registry.all()` lists them in source order.
   - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
   - Errors point into the block and say for which types it failed.
-  - Facts, in both compilers: `fact`, `T[f]` in receivers, parameters, results and bounds, `@Gives`, `@Requires(Paid)`, `target.gives(...)`, `@WhenMissing`, and the rules above. Loaded relations (24.6) are the fact `Loaded` of the `sql` package. A `var` has no facts, whatever it is assigned.
-  - Not yet: static functions of generic types, `quote` and `implement`; facts in `dovy audit`.
+  - Facts, in both compilers: `fact`, `T[f]` in receivers, parameters, results and bounds, `@Gives`, `@Requires(Paid)`, `target.gives(...)`, `@WhenMissing`, `dovy audit`, and the rules above. Loaded relations (24.6) are the fact `Loaded` of the `sql` package. A `var` has no facts, whatever it is assigned.
+  - Not yet: static functions of generic types, `quote` and `implement`.
 
 ### Aspects: wrapping a whole type, and composed annotations
 
