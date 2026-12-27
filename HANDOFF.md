@@ -107,20 +107,17 @@ covered in full. By case number:
   that program on one carrier and finds each request where the case needs it. 11
   (the late timeout replayed as an operation) is in the same test. 10 (the first
   waiter cannot go on, a later one is chosen), 12 (a deadlock without a cycle,
-  recorded once and last) and 15 (a wrong key): `tests/recorded_order.rs`.
-- **In part.** 13 (a change that comes before its turn is held back before it is
-  made): `atomics_and_lock_free_collections_replay` replays the order but does
-  not force the early change. 12 compares the whole message, which does not name
-  the fibers yet.
-- **No test yet.** 14 (a replay in which no fiber can go on), whose code exists;
-  and, owed with the designs they test, 5 (a test that ends in its grace period
-  stays failed), 6 (two tests past their own limits both stay failed), 7 (a
+  recorded once and last) and 15 (a wrong key): `tests/recorded_order.rs`. 13 (a
+  change that comes before its turn is held back before it is made) and 14 (a
+  replay in which no fiber can go on): `tests/recorded_turns.rs`.
+- **In part.** 12 compares the whole message, which does not name the fibers yet.
+- **No test yet**, owed with the designs they test: 5 (a test that ends in its
+  grace period stays failed), 6 (two tests past their own limits both stay failed), 7 (a
   neighbour stopped before its limit runs again), 8 and 9 (the lint
   `unresponsive-cancellation`: a `break` before the check gives no warning, a
   `continue` past it does).
 
-13 and 14 are with the recorded-runs lane; 5 to 9 with the lane of the lints and
-the test runner. Stage-1 code for both compilers is on
+5 to 9 are with the lane of the lints and the test runner. Stage-1 code for both compilers is on
 `claude/lang-facts-stage1`, not yet run on its conformance programs.
 
 ## Where progress is recorded
