@@ -543,13 +543,20 @@ unsafe fun cAbs(n: c.Int): c.Int</code></pre></div>
 <h2 id="335-compatibility-checked-by-the-compiler">33.5 Compatibility checked by the compiler</h2>
 <p><code>dovy check --compatibility TAG</code> compares your package with an earlier version and tells you whether the next one must be a major version.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// 1.4.0
-pub fun price(n: Int): Int = n * 2
+pub fun price(n: Int): String = "${n * 2} EUR"
+
+pub fun top(a: Int, b: Int): Int = if a &gt; b then a else b
 
 pub enum State { Open, Closed }</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// now
-pub fun price(n: Int): Int {
+pub fun price(n: Int): String {
     sleep(1ms)
-    return n * 2
+    return "${n * 2} EUR"
+}
+
+pub fun top(a: Int, b: Int): Int {
+    require(a &gt;= 0)
+    return if a &gt; b then a else b
 }
 
 pub enum State { Open, Closed, Lost }
@@ -561,9 +568,11 @@ breaking     price: may now park: price → `sleep`
              a caller that holds a lock, or is marked `@NoSuspend`, stops compiling
 note         State.Lost: added
              a `match` that names every case, with no `else`, stops compiling
+note         top: may now fail: top → a failed `require` (src/shop.dovy:8)
+             a caller marked `@NoFail` stops compiling
 compatible   half: added
 1 breaking change: the next version is 2.0.0
-compared: signatures, annotations, and which functions park or take a lock; not what they compute</code></pre></div>
+compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// 1.4.0
 pub type Port = Int where it in 1..65535</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">breaking     net/Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
@@ -583,12 +592,14 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <ul>
 <li><strong>Its signature</strong>, types and nullability included. A declaration removed or with another signature is breaking.</li>
 <li><strong>The annotations that promise or ask something</strong>, by the table below. Another annotation that differs is a changed signature. <code>@Deprecated</code> and <code>@Suppress</code> are always compatible.</li>
-<li><strong>What its body may do</strong> (<a href="11-concurrency.html#116-shared-class">11.6</a>): park, park as a parameter does, take a lock.<details class="more"><summary>Read more</summary>
+<li><strong>What its body may do</strong> (<a href="11-concurrency.html#116-shared-class">11.6</a>): park, take a lock, allocate, fail, or do one of these as a parameter does.<details class="more"><summary>Read more</summary>
 <p>Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.</p>
 </details></li>
 </ul>
 <p><strong>What is built.</strong> All of the above, in both compilers, and the condition of a <code>pub</code> type, for the conditions that <a href="32-facts.html#3216-what-is-built">32.16</a> reads today: comparisons of <code>it</code> or <code>it.count</code> with constants.</p>
-<p>The rows of the table on contracts and predicates are a design, and come with the contracts of <a href="32-facts.html">chapter 32</a>; so is the row of notes on what a function newly may do. An <code>extend</code> block that no longer implements a trait is not reported yet.</p>
+<p>The rows of the table on contracts and predicates are a design, and come with the contracts of <a href="32-facts.html">chapter 32</a>.</p>
+<p>Of the row of notes, a function that newly may allocate or fail is told; one that newly may copy a buffer, and what 32's summaries say of parameters and results, are not told yet.</p>
+<p>Allocating and failing are known of a function the lowered program holds code of: a generic one that nothing in the package calls is left out. An <code>extend</code> block that no longer implements a trait is not reported yet.</p>
 <p><strong>Conditions and contracts.</strong> With chapter 32 a signature also carries conditions, and a changed one is not always breaking:</p>
 <p><strong>The rule for a condition.</strong> Let <em>old</em> and <em>new</em> be the two conditions on the same thing. "<em>a</em> implies <em>b</em>" is decided by the procedure of <a href="32-facts.html#329-what-is-proved">32.9</a>, so every compiler gives the same answer, and it has three outcomes: proved, disproved, and not decided.</p>
 <p><strong>What is assumed.</strong></p>
