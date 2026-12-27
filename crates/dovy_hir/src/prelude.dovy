@@ -120,6 +120,14 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         return out
     }
 
+    /// The same elements in a buffer that nothing else holds: the copy that
+    /// assigning a list puts off, made now (chapter 33.1).
+    pub fun copy(): List<T> {
+        var out = self
+        out.reserveExtra(0)
+        return out
+    }
+
     /// Appends `element`: the list's `Buildable` member, `add` by another
     /// name.
     pub mut fun include(element: T) {
@@ -2521,6 +2529,9 @@ pub value Map<K: Hash, V>(
     slots: List<Int> = [],
     live: Int = 0,
 ) : MutableKeyed<K, V>, Buildable<(K, V)> {
+    /// The same entries in buffers that nothing else holds (chapter 33.1).
+    pub fun copy(): Map<K, V> = Map(pairs.copy(), entryLive.copy(), slots.copy(), live)
+
     /// A cursor over the entries, `(key, value)`, in insertion order, as
     /// they are now. Made in O(1).
     pub fun iterator(): MapIterator<K, V> = MapIterator(pairs, entryLive, 0)
@@ -2865,6 +2876,9 @@ pub value __Member()
 
 /// A hash set that keeps insertion order (chapter 28.3).
 pub value Set<T: Hash>(map: Map<T, __Member> = Map()) : MutableDistinct<T>, Buildable<T> {
+    /// The same elements in buffers that nothing else holds (chapter 33.1).
+    pub fun copy(): Set<T> = Set(map.copy())
+
     /// A cursor over the elements in insertion order, as they are now.
     pub fun iterator(): SetIterator<T> = SetIterator(map.iterator())
 
@@ -7393,6 +7407,13 @@ pub annotation Binds(key: any ContextBound) on Function
 /// may make: proved on the lowered program, the error naming the path
 /// (chapter 11.6).
 pub annotation NoAlloc on Function
+
+/// A function that never copies the buffer of a collection or a string
+/// unless the program writes the copy, `xs.copy()`, through any call it may
+/// make: proved for every build, the error naming who may hold the buffer
+/// (chapter 33.1). Its `inout` collections are held once when it starts: a
+/// call copies a shared one before it.
+pub annotation NoCopy on Function
 
 /// The function a microcontroller runs when its interrupt line `line` asks,
 /// from 0 as the chip's manual numbers them (chapter 23.8). It runs in the
