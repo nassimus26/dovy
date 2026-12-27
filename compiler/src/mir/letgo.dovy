@@ -524,11 +524,47 @@ fun loadedBy(s: Stmt): (Int, Place)? = match s {
     else                                            -> null
 }
 
-// Whether `s` may change what the field at `offset` of an object holds, or
-// let another fiber do it.
-fun mayChange(s: Stmt, offset: Int): Bool = match s {
-    Stmt.Assign(to, _)                      -> to.deref and to.offset == offset
-    Stmt.Copy(dst, _)                       -> dst.deref and dst.offset <= offset
+// The block every path to `b` goes through last, and whether it leads here
+// directly: between the two may be one that only adds a reference to what a
+// `T?` holds, when it holds something.
+fun blockBefore(f: Function, from: List<List<Int>>, b: Int): (Int, Bool)? {
+    if from[b].count == 1 {
+        return (from[b][0], true)
+    }
+    var head = -1
+    for p in from[b] {
+        var at = -1
+        match f.blocks[p].term {
+            Terminator.Goto(_)         -> {
+                if from[p].count == 1 and f.blocks[p].stmts.all({ s -> addsReference(s.kind) }) {
+                    at = from[p][0]
+                }
+            }
+            Terminator.Branch(_, _, _) -> {
+                at = p
+            }
+            else                       -> {}
+        }
+        if at < 0 or (head >= 0 and at != head) {
+            return null
+        }
+        head = at
+    }
+    return if head < 0 then null else (head, false)
+}
+
+fun addsReference(s: Stmt): Bool = match s {
+    Stmt.Call(null, Callee.Runtime(symbol), _) -> ADDING.contains(symbol)
+    else                                       -> false
+}
+
+lazy let ADDING: Set<String> = [runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainStr), runtimeSymbol(RuntimeFn.RetainDyn)]
+
+// Whether `s` may change what the field at `offset` of an object holds, up
+// to the reference `inside` it, or let another fiber do it.
+fun mayChange(s: Stmt, offset: Int, inside: Int): Bool = match s {
+    Stmt.Assign(to, _)                      -> to.deref and to.offset >= offset and to.offset <= offset + inside
+    Stmt.Copy(dst, _)                       -> dst.deref and dst.offset <= offset + inside
     Stmt.Call(_, Callee.Runtime(symbol), _) -> not QUIET.contains(symbol)
     Stmt.Call(_, _, _)                      -> true
 }
@@ -542,23 +578,34 @@ fun mayChange(s: Stmt, offset: Int): Bool = match s {
 //     return all
 //
 // Looks back along the blocks that lead only here, while nothing may have
-// changed the field.
+// changed the field. What was loaded may be larger than the reference: a
+// function value, or a `T?` that holds one.
 fun givenBack(f: Function, body: LetGoBody, from: List<List<Int>>, block: Int, at: Int, slot: Int): Bool {
+    var b = block
     var k = at - 1
-    while k >= 0 and doneTo(f.blocks[block].stmts[k].kind, slot) == LEFT {
-        k -= 1
+    while true {
+        while k >= 0 and doneTo(f.blocks[b].stmts[k].kind, slot) == LEFT {
+            k -= 1
+        }
+        if k >= 0 {
+            break
+        }
+        let (p, _) = blockBefore(f, from, b) ?? return false
+        if p >= b {
+            return false
+        }
+        b = p
+        k = f.blocks[p].stmts.count - 1
     }
-    if k < 0 {
+    let (into, source) = loadedBy(f.blocks[b].stmts[k].kind) ?? return false
+    if not source.deref {
         return false
     }
-    let (into, source) = loadedBy(f.blocks[block].stmts[k].kind) ?? return false
-    if into != slot or not source.deref {
-        return false
-    }
+    // How far in what was loaded the reference is.
+    let inside = slot - into
     let field = source.offset
     let object = body.root(source.local)
     let same = { p: Place -> p.deref and p.offset == field and body.root(p.local) == object }
-    var b = block
     var end = k
     // A local that is true (or not) here, and a slot that is null.
     var test = -1
@@ -595,7 +642,7 @@ fun givenBack(f: Function, body: LetGoBody, from: List<List<Int>>, block: Int, a
             }
             let got = loadedBy(s)
             if got != null and same(got.1) {
-                let counted = body.kept.contains(slotAt(got.1)) or body.kept.contains(got.0)
+                let counted = body.kept.contains(slotAt(got.1) + inside) or body.kept.contains(got.0 + inside)
                 if empty == got.0 or (counted and body.goesOn(f, from, got.0 / (2 * SLOT_BASE))) {
                     return true
                 }
@@ -603,19 +650,16 @@ fun givenBack(f: Function, body: LetGoBody, from: List<List<Int>>, block: Int, a
             if empty >= 0 and doneTo(s, empty) != LEFT {
                 empty = -1
             }
-            if mayChange(s, field) {
+            if mayChange(s, field, inside) {
                 return false
             }
             k -= 1
         }
-        if from[b].count != 1 {
-            return false
-        }
-        let p = from[b][0]
+        let (p, only) = blockBefore(f, from, b) ?? return false
         test = -1
         match f.blocks[p].term {
             Terminator.Branch(Operand.Copy(c), then_, else_) -> {
-                if then_ != else_ {
+                if only and then_ != else_ {
                     test = scalarLocal(c)
                     yes = then_ == b
                 }

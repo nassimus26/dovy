@@ -64,6 +64,35 @@ shared class Screen(var draw: shared () -> Int) {
     pub fun shown(): Int = 1
 }
 
+shared class Drawer(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+        print("drawer ${n} closed")
+    }
+}
+
+fun drawer(n: Int): shared () -> Int {
+    let held = Drawer(n)
+    return { held.n }
+}
+
+// The one before goes on to the caller, who lets go of it outside the lock.
+shared class Slot(var other: shared () -> Int) {
+    var one: (shared () -> Int)? = null
+
+    pub fun put(f: (shared () -> Int)?): (shared () -> Int)? {
+        let before = one
+        one = f
+        return before
+    }
+
+    pub fun change(f: shared () -> Int): shared () -> Int {
+        let before = other
+        other = f
+        return before
+    }
+}
+
 // A field of the same type in another class.
 class Button(pub var onClick: () -> Int) {}
 
@@ -78,6 +107,10 @@ fun main() {
     let s = Screen(still(5))
     s.set(still(6))
     print(s.shown())
+    let slot = Slot(drawer(19))
+    print(slot.put(drawer(20)) == null)
+    print((slot.put(drawer(21)) ?? drawer(0))())
+    print(slot.change(drawer(22))())
     let b = Button(reader(7))
     b.onClick = plain(8)
     print(b.onClick())

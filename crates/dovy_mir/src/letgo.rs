@@ -377,16 +377,27 @@ fn is_null_at(f: &Function, from: &[Vec<usize>], block: usize, at: usize, slot: 
 /// ```
 ///
 /// Looks back along the blocks that lead only here, while nothing may have
-/// changed the field.
+/// changed the field. What was loaded may be larger than the reference: a
+/// function value, or a `T?` that holds one.
 fn given_back(f: &Function, body: &Body, from: &[Vec<usize>], block: usize, at: usize, slot: (LocalId, u32)) -> bool {
-    let before = &f.blocks[block].stmts[..at];
-    let Some(k) = before.iter().rposition(|s| !matches!(done_to(&s.kind, slot), Done::Left)) else { return false };
-    let Some((_, Place { base: Base::Deref(object), offset: field, .. })) = loaded(&before[k].kind, Some(slot)) else {
+    let (mut b, mut end) = (block, at);
+    let k = loop {
+        let before = &f.blocks[b].stmts[..end];
+        if let Some(k) = before.iter().rposition(|s| !matches!(done_to(&s.kind, slot), Done::Left)) {
+            break k;
+        }
+        let Some((p, _)) = block_before(f, from, b).filter(|(p, _)| *p < b) else { return false };
+        (b, end) = (p, f.blocks[p].stmts.len());
+    };
+    let Some(((_, start), Place { base: Base::Deref(object), offset: field, .. })) = loaded(&f.blocks[b].stmts[k].kind)
+    else {
         return false;
     };
+    // How far in what was loaded the reference is.
+    let inside = slot.1 - start;
     let object = body.root(object);
     let same = |p: &Place| matches!(p.base, Base::Deref(d) if p.offset == field && body.root(d) == object);
-    let (mut b, mut end) = (block, k);
+    end = k;
     // A local that is true (or not) here, and a slot that is null.
     let mut test: Option<(LocalId, bool)> = None;
     let mut null: Option<(LocalId, u32)> = None;
@@ -423,10 +434,11 @@ fn given_back(f: &Function, body: &Body, from: &[Vec<usize>], block: usize, at: 
                     _ => {}
                 }
             }
-            if let Some((to, p)) = loaded(&s.kind, None)
+            if let Some((to, p)) = loaded(&s.kind)
                 && same(&p)
             {
-                let counted = body.kept.contains(&(p.base, p.offset)) || body.kept.contains(&(Base::Local(to.0), to.1));
+                let counted = body.kept.contains(&(p.base, p.offset + inside))
+                    || body.kept.contains(&(Base::Local(to.0), to.1 + inside));
                 if null == Some(to) || counted && body.goes_on(f, from, to.0) {
                     return true;
                 }
@@ -434,14 +446,14 @@ fn given_back(f: &Function, body: &Body, from: &[Vec<usize>], block: usize, at: 
             if null.is_some_and(|n| !matches!(done_to(&s.kind, n), Done::Left)) {
                 null = None;
             }
-            if may_change(&s.kind, field) {
+            if may_change(&s.kind, field, inside) {
                 return false;
             }
         }
-        let [p] = from[b][..] else { return false };
+        let Some((p, only)) = block_before(f, from, b) else { return false };
         test = match &f.blocks[p].term {
             Terminator::Branch { cond: Operand::Copy(Place { base: Base::Local(c), offset: 0, .. }), then, els }
-                if then != els =>
+                if only && then != els =>
             {
                 Some((*c, then.0 as usize == b))
             }
@@ -452,23 +464,49 @@ fn given_back(f: &Function, body: &Body, from: &[Vec<usize>], block: usize, at: 
     false
 }
 
-/// The slot of a local `s` loads, `want` when given, and from where.
-fn loaded(s: &Stmt, want: Option<(LocalId, u32)>) -> Option<((LocalId, u32), Place)> {
+/// The block every path to `b` goes through last, and whether it leads
+/// here directly: between the two may be one that only adds a reference to
+/// what a `T?` holds, when it holds something.
+fn block_before(f: &Function, from: &[Vec<usize>], b: usize) -> Option<(usize, bool)> {
+    if let [p] = from[b][..] {
+        return Some((p, true));
+    }
+    let adds = |s: &crate::Statement| {
+        matches!(
+            &s.kind,
+            Stmt::Call {
+                dest: None,
+                callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainStr | RuntimeFn::RetainDyn),
+                ..
+            }
+        )
+    };
+    let mut heads = from[b].iter().map(|p| match (&f.blocks[*p].term, &from[*p][..]) {
+        (Terminator::Goto(_), [head]) if f.blocks[*p].stmts.iter().all(adds) => Some(*head),
+        (Terminator::Branch { .. }, _) => Some(*p),
+        _ => None,
+    });
+    let head = heads.next()??;
+    heads.all(|h| h == Some(head)).then_some((head, false))
+}
+
+/// The slot of a local `s` loads, and from where.
+fn loaded(s: &Stmt) -> Option<((LocalId, u32), Place)> {
     let (to, from) = match s {
         Stmt::Assign(to, Rvalue::Use(Operand::Copy(from))) => (to, from),
         Stmt::Copy { dst, src } => (dst, src),
         _ => return None,
     };
     let Base::Local(l) = to.base else { return None };
-    (want.is_none_or(|w| w == (l, to.offset))).then_some(((l, to.offset), *from))
+    Some(((l, to.offset), *from))
 }
 
-/// Whether `s` may change what the field at `offset` of an object holds, or
-/// let another fiber do it.
-fn may_change(s: &Stmt, offset: u32) -> bool {
+/// Whether `s` may change what the field at `offset` of an object holds, up
+/// to the reference `inside` it, or let another fiber do it.
+fn may_change(s: &Stmt, offset: u32, inside: u32) -> bool {
     match s {
-        Stmt::Assign(to, _) => matches!(to.base, Base::Deref(_)) && to.offset == offset,
-        Stmt::Copy { dst, .. } => matches!(dst.base, Base::Deref(_)) && dst.offset <= offset,
+        Stmt::Assign(to, _) => matches!(to.base, Base::Deref(_)) && (offset..=offset + inside).contains(&to.offset),
+        Stmt::Copy { dst, .. } => matches!(dst.base, Base::Deref(_)) && dst.offset <= offset + inside,
         Stmt::Call { callee, .. } => !matches!(
             callee,
             Callee::Runtime(
