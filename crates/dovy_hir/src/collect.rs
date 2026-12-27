@@ -282,6 +282,8 @@ pub(crate) struct Cx {
     /// Bodies that may be reused from the previous check, and the reads
     /// of the bodies being checked (chapter 21.3).
     pub incr: crate::incremental::Incr,
+    /// The checks of private functions that their calls may prove (32.6).
+    pub(crate) callers: crate::check::flow::callers::Callers,
     /// The test view, when checking one (chapter 19.2).
     pub tests: Option<crate::testing::TestView>,
     /// Per file: marked `@PublicApiOnly` at its top (19.2), so even its
@@ -1960,6 +1962,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     let mut cx = Cx {
         hir: Hir { tys, declared, ..Hir::default() },
         incr: Default::default(),
+        callers: Default::default(),
         diags: Vec::new(),
         pkgs: crate::packages::Packages::with_scopes(layout),
         members: Vec::new(),

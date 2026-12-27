@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The checks of a private function that every call of it proves (chapter
+// 32.6).
+
+type Port = Int where it >= 1 and it <= 65535
+
+pub fun open(port: Int): Int requires port >= 1024 {
+    return port
+}
+
+// Every call gives an index of the list.
+fun at(xs: List<Int>, i: Int): Int {
+    print("reads $i")
+    return xs[i]
+}
+
+// The half that `i > 0` does not say is asked of the calls.
+fun before(xs: List<Int>, i: Int): Int = if i > 0 then xs[i - 1] else 0
+
+// One call cannot prove it.
+fun loose(xs: List<Int>, i: Int): Int = xs[i]
+
+// It is used as a value.
+fun twice(n: Int): Int = n * 2
+
+// Its default is not known to the check.
+fun half(n: Int, by: Int = 2): Int = n / by
+
+// The argument of a condition, and the clause of another function.
+fun wire(n: Int): Port = n
+
+fun opened(port: Int): Int = open(port)
+
+// It is changed before the check.
+fun moved(xs: List<Int>, i: inout Int): Int {
+    i += 1
+    return xs[i]
+}
+
+// It calls itself: each call proves it.
+fun sum(xs: List<Int>, i: Int, n: Int): Int {
+    if i >= n {
+        return 0
+    }
+    return xs[i] ^ sum(xs, i + 1, n)
+}
+
+fun down(xs: List<Int>, i: Int): Int {
+    let x = xs[i]
+    return if i == 0 then x else x ^ down(xs, i - 1)
+}
+
+fun never(n: Int): Int = 10 / n
+
+// It asks for it: nothing is left to its calls.
+fun clause(n: Int): Int requires n >= 0 = 100 / n
+
+value Row(cells: List<Int>) {
+    fun cell(k: Int): Int = 60 / k
+
+    pub fun total(): Int {
+        var all = 0
+        for k in 1..4 {
+            all ^= cell(k)
+        }
+        return all
+    }
+}
+
+fun read(xs: List<Int>, k: Int): Int {
+    if k < 0 or k >= xs.count {
+        return -1
+    }
+    let get = { n: Int -> at(xs, k) ^ n }
+    return get(1) ^ loose(xs, k)
+}
+
+fun main() {
+    let xs = [4, 5, 6]
+    print(at(xs, 2))
+    print(read(xs, 1))
+    print(before(xs, 3))
+    print(before(xs, 0))
+    print([1, 2].map(twice))
+    print(twice(4))
+    print(half(9))
+    print(half(9, 3))
+    print(wire(80))
+    print(opened(8080))
+    var i = 0
+    print(moved(xs, &i))
+    print(sum(xs, 0, 3))
+    print(down(xs, 2))
+    print(clause(7))
+    print(Row(xs).total())
+    print(catchFailure { loose(xs, xs.count) }.isOk())
+}
