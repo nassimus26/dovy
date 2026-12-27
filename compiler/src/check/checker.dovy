@@ -98,6 +98,8 @@ pub class Checker(pub cx: Collected) {
     pub var effectsReport: String? = null
     // What `dovy check --costs NAME` asked for.
     pub var costsReport: List<CostPart>? = null
+    // What `dovy check --facts` lists.
+    pub var factsListed: List<FactEntry> = []
     // Where the program names a Python module, for `dovy check
     // --python-types` (15.3): the file, the offset and the module.
     pub var pythonUsed: List<(Int, Int, String)> = []

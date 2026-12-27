@@ -341,3 +341,10 @@ test "the queries of tests/facts/prove.txt are answered as written there" {
     }
     assert asked > 300
 }
+
+test "a constant is written with all its digits" {
+    assert exact(0).decimal() == "0"
+    assert exact(-1000000001).decimal() == "-1000000001"
+    assert Exact(0, 0, 4294967295, 4294967295).decimal() == "18446744073709551615"
+    assert exact(-9223372036854775807).plus(exact(-1)).decimal() == "-9223372036854775808"
+}
