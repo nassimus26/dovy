@@ -556,7 +556,8 @@ impl Collect<'_> {
         (!plain && matches!(def.kind, AdtKind::Value | AdtKind::Class)).then_some(adt)
     }
 
-    fn walk(&mut self, adt: AdtId, prefix: Vec<String>, env: &str, depth: usize) {
+    /// `hidden` and `fixed` when the settings are those of such a group.
+    fn walk(&mut self, adt: AdtId, prefix: Vec<String>, env: &str, depth: usize, hidden: bool, fixed: bool) {
         if depth > 8 {
             return;
         }
@@ -586,6 +587,8 @@ impl Collect<'_> {
             let key = rename(&given, &naming);
             let mut path = prefix.clone();
             path.push(key);
+            let hidden = hidden || anns.iter().any(|a| a.name == "Hidden");
+            let fixed = fixed || anns.iter().any(|a| a.name == "Fixed");
             let default = field
                 .children_with_tokens()
                 .skip_while(|e| e.kind() != EQ)
@@ -606,7 +609,7 @@ impl Collect<'_> {
                         follows_name,
                     });
                 }
-                self.walk(inner, path, env, depth + 1);
+                self.walk(inner, path, env, depth + 1, hidden, fixed);
                 continue;
             }
             let (kind, nullable) = self.kind_of(fdef.ty);
@@ -647,12 +650,12 @@ impl Collect<'_> {
                 required: default.is_none() && !nullable,
                 default,
                 doc,
-                hidden: anns.iter().any(|a| a.name == "Hidden"),
+                hidden,
                 min,
                 max,
                 renamed,
                 deprecated,
-                fixed: anns.iter().any(|a| a.name == "Fixed"),
+                fixed,
                 env: env_name,
                 owner: owner.clone(),
                 def: place,
@@ -699,7 +702,7 @@ pub fn collect(hir: &Hir, files: &[Source]) -> Meta {
                 follows_name: false,
             });
         }
-        c.walk(a, prefix, &env, 0);
+        c.walk(a, prefix, &env, 0, false, false);
     }
     // `@Component(whenConfig = "search.enabled")`: an on/off setting the
     // wiring reads, which no configuration type declares.
