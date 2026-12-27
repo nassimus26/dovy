@@ -22,6 +22,7 @@ mod codecs;
 mod collect;
 pub mod comptime;
 mod constraints;
+pub mod conds;
 mod consume;
 mod declared;
 mod derive;
@@ -348,6 +349,11 @@ pub struct RemoteTask {
 /// The checked package.
 #[derive(Debug, Default, Clone)]
 pub struct Hir {
+    /// The conditions of type aliases (32.2), and the parameters and
+    /// results whose written type has one.
+    pub conds: Vec<conds::Cond>,
+    pub param_conds: std::collections::HashMap<(FuncId, usize), u32>,
+    pub ret_conds: std::collections::HashMap<FuncId, u32>,
     pub adts: Vec<AdtDef>,
     pub traits: Vec<TraitDef>,
     pub funcs: Vec<FuncDef>,

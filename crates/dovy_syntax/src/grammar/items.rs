@@ -665,6 +665,13 @@ fn type_alias(p: &mut Parser<'_>) -> SyntaxKind {
     if p.expect(EQ) {
         type_(p);
     }
+    // `where 1 <= it and it <= 65535`: the condition its values meet (32.2).
+    if p.at(WHERE_KW) {
+        let m = p.start();
+        p.bump(WHERE_KW);
+        super::exprs::expr(p);
+        m.complete(p, WHERE_CLAUSE);
+    }
     TYPE_ALIAS
 }
 

@@ -37,7 +37,7 @@ fun digitOf(b: Int): Int =
 // An integer literal, maybe negative: `1`, `-1`, `0xFF`. One that does
 // not fit in 64 bits is not read (the compiler written in Rust reads up
 // to 128 bits, which only a `u64` backing value past 2^63 needs).
-fun intLiteral(tree: Tree, e: Int): Int? {
+internal fun intLiteral(tree: Tree, e: Int): Int? {
     var negative = false
     var literal = e
     if tree.kinds[e] == Kind.PREFIX_EXPR {

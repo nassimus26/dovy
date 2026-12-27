@@ -36,6 +36,8 @@ internal class AliasDecl(internal name: String, internal file: Int, internal tre
     internal var ty: Type? = null
     // Being resolved: met again, the alias names itself.
     internal var busy = false
+    // Its condition (32.2), among the program's, or -1.
+    internal var cond = -1
 }
 
 internal value Item(kind: Int, id: Int)
@@ -100,6 +102,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var scope: List<Int> = []
     // The type aliases, by their `ALIAS` items.
     internal var aliases: List<AliasDecl> = []
+    // The written type that may name an alias with a condition (32.2):
+    // the whole type of a parameter, of a `let` or of a result.
+    internal var condFile = -1
+    internal var condNode = -1
+    // The condition of the alias that type named, or -1.
+    internal var condFound = -1
     internal var pendingDefaults: Map<Int, PendingDefault> = [:]
     internal var pendingBounds: List<PendingBound> = []
     internal var pendingDyn: List<PendingDyn> = []
@@ -1592,6 +1600,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         var generics = scope
         var params: List<Param> = []
+        // Positions and conditions, in pairs (32.2).
+        var paramConds: List<Int> = []
         let outerSome = someParams
         let outerOpen = someOpen
         someParams = []
@@ -1654,8 +1664,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
             }
             var ty = ERROR
-            if typeAt >= 0 {
+            if typeAt >= 0 and (isInout or isLazy or variadic) {
                 ty = self.resolveType(file, tree, typeAt, selfAdt)
+            } else if typeAt >= 0 {
+                ty = self.resolveWithCond(file, tree, typeAt, selfAdt)
+                if condFound >= 0 {
+                    paramConds.add(params.count)
+                    paramConds.add(condFound)
+                }
             } else {
                 problem(file, tree, nameAt, "the parameter `$pname` needs a type: `$pname: Type`")
             }
@@ -1707,8 +1723,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var known = true
         let retAt = tree.child(decl, Kind.RET_TYPE)
         let retType = if retAt >= 0 then typeNode(tree, retAt) else -1
+        var retCond = -1
         if retType >= 0 {
-            ret = self.resolveType(file, tree, retType, selfAdt)
+            ret = self.resolveWithCond(file, tree, retType, selfAdt)
+            retCond = condFound
         } else {
             let body = tree.child(decl, Kind.FUN_BODY)
             if body >= 0 and tree.token(body, Kind.EQ) >= 0 and tree.nodes(body).count > 0 {
@@ -1734,6 +1752,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         def.known = known
         let id = addFunc(def)
         funcSpots[id] = Spot(file, tree, decl)
+        var k = 0
+        while k + 1 < paramConds.count {
+            program.paramConds[id * 4096 + paramConds[k]] = paramConds[k + 1]
+            k += 2
+        }
+        if retCond >= 0 {
+            program.retConds[id] = retCond
+        }
         return id
     }
 
