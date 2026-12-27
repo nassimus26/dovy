@@ -5371,6 +5371,16 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   buffer, as far as the file went. A first reading of `fs.rs` had missed it.
   `text_end` now ends every such loop within three bytes; the same loop of
   `process.rs` ended the program. Releases before this one have the fault.
+- 27 December, a memory-safety fault in the runtime that needs no input from
+  outside: a fiber preempted inside an epoch (`__epochEnter`, which every
+  operation of `ConcurrentMap`, the skip lists, `ConcurrentQueue`, `SpscQueue`
+  and `WorkStealingDeque` goes through) could go on on another carrier. It then
+  left an epoch on a slot it had not entered, and the blocks it still read could
+  be freed. The poll now does not yield inside an epoch (`epoch::inside`), and
+  `run/epoch_preempt` shows the fault without it. Releases before this one have
+  the fault. The rule for new code: nothing inside an epoch may park the fiber
+  (no lock, no call to the user's code), and any new way to move a running fiber
+  must ask `epoch::inside` first.
 - Left: the runtime's `fiber.rs`; `sys.rs` was read. `fs.rs` and `process.rs` were
   read, Windows included: a new way to start a program there goes through
   `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
