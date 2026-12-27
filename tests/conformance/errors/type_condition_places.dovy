@@ -55,7 +55,7 @@ fun main() {
     if n >= 65535 {
         print(wire(n))
     }
-    // Not read as a fact yet: checked when the program runs.
+    // Each side of the `or` rules it out.
     if n == 0 or n == 65536 {
         print(wire(n))
     }
@@ -64,7 +64,7 @@ fun main() {
     } else {
         print(low(n))
     }
-    let xs = [n]
+    let xs = some()
     if xs.count != 2 {
         print(both(xs))
     }
@@ -76,3 +76,5 @@ fun main() {
     let b: Pair = [1, 2, 3]
     print("$i $a $b")
 }
+
+fun some(): List<Int> = [5]

@@ -11,6 +11,8 @@
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 
+use crate::check::prove::{Exact, Form, Ineq};
+
 /// The ends of a set that has none: every number a condition names lies
 /// strictly between them, so `LEAST` reads as "however small" and `MOST`
 /// as "however large", and sums of one stay inside 64 bits, which is what
@@ -112,6 +114,9 @@ pub struct Cond {
     pub text: String,
     pub subject: Subject,
     pub set: Set,
+    /// The condition as the proof procedure takes it (32.9), in the order
+    /// written; place 0 is the subject.
+    pub(crate) form: Form,
 }
 
 /// What a condition that this stage does not read is told.
@@ -122,14 +127,23 @@ pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, an in
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
      top-level function, or of a `let` that is given its value (32.16)";
 
-/// The set a written condition describes, and what it speaks of.
-pub(crate) fn read(node: &SyntaxNode) -> Result<(Subject, Set), TextRange> {
+/// The set a written condition describes, its form, and what it speaks of.
+pub(crate) fn read(node: &SyntaxNode) -> Result<(Subject, Set, Form), TextRange> {
     let mut subject = None;
-    let set = set_of(node, &mut subject)?;
-    Ok((subject.ok_or(node.text_range())?, set))
+    let (set, form) = set_of(node, &mut subject)?;
+    Ok((subject.ok_or(node.text_range())?, set, form))
 }
 
-fn set_of(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<Set, TextRange> {
+/// `place 0 <= n`, and `n <= place 0`.
+fn at_most(n: i128) -> Form {
+    Form::One(Ineq { terms: vec![(0, 1)], k: Exact::new(n) })
+}
+
+fn at_least(n: i128) -> Form {
+    Form::One(Ineq { terms: vec![(0, -1)], k: Exact::new(-n) })
+}
+
+fn set_of(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<(Set, Form), TextRange> {
     let fail = Err(node.text_range());
     match node.kind() {
         PAREN_EXPR => match node.children().next() {
@@ -137,7 +151,10 @@ fn set_of(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<Set, TextR
             None => fail,
         },
         PREFIX_EXPR if node.first_token().is_some_and(|t| t.kind() == NOT_KW) => match node.children().next() {
-            Some(inner) => Ok(set_of(&inner, subject)?.complement()),
+            Some(inner) => {
+                let (set, form) = set_of(&inner, subject)?;
+                Ok((set.complement(), form.contrary()))
+            }
             None => fail,
         },
         BIN_EXPR => {
@@ -151,12 +168,19 @@ fn set_of(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<Set, TextR
             let (Some(l), Some(r)) = (sides.next(), sides.next()) else { return fail };
             let Some(&op) = ops.last() else { return fail };
             match op {
-                AND_KW => Ok(set_of(&l, subject)?.intersect(&set_of(&r, subject)?)),
-                OR_KW => Ok(set_of(&l, subject)?.union(&set_of(&r, subject)?)),
+                AND_KW => {
+                    let ((a, f), (b, g)) = (set_of(&l, subject)?, set_of(&r, subject)?);
+                    Ok((a.intersect(&b), Form::All(vec![f, g])))
+                }
+                OR_KW => {
+                    let ((a, f), (b, g)) = (set_of(&l, subject)?, set_of(&r, subject)?);
+                    Ok((a.union(&b), Form::Any(vec![f, g])))
+                }
                 IN_KW => {
                     names(&l, subject)?;
-                    let range = in_range(&r).ok_or(r.text_range())?;
-                    Ok(if ops.contains(&NOT_KW) { range.complement() } else { range })
+                    let (lo, hi) = in_range(&r).ok_or(r.text_range())?;
+                    let (set, form) = (Set::between(lo, hi), Form::All(vec![at_least(lo), at_most(hi)]));
+                    Ok(if ops.contains(&NOT_KW) { (set.complement(), form.contrary()) } else { (set, form) })
                 }
                 LT | LTEQ | GT | GTEQ | EQ2 | NEQ => {
                     // `it < 5`, or `5 > it` turned around.
@@ -179,12 +203,12 @@ fn set_of(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<Set, TextR
                         _ => return fail,
                     };
                     Ok(match op {
-                        LT => Set::between(LEAST, n - 1),
-                        LTEQ => Set::between(LEAST, n),
-                        GT => Set::between(n + 1, MOST),
-                        GTEQ => Set::between(n, MOST),
-                        EQ2 => Set::between(n, n),
-                        _ => Set::between(n, n).complement(),
+                        LT => (Set::between(LEAST, n - 1), at_most(n - 1)),
+                        LTEQ => (Set::between(LEAST, n), at_most(n)),
+                        GT => (Set::between(n + 1, MOST), at_least(n + 1)),
+                        GTEQ => (Set::between(n, MOST), at_least(n)),
+                        EQ2 => (Set::between(n, n), Form::All(vec![at_most(n), at_least(n)])),
+                        _ => (Set::between(n, n).complement(), Form::Any(vec![at_most(n - 1), at_least(n + 1)])),
                     })
                 }
                 _ => fail,
@@ -194,15 +218,15 @@ fn set_of(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<Set, TextR
     }
 }
 
-/// `a..b` or `a..<b` between two constants.
-fn in_range(node: &SyntaxNode) -> Option<Set> {
+/// The least and greatest number of `a..b` or `a..<b` between two constants.
+fn in_range(node: &SyntaxNode) -> Option<(i128, i128)> {
     if node.kind() != RANGE_EXPR {
         return None;
     }
     let mut ends = node.children();
     let (lo, hi) = (number(&ends.next()?)?, number(&ends.next()?)?);
     let open = node.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == DOT2_LT);
-    Some(Set::between(lo, if open { hi - 1 } else { hi }))
+    Some((lo, if open { hi - 1 } else { hi }))
 }
 
 /// `it` or `it.count`: every part of a condition names the same one.

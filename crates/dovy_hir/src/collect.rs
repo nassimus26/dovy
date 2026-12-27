@@ -905,7 +905,7 @@ impl Cx {
         let (file, node, name) = (self.aliases[id].file, self.aliases[id].node.clone(), self.aliases[id].name.clone());
         let Some(clause) = child(&node, WHERE_CLAUSE) else { return inherited };
         let Some(expr) = clause.children().next() else { return inherited };
-        let (subject, set) = match read(&expr) {
+        let (subject, set, form) = match read(&expr) {
             Ok(found) => found,
             Err(range) => {
                 self.error(
@@ -940,11 +940,12 @@ impl Cx {
             );
             return inherited;
         }
-        let mut cond = Cond { name, text: one_line(&expr.text().to_string()), subject, set };
+        let mut cond = Cond { name, text: one_line(&expr.text().to_string()), subject, set, form };
         if let Some(i) = inherited {
             let first = self.hir.conds[i as usize].clone();
             if first.subject == subject {
                 cond.set = cond.set.intersect(&first.set);
+                cond.form = crate::check::prove::Form::All(vec![first.form, cond.form]);
                 cond.text = format!("{} and {}", first.text, cond.text);
             }
         }

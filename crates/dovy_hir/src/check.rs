@@ -16,6 +16,7 @@ mod lanes;
 mod late;
 mod loaded;
 mod pattern;
+pub(crate) mod prove;
 mod reflect;
 mod remote;
 pub(crate) use remote::remote_dispatch;
@@ -594,8 +595,10 @@ struct BodyCk<'a> {
     kept: Vec<LocalId>,
     /// Locals known not to be null here, with the type they have.
     narrow: Vec<(LocalId, Ty)>,
-    /// Numbers known to lie in a set here (32.3).
-    known: Vec<(known::Place, crate::conds::Set)>,
+    /// What is known here about numbers (32.3), over the places of
+    /// `places`.
+    facts: prove::Facts,
+    places: known::Places,
     /// The statement of a block being checked, when it is an expression:
     /// an `if` that is that statement teaches the rest of the block what
     /// its early exit proves. An `if` anywhere else, such as the right
@@ -784,7 +787,8 @@ impl<'a> BodyCk<'a> {
             scopes: Scopes::new(),
             kept: Vec::new(),
             narrow: Vec::new(),
-            known: Vec::new(),
+            facts: prove::Facts::default(),
+            places: known::Places::default(),
             teaches: None,
             result_block: false,
             arm_rests: Vec::new(),
@@ -1790,6 +1794,9 @@ impl<'a> BodyCk<'a> {
         if !is_self {
             self.scopes.add(name, id);
         }
+        if !mutable && matches!(ty, Ty::Int(_)) {
+            self.place_of_local(id, ty);
+        }
         id
     }
 
@@ -2415,8 +2422,8 @@ impl<'a> BodyCk<'a> {
 
     /// What `cond` tells about null when it is `positive` (true) or false:
     /// the `let` locals and parameters that are then not null.
-    fn facts(&self, cond: ExprId, positive: bool) -> known::Known {
-        known::Known { types: self.types_of(cond, positive), sets: self.sets_of(cond, positive) }
+    fn facts(&mut self, cond: ExprId, positive: bool) -> known::Known {
+        known::Known { types: self.types_of(cond, positive), form: self.form_of(cond, positive) }
     }
 
     /// The locals `cond` narrows when it is `positive`.
@@ -2449,18 +2456,20 @@ impl<'a> BodyCk<'a> {
 
     /// Check `node` with `facts` known.
     fn branch(&mut self, node: &SyntaxNode, facts: &known::Known, expect: Expect) -> ExprId {
-        let mark = (self.narrow.len(), self.known.len());
+        let mark = (self.narrow.len(), self.facts.mark());
         self.learn(facts.clone());
         let e = self.expr(node, expect);
         self.narrow.truncate(mark.0);
-        self.known.truncate(mark.1);
+        self.facts.undo(mark.1);
         e
     }
 
     /// `facts` hold from here to the end of the block.
     fn learn(&mut self, facts: known::Known) {
         self.narrow.extend(facts.types);
-        self.known.extend(facts.sets);
+        if let Some(f) = facts.form {
+            self.facts.add(&f);
+        }
     }
 
     fn finish_inferred(&mut self, root: ExprId) {
@@ -3124,7 +3133,7 @@ impl<'a> BodyCk<'a> {
         // a value ends with `Ok(())` (8.6).
         let ok_tail = std::mem::take(&mut self.ok_tail);
         self.scopes.push();
-        let narrowed = (self.narrow.len(), self.known.len());
+        let narrowed = (self.narrow.len(), self.facts.mark());
         let result_block = std::mem::take(&mut self.result_block);
         let children: Vec<SyntaxNode> =
             node.children().filter(|n| !matches!(n.kind(), ERROR | LAMBDA_PARAMS)).collect();
@@ -3174,7 +3183,7 @@ impl<'a> BodyCk<'a> {
         }
         self.scopes.pop();
         self.narrow.truncate(narrowed.0);
-        self.known.truncate(narrowed.1);
+        self.facts.undo(narrowed.1);
         if ok_tail
             && tail.is_none()
             && !diverges
@@ -3586,6 +3595,8 @@ impl<'a> BodyCk<'a> {
             Some(t) => self.expr(&init, Expect::Ty(t)),
             None => self.expr(&init, Expect::Infer),
         };
+        // What the value is, before a check is put around it.
+        let same = if mutable { (None, None) } else { (self.linear(init), self.count_of(init)) };
         let (init, given) = match cond {
             Some(c) => (self.hold(init, c), Some(c)),
             // `let p = defaultPort()`: what the call ensures.
@@ -3616,6 +3627,7 @@ impl<'a> BodyCk<'a> {
         }
         let local = self.add_local(name, ty, mutable, false);
         self.body.locals[local.0 as usize].def = Some(range);
+        self.is_same(local, ty, same);
         if let Some(c) = given {
             self.meets(local, c);
         }
@@ -5126,6 +5138,7 @@ impl<'a> BodyCk<'a> {
         } else {
             self.expr_inner(node, expect)
         };
+        self.note(id);
         if let Expect::Ty(want) = expect {
             self.coerce(id, want);
         }

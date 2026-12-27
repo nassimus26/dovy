@@ -117,6 +117,13 @@ error: this is never a `Port`: it is at most 0
    |                    ^
    |
 help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 0 or 65536
+  --> type_condition_places.dovy:60:20
+   |
+60 |         print(wire(n))
+   |                    ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
 error: this is never a `Low`: it is at least 1024
   --> type_condition_places.dovy:65:19
    |
@@ -159,4 +166,4 @@ error: this is never a `Pair`: its count is 3
    |                   ^^^^^^^^^
    |
 help: a `Pair` meets `it.count == 2`
-error: could not compile `type_condition_places`: 23 errors
+error: could not compile `type_condition_places`: 24 errors
