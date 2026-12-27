@@ -2073,7 +2073,14 @@ that compares their dumps.
      selfhost_wasm`. `std/browser` is the page's JavaScript (`page()` in
      `loader.js`; an operation's number is its place in the table there
      and a constant in `browser.dovy`). `--prerender` runs the native
-     program with DOVY_PRERENDER. Left: typed bindings, `import js`,
+     program with DOVY_PRERENDER. On main since 27 Dec, both rows
+     tested (`--test web --test wasi --test selfhost_wasm`, `dovy test` in
+     `ui/shell-web`). On WASI a task that never ends starves the one below
+     it on the stack, and `lazy_let` (many tasks waiting for one that
+     sleeps) fails with the message about turns: neither is in the list of
+     `wasi.rs`. The same crate serves the boards: `host.rs` and `board.rs`
+     must offer the same functions (`SLEEPS`, `sleep_until`, `alarm`); no
+     thumb target is installed on the Mac, so CI alone builds that one. Left: typed bindings, `import js`,
      components, taking turns on WASI, traces, C libraries, workers.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,

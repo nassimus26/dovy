@@ -30,10 +30,10 @@ esac
 # DOVY_NO_APK=1 where Alpine's mirrors cannot be reached.
 [ -n "${DOVY_NO_APK:-}" ] || apk add --no-cache build-base clang cmake perl linux-headers git >/dev/null
 # The runtime inside dovy is built for the host, musl here: programs dovy
-# builds are linked statically (link.rs). The page's (`wasm32-web`) comes
-# with it, as in every release.
-rustup target add wasm32-unknown-unknown
-DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown cargo build --release --locked -p dovy_cli
+# builds are linked statically (link.rs). WebAssembly's (`wasm32-web`,
+# `wasm32-wasi`) come with it, as in every release.
+rustup target add wasm32-unknown-unknown wasm32-wasip2
+DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown,wasm32-wasip2 cargo build --release --locked -p dovy_cli
 dovy="$PWD/target/release/dovy"
 "$dovy" --version
 mkdir -p "$out"
