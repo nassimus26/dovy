@@ -100,8 +100,9 @@ runs, compatibility checking) is a frozen design;
 (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
 `dovy check --summaries` prints; contracts in `contracts/compat.rs` of `dovy_hir` and
 `hir/implied.dovy`, with the cases of `tests/facts/contracts.txt`), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
-`dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
-and recorded runs (33.4) are built, and its 24
+`dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`),
+`@Live` with the lint `maybe-finished` (33.2: `finished.rs` of `dovy_hir`,
+`finished.dovy` of `compiler/src/check`) and recorded runs (33.4) are built, and its 24
 cases are the conformance programs to write as the rest is.
 Chapter 34 (effects in function types) is built in both compilers.
 `crates/dovy_hir/src/marks.rs` and `compiler/src/check/marks.dovy` prove

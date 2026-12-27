@@ -1851,6 +1851,10 @@ impl<'p> Machine<'p> {
                 self.weak_release(arg(0)?)?;
                 None
             }
+            R::WeakPeek => {
+                let b = arg(0)?;
+                Some(if b == 0 || self.strong(b)? == 0 { 0 } else { b })
+            }
             R::WeakLoad => {
                 let b = arg(0)?;
                 if b == 0 || self.strong(b)? == 0 {

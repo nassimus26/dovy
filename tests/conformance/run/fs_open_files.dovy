@@ -69,7 +69,10 @@ fun main(): Result<Unit, IoError> {
     log.syncData()?
     log.finish()?
     print(fs.readLines(path)?)
-    match log.write("late") {
+    // The same file under another name, which the compiler does not follow
+    // (33.2): the call fails when it runs.
+    let late = log
+    match late.write("late") {
         Ok(_) -> print("unexpected")
         Err(e) -> print(e.message.endsWith("already closed"))
     }

@@ -5,7 +5,8 @@
 // and the body checker record, an `open class` that is a trait in
 // disguise (inherit.rs), unused imports (packages.rs) and, when the
 // program has no error, uses of `@Deprecated` declarations
-// (annotations.rs). `dovyc warnings PRELUDE_DIR FILE` prints those of
+// (annotations.rs) and `@Live` calls on an object that may be finished
+// (finished.rs). `dovyc warnings PRELUDE_DIR FILE` prints those of
 // the file as `dovy warnings` does.
 
 import syntax.Tree
@@ -59,7 +60,7 @@ fun checkedWarnings(cx: Collected, needsMain: Bool): List<Problem> {
 // The warnings of a program whose bodies `ck` checked, finding `errors`
 // errors (`lintOpen` having run before the last checks): those checking
 // recorded, unused imports and, with no error, uses of `@Deprecated`
-// declarations.
+// declarations and `@Live` calls on an object that may be finished.
 pub fun finishWarnings(ck: Checker, errors: Int): List<Problem> {
     let cx = ck.cx
     for w in cx.unusedImports() {
@@ -67,6 +68,9 @@ pub fun finishWarnings(ck: Checker, errors: Int): List<Problem> {
     }
     if errors == 0 {
         for w in deprecations(ck) {
+            cx.program.warnings.add(w)
+        }
+        for w in maybeFinished(ck) {
             cx.program.warnings.add(w)
         }
         for w in lints(ck) {
@@ -178,9 +182,8 @@ fun deprecations(ck: Checker): List<Problem> {
         let here = f
         f += 1
         let body = ck.bodies[here] ?? continue
-        let def = program.funcs[here]
         let home = funcAdt(ck, here)
-        if suppressed(cx, ON_FUNC, here, 0, "deprecation") or (home >= 0 and suppressed(cx, ON_ADT, home, 0, "deprecation")) {
+        if lintSuppressed(ck, here, "deprecation") {
             continue
         }
         let file = cx.source(here).file
@@ -219,6 +222,12 @@ class DeprecationWriter(cx: Collected, here: Int, home: Int, file: Int) {
     }
 }
 
+// Whether `@Suppress(lint)` is written on the function or on its type.
+internal fun lintSuppressed(ck: Checker, f: Int, lint: String): Bool {
+    let home = funcAdt(ck, f)
+    return suppressed(ck.cx, ON_FUNC, f, 0, lint) or (home >= 0 and suppressed(ck.cx, ON_ADT, home, 0, lint))
+}
+
 // Whether `@Suppress(lint)` is written on a declaration.
 internal fun suppressed(cx: Collected, on: Int, id: Int, index: Int, lint: String): Bool {
     for u in cx.program.annotations {
@@ -243,7 +252,7 @@ internal fun funcAdt(ck: Checker, f: Int): Int {
 }
 
 // `problems` by file, then by start, keeping the order of equal ones.
-fun sortedProblems(problems: List<Problem>): List<Problem> {
+internal fun sortedProblems(problems: List<Problem>): List<Problem> {
     var out: List<Problem> = []
     for p in problems {
         var at = out.count

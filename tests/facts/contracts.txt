@@ -238,3 +238,15 @@
 + pub fun f(n: inout Int) requires n > 1 {}
 = breaking json/f: what it requires changed from `n > 0` to `n > 1`
 =     a call with `n` = 1 was accepted and is now refused
+
+# a quotient
+- pub fun f(n: Int): Int ensures result == n / 2 = n / 2
++ pub fun f(n: Int): Int ensures result + 1 > n / 2 and result <= n / 2 = n / 2
+= compatible json/f: what it ensures changed from `result == n / 2` to `result + 1 > n / 2 and result <= n / 2`
+=     everything it promised still holds
+
+# a remainder, for which no number is looked for
+- pub fun f(n: Int): Int requires n % 2 == 0 = n
++ pub fun f(n: Int): Int requires n % 4 == 0 = n
+= not decided json/f: what it requires changed from `n % 2 == 0` to `n % 4 == 0`
+=     whether every call it accepted is still accepted is not decided

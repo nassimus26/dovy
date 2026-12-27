@@ -1271,6 +1271,24 @@ impl Flow<'_, '_> {
         out
     }
 
+    /// What the clause `c` of `func` names, given what each name holds
+    /// before it is divided.
+    fn parted(&mut self, func: FuncId, c: &Clause, each: Vec<Linear>) -> Option<Vec<Linear>> {
+        if each.len() != c.named.len() {
+            return None;
+        }
+        let def = &self.ck.cx.hir.funcs[func.0 as usize];
+        let types: Vec<Ty> = c.named.iter().map(|n| n.param.map_or(def.ret, |i| def.params[i].ty)).collect();
+        let mut out = Vec::new();
+        for ((v, n), ty) in each.into_iter().zip(&c.named).zip(types) {
+            out.push(match n.part {
+                None => v,
+                Some((op, by)) => self.divided(v, by.into(), op, if n.count { Ty::INT } else { ty })?,
+            });
+        }
+        Some(out)
+    }
+
     /// What a clause of the function names, read in its body.
     fn parameters(&mut self, c: &Clause, result: Option<&Linear>) -> Option<Vec<Linear>> {
         let mut each = Vec::new();
@@ -1284,7 +1302,7 @@ impl Flow<'_, '_> {
                 }
             });
         }
-        Some(each)
+        self.parted(self.ck.func, c, each)
     }
 
     /// The statement `at`, before a call whose arguments are computed: the
@@ -1306,15 +1324,16 @@ impl Flow<'_, '_> {
                 }
                 let Some((l, value)) = pledge.args[i] else { return };
                 let ty = self.ck.body.locals[l.0 as usize].ty;
-                if !self.temps.contains_key(&l) {
+                if is_temp(self.ck, l) && !self.temps.contains_key(&l) {
                     let v = self.unnamed(value, ty);
                     let stamps = self.stamps_of(&v);
                     self.temps.insert(l, (v, stamps));
                 }
                 each.extend(self.read(l, ty));
             }
-            let goal = (each.len() == c.named.len()).then(|| said_with(&c.form, &each)).flatten();
-            if !self.settled(&c, pledge.func, goal, &each, pledge.call, "") {
+            let each = self.parted(pledge.func, &c, each);
+            let goal = each.as_ref().and_then(|each| said_with(&c.form, each));
+            if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, "") {
                 unproved.push(c);
             }
         }
@@ -1465,7 +1484,7 @@ impl Flow<'_, '_> {
                     None => blank(self),
                 });
             }
-            if let Some(f) = said_with(&c.form, &each) {
+            if let Some(f) = self.parted(func, &c, each).and_then(|each| said_with(&c.form, &each)) {
                 self.st.facts.add(&f);
             }
         }

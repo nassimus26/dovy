@@ -1269,6 +1269,17 @@ impl Hir {
         self.builtin_on(owner, name).is_some()
     }
 
+    /// Whether `@Suppress("lint")` is written on the function or on its
+    /// type, once constants are computed.
+    pub(crate) fn lint_suppressed(&self, f: FuncId, lint: &str) -> bool {
+        let on = |owner: Annotated| {
+            self.annotations_on(owner).any(|u| {
+                self.builtin_name(u.ann) == Some("Suppress") && self.annotation_str(u, 0).as_deref() == Some(lint)
+            })
+        };
+        on(Annotated::Func(f)) || self.func_adt(f).is_some_and(|a| on(Annotated::Adt(a)))
+    }
+
     /// The computed value of a string argument, once constants are
     /// computed.
     pub fn annotation_str(&self, u: &AnnotationUse, index: usize) -> Option<String> {
@@ -1426,16 +1437,11 @@ pub(crate) fn deprecations(hir: &Hir) -> Vec<Diagnostic> {
         return out;
     }
     let deprecated = |owner: Annotated| hir.builtin_on(owner, "Deprecated");
-    let suppressed = |owner: Annotated| {
-        hir.annotations_on(owner).any(|u| {
-            hir.builtin_name(u.ann) == Some("Suppress") && hir.annotation_str(u, 0).as_deref() == Some("deprecation")
-        })
-    };
     for (i, def) in hir.funcs.iter().enumerate() {
         let here = FuncId(i as u32);
         let Some(body) = &def.body else { continue };
         let home = hir.func_adt(here);
-        if suppressed(Annotated::Func(here)) || home.is_some_and(|a| suppressed(Annotated::Adt(a))) {
+        if hir.lint_suppressed(here, "deprecation") {
             continue;
         }
         let inside = |owner: Annotated| match owner {
