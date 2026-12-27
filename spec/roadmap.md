@@ -442,7 +442,15 @@ Agreed with the owner on 27 December 2026, after two outside reviews of the 0.5.
 | ⬜ | Effects in function types: inferred, written only to restrict, with `@NoAlloc`, `@NoFail` and `@NoSuspend` (11.6) as three cases of one rule, and `dovy check --effects` listing all of them | After 0.6 | 0% |
 | ⬜ | Ownership proofs on request: `@Owned` on a declaration means no reference counting, or a compile error that names the reference that needs a count. No lifetime annotations | After 0.6 | 0% |
 | ⬜ | A machine-checked core: the semantics of a stated subset (values, functions, facts, `match`) written in a proof assistant, with type safety and the soundness of 32.9 proved | Once the core language is frozen | 0% |
+| ⬜ | Costs made visible: `dovy check --costs` lists, for a function, each copy of a shared buffer, allocation, boxing, reference count and dynamic call, inside loops or not, with the reason; `@NoCopy` refuses a hidden copy as `@NoAlloc` refuses an allocation | Proposed, after 0.6 | 0% |
+| ⬜ | The state of a resource as a fact: using a file, a transaction or a stream after it was closed or completed is a compile error where the value is a local that nothing else holds, and the run-time check of today elsewhere. No new annotation: the built-in operations state it in the contracts of chapter 32 | Proposed, after the third stage of facts | 0% |
+| ⬜ | A lint for a test and an action on shared state in two steps (`if account.balance >= n { account.withdraw(n) }` on a shared class), which chapter 32 already refuses to treat as a fact | Proposed, after 0.6 | 0% |
+| ⬜ | Recorded runs: `dovy run --record` keeps the order of fibers, the clock, random values and what came from outside, and `dovy replay` runs it again the same way. A tool, not a language change | Proposed, after 0.6 | 0% |
+| ⬜ | Every chapter reviewed as chapter 32 was: by outside models, counterexample by counterexample, until they find no blocking point, starting with the chapters that interact most (types, memory, concurrency, errors, generics) | Proposed, before the language is frozen | 0% |
+| ⬜ | Units of measure and tensor shapes in types ([14.8](14-numerics-and-ai.md#148-shapes-in-types-research)) | Research, as before: they need facts that carry values, which chapter 32 leaves out on purpose | — |
 | ⬜ | Traits over type constructors (`Functor`-like abstractions) | Considered, not planned: low priority, and they may never pass the readability test | — |
+
+The rows marked "Proposed" come from the answer GPT gave on 27 December 2026 to the question of what would make Dovy the best-designed language; they are this lane's recommendation and wait for the owner's word. Its proposal of a unified effect system is the effects row above, widened to function values and foreign calls when that row is designed, and its eighth principle, progressive disclosure, is kept as one more thing understandability refuses in the [design rules](../SPEC.md#design-rules), not as an eighth principle.
 
 Not wanted, by the same decision: lifetime annotations, macros that rewrite syntax, laziness by default, and a second way to do what the language already does.
 
