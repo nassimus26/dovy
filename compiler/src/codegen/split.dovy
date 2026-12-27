@@ -58,7 +58,7 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         let ir = "source_filename = \"$clean.$index\"\n$irText"
         let direct = ir.byteCount >= limit
         // The first part's table lists every part's.
-        let key = if cache.on then cacheKey(["release", cache.salt, triple, cpuFlags.join(" "), "$index", "${if index == 0 then irs.count else 0}", "$direct", ir]) else ""
+        let key = if cache.on then cacheKey(["release", cache.salt, triple, cpuFlags.join(" "), "$index", "${if index == 0 then irs.count else 0}", "$direct", "recorder ${program.recorder}", ir]) else ""
         let cached = cache.find(key)
         found.add(cached)
         if cached != null {

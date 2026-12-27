@@ -469,7 +469,9 @@ internal value TraceEntry(pub nameOff: Int, pub nameLen: Int, pub code: Code?)
 
 // How an object was built, in the last word of its trace table's header,
 // for `runtime.stats()` (chapter 20.10): the backend (1 Cranelift, 2 LLVM,
-// 3 the native code generator), and 16 more in a release build.
+// 3 the native code generator), and 16 more in a release build. The
+// settings of the flight recorder (`Program.recorder`) follow, from the
+// ninth bit.
 internal const BUILT_LLVM: Int = 2
 internal const BUILT_NATIVE: Int = 3
 
@@ -553,7 +555,7 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
 
     out.section()
     out.label(symbol)
-    for v in [n, fileNames.count, filesOff, rowsOff, namesOff, handlersOff, inlinesOff, built] {
+    for v in [n, fileNames.count, filesOff, rowsOff, namesOff, handlersOff, inlinesOff, built + program.recorder * 256] {
         out.long(v)
     }
     var firstRow = 0

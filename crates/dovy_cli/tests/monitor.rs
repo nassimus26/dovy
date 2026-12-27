@@ -166,3 +166,66 @@ fn a_running_program_is_watched_and_profiled() {
     assert!(!done && text.contains("does not answer"), "{text}");
     assert!(closed.0.try_wait().unwrap().is_none(), "attaching ended the program");
 }
+
+/// `[profile] flight-recorder` in `dovy.toml`: off, back on by the
+/// environment for one run, and how often it looks; a changed setting is in
+/// the next build.
+#[test]
+fn the_flight_recorder_follows_the_manifest() {
+    let app = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recorder-settings");
+    let _ = std::fs::remove_dir_all(&app);
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("src/main.dovy"),
+        "fun main() {\n    async { sleep(60s) }\n    let end = Instant.now() + 60s\n    var x = 1\n    \
+         while Instant.now() < end {\n        for i in 0..<100000 {\n            x = (x * 31 + i) % 1000003\n        }\n    }\n    \
+         print(x)\n}\n"
+            .replace("fun main", "import time.Instant\n\nfun main"),
+    )
+    .unwrap();
+    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/monitor"), "dovy-monitor-settings");
+    // The looks of the first 1.5 seconds or more, or what refused them.
+    let dump = |setting: &str, env: Option<&str>| {
+        std::fs::write(
+            app.join("dovy.toml"),
+            format!("[package]\nname = \"looked\"\nversion = \"0.1.0\"\n\n[profile]\n{setting}\n"),
+        )
+        .unwrap();
+        let built = dovy().args(["build", "-o", "looked"]).current_dir(&app).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let mut c = Command::new(app.join("looked"));
+        c.env_remove("DOVY_FLIGHT_RECORDER").stdout(Stdio::null());
+        if let Some(v) = env {
+            c.env("DOVY_FLIGHT_RECORDER", v);
+        }
+        let child = Running(c.spawn().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let to = app.join("looked.dovyrec");
+        let _ = std::fs::remove_file(&to);
+        let out = dovy()
+            .env("DOVY_MONITOR", &tool)
+            .args(["profile", "dump", &child.0.id().to_string(), "-o"])
+            .arg(&to)
+            .output()
+            .unwrap();
+        let text = std::fs::read_to_string(&to).unwrap_or_default();
+        // How long ago each look found `main` running, and the shortest
+        // time between two of them, in milliseconds.
+        let at: Vec<i64> = text
+            .lines()
+            .filter(|l| l.starts_with("cpu ") && l.contains("\tmain "))
+            .map(|l| l.split([' ', '\t']).nth(1).unwrap().parse().unwrap())
+            .collect();
+        let gap = at.windows(2).map(|w| (w[0] - w[1]) / 1_000_000).min();
+        (at.len(), gap, String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (n, _, said) = dump("flight-recorder = false", None);
+    assert!(n == 0 && said.contains("the flight recorder is off"), "{n} {said}");
+    let (n, _, said) = dump("flight-recorder = false", Some("on"));
+    assert!(n > 0, "{said}");
+    // A look may be late on a busy machine, never early.
+    let (n, gap, said) = dump("flight-recorder = { rate = 2, size = \"1 MB\" }", None);
+    assert!(n > 1 && gap >= Some(400), "{n} {gap:?} {said}");
+    let (n, gap, said) = dump("flight-recorder = { rate = 100 }", None);
+    assert!(n > 1 && gap < Some(40), "{n} {gap:?} {said}");
+}
