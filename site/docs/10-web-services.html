@@ -139,8 +139,8 @@
 <tr><td>Services talking to services with a schema</td><td>gRPC from <code>.proto</code> files</td></tr>
 <tr><td>A flexible API for front ends</td><td>GraphQL from a <code>@GraphQL</code> class</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <p>Every handler runs on its own fiber, so it is written as straight-line code: a database call or a call to another service parks the fiber, not a thread.</p>
-<details class="more"><summary>Read more</summary>
 <p>A failure in a handler (a bug such as an index out of range, an integer overflow or <code>fail</code>) answers 500 with the text <code>internal server error</code>, writes the failure and its trace on the standard error, and the server goes on; the client is never told what failed.</p>
 <p>An <code>Err</code> that is not an <code>HttpStatus</code> is answered the same way, with status 500 and nothing about the error, which goes to the log. To tell the client something, return an <code>HttpStatus</code> with your own words.</p>
 <p>A header's name and value cannot hold a line break: <code>withHeader</code> and <code>Headers.with</code> fail on one, so a visitor's text placed in a header cannot add a header of its own.</p>
@@ -177,6 +177,7 @@ let stop = async {
 listening.serve(router)?
 jobs.close()
 db.close()</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p>A second Ctrl-C or <code>SIGTERM</code> ends the program at once, so a shutdown that hangs can still be stopped. A program that never calls <code>os.awaitShutdown</code> or <code>os.shutdownAsked</code> ends on the first request, as before.</p>
 <p>A service is also told things while it keeps running. <code>os.signals(Signal.Hangup)</code> gives the arrivals of <code>SIGHUP</code>, which <code>kill -HUP</code> and <code>systemctl reload</code> send to say "read the configuration again":</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">let reloads = os.signals(Signal.Hangup)      // from here SIGHUP no longer ends the program
@@ -186,7 +187,9 @@ let reloading = async {
         applySettings(readSettings())
     }
 }</code></pre></div>
-<p><code>Signal.User1</code> and <code>Signal.User2</code> are free for the program's own use, such as reopening its log files after a rotation. An arrival while the last one is being handled is not lost: the next <code>next()</code> returns at once. Windows has none of these signals, so there no arrival ever comes.</p>
+<p><code>Signal.User1</code> and <code>Signal.User2</code> are free for the program's own use, such as reopening its log files after a rotation. An arrival while the last one is being handled is not lost: the next <code>next()</code> returns at once.</p>
+<p>Windows has none of these signals, so there no arrival ever comes.</p>
+</details>
 <h2 id="middleware-and-json-bodies">Middleware and JSON bodies</h2>
 <p><code>.use</code> wraps every request; the last one added is the outermost. A handler decodes its body with <code>req.json&lt;T&gt;()</code> and answers with <code>Response.json(value)</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response, Request, HttpError, Headers}
@@ -242,6 +245,7 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 400 invalid body: `$.title` missing</div></div>
 <h2 id="controllers">Controllers</h2>
 <p>A <code>@Controller</code> class turns annotated methods into routes. Parameters come from the path, the query (<code>@Query</code>), headers (<code>@RequestHeader</code>) and the JSON body (<code>@Body</code>), are converted to their types and validated; results become responses: a value is JSON, <code>Created</code> is 201, <code>null</code> is 404, <code>Unit</code> is 204, and an error carries its status. A parameter that cannot be read, or a body that breaks a constraint such as <code>@Length</code>, gives a 400 that says why.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Response, Headers}
 import web
 import web.{Created, HttpStatus}
@@ -311,7 +315,9 @@ fun main() {
 400 {"type":"about:blank","title":"Bad Request","status":400,"detail":"title: length must be at least 1","errors":[{"path":"title","code":"length.min","message":"length must be at least 1"}]}
 204 
 200 hello bob</div></div>
-<p><code>router.handle(request)</code> answers a request without a network, which is how controllers are tested. <code>api.openApi()</code> gives the OpenAPI 3.1 document of a controller, with schemas from its types and constraints, and its router serves it at <code>/openapi.json</code>; <code>dovy doc --openapi</code> writes it to a file.</p>
+<p><code>router.handle(request)</code> answers a request without a network, which is how controllers are tested.</p>
+<p><code>api.openApi()</code> gives the OpenAPI 3.1 document of a controller, with schemas from its types and constraints, and its router serves it at <code>/openapi.json</code>; <code>dovy doc --openapi</code> writes it to a file.</p>
+</details>
 <h2 id="typed-http-clients">Typed HTTP clients</h2>
 <p>A trait marked <code>@HttpClient</code> gets a generated client class that makes the calls its annotations describe.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, HttpError}
@@ -879,6 +885,7 @@ shared class TodoGraph() {
     }
 }</code></pre></div>
 <p>A <code>@GraphQLClient</code> trait calls a GraphQL service: each <code>@Operation</code> is checked against the schema file while the program is compiled, its variables against the method's parameters and its selection against the result type, so a misspelt field or a nullable result read as non-null is a build error. The generated <code>ShelfClient(url)</code> implements the trait.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import graphql
 import http
 import http.{Server, HttpError}
@@ -945,6 +952,7 @@ fun main(): Result&lt;Unit, HttpError&gt; {
     (await serving)?
     return Ok(())
 }</code></pre></div>
+</details>
 <h2 id="openapi">OpenAPI</h2>
 <p><code>dovy doc --openapi</code> writes the OpenAPI document of a program's controllers: paths, parameters, bodies, responses and the validation constraints of each type. <code>import openapi "spec.yaml"</code> goes the other way and generates a typed client from someone else's document.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request}
@@ -1007,8 +1015,11 @@ let gate = Gateway([
 ])
 Server(port = 8080).serve(Security([bearer(tokens)]).protect(gate))</code></pre></div>
 <p>The first path that matches takes the request, so put the narrow ones first. A path needs a caller who has signed in unless its <code>rule</code> says otherwise. The service reads the caller from <code>X-User-Id</code> and <code>X-User-Roles</code>, which only the gateway can set, so let nothing but the gateway reach the services. Addresses take turns, and one that keeps failing is left alone for a while (<code>failures</code>, <code>reset</code>).</p>
-<p>Bodies pass through as they arrive, both ways, so a large upload or a long answer takes no memory. WebSockets are carried to their service, after the same sign-in and limits. <code>timeout</code> is the longest wait for the answer to begin and for each piece of it, not for the whole.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Bodies pass through as they arrive, both ways, so a large upload or a long answer takes no memory. WebSockets are carried to their service, after the same sign-in and limits.</p>
+<p><code>timeout</code> is the longest wait for the answer to begin and for each piece of it, not for the whole.</p>
 <p>The gateway speaks HTTP/1.1 to the services, so it does not carry gRPC. A client's WebSocket must come over HTTP/1.1, as browsers open them, and over TLS 1.3 when it is encrypted.</p>
+</details>
 <h2 id="links-in-responses">Links in responses</h2>
 <p>The <code>hypermedia</code> package (<code>packages/hypermedia</code>) puts links in a response, so that a client follows them instead of building addresses:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import hypermedia
@@ -1028,9 +1039,13 @@ fun page(orders: List&lt;Order&gt;, n: Int, total: Int): Response =
 <li><strong>No timeouts.</strong> Give every outgoing call a <code>timeout</code>, and every incoming request a limit, or one slow dependency holds every fiber that waits for it.</li>
 <li><strong>Unbounded request bodies.</strong> Set the server's body limit for the largest request you accept, and stream large uploads instead of reading them whole.</li>
 <li><strong>Shared state in controllers.</strong> A controller is a <code>shared class</code>: its <code>var</code> fields are locked per call. Keep state in a database or a <code>sync</code> collection, not in controller fields.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>PUT for partial updates.</strong> PUT replaces the whole resource; use PATCH with <code>Partial&lt;T&gt;</code> for changes of some fields, so a client that does not know a new field does not erase it.</li>
 <li><strong>Validation in handlers.</strong> Put constraints on the types: they are checked when the body is decoded, for every route that takes the type.</li>
 </ul>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

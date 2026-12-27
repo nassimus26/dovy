@@ -5346,6 +5346,19 @@ review, and two of its findings were withdrawn). State:
   page (`benchmarks.html`) shows every benchmark, these included.
 - Site pages under `site/docs/` are generated from `docs/` with
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
+- **Short first, "Read more" for the rest** (owner, 27 Dec: "all docs must be
+  fixed"). Every documentation page shows a short, plain version, and folds
+  the detail. The short versions are hand-written in `spec/short/`,
+  `docs/short/` and `<product>/docs/short/`, one file per page: `## Intro` for
+  the opening, then `## 33.4` or the exact title of an unnumbered heading;
+  `{example}` and `{table}` stand for the section's next code block and
+  table. A section without one shows its opening, cut by the generator
+  (`past_the_opening`), except in the tutorials and the installation pages,
+  whose steps all show. When you add or change a section, update its short
+  version; the render fails on a key whose heading no longer exists. Never
+  shorten the rules in `spec/*.md` themselves for the site's sake.
+- Give each code block its language: `code_class` in the generator chooses
+  the colours (`site/common.js`) from it, and guesses for a block without one.
 
 ## Releases and packages
 

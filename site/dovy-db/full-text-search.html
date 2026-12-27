@@ -195,7 +195,9 @@ order by rank desc limit 10;</code></pre></div>
 <tr><td>Others</td><td><code>setweight</code>, <code>strip</code>, <code>length</code>, <code>numnode</code>, <code>ts_delete</code>, <code>tsquery_phrase</code>, <code>get_current_ts_config</code>, <code>unaccent</code></td></tr>
 <tr><td>Configurations</td><td><code>english</code>, <code>french</code>, <code>simple</code> (also as <code>pg_catalog.english</code>)</td></tr>
 </table></div>
-<p>PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals. The six others are characters its parser drops and this one keeps (<code>x²</code>, <code>½</code>) and leading <code>./</code>, <code>../</code> and <code>~/</code> of file paths. The questions and how to ask them again are in <a href="https://github.com/nassimus26/dovy/blob/main/db/compare/README.md">db/compare</a>.</p>
+<details class="deep"><summary>Read more</summary>
+<p>PostgreSQL 17.11 was asked the same 1,692 questions (parsing, stemming, operators, matching, ranks): 1,686 answers are the same, ranks to six decimals.</p>
+<p>The six others are characters its parser drops and this one keeps (<code>x²</code>, <code>½</code>) and leading <code>./</code>, <code>../</code> and <code>~/</code> of file paths. The questions and how to ask them again are in <a href="https://github.com/nassimus26/dovy/blob/main/db/compare/README.md">db/compare</a>.</p>
 <p>What differs from PostgreSQL:</p>
 <ul>
 <li><code>ts_headline</code> chooses its fragment by rules of its own, so the piece of text shown may differ; the words marked do not.</li>
@@ -203,6 +205,7 @@ order by rank desc limit 10;</code></pre></div>
 <li>A selected <code>tsvector</code> or <code>tsquery</code> is described to the client as <code>text</code>, in PostgreSQL's written form.</li>
 <li><code>create extension</code> accepts the extensions the server was built with and does nothing more; <code>pg_trgm</code> is not one of them: the <code>trigram</code> analyzer below does its work.</li>
 </ul>
+</details>
 <h2 id="in-sql-ranked-by-bm25">In SQL, ranked by BM25</h2>
 <p>PostgreSQL's <code>ts_rank</code> does not know how rare a word is. An index of the method <code>search</code> ranks by BM25, over any number of columns:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create index posts_search on posts using search (title, body, lang)
@@ -235,14 +238,16 @@ order by h.score desc;</code></pre></div>
 <h2 id="how-the-index-is-kept">How the index is kept</h2>
 <p>A write adds one small immutable segment (its dictionary, postings with positions, and lengths) and marks what it replaces as dead. Two transactions that index different documents write no key in common, so they neither wait for each other nor conflict. Segments are merged as they gather, by the writer that finds too many of one size, and by <code>vacuum</code>. <code>Session.checkIntegrity</code> compares every search index with its table.</p>
 <p><strong>On a cluster</strong> an index is cut into shards by document, and shards move and are replicated like any other keys.</p>
-<details class="more"><summary>Read more</summary>
+<details class="deep"><summary>Read more</summary>
 <p>A query first counts its terms in every shard, then each shard scores its own documents on the node that leads its range, and the coordinator merges the best.</p>
 <p>A shard whose keys span several ranges, or that this transaction wrote to, is read by the coordinator instead: the answer is the same, with more network.</p>
 <p>The tests lose a node, remove and add replicas while rows are written, split a range inside a shard, and compare every score with one node's.</p>
-</details>
-<p><strong>A <code>tsvector</code> column</strong> is stored packed: its lexemes in order behind a table of offsets, each with its positions and weights, so a match or a rank finds a word by halving and reads nothing else of the vector. Clients see PostgreSQL's written form, as before. Values written as text by an earlier version are read as they are, and packed when their row is next written.</p>
-<p><strong>A <code>gin</code> index</strong> keeps each lexeme's positions and weights. <code>where tsv @@ q order by ts_rank(tsv, q) desc limit 10</code> is ranked from the index, and only the rows that can be among the first ten are read. This holds for <code>ts_rank</code> and <code>ts_rank_cd</code>, with weights and with the normalizations 0, 1, 2, 4 and 32, over one table, when the match is the only condition. In the other cases every matching row is read and ranked.</p>
+<p><strong>A <code>tsvector</code> column</strong> is stored packed: its lexemes in order behind a table of offsets, each with its positions and weights, so a match or a rank finds a word by halving and reads nothing else of the vector. Clients see PostgreSQL's written form, as before.</p>
+<p>Values written as text by an earlier version are read as they are, and packed when their row is next written.</p>
+<p><strong>A <code>gin</code> index</strong> keeps each lexeme's positions and weights. <code>where tsv @@ q order by ts_rank(tsv, q) desc limit 10</code> is ranked from the index, and only the rows that can be among the first ten are read.</p>
+<p>This holds for <code>ts_rank</code> and <code>ts_rank_cd</code>, with weights and with the normalizations 0, 1, 2, 4 and 32, over one table, when the match is the only condition. In the other cases every matching row is read and ranked.</p>
 <p>Two things to know when a database made by an earlier version is upgraded: a <code>gin</code> index made before keeps answering but has no weights, so it ranks from the rows until it is dropped and created again; and an earlier version cannot read what this one writes, so upgrade every node of a cluster before writing a <code>tsvector</code>.</p>
+</details>
 <h2 id="measured">Measured</h2>
 <p>On 57,638 posts, with every engine in a container of two processors on a machine that was not idle, <code>order by ts_rank(...) desc limit 10</code> takes 6.4 ms for a whole question that matches most of the posts, against PostgreSQL's 22 ms, with the same ten posts for 35 of 36 questions.</p>
 <details class="more"><summary>Read more</summary>

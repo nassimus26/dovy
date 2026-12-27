@@ -158,6 +158,7 @@ fun main() {
 Ok(User(name=ada, password=s3, role=guest, riskScore=0, nickname=null))
 {"name":"ada","role":"admin"}
 Err($.password: missing)</div></div>
+<details class="deep"><summary>Read more</summary>
 <p><code>@SkipNull</code> on the type is for all its fields. A <code>PATCH</code> of such a value keeps the fields the client does not see, and OpenAPI describes them as <code>writeOnly</code> and <code>readOnly</code>.</p>
 <p>Between programs, on disk or on Kafka, a compact format is several times smaller. Name it in <code>@Derive</code>, and the compiler checks at the type that every field can be written in it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import avro
@@ -181,7 +182,8 @@ json 78, binary 16, avro 17 bytes
 Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2), Line(sku=ink, qty=1)], paid=true))
 Err(BinaryError(reason=a length of 3 is more than the data left))
 {"name":"Line","type":"record","fields":[{"name":"sku","type":"string"},{"name":"qty","type":"long"}]}</div></div>
-<p><code>encoding.binary</code> is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an <code>Err</code>, never a failure of the program. <code>binary.encodeWire</code> and Avro also accept data written by an older or a newer version of the type.</p>
+<p><code>encoding.binary</code> is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an <code>Err</code>, never a failure of the program.</p>
+<p><code>binary.encodeWire</code> and Avro also accept data written by an older or a newer version of the type.</p>
 <p>Protocol Buffers is for services in other languages. <code>proto.schemaOf&lt;T&gt;()</code> writes the <code>.proto</code> file they compile, and <code>@Id</code> fixes each field's number, so that the type can change without breaking them:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import encoding.binary.{Id}
 import proto
@@ -224,7 +226,8 @@ enum Status {
   STATUS_PAID = 1;
 }</div></div>
 <p>When another team owns the schema, start from its file instead: <code>import proto "shop.proto" as shop</code> (<a href="10-web-services.html">Web services</a>).</p>
-<p>A controller speaks every format its types derive. It answers in the one the request's <code>Accept</code> asks for, and reads a <code>@Body</code> in the one of <code>Content-Type</code>; JSON is the default. <code>@Produces(Format.Csv)</code> on a route fixes the format. In your own code, <code>encoding</code> takes the format as a value:</p>
+<p>A controller speaks every format its types derive. It answers in the one the request's <code>Accept</code> asks for, and reads a <code>@Body</code> in the one of <code>Content-Type</code>; JSON is the default. <code>@Produces(Format.Csv)</code> on a route fixes the format.</p>
+<p>In your own code, <code>encoding</code> takes the format as a value:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import encoding
 import http.{Headers, Request}
 import web
@@ -342,7 +345,8 @@ fun main() {
 Ok(Invoice(total=Money(cents=1250, currency=EUR), within=60, card=**11, risk=0))
 Err($.total: `free` is not an amount and a currency)
 {"name":"Invoice","type":"record","fields":[{"name":"total","type":"string"},{"name":"within","type":"long"},{"name":"card","type":"string"},{"name":"risk","type":"long"}]}</div></div>
-<p><code>shape</code> says what a codec writes, a text unless it is overridden: the schemas come from it, and the compact formats read by it. <code>Shape.Record</code> and <code>Shape.List</code> describe a codec that writes with <code>beginRecord</code> and <code>beginList</code>. Annotations used together get one name with a composed annotation: <code>annotation Secret = [Skip(on = Encode), Name("pwd")]</code>.</p>
+<p><code>shape</code> says what a codec writes, a text unless it is overridden: the schemas come from it, and the compact formats read by it. <code>Shape.Record</code> and <code>Shape.List</code> describe a codec that writes with <code>beginRecord</code> and <code>beginList</code>.</p>
+<p>Annotations used together get one name with a composed annotation: <code>annotation Secret = [Skip(on = Encode), Name("pwd")]</code>.</p>
 <p>The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
 import json.{JsonValue}
@@ -470,6 +474,7 @@ line 1, column 4: unknown escape in a string
 line 1, column 3: a number does not start with 0
 line 1, column 5: unexpected text after the document
 line 1, column 8: a high surrogate must be followed by a low one</div></div>
+</details>
 <h2 id="validation">Validation</h2>
 <p>Constraints are annotations on fields: <code>@Length</code>, <code>@Range</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Url</code> and the others <a href="#every-constraint">below</a>. A value always meets its constraints: they are checked wherever one is made or changed.</p>
 <details class="more"><summary>Read more</summary>
@@ -539,6 +544,10 @@ true false true false</div></div>
 <tr><td><code>@Length(3..30)</code>, <code>@Length(min = 3)</code>, <code>@Length(max = 30)</code></td><td>Strings, collections, maps</td><td>Number of characters or elements</td></tr>
 <tr><td><code>@NotEmpty</code></td><td>Strings, collections, maps</td><td>At least one character, element or entry</td></tr>
 <tr><td><code>@NotBlank</code></td><td>Strings</td><td>Something other than whitespace</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Annotation</th><th>On</th><th>Checks</th></tr>
 <tr><td><code>@Pattern("regex")</code></td><td>Strings</td><td>The whole string matches</td></tr>
 <tr><td><code>@Email</code>, <code>@Url</code></td><td>Strings</td><td>A well-formed address (<code>http</code> and <code>https</code> only)</td></tr>
 <tr><td><code>@Uuid</code>, <code>@Hostname</code>, <code>@IpAddress</code></td><td>Strings</td><td>A well-formed identifier, host name, IPv4 or IPv6 address</td></tr>
@@ -599,9 +608,11 @@ origin: must be an IP address</div></div>
 )</code></pre></div>
 <p>Checking a value that meets its constraints allocates no memory. The exceptions are <code>@Pattern</code>, constraints on a <code>Decimal</code>, <code>@Distinct</code> on a list of more than 16 elements, and <code>@Past</code> and its like on a <code>Date</code>, which look up the time zone.</p>
 <p>The same constraints describe the type in the <a href="10-web-services.html">OpenAPI document</a> of a controller: <code>@Positive</code> becomes <code>exclusiveMinimum: 0</code>, <code>@OneOf</code> an <code>enum</code>, <code>@Uuid</code> <code>format: uuid</code>.</p>
+</details>
 <h3 id="constraints-hold-for-the-life-of-a-value">Constraints hold for the life of a value</h3>
 <p>The constructor checks the constraints once <code>init</code> has run, and so does <code>copy</code>. Assigning a constrained field checks the new value before storing it, so a refused one leaves the old value in place. A method that changes the field in place (<code>tags.add(...)</code>), and a function that takes it <code>inout</code>, work on a copy that is checked, then stored.</p>
 <p><code>check(condition, "message", field = "name")</code> in an <code>init</code> block states a rule over several fields. It is checked with the constraints, by the constructor, <code>checked</code> and every decoder. A field that such a rule reads cannot be assigned on its own: <code>copy(...)</code> changes what must change together and checks the rule once.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
 
 value Booking(
@@ -663,6 +674,7 @@ desk.booking.lastNight = 20       // `lastNight` cannot change on its own: a rul
 <li><code>@Past</code>, <code>@Future</code> and their like are checked when the value is made or written. <code>validation.validate(x)</code> checks them again against the clock.</li>
 <li>A field whose type is a type parameter (<code>Box&lt;T&gt;(@Length(max = 3) items: List&lt;T&gt;)</code>) is checked by <code>validation.validate</code> and by decoders, not by the constructor.</li>
 </ul>
+</details>
 <h3 id="constraints-on-the-elements-of-a-list-a-set-or-a-map">Constraints on the elements of a list, a set or a map</h3>
 <p>A constraint written on a type argument checks each element, key or value, at any depth. A violation names the element it found, and a key is shown as <code>keys["..."]</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Newsletter(
@@ -736,6 +748,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 Ok(Pack(bottles=12, sizes=[250, 500]))
 Err(bottles: must be a multiple of 6; sizes[1]: must be a multiple of 250)</div></div>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>It is enforced like the constraints of the language: <code>Pack(7, [])</code> does not compile, and neither does <code>@MultipleOf(6)</code> on a <code>String</code>, or <code>@MultipleOf(0)</code>, which <code>apply</code> refuses.</li>
 <li>For several types, list each: <code>: Constraint&lt;Int&gt;, Constraint&lt;String&gt;</code>, with one <code>isValid</code> for each.</li>
@@ -770,6 +783,7 @@ Ok(Stay(from=3, to=5))
 Err(to: must be at least 1 after the start)</div></div>
 <p>Such constraints are composed like the others: <code>annotation Season = [ValidPeriod(90), Starting(1)]</code> on a type checks both, and <code>@ReportAs</code> gives one message for the whole value.</p>
 <p>The fields of such a type cannot be assigned one at a time, as with a <code>check</code> in <code>init</code>: <code>stay.copy(from = 1, to = 4)</code> changes them together. A rule for a single type stays a <code>check</code> in its <code>init</code>.</p>
+</details>
 <h3 id="errors-messages-and-translations">Errors, messages and translations</h3>
 <p>Each <code>Violation</code> says where (<code>path</code>), which rule (<code>code</code>, such as <code>length.min</code>), what it says (<code>message</code>), the constraint's arguments (<code>args</code>) and the value refused as text (<code>rejected</code>). A program tells errors apart by code and shows people the message:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import i18n
@@ -840,6 +854,9 @@ password length.min (not shown)
 <p>A message is looked up by its code: adding one under <code>email</code> changes what <code>@Email</code> says, and one under <code>multipleOf</code> translates your own <code>@MultipleOf</code>. <code>check(cond, "message", field = "end", code = "stay.order")</code> gives a rule of <code>init</code> a code.</p>
 <p>A language with no message gets the English one.</p>
 </details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>The language</strong> is that of the locale in context: <code>i18n.withLocale(locale) { ... }</code> sets it for a block and the tasks it starts, and it is English otherwise.<details class="more"><summary>Read more</summary>
 <p><code>v.messageIn(locale)</code> asks for one directly, and <code>v.message</code> is always English, or your own <code>message = </code>. A constructor that fails speaks English too, since its message is for whoever wrote the program.</p>
 </details></li>
@@ -848,6 +865,7 @@ password length.min (not shown)
 <li><strong><code>rejected</code></strong> is null for a field marked <code>@Hidden</code>, for a list, a map or a value of several fields, and for a rule of the whole value. The response of a controller never holds it.</li>
 <li><strong><code>validation.validate(x, failFast = true)</code></strong> stops at the first violation.</li>
 </ul>
+</details>
 <h3 id="constraints-for-one-action">Constraints for one action</h3>
 <p>A form may serve to create and to update, with rules that differ by a field. A group names the action, and a constraint with <code>groups</code> is checked only for it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
@@ -878,9 +896,13 @@ Err($.id: must be at least 1)</div></div>
 <li><code>validation.checked([OnCreate]) { UserForm(...) }</code> makes the value for an action, or returns everything it breaks. In a controller, <code>@Validated(OnCreate) @Body form: UserForm</code> does it for the body of a route.</li>
 <li><code>only = [OnCreate]</code> leaves out what always applies. <code>sequence = [Cheap, Costly]</code> checks the groups one after the other and stops at the first with a violation.</li>
 <li><code>@Validated(OnUpdate)</code> on a field checks its nested value for that group.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li>A constraint of your own takes groups when it declares <code>groups: List&lt;Group&gt; = []</code>, and a composed one passes them on: <code>annotation Secret(groups: List&lt;Group&gt; = []) = [Length(min = 12, groups = groups)]</code>.</li>
 <li>When the two actions differ by more than a field or two, write two types.</li>
 </ul>
+</details>
 <h3 id="constraints-on-functions">Constraints on functions</h3>
 <p>A constraint written on a parameter is checked when the function is called, before its body runs, and one written before the result's type is checked when it returns:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import validation.ValidationErrors
@@ -1065,6 +1087,10 @@ value Supplier(
 <tr><td><code>@Bic</code></td><td>The form, of 8 or 11 characters</td></tr>
 <tr><td><code>@PostalCode("FR")</code></td><td>The form of that country</td></tr>
 <tr><td><code>@VatId</code>, <code>@VatId(country = "FR")</code></td><td>The prefix and the form of the countries of the European Union, the United Kingdom, Switzerland and Norway; the check digits for Belgium, Germany, Denmark, Finland, France, Italy, Luxembourg, Poland and Portugal</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Constraint</th><th>What it checks</th></tr>
 <tr><td><code>@NationalId("ES")</code></td><td>The form and the check digits of the number a person has in Belgium, Brazil, Spain, Finland, France, Italy, the Netherlands, Poland, Portugal and Sweden</td></tr>
 <tr><td><code>@CardNumber</code></td><td>12 to 19 digits, the last one a check digit; spaces and hyphens are allowed</td></tr>
 <tr><td><code>@Isbn</code>, <code>@Ean</code></td><td>The length and the check digit</td></tr>
@@ -1074,6 +1100,7 @@ value Supplier(
 <li>Each is a function too, <code>isIban(text)</code>, <code>isPhone(text, "FR")</code>, for code that only asks.</li>
 <li>They read the text alone. Whether an account or a number is in use is a question for its registry, which a <code>Check&lt;T&gt;</code> can ask.</li>
 </ul>
+</details>
 <h3 id="coming-from-jakarta-bean-validation-and-hibernate-validator">Coming from Jakarta Bean Validation and Hibernate Validator</h3>
 <div class="table"><table>
 <tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
@@ -1083,6 +1110,10 @@ value Supplier(
 <tr><td><code>@Positive</code>, <code>@PositiveOrZero</code>, <code>@Negative</code></td><td><code>@Positive</code>, <code>@NonNegative</code>, <code>@Negative</code></td></tr>
 <tr><td><code>@Size(min = 3, max = 30)</code>, Hibernate's <code>@Length</code></td><td><code>@Length(3..30)</code></td></tr>
 <tr><td><code>@NotEmpty</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code>, <code>@Digits</code></td><td>The same names; the pattern is checked by the compiler</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Jakarta Bean Validation, Hibernate Validator</th><th>Dovy</th></tr>
 <tr><td><code>@Past</code>, <code>@PastOrPresent</code>, <code>@Future</code>, <code>@FutureOrPresent</code></td><td>The same names</td></tr>
 <tr><td>Hibernate's <code>@URL</code>, <code>@UUID</code>, <code>@UniqueElements</code></td><td><code>@Url</code>, <code>@Uuid</code>, <code>@Distinct</code></td></tr>
 <tr><td>Hibernate's <code>@CreditCardNumber</code>, <code>@ISBN</code>, <code>@EAN</code>, <code>@CPF</code>, <code>@NIP</code>, <code>@PESEL</code></td><td><code>@CardNumber</code>, <code>@Isbn</code>, <code>@Ean</code>, <code>@NationalId("BR")</code>, <code>@VatId(country = "PL")</code> and <code>@NationalId("PL")</code> of the <code>validators</code> package</td></tr>
@@ -1113,6 +1144,7 @@ value Supplier(
 <tr><td>Setters that accept anything until the next <code>validate</code></td><td>Assigning a constrained field checks it</td></tr>
 <tr><td><code>UnexpectedTypeException</code> when a constraint is on the wrong type</td><td>A compile error</td></tr>
 </table></div>
+</details>
 <h2 id="configuration">Configuration</h2>
 <p><code>config.load&lt;T&gt;()</code> fills a value type from defaults, the files of the active profile (<code>app.toml</code>, <code>app.dev.toml</code>), a <code>.env</code> file, environment variables and command-line options, each overriding the one before. <code>config.explain&lt;T&gt;()</code> says where each setting came from, <code>@Hidden</code> masks secrets, and every problem is reported with its source.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
@@ -1167,6 +1199,9 @@ Err(database_url: missing, and no source sets it)</div></div>
 <li><strong>Profiles.</strong> <code>DOVY_PROFILE=prod,eu</code> reads <code>app.prod.*</code> then <code>app.eu.*</code>; <code>dovy.profiles.groups</code> in <code>app.*</code> expands one profile into several, and <code>dovy.profiles.include</code> adds profiles to every run.</li>
 <li><strong>Keys</strong> are relaxed (<code>max-size</code>, <code>maxSize</code>, <code>MAX_SIZE</code>), <code>@Renamed("pool.max-idle")</code> keeps reading an old key with a warning, and <code>dovy.import = ["shared.toml", "?local.toml"]</code> reads more files.</li>
 <li><strong>Placeholders</strong> in strings: <code>"postgres://${host:localhost}/shop"</code>, <code>${env:NAME}</code>, <code>${file:/run/secrets/db}</code>; a cycle is reported with its keys.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Secrets.</strong> <code>Sources(secrets = "/run/secrets")</code> reads one file per setting, as Kubernetes and Docker mount them, and masks them in <code>explain</code>.</li>
 <li><strong>Values</strong> are read as their field's type: enum variants by name (<code>read-only</code> for <code>ReadOnly</code>), durations as <code>90s</code> or <code>1h30min</code>, lists as arrays, <code>APP_HOSTS_0</code> and <code>APP_HOSTS_1</code>, or comma-separated.<details class="more"><summary>Read more</summary>
 <p>A size is a <code>memory.ByteSize</code> (<code>512KB</code>, <code>10MiB</code>, or a bare number of bytes; <code>KB</code> is 1000 bytes and <code>KiB</code> 1024), and <code>Date</code>, <code>Instant</code>, <code>Url</code> and any type of your own marked <code>@EncodedAs(String)</code> are read from their text.</p>
@@ -1177,6 +1212,7 @@ Err(database_url: missing, and no source sets it)</div></div>
 </details></li>
 <li><strong>Reloading.</strong> <code>config.watch&lt;T&gt;()</code> gives a <code>Live&lt;T&gt;</code>: <code>reload()</code> reads every source again, keeps the last good configuration when the new one fails, runs the <code>onChange</code> handlers, and leaves <code>@Fixed</code> settings at their start-up value, listing them in <code>needsRestart</code>.</li>
 </ul>
+</details>
 <h3 id="checked-in-the-editor-and-at-build-time">Checked in the editor and at build time</h3>
 <p>Mark a configuration type <code>@Derive(Config)</code> and the compiler knows its settings. <code>dovy check</code>, <code>dovy build</code> and <code>dovy test</code> read every file of <code>config/</code> against them, and the language server shows the same problems in the editor as you type, completes keys and values (with each field's <code>///</code> documentation, type and default) and goes from a key to its field. With <code>config/app.toml</code> holding</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">port = 70000
@@ -1303,18 +1339,22 @@ mail to bob from shop@example.org</div></div>
 }</code></pre></div>
 <p><code>@Transactional</code>, <code>@Cached</code>, <code>@Retry</code>, <code>@Timed</code> and <code>@Traced</code> are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.</p>
 <p>The block also reads <code>call.args</code>, calls the original with others (<code>call.proceedWith(args)</code>), and knows the object it is called on (<code>call.receiver</code>) and its type (<code>target.declaringType</code>). It wraps methods, static functions, extensions and generic functions alike.</p>
+<details class="deep"><summary>Read more</summary>
 <p>An annotation marked <code>@Switchable</code> can be turned off by the program's configuration, by profile. <code>@Cached</code> is one, so a developer sees fresh results while production keeps its cache:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>config/app.dev.toml</em></div><pre><code class="conf"># config/app.dev.toml
 [annotations]
 "cache.Cached" = false</code></pre></div>
-<p>The switch is read when the program is compiled: a use that is off leaves nothing in the binary, and <code>dovy explain wrappers src/orders.dovy</code> shows it as off, with the file that did it. <code>dovy explain annotations</code> lists every switch of the project with its value in each profile, and the methods an annotation on their class leaves out. A test turns any wrapping annotation off, or replaces it, for a block of code (<a href="14-testing.html#turning-an-annotation-off-in-a-test">Testing</a>).</p>
+<p>The switch is read when the program is compiled: a use that is off leaves nothing in the binary, and <code>dovy explain wrappers src/orders.dovy</code> shows it as off, with the file that did it.</p>
+<p><code>dovy explain annotations</code> lists every switch of the project with its value in each profile, and the methods an annotation on their class leaves out. A test turns any wrapping annotation off, or replaces it, for a block of code (<a href="14-testing.html#turning-an-annotation-off-in-a-test">Testing</a>).</p>
 <p>Written on a whole class, or on an <code>extend</code> block, the same annotation wraps each of its public methods (<code>only</code>, <code>except</code>, and <code>@Unwrapped</code> to opt one out), and a composed annotation bundles several, as Spring's <code>@Service</code> does (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6, <em>Aspects</em></a>):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">annotation Service = [Component, Transactional, Timed, Traced]
 
 @Service
 class OrderService(repo: OrderRepository) { ... }</code></pre></div>
-<p>A composed annotation also carries what a route needs, and its arguments go to its parts: after <code>annotation CsvGet(path: String) = [Get(path), Produces(Format.Csv), Timed]</code>, the method marked <code>@CsvGet("/export")</code> is a <code>GET</code> route answered in CSV and timed. The methods of an <code>@HttpClient</code> trait take <code>@Get</code> and the other verbs directly.</p>
+<p>A composed annotation also carries what a route needs, and its arguments go to its parts: after <code>annotation CsvGet(path: String) = [Get(path), Produces(Format.Csv), Timed]</code>, the method marked <code>@CsvGet("/export")</code> is a <code>GET</code> route answered in CSV and timed.</p>
+<p>The methods of an <code>@HttpClient</code> trait take <code>@Get</code> and the other verbs directly.</p>
 <p>There are no pointcut expressions: an aspect only reaches code that names it, directly or through a composed annotation, and the editor lists every wrapper of a function.</p>
+</details>
 <h2 id="logs-metrics-and-traces">Logs, metrics and traces</h2>
 <ul>
 <li><strong>Logs</strong>: <code>log.info("…", [field("orderId", 42)])</code> writes structured records, as text or JSON lines. Levels are set per logger, as <code>DOVY_LOG=warn,orders=debug</code> sets them, and a message is only built when its level is on.</li>
@@ -1327,6 +1367,7 @@ class OrderService(repo: OrderRepository) { ... }</code></pre></div>
 <p><code>Server(metrics = true)</code> includes them and serves <code>/metrics</code>; <code>tools/monitoring/</code> in the repository holds a Grafana dashboard and Prometheus alert rules for them.</p>
 </details></li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response}
 
 let router = Router().get("/hello") { _ -&gt; Response.text("hello") }
@@ -1512,6 +1553,7 @@ true true true 32 16
 true
 true true
 true</div></div>
+</details>
 <h2 id="resilience">Resilience</h2>
 <p>The <code>resilience</code> package wraps calls that may fail: <code>retry</code> with back-off for transient errors, <code>withTimeout</code>, a circuit <code>Breaker</code> that opens after repeated failures and half-opens after a delay, a <code>RateLimiter</code> that refuses or waits, and a <code>Bulkhead</code> that limits concurrent calls.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import resilience
@@ -1672,8 +1714,8 @@ bulkhead full: 2 running
 [ok 0, ok 1, ok 9]
 0 0
 true</div></div>
+<details class="deep"><summary>Read more</summary>
 <p>Only errors whose <code>isTransient</code> is true are retried, unless you name the kinds to retry: <code>@Retry(on = ["Conflict"])</code> retries an error whose <code>kindName</code> is listed, transient or not, and nothing else.</p>
-<details class="more"><summary>Read more</summary>
 <p>The standard library's errors name the variant of their <code>kind</code> field (<code>DbErrorKind.Conflict</code> is <code>"Conflict"</code>); your own error type names its kinds by overriding <code>kindName</code>.</p>
 <p>Put the breaker outside the retry, so that a retried call counts once, and give a retry a total time limit with <code>withTimeout</code> around it.</p>
 </details>
@@ -1685,6 +1727,7 @@ var s = Scheduler()
 s.every(5min, name = "refresh") { refreshRates() }
 s.after(10s, name = "warm-up") { warmCaches() }</code></pre></div>
 <p>A <code>Scheduler</code> runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use <a href="../dovy-db/jobs.html">background jobs</a>: the <code>jobs</code> package keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.</p>
+<details class="deep"><summary>Read more</summary>
 <p>Cron expressions with ranges, steps, lists and names, their next times across a daylight-saving change, and jobs run at a fixed rate, once after a delay and on a cron line, with failures counted, an overlapping run skipped and a job stopping the scheduler from inside:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import schedule.{CronExpression, Scheduler}
 import time.{DateTime, TimeZone, Instant}
@@ -1807,6 +1850,7 @@ slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 4 1 3
 [ERROR schedule: job failed job=flaky error="odd run", ERROR schedule: job failed job=flaky error="odd run"]
 5 0 true</div></div>
+</details>
 <h3 id="batch-jobs">Batch jobs</h3>
 <p>The <code>batch</code> package (<code>packages/batch</code>) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import batch
@@ -1826,7 +1870,9 @@ for s in job.skipped()? {
     print("${s.item}: ${s.error}")
 }</code></pre></div>
 <p>If the program stops half-way, run it again: it goes on after the last chunk, and nothing is written twice in the job's database. A line that cannot be parsed or saved is skipped and kept with its error, until there are more than <code>skipLimit</code>. The same job with other <code>params</code> is another run, and a run that is done is not done again unless you ask, with <code>run(again = true)</code>.</p>
+<details class="deep"><summary>Read more</summary>
 <p><code>read</code> can be <code>batch.lines</code> (a file), <code>batch.rows</code> (a query, by a key that grows), <code>batch.items</code> (a list), or your own function. What <code>write</code> does outside the database, such as calling a service, may happen again after a crash, so make it safe to repeat.</p>
+</details>
 <h3 id="the-outbox-messages-sent-with-a-change">The outbox: messages sent with a change</h3>
 <p>Saving an order and telling another system about it are two steps, and a crash between them loses one. The <code>outbox</code> package (<code>packages/outbox</code>) saves the message in the same transaction, and a relay sends it after:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import outbox
@@ -2201,11 +2247,15 @@ null
 <li><strong>A constructor fails on a broken constraint.</strong> <code>Order(qty = n)</code> stops like <code>require</code> when <code>n</code> breaks a constraint of <code>qty</code>. When <code>n</code> comes from outside, use <code>Order.checked(qty = n)</code>, which gives a <code>Result</code>.</li>
 <li><strong>Retry only what can succeed later.</strong> A retry around a call that is not idempotent (a payment, an email) can do it twice; give such calls an idempotency key, or retry only the read that checks whether it happened.</li>
 <li><strong>A breaker per dependency, not per call site.</strong> Two breakers on the same service each need their own failures before opening.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Event handlers run later.</strong> <code>publish</code> returns before the handlers run; use <code>publishAndWait</code> when the next step needs their effects.</li>
 <li><strong>Scheduled jobs skip, they do not queue.</strong> A run that is still going when the next is due makes the scheduler skip that run and count it; a job that must never be skipped needs a queue (see <a href="21-producer-consumer.html">producer and consumer</a>).</li>
 <li><strong>Caches hold values, not a snapshot.</strong> A cached mutable object is shared by every reader; cache values or copies.</li>
 <li><strong>Keep times as instants, show them in zones.</strong> Store and compare <code>Instant</code>s; convert to a <code>ZonedDateTime</code> only to show a time or to do calendar arithmetic, since a local time can fall in a gap or an overlap.</li>
 </ul>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

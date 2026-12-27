@@ -20,7 +20,7 @@ const KEYWORDS = {
 // Words that are keywords only where the next word is the name of what they
 // declare: `type Port = ...`, but `x.type` and `type = 1`.
 const DECLARES = /^(?:type|open|annotation|comptime|seq|get|set|init|lazy|blocking)(?=\s+(?:@?[A-Za-z_]))/;
-const NAMED = /^(?:test|bench)(?=\s+")/;
+const NAMED = /^(?:(?:test|bench)(?=\s+")|(?:init|get|set)(?=\s*\{))/;
 
 function highlight(el) {
   const src = el.textContent;

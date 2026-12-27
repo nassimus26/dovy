@@ -217,8 +217,8 @@
 <h3 id="send-sync-and-data-races"><code>Send</code>, <code>Sync</code> and data races</h3>
 <p>Rust prevents data races with the <code>Send</code> and <code>Sync</code> traits. Dovy derives the same property, <strong>shareability</strong>, from the types, with nothing to write (<a href="../spec/11-concurrency.html#115-what-may-cross-fibers">11.5</a>): values are copied between fibers, a plain class instance stays in the fiber that made it, and a <code>shared class</code> synchronizes itself. <code>async</code>, <code>spawn</code>, channels and top-level bindings accept only shareable data, so a data race is a compile error, as in Rust.</p>
 <p><em>Today:</em> fibers, channels, <code>select</code>, cancellation and <code>shared class</code> are implemented, with the sharing checks.</p>
+<details class="deep"><summary>Read more</summary>
 <p>The lock-free collections of <code>sync</code> (<a href="../spec/28-collections-and-streams.html#284-thread-safe-collections">28.4</a>) need one more piece: a reader may load a reference that a writer unlinks at the same moment.</p>
-<details class="more"><summary>Read more</summary>
 <p>They keep their links in atomic words; a word holds a counted reference, a reader loads and retains it inside an <em>epoch</em>, and a writer that unlinks a word <em>retires</em> it rather than releasing it.</p>
 <p>The runtime releases a retired word two epochs later, once every thread that was inside an operation has left it, so a reader never retains freed memory, and the counts stay the only ownership there is.</p>
 </details>

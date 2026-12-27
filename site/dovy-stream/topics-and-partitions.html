@@ -116,6 +116,7 @@
 <p>A record has a key, a value, a timestamp and headers. In the <code>kafka</code> package, an incoming record is a <code>Record(topic, partition, offset, key, value, timestamp)</code>, with <code>text</code> giving the value as UTF-8 when it is text; an outgoing one is <code>Outgoing(topic, value, key, partition)</code>.</p>
 <h3 id="avro-values-and-a-schema-registry">Avro values and a schema registry</h3>
 <p>The broker stores a record's bytes as the producer wrote them and never decodes them, so the format of a value is the programs' choice. For compact, typed values that can change between releases, the standard library has Apache Avro (<code>avro</code>): a value's schema is derived from its Dovy type, the value is written with no field names or tags, and a reader of another version of the type reads it by the writer's schema.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import avro
 import avro.registry.{SchemaRegistry}
 
@@ -130,7 +131,6 @@ fun sendPayment(registry: SchemaRegistry, p: Payment): Result&lt;Bytes, avro.Avr
 fun readPayment(registry: SchemaRegistry, value: Bytes): Result&lt;Payment, avro.AvroError&gt; =
     avro.deserialize&lt;Payment&gt;(registry, value)</code></pre></div>
 <p><code>SchemaRegistry("http://localhost:8081")</code> is a client of the Confluent Schema Registry API, so these messages are the ones Kafka's Avro serializers in Java, Python and Go write and read.</p>
-<details class="more"><summary>Read more</summary>
 <p>Without a registry, <code>avro.encode(p)</code> and <code>avro.decode&lt;Payment&gt;(bytes)</code> write and read the bare Avro bytes, and <code>avro.decodeAs&lt;Payment&gt;(bytes, writerSchema)</code> reads what another version wrote.</p>
 <p>Dovy-Stream does not serve the registry API itself yet; run a registry beside it.</p>
 </details>
@@ -163,9 +163,13 @@ fun open(cipher: RecordCipher, sealed: Bytes): Result&lt;Bytes, crypto.CryptoErr
 <li>The group's leader takes the partition's writes and appends them to its log; a write is acknowledged with <code>acks=all</code> once a majority of the replicas has it on disk, so an acknowledged record survives the loss of any minority of replicas.</li>
 <li>Followers copy the log in order. Metadata reports every replica as in sync, as the Raft group holds the acknowledged records on a majority; tools that read the in-sync set keep working.</li>
 <li><code>CreatePartitions</code> adds partitions to a topic (each a new Raft group, placed like the first ones), and <code>ElectLeaders</code> is accepted: Raft elects leaders by itself, so the answer reports each partition's leader as it is.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li>When a leader's node is lost, the replicas elect a new one; no acknowledged record is lost and none is exposed that was not acknowledged.</li>
 <li><code>acks=1</code> is accepted, and treated as <code>acks=all</code>: Raft has no weaker acknowledgement, and the latency cost is one round trip to the nearest majority, which group commit amortises.</li>
 </ul>
+</details>
 <h2 id="creating-topics">Creating topics</h2>
 <p>With the <code>kafka</code> package, today, against any Kafka-compatible broker:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let admin = Admin.open(settings)?

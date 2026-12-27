@@ -178,11 +178,16 @@ stopped: the script's calls nested deeper than its limit (100)</div></div>
 <tr><td><code>ScriptHost(api, apis, allow, limits, root, engine)</code></td><td>The engine with what scripts may use: the host's API (one <code>ScriptApi</code>, or several in <code>apis</code>), the packages and files in <code>allow</code>, the limits of each call, the folder file grants are relative to, and which interpreter runs them (<code>Engine.Auto</code> by default)</td></tr>
 <tr><td><code>host.load(path)</code>, <code>host.compile(name, source)</code></td><td>Parses and checks a script: <code>Ok(Script)</code>, or <code>Err(ScriptError)</code> listing every problem by file and line. Checked scripts are kept by source, so loading the same source again costs nothing</td></tr>
 <tr><td><code>host.check(source)</code></td><td>The problems alone, for an editor inside the application</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Call</th><th>What it does</th></tr>
 <tr><td><code>host.complete(source, offset)</code></td><td>What may be written at that byte of a script, for the same editor: the functions of your API after <code>crm.</code>, an enum's cases, the names in reach elsewhere. It works on a script that does not parse yet</td></tr>
 <tr><td><code>host.eval(expression, vars)</code></td><td>One expression with named inputs: formulas, filters, computed fields</td></tr>
 <tr><td><code>script.call(name, args)</code>, <code>script.run()</code></td><td>Calls a function of the script, or runs its top-level statements: <code>Ok(ScriptValue)</code> or <code>Err(ScriptFailure)</code></td></tr>
 <tr><td><code>host.watch(dir)</code>, <code>folder.refresh()</code></td><td>Every <code>.dovy</code> file of a folder, reloaded when it changes; a new version that does not check leaves the old one in use</td></tr>
 </table></div>
+</details>
 <h3 id="the-hosts-api">The host's API</h3>
 <p>A script imports the host's API by its name and calls it as a package. The host declares it with <code>ScriptApi</code>: functions with their parameter and result types written as in Dovy, and the record and enum types they use. The function behind each one gets a <code>HostCall</code> (<code>call.string(0)</code>, <code>call.int(1)</code>, <code>call.args</code>, and <code>call.run</code>, the state of the current call) and returns <code>Ok(ScriptValue)</code>, or <code>Err(text)</code>, which stops the script with that message:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let api = ScriptApi("crm", version = 2)
@@ -217,9 +222,9 @@ shared class CrmForScripts() : Crm {
 }
 
 let host = ScriptHost(api = crmScriptApi(CrmForScripts()))</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p>An <code>Err</code> of a method reaches the script as an <code>Err</code> holding its text. Enums whose cases carry fields cross too (<code>enumType("Shape", ["Dot", "Circle(r: f64)"])</code> when written by hand); a method with type parameters or a receiver is not offered to scripts.</p>
 <p>The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (<code>// script: crm 1</code>).</p>
-<details class="more"><summary>Read more</summary>
 <p>Arguments and results are checked against the declared types when they cross.</p>
 <p><code>api.declarations()</code> gives the API as Dovy declarations, to publish for script writers, and <code>api.writeDovyi("rules", Allow(packages = ["text"]))</code> writes them to <code>rules/crm-v2.dovyi</code> with a <code>script.toml</code> that names the file and the allowed packages.</p>
 <p>Script writers then check their folder without the application: <code>dovy check rules</code> checks every script in it against the API, with the compiler's own messages.</p>
@@ -249,6 +254,7 @@ let answer: Result&lt;Bool, ScriptFailure&gt; = big.call1(deal)</code></pre></di
 <tr><td>The network, as a client</td><td><code>Allow(connect = ["api.example.com"])</code> with <code>ScriptHost(fetcher = ...)</code>: the script imports <code>http</code></td></tr>
 <tr><td>Processes, the environment, listening on the network, other languages</td><td>Never</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <p>A script reaches the network only through the host.</p>
 <p><code>Allow(connect)</code> names the hosts (<code>"api.example.com"</code> for ports 80 and 443, <code>"data.example.com:8443"</code> for another), and the host hands <code>ScriptHost</code> a <code>Fetcher</code>, the function that makes each request with whatever client it likes: its HTTP client, a proxy, a cache, recorded answers in a test.</p>
 <p>A script then calls <code>http.get(url)</code>, <code>http.post(url, body, contentType)</code> or <code>http.send(method, url, headers, body)</code> and gets <code>Result&lt;Response, String&gt;</code>; a host no grant names stops the script:</p>
@@ -262,7 +268,6 @@ fun fetch(r: FetchRequest): Result&lt;FetchResponse, String&gt; {
 
 let host = ScriptHost(allow = Allow(connect = ["api.example.com"]), fetcher = Fetcher { r -&gt; fetch(r) })</code></pre></div>
 <p>Each call has <code>Limits(time = 1s, memory = 64 * 1024 * 1024, depth = 200, output = 8 * 1024 * 1024)</code> by default (memory and output in bytes).</p>
-<details class="more"><summary>Read more</summary>
 <p>Time is counted in the interpreter's steps and checked against a deadline, so a loop that calls nothing is stopped too; memory is charged for every string, list and map the script makes; depth bounds recursion with the interpreter's own stack.</p>
 <p>A limit, a <code>fail</code>, or a bug in the script (an index out of range, an overflow) ends the call with a <code>ScriptFailure</code> that gives its kind and the script's stack trace by line, and the program goes on.</p>
 </details>
@@ -278,6 +283,7 @@ let host = ScriptHost(allow = Allow(connect = ["api.example.com"]), fetcher = Fe
 <p>The host finds <code>dovy</code> in <code>DOVY_SCRIPT_WORKER</code>, <code>ScriptHost(dovy = ...)</code> or the <code>PATH</code>.</p>
 </details>
 <p><code>Engine.Auto</code>, the default, keeps the compact interpreter for every script it accepts and gives the full one the scripts that use more, when every field and parameter of the host's API has a type (<code>"amount: Int"</code>, not <code>"amount"</code>), since the compiler checks the script against them. <code>Engine.Full</code> sends every script there; <code>Engine.Compact</code> none.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, ScriptApi, ScriptValue, Engine}
 
 fun main() {
@@ -315,13 +321,10 @@ fun main() {
 Full: Ok(15)
 typo.dovy:1: error: expected `Int`, found `String`</div></div>
 <p>The full interpreter's sandbox refuses <code>import os</code>, <code>fs</code>, <code>net</code>, <code>http</code> and other packages that reach the machine, code of other languages and <code>unsafe</code>, whatever <code>Allow</code> lists; the other packages of the standard library are refused unless <code>Allow(packages = [...])</code> names them.</p>
-<details class="more"><summary>Read more</summary>
 <p>It has every limit of the compact interpreter: <code>time</code>, <code>memory</code>, <code>tasks</code>, <code>depth</code> and <code>output</code>. Values cross as JSON: numbers, strings, <code>Bool</code>, lists, maps with <code>String</code> keys, <code>T?</code>, records, enum cases with or without fields, tuples and <code>Result</code> (a script's <code>Err</code> as its text).</p>
 <p>A function whose parameters or result cannot cross is not callable by the host (<code>script.has(name)</code> is false).</p>
 <p>The worker also confines itself through the operating system once it starts: on Linux a seccomp filter and a Landlock ruleset stop it starting programs, opening sockets and writing outside its own folder, and on macOS a sandbox profile does the same.</p>
-</details>
 <p>Loading takes about 140 ms (the compiler checks the prelude with the script), a call about 1 ms, and a script runs 4 to 25 times slower than CPython 3.13 on loops and calls (the compact interpreter: 2 to 12 times); the worker alone.</p>
-<details class="more"><summary>Read more</summary>
 <p>Functions whose code is <code>Int</code> and <code>Bool</code> arithmetic, comparisons, branches and calls of such functions run faster: the worker hands their code to the host, which runs them in its own process, as fast as CPython 3.13 on loops and 1.5 times slower on recursive calls; the other functions, and the ones that use strings, lists or the host's API, still run in the worker.</p>
 <p><code>script.runsInProcess("fib")</code> tells which way a call goes, and <code>ScriptHost(inProcess = false)</code> sends every call to the worker.</p>
 <p><code>ScriptHost(diskCache = dir)</code> keeps each checked program in <code>dir</code>, keyed by the script, the host's API, its grants and the build of <code>dovy</code>, so a later run loads the same script in about 5 ms, worker start included; a script with errors is never kept, and a changed script or API is a new entry.</p>
@@ -336,6 +339,7 @@ $ dovy serve site --check         # checks every page, for a deployment script</
 
 let name = page.query("name") ?? "visitor"
 print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th><code>page.</code></th><th></th></tr>
 <tr><td><code>method()</code>, <code>path()</code>, <code>url()</code>, <code>host()</code>, <code>isHttps()</code>, <code>remoteAddress()</code></td><td>The request</td></tr>
@@ -350,7 +354,6 @@ print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
 <tr><td><code>mail(to, subject, text)</code></td><td>A mail through the SMTP server of <code>[mail]</code> in site.toml</td></tr>
 </table></div>
 <p>A page can share code with others: <code>import "lib/menu.dovy"</code> (relative to the page, <code>/</code> for the site's root) brings in that file's functions, constants and types.</p>
-<details class="more"><summary>Read more</summary>
 <p><code>text</code> has what pages format with (<code>text.format("%s owes %.2f", who, amount)</code>, <code>text.formatNumber(1234.5, 2)</code>, patterns with <code>text.search</code>, <code>text.replacePattern</code> and <code>text.splitPattern</code>, <code>text.stripTags</code>, <code>text.slug</code>, hashes and base64), and <code>time</code> reads and writes dates in a time zone (<code>time.format(ms, "dd/MM/yyyy HH:mm", "Europe/Paris")</code>, <code>time.parse(text, pattern)</code>).</p>
 </details>
 <h3 id="template-pages-dhtml">Template pages: <code>.dhtml</code></h3>
@@ -381,8 +384,8 @@ let book = (fs.readText("data/book.txt").ok() ?? "").lines()
 <tr><td><code>{% import x %}</code>, <code>{% any code %}</code></td><td>Imports, and any Dovy code (<code>let</code>, <code>var</code>, functions, calls), over one line or several</td></tr>
 <tr><td><code>{# note #}</code></td><td>A comment, left out of the page</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <p>Escaping is the default, so a value a visitor typed never becomes HTML unless the page says <code>{{{ }}}</code>. A line that holds only <code>{% %}</code> or <code>{# #}</code> marks leaves no blank line in the page. <code>import page</code> is implied.</p>
-<details class="more"><summary>Read more</summary>
 <p>A template whose name starts with <code>_</code> is a part that pages include, never a page itself, and like every page's source it is never sent as a file.</p>
 <p>The server turns a template into a page script once and keeps it, in memory and in the site's <code>.cache/</code> folder (for CGI, where each request is a new process), until the template or a part it includes changes; an error names the template's file and line, a part's included.</p>
 </details>
