@@ -727,7 +727,8 @@ fun main() {
 <p>A lambda you pass to a function counts for what it does, and one that captures a variable allocates:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: `describe` is `@NoAlloc`, but may allocate: describe → label → a new string (main.dovy:22)
 error: `mix` is `@NoFail`, but may fail: mix → an integer overflow (main.dovy:32)</code></pre></div>
-<p>Arithmetic that may overflow is a failure; <code>wrappingAdd</code>, <code>wrappingMul</code> and the like are not.</p>
+<p>Arithmetic that may overflow is a failure; <code>wrappingAdd</code>, <code>wrappingMul</code> and the like are not. Both marks can stand before a function type and on a trait's method, as <code>@NoSuspend</code> can: <code>f: @NoAlloc (f32) -&gt; f32</code>.</p>
+<p><code>dovy check --effects NAME</code> says what a function may do, and through which call.</p>
 <p><strong>No lock-order cycles.</strong> While one object's lock is held, calling a method that takes another object's lock adds an edge between their classes. A cycle in that graph is a compile error, with both call paths:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: lock-order cycle: `Account` → `Ledger` → `Account`
   --&gt; ledger.dovy:30:9

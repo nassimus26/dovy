@@ -43,6 +43,10 @@
 //! simulates nothing. The result of a C function declared
 //! `@Foreign(writes = false)` is an input too ([`FOREIGN`]).
 //!
+//! **Stage 5**: the settings marked `@Hidden` ([`SECRET`]). The recording
+//! holds the digest of the value read, and the replay takes the value from
+//! the file of `dovy replay --secrets` ([`given`]).
+//!
 //! The parts of a parallel loop write nothing another part does, so a
 //! recorded run and its replay run them one after the other on the
 //! calling fiber.
@@ -122,7 +126,7 @@ const PART: usize = ROOM;
 /// What the header holds a digest of, under the recording's key: a replay
 /// given another key says so at the start, not at the first operation.
 const KEY_CHECK: &[u8] = b"dovy recording key";
-const STAGE: u32 = 4;
+const STAGE: u32 = 5;
 
 /// Whether this run is a replay.
 #[inline(always)]
@@ -148,6 +152,8 @@ const SIMULATION: u8 = 9;
 /// The result of a C function declared `writes = false`; the digest is of
 /// its arguments, the addresses among them left out.
 const FOREIGN: u8 = 10;
+/// The value of a `@Hidden` setting: its status and its digest.
+pub(crate) const SECRET: u8 = 11;
 /// From `0x40`, the ordered operations. A fiber starts another, whose
 /// number is the object; a fiber's function has returned.
 const START: u8 = 0x40;
@@ -268,6 +274,9 @@ struct State {
     head: [u8; SEALED_HEAD],
     parts: u32,
     part: *mut u8,
+    /// Replaying: the file of `--secrets`, its path and its text.
+    secrets_path: &'static [u8],
+    secrets: &'static [u8],
     /// Bytes in the file, and the most it may hold (0 for no limit).
     written: u64,
     limit: u64,
@@ -316,6 +325,8 @@ static mut STATE: State = State {
     head: [0; SEALED_HEAD],
     parts: 0,
     part: core::ptr::null_mut(),
+    secrets_path: &[],
+    secrets: &[],
     written: 0,
     limit: 0,
     data: core::ptr::null(),
@@ -699,6 +710,7 @@ pub(crate) fn init() {
     };
     let limit = number(taken(b"DOVY_RECORD_LIMIT\0"));
     let sealed = taken(b"DOVY_RECORD_KEY\0");
+    let secrets = taken(b"DOVY_REPLAY_SECRETS\0");
     let until = number(taken(b"DOVY_REPLAY_UNTIL\0"));
     let s = state();
     if let Some(path) = replay {
@@ -709,6 +721,15 @@ pub(crate) fn init() {
             s.seal_key = sealing_key(file);
             true
         });
+        if let Some(file) = secrets {
+            s.secrets_path = file;
+            s.secrets = whole_file(file).unwrap_or_else(|| {
+                sys::write_stderr(b"dovy replay: cannot read ");
+                sys::write_stderr(file);
+                sys::write_stderr(b", the file of `--secrets`\n");
+                sys::exit(crate::FAILURE_STATUS)
+            });
+        }
         load(path, sealed);
     } else if let Some(path) = record {
         s.path = path.as_ptr().cast_mut();
@@ -728,6 +749,76 @@ pub(crate) fn init() {
         }
         start(path, build);
     }
+}
+
+/// The bytes of the file at `path`, kept for the program's life.
+fn whole_file(path: &[u8]) -> Option<&'static [u8]> {
+    let mut found = None;
+    let status = crate::fs::own_file(crate::fs::OWN_READ, path, b"", &mut |bytes| found = Some(kept(&[bytes])));
+    if status == 0 { Some(found.unwrap_or(&[])) } else { None }
+}
+
+/// A copy of `parts`, one after the other, kept for the program's life.
+fn kept(parts: &[&[u8]]) -> &'static [u8] {
+    let size = parts.iter().map(|p| p.len()).sum::<usize>();
+    let copy = sys::alloc(size.max(1));
+    let mut at = 0;
+    for p in parts {
+        // SAFETY: `copy` has room for every part.
+        unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), copy.add(at), p.len()) };
+        at += p.len();
+    }
+    // SAFETY: `size` bytes were written, and nothing else has them.
+    unsafe { core::slice::from_raw_parts(copy, size) }
+}
+
+/// The value the file of `--secrets` gives for `name`: what follows
+/// `name=` on a line, or, after `name=@`, the content of the file named
+/// there, from the directory of the file of `--secrets`.
+fn given(name: &[u8]) -> Option<&'static [u8]> {
+    let line = state().secrets.split(|b| *b == b'\n').find_map(|l| {
+        let l = l.strip_suffix(b"\r").unwrap_or(l);
+        l.strip_prefix(name)?.strip_prefix(b"=")
+    })?;
+    let Some(file) = line.strip_prefix(b"@") else { return Some(line) };
+    let separator = |b: &u8| *b == b'/' || cfg!(windows) && *b == b'\\';
+    let whole = file.first().is_some_and(separator) || cfg!(windows) && file.get(1) == Some(&b':');
+    let beside = state().secrets_path;
+    let dir = if whole { 0 } else { beside.iter().rposition(separator).map_or(0, |i| i + 1) };
+    whole_file(kept(&[&beside[..dir], file]))
+}
+
+/// Replaying: the secret `name`, whose digest the recording holds. The
+/// line breaks at the end of the value given may differ, since a file of
+/// one secret often ends with one.
+fn secret(name: &[u8], digest: u64) -> &'static [u8] {
+    let is = |v: &[u8]| digest_of(|d| d.text(v)) == digest;
+    let mut why = Text::new();
+    if let Some(value) = given(name) {
+        if is(value) {
+            return value;
+        }
+        let end = value.iter().rposition(|b| *b != b'\n' && *b != b'\r').map_or(0, |i| i + 1);
+        for ending in [&b""[..], b"\n", b"\r\n"] {
+            let value = kept(&[&value[..end], ending]);
+            if is(value) {
+                return value;
+            }
+        }
+        why.push(b"the value `--secrets` gives for ");
+        why.push(name);
+        why.push(b" is not the one of the recorded run");
+    } else {
+        why.push(b"the recording does not hold the secret ");
+        why.push(name);
+        why.push(b": give it to `dovy replay --secrets FILE`, on a line `");
+        why.push(name);
+        why.push(b"=VALUE` of that file, or `");
+        why.push(name);
+        why.push(b"=@PATH` for the content of another");
+    }
+    state().count -= 1;
+    stopped(why.bytes())
 }
 
 /// The key of encrypted recordings in the file at `path` (with a final
@@ -1003,6 +1094,7 @@ fn kind_name(kind: u8) -> &'static [u8] {
         PROCESS => b"an operation on a process",
         SIGNAL => b"a look at what the system asked of the program",
         FOREIGN => b"a foreign call",
+        SECRET => b"the reading of a secret",
         SIMULATION => b"the start of a simulation",
         SETTLE => b"the end of a test clock's wait",
         CONSOLE => b"a line of the console's input",
@@ -1875,6 +1967,10 @@ pub(crate) fn system_replayed(
         return None;
     }
     let status = i64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
+    if kind == SECRET && status == 0 {
+        let digest = bytes[8..].try_into().map_or(0, u64::from_le_bytes);
+        return Some((status, secret(a, digest)));
+    }
     Some((status, &bytes[8..]))
 }
 
@@ -1886,7 +1982,12 @@ pub(crate) fn system_recorded(kind: u8, op: i64, a: &[u8], b: &[u8], with_argume
     lock();
     if MODE.load(Ordering::Relaxed) == RECORDING {
         let digest = system_digest(op, a, b, with_arguments);
-        operation(kind, digest, &status.to_le_bytes(), result);
+        if kind == SECRET && status == 0 {
+            let value = digest_of(|d| d.text(result));
+            operation(kind, digest, &status.to_le_bytes(), &value.to_le_bytes());
+        } else {
+            operation(kind, digest, &status.to_le_bytes(), result);
+        }
     }
     unlock();
 }

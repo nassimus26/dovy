@@ -26,18 +26,18 @@ error: `pick` is `@NoFail`, but may fail: pick → an index out of range (no_all
    |     ^^^^
    |
 help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
-error: `apply` is `@NoAlloc`, but may allocate: apply → a call through a function value or method table (no_alloc_fail.dovy:50)
+error: `apply` is `@NoAlloc`, but may allocate: apply → a call through `f`, whose type is not `@NoAlloc` (no_alloc_fail.dovy:50)
   --> no_alloc_fail.dovy:50:5
    |
 50 | fun apply(f: (Int) -> Int, n: Int): Int = f(n)
    |     ^^^^^
    |
-help: move what allocates out of it, or remove `@NoAlloc`
-error: `apply` is `@NoFail`, but may fail: apply → a call through a function value or method table (no_alloc_fail.dovy:50)
+help: write `@NoAlloc` before the function type of `f`, or remove it from `apply`
+error: `apply` is `@NoFail`, but may fail: apply → a call through `f`, whose type is not `@NoFail` (no_alloc_fail.dovy:50)
   --> no_alloc_fail.dovy:50:5
    |
 50 | fun apply(f: (Int) -> Int, n: Int): Int = f(n)
    |     ^^^^^
    |
-help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+help: write `@NoFail` before the function type of `f`, or remove it from `apply`
 error: could not compile `no_alloc_fail`: 6 errors

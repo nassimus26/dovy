@@ -24,7 +24,7 @@ import hir.Program
 
 // The place of the receiver among the function values a call gives: after
 // every parameter.
-const RECEIVER: Int = 1048576
+internal const RECEIVER: Int = 1048576
 
 // A function value, as far as the body that uses it can tell: a lambda
 // (`node`; a function named is a lambda that calls it), the function's own
@@ -52,6 +52,49 @@ fun does(what: String): Step = Step(MARK_DOES, what, [], [])
 
 fun valueStep(g: FnGiven): Step = Step(MARK_VALUE, "", [], [g])
 
+// The functions held to the annotation `mark`, each with where it is
+// written: its own first, then that of the trait's method it implements or
+// of the method it replaces.
+pub fun markedBy(program: Program, mark: String): Map<Int, Int> {
+    var marked: Map<Int, Int> = [:]
+    for u in program.annotations {
+        if u.on == 0 and program.annotationDefs[u.ann].name == mark {
+            marked[u.id] = u.id
+        }
+    }
+    if marked.count == 0 {
+        return marked
+    }
+    for a in program.adts {
+        for imp in a.impls {
+            let members = program.traits[imp.traitRef.id].members
+            var i = 0
+            while i < members.count and i < imp.funcs.count {
+                let m = members[i].func
+                let f = imp.funcs[i]
+                if marked[m] == m and marked[f] == null {
+                    marked[f] = m
+                }
+                i += 1
+            }
+        }
+    }
+    for f in program.overrides.keys.sorted() {
+        var at = program.overrides[f] ?? -1
+        while at >= 0 {
+            let by = marked[at]
+            if by != null {
+                if marked[f] == null {
+                    marked[f] = by
+                }
+                break
+            }
+            at = program.overrides[at] ?? -1
+        }
+    }
+    return marked
+}
+
 internal class Marks(internal pass: LockPass) {
     internal let program: Program = pass.program
     // The marked functions, each with the declaration whose mark it is held
@@ -64,50 +107,9 @@ internal class Marks(internal pass: LockPass) {
     internal var opens: Map<Int, Map<Int, String>> = [:]
     internal var errors: List<BodyError> = []
 
-    // The functions held to `@NoSuspend`, each with where the mark is
-    // written: its own first, then that of the trait's method it implements
-    // or of the method it replaces.
-    internal fun findMarked() {
-        for u in program.annotations {
-            if u.on == 0 and program.annotationDefs[u.ann].name == "NoSuspend" {
-                marked[u.id] = u.id
-            }
-        }
-        if marked.count == 0 {
-            return
-        }
-        for a in program.adts {
-            for imp in a.impls {
-                let members = program.traits[imp.traitRef.id].members
-                var i = 0
-                while i < members.count and i < imp.funcs.count {
-                    let m = members[i].func
-                    let f = imp.funcs[i]
-                    if marked[m] == m and marked[f] == null {
-                        marked[f] = m
-                    }
-                    i += 1
-                }
-            }
-        }
-        for f in program.overrides.keys.sorted() {
-            var at = program.overrides[f] ?? -1
-            while at >= 0 {
-                let by = marked[at]
-                if by != null {
-                    if marked[f] == null {
-                        marked[f] = by
-                    }
-                    break
-                }
-                at = program.overrides[at] ?? -1
-            }
-        }
-    }
-
     // The errors of the marked functions and lambdas.
     internal fun check() {
-        findMarked()
+        marked = markedBy(program, "NoSuspend")
         var lambdas: List<Int> = []
         var i = 0
         while i < pass.lambdaNodes.count {
@@ -151,7 +153,7 @@ internal class Marks(internal pass: LockPass) {
 
     // What the functions `asked` may do, for `dovy check --effects`.
     internal fun of(asked: List<Int>) {
-        findMarked()
+        marked = markedBy(program, "NoSuspend")
         solve(asked)
     }
 

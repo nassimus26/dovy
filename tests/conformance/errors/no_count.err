@@ -1,0 +1,50 @@
+error: `first` is `@NoCount`, but must count a reference: it gives `trees[0]`, which something else still holds (no_count.dovy:10)
+  --> no_count.dovy:10:5
+   |
+10 | fun first(trees: List<Tree>): Tree = trees[0]
+   |     ^^^^^
+   |
+help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
+error: `leftOf` is `@NoCount`, but must count a reference: it gives `t.left`, which something else still holds (no_count.dovy:14)
+  --> no_count.dovy:13:5
+   |
+13 | fun leftOf(t: Tree): Tree? {
+   |     ^^^^^^
+   |
+help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
+error: `hold` is `@NoCount`, but must count a reference: it keeps `t`, which something else still holds (no_count.dovy:19)
+  --> no_count.dovy:18:5
+   |
+18 | fun hold(h: Holder, t: Tree) {
+   |     ^^^^
+   |
+help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
+error: `twice` is `@NoCount`, but must count a reference: it keeps `t`, which is read again on line 26 (no_count.dovy:25)
+  --> no_count.dovy:23:5
+   |
+23 | fun twice(): Holder {
+   |     ^^^^^
+   |
+help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
+error: `through` is `@NoCount`, but must count a reference: through → put → it keeps `t`, which something else still holds (no_count.dovy:31)
+  --> no_count.dovy:35:5
+   |
+35 | fun through(h: Holder, t: Tree) {
+   |     ^^^^^^^
+   |
+help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
+error: `push` is `@NoCount`, but may count a reference: it changes a list that something else may hold, whose copy counts its elements (no_count.dovy:41)
+  --> no_count.dovy:40:5
+   |
+40 | fun push(trees: inout List<Tree>) {
+   |     ^^^^
+   |
+help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
+error: `call` is `@NoCount`, but may count a reference: call → a call through `f`, whose code is not known here (no_count.dovy:45)
+  --> no_count.dovy:45:5
+   |
+45 | fun call(f: (Int) -> Int): Int = f(1)
+   |     ^^^^
+   |
+help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
+error: could not compile `no_count`: 7 errors

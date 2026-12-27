@@ -4005,10 +4005,13 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         settle.contains("Ledger.settle\n  holds the lock of `Ledger`\n  may park: Ledger.settle → `sleep`\n"),
         "{settle}"
     );
-    assert!(same(&["--effects", "plain"]).1.contains("plain\n  @NoSuspend\n  never parks\n"));
+    assert!(same(&["--effects", "plain"]).1.contains("plain\n  @NoSuspend\n  never parks\n  never allocates\n"));
     assert_eq!(same(&["--effects", "nope"]).1, "no function with a body is called `nope`\n");
     // With no name, a line for each function with a mark or taking one.
-    assert_eq!(same(&["--effects"]).1, "each: parks as `f` does\nplain: @NoSuspend, never parks\n");
+    assert_eq!(
+        same(&["--effects"]).1,
+        "each: parks as `f` does, allocates as `f` does, fails as `f` does\nplain: @NoSuspend, never parks, never allocates, may fail\n"
+    );
     // And what each line costs (33.1).
     let costly = include_str!("costs/report.dovy");
     for who in ["rust", "dovyc"] {
@@ -4019,6 +4022,9 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     }
     for name in ["all", "even", "diamond", "String.split"] {
         assert_eq!(same(&["costly.dovy", "--deep", "--costs", name]).0, Some(0), "{name}");
+    }
+    for name in ["append", "all", "trims", "tell", "keyed", "List.map", "String.split"] {
+        assert_eq!(same(&["costly.dovy", "--counts", "--costs", name]).0, Some(0), "{name}");
     }
     // Each says in its own words how the command is used.
     assert_eq!(run("rust", &["--costs"]).0, Some(2));

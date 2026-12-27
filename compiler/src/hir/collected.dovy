@@ -1811,6 +1811,8 @@ pub class Collected(c: Collector) {
 
     pub get costsDeep: Bool = c.layout.costsDeep
 
+    pub get costsCounts: Bool = c.layout.costsCounts
+
     // Whether the build enables the feature `name` (chapter 12.7).
     // in the package of `file`.
     pub fun featureEnabled(file: Int, name: String): Bool = c.layout.featuresIn(file).contains(name)

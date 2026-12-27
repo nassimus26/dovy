@@ -370,6 +370,7 @@ const BROUGHT: &[&str] = &[
     "MustConsume",
     "NoAlloc",
     "NoCopy",
+    "NoCount",
     "NoFail",
     "NoSuspend",
     "Inline",
@@ -1250,7 +1251,7 @@ impl Hir {
     }
 
     /// The name of a prelude annotation, for the uses of it.
-    pub(crate) fn builtin_name_of(&self, ann: AnnId) -> Option<&str> {
+    pub fn builtin_name_of(&self, ann: AnnId) -> Option<&str> {
         self.builtin_name(ann)
     }
 

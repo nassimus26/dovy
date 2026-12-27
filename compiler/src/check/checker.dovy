@@ -95,7 +95,7 @@ pub class Checker(pub cx: Collected) {
     // smallest name of a function that reads it, for editors to show.
     pub var ambientRequires: Map<Int, List<(String, String)>> = [:]
     // What `dovy check --effects NAME` asked for, once the lock proofs ran.
-    pub var effectsReport: String? = null
+    pub var effectsReport: EffectsReport? = null
     // What `dovy check --costs NAME` asked for.
     pub var costsReport: List<CostPart>? = null
     // Where the program names a Python module, for `dovy check

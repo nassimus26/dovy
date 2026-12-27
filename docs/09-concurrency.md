@@ -705,7 +705,7 @@ error: `describe` is `@NoAlloc`, but may allocate: describe → label → a new 
 error: `mix` is `@NoFail`, but may fail: mix → an integer overflow (main.dovy:32)
 ```
 
-Arithmetic that may overflow is a failure; `wrappingAdd`, `wrappingMul` and the like are not.
+Arithmetic that may overflow is a failure; `wrappingAdd`, `wrappingMul` and the like are not. Both marks can stand before a function type and on a trait's method, as `@NoSuspend` can: `f: @NoAlloc (f32) -> f32`. `dovy check --effects NAME` says what a function may do, and through which call.
 
 **No lock-order cycles.** While one object's lock is held, calling a method that takes another object's lock adds an edge between their classes. A cycle in that graph is a compile error, with both call paths:
 
