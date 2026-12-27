@@ -1,4 +1,4 @@
-error: `linx` is not an operating system: it is one of `linux`, `macos`, `ios`, `android`, `windows`, `wasi`, `web`
+error: `linx` is not an operating system: it is one of `linux`, `macos`, `ios`, `android`, `windows`, `wasi`, `web`, `none`
  --> conditional_compilation.dovy:7:12
   |
 7 | @When(os = "linx")
@@ -23,7 +23,7 @@ error: a condition of `@When` is true or false: compare it, `os == "linux"`
    |
 19 | @When(os)
    |       ^^
-error: `arm` is not an architecture: it is one of `x64`, `arm64`, `wasm32`
+error: `arm` is not an architecture: it is one of `x64`, `arm64`, `wasm32`, `thumbv7em`
   --> conditional_compilation.dovy:22:15
    |
 22 | @When(arch == "arm")
