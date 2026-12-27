@@ -89,8 +89,10 @@ checked (no facts on thread-safe collections, on classes, or from the
 annotations of 24.1; changes in place only through callees that cannot
 fail or park). The decision log has one row for each. After a third GPT review
 and four passes by Opus 5.6, the latter judged the text ready to be
-frozen (commit 5ef218ec); the owner asked for that validation before the
-site was regenerated. Stage-1 code for both compilers is on
+frozen, and GPT did too in its fifth review (27 Dec, commits 0a1fb1a4 and
+99d94147); the owner asked for that validation before the site was
+regenerated. Further changes to the chapter should come from
+implementation problems, counterexamples or measured costs. Stage-1 code for both compilers is on
 `claude/lang-facts-stage1`, not yet run on its conformance programs.
 
 ## Where progress is recorded
