@@ -8,7 +8,7 @@
 
 import check.{Checker, Body, children}
 import check.{E_LOCAL, E_CALL, E_CCALLBACK, E_FIELD, E_VARIANT, P_VARIANT, P_FIELDS}
-import hir.{Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_SCRIPT, wrappersOf}
+import hir.{Tags, Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_SCRIPT, wrappersOf}
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeNames, TypeTable, UNIT}
 
@@ -1082,7 +1082,8 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
         if t.kind == T_LOCAL {
             let b = body(t.a) ?? return ""
             let local = b.locals[t.b]
-            let shown = show(local.ty)
+            let tags = b.facts[t.b] ?? Tags()
+            let shown = program.showWithFacts(local.ty, tags, program.parameterNames(t.a), { ty -> show(ty) })
             if b.params.contains(t.b) {
                 return "${local.name}: $shown"
             }
@@ -1165,13 +1166,17 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
     }
 
     // The parameters of a function as written, without `self`.
+    // `ty`, in the signature of `f`, with the named facts it asks for or gives.
+    fun factual(ty: Type, tags: Tags?, f: Int): String =
+        program.showWithFacts(ty, tags ?? Tags(), program.parameterNames(f), { t -> show(t) })
+
     internal fun paramLabels(f: Int): List<String> {
         var out: List<String> = []
-        for p in program.funcs[f].params {
+        for (i, p) in program.funcs[f].params.indexed() {
             if p.name == "self" {
                 continue
             }
-            var ty = show(p.ty)
+            var ty = factual(p.ty, program.paramFacts[f * 4096 + i], f)
             let args = types.argsOf(p.ty)
             if p.variadic {
                 if types.adtOf(p.ty) >= 0 and args.count == 1 {
@@ -1195,7 +1200,7 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
         if def.kind == FuncKind.Ctor {
             return describe(Sym(T_ADT, def.owner, 0))
         }
-        let ret = if def.ret == UNIT then "" else ": ${show(def.ret)}"
+        let ret = if def.ret == UNIT then "" else ": ${factual(def.ret, program.retFacts[f], f)}"
         let staticText = if def.kind == FuncKind.Static then "static " else ""
         return "${staticText}fun ${def.name}(${paramLabels(f).join(", ")})$ret"
     }

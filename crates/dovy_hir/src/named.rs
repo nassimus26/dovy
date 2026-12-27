@@ -173,6 +173,50 @@ impl Tags {
 
 impl Hir {
     /// `Loaded("orders")`; `params` names what a parameter gives.
+    /// `ty` with the facts `tags` of its value, as the programmer writes it:
+    /// `List<Order[Paid]>`. `params` names what a parameter gives.
+    pub fn show_with_facts(&self, ty: Ty, tags: &Tags, params: &[String]) -> String {
+        if tags.never || tags.all().is_empty() {
+            return self.show(ty);
+        }
+        if let Some(inner) = self.inner(ty) {
+            return format!("{}?", self.show_with_facts(inner, tags, params));
+        }
+        let mut out = match self.adt_of(ty) {
+            Some((adt, args)) if args.len() == tags.args.len() && !args.is_empty() => {
+                let args: Vec<String> =
+                    args.iter().zip(&tags.args).map(|(a, t)| self.show_with_facts(*a, t, params)).collect();
+                if self.tuples.contains(&adt) {
+                    format!("({})", args.join(", "))
+                } else {
+                    format!("{}<{}>", self.adt(adt).name, args.join(", "))
+                }
+            }
+            _ => self.show(ty),
+        };
+        if !tags.own.is_empty() {
+            let own: Vec<String> = tags.own.iter().map(|f| self.show_fact(f, params)).collect();
+            out += &format!("[{}]", own.join(", "));
+        }
+        out
+    }
+
+    /// The type of the parameter `i` of `f`, with the facts it asks for.
+    pub fn show_param(&self, f: FuncId, i: usize) -> String {
+        let def = self.func(f);
+        self.with_facts(def.params[i].ty, self.param_facts.get(&(f, i)), f)
+    }
+
+    /// The type of what `f` gives, with the facts it has.
+    pub fn show_result(&self, f: FuncId) -> String {
+        self.with_facts(self.func(f).ret, self.ret_facts.get(&f), f)
+    }
+
+    fn with_facts(&self, ty: Ty, tags: Option<&Tags>, f: FuncId) -> String {
+        let names: Vec<String> = self.func(f).params.iter().map(|p| p.name.clone()).collect();
+        tags.map_or_else(|| self.show(ty), |t| self.show_with_facts(ty, t, &names))
+    }
+
     pub(crate) fn show_fact(&self, f: &Named, params: &[String]) -> String {
         let def = &self.named_facts[f.fact as usize];
         if f.args.is_empty() {

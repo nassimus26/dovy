@@ -23,7 +23,7 @@ internal fun factsJson(all: List<FactEntry>, displays: List<String>, texts: List
         let outcome = jstr(if e.proved then "proved" else "checked")
         out.add(jobj([
             ("end", factPosition(lines[e.file], e.end)),
-            ("evidence", outcome),
+            ("evidence", if e.given != null then jstr("given") else outcome),
             ("facts", jarr(facts)),
             ("file", jstr(displays[e.file])),
             ("function", jstr(e.function)),
@@ -31,6 +31,7 @@ internal fun factsJson(all: List<FactEntry>, displays: List<String>, texts: List
             ("limit", if e.limit == "" then jnull() else jstr(e.limit)),
             ("needs", jstr(withFullSources(e.needs, source))),
             ("outcome", outcome),
+            ("package", givenPackage(e.given)),
             ("start", factPosition(lines[e.file], e.start)),
             ("type", if e.name == "" then jnull() else jstr(e.name)),
             ("value", jstr(source.__slice(e.start, e.end))),
@@ -38,6 +39,8 @@ internal fun factsJson(all: List<FactEntry>, displays: List<String>, texts: List
     }
     return "${jobj([("conditions", jarr(out))]).show()}\n"
 }
+
+fun givenPackage(name: String?): JsonValue = if name == null then jnull() else jstr(name)
 
 fun factPosition(lines: Lines, offset: Int): JsonValue {
     let (line, column) = lines.lineCol(offset)
