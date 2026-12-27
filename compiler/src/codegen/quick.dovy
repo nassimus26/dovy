@@ -287,7 +287,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         var assembling: List<Task<Result<String, String>>> = []
         k = 0
         while k < parts {
-            let tkey = cacheKey(["table", cache.salt, triple, order, "$k", "${tables.count}", keys[k]])
+            let tkey = cacheKey(["table", cache.salt, triple, "recorder ${program.recorder}", order, "$k", "${tables.count}", keys[k]])
             let found = cache.find(tkey)
             if found != null {
                 tableObjects.add(found)

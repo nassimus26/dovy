@@ -24,14 +24,19 @@ tag="${1:?usage: editors/release-intellij.sh TAG}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/editors/intellij"
 
+# The zip of this version, by name: build/distributions keeps those of earlier
+# builds, and the first one in the folder is the oldest.
+version="$(sed -n 's/^pluginVersion=//p' gradle.properties)"
+
 if [ -n "${CERTIFICATE_CHAIN:-}" ] && [ -n "${PRIVATE_KEY:-}" ]; then
     ./gradlew --no-configuration-cache signPlugin
-    zip="$(ls build/distributions/*-signed.zip | head -n 1)"
+    zip="build/distributions/dovy-intellij-$version-signed.zip"
 else
     ./gradlew --no-configuration-cache buildPlugin
-    zip="$(ls build/distributions/*.zip | grep -v -- '-signed.zip$' | head -n 1)"
+    zip="build/distributions/dovy-intellij-$version.zip"
 fi
 
+[ -f "$zip" ] || { echo "error: $zip was not built" >&2; exit 1; }
 out="$(mktemp -d)/dovy-intellij.zip"
 cp "$zip" "$out"
 gh release upload "$tag" "$out" --clobber --repo nassimus26/dovy

@@ -285,16 +285,25 @@ fun main(): Result<Unit> {
     let cw: Tensor<f32> = randn([40, 48, 3, 3], seed = 24)
     let cb: Tensor<f32> = randn([40], seed = 25)
     let grad: Tensor<f32> = randn([2, 40, 20, 24], seed = 26)
+    // So does a product large enough to be worth its inputs' bf16 copies.
+    let left: Tensor<f32> = randn([256, 256], seed = 27)
+    let right: Tensor<f32> = randn([256, 192], seed = 28)
+    let across: Tensor<f32> = randn([192, 256], seed = 29)
     var sides: List<List<List<f32>>> = []
     for mixed in [false, true] {
         dev.useMixedPrecision(mixed)
         let made = tensor.conv2d(image.to(dev), cw.to(dev), cb.to(dev), 1, 1)
         let dw = tensor.filled(cw.shape, 0.0, dev)
         let input = tensor.conv2dBackward(grad.to(dev), made, cw.to(dev), dw, null) ?? dw
-        sides.add([made.output.toList(), input.toList(), dw.toList()])
+        let product = left.to(dev).matmul(right.to(dev))
+        let turned = left.to(dev).matmulTransposed(across.to(dev))
+        sides.add([made.output.toList(), input.toList(), dw.toList(), product.toList(), turned.toList()])
     }
     dev.useMixedPrecision(false)
-    let close = near(sides[0][0], sides[1][0], 2e-2) and near(sides[0][1], sides[1][1], 2e-2) and near(sides[0][2], sides[1][2], 2e-2)
+    var close = true
+    for i in 0..<5 {
+        close = close and near(sides[0][i], sides[1][i], 2e-2)
+    }
     print("mixed precision: ${if close then "ok" else "off"}")
     masked(dev)
     sequences(dev)

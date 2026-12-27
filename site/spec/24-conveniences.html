@@ -1604,6 +1604,23 @@ outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) })
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: written in Dovy, in <code>packages/outbox</code>, over any <code>sql.Database</code>: run on Dovy-DB, SQLite, PostgreSQL 17 and MySQL 8.4.</p>
 </details>
+<h3 id="keys-and-values-in-a-sql-database">Keys and values in a SQL database</h3>
+<p>The <code>kv</code> package gives the operations of a key-value store over any <code>sql.Database</code>, for a program that has a database and does not want a second store:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kv
+
+let carts = kv.KeyValues&lt;Cart&gt;(db, "carts")
+carts.put("ada", cart, ttl = 30min)?
+carts.compareAndSet("ada", cart, bigger)?
+let users = carts.scan("user:", limit = 50)?</code></pre></div>
+<ul>
+<li><strong>In the caller's transaction.</strong> A value is kept or undone with the rows changed beside it.</li>
+<li><strong>Expiry on read.</strong> An expired key is missing for every operation from the instant it ends; <code>kv.purge</code> frees the rows.</li>
+<li><strong>One order everywhere.</strong> Keys are compared byte by byte in each database, so case matters and <code>scan</code> gives the same pages. A prefix is a range of the primary key.</li>
+<li><strong>Compared as JSON.</strong> <code>compareAndSet</code> compares the encoded value, so a type whose encoding changed is not equal to what was kept.</li>
+</ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/kv</code>: run on the in-memory database, PostgreSQL 17 and MySQL 8.4. The <code>KeyValueRepository</code> trait of 24.6, with derived queries, is not built on it yet.</p>
+</details>
 <h2 id="248-observability">24.8 Observability</h2>
 <div class="table"><table>
 <tr><th>Annotation</th><th>Effect</th></tr>

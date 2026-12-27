@@ -600,7 +600,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     }
 
     // The test view, with the runner.
-    let runner = SourceFile(fs.join(root, "<test runner>"), runnerSource(tests, toRun, jobs, args.failFast, args.seeds, args.bench, places), if unit.files.count > 0 then unit.files[0].package else "")
+    let runner = SourceFile(fs.join(root, "<test runner>"), runnerSource(tests, toRun, jobs, args.failFast, args.seeds, args.bench, places, unit.compared), if unit.files.count > 0 then unit.files[0].package else "")
     runner.display = "<test runner>"
     runner.generated = true
     unit.files.add(runner)
@@ -961,7 +961,7 @@ fun quotedText(text: String): String = "\"${text.replace("\\", "\\\\").replace("
 
 // The runner's source: `__outcome_K` for each test, and `__main`, which
 // starts the tests in waves.
-fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: Bool, seeds: List<Int>, bench: Bool, places: List<(String, String)>): String {
+fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: Bool, seeds: List<Int>, bench: Bool, places: List<(String, String)>, compared: String): String {
     let s = StringBuilder()
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
     if bench {
@@ -973,6 +973,9 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
         if tests[k].file < places.count {
             let (dir, stem) = places[tests[k].file]
             call = "__snapshotTest(${quotedText(dir)}, ${quotedText(stem)}, ${quotedText(tests[k].name)}, { $call })"
+        }
+        if compared != "" {
+            call = "__comparedAs($compared, { $call })"
         }
         s.append("\nfun __outcome_$k(): String {\n    match $call {\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }\n}\n")
     }

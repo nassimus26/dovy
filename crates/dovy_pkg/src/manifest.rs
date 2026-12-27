@@ -55,6 +55,10 @@ pub struct Manifest {
     /// with its sub-packages, and the packages of the project it may
     /// import.
     pub modules: Vec<(String, Vec<String>)>,
+    /// `[test.recursive-comparison]` (chapter 19.3): what every
+    /// `usingRecursiveComparison()` of the project's tests starts with, as
+    /// the arguments of the prelude's `__comparedAs`; empty without one.
+    pub compared: String,
     /// `[package] prefer-native = false` (15.10): Python packages are used
     /// even where a library of Dovy's own replaces them.
     pub prefer_native: bool,
@@ -80,6 +84,11 @@ pub struct Manifest {
     /// `[profile] runtime` (chapter 23.8): what the program runs on, one
     /// of [`RUNTIMES`]; not given, the target says.
     pub runtime: Option<String>,
+    /// `[profile] flight-recorder` (chapter 20.9), as every object of the
+    /// program carries it: bit 0 when it is off, then in 7 bits the looks a
+    /// second, then in 3 bits the size, 1 for 1 MB, 2 for 2 MB, 3 for 4 MB
+    /// up to 7 for 64 MB; 0 for what is not given.
+    pub recorder: u32,
     /// `[package] runtime = ["embedded", "hosted"]` (chapter 23.8): what
     /// the package can run on; not given, it says nothing.
     pub runtimes: Option<Vec<String>>,
@@ -228,6 +237,39 @@ fn runtime_named(ctx: &str, v: &toml::Value) -> Result<String, String> {
     }
 }
 
+/// `[profile] flight-recorder`: `false`, or a table with `rate` and `size`;
+/// packed as [`Manifest::recorder`] says.
+fn recorder_of(v: &toml::Value) -> Result<u32, String> {
+    let t = match v {
+        toml::Value::Boolean(on) => return Ok(u32::from(!on)),
+        toml::Value::Table(t) => t,
+        _ => return Err(format!("[profile] flight-recorder = {v}: write false, or a table with `rate` and `size`")),
+    };
+    if let Some(k) = t.keys().find(|k| *k != "rate" && *k != "size") {
+        return Err(format!(
+            "[profile.flight-recorder]: unknown key `{k}`; [profile.flight-recorder] takes `rate` and `size`"
+        ));
+    }
+    let mut packed = 0;
+    if let Some(v) = t.get("rate") {
+        let rate = v.as_integer().filter(|n| (1..=100).contains(n));
+        let rate = rate.ok_or_else(|| {
+            format!("[profile.flight-recorder] rate = {v}: write how many times a second it looks at the stacks, from 1 to 100")
+        })?;
+        packed |= (rate as u32) << 1;
+    }
+    if let Some(v) = t.get("size") {
+        let size = v.as_str().and_then(parse_size).filter(|n| n.is_power_of_two() && (1 << 20..=64 << 20).contains(n));
+        let size = size.ok_or_else(|| {
+            format!(
+                "[profile.flight-recorder] size = {v}: write \"1 MB\", \"2 MB\", \"4 MB\" and so on up to \"64 MB\""
+            )
+        })?;
+        packed |= (size.trailing_zeros() - 19) << 8;
+    }
+    Ok(packed)
+}
+
 /// `stack`, `task-stack` and `heap` of `[target.NAME]`: a multiple of `step`
 /// between it and `most`.
 fn stack_size(name: &str, key: &str, t: &toml::Table, step: u32, most: u32) -> Result<Option<u32>, String> {
@@ -241,6 +283,61 @@ fn stack_size(name: &str, key: &str, t: &toml::Table, step: u32, most: u32) -> R
             most >> 10
         )),
     }
+}
+
+/// `[test.recursive-comparison]` as the arguments of `__comparedAs`.
+fn compared(test: &toml::Value) -> Result<String, String> {
+    const AT: &str = "[test.recursive-comparison]";
+    let test = test.as_table().ok_or("[test] must be a table")?;
+    if let Some(k) = test.keys().find(|k| *k != "recursive-comparison") {
+        return Err(format!("[test]: unknown key `{k}`; [test] takes `recursive-comparison`"));
+    }
+    let Some(t) = test.get("recursive-comparison") else { return Ok(String::new()) };
+    let t = t.as_table().ok_or_else(|| format!("{AT} must be a table, like `ignore-types = [\"Instant\"]`"))?;
+    let mut lists = [const { String::new() }; 3];
+    let (mut any_order, mut strict) = (false, false);
+    let (mut tolerance, mut time) = ("0.0".to_string(), "null".to_string());
+    for (k, v) in t {
+        let list = ["ignore-fields", "ignore-types", "ignore-fields-matching"].iter().position(|n| n == k);
+        if let Some(i) = list {
+            let texts = v.as_array().and_then(|l| l.iter().map(|x| x.as_str()).collect::<Option<Vec<_>>>());
+            let texts = texts.ok_or_else(|| format!("{AT} {k} lists strings, like `{k} = []`"))?;
+            lists[i] = texts.iter().map(|x| literal(x)).collect::<Vec<_>>().join(", ");
+            continue;
+        }
+        match k.as_str() {
+            "ignore-collection-order" | "strict-types" => {
+                let on = v.as_bool().ok_or_else(|| format!("{AT} {k} is `true` or `false`"))?;
+                if k == "strict-types" { strict = on } else { any_order = on }
+            }
+            "tolerance" => {
+                let x =
+                    v.as_float().or_else(|| v.as_integer().map(|n| n as f64)).filter(|x| *x >= 0.0 && x.is_finite());
+                tolerance = format!("{:?}", x.ok_or_else(|| format!("{AT} tolerance is a number, like 0.001"))?);
+            }
+            "time-tolerance" => {
+                let text = v.as_str().filter(|x| {
+                    let unit = x.trim_start_matches(|c: char| c.is_ascii_digit());
+                    unit.len() < x.len() && matches!(unit, "ns" | "us" | "ms" | "s" | "min" | "h")
+                });
+                time = text.ok_or_else(|| format!("{AT} time-tolerance is a duration, like \"1s\""))?.to_string();
+            }
+            _ => {
+                return Err(format!(
+                    "{AT}: unknown key `{k}`; it takes `ignore-fields`, `ignore-types`, `ignore-fields-matching`, \
+                     `ignore-collection-order`, `strict-types`, `tolerance` and `time-tolerance`"
+                ));
+            }
+        }
+    }
+    let [fields, types, matching] = lists;
+    Ok(format!("[{fields}], [{types}], [{matching}], {any_order}, {strict}, {tolerance}, {time}"))
+}
+
+/// `text` as a string of Dovy source.
+fn literal(text: &str) -> String {
+    let text = text.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('\n', "\\n");
+    format!("\"{text}\"")
 }
 
 impl Manifest {
@@ -1096,6 +1193,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
     };
     let mut runtime = None;
     let mut size_budget = None;
+    let mut recorder = 0;
     let release_deps = match table.get("profile") {
         None => false,
         Some(t) => {
@@ -1103,7 +1201,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             if let Some(v) = t.get("runtime") {
                 runtime = Some(runtime_named("[profile] runtime", v)?);
             }
-            if let Some(k) = t.keys().find(|k| *k != "dev" && *k != "release" && *k != "runtime") {
+            if let Some(v) = t.get("flight-recorder") {
+                recorder = recorder_of(v)?;
+            }
+            let known = ["dev", "release", "runtime", "flight-recorder"];
+            if let Some(k) = t.keys().find(|k| !known.contains(&k.as_str())) {
                 return Err(format!("[profile.{k}]: unknown profile; the profiles are `dev` and `release`"));
             }
             if let Some(r) = t.get("release") {
@@ -1161,6 +1263,10 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         features,
         experimental,
         modules,
+        compared: match table.get("test") {
+            Some(t) => compared(t)?,
+            None => String::new(),
+        },
         embed_sbom,
         description,
         repository,
@@ -1169,6 +1275,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         runners,
         boards,
         runtime,
+        recorder,
         runtimes,
         tasks: tasks_of(&table)?,
     })
@@ -1667,6 +1774,25 @@ mod tests {
         }
         assert!(m("[target.linux-arm64]\nlinker = \"ld\"").unwrap_err().contains("unknown key `linker`"));
         assert!(m("[target]\nlinux-arm64 = 1").unwrap_err().contains("[target] linux-arm64 must be a table"));
+    }
+
+    #[test]
+    fn the_flight_recorder_has_settings() {
+        let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p")).map(|m| m.recorder);
+        assert_eq!(m(""), Ok(0));
+        assert_eq!(m("[profile]\nflight-recorder = true"), Ok(0));
+        assert_eq!(m("[profile]\nflight-recorder = false"), Ok(1));
+        assert_eq!(m("[profile.flight-recorder]\nrate = 50"), Ok(50 << 1));
+        assert_eq!(m("[profile]\nflight-recorder = { rate = 5, size = \"8 MB\" }"), Ok(5 << 1 | 4 << 8));
+        for (bad, says) in [
+            ("[profile]\nflight-recorder = 3", "write false, or a table"),
+            ("[profile.flight-recorder]\nrate = 101", "rate = 101: write how many times"),
+            ("[profile.flight-recorder]\nsize = \"3 MB\"", "size = \"3 MB\": write \"1 MB\""),
+            ("[profile.flight-recorder]\nspeed = 3", "unknown key `speed`"),
+        ] {
+            let e = m(bad).unwrap_err();
+            assert!(e.contains(says), "{bad}: {e}");
+        }
     }
 
     #[test]

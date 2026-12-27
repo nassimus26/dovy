@@ -1,0 +1,361 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `alter table t drop column c` and `alter column c type u [using e]`.
+//
+// Both write the table's rows again with their new columns, in the
+// statement's transaction and under the table's exclusive lock: a
+// transaction that began before goes on reading the old rows. What the
+// table itself holds on a dropped column goes with it (its default, its
+// constraints, its indexes, the sequence of a serial column), as in
+// PostgreSQL; what others hold on it (a view, a foreign key of another
+// table, a generated column) refuses the statement.
+
+import dovydb.*
+
+// Whether `e` reads the column `column` of the relation called `alias`; a
+// column with no table before it is taken to be that relation's.
+internal fun readsColumn(e: Expr, alias: String, column: String): Bool = match e {
+    Expr.Col(t, n)        -> n == column and (t == "" or t == alias)
+    Expr.Op(_, args)      -> args.any({ readsColumn(it, alias, column) })
+    Expr.Call(_, args, _) -> args.any({ readsColumn(it, alias, column) })
+    Expr.Ext(_, args)     -> args.any({ readsColumn(it, alias, column) })
+    else                  -> false
+}
+
+// Whether the query `s` reads `column` of the table `relation`; `select *`
+// reads every column.
+internal fun queryReads(s: Select, relation: String, column: String): Bool {
+    var aliases = List<String>()
+    if s.from == relation {
+        aliases.add(if s.alias == "" { relation } else { s.alias })
+    }
+    for j in s.joins {
+        if j.table == relation {
+            aliases.add(if j.alias == "" { relation } else { j.alias })
+        }
+    }
+    for alias in aliases {
+        for item in s.items {
+            let star = item.star
+            if star != null and (star == "" or star == alias) {
+                return true
+            }
+        }
+        var parts = s.groupBy
+        for item in s.items {
+            let e = item.expr
+            if e != null {
+                parts.add(e)
+            }
+        }
+        for j in s.joins {
+            parts.add(j.on)
+        }
+        for o in s.orderBy {
+            parts.add(o.expr)
+        }
+        for e in [s.filter, s.having] {
+            if e != null {
+                parts.add(e)
+            }
+        }
+        if parts.any({ readsColumn(it, alias, column) }) {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether the text of an expression of `table`'s own definition (a check, a
+// generated column, a part of an index) reads `column`.
+internal fun textReads(text: String, table: String, column: String): Result<Bool, SqlError> =
+    Ok(readsColumn(parseExpr(text)?, table, column))
+
+internal fun without(rules: List<Rule>, gone: List<String>): List<Rule> = rules.filter({ not gone.contains(it.name) })
+
+// The value of a column of type `to` that `v` is assigned to, without
+// `using`: a float to an integer is rounded, half to even.
+internal fun assigned(v: Datum, to: ColumnType): Result<Datum, SqlError> {
+    if to != ColumnType.Integer {
+        return Ok(v)
+    }
+    match v {
+        Datum.F(f) -> {
+            if not (f > -9223372036854775808.0 and f < 9223372036854775807.0) {
+                return Err(SqlError("bigint out of range", "22003"))
+            }
+            let down = f.floor()
+            let rest = f - down
+            let n = Int(down)
+            return Ok(Datum.I(if rest > 0.5 or (rest == 0.5 and n % 2 != 0) { n + 1 } else { n }))
+        }
+        else -> return Ok(v)
+    }
+}
+
+internal fun typeWords(t: ColumnType): String = match t {
+    ColumnType.Integer -> "integer"
+    ColumnType.Float   -> "double precision"
+    ColumnType.Text    -> "text"
+    ColumnType.Boolean -> "boolean"
+}
+
+extend Session {
+    internal fun changeColumns(t: any StoreTxn, name: String, changes: List<ColumnChange>): Result<Unit, SqlError> {
+        writable(t, name)?
+        let tbl = tableFor(t, name, TableLock.AccessExclusive)?
+        _ = lift(t.txnLockTable(tbl.name, TableLock.AccessExclusive, LockWait.Block, null))?
+        let old = checkedFor(t, name, tbl)?
+        let meta = if old == null { TableMeta() } else { old.meta }
+        var gone = List<String>()
+        var retyped = Map<String, ColumnChange>()
+        for c in changes {
+            let at = columnAt(tbl.columns, c.name)
+            if at < 0 or gone.contains(c.name) {
+                if c.ifExists {
+                    continue
+                }
+                return Err(SqlError("column \"${c.name}\" of relation \"$name\" does not exist", "42703"))
+            }
+            let to = c.to
+            if to == null {
+                gone.add(c.name)
+            } else if retyped.containsKey(c.name) {
+                return Err(SqlError("cannot alter type of column \"${c.name}\" twice", "0A000"))
+            } else if to != tbl.columns[at].type or c.by != null or declaredIn(meta, c.name) != null {
+                retyped[c.name] = c
+            }
+        }
+        for c in gone {
+            if retyped.containsKey(c) {
+                return Err(SqlError("column \"$c\" of relation \"$name\" does not exist", "42703"))
+            }
+        }
+        if gone.isEmpty and retyped.isEmpty {
+            return Ok(Unit)
+        }
+        if gone.count == tbl.columns.count {
+            return Err(SqlError("\"$name\" would have no column left: use DROP TABLE", "0A000"))
+        }
+        if lift(t.kvGet(keptMarker(tbl)))? != null {
+            return Err(SqlError("\"$name\" keeps its history, whose rows have the columns it has now: set history = off first", "0A000"))
+        }
+        if not meta.types.isEmpty and tbl.columns.any({ it.sealing != Sealing.Plain }) {
+            return Err(SqlError("\"$name\" has encrypted columns beside columns of an extension's type: its columns cannot be changed", "0A000"))
+        }
+        for c in gone {
+            refuseReaders(t, name, meta, c, gone)?
+        }
+        for (c, _) in retyped {
+            refuseReaders(t, name, meta, c, [])?
+        }
+
+        // The new columns, and where each value comes from.
+        var columns = List<Column>()
+        var from = List<Int>()
+        for (i, c) in tbl.columns.indexed() {
+            if gone.contains(c.name) {
+                continue
+            }
+            let change = retyped[c.name]
+            let to = change?.to ?? c.type
+            if change != null and change.by == null and not castsAlone(c.type, to) {
+                return Err(SqlError("column \"${c.name}\" cannot be cast automatically to type ${typeWords(to)}: say how with USING ${c.name}::${typeWords(to)}", "42804"))
+            }
+            columns.add(Column(c.name, to, c.sealing))
+            from.add(i)
+        }
+        let after = changedMeta(t, name, meta, columns, gone, retyped)?
+        var expiry = tbl.expiry
+        match tbl.expiry {
+            Expiry.At(at) -> {
+                let c = tbl.columns[at].name
+                if gone.contains(c) or retyped.containsKey(c) {
+                    return Err(SqlError("the rows of \"$name\" expire at the time in column \"$c\": reset (expire_at) first", "0A000"))
+                }
+                expiry = Expiry.At(columnAt(columns, c))
+            }
+            else -> {}
+        }
+
+        // The indexes on a column that goes, go; those on one that changes
+        // its type are made again once the rows are.
+        let (own, others) = self.allIndexes(t, name, true)?
+        var again = List<(String, String)>()
+        for ix in own {
+            let c = tbl.columns[ix.column].name
+            if gone.contains(c) or retyped.containsKey(c) {
+                lift(catalog.drop(t, ix.name))?
+                if retyped.containsKey(c) {
+                    again.add((ix.name, c))
+                }
+            }
+        }
+        for ix in others {
+            for c in both(gone, retyped.keys) {
+                var reads = ix.spec.options["key"] == c
+                for p in ix.spec.parts {
+                    reads = reads or textReads(p.text, name, c)?
+                }
+                if not reads {
+                    continue
+                }
+                if retyped.containsKey(c) {
+                    return Err(SqlError("index \"${ix.spec.name}\" reads column \"$c\": drop it first", "0A000"))
+                }
+                lift(catalog.drop(t, ix.spec.name))?
+                break
+            }
+        }
+
+        let scope = scopeOf(tbl, name)
+        let binder = tableBinder(t, name, tbl, [])?
+        var made = List<Expr?>()
+        for c in columns {
+            let by = retyped[c.name]?.by
+            made.add(if by == null { null } else { binder.expression(by)? })
+        }
+        let changed = lift(catalog.reshape(t, name, columns, expiry, { self.changedRow(it, scope, columns, from, made, retyped) }))?
+        let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))
+        schema.keep(changed, entry.definition)
+
+        let constrained = after != meta
+        if constrained and old != null {
+            lift(catalog.drop(t, constraintsName(name)))?
+            storeMeta(t, name, changed, after)?
+        }
+        for s in meta.sequences {
+            if not after.sequences.contains(s) and lift(catalog.find(t, s))? != null {
+                lift(catalog.drop(t, s))?
+            }
+        }
+        for (index, c) in again {
+            _ = inTxn(t, Statement.CreateIndex(index, name, c), [])?
+        }
+        // Every row against the constraints that are left, and their keys.
+        if not isEmptyMeta(after) and (constrained or not retyped.isEmpty) {
+            _ = alterConstraints(t, name, TableMeta(), [], [], changed)?
+        }
+        markParts(t, name, changed)?
+        return Ok(Unit)
+    }
+
+    // A row with its new columns: `from` is where each one was, `by` its
+    // `using` expression. An error goes through the engine as its own.
+    internal fun changedRow(row: List<Datum>, scope: Scope, columns: List<Column>, from: List<Int>, by: List<Expr?>, retyped: Map<String, ColumnChange>): Result<List<Datum>, DbError> {
+        var out = List<Datum>()
+        for (j, c) in columns.indexed() {
+            if not retyped.containsKey(c.name) {
+                out.add(row[from[j]])
+                continue
+            }
+            match changedValue(row, scope, c, by[j] ?? Expr.Col("", c.name)) {
+                Ok(d)  -> out.add(d)
+                Err(e) -> return Err(DbError(DbErrorKind.Schema, e.message, e.code))
+            }
+        }
+        return Ok(out)
+    }
+
+    internal fun changedValue(row: List<Datum>, scope: Scope, c: Column, by: Expr): Result<Datum, SqlError> =
+        coerce(c, assigned(eval(by, row, scope, [])?, c.type)?)
+
+    // Whether a value of type `a` becomes one of type `b` without `using`:
+    // PostgreSQL's assignment casts.
+    internal fun castsAlone(a: ColumnType, b: ColumnType): Bool =
+        a == b or b == ColumnType.Text or (a == ColumnType.Integer and b == ColumnType.Float) or (a == ColumnType.Float and b == ColumnType.Integer)
+
+    // Refuse when something other than the table's own constraints and
+    // indexes reads its column `c`: `gone` are the columns the statement
+    // drops, empty when `c` is to change its type.
+    internal fun refuseReaders(t: any StoreTxn, name: String, meta: TableMeta, c: String, gone: List<String>): Result<Unit, SqlError> {
+        let drop = not gone.isEmpty
+        let what = if drop { "cannot drop column $c of table $name because" } else { "cannot alter type of column $c of table $name:" }
+        let why = if drop { "2BP01" } else { "0A000" }
+        for g in meta.generated {
+            if g.name != c and not gone.contains(g.name) and textReads(g.text, name, c)? {
+                return Err(SqlError("$what column ${g.name} of table $name depends on it", why))
+            }
+            if g.name == c and not drop {
+                return Err(SqlError("$what it is a generated column", why))
+            }
+        }
+        for (child, fk) in referencing(t, name)? {
+            if fk.refColumns.contains(c) and (child != name or not drop) {
+                return Err(SqlError("$what constraint ${fk.name} on table $child depends on it", why))
+            }
+        }
+        if not drop {
+            for f in meta.foreignKeys {
+                if f.columns.contains(c) {
+                    return Err(SqlError("$what constraint ${f.name} on table $name depends on it", why))
+                }
+            }
+        }
+        for e in lift(catalog.list(t))? {
+            if e.model == "view" {
+                let def = e.definition.decodeUtf8() ?? ""
+                if queryReads(parseSelect(def.__slice(2, def.byteCount))?, name, c) {
+                    let view = if e.name.startsWith("matview:") { e.name.__slice(8, e.name.byteCount) } else { e.name }
+                    return Err(SqlError("$what view $view depends on it", why))
+                }
+            } else if e.model == "replication" and not e.name.startsWith(SUBSCRIPTION_ENTRY) {
+                // It follows the table's rows where they are stored, which
+                // changes whatever columns it reads.
+                let d = decodeReplication(e.definition)
+                let s = parseSelect(d.select)?
+                if s.from == name or s.joins.any({ it.table == name }) {
+                    return Err(SqlError("\"$name\" is read by the replication or publication \"${d.name}\": drop it first", "0A000"))
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // The table's constraints without those of the columns that go, and
+    // with the defaults of the retyped ones checked against their type.
+    internal fun changedMeta(t: any StoreTxn, name: String, meta: TableMeta, columns: List<Column>, gone: List<String>, retyped: Map<String, ColumnChange>): Result<TableMeta, SqlError> {
+        var checks = List<Rule>()
+        for k in meta.checks {
+            var reads = false
+            for c in gone {
+                reads = reads or textReads(k.text, name, c)?
+            }
+            if not reads {
+                checks.add(k)
+            }
+        }
+        var sequences = meta.sequences
+        for d in meta.defaults {
+            if gone.contains(d.name) {
+                sequences = sequences.filter({ d.text != "nextval('$it')" })
+            }
+            if retyped.containsKey(d.name) {
+                let c = columns[columnAt(columns, d.name)]
+                if meta.always.contains(d.name) and c.type != ColumnType.Integer {
+                    return Err(SqlError("identity column type must be smallint, integer, or bigint", "22023"))
+                }
+                let e = parseExpr(d.text)?
+                if not varies(e) {
+                    let v = eval(bind(t, e, [])?, [], Scope([]), [])?
+                    if coerce(c, v).isErr() {
+                        return Err(SqlError("default for column \"${c.name}\" cannot be cast automatically to type ${typeWords(c.type)}: drop it first", "42804"))
+                    }
+                }
+            }
+        }
+        let touches = { names: List<String> -> names.any({ gone.contains(it) }) }
+        return Ok(meta.copy(
+            notNull = meta.notNull.filter({ not gone.contains(it) }),
+            defaults = without(meta.defaults, gone),
+            keys = meta.keys.filter({ not touches(it.columns) }),
+            checks = checks,
+            foreignKeys = meta.foreignKeys.filter({ not touches(it.columns) and not (it.table == name and touches(it.refColumns)) }),
+            sequences = sequences,
+            always = meta.always.filter({ not gone.contains(it) }),
+            types = without(meta.types, both(gone, retyped.keys)),
+            generated = without(meta.generated, gone),
+        ))
+    }
+}
