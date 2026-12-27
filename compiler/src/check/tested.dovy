@@ -62,6 +62,9 @@ internal class TestsSeen {
     // It says that a name is not null, which is known, but the code after
     // it reads that name as a `T` thanks to it.
     internal var needed = false
+    // What was known once the values of a comparison were computed, when a
+    // function called there says something of its result.
+    internal var told: Point? = null
     // The locals a test could be settled by, or null for all of them.
     internal var near: Near? = null
     // With `near`, the expressions that name one of them or end the code
@@ -112,7 +115,7 @@ extend FactFlow {
             }
             return t
         }
-        let before = st
+        var before = st
         let outerStart = tests.wholeStart
         let outerEnd = tests.wholeEnd
         let outerVague = tests.vague
@@ -132,6 +135,11 @@ extend FactFlow {
             tests.needed = outerStart >= 0
             tests.found.add(KnownTest(x.start, x.end, T_TEST, OPEN, [], false))
             return t
+        }
+        let told = tests.told
+        tests.told = null
+        if told != null and (x.kind == E_BINARY or x.kind == E_CALL) {
+            before = told
         }
         // What the test says is read where its values were computed.
         let asked = t.holds
@@ -217,7 +225,7 @@ extend FactFlow {
         let k = x.kind
         return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or (k == E_BUILTIN and x.a == BI_CONVERT) or (
             k == E_BLOCK and x.stmts.isEmpty
-        ) or (k == E_CALL and ck.isBound(x.a))
+        ) or (k == E_CALL and ck.isTelling(x.a))
     }
 
     // Finds the expressions that matter, when only the tests are asked for.

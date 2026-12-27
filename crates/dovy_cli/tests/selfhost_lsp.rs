@@ -207,8 +207,11 @@ struct Pair {
 
 impl Pair {
     fn start(dir: &Path, scenario: &'static str) -> Pair {
-        let rust = Client::start(Command::new(env!("CARGO_BIN_EXE_dovy")), dir);
+        // Built before any server starts: on macOS a process started
+        // meanwhile can hold the build's output open, which is read to its
+        // end.
         let mut command = Command::new(dovyc());
+        let rust = Client::start(Command::new(env!("CARGO_BIN_EXE_dovy")), dir);
         command.env("DOVY_STD", root().join("std")).env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"));
         let dovy = Client::start(command, dir);
         Pair { rust, dovy, failures: Vec::new(), scenario }

@@ -185,6 +185,25 @@ fun stated(n: Int, xs: List<Int>, ages: Map<String, Int>) {
     if left.count > 0 { print("others") }
 }
 
+fun size(n: Int): Int {
+    if n < 1 then return 1
+    return n
+}
+
+fun more(xs: List<Int>): List<Int> {
+    var out = xs
+    out.add(1)
+    return out
+}
+
+fun told(n: Int) {
+    let s = size(n)
+    if s > 0 { print("positive") } // warned
+    if size(n) < 1 { print("none") } // warned
+    if more([]).isEmpty { print("empty") } // warned
+    if size(n) > 4 { print("large") }
+}
+
 class Server(@Range(1..65535) port: Int, let name: String) {
     fun low(): Bool = port < 1024
     pub fun check() {
@@ -205,5 +224,6 @@ fun main() {
     print(shown(1))
     kept(80)
     stated(4, [1], ["Ada": 36])
+    told(3)
     Server(8080, "a").check()
 }

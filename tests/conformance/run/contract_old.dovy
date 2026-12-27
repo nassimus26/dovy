@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `old(...)` and `inout` parameters in a clause (32.6): `n` is what the
 // parameter holds where the function ends, and `old(n)` what it held on
 // entry. The caller's variable is known by the clause after the call.

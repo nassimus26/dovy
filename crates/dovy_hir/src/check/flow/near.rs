@@ -9,6 +9,7 @@
 //! costs far more than this look, and most bodies have no such group. The
 //! compiler written in Dovy does the same (`compiler/src/check/near.dovy`).
 
+use super::inferred::infers;
 use super::stated::{Counted, counted_after, is_bound, is_counted};
 use super::{BodyCk, is_list};
 use crate::effects::children;
@@ -19,6 +20,9 @@ pub(super) struct Near {
     leads: Vec<usize>,
     said: Vec<u32>,
     asked: Vec<bool>,
+    /// A test names no local, and what a function says of its result could
+    /// settle it.
+    whole: bool,
 }
 
 impl Near {
@@ -63,7 +67,8 @@ impl Near {
     /// result, which is then followed whole.
     pub fn of(ck: &BodyCk) -> Option<Near> {
         let count = ck.body.locals.len();
-        let mut near = Near { leads: (0..count).collect(), said: vec![0; count], asked: vec![false; count] };
+        let mut near =
+            Near { leads: (0..count).collect(), said: vec![0; count], asked: vec![false; count], whole: false };
         for m in &ck.met {
             near.say(&[m.0], false, 1);
         }
@@ -77,7 +82,7 @@ impl Near {
                         continue;
                     }
                     match (ck.cx.hir.func(*func).name.rsplit('.').next().unwrap_or_default(), args.first()) {
-                        ("isEmpty", _) => near.say(&of, true, 1),
+                        ("isEmpty", _) => near.test(&of, tells(ck, *r), false),
                         ("get" | "set", Some(i)) if is_list(ck, ck.ty(*r)) => near.say_of(ck, i.1, of),
                         (_, first) => match counted_after(ck, *func) {
                             None | Some(Counted::By(0)) => {}
@@ -124,7 +129,7 @@ impl Near {
                 _ => {}
             }
         }
-        Some(near)
+        (!near.whole).then_some(near)
     }
 
     fn stmt(&mut self, ck: &BodyCk, s: &Stmt) {
@@ -184,7 +189,14 @@ impl Near {
         let enough = t.min() != i128::from(i64::MIN)
             || (matches!(op, BinOp::Lt | BinOp::Ge) && call(a))
             || (matches!(op, BinOp::Gt | BinOp::Le) && call(b));
-        self.say(&of, true, if enough { 2 } else { 1 });
+        self.test(&of, tells(ck, a) || tells(ck, b), enough);
+    }
+
+    /// A test of `of`. What a function `told` of its result, or `enough`
+    /// that a type says, can settle it alone.
+    fn test(&mut self, of: &[LocalId], told: bool, enough: bool) {
+        self.whole |= told && of.is_empty();
+        self.say(of, true, if told || enough { 2 } else { 1 });
     }
 
     fn matched(&mut self, ck: &BodyCk, subject: Option<ExprId>, arms: &[Arm]) {
@@ -192,14 +204,12 @@ impl Near {
             self.flag(ck, g);
         }
         let mut of = Vec::new();
-        if !subject.is_some_and(|s| reads(ck, s, &mut of)) {
-            return;
-        }
+        let Some(s) = subject.filter(|s| reads(ck, *s, &mut of)) else { return };
         of.extend(arms.iter().filter_map(|a| match ck.body.pat(a.pat?).kind {
             PatKind::Bind(l) => Some(l),
             _ => None,
         }));
-        self.say(&of, true, 2);
+        self.test(&of, tells(ck, s), true);
     }
 
     /// The expressions of `root` that name a local of a group with a test
@@ -229,8 +239,23 @@ impl Near {
     }
 }
 
-/// Adds the locals of the arguments of `min`, `max` or `clamp` that are
-/// sums: its result is known by those that are.
+/// Whether a function called in the sum `e` may say something of its
+/// result: `min`, `max` and `clamp`, and the private ones.
+pub(super) fn tells(ck: &BodyCk, e: ExprId) -> bool {
+    match ck.kind(e) {
+        ExprKind::Unary(_, a) => tells(ck, *a),
+        ExprKind::Binary(_, a, b) => tells(ck, *a) || tells(ck, *b),
+        ExprKind::Block { tail: Some(tail), .. } => tells(ck, *tail),
+        ExprKind::Builtin(Builtin::Convert, args) => args.iter().any(|a| tells(ck, *a)),
+        ExprKind::Call { func, receiver, .. } => {
+            is_bound(ck, *func) || infers(ck.cx, *func) || receiver.is_some_and(|r| tells(ck, r))
+        }
+        _ => false,
+    }
+}
+
+/// Adds the locals of the arguments of a call that are sums: what is said
+/// of its result is said by those that are.
 fn reads_call(ck: &BodyCk, call: &ExprKind, out: &mut Vec<LocalId>) {
     let ExprKind::Call { args, .. } = call else { return };
     for a in args {
@@ -263,6 +288,10 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
         ExprKind::Call { func, .. } if is_bound(ck, *func) => {
             reads_call(ck, ck.kind(e), out);
             int
+        }
+        ExprKind::Call { func, .. } if (int || is_counted(ck, ty)) && infers(ck.cx, *func) => {
+            reads_call(ck, ck.kind(e), out);
+            true
         }
         ExprKind::Call { func, receiver: Some(r), args, .. } => {
             args.is_empty()

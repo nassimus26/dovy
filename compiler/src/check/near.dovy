@@ -17,6 +17,9 @@ internal class Near(count: Int) {
     var leads = List<Int>()
     var said = List<Int>()
     var asked = List<Bool>()
+    // A test names no local, and what a function says of its result could
+    // settle it.
+    internal var whole = false
 
     init {
         for l in 0..<count {
@@ -56,6 +59,15 @@ internal class Near(count: Int) {
     internal fun has(l: Int): Bool {
         let at = head(l)
         return asked[at] and said[at] > 1
+    }
+
+    // A test of `locals`. What a function `told` of its result, or `enough`
+    // that a type says, can settle it alone.
+    internal fun test(locals: List<Int>, told: Bool, enough: Bool) {
+        if told and locals.isEmpty {
+            whole = true
+        }
+        say(locals, true, if told or enough then 2 else 1)
     }
 
     internal fun hasAny(): Bool {
@@ -125,7 +137,7 @@ extend BodyCk {
                 self.matchedNear(x, near)
             }
         }
-        return near
+        return if near.whole then null else near
     }
 
     // Says something, which is no test, of `with` and the locals of `e`.
@@ -175,7 +187,8 @@ extend BodyCk {
         let narrow = intBits(t.id) != 64 or not intSigned(t.id)
         let low = (x.c == B_LT or x.c == B_GE) and body.exprs[x.a].kind == E_CALL
         let high = (x.c == B_GT or x.c == B_LE) and body.exprs[x.b].kind == E_CALL
-        near.say(of, true, if narrow or low or high then 2 else 1)
+        let told = self.tells(x.a) or self.tells(x.b)
+        near.test(of, told, narrow or low or high)
     }
 
     fun calledNear(x: Expr, near: Near) {
@@ -195,7 +208,7 @@ extend BodyCk {
         let parts = def.name.split(".")
         let member = parts[parts.count - 1]
         if member == "isEmpty" {
-            near.say(of, true)
+            near.test(of, self.tells(x.b), false)
         } else if (member == "get" or member == "set") and not x.items.isEmpty and self.isListOf(body.exprs[x.b].ty) {
             self.sayOf(x.items[0], of, near)
         } else if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and self.isCollectionOf(def.owner) {
@@ -225,8 +238,28 @@ extend BodyCk {
         return (name == "min" or name == "max" or name == "clamp") and f == preludeFunc(name)
     }
 
-    // Adds the locals of the arguments of `min`, `max` or `clamp` that are
-    // sums: its result is known by those that are.
+    // Whether `f` may say something of its result: `min`, `max` and
+    // `clamp`, and the private functions.
+    internal fun isTelling(f: Int): Bool = self.isBound(f) or ck.infersWord(f)
+
+    // Whether a function called in the sum `e` is one.
+    internal fun tells(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_CALL {
+            return self.isTelling(x.a) or (x.b >= 0 and self.tells(x.b))
+        }
+        if k == E_BUILTIN and x.a == BI_CONVERT {
+            return x.items.any { a -> self.tells(a) }
+        }
+        if k == E_UNARY or (k == E_BLOCK and x.a >= 0) {
+            return self.tells(x.a)
+        }
+        return k == E_BINARY and (self.tells(x.a) or self.tells(x.b))
+    }
+
+    // Adds the locals of the arguments of a call that are sums: what is
+    // said of its result is said by those that are.
     fun readsCall(x: Expr, out: inout List<Int>) {
         for a in x.items {
             var more = out
@@ -256,7 +289,7 @@ extend BodyCk {
                 of.add(body.pats[arm.pat].a)
             }
         }
-        near.say(of, true, 2)
+        near.test(of, self.tells(x.a), true)
     }
 
     fun isListOf(t: Type): Bool {
@@ -294,6 +327,10 @@ extend BodyCk {
         if k == E_CALL and self.isBound(x.a) {
             self.readsCall(x, &out)
             return x.ty.kind == TypeKind.Int
+        }
+        if k == E_CALL and (x.ty.kind == TypeKind.Int or self.isCountedType(x.ty)) and ck.infersWord(x.a) {
+            self.readsCall(x, &out)
+            return true
         }
         if k == E_CALL {
             return x.b >= 0 and x.items.isEmpty and self.isCountedType(body.exprs[x.b].ty) and program.funcs[x.a].name.endsWith(".count") and self.readsLocals(

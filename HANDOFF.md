@@ -99,8 +99,10 @@ The lint `known-condition` (32.13: `tested.rs` and `check/flow/tested.rs` of
 in builds and in editors. It asks the same proof as the conditions do, so a new
 kind of fact reaches it with no more work. `check/flow/near.rs` and
 `check/near.dovy` choose the names worth following when a body has nothing else
-to prove; a new source of facts about a name says so there too. Left: a quick fix that removes the
-test, and facts about fields, which the chapter does not have yet.
+to prove; a new source of facts about a name says so there too. The quick fix, the
+clean-up of a whole file and `dovy fix` remove such tests (`lsp/known.rs` of
+`dovy_cli`, `lsp_known.dovy`). Left: facts about fields, which the chapter does
+not have yet.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`
@@ -172,9 +174,9 @@ still to be measured on a quiet machine.
 Hidden settings (24.3, 33.4) in `std/config`: `Key.inner` holds the paths of the
 hidden fields of what a map, a list or a variant holds, `Gathered.hidden(path)`
 answers for `explain`, errors and recordings, and `hide` marks a setting made of
-a hidden one. Left: `dovy check` does not warn of plain text in a hidden field of
-a value held in a map or a list, and it refuses a table for a variant that holds
-values, which `config.load` reads.
+a hidden one. `dovy check`
+knows the same paths (`Prop.hidden_in`, `hiddenIn`); it does not check the names
+of the keys inside a map's, a list's or a variant's values.
 
 ## Where progress is recorded
 

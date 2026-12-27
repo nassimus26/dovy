@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use dovy_syntax::{TextRange, TextSize};
 
 use super::near::Near;
-use super::{BodyCk, Flow, Key, Linear, State, Test, is_temp, stated};
+use super::{BodyCk, Flow, Key, Linear, State, Test, inferred, is_temp, stated};
 use crate::check::prove::{BY_TYPE, Form, Ineq};
 use crate::tested::{Kind, Tested, Verdict};
 use crate::{Arm, Builtin, ExprId, ExprKind, Lit, LocalId, PatKind, Ty, UnOp};
@@ -32,6 +32,9 @@ pub(super) struct Tests {
     /// It says that a name is not null, which is known, but the code after
     /// it reads that name as a `T` thanks to it.
     needed: bool,
+    /// What was known once the values of a comparison were computed, when a
+    /// function called there says something of its result.
+    pub told: Option<State>,
     /// The locals a test could be settled by, or none for all of them.
     pub near: Option<Near>,
     /// With `near`, the expressions that name one of them or end the code
@@ -89,7 +92,7 @@ impl Flow<'_, '_> {
             self.tests.vague |= part && (t.holds.is_none() || t.fails.is_none());
             return t;
         }
-        let before = self.st.clone();
+        let mut before = self.st.clone();
         let outer = (self.tests.whole.replace(range), std::mem::take(&mut self.tests.vague));
         let needed = std::mem::take(&mut self.tests.needed);
         let mut t = self.split(e);
@@ -99,6 +102,10 @@ impl Flow<'_, '_> {
             self.tests.needed = outer.0.is_some();
             self.tests.found.push(Tested::open(range));
             return t;
+        }
+        let plain = matches!(self.ck.kind(e), ExprKind::Binary(..) | ExprKind::Call { .. });
+        if let Some(told) = self.tests.told.take().filter(|_| plain) {
+            before = told;
         }
         // What the test says is read where its values were computed.
         let holds = t.holds.as_ref().filter(|f| t.yes.agrees(&before, f));
@@ -175,7 +182,7 @@ impl Flow<'_, '_> {
     pub(super) fn may_be_number(&self, e: ExprId) -> bool {
         match self.ck.kind(e) {
             ExprKind::Block { stmts, .. } => stmts.is_empty(),
-            ExprKind::Call { func, .. } => stated::is_bound(self.ck, *func),
+            ExprKind::Call { func, .. } => stated::is_bound(self.ck, *func) || inferred::infers(self.ck.cx, *func),
             ExprKind::Lit(_)
             | ExprKind::Unary(..)
             | ExprKind::Binary(..)
