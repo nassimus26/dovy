@@ -1156,7 +1156,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
                 let targs = if m.typed { types.clone() } else { format!("<{atext}, {}>", s.ret) };
                 let text = format!("lazy let {gname} = {init}{targs}({target}{annargs})\n");
                 let parse = dovy_syntax::parse(&text);
-                let Some(decl) = parse.tree().decls().find(|d| d.kind() == LET_DECL) else { return None };
+                let decl = parse.tree().decls().find(|d| d.kind() == LET_DECL)?;
                 if !parse.errors().is_empty() {
                     cx.not_yet(uf, at, &format!("the state `{sname}` generated for this annotation"));
                     return None;
