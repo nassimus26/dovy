@@ -261,7 +261,7 @@ operation(0)                     // fails in `half`: requires `x > 0`, x is 0
 | `Map[k] = v`, `Set.add(x)` | `old(count) <= count and count <= old(count) + 1` |
 | `Map.remove(k)`, `Set.remove(x)` | `old(count) - 1 <= count and count <= old(count)` |
 
-  An operation with no row gives no fact about the count: after it, only the type's condition and `count >= 0` are known. A change to an element or to a part of one (`xs[i].x = 1`, `inc(&xs[i])`) keeps the collection's `count`, and a decided condition that names nothing but that count needs no new proof after it. An element that is replaced is released after the commit.
+  An operation with no row gives no fact about the count: after it, only the type's condition and `count >= 0` are known. A change to an element of a list or an array, or to a part of one (`xs[i].x = 1`, `inc(&xs[i])`), keeps the collection's `count`, and a decided condition that names nothing but that count needs no new proof after it. An element that is replaced is released after the commit.
 - **What the collections already return stays.** `first` and `last` are nullable ([28.1](28-collections-and-streams.md)) and stay so: a count that is known to be positive does not change their type, since the first element of a `List<Int?>` can be null. `xs[0]` is the read that a proved count makes free.
 
 `@Requires(key)` on a function ([11.9](11-concurrency.md)) says something else, that a context key is bound where the function is called. It is not a fact about a value and keeps its own rules. Where 13.6 writes the need for a named fact as `@Requires(Loaded("orders"))`, that one is a `requires` of this chapter.
