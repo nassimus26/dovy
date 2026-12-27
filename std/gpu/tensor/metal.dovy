@@ -178,14 +178,16 @@ kernel void dtProductSimd(
 // finishes them in its registers; with several in a block, each sums a part of
 // the `k` terms and the first adds the parts up, for the `SIDE` of 16. Metal Performance Shaders use the same
 // hardware, but take 14 us of the program's time to encode a product.
+// `LOWT` is the type `a` and `b` are read in: `float`, or `bfloat` in mixed
+// precision, from copies of them, the sums in `float` either way.
 const TENSOR: String = r"""
 #include <metal_tensor>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 
 kernel void NAME(
-    device float* a [[buffer(0)]],
+    device LOWT* a [[buffer(0)]],
     constant long& a_count [[buffer(1)]],
-    device float* b [[buffer(2)]],
+    device LOWT* b [[buffer(2)]],
     constant long& b_count [[buffer(3)]],
     device float* c [[buffer(4)]],
     constant long& c_count [[buffer(5)]],
@@ -205,6 +207,7 @@ kernel void NAME(
     threadgroup float pads[3 * SIDE * SIDE];
 #endif
     typedef tensor<device float, dextents<int, 2>, tensor_inline> Matrix;
+    typedef tensor<device LOWT, dextents<int, 2>, tensor_inline> Input;
     int m = int(s.m), k = int(s.k), n = int(s.n);
     int across = (n + SIDE - 1) / SIDE, tiles = across * ((m + SIDE - 1) / SIDE);
     int tile = int(group.x) % tiles, block = int(group.x) / tiles;
@@ -213,8 +216,8 @@ kernel void NAME(
     int each = (k + int(parts) - 1) / int(parts), first = int(part) * each;
     k = max(min(each, k - first), 0);
     // An extent is that of the elements side by side, then of the lines.
-    Matrix A(a + batch * s.aBatch + head * s.aHead + first * s.aCol, TA ? dextents<int, 2>(m, k) : dextents<int, 2>(k, m), array<int, 2>{1, int(TA ? s.aCol : s.aRow)});
-    Matrix B(b + batch * s.bBatch + head * s.bHead + first * s.bRow, TB ? dextents<int, 2>(k, n) : dextents<int, 2>(n, k), array<int, 2>{1, int(TB ? s.bCol : s.bRow)});
+    Input A(a + batch * s.aBatch + head * s.aHead + first * s.aCol, TA ? dextents<int, 2>(m, k) : dextents<int, 2>(k, m), array<int, 2>{1, int(TA ? s.aCol : s.aRow)});
+    Input B(b + batch * s.bBatch + head * s.bHead + first * s.bRow, TB ? dextents<int, 2>(k, n) : dextents<int, 2>(n, k), array<int, 2>{1, int(TB ? s.bCol : s.bRow)});
     constexpr auto sizes = mpp::tensor_ops::matmul2d_descriptor(SIDE, SIDE, static_cast<int>(dynamic_extent), TA, TB, false);
     mpp::tensor_ops::matmul2d<sizes, execution_simdgroup> op;
     auto left = TA ? A.slice(row, 0) : A.slice(0, row);
@@ -272,15 +275,22 @@ kernel void NAME(
 
 lazy let SIMD_CODE: KernelCode = KernelCode("dtProductSimd", "", COMMON + SIMD)
 
-fun tensorCode(aT: Bool, bT: Bool, side: Int): KernelCode {
-    let name = "dtProductTensor${if aT then "T" else "N"}${if bT then "T" else "N"}${if side == PIECE then "" else "$side"}"
-    return KernelCode(name, "", "#define NAME $name\n#define SIDE $side\n#define TA $aT\n#define TB $bT\n$COMMON$TENSOR")
+fun tensorCode(aT: Bool, bT: Bool, side: Int, low: Bool): KernelCode {
+    let name = "dtProductTensor${if aT then "T" else "N"}${if bT then "T" else "N"}${if side == PIECE then "" else "$side"}${if low then "Mixed" else ""}"
+    return KernelCode(name, "", "#define NAME $name\n#define SIDE $side\n#define TA $aT\n#define TB $bT\n#define LOWT ${if low then "bfloat" else "float"}\n$COMMON$TENSOR")
 }
 
-lazy let TENSOR_CODES: List<KernelCode> = [
-    tensorCode(false, false, PIECE), tensorCode(false, true, PIECE), tensorCode(true, false, PIECE), tensorCode(true, true, PIECE),
-    tensorCode(false, false, SMALL_PIECE), tensorCode(false, true, SMALL_PIECE), tensorCode(true, false, SMALL_PIECE), tensorCode(true, true, SMALL_PIECE),
-]
+// By `(low ? 8 : 0) + (small ? 4 : 0) + (aT ? 2 : 0) + (bT ? 1 : 0)`.
+lazy let TENSOR_CODES: List<KernelCode> = List.generate(16) { i ->
+    tensorCode(i & 2 != 0, i & 1 != 0, if i & 4 != 0 then SMALL_PIECE else PIECE, i & 8 != 0)
+}
+
+// Whether a product is worth its inputs' copies in `bf16`: each costs a read
+// and a write of an input, against a product that takes about half the time
+// in `bf16`, so the result must be large next to its inputs and the sums
+// long. A guess to be measured, not a measurement.
+fun lowWorth(s: Product, blocks: Int): Bool =
+    s.k >= 64 and s.m * s.n >= 64 * (s.m + s.n) and blocks * s.m * s.n * s.k >= 1 << 23
 
 // How a product is shared out on the matrix hardware: the side of a block's
 // piece of the result, and the SIMD groups that each sum a part of its terms.
@@ -296,11 +306,14 @@ fun sharing(s: Product, blocks: Int): (Int, Int) {
     return (SMALL_PIECE, if small <= 32 and s.k >= 1024 { 4 } else if small <= 128 and s.k >= 256 { 2 } else { 1 })
 }
 
-// `tensors` chooses the kernel of the tensor operations.
-fun launchSimd(tensors: Bool, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device): Result<Unit, GpuError> {
+// `tensors` chooses the kernel of the tensor operations; `low` reads `a`
+// and `b` through copies in `bf16` (mixed precision), for them alone.
+internal fun launchSimd(tensors: Bool, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device, low: Bool = false): Result<Unit, GpuError> {
+    let lowA = if low then lowered(a, on)? else null
+    let lowB = if low then lowered(b, on)? else null
     let args = Args()
-    args.slice(a)
-    args.slice(b)
+    args.slice(lowA?.slice ?? a)
+    args.slice(lowB?.slice ?? b)
     args.slice(c)
     args.slice(bias)
     args.slice(held)
@@ -310,11 +323,25 @@ fun launchSimd(tensors: Bool, a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f3
     let pieces = ((s.m + side - 1) / side) * ((s.n + side - 1) / side)
     let (aT, bT) = (s.aCol != 1, s.bRow == 1 and s.bCol != 1)
     let code = if tensors {
-        TENSOR_CODES[(if side == PIECE then 0 else 4) + (if aT then 2 else 0) + (if bT then 1 else 0)]
+        TENSOR_CODES[(if low then 8 else 0) + (if side == PIECE then 0 else 4) + (if aT then 2 else 0) + (if bT then 1 else 0)]
     } else {
         SIMD_CODE
     }
-    return on.run(code, blocks * pieces * GROUP * parts, GROUP * parts, args)
+    let ran = on.run(code, blocks * pieces * GROUP * parts, GROUP * parts, args)
+    // The copies are pooled: held until the product that reads them is queued.
+    if lowA != null { heldTo(lowA) }
+    if lowB != null { heldTo(lowB) }
+    return ran
+}
+
+// A copy of `x` in `bf16`, two to an element of the room it is in.
+fun lowered(x: GpuSlice<f32>, on: Device): Result<DeviceTensor, GpuError> {
+    let to = room(on, [upTo(x.count, 2)])
+    let put = Args()
+    put.slice(x)
+    put.slice(to.slice)
+    on.run(lowerCode(), x.count, 0, put)?
+    return Ok(to)
 }
 
 // Whether the kernel runs here and is right: products of sizes with and
@@ -412,5 +439,7 @@ lazy let fusedAsked: Bool = (os.env("DOVY_METAL_FUSED_ATTENTION") ?? "") == "1"
 
 /// Launches it.
 internal fun simdProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device) {
-    done(launchSimd(fitsTensors(s, on), a, b, c, bias, held, raw, s, blocks, on))
+    let tensors = fitsTensors(s, on)
+    let low = tensors and on.mixedPrecision and lowWorth(s, blocks) and mixedRefusal(on) == ""
+    done(launchSimd(tensors, a, b, c, bias, held, raw, s, blocks, on, low))
 }

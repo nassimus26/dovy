@@ -3846,7 +3846,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 91% on 27 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 94% on 27 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. When
@@ -5114,8 +5114,17 @@ compiles and is always null (`is` likewise).
       `__saturate_T`; `run/integer_wrapping`.
     - Dovy-DB's `alter table ... add column`: `Column.missing` is what the
       rows written before the column read (`Catalog.addColumns`,
-      `Session.addColumns`). Left: `drop column` and changing a column's
-      type (0A000), which the `-- down` part of a migration needs.
+      `Session.addColumns`). `drop column`, which the `-- down` part of a
+      migration needs, and `alter column ... type` are done since 27 Dec:
+      `db/sql/src/reshape.dovy` (`Session.changeColumns`) writes the rows
+      again through `Catalog.reshape`, which keeps the row ids, so the
+      indexes and keys on the other columns stay as they are. Left:
+      `cascade`, types of extensions, and tables that keep their history or
+      feed a replication (0A000).
+    - Dovy-DB's updatable views (27 Dec): `db/sql/src/updatable.dovy`,
+      `Session.throughViews` turns a write on a view into one on its table,
+      `with check option` is the first letter of the view's definition
+      (`v`, `c` cascaded, `l` local; `m` is a materialized view).
     - The spec no longer promises a lint on star imports: the guide, the
       databases and the examples use them (`import ui.*`, `import dovydb.*`),
       so it would warn on what the documentation teaches.
