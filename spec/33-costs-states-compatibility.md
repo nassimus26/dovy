@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, and `@Live` (33.2) and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
 
 | Section | What it adds | Kind |
 |---|---|---|
@@ -145,22 +145,30 @@ fun settle(tx: Tx): Result<Unit> {
 }
 ```
 
-**`@Live`** is written on a method of a class that is `Closeable` or has a `@Consumes` method ([10.14](10-memory.md#1014-types-that-must-be-consumed)), or on a trait method, where it binds every implementation. It is the author's declaration that the method needs a live object. The compiler trusts it and does not verify it: like `@Consumes`, it is a compile-time rule only, and what the method does at run time on a finished object is the type's own code, as today. So the error reports a call the author declared wrong, which for the standard library is a call that fails.
+**`@Live`** is written on a method of a class that is `Closeable` or has a `@Consumes` method ([10.14](10-memory.md#1014-types-that-must-be-consumed)), or on a trait method, where it binds every implementation. On an `open` method it binds every method that replaces it, and `@Consumes` binds in the same two ways. Written on anything else, where nothing could finish the object, it is an error. It is the author's declaration that the method needs a live object. The compiler trusts it and does not verify it: like `@Consumes`, it is a compile-time rule only, and what the method does at run time on a finished object is the type's own code, as today. So the error reports a call the author declared wrong, which for the standard library is a call that fails, or that gives something to read with which fails (`lines()` of a closed file).
 
-**When an object is finished.** A *name* is a `let`, a parameter, or a `var` that no lambda changes; `self` is not one. The object a name holds becomes finished, until the name is assigned again or passed `inout` (the callee may have put another object there: after `file.close(); reopen(&file)`, `file.readAll()` is accepted), after one of these, written as a statement through the name:
+**When an object is finished.** A *name* is a `let`, a parameter, or a `var` that no lambda changes; `self` is not one. The object a name holds becomes finished, until the name is assigned again or passed `inout` (the callee may have put another object there: after `file.close(); reopen(&file)`, `file.readAll()` is accepted), after one of these, written through the name:
 
 - `name.close()`, the `close` of `Closeable` (9.7), not another method of that name;
 - a call of a `@Consumes` method whose result is `Unit`;
-- a call of a `@Consumes` method or of the `finish()` of `Finish` (9.7) whose result is a `Result`, followed directly by `?`, as a statement or inside a larger expression (`let n = name.commit()?`). Past the `?`, it succeeded.
+- a call of a `@Consumes` method whose result is a `Result`, such as `finish()` of a file, followed directly by `?`, as a statement or inside a larger expression (`let n = name.commit()?`). Past the `?`, it succeeded.
 
 Nothing else finishes it: not `name?.close()`, not a `Result` that is matched or stored (the `Err` case is the program's to handle, as in `settle`), not a finish made by a callee, through another name or a field, by another fiber or inside a lambda. The body of a lambda starts with nothing finished, whatever was closed before it was written, since it may run at another time.
 
-**The error.** Calling a `@Live` method through a name is a compile error where the object is finished on every path that arrives. Where it is finished on some paths only (`if flag { file.close() }`, or a `close()` in a loop's body seen from the top of the next turn), the lint `maybe-finished` warns. Every other use of a finished object is accepted.
+**The error.** Calling a `@Live` method through a name is a compile error where the object is finished on every path that arrives. Where it is finished on some paths only (`if flag { file.close() }`, or a `close()` in a loop's body seen from the top of the next turn), the lint `maybe-finished` warns. Every other use of a finished object is accepted. `@Suppress("maybe-finished")` on the function or on its type silences the lint, like any lint ([18.4](18-tooling.md#184-lints)).
+
+```text
+error: `readAll` needs a live `File`, and `file` was closed on line 4
+help: call `readAll` before that, or give `file` a new object
+
+warning: maybe-finished: `write` needs a live `File`, and `file` may have been closed on line 12
+```
 
 - The error does not depend on who else holds the object: an object this function has closed is closed for everyone. That is why no ownership is needed.
 - No run-time check is added or removed. A call that certainly breaks the declared need for a live object becomes a compile error.
 - This is the per-function analysis `@MustConsume` already runs (10.14), reading the same calls. `@MustConsume` reports an instance that is not consumed on a path; this reports a `@Live` call after it certainly was. `@Consumes` keeps its meaning: it discharges an obligation and does not by itself forbid anything afterwards.
-- The standard library marks the reading and writing methods of files, sockets, streams, transactions and responses. Until a type marks its methods, nothing changes for it.
+- The standard library marks the methods that need an open object of files (`fs.File`), sockets (`net.TcpStream`, `TcpListener`, `UdpSocket`), TLS connections, WebSockets, event sources and streamed HTTP requests and responses. Until a type marks its methods, nothing changes for it.
+- The programs that show it: `run/live.dovy`, `errors/live.dovy`, `errors/live_std.dovy`.
 
 ## 33.3 A test and an action in two steps
 

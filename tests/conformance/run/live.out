@@ -1,0 +1,27 @@
+others: open
+others true true
+second: assigned
+reopened: given back
+settled: stored
+Ok(())
+settled: stored
+settled: not committed
+Err(refused)
+elsewhere: callee (closed)
+elsewhere: other name (closed)
+elsewhere: lambda written (closed)
+elsewhere: lambda run (closed)
+maybe: safe call (closed)
+elsewhere: callee (closed)
+elsewhere: other name (closed)
+elsewhere: lambda written (closed)
+elsewhere: lambda run (closed)
+lambdas: may run at any time (closed)
+renewed: changed by a lambda
+a: turn
+b: turn
+made 0: turn
+made 1: turn
+a: matched (closed)
+a: matched (closed)
+leaves: still open
