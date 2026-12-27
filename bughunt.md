@@ -11,7 +11,7 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of every program: 2026-12-27, 18:45 Paris time, on `841a63d1c` (main), with both compilers. The commits named are those on which each bug was seen.
+Last run of every program: 2026-12-27, 18:37 Paris time, on `841a63d1c` (main), with both compilers. The commits named are those on which each bug was seen.
 
 # Still there
 
