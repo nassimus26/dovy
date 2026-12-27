@@ -1241,11 +1241,9 @@ class Prover(program: Program, func: Function, pass: String) {
     fun materialize(st: State, r: Region, off: Int, refs: List<RefSlot>, born: Born) {
         for slot in refs {
             // What another variant has at the offset is no reference.
-            if guardedOut(st, r, off, slot, born) {
-                continue
-            }
+            let other = guardedOut(st, r, off, slot, born)
             let s = symOf(read(st, r, off + slot.offset, MTy.Ptr, born))
-            if s != null {
+            if s != null and not other {
                 info(st, s).counted = true
             }
         }

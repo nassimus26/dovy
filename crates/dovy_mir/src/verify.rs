@@ -1143,10 +1143,9 @@ impl<'a> Prover<'a> {
                 let v = self.read(st, r, off + g.offset, g.ty, born);
                 other |= self.truth(st, v, &g.test.into()) == Truth::False;
             }
-            if other {
-                continue;
-            }
-            if let Av::Sym(s) = self.read(st, r, off + slot.offset, MTy::Ptr, born) {
+            if let Av::Sym(s) = self.read(st, r, off + slot.offset, MTy::Ptr, born)
+                && !other
+            {
                 self.info(st, s).counted = true;
             }
         }
