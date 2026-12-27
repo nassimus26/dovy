@@ -4,13 +4,13 @@
 // The contract of a function (chapter 32.6): `requires from <= to` and
 // `ensures result.count == to - from`, as written after its signature. A
 // clause is read here into comparisons of sums, whose places are the
-// parameters it names, or their counts, and `result`, and into bounds of
-// its floats, which `conds.dovy` makes integers of. `check/contract.dovy`
+// parameters it names, their fields or their counts, and `result`, and into
+// bounds of its floats, which `conds.dovy` makes integers of. `check/contract.dovy`
 // says it of the arguments of a call and of what a `return` gives. It
 // follows crates/dovy_hir/src/contracts.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, STR, intBits}
+import types.{Type, TypeKind, INT, STR, intBits}
 
 // The coefficients of a comparison add up to less than this, so that a
 // check adds two halves of 32 bits in an `Int` each.
@@ -36,21 +36,41 @@ pub enum Comparing {
     Differs
 }
 
-// What a clause names: a parameter, by its position, or the result, -1;
+// What a clause names: a parameter, by its position, or the result, -1, or
+// the field of it that `path` leads to; `ty` is the type of the number,
 // `count` for the count of a list, or the `byteCount` of a string, `old` for
 // what an `inout` parameter held on entry, `by` for what is divided by a
-// positive constant, whose remainder it is when `isRest`, `float` for the
-// type of the float it is, or -1, and `name` as a message writes it: `to`,
-// `xs.count`, `old(n)`, `result` or `n / 2`. What is divided is named too.
+// positive constant, whose remainder it is when `isRest`, and `name` as a
+// message writes it: `to`, `xs.count`, `s.lo`, `old(n)`, `result` or
+// `n / 2`. What is divided is named too.
 pub value ClauseName(
     pub param: Int,
     pub count: Bool,
     pub old: Bool,
     pub name: String,
+    pub ty: Type,
+    pub path: List<Int> = [],
     pub by: Int = 0,
     pub isRest: Bool = false,
-    pub float: Int = -1,
+) {
+    // The type of the float it is, or -1.
+    pub get float: Int = if ty.kind == TypeKind.Float then ty.id else -1
+
+    // Whether both are the same part of the same parameter.
+    pub fun same(o: ClauseName): Bool = param == o.param and count == o.count and path == o.path
+}
+
+// The number and the type of a field, or why a clause cannot read it, with
+// a help.
+internal value FieldFound(
+    internal index: Int,
+    internal ty: Type,
+    internal why: String = "",
+    internal help: String = "",
 )
+
+// A name of a clause, or a field reached from one.
+value ReachedPart(param: Int, path: List<Int>, ty: Type, name: String)
 
 // What a clause gives a predicate: a parameter, by its position, the
 // result, -1, or `number`, -2.
@@ -149,12 +169,14 @@ fun zeroSum(): Linear = constantSum(exact(0))
 internal const COUNTED: List<String> = ["List", "Map", "Set"]
 
 // Reads the clauses of a function with these parameters. `counted` holds
-// the types of `COUNTED`, and `adtOf` gives the declaration of a type.
+// the types of `COUNTED`, `adtOf` gives the declaration of a type, and
+// `fieldOf` its field of a name; without it, no type has a field to read.
 internal class ClauseReader(
     tree: Tree,
     params: List<Param>,
     counted: List<Int>,
     adtOf: (Type) -> Int,
+    fieldOf: (Type, String) -> FieldFound = { t: Type, _: String -> FieldFound(-1, t) },
 ) {
     // Why the clause is refused, and where: the first reason found.
     pub var at = -1
@@ -363,27 +385,37 @@ internal class ClauseReader(
         return ClauseSaid.Call(calls.count - 1)
     }
 
-    // The type of the float the parameter or the result `node` is, or -1.
+    // The type of the float the parameter, the result or the field `node`
+    // is, or -1.
     fun floatOf(node: Int): Int {
-        if node >= 0 and tree.kinds[node] == Kind.PAREN_EXPR {
-            return floatOf(tree.firstNode(node))
-        }
-        if node >= 0 and tree.kinds[node] == Kind.CALL_EXPR {
-            return floatOf(oldOf(node))
-        }
-        if node < 0 or tree.kinds[node] != Kind.PATH_EXPR {
+        if node < 0 {
             return -1
         }
+        if tree.kinds[node] == Kind.PAREN_EXPR {
+            return floatOf(tree.firstNode(node))
+        }
+        if tree.kinds[node] == Kind.CALL_EXPR {
+            return floatOf(oldOf(node))
+        }
+        let t = if isPath(node) then typeOf(node) else null
+        return if t != null and t.kind == TypeKind.Float then t.id else -1
+    }
+
+    // The type of the parameter, the result or the field `node`, when a
+    // clause can name it.
+    fun typeOf(node: Int): Type? {
+        if tree.kinds[node] == Kind.FIELD_EXPR {
+            let of = typeOf(tree.firstNode(node)) ?? return null
+            let found = fieldOf(of, member(node))
+            return if countNamed(of) != "" or found.index < 0 then null else found.ty
+        }
         let name = tree.textOf(node)
-        var ty = if name == "result" then result else null
         for p in params {
             if p.name == name {
-                ty = p.ty
-                break
+                return if p.isLazy then null else p.ty
             }
         }
-        let t = ty ?? return -1
-        return if t.kind == TypeKind.Float then t.id else -1
+        return if name == "result" then result else null
     }
 
     // `l op r`, one of which is a float.
@@ -449,10 +481,10 @@ internal class ClauseReader(
             return SizedSum(a.sum.times(-1) ?? return tooLarge(node), a.size)
         }
         if kind == Kind.PATH_EXPR {
-            return place(node, node, "")
+            return place(node)
         }
-        if kind == Kind.FIELD_EXPR and ["count", "byteCount"].contains(member(node)) {
-            return countOf(node)
+        if kind == Kind.FIELD_EXPR and isPath(node) {
+            return place(node)
         }
         if kind == Kind.CALL_EXPR {
             let inner = oldOf(node)
@@ -502,14 +534,14 @@ internal class ClauseReader(
             return notSum(node, "a clause divides a name once")
         }
         // The divisor is a number of the type it divides.
-        let t = if base.count then null else if base.param < 0 then result else params[base.param].ty
+        let t = base.ty
         let k = small(by.k) ?? return tooLarge(node)
-        let isInt = t != null and t.kind == TypeKind.Int and intBits(t.id) < 64
-        if k >= 2147483648 or (t != null and isInt and k > mostOf(t)) {
+        let isShort = t.kind == TypeKind.Int and intBits(t.id) < 64
+        if k >= 2147483648 or (isShort and k > mostOf(t)) {
             return tooLarge(node)
         }
         let name = "${base.name} ${if isRest then "%" else "/"} $k"
-        return SizedSum(placeSum(numbered(ClauseName(base.param, base.count, base.old, name, k, isRest))), 1)
+        return SizedSum(placeSum(numbered(ClauseName(base.param, base.count, base.old, name, t, base.path, k, isRest))), 1)
     }
 
     // The place `one` is, a new one when no other names the same.
@@ -557,7 +589,7 @@ internal class ClauseReader(
         }
         let inner = if tree.kinds[node] == Kind.CALL_EXPR then oldOf(node) else -1
         if inner < 0 {
-            return placeAt(node, node, "", true)
+            return numberedAt(reached(node, node) ?? return -1, "")
         }
         if not mayBeOld(node, inner) {
             return -1
@@ -606,112 +638,266 @@ internal class ClauseReader(
     // The count of the list, or of the string, `node` reads a member of.
     fun countOf(node: Int): SizedSum? {
         let base = tree.firstNode(node)
-        if base < 0 or tree.kinds[base] != Kind.PATH_EXPR {
+        if base < 0 or not isPath(base) {
             return notSum(node, "`${written(node)}` is not a sum a clause can state")
         }
-        return place(base, node, member(node))
+        return countIn(reached(base, node) ?? return null, node, member(node))
     }
 
-    fun place(node: Int, whole: Int, member: String): SizedSum? {
-        let at = placeAt(node, whole, member, false)
-        return if at < 0 then null else SizedSum(placeSum(at), 1)
+    // Whether `node` is a name, or a field read from one.
+    fun isPath(node: Int): Bool {
+        if tree.kinds[node] == Kind.PATH_EXPR {
+            return true
+        }
+        let base = tree.firstNode(node)
+        return tree.kinds[node] == Kind.FIELD_EXPR and tree.token(node, Kind.QUESTION_DOT) < 0 and base >= 0 and isPath(base)
     }
 
-    fun notPlace(node: Int, what: String, how: String = CLAUSE_HELP): Int {
-        refuse(node, what, how)
+    // The member that is the count of a value of the type `t`, or "".
+    fun countNamed(t: Type): String =
+        if t == STR then "byteCount" else if kindOf(t) >= 0 then "count" else ""
+
+    // Which of `COUNTED` a type is, or -1.
+    fun kindOf(t: Type): Int {
+        let adt = adtOf(t)
+        for i in 0..<counted.count {
+            if adt >= 0 and counted[i] == adt {
+                return i
+            }
+        }
         return -1
     }
 
-    // The parameter or the result `node` names, in `whole`, or the count its
-    // `member` is, by its position in `named`, or -1. A `bound` is one of a
-    // float.
-    fun placeAt(node: Int, whole: Int, member: String, bound: Bool): Int {
-        let name = tree.textOf(node)
-        var param = -1
-        for i in 0..<params.count {
-            if param < 0 and params[i].name == name {
-                param = i
+    // The number `node` names: a parameter, the result, a field of one of
+    // them, or a count.
+    fun place(node: Int): SizedSum? {
+        if tree.kinds[node] == Kind.FIELD_EXPR and ["count", "byteCount"].contains(member(node)) {
+            let of = reached(tree.firstNode(node), node) ?? return null
+            // A field may be named `count` too.
+            if countNamed(of.ty) != "" or fieldOf(of.ty, member(node)).index < 0 {
+                return countIn(of, node, member(node))
             }
         }
-        var ty: Type? = null
-        if param >= 0 {
-            let p = params[param]
-            if p.isLazy {
-                return notPlace(whole, "`$name` is `lazy`: a clause that names it would evaluate it", "name a parameter that is not `lazy`")
-            }
-            if isOld and not p.isInout {
-                return notPlace(whole, "`$name` never changes, so `old` says nothing of it", "`old` is for an `inout` parameter: write the name alone")
-            }
-            ty = p.ty
-        } else if name == "result" {
-            if isOld {
-                return notPlace(whole, "`result` has no value on entry", "write it outside `old(...)`")
-            }
-            if result == null {
-                return notPlace(whole, "`result` is what the function gives, which a `requires` cannot name", "state it in an `ensures`")
-            }
-            ty = result
+        let at = reached(node, node) ?? return null
+        if at.ty.kind == TypeKind.Error or at.ty.kind == TypeKind.Int {
+            return SizedSum(placeSum(numberedAt(at, "")), 1)
         }
-        let t = ty ?? return notPlace(whole, "a clause names the function's parameters, and `$name` is not one")
-        let adt = adtOf(t)
-        var kind = -1
-        for i in 0..<counted.count {
-            if adt >= 0 and counted[i] == adt {
-                kind = i
-            }
+        if at.ty.kind == TypeKind.Float {
+            refuse(node, "`${at.name}` is a float", CLAUSE_BOUNDS)
+            return null
         }
-        // The member that is the count of a value of this type.
-        let itsCount = if t == STR then "byteCount" else if kind >= 0 then "count" else ""
-        // `isEmpty` compares the count.
-        let its =
-            if not member.startsWith("is") then member else if itsCount == "" then "count" else itsCount
-        if t.kind != TypeKind.Error {
-            if its != "" and its != itsCount {
-                return notPlace(
-                    whole,
-                    if its == "count" then "`$name` is not a list, a map or a set" else "`$name` is not a string",
-                )
-            }
-            if its == "" and itsCount != "" {
-                let what = if kind >= 0 then COUNTED[kind].lower() else "string"
-                return notPlace(whole, "`$name` is a $what", "compare its count: `$name.$itsCount`")
-            }
-            if its == "" and t.kind == TypeKind.Float and not bound {
-                return notPlace(whole, "`$name` is a float", CLAUSE_BOUNDS)
-            }
-            if its == "" and t.kind != TypeKind.Int and t.kind != TypeKind.Float {
-                return notPlace(whole, "`$name` is not an integer")
-            }
+        let count = countNamed(at.ty)
+        if count != "" {
+            let kind = kindOf(at.ty)
+            let what = if kind >= 0 then COUNTED[kind].lower() else "string"
+            refuse(node, "`${at.name}` is a $what", "compare its count: `${at.name}.$count`")
+            return null
         }
-        let old = isOld or (entry and param >= 0 and params[param].isInout)
-        let shown = if its == "" then name else "$name.$its"
+        return notSum(node, "`${at.name}` is not an integer")
+    }
+
+    // The count of `of`, which `whole` reads as its `member`: `isEmpty`
+    // compares the count.
+    fun countIn(of: ReachedPart, whole: Int, member: String): SizedSum? {
+        let its = countNamed(of.ty)
+        let what =
+            if not member.startsWith("is") then member else if its == "" then "count" else its
+        if of.ty.kind != TypeKind.Error and what != its {
+            let kind = if what == "count" then "a list, a map or a set" else "a string"
+            return notSum(whole, "`${of.name}` is not $kind")
+        }
+        return SizedSum(placeSum(numberedAt(of, what)), 1)
+    }
+
+    // The position in `named` of `at`, or of its `count`.
+    fun numberedAt(at: ReachedPart, count: String): Int {
+        let old = isOld or (entry and at.param >= 0 and params[at.param].isInout)
+        let shown = if count == "" then at.name else "${at.name}.$count"
         return numbered(
             ClauseName(
-                param,
-                its != "",
+                at.param,
+                count != "",
                 old,
                 if old then "old($shown)" else shown,
-                float = if t.kind == TypeKind.Float then t.id else -1,
+                if count == "" then at.ty else INT,
+                at.path,
             ),
         )
     }
+
+    fun notReached(node: Int, what: String, how: String): ReachedPart? {
+        refuse(node, what, how)
+        return null
+    }
+
+    // The parameter or the result `node` names, or the field it reads, in
+    // `whole`.
+    fun reached(node: Int, whole: Int): ReachedPart? {
+        let base = tree.firstNode(node)
+        if tree.kinds[node] == Kind.FIELD_EXPR and base >= 0 {
+            let of = reached(base, whole) ?? return null
+            if of.ty.kind == TypeKind.Error {
+                return of
+            }
+            let field = member(node)
+            let name = "${of.name}.$field"
+            if countNamed(of.ty) != "" {
+                refuse(whole, "`$name` is not a sum a clause can state")
+                return null
+            }
+            let found = fieldOf(of.ty, field)
+            if found.index < 0 {
+                refuse(whole, "`$name` ${found.why}", if found.help == "" then CLAUSE_HELP else found.help)
+                return null
+            }
+            var path = of.path
+            path.add(found.index)
+            return ReachedPart(of.param, path, found.ty, name)
+        }
+        let name = tree.textOf(node)
+        for i in 0..<params.count {
+            let p = params[i]
+            if p.name != name {
+                continue
+            }
+            if p.isLazy {
+                return notReached(whole, "`$name` is `lazy`: a clause that names it would evaluate it", "name a parameter that is not `lazy`")
+            }
+            if isOld and not p.isInout {
+                return notReached(whole, "`$name` never changes, so `old` says nothing of it", "`old` is for an `inout` parameter: write the name alone")
+            }
+            return ReachedPart(i, [], p.ty, name)
+        }
+        if name == "result" {
+            if isOld {
+                return notReached(whole, "`result` has no value on entry", "write it outside `old(...)`")
+            }
+            if result == null {
+                return notReached(whole, "`result` is what the function gives, which a `requires` cannot name", "state it in an `ensures`")
+            }
+            return ReachedPart(-1, [], result ?? return null, name)
+        }
+        refuse(whole, "a clause names the function's parameters, and `$name` is not one")
+        return null
+    }
 }
+
+// The clauses of a function whose signature was read: `checked` is a
+// function whose calls are checked, one with a body, or a member of a
+// trait, and no annotation; `ret` its result type, when written; `within`
+// the type it is a member of, or -1.
+internal value UnreadClauses(
+    internal func: Int,
+    internal file: Int,
+    internal tree: Tree,
+    internal decl: Int,
+    internal checked: Bool,
+    internal ret: Type?,
+    internal within: Int,
+)
 
 extend Collector {
     // The types whose count a condition can name.
     internal fun countedTypes(): List<Int> = COUNTED.map { name -> preludeAdt(name) }
 
-    // The `requires` and `ensures` written after a signature. `checked` is
-    // a function whose calls are checked: one with a body, or a member of
-    // a trait, and no annotation. `ret` is its result type, when written.
-    internal fun contractOf(file: Int, tree: Tree, decl: Int, checked: Bool, params: List<Param>, ret: Type?): List<Clause> {
+    // Reads the clauses that wait for the fields of the types.
+    internal fun readClauses() {
+        let all = unreadClauses
+        unreadClauses = []
+        for u in all {
+            let clauses = self.contractOf(u, program.funcs[u.func].params)
+            if not clauses.isEmpty {
+                program.contracts[u.func] = clauses
+            }
+        }
+    }
+
+    // The field `name` of `t`, or why a clause of `u` cannot read it.
+    fun clauseField(u: UnreadClauses, t: Type, name: String): FieldFound {
+        let refuse = { why: String, help: String -> FieldFound(-1, t, why, help) }
+        let adt = program.types.adtOf(t)
+        if adt < 0 {
+            return refuse("is not a sum a clause can state", "")
+        }
+        let def = program.adts[adt]
+        let m = members[adt][name] ?? return refuse("does not exist: `${def.name}` has no field of that name", "")
+        if m.kind == MEMBER_GETTER {
+            return refuse("is computed at each read, and a clause reads a field", "name the fields it is made from")
+        }
+        if m.kind != MEMBER_FIELD {
+            return refuse("is not a field", "")
+        }
+        if not self.clauseSees(u, adt, name) {
+            return refuse("is private to `${def.name}`", "mark it `pub` or `internal` to use it outside `${def.name}`")
+        }
+        let field = def.fields[m.id]
+        if def.kind != AdtKind.Value and field.mutable {
+            return refuse("is a `var` field of a class, which code out of sight can change", "a clause names a `let` field, or a field of a value (32.5)")
+        }
+        if field.ty.kind == TypeKind.Error {
+            return refuse("has no written type", "write the type of the field")
+        }
+        if field.ty.kind == TypeKind.Param {
+            return refuse("has a type its value chooses, and a clause compares integers", "")
+        }
+        return FieldFound(m.id, field.ty)
+    }
+
+    // Whether the function sees the member `name` of `adt`, as its body
+    // does.
+    fun clauseSees(u: UnreadClauses, adt: Int, name: String): Bool {
+        // The class that declares the field.
+        var owner = adt
+        let at = (members[adt][name] ?? return true).id
+        while at < program.adts[owner].inherited {
+            let parent = program.adts[owner].parent ?? break
+            let p = program.types.adtOf(parent)
+            if p < 0 {
+                break
+            }
+            owner = p
+        }
+        if u.within == owner {
+            return true
+        }
+        let v = (memberVis[adt] ?? return true)[name] ?? return true
+        if v == Vis.Private {
+            return false
+        }
+        if v == Vis.Internal {
+            for s in syntax {
+                if s.id == adt {
+                    return pkgs.pkgOf(s.file) == pkgs.pkgOf(u.file)
+                }
+            }
+            return false
+        }
+        if v != Vis.Protected {
+            return true
+        }
+        // A superclass of the function's type.
+        var a = u.within
+        while a >= 0 {
+            if a == owner {
+                return true
+            }
+            let parent = program.adts[a].parent ?? return false
+            a = program.types.adtOf(parent)
+        }
+        return false
+    }
+
+    // The `requires` and `ensures` written after the signature of `u`.
+    fun contractOf(u: UnreadClauses, params: List<Param>): List<Clause> {
+        let file = u.file
+        let tree = u.tree
         var out: List<Clause> = []
-        for node in tree.nodes(decl) {
+        for node in tree.nodes(u.decl) {
             if tree.kinds[node] != Kind.CONTRACT {
                 continue
             }
             let ensures = tree.token(node, Kind.ENSURES_KW) >= 0
-            if not checked {
+            if not u.checked {
                 let word = if ensures then "ensures" else "requires"
                 problem(file, tree, node, "`$word` is checked for now only on a function with a body and no annotation", "write `require(...)` in the body (32.16)")
                 return []
@@ -725,8 +911,14 @@ extend Collector {
                 }
             }
             let types = program.types
-            let reader = ClauseReader(tree, params, countedTypes(), { t: Type -> types.adtOf(t) })
-            let clause = reader.read(node, ensures, ret)
+            let reader = ClauseReader(
+                tree,
+                params,
+                countedTypes(),
+                { t: Type -> types.adtOf(t) },
+                { t: Type, name: String -> self.clauseField(u, t, name) },
+            )
+            let clause = reader.read(node, ensures, u.ret)
             if clause != null {
                 for c in clause.calls {
                     c.file = file
@@ -873,7 +1065,7 @@ fun sameClause(a: Clause, b: Clause): Bool {
     }
     for (i, n) in a.named.indexed() {
         let o = b.named[i]
-        if n.param != o.param or n.count != o.count or n.old != o.old or n.by != o.by or n.isRest != o.isRest {
+        if not n.same(o) or n.old != o.old or n.by != o.by or n.isRest != o.isRest {
             return false
         }
     }

@@ -439,7 +439,7 @@ impl BodyCk<'_> {
     fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
         let mut test = cond.numeric().then(|| self.numbers_test(tmp, ty, cond, range));
         for c in &cond.opaque {
-            let reads: Vec<_> = c.named.iter().map(|n| (tmp, n.count)).collect();
+            let reads: Vec<_> = c.named.iter().map(|_| (tmp, false)).collect();
             let Some(one) = self.clause_test(c, &reads, &|_| Some(tmp), range) else { continue };
             test = Some(match test {
                 Some(t) => self.alloc(ExprKind::Logic(Logic::And, t, one), Ty::Bool, range),

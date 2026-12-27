@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A method takes the `ensures` of every trait it stands for, whichever field
+// each names (chapter 32.6).
+
+value Span(lo: Int, hi: Int)
+
+trait Left {
+    fun of(s: Span): Int
+        ensures result > s.lo
+}
+
+trait Right {
+    fun of(s: Span): Int
+        ensures result > s.hi
+}
+
+value Two(x: Int) : Left, Right {
+    fun of(s: Span): Int = x
+}
+
+fun tried(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print(v)
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    tried { Two(5).of(Span(1, 2)) }
+    tried { Two(5).of(Span(1, 9)) }
+    tried { Two(5).of(Span(9, 1)) }
+}

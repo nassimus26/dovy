@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A clause that compares fields and calls a predicate (chapters 32.6 and
+// 32.7).
+
+value Span(lo: Int, hi: Int)
+
+value Row(span: Span, cells: List<Int>)
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fun isEven(n: Int): Bool = n % 2 == 0
+
+pub fun width(xs: List<Int>, s: Span): Int
+    requires isOrdered(xs) and s.lo <= s.hi
+{
+    return s.hi - s.lo + xs.count
+}
+
+pub fun grown(s: Span, by: Int): Span
+    requires by >= 0
+    ensures result.lo == s.lo and result.hi == s.hi + by
+{
+    return Span(s.lo, s.hi + by)
+}
+
+pub fun cut(row: Row): List<Int>
+    requires row.span.lo <= row.cells.count
+    ensures isOrdered(result) or result.count == row.cells.count
+{
+    let xs = row.cells.take(row.span.lo)
+    if isOrdered(xs) {
+        return xs
+    }
+    return row.cells
+}
+
+pub fun half(s: Span, n: Int): Int
+    ensures isEven(n) and result >= s.lo or result == s.hi
+{
+    if isEven(n) and n / 2 >= s.lo {
+        return n / 2
+    }
+    return s.hi
+}
+
+// What it gives does not meet its clause for every span.
+pub fun wrong(s: Span, n: Int): Int
+    ensures isEven(n) and result >= s.lo
+{
+    return n
+}
+
+fun tried(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print(v)
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let xs = [1, 4, 9]
+    let s = Span(2, 5)
+    if isOrdered(xs) {
+        print(width(xs, s))
+        let t = grown(s, 3)
+        if t.lo <= t.hi {
+            print(width(xs, t))
+        }
+    }
+    print(cut(Row(s, xs)))
+    print(cut(Row(s, [3, 2, 1])))
+    print(half(s, 8))
+    print(half(s, 7))
+    tried { wrong(s, 4) }
+    tried { wrong(s, 0) }
+    tried { wrong(s, 3) }
+}

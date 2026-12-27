@@ -244,7 +244,7 @@ extend BodyCk {
             test = numbersTest(tmp, t, cond, start, end)
         }
         for c in cond.opaque {
-            let reads = c.named.map { n -> NamedRead(tmp, n.count) }
+            let reads = c.named.map { _ -> PartRead(tmp, false) }
             let one = self.clauseTest(c, reads, { _ -> tmp }, start, end) ?? continue
             if test >= 0 {
                 let both = alloc(E_LOGIC, BOOL, start, end)

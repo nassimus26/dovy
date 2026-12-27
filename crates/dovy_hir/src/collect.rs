@@ -10,6 +10,7 @@ use dovy_syntax::ast::{AstNode, FunDecl};
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, SyntaxToken, TextRange};
 
 use crate::annotations;
+use crate::contracts::fields::Unread;
 use crate::{
     AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, GenericParam, Hir, Impl, Param, ParamId,
     Span, TraitDef, TraitId, TraitMember, TraitRef, Ty, VariantDef,
@@ -296,6 +297,10 @@ pub(crate) struct Cx {
     pub incr: crate::incremental::Incr,
     /// The checks of private functions that their calls may prove (32.6).
     pub(crate) callers: crate::check::flow::callers::Callers,
+    /// The clauses to read once every type has its fields, and whether
+    /// each has.
+    pub(crate) unread_clauses: Vec<Unread>,
+    pub(crate) fields_known: bool,
     /// The test view, when checking one (chapter 19.2).
     pub tests: Option<crate::testing::TestView>,
     /// Per file: marked `@PublicApiOnly` at its top (19.2), so even its
@@ -1000,19 +1005,26 @@ impl Cx {
     ) -> Option<u32> {
         use crate::check::prove::Form;
         use crate::conds::{Cond, NOT_BOUNDS, Set, Subject, UNREAD};
+        use crate::contracts::no_field;
         let it = [Param { name: "it".into(), ty: t, default: None, inout: false, lazy: false, variadic: false }];
-        let mut clause = match crate::contracts::read_condition(&self.hir, &self.counted(), expr, &it, None, false) {
-            Ok(clause) => clause,
-            Err((range, _, help)) => {
-                let (what, help) = if help == crate::contracts::NOT_BOUNDS {
-                    ("is not a bound on a float", NOT_BOUNDS)
-                } else {
-                    ("is not read yet", UNREAD)
-                };
-                self.error(file, range, format!("this part of the condition of `{name}` {what}"), Some(help.into()));
-                return inherited;
-            }
-        };
+        let mut clause =
+            match crate::contracts::read_condition(&self.hir, &no_field, &self.counted(), expr, &it, None, false) {
+                Ok(clause) => clause,
+                Err((range, _, help)) => {
+                    let (what, help) = if help == crate::contracts::NOT_BOUNDS {
+                        ("is not a bound on a float", NOT_BOUNDS)
+                    } else {
+                        ("is not read yet", UNREAD)
+                    };
+                    self.error(
+                        file,
+                        range,
+                        format!("this part of the condition of `{name}` {what}"),
+                        Some(help.into()),
+                    );
+                    return inherited;
+                }
+            };
         clause.calls.iter_mut().for_each(|c| c.file = file);
         let subject = match t {
             Ty::Int(_) => Subject::It,
@@ -2048,6 +2060,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         unproved_lint: None,
         unproved: Vec::new(),
         callers: Default::default(),
+        unread_clauses: Vec::new(),
+        fields_known: false,
         diags: Vec::new(),
         pkgs: crate::packages::Packages::with_scopes(layout),
         members: Vec::new(),
@@ -2519,6 +2533,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         extend_builtin(&mut cx, file, &decl, recv, own);
     }
     crate::inherit::finish(&mut cx, &adts);
+    cx.fields_known = true;
+    crate::contracts::fields::read_all(&mut cx);
     crate::check::opaque::resolve(&mut cx);
     crate::contracts::inherit(&mut cx);
     resolve_bounds(&mut cx);
@@ -4095,50 +4111,12 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
 impl Cx {
     /// The types whose count a condition can name, read from the prelude:
     /// an alias can be resolved before `Hir::list` is set.
-    fn counted(&self) -> [Option<AdtId>; 3] {
+    pub(crate) fn counted(&self) -> [Option<AdtId>; 3] {
         crate::contracts::COUNTED.map(|name| match self.prelude_item(name) {
             Some(Item::Adt(a)) => Some(a),
             _ => None,
         })
     }
-}
-
-/// The `requires` and `ensures` written after a signature (32.6).
-/// `checked` is a function whose calls are checked: one with a body, or a
-/// member of a trait, and no annotation. `ret` is its result type, when written.
-fn contract_of(
-    cx: &mut Cx,
-    file: usize,
-    decl: &SyntaxNode,
-    checked: bool,
-    params: &[Param],
-    ret: Option<Ty>,
-) -> Vec<crate::contracts::Clause> {
-    let mut out = Vec::new();
-    let counted = cx.counted();
-    for node in decl.children().filter(|n| n.kind() == CONTRACT) {
-        let ensures = node.first_token().is_some_and(|t| t.kind() == ENSURES_KW);
-        if !checked {
-            let word = if ensures { "ensures" } else { "requires" };
-            cx.error(
-                file,
-                node.text_range(),
-                format!("`{word}` is checked for now only on a function with a body and no annotation"),
-                Some("write `require(...)` in the body (32.16)".into()),
-            );
-            return Vec::new();
-        }
-        if ensures && let Some(p) = params.iter().find(|p| matches!(p.name.as_str(), "result" | "old")) {
-            let what = format!("a function with an `ensures` has no parameter named `{}`", p.name);
-            cx.error(file, node.text_range(), what, Some("give the parameter another name".into()));
-            return Vec::new();
-        }
-        match crate::contracts::read(&cx.hir, &counted, &node, params, ret) {
-            Ok(c) => out.push(c),
-            Err((range, message, help)) => cx.error(file, range, message, Some(help)),
-        }
-    }
-    out
 }
 
 pub(crate) fn fun_signature(
@@ -4368,7 +4346,6 @@ pub(crate) fn fun_signature(
         && !(kind == FuncKind::Free && name == "main")
         && !name.starts_with('@')
         && !decl.children().any(|n| n.kind() == ANNOTATION);
-    let contract = contract_of(cx, file, decl, stated, &params, written_ret);
     // A C function is declared without a body (chapter 15.2).
     let foreign = crate::foreign::is_foreign_decl(decl);
     if body.is_none() && !body_optional && !foreign {
@@ -4386,8 +4363,12 @@ pub(crate) fn fun_signature(
     if !cx.hir.named_facts.is_empty() {
         crate::named::note(cx, id, decl, param_facts, ret_facts);
     }
-    if !contract.is_empty() {
-        cx.hir.contracts.insert(id, contract);
+    if decl.children().any(|n| n.kind() == CONTRACT) {
+        let decl = decl.clone();
+        cx.unread_clauses.push(Unread { func: id, file, decl, checked: stated, ret: written_ret, within: self_adt });
+        if cx.fields_known {
+            crate::contracts::fields::read_all(cx);
+        }
     }
     if foreign || modifiers(decl).iter().any(|t| t.kind() == UNSAFE_KW) {
         cx.hir.unsafe_funcs.insert(id);
