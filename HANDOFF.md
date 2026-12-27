@@ -92,7 +92,11 @@ and four passes by Opus 5.6, the latter judged the text ready to be
 frozen, and GPT did too in its fifth review (27 Dec, commits 0a1fb1a4 and
 99d94147); the owner asked for that validation before the site was
 regenerated. Further changes to the chapter should come from
-implementation problems, counterexamples or measured costs. Stage-1 code for both compilers is on
+implementation problems, counterexamples or measured costs.
+Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
+runs, compatibility checking) is a design frozen the same way on 27 Dec;
+nothing of it is built, and its 24 review cases are the conformance
+programs to write when it is. Stage-1 code for both compilers is on
 `claude/lang-facts-stage1`, not yet run on its conformance programs.
 
 ## Where progress is recorded
