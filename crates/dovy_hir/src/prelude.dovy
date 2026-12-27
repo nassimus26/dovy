@@ -10132,7 +10132,9 @@ extend Char {
 /// not valid fails where it is first used, unless it is a literal, which
 /// the compiler checks. Nothing in it changes after it is made, so one
 /// `Regex` serves any number of fibers at once without a lock: a `const`
-/// or a `lazy let` holds it for the whole program (11.6).
+/// or a `lazy let` holds it for the whole program (11.6). A setting or a
+/// JSON field of this type is its pattern.
+@EncodedAs(String)
 pub shared class Regex(pub pattern: String) {
     let built: __RegexBuilt = __regexBuild(pattern)
 
@@ -10228,7 +10230,8 @@ pub shared class Regex(pub pattern: String) {
         return out
     }
 
-    pub fun show(): String = "Regex($pattern)"
+    /// The pattern.
+    pub fun show(): String = pattern
 }
 
 /// A pattern that is not a valid regular expression.

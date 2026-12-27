@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `hmac` over `crypto` (chapter 15.10): what
+// `import py "hmac"` binds. `digestmod` is the name of a hash or a
+// function of `hashlib`: `hmac.new(key, text, hashlib.sha256)`.
+
+import crypto
+import crypto.compat.hashlib.{HASH}
+import crypto.compat.hashlib
+
+pub(read) class HMAC(key: Bytes, kind: HASH) {
+    var inner: HASH = keyed(key, kind, 0x36)
+    let outer: HASH = keyed(key, kind, 0x5c)
+
+    pub get name: String = "hmac-${kind.name}"
+    pub get digestSize: Int = kind.digestSize
+    pub get blockSize: Int = kind.blockSize
+
+    pub fun update(msg: Bytes) {
+        inner.update(msg)
+    }
+
+    pub fun digest(): Bytes {
+        let h = outer.copy()
+        h.update(inner.digest())
+        return h.digest()
+    }
+
+    pub fun hexdigest(): String = digest().hex()
+
+    pub fun copy(): HMAC {
+        let h = HMAC(key, kind)
+        h.inner = inner.copy()
+        return h
+    }
+
+    internal static fun of(key: Bytes, kind: HASH): HMAC = HMAC(key, kind)
+}
+
+// The hash `kind`, given the key's block with every byte changed by `pad`.
+fun keyed(key: Bytes, kind: HASH, pad: Int): HASH {
+    var k = key
+    if key.count > kind.blockSize {
+        let h = hashlib.new(kind.name)
+        h.update(key)
+        k = h.digest()
+    }
+    let block = ByteBuffer(kind.blockSize)
+    for i in 0..<kind.blockSize {
+        let b = if i < k.count { Int(k[i]) } else { 0 }
+        _ = block.add(u8(b ^ pad))
+    }
+    let out = hashlib.new(kind.name)
+    out.update(block.toBytes())
+    return out
+}
+
+fun kindOf<D>(digestmod: D): HASH {
+    comptime if D.name == "String" {
+        return hashlib.new(digestmod)
+    } else {
+        return digestmod(Bytes.empty(), true)
+    }
+}
+
+pub fun new<D>(key: Bytes, msg: Bytes = Bytes.empty(), digestmod: D): HMAC {
+    let h = HMAC.of(key, kindOf(digestmod))
+    h.update(msg)
+    return h
+}
+
+pub fun digest<D>(key: Bytes, msg: Bytes, digest: D): Bytes = new(key, msg, digest).digest()
+
+// Whether two texts, or two `Bytes`, are the same, in a time that tells
+// nothing of where they differ.
+pub fun compareDigest<T>(a: T, b: T): Bool {
+    comptime if T.name == "String" {
+        return crypto.equal(a.bytes(), b.bytes())
+    } else {
+        return crypto.equal(a, b)
+    }
+}

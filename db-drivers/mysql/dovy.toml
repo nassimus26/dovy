@@ -11,3 +11,6 @@ description = "MySQL and MariaDB driver for std/sql"
 keywords = ["database", "mysql", "mariadb", "sql", "driver"]
 license = "MIT OR Apache-2.0"
 
+# `datasource.migrate` applies the pending migrations.
+[dependencies]
+migrate = { path = "../migrate" }

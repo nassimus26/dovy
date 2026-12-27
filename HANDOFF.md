@@ -47,6 +47,58 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   (steps of Phase 5, the Ecosystem) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
+## The design rule every lane applies (27 Dec)
+
+The owner's positioning is **power without unnecessary complexity**. A
+feature enters the language, the standard library or a tool only if it
+passes all seven principles, stated in full in
+[SPEC.md, "Design rules"](SPEC.md#design-rules):
+
+1. **Readability**: understood where it is used.
+2. **Writability**: the author writes only what the compiler cannot find out.
+3. **Understandability**: behaviour predictable from the code around it.
+4. **Safety**: fails at compile time or at a stated point, never silently.
+5. **Performance**: free where unused, visible and removable where used.
+6. **Consistency**: reuses rules the developer already knows.
+7. **Verifiability**: a promise the compiler, a test or a report can check.
+
+One rule governs the seven: every increase in the complexity of the
+language must remove more complexity from the programs written in it.
+Safety is not traded in a decision entry: a promise a build cannot
+substantiate is a check, an error or a stated limit.
+
+Before adding anything, say in the decision log (`spec/decisions.md`) how
+it passes, and what was traded if it gains on one by losing on another.
+Refused and not to be reopened without the owner: lifetime annotations,
+macros that rewrite syntax, laziness by default, a second way to do what
+the language already does.
+
+The agreed additions and their order are in `spec/roadmap.md`, "After 0.6:
+the design of the language": facts about values (chapter 32, lane
+`claude/lang-facts-9788cb`), effects in function types, `@Owned`, a
+machine-checked core, and traits over type constructors as considered, not
+planned. What exists today about facts, by compiler, is in spec 32.16.
+Chapter 32 was revised the same day after an outside review (GPT, on
+commit 8c1fa71f): no contract is trusted in release builds, a value of a
+type with a condition meets it at every moment (changes in place proved
+or refused), the compiler adds no pass over a collection, function
+values check their `requires` on entry, and the proof procedure is fixed
+step by step. A second review (commit e1eb98c0) gave the chapter its one
+rule: a fact holds only while the value in use is the value that was
+checked (no facts on thread-safe collections, on classes, or from the
+annotations of 24.1; changes in place only through callees that cannot
+fail or park). The decision log has one row for each. After a third GPT review
+and four passes by Opus 5.6, the latter judged the text ready to be
+frozen, and GPT did too in its fifth review (27 Dec, commits 0a1fb1a4 and
+99d94147); the owner asked for that validation before the site was
+regenerated. Further changes to the chapter should come from
+implementation problems, counterexamples or measured costs.
+Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
+runs, compatibility checking) is a design frozen the same way on 27 Dec;
+nothing of it is built, and its 24 review cases are the conformance
+programs to write when it is. Stage-1 code for both compilers is on
+`claude/lang-facts-stage1`, not yet run on its conformance programs.
+
 ## Where progress is recorded
 
 - The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
@@ -4893,8 +4945,10 @@ Tests: `run/config_values.dovy`, `run/inject_config.dovy` (with
 `.args`), `errors/inject_config*.dovy`, the `tests/settings` fixtures of
 `selfhost_test`, `db-drivers/postgres/checks/postgres_datasource.dovy`.
 
-Left: `Path` and `Regex` settings (no `Path` type; a `Regex` has no text
-form), `datasource.migrate` acted on by the `migrate` package, and
+27 December: `fs.Path` (`std/fs/path.dovy`, `run/fs_path.dovy`) and `Regex`
+are settings, and the PostgreSQL and MySQL drivers apply the pending
+migrations when `datasource.migrate` asks for it (`applied` in their
+`lib.dovy`, tested in `db/server/src/pgwire_test.dovy`). Left:
 `whenConfig` components in a `List<any T>` or of a scope other than
 `Shared`. Known and not from this lane: in a development build the Rust
 compiler prints "the MIR verifier stopped after N states" for
@@ -4902,8 +4956,11 @@ compiler prints "the MIR verifier stopped after N states" for
 `dovyc` does not, so `selfhost_test` on the settings fixtures passes only
 with `DOVY_VERIFY_MIR=0`, as CI runs it.
 
-The same lane holds next: "Scripts in a running program" (chapter 31),
-then "Dovy as a Java library" (15.5).
+Native Dovy libraries first (15.10), row at 62%: a facade is a file of
+`std/*/compat/`, listed in both `stdlib` tables and in `native.rs` and
+`native.dovy`. `yaml` and `json` stay in Python on purpose
+(spec/decisions.md). Left: the drivers' facades, which need `[provides]` in
+their manifests, `tensor` and `ml`, Dovy-DB, and the registry's checks.
 
 ### GPU lane (22 Dec): tensors and training on a device
 

@@ -258,7 +258,7 @@ annotation Rpc(service: String) on Trait {
 
 **Generated code.** A quoted body is checked twice: once as written, with each spliced `Code` at its declared type, and again where it is inserted, as if written there. Names are hygienic: a local introduced inside a quote never captures or shadows a name of the code around it, and a name the quote uses refers to what it meant where the quote was written, not at the insertion point. Errors in generated code point at the quote, with a note naming the annotation and the declaration it applied to. Annotations run in source order of their declarations, each annotation once per target, and an annotation cannot see the members another adds in the same pass: what one generates is visible to the next pass only, and a cycle between passes is an error.
 
-**Facts.** A fact is a compile-time tag on a value's type, declared by a library: `fact Loaded(path: String) on Row`. A function's result can state the facts it gives (`target.gives(Loaded("orders"))`), a parameter can require them (`@Requires(Loaded("orders"))`, or a library's own shorthand such as `@Loaded("orders")`), and a member can be declared to need one. The compiler carries facts with the value through `let`, `if`, `match`, collections and `copy`, the way it carries a narrowed nullable type, and reading a member whose fact is missing is a compile error whose text the library writes. Facts cost nothing at run time: they exist only in the compiler, and they are shown in messages and the editor as `Customer[orders]`.
+**Facts.** A fact is a compile-time tag on a value's type, declared by a library: `fact Loaded(path: String) on Row`. A function's result can state the facts it gives (`target.gives(Loaded("orders"))`), a parameter can require them (`@Requires(Loaded("orders"))`, or a library's own shorthand such as `@Loaded("orders")`), and a member can be declared to need one. The compiler carries facts with the value through `let`, `if`, `match`, collections and `copy`, the way it carries a narrowed nullable type, and reading a member whose fact is missing is a compile error whose text the library writes. Facts cost nothing at run time: they exist only in the compiler, and they are shown in messages and the editor as `Customer[orders]`. A fact declared this way is an opaque condition of [chapter 32](32-facts.md#327-opaque-conditions), which gives the rules every kind of fact follows, narrowing and conditions on numbers included.
 
 The rules for facts:
 
@@ -292,7 +292,7 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - `registry.add(entry)` collects entries at compile time, such as `@On`'s event subscriptions. `registry.all()` lists them in source order.
   - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
   - Errors point into the block and say for which types it failed.
-  - Not yet: static functions of generic types, `quote`, `implement` and facts.
+  - Not yet: static functions of generic types, `quote`, `implement` and facts. Neither compiler has the `fact` declaration, `T[f]` types or `gives`; loaded relations (24.6) are followed by a checker of their own ([32.16](32-facts.md#3216-what-is-built)).
 
 ### Aspects: wrapping a whole type, and composed annotations
 
