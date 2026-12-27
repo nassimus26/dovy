@@ -1222,6 +1222,24 @@ test "an encrypted column keeps its values when another is dropped, also after a
     db.close()
 }
 
+test "a unique encrypted column stays unique when its constraints are written again" {
+    let db = Database.open(".dovy-build/sql-test-blindagain-${__wallNanos()}", Options(encryption = Encryption([MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))], files = false))).orFail("open")
+    let s = Session(db)
+    let other = Session(db)
+    ok(s, "create table e (id int, mail text encrypted deterministic unique)")
+    ok(s, "insert into e values (1, 'a@x')")
+    ok(other, "insert into e values (2, 'b@x')")
+    // The constraints end as they began, with new keys for their tokens.
+    ok(s, "alter table e add constraint positive check (id > 0)")
+    ok(s, "alter table e drop constraint positive")
+    assert code(Session(db), "insert into e values (3, 'a@x')") == "23505"
+    assert code(s, "insert into e values (3, 'a@x')") == "23505"
+    assert code(other, "insert into e values (3, 'a@x')") == "23505"
+    ok(other, "insert into e values (4, 'd@x')")
+    assert code(s, "insert into e values (5, 'd@x')") == "23505"
+    db.close()
+}
+
 test "a column added by alter table is there after a reopen, and in the history of a row" {
     let dir = ".dovy-build/sql-test-addreopen-${__wallNanos()}"
     _ = fs.createDir(dir, parents = true)

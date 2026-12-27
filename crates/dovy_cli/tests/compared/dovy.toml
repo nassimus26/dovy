@@ -1,0 +1,11 @@
+[package]
+name = "rc"
+version = "0.1.0"
+
+[test.recursive-comparison]
+ignore-fields = ["id"]
+ignore-types = ["Stamp"]
+ignore-fields-matching = [".*\\.cache[A-Z]?"]
+ignore-collection-order = true
+tolerance = 0.01
+time-tolerance = "2s"

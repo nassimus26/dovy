@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `[test.recursive-comparison]` of dovy.toml gives each comparison (19.3).
+
+import time.{Instant}
+
+value Stamp(pub n: Int)
+value Line(pub sku: String, pub cache: Int)
+value Order(pub id: Int, pub price: f64, pub at: Instant, pub stamp: Stamp, pub lines: List<Line>, pub note: String)
+
+fun order(id: Int, price: f64, at: Instant, lines: List<Line>, note: String = "a"): Order =
+    Order(id, price, at, Stamp(id), lines, note)
+
+test "the defaults of dovy.toml" {
+    let now = Instant(0)
+    let a = order(1, 1.0, now, [Line("x", 1), Line("y", 2)])
+    let b = order(2, 1.005, now + 1s, [Line("y", 8), Line("x", 9)])
+    assertThat(a).usingRecursiveComparison().isEqualTo(b)
+    // What a check says is added to them, in a task too.
+    let c = order(2, 1.005, now + 1s, [Line("y", 8), Line("x", 9)], "b")
+    assertThat(a).usingRecursiveComparison().ignoringFields("note").isEqualTo(c)
+    let task = async { assertThat(a).usingRecursiveComparison().ignoringFields("note").isEqualTo(c) }
+    await task
+    assertThat(a).usingRecursiveComparison().isNotEqualTo(c)
+}
+
+test "beyond them" {
+    let now = Instant(0)
+    assertThat(order(1, 1.0, now, [])).usingRecursiveComparison().isEqualTo(order(2, 1.5, now + 3s, []))
+}

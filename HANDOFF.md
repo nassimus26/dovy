@@ -2080,7 +2080,10 @@ that compares their dumps.
      sleeps) fails with the message about turns: neither is in the list of
      `wasi.rs`. The same crate serves the boards: `host.rs` and `board.rs`
      must offer the same functions (`SLEEPS`, `sleep_until`, `alarm`); no
-     thumb target is installed on the Mac, so CI alone builds that one. Left: typed bindings, `import js`,
+     thumb target is installed on the Mac, so CI alone builds that one. A text
+     field of the page holds the program's text and caret (`told`, `sync`
+     in `host.js`, `fieldState` in `web.dovy`): iOS's accents delete and
+     type again, so emptying it loses letters. Left: typed bindings, `import js`,
      components, taking turns on WASI, traces, C libraries, workers.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
@@ -3840,7 +3843,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 91% on 27 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. When
@@ -5407,16 +5410,23 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   the fault. The rule for new code: nothing inside an epoch may park the fiber
   (no lock, no call to the user's code), and any new way to move a running fiber
   must ask `epoch::inside` first.
-- Left: the runtime's `fiber.rs`; `sys.rs` was read. `fs.rs` and `process.rs` were
-  read, Windows included: a new way to start a program there goes through
-  `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
+- 27 December, sockets (`fiber.rs`, `net.rs`): an operation holds a `Waits`,
+  which counts it on its descriptor and remembers the readiness it has seen;
+  `close` marks the socket, then waits in `unused_fd` for those under way. A
+  new operation takes its descriptor from `fd_of` and drops the `Waits` before
+  it closes the socket itself, or `unused_fd` waits for ever.
+  A loop over a program that connects uses up the Mac's 16,384 ports (30 s
+  each): `connect` then fails, and a program that waits for a client hangs.
+- The runtime was read to its end. Not built on a Windows machine: CI does.
+  `fs.rs` and `process.rs` were read, Windows included: a new way to start a program
+  there goes through `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
   Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`
   compares `std/` with `crates/dovy_cli/tests/stable-api.txt`; when it fails,
   keep the old API or bless with `DOVY_BLESS=1` and note why in
   spec/decisions.md. A new API that is not settled takes
   `@Experimental("feature")`. Read through and
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
-  the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
+  the unchecked loads of `std/tensor` and `std/ml`.
 
 Embedded (23.8), row at 88%: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
