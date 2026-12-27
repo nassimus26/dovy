@@ -360,7 +360,7 @@ impl Flow<'_, '_> {
             };
             out.values.insert(at.clone(), v);
         }
-        let mut said = Facts { list: Vec::new(), now: a.said.now };
+        let mut said = Facts { now: a.said.now, ..Facts::default() };
         for (mine, theirs) in [(a, b), (b, a)] {
             for f in &mine.said.list {
                 if theirs.knows(&f.form) {
