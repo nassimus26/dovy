@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `@Live` (33.2) accepts: the other methods of a finished object, and
+// every call where the object is not certainly finished.
+
+class Doc(pub name: String) : Closeable {
+    var closed = false
+
+    @Live
+    pub fun note(text: String) {
+        print("$name: $text${if closed { " (closed)" } else { "" }}")
+    }
+
+    @Consumes
+    pub fun commit(ok: Bool): Result<Unit, String> = if ok { Ok(Unit) } else { Err("refused") }
+
+    pub fun isClosed(): Bool = closed
+
+    pub fun close() {
+        closed = true
+    }
+}
+
+fun reopen(doc: inout Doc) {
+    doc = Doc("reopened")
+}
+
+fun closeIt(doc: Doc) {
+    doc.close()
+}
+
+// Its other methods and its fields, closing it again, comparing it.
+fun others() {
+    let doc = Doc("others")
+    doc.note("open")
+    doc.close()
+    doc.close()
+    print("${doc.name} ${doc.isClosed()} ${doc === doc}")
+}
+
+// A new object under the same name.
+fun renewed() {
+    var doc = Doc("first")
+    doc.close()
+    doc = Doc("second")
+    doc.note("assigned")
+    doc.close()
+    reopen(&doc)
+    doc.note("given back")
+}
+
+// A `Result` that is matched or stored: the error is the program's.
+fun settled(doc: Doc, ok: Bool): Result<Unit, String> {
+    let kept = doc.commit(ok)
+    doc.note("stored")
+    return match doc.commit(ok) {
+        Ok(_)  -> kept
+        Err(e) -> {
+            doc.note("not committed")
+            Err(e)
+        }
+    }
+}
+
+// Finished by a callee, through another name, or in a lambda.
+fun elsewhere(maybe: Doc?) {
+    let doc = Doc("elsewhere")
+    closeIt(doc)
+    doc.note("callee")
+    let same = doc
+    same.close()
+    doc.note("other name")
+    let later = { -> doc.close() }
+    doc.note("lambda written")
+    later()
+    doc.note("lambda run")
+    maybe?.close()
+    maybe?.note("safe call")
+}
+
+// A lambda starts with nothing finished, and may change a `var`.
+fun lambdas() {
+    let doc = Doc("lambdas")
+    doc.close()
+    let late = { -> doc.note("may run at any time") }
+    late()
+    var shared = Doc("shared")
+    let renew = { -> shared = Doc("renewed") }
+    shared.close()
+    renew()
+    shared.note("changed by a lambda")
+}
+
+// A new object on each turn of a loop.
+fun turns(docs: List<Doc>) {
+    for doc in docs {
+        doc.note("turn")
+        doc.close()
+    }
+    for i in 0..<2 {
+        let doc = Doc("made $i")
+        doc.note("turn")
+        doc.close()
+    }
+    var i = 0
+    while i < 2 {
+        i += 1
+        match docs.first {
+            null -> print("none")
+            doc  -> {
+                doc.note("matched")
+                doc.close()
+            }
+        }
+    }
+}
+
+// The documents of a list, by an iterator of the program's own.
+class Shelf(docs: List<Doc>) {
+    var at = 0
+
+    pub fun iterator(): Shelf = self
+
+    pub fun next(): Doc? {
+        at += 1
+        return docs.getOrNull(at - 1)
+    }
+}
+
+fun iterated(shelf: Shelf) {
+    outer: for doc in shelf {
+        doc.note("iterated")
+        for i in 0..<2 {
+            if i == 1 {
+                doc.close()
+                continue outer
+            }
+        }
+        doc.note("never here")
+    }
+}
+
+// The path that finished it leaves.
+fun leaves(doc: Doc, flag: Bool) {
+    if flag {
+        doc.close()
+        return
+    }
+    doc.note("still open")
+}
+
+fun main() {
+    others()
+    renewed()
+    print(settled(Doc("settled"), true))
+    print(settled(Doc("settled"), false))
+    elsewhere(Doc("maybe"))
+    elsewhere(null)
+    lambdas()
+    turns([Doc("a"), Doc("b")])
+    iterated(Shelf([Doc("c"), Doc("d")]))
+    leaves(Doc("leaves"), true)
+    leaves(Doc("leaves"), false)
+}

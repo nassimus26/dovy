@@ -19,9 +19,15 @@ import os
 // The tests a new process leaves out, by number, with spaces between.
 internal const TESTS_DONE: String = "DOVY_TEST_DONE"
 
-// How long the stacks of a process about to be ended may take, and a
-// signal that asks for them (20.6), in nanoseconds.
-const STACKS: Int = 500_000_000
+// Has a process end by itself once it wrote the stacks it was asked for,
+// and how it exits then.
+internal const QUIT_ENDS: String = "DOVY_QUIT_ENDS"
+const QUIT: Int = 131
+
+// How long the stacks of a process about to be ended may take, in
+// nanoseconds, and the signal that asks for them (20.6). Only one that
+// cannot answer takes as long.
+const STACKS: Int = 10_000_000_000
 const SIGQUIT: Int = 3
 
 // More than any test runs.
@@ -101,11 +107,15 @@ internal class TestRun(
         }
         // When the process is ended, once its stacks were asked for.
         var end = -1
+        // When they were: the tests past their limit then are the ones to
+        // fail.
+        var asked = -1
         while true {
             let now = __monotonicNanos()
             var wait = left(now)
             if wait <= 0 {
                 if end < 0 {
+                    asked = now
                     end = now + (
                         if direct and program.signal(SIGQUIT).ok() != null then STACKS else 0
                     )
@@ -123,6 +133,10 @@ internal class TestRun(
                 await reader
                 let ended = program.wait()
                 program.close()
+                if asked >= 0 and ended.ok() == QUIT {
+                    killed(asked)
+                    return Ok(null)
+                }
                 running = [:]
                 return match ended {
                     Ok(n)  -> Ok(n)
@@ -132,7 +146,6 @@ internal class TestRun(
             take(chunk)
         }
         let _ = program.kill()
-        let at = __monotonicNanos()
         let _ = program.wait()
         // What it had written is still in the pipe. A program that a test
         // started may hold the other end: nothing waits for that one.
@@ -151,7 +164,7 @@ internal class TestRun(
         lastLine()
         await reader
         program.close()
-        killed(at)
+        killed(asked)
         return Ok(null)
     }
 
@@ -211,7 +224,7 @@ internal class TestRun(
         }
     }
 
-    // The process was ended at `at`: the tests past their limit failed.
+    // The process was to end at `at`: the tests past their limit failed.
     fun killed(at: Int) {
         // What it was writing then has no end of its own.
         let all = stdout.build()

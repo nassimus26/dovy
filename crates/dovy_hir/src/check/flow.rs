@@ -8,6 +8,8 @@
 //! meet keep what both prove. Each value that must meet a type's condition
 //! is settled on the way (`known.rs`).
 
+mod stated;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -378,7 +380,7 @@ impl Flow<'_, '_> {
         }
         match ty {
             Ty::Int(_) => Some(Linear::place(self.place_typed(Key::Local(l), ty))),
-            _ if self.is_list(ty) => Some(Linear::place(self.place(Key::Count(l), 0, None))),
+            _ if self.is_counted(ty) => Some(Linear::place(self.place(Key::Count(l), 0, None))),
             _ => None,
         }
     }
@@ -610,17 +612,17 @@ impl Flow<'_, '_> {
                 compared(op, &a, &b)
             }
             ExprKind::Call { func, receiver: Some(r), ref args, .. } if args.is_empty() => {
-                let list = self.is_list(self.ck.ty(r));
+                let counted = self.is_counted(self.ck.ty(r));
                 let count = self.values(&[r]).pop()?;
-                if !list {
-                    self.after_call(e);
+                if !counted {
+                    self.after_call(e, &[]);
                     return None;
                 }
                 let count = count?;
                 match self.member(func) {
                     "isEmpty" => count.equals(&Linear::default()),
                     _ => {
-                        self.after_call(e);
+                        self.after_call(e, &[]);
                         None
                     }
                 }
@@ -710,7 +712,7 @@ impl Flow<'_, '_> {
                 let olds =
                     if ensures { self.before(func, &args, &mut v, parts.len() - args.len()) } else { Vec::new() };
                 let stamps: Vec<_> = v.iter().map(|v| v.as_ref().map(|v| self.stamps_of(v))).collect();
-                self.after_call(e);
+                self.after_call(e, &v[usize::from(receiver.is_some())..]);
                 if ensures {
                     // An argument is the value it had: one whose place the
                     // call changed is known no more.
@@ -718,7 +720,17 @@ impl Flow<'_, '_> {
                     let v: Vec<_> = v.into_iter().zip(stamps).map(|p| same(p).map(|p| p.0)).collect();
                     return self.promised(e, func, &args, &v[usize::from(receiver.is_some())..], &olds);
                 }
-                (on_list && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
+                if matches!(ty, Ty::Int(_)) && stated::is_bound(self.ck, func) {
+                    let mut given = vec![None; args.len()];
+                    for (&(i, _), v) in args.iter().zip(v) {
+                        given[i] = v;
+                    }
+                    let result = self.unnamed(e, ty);
+                    self.bounded(func, &result, &given);
+                    return Some(result);
+                }
+                let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
+                (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
             }
             ExprKind::ListLit(items) => {
                 self.values(&items);
@@ -906,24 +918,22 @@ impl Flow<'_, '_> {
         }
     }
 
-    /// What the call `e` changed in place.
-    fn after_call(&mut self, e: ExprId) {
+    /// What the call `e`, given the arguments `v`, changed in place.
+    fn after_call(&mut self, e: ExprId, v: &[Option<Linear>]) {
         let mut roots = Vec::new();
         changed_here(self.ck, e, &mut roots);
         if roots.is_empty() {
             return;
         }
         let ExprKind::Call { func, receiver, .. } = *self.ck.kind(e) else { return };
-        // The operations of a list that say what its count is after them.
-        let whole = receiver.filter(|r| matches!(self.ck.kind(*r), ExprKind::Local(_)));
-        let moved = match self.member(func) {
-            _ if !whole.is_some_and(|r| self.is_list(self.ck.ty(r))) => None,
-            "add" => Some(1),
-            "set" | "swap" => Some(0),
-            _ => None,
-        };
+        // The operations of a collection say what its count is after them.
+        let whole = receiver.is_some_and(|r| matches!(self.ck.kind(r), ExprKind::Local(_)));
+        let how = stated::counted_after(self.ck, func).filter(|_| whole);
         for l in roots {
-            self.changed(l, moved);
+            match &how {
+                Some(how) => self.recount(l, how, v.first().and_then(Option::as_ref)),
+                None => self.changed(l, None),
+            }
         }
     }
 
@@ -1329,6 +1339,24 @@ impl Flow<'_, '_> {
         out
     }
 
+    /// What the clause `c` of `func` names, given what each name holds
+    /// before it is divided.
+    fn parted(&mut self, func: FuncId, c: &Clause, each: Vec<Linear>) -> Option<Vec<Linear>> {
+        if each.len() != c.named.len() {
+            return None;
+        }
+        let def = &self.ck.cx.hir.funcs[func.0 as usize];
+        let types: Vec<Ty> = c.named.iter().map(|n| n.param.map_or(def.ret, |i| def.params[i].ty)).collect();
+        let mut out = Vec::new();
+        for ((v, n), ty) in each.into_iter().zip(&c.named).zip(types) {
+            out.push(match n.part {
+                None => v,
+                Some((op, by)) => self.divided(v, by.into(), op, if n.count { Ty::INT } else { ty })?,
+            });
+        }
+        Some(out)
+    }
+
     /// What a clause of the function names, read in its body.
     fn parameters(&mut self, c: &Clause, result: Option<&Linear>) -> Option<Vec<Linear>> {
         let mut each = Vec::new();
@@ -1342,7 +1370,7 @@ impl Flow<'_, '_> {
                 }
             });
         }
-        Some(each)
+        self.parted(self.ck.func, c, each)
     }
 
     /// The statement `at`, before a call whose arguments are computed: the
@@ -1364,15 +1392,16 @@ impl Flow<'_, '_> {
                 }
                 let Some((l, value)) = pledge.args[i] else { return };
                 let ty = self.ck.body.locals[l.0 as usize].ty;
-                if !self.temps.contains_key(&l) {
+                if is_temp(self.ck, l) && !self.temps.contains_key(&l) {
                     let v = self.unnamed(value, ty);
                     let stamps = self.stamps_of(&v);
                     self.temps.insert(l, (v, stamps));
                 }
                 each.extend(self.read(l, ty));
             }
-            let goal = (each.len() == c.named.len()).then(|| said_with(&c.form, &each)).flatten();
-            if !self.settled(&c, pledge.func, goal, &each, pledge.call, "") {
+            let each = self.parted(pledge.func, &c, each);
+            let goal = each.as_ref().and_then(|each| said_with(&c.form, each));
+            if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, "") {
                 unproved.push(c);
             }
         }
@@ -1388,7 +1417,7 @@ impl Flow<'_, '_> {
     /// function ensures.
     fn ensured(&mut self, e: ExprId, tmp: Option<LocalId>, v: Option<Linear>) -> Option<Linear> {
         let ty = self.ck.ty(e);
-        let numeric = matches!(ty, Ty::Int(_)) || self.is_list(ty);
+        let numeric = matches!(ty, Ty::Int(_)) || self.is_counted(ty);
         let what = if numeric { Some(v.unwrap_or_else(|| self.unnamed(e, ty))) } else { None };
         // The end of a body that no path reaches keeps every word.
         let reached = self.st.live || tmp.is_some();
@@ -1495,7 +1524,7 @@ impl Flow<'_, '_> {
         olds: &[(usize, Linear)],
     ) -> Option<Linear> {
         let ty = self.ck.ty(e);
-        let numeric = matches!(ty, Ty::Int(_)) || self.is_list(ty);
+        let numeric = matches!(ty, Ty::Int(_)) || self.is_counted(ty);
         let result = numeric.then(|| self.unnamed(e, ty));
         for c in self.ck.clauses(func, true) {
             let mut each = Vec::new();
@@ -1523,7 +1552,7 @@ impl Flow<'_, '_> {
                     None => blank(self),
                 });
             }
-            if let Some(f) = said_with(&c.form, &each) {
+            if let Some(f) = self.parted(func, &c, each).and_then(|each| said_with(&c.form, &each)) {
                 self.st.facts.add(&f);
             }
         }

@@ -220,7 +220,7 @@ fun copy(from: Path, to: Path): Result<Unit> {
 - Only a class can implement `Closeable`: a value is copied and has no last reference, so there is no one moment to close it.
 - `close()` runs at most once per object, whichever of `use`, an explicit call or the last release reaches it first; later calls do nothing.
 - If `close()` fails while a failure is already unwinding, the first failure goes on and the second is attached to it as suppressed, shown with it in the report. The remaining cleanups still run. The full destruction rules are in [10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction).
-- A `Closeable` that is not bound with `use` is closed when its last reference goes away, which reference counting makes prompt. `use` guarantees the moment, and using the object afterwards is a compile error where the compiler can see it and a failure otherwise.
+- A `Closeable` that is not bound with `use` is closed when its last reference goes away, which reference counting makes prompt. `use` guarantees the moment, and using the object afterwards is a compile error where the compiler can see it ([33.2](33-costs-states-compatibility.md#332-a-method-that-needs-a-live-object)) and a failure otherwise.
 
 **Releasing cannot fail; completing can.** Closing a lock, a reader or a socket that is being read releases it and has nothing to report. Closing a file being written, a transaction or a compressed stream is different: it flushes, syncs or commits, and that can fail. A cleanup that hides that failure loses data silently, and a cleanup that raises it from a destructor loses the original error. Dovy separates the two:
 

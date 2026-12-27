@@ -163,6 +163,28 @@ fun kept(n: Int) {
     }
 }
 
+// What `min`, `max` and `clamp` give, and the counts of collections after
+// the operations that change them.
+fun stated(n: Int, xs: List<Int>, ages: Map<String, Int>) {
+    let low = min(n, 10)
+    if low <= 10 { print("low") } // warned
+    if low > 5 { print("middle") }
+    let bounded = clamp(n, 1, 5)
+    if bounded > 0 { print("positive") } // warned
+    let most = max(3, xs.count)
+    if most >= 3 { print("most") } // warned
+    var ys = xs
+    ys.clear()
+    if ys.isEmpty { print("empty") } // warned
+    ys.addAll(xs)
+    if ys.count == xs.count { print("same") } // warned
+    if ages.isEmpty then return
+    if ages.count > 0 { print("some") } // warned
+    var left = ages
+    left.remove("Ada")
+    if left.count > 0 { print("others") }
+}
+
 class Server(@Range(1..65535) port: Int, let name: String) {
     fun low(): Bool = port < 1024
     pub fun check() {
@@ -178,9 +200,10 @@ fun main() {
     numbers(80, 1, 2)
     results(9)
     print(arms(8080))
-    loops(2, [1])
+    loops(5, [1])
     left(5, true)
     print(shown(1))
     kept(80)
+    stated(4, [1], ["Ada": 36])
     Server(8080, "a").check()
 }

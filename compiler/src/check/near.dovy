@@ -9,6 +9,7 @@
 // far more than this look, and most bodies have no such group. The Rust
 // compiler does the same (crates/dovy_hir/src/check/flow/near.rs).
 
+import hir.FuncKind
 import types.{Type, TypeKind, BOOL, intBits, intSigned}
 
 internal class Near(count: Int) {
@@ -178,23 +179,67 @@ extend BodyCk {
     }
 
     fun calledNear(x: Expr, near: Near) {
-        if x.b < 0 or not self.isListOf(body.exprs[x.b].ty) {
+        var of: List<Int> = []
+        if self.isBound(x.a) {
+            self.readsCall(x, &of)
+            near.say(of, false)
             return
         }
-        var of: List<Int> = []
+        if x.b < 0 or not self.isCountedType(body.exprs[x.b].ty) {
+            return
+        }
         if not self.readsLocals(x.b, &of) {
             return
         }
-        let parts = program.funcs[x.a].name.split(".")
+        let def = program.funcs[x.a]
+        let parts = def.name.split(".")
         let member = parts[parts.count - 1]
         if member == "isEmpty" {
             near.say(of, true)
-        } else if member == "add" {
-            near.say(of, false)
-        } else if (member == "get" or member == "set") and not x.items.isEmpty {
+        } else if (member == "get" or member == "set") and not x.items.isEmpty and self.isListOf(body.exprs[x.b].ty) {
             self.sayOf(x.items[0], of, near)
+        } else if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and self.isCollectionOf(def.owner) {
+            let how = countedAfter(member, def.owner == preludeAdt("List")) ?? return
+            match how {
+                By(n) -> {
+                    if n != 0 {
+                        near.say(of, false)
+                    }
+                }
+                Plus  -> {
+                    var both = of
+                    if not x.items.isEmpty and self.readsLocals(x.items[0], &both) {
+                        near.say(both, false)
+                    } else {
+                        near.say(of, false)
+                    }
+                }
+                else  -> near.say(of, false)
+            }
         }
     }
+
+    // Whether `f` is `min`, `max` or `clamp` of the prelude.
+    internal fun isBound(f: Int): Bool {
+        let name = program.funcs[f].name
+        return (name == "min" or name == "max" or name == "clamp") and f == preludeFunc(name)
+    }
+
+    // Adds the locals of the arguments of `min`, `max` or `clamp` that are
+    // sums: its result is known by those that are.
+    fun readsCall(x: Expr, out: inout List<Int>) {
+        for a in x.items {
+            var more = out
+            if self.readsLocals(a, &more) {
+                out = more
+            }
+        }
+    }
+
+    fun isCountedType(t: Type): Bool = self.isCollectionOf(types.adtOf(t))
+
+    fun isCollectionOf(adt: Int): Bool =
+        adt >= 0 and (adt == preludeAdt("List") or adt == preludeAdt("Map") or adt == preludeAdt("Set"))
 
     fun matchedNear(x: Expr, near: Near) {
         for arm in x.arms {
@@ -224,7 +269,7 @@ extend BodyCk {
         let x = body.exprs[e]
         let k = x.kind
         if k == E_LOCAL {
-            if x.ty.kind != TypeKind.Int and not self.isListOf(x.ty) {
+            if x.ty.kind != TypeKind.Int and not self.isCountedType(x.ty) {
                 return false
             }
             out.add(x.a)
@@ -246,8 +291,12 @@ extend BodyCk {
         if k == E_BINARY {
             return x.ty.kind == TypeKind.Int and self.readsLocals(x.a, &out) and self.readsLocals(x.b, &out)
         }
+        if k == E_CALL and self.isBound(x.a) {
+            self.readsCall(x, &out)
+            return x.ty.kind == TypeKind.Int
+        }
         if k == E_CALL {
-            return x.b >= 0 and x.items.isEmpty and self.isListOf(body.exprs[x.b].ty) and program.funcs[x.a].name.endsWith(".count") and self.readsLocals(
+            return x.b >= 0 and x.items.isEmpty and self.isCountedType(body.exprs[x.b].ty) and program.funcs[x.a].name.endsWith(".count") and self.readsLocals(
                 x.b,
                 &out,
             )

@@ -1,0 +1,14 @@
+Ok(3)
+Ok(2)
+Ok(1)
+`lower` requires `n >= by`: n is 1, by is 2
+`lower` requires `n >= by`: n is 1, by is 3
+`lower` requires `n >= by`: n is 1, by is 4
+`lower` requires `n < 100`: n is 200
+`lower` requires `n < 100`: n is 200
+`lower` requires `n < 100`: n is 200
+`drop` requires `xs.count > 1`: xs.count is 1
+Ok(2)
+`lower` requires `n >= by`: n is 7, by is 8
+`half` requires `n >= 0`: n is -3
+8

@@ -4019,12 +4019,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 position += 1
             }
-            if self.hasClause(item.id, false) {
-                error(start, "`$name` has a `requires`, which a call through a function value does not check yet", end, "call it in a lambda: `{ ... -> $name(...) }`")
-                return errorExpr(start, end)
-            }
             let cb = self.cCallback(item.id, expect, start, end)
             if cb != -2 {
+                if self.hasClause(item.id, false) {
+                    error(start, "`$name` has a `requires`, which nothing checks when C calls it", end, "leave the clause out, and test the values in the body")
+                    return errorExpr(start, end)
+                }
                 return cb
             }
             return self.functionValue(item.id, name, start, end)
@@ -6081,7 +6081,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.a = f
         c.items = args
         c.places = places
-        let callId = body.exprs.count - 1
+        var callId = body.exprs.count - 1
+        if self.hasClause(f, false) {
+            callId = self.checkedEntry(f, locals, args, callId)
+        }
         lambdaStarts.removeLast()
         let captures = lambdaCaptures.removeLast() ?? []
         scopes.pop()

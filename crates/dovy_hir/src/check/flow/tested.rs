@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use dovy_syntax::{TextRange, TextSize};
 
 use super::near::Near;
-use super::{BodyCk, Flow, Key, Linear, State, Test, is_temp};
+use super::{BodyCk, Flow, Key, Linear, State, Test, is_temp, stated};
 use crate::check::prove::{BY_TYPE, Form, Ineq};
 use crate::tested::{Kind, Tested, Verdict};
 use crate::{Arm, Builtin, ExprId, ExprKind, Lit, LocalId, PatKind, Ty, UnOp};
@@ -175,6 +175,7 @@ impl Flow<'_, '_> {
     pub(super) fn may_be_number(&self, e: ExprId) -> bool {
         match self.ck.kind(e) {
             ExprKind::Block { stmts, .. } => stmts.is_empty(),
+            ExprKind::Call { func, .. } => stated::is_bound(self.ck, *func),
             ExprKind::Lit(_)
             | ExprKind::Unary(..)
             | ExprKind::Binary(..)

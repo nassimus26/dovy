@@ -217,7 +217,7 @@ extend FactFlow {
         let k = x.kind
         return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or (k == E_BUILTIN and x.a == BI_CONVERT) or (
             k == E_BLOCK and x.stmts.isEmpty
-        )
+        ) or (k == E_CALL and ck.isBound(x.a))
     }
 
     // Finds the expressions that matter, when only the tests are asked for.

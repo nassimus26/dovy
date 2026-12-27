@@ -9,6 +9,7 @@
 //! costs far more than this look, and most bodies have no such group. The
 //! compiler written in Dovy does the same (`compiler/src/check/near.dovy`).
 
+use super::stated::{Counted, counted_after, is_bound, is_counted};
 use super::{BodyCk, is_list};
 use crate::effects::children;
 use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
@@ -70,17 +71,30 @@ impl Near {
             match &x.kind {
                 ExprKind::Block { stmts, .. } => stmts.iter().for_each(|s| near.stmt(ck, s)),
                 ExprKind::Call { func, .. } if ck.has_clause(*func, true) => return None,
-                ExprKind::Call { func, receiver: Some(r), args, .. } if is_list(ck, ck.ty(*r)) => {
+                ExprKind::Call { func, receiver: Some(r), args, .. } if is_counted(ck, ck.ty(*r)) => {
                     let mut of = Vec::new();
                     if !reads(ck, *r, &mut of) {
                         continue;
                     }
                     match (ck.cx.hir.func(*func).name.rsplit('.').next().unwrap_or_default(), args.first()) {
                         ("isEmpty", _) => near.say(&of, true, 1),
-                        ("add", _) => near.say(&of, false, 1),
-                        ("get" | "set", Some(i)) => near.say_of(ck, i.1, of),
-                        _ => {}
+                        ("get" | "set", Some(i)) if is_list(ck, ck.ty(*r)) => near.say_of(ck, i.1, of),
+                        (_, first) => match counted_after(ck, *func) {
+                            None | Some(Counted::By(0)) => {}
+                            Some(how) => {
+                                let had = of.len();
+                                if !matches!(how, Counted::Plus) || !first.is_some_and(|a| reads(ck, a.1, &mut of)) {
+                                    of.truncate(had);
+                                }
+                                near.say(&of, false, 1);
+                            }
+                        },
                     }
+                }
+                ExprKind::Call { func, .. } if is_bound(ck, *func) => {
+                    let mut of = Vec::new();
+                    reads_call(ck, &x.kind, &mut of);
+                    near.say(&of, false, 1);
                 }
                 ExprKind::Binary(op, a, b) if op.is_comparison() => near.compared(ck, *op, *a, *b),
                 ExprKind::IsNull { value, .. } => {
@@ -215,12 +229,24 @@ impl Near {
     }
 }
 
+/// Adds the locals of the arguments of `min`, `max` or `clamp` that are
+/// sums: its result is known by those that are.
+fn reads_call(ck: &BodyCk, call: &ExprKind, out: &mut Vec<LocalId>) {
+    let ExprKind::Call { args, .. } = call else { return };
+    for a in args {
+        let had = out.len();
+        if !reads(ck, a.1, out) {
+            out.truncate(had);
+        }
+    }
+}
+
 /// Whether `e` is a sum the facts can name; its locals are added.
 fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
     let ty = ck.ty(e);
     let int = matches!(ty, Ty::Int(_));
     match ck.kind(e) {
-        ExprKind::Local(l) if int || is_list(ck, ty) => {
+        ExprKind::Local(l) if int || is_counted(ck, ty) => {
             out.push(*l);
             true
         }
@@ -234,9 +260,13 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
         },
         ExprKind::Unary(UnOp::Neg, a) => reads(ck, *a, out),
         ExprKind::Binary(_, a, b) => int && reads(ck, *a, out) && reads(ck, *b, out),
+        ExprKind::Call { func, .. } if is_bound(ck, *func) => {
+            reads_call(ck, ck.kind(e), out);
+            int
+        }
         ExprKind::Call { func, receiver: Some(r), args, .. } => {
             args.is_empty()
-                && is_list(ck, ck.ty(*r))
+                && is_counted(ck, ck.ty(*r))
                 && ck.cx.hir.func(*func).name.ends_with(".count")
                 && reads(ck, *r, out)
         }

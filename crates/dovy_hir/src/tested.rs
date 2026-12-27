@@ -80,7 +80,7 @@ pub(crate) fn check(hir: &mut Hir, files: &[Parse], file_scope: &[usize]) {
         }
         let whole = body.expr(root).span.range;
         *reads.entry((file, whole)).or_default() += 1;
-        if body.tested.is_empty() || crate::lints::suppressed(hir, FuncId(i as u32), KNOWN) {
+        if body.tested.is_empty() || hir.lint_suppressed(FuncId(i as u32), KNOWN) {
             continue;
         }
         let here: HashSet<TextRange> = body.tested.iter().map(|t| t.range).collect();

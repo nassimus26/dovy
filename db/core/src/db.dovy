@@ -2294,6 +2294,8 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
 
     // Make the writes durable and visible; the commit's timestamp, or a
     // conflict when a later commit changed what this one used.
+    @Live
+    @Consumes
     pub fun commit(): Result<Int, DbError> {
         if done {
             return Err(DbError(DbErrorKind.Closed, "the transaction already ended"))
@@ -2330,6 +2332,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
     pub override fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> = scanEach(low, high, visit)
 
     // Drop the writes.
+    @Consumes
     pub fun rollback() {
         if not done {
             done = true
