@@ -1056,9 +1056,11 @@ impl Walk<'_, '_> {
 
     /// A function value of the type `called` runs here.
     fn value(&mut self, held: &[(AdtId, Recv)], span: Span, called: Ty, what: String) {
-        let may = self.pass.lambdas.iter().find(|(n, t)| {
-            self.pass.shapes.may_be(self.hir(), called, *t, 0) && self.pass.any.contains_key(n)
-        });
+        let may = self
+            .pass
+            .lambdas
+            .iter()
+            .find(|(n, t)| self.pass.shapes.may_be(self.hir(), called, *t, 0) && self.pass.any.contains_key(n));
         if let Some((n, _)) = may {
             let path = self.pass.park_path(*n, false);
             self.park(held, span, what, Some(path));

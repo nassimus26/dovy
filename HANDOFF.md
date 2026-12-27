@@ -113,8 +113,9 @@ Chapter 34 (effects in function types) is built in both compilers.
 lowered one, from what `lower/marks.rs` and `lower/marks.dovy` note of the
 types of function values and of the methods called through a table
 (`Function::marks`, which no backend reads). `dovy check --effects` joins the
-two (`complete_report`). Left: the known gap of the lock proof at the end of
-34.9.
+two (`complete_report`). `handed.rs` and `handed.dovy` give the lock proof of
+11.6 the function values a call hands to a function that calls them. Nothing
+is left of the design.
 GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
 and replay rules; its ninth, which found no design problem left, asked which are
 covered in full. By case number:
