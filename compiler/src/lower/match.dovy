@@ -277,10 +277,67 @@ extend FnLower {
         return payload(v, vt)
     }
 
-    // The target of the weak field `e` reads, or null, not counted: for a
-    // read that comes next, before any code that could let go of it. Only
-    // for an object that no other fiber can reach (chapter 10.12).
+    // The object that `m[key]` reads from a map, or null, not counted: for
+    // a read that comes next. Only for a key whose `hash` and `==` run no
+    // code of the program, which could change the map.
+    fun entry(e: Int): Val? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.items.count != 1 {
+            return null
+        }
+        let def = l.hir.funcs[x.a]
+        if def.name != "Map.get" or l.cx.source(x.a).file != l.preludeFile {
+            return null
+        }
+        let from = body.exprs[x.b].kind
+        let key = x.items[0]
+        if (from != E_LOCAL and from != E_FIELD) or mayWrite(key) {
+            return null
+        }
+        let kt = ty(key)
+        let mt = ty(x.b)
+        let object = l.tys.inner(ty(e)) ?? return null
+        if not l.isClass(object) or (kt != STR and (l.managed(kt) or l.tys.adtOf(kt) >= 0)) {
+            return null
+        }
+        let find = l.mapFind
+        if find < 0 {
+            return null
+        }
+        let mapTy = l.mty(mt) ?? return null
+        let keyTy = l.mty(kt) ?? return null
+        let pair = l.listElem(l.fieldTy(mt, 0)) ?? return null
+        let pairs = l.field(mt, 0) ?? return null
+        let second = l.field(pair, 1) ?? return null
+        let map = mem(expr(x.b), mapTy)
+        let k = arg(expr(key), keyTy)
+        let at = temp(MTy.I64)
+        let callee = Callee.Func(l.funcId(find, substAll(x.tys)))
+        push(Stmt.Call(at, callee, [Operand.Addr(map), k]))
+        let out = temp(MTy.Ptr)
+        assign(out, Rvalue.Use(intOp(0, MTy.Ptr)))
+        let s = l.noSite()
+        let found = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, Num.Int(64, true), Operand.Copy(at), intOp(0, MTy.I64), s))
+        let yes = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(found, yes, join), yes)
+        let place = elemPlace(Operand.Copy(map.field(pairs.offset, MTy.Ptr)), Operand.Copy(at), pair)
+        if place != null {
+            assign(out, Rvalue.Use(Operand.Copy(place.field(second.offset, second.ty))))
+        }
+        termTo(Terminator.Goto(join), join)
+        return Val.Op(Operand.Copy(out))
+    }
+
+    // The object that `e` reads from a weak field or from an entry of a
+    // map, or null, not counted: for a read that comes next, before any
+    // code that could let go of it. The target of a weak field only when no
+    // other fiber can reach it (chapter 10.12).
     internal fun peek(e: Int): Val? {
+        let found = entry(e)
+        if found != null {
+            return found
+        }
         let x = body.exprs[e]
         if x.kind != E_FIELD or not l.isWeak(ty(x.a), x.b) or l.shareable(ty(e)) {
             return null
@@ -296,7 +353,8 @@ extend FnLower {
         let bt = ty(base)
         let rm = l.mty(t)
         let result = if rm != null then temp(rm) else null
-        // One field read through a weak reference, and nothing else.
+        // One field read through a weak reference or an entry of a map, and
+        // nothing else.
         let read = body.exprs[access]
         let direct = read.kind == E_FIELD and body.exprs[read.a].kind == E_LOCAL and body.exprs[read.a].a == tmp
         let one = direct and (l.isWeak(ty(read.a), read.b) or not l.managed(ty(access)))

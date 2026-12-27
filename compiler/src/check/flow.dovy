@@ -391,7 +391,18 @@ extend BodyCk {
         needs: String,
         proved: Bool,
         facts: List<(String, Int)>,
-    ): Int = listedAt(e.start, e.end, name, needs, proved, facts, "")
+        limit: String = "",
+    ): Int = listedAt(
+        e.start,
+        e.end,
+        name,
+        needs,
+        proved,
+        facts,
+        "",
+        if name == "" then "index" else "type",
+        limit,
+    )
 
     // The same of `start..end` of the file, shown as `label` if it is one.
     internal fun listedAt(
@@ -402,6 +413,8 @@ extend BodyCk {
         proved: Bool,
         facts: List<(String, Int)>,
         label: String,
+        kind: String,
+        limit: String,
     ): Int {
         // Code the compiler writes has no line of its own to show.
         let made = ck.cx.source(func).kind == SOURCE_GENERATED or (
@@ -409,7 +422,7 @@ extend BodyCk {
         )
         if isListed() and not made {
             ck.factsListed.add(
-                FactEntry(file, def.name, start, end, name, needs, proved, facts, label),
+                FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit),
             )
             return ck.factsListed.count - 1
         }
@@ -1214,7 +1227,7 @@ class FactFlow(ck: BodyCk) {
         // It fails unless the number fits.
         if not (typeLeast(x.ty).atMost(typeLeast(from)) and typeMost(from).atMost(typeMost(x.ty))) {
             let goal = if v != null then inType(v, x.ty) else null
-            needed(e, goal, "a number that fits the type")
+            needed(e, "conversion", goal, "a number that fits the type")
             learn(goal)
         }
         return v
@@ -1308,7 +1321,7 @@ class FactFlow(ck: BodyCk) {
 
     // The result `v` of the operation `e` fits its type `t`.
     fun fits(e: Int, v: Linear?, t: Type) {
-        needed(e, if v != null then inType(v, t) else null, "a result that fits the type")
+        needed(e, "overflow", if v != null then inType(v, t) else null, "a result that fits the type")
     }
 
     // `v` is a number of the type `t`.
@@ -1321,7 +1334,7 @@ class FactFlow(ck: BodyCk) {
     // `a / b` or `a % b` at `e`: `b` is not 0, and the quotient of the
     // least number by -1 is not asked for.
     fun divides(e: Int, op: Int, a: Linear?, b: Linear?, t: Type) {
-        needed(e, if b != null then divisor(op, a, b, t) else null, "a divisor that is not 0")
+        needed(e, "division", if b != null then divisor(op, a, b, t) else null, "a divisor that is not 0")
     }
 
     fun divisor(op: Int, a: Linear?, b: Linear, t: Type): Form? {
@@ -1417,14 +1430,14 @@ class FactFlow(ck: BodyCk) {
             }
         }
         here(body.exprs[e].start)
-        needed(e, within, "an index of the list")
+        needed(e, "index", within, "an index of the list")
         learn(within)
     }
 
     // What the operation `e` needs so as not to fail, `goal`, or in words
     // where it is not a condition on places: proved, it is not checked
     // (32.10).
-    fun needed(e: Int, goal: Form?, words: String) {
+    fun needed(e: Int, kind: String, goal: Form?, words: String) {
         if trying > 0 {
             return
         }
@@ -1436,7 +1449,8 @@ class FactFlow(ck: BodyCk) {
         if ck.isListed() and not (proof != null and proof.proved and proof.used.isEmpty) {
             let (_, facts) = reasons(goal)
             let needs = if goal == null then words else if proved then shown(goal) else missing(goal, body.exprs[e])
-            lastListed = ck.listed(body.exprs[e], "", needs, proved, facts)
+            let x = body.exprs[e]
+            lastListed = ck.listedAt(x.start, x.end, "", needs, proved, facts, "", kind, limitOf(goal))
         }
         if not proved {
             wait(e, leftOver(goal), lastListed)
@@ -1559,7 +1573,7 @@ class FactFlow(ck: BodyCk) {
         if ck.isListed() {
             let (_, facts) = reasons(goal)
             let cond = ck.program.conds[c]
-            let _ = ck.listed(x, cond.name, cond.text, proved, facts)
+            let _ = ck.listed(x, cond.name, cond.text, proved, facts, limitOf(goal))
         }
         if not proved {
             ck.mayBreak(e, x.a, l, c, true)
@@ -2232,7 +2246,7 @@ class FactFlow(ck: BodyCk) {
     ): Bool {
         if trying == 0 and ck.isListed() {
             let (proved, facts) = reasons(goal)
-            lastListed = ck.listedAt(start, end, "", c.text, proved, facts, label)
+            lastListed = ck.listedAt(start, end, "", c.text, proved, facts, label, if label == "" then "requires" else "ensures", limitOf(goal))
         }
         if goal == null {
             return false
@@ -2381,8 +2395,11 @@ class FactFlow(ck: BodyCk) {
     fun list(ask: Ask, goal: Form?) {
         let (proved, facts) = reasons(goal)
         let c = ck.program.conds[ask.cond]
-        lastListed = ck.listed(body.exprs[ask.target], c.name, c.text, proved, facts)
+        lastListed = ck.listed(body.exprs[ask.target], c.name, c.text, proved, facts, limitOf(goal))
     }
+
+    // The limit that stopped the proof of `goal`, or empty.
+    fun limitOf(goal: Form?): String = if goal == null then "" else st.facts.prove(goal).limit
 
     // Whether `goal` is proved, with the facts of the proof, or those that
     // are known where there is none, and where each was learned.

@@ -160,7 +160,7 @@ extend Checker {
                     }
                 }
                 let facts = at.toList().sorted().map { a -> ("the call", a) }
-                factsListed[o.listed] = e.copy(proved = true, facts = facts)
+                factsListed[o.listed] = e.copy(proved = true, facts = facts, limit = "")
             }
         }
     }
