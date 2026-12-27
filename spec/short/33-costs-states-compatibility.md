@@ -2,7 +2,7 @@
 
 ## Intro
 
-Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. `@NoCopy`, `copy()`, `dovy check --costs` and recorded runs work today; the rest is designed and not built yet.
+Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. `@NoCopy`, `copy()`, `dovy check --costs`, the `check-then-act` warning, `dovy check --compatibility` for signatures, annotations and waiting, and recorded runs work today; the rest is designed and not built yet.
 
 ## 33.1
 
@@ -54,7 +54,7 @@ Testing a shared object and then changing it takes two steps, and another fiber 
 
 {example}
 
-**How to fix it:** do both in one method of the class, hold the lock with `locked(account) { ... }`, or use an operation that does both at once, such as `putIfAbsent` or `pop`.
+**How to fix it:** do both in one method of the class, hold the lock with `locked(account, account) { ... }`, or use an operation that does both at once, such as `putIfAbsent` or `pop`.
 
 ## 33.4
 
@@ -81,13 +81,15 @@ Record a run that fails, then replay it as often as you like, under the debugger
 
 {example}
 
+{example}
+
 Each difference gets one of three verdicts:
 
 - **Compatible:** everything callers did before still works.
 - **Breaking:** a call that was accepted can now be refused. `dovy release` then asks for the matching version.
 - **Not decided:** the tool cannot tell. It counts as breaking unless you name the declaration with `--compatible NAME`.
 
-Only signatures, conditions and contracts are compared. A change of behaviour that no contract states is not seen.
+It compares signatures, the annotations that promise something, and which functions wait or take a lock. It does not see that a function now computes something else.
 
 ## 33.6
 

@@ -13,6 +13,7 @@ use dovy_pkg::manifest::normalize_url;
 use dovy_pkg::registry::{self, Entry, Index};
 use dovy_pkg::version::Version;
 
+use crate::compat::Verdict;
 use crate::project;
 
 fn cache() -> PathBuf {
@@ -275,6 +276,10 @@ pub struct ReleaseArgs {
     /// Release with uncommitted changes in the working tree.
     #[arg(long)]
     pub allow_dirty: bool,
+    /// Take the change of this declaration as compatible, where `dovy check
+    /// --compatibility` could not decide. The tag's message says so.
+    #[arg(long, value_name = "NAME")]
+    pub compatible: Vec<String>,
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -289,23 +294,47 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The `.dovy` files under `src` (relative to the repository) in `tag`,
-/// relative to `src`.
-fn tagged_sources(work: &Path, tag: &str, src: &str) -> Result<Vec<(String, String)>, String> {
-    let list = git(work, &["ls-tree", "-r", "--name-only", tag, "--", src])?;
-    let mut out = Vec::new();
-    for path in list.lines().filter(|p| p.ends_with(".dovy")) {
-        let text = git(work, &["show", &format!("{tag}:{path}")])?;
-        out.push((path[src.len() + 1..].to_string(), text));
-    }
-    Ok(out)
+/// The repository holding the project at `root`, the project's directory in
+/// it, and its name.
+pub fn place(root: &Path) -> Result<(PathBuf, String, String), String> {
+    let (work, _) = dovy_pkg::git::local_repo(root).ok_or("the project is not in a Git repository")?;
+    let dir = package_dir(root, &work);
+    let text = std::fs::read_to_string(root.join("dovy.toml")).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    let doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
+    let name = doc.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()).unwrap_or("package");
+    Ok((work, dir, name.to_string()))
 }
 
-/// The `.dovy` files under `src`, relative to it.
-fn local_sources(src: &Path) -> Result<Vec<(String, String)>, String> {
+/// The tag `given` names: as it is written, or that of a version of the
+/// package at `dir`, `1.4.0` or `v1.4.0`.
+pub fn known_tag(work: &Path, dir: &str, given: &str) -> Result<String, String> {
+    let of_version = Version::parse(given.trim_start_matches('v')).map(|v| tag_of(&v, dir));
+    let known = |t: &String| git(work, &["rev-parse", "--verify", "--quiet", &format!("refs/tags/{t}")]).is_ok();
+    let found = [Some(given.to_string()), of_version].into_iter().flatten().find(known);
+    found.ok_or_else(|| format!("the repository has no tag `{given}`; `git tag` lists those it has"))
+}
+
+/// Writes the repository's files at `tag` under `to/work`, leaving the
+/// repository and its index as they are.
+pub fn extract(work: &Path, tag: &str, to: &Path) -> Result<(), String> {
+    let out = to.join("work");
+    std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let prefix = format!("--prefix={}/", out.display());
+    for args in [&["read-tree", tag][..], &["checkout-index", "--all", "--force", &prefix]] {
+        let run = Command::new("git").args(args).current_dir(work).env("GIT_INDEX_FILE", to.join("index")).output();
+        let run = run.map_err(|e| format!("reading `{tag}` runs git, which could not start: {e}"))?;
+        if !run.status.success() {
+            return Err(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&run.stderr).trim()));
+        }
+    }
+    Ok(())
+}
+
+/// The `.dovy` files under `src`, relative to it, tests left out.
+pub fn local_sources(src: &Path) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for (path, bytes) in dovy_pkg::resolve::read_tree(src).unwrap_or_default() {
-        if path.extension().is_some_and(|x| x == "dovy") {
+        if path.extension().is_some_and(|x| x == "dovy") && !path.to_string_lossy().ends_with("_test.dovy") {
             out.push((path.to_string_lossy().replace('\\', "/"), String::from_utf8_lossy(&bytes).to_string()));
         }
     }
@@ -338,20 +367,35 @@ pub fn release(args: &ReleaseArgs) -> Result<(), String> {
     {
         return Err(format!("{version} is not newer than the last release, {n}"));
     }
-    // The public API against the last release's.
+    // What a version that may not break anything breaks of the last one
+    // (33.5), and what its author says and learns of the rest.
+    let mut said = String::new();
     if let Some((last, last_tag)) = &newest
         && !crate::api::may_break(last, &version)
     {
-        let src = if dir.is_empty() { "src".to_string() } else { format!("{dir}/src") };
-        let old = tagged_sources(&work, last_tag, &src)?;
-        let new = local_sources(&root.join("src"))?;
-        let broken = crate::api::breaking(&crate::api::surface(&old), &crate::api::surface(&new));
+        let (_, _, name) = place(&root)?;
+        let (mut broken, mut undecided) = (String::new(), String::new());
+        for c in crate::compat::compare(&root, &work, &dir, last_tag, &name)? {
+            let shown = format!("\n  {}: {}", c.name, c.what);
+            match c.verdict {
+                Verdict::Breaking => broken += &shown,
+                Verdict::NotDecided if args.compatible.contains(&c.name) => {
+                    said += &format!("\nCompatible, by its author's word: {}: {}", c.name, c.what);
+                }
+                Verdict::NotDecided => undecided += &format!("{shown}\n    {}", c.effect),
+                Verdict::Note => said += &format!("\nNote: {}: {}; {}", c.name, c.what, c.effect),
+                Verdict::Compatible => {}
+            }
+        }
+        let next = crate::api::next_breaking(last);
         if !broken.is_empty() {
-            let next =
-                if last.major == 0 { format!("0.{}.0", last.minor + 1) } else { format!("{}.0.0", last.major + 1) };
             return Err(format!(
-                "{version} would break the public API of {last}, which needs version {next} or later:\n  {}",
-                broken.join("\n  ")
+                "{version} would break the public API of {last}, which needs version {next} or later:{broken}"
+            ));
+        }
+        if !undecided.is_empty() {
+            return Err(format!(
+                "{version} may break the public API of {last}: release {next}, or answer for it with `--compatible NAME`:{undecided}"
             ));
         }
     }
@@ -368,8 +412,9 @@ pub fn release(args: &ReleaseArgs) -> Result<(), String> {
         git(&work, &["add", &rel])?;
         git(&work, &["commit", "-q", "-m", &format!("Release {name} {version}")])?;
     }
-    git(&work, &["tag", "-a", &tag, "-m", &format!("{name} {version}")])?;
-    eprintln!("Tagged {tag}");
+    let message = if said.is_empty() { format!("{name} {version}") } else { format!("{name} {version}\n{said}") };
+    git(&work, &["tag", "-a", &tag, "-m", &message])?;
+    eprintln!("Tagged {tag}{said}");
     if args.push {
         git(&work, &["push", "origin", "HEAD", &format!("refs/tags/{tag}")])?;
         eprintln!("Pushed {tag}. Run `dovy publish` to list it in the registry.");

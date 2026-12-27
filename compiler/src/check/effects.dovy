@@ -828,6 +828,66 @@ internal class LockPass(internal ck: Checker) {
         return out
     }
 
+    // Each function of the project with a body, and after it what it may
+    // do: `fun FILE START`, where START is that of its name, then `parks
+    // PATH`, `as PARAM` and `lock CLASS PATH`; and `order A B HOW` for a
+    // lock taken while another is held. The words are separated by tabs.
+    // `dovy check --compatibility` compares them (33.5).
+    fun summaries(): EffectsReport {
+        var asked: List<Int> = []
+        var f = 0
+        while f < program.funcs.count {
+            let name = program.funcs[f].name
+            if cx.ownFile(fileOf(f)) and ck.bodies[f] != null and not name.contains("<") and not name.contains("\$") and not name.contains("__") and cx.source(f).kind != SOURCE_GENERATED {
+                asked.add(f)
+            }
+            f += 1
+        }
+        let marks = Marks(self)
+        marks.of(asked)
+        // The prelude's own locks are never held while a program's code runs.
+        let told = { a: Int -> cx.adtPkg(a) != cx.preludePkg() }
+        var out = StringBuilder()
+        for g in asked {
+            out.append("fun\t${fileOf(g)}\t${ownerStart(g)}\n")
+            let s = marks.summary(g)
+            if s.0 != null {
+                out.append("parks\t${s.0 ?? ""}\n")
+            }
+            for p in s.1 {
+                out.append("as\t$p\n")
+            }
+            var locks: Map<String, String> = [:]
+            let taken = takes[g]
+            if taken != null {
+                for adt in taken.keys.sorted() {
+                    if told(adt) {
+                        locks[className(adt)] = takePath(g, adt)
+                    }
+                }
+            }
+            let own = lockOf(g)
+            if own >= 0 {
+                locks[className(own)] = "${program.funcs[g].name} holds it"
+            }
+            for name in locks.keys.sorted() {
+                out.append("lock\t$name\t${locks[name] ?? ""}\n")
+            }
+        }
+        var orders: Set<String> = []
+        for e in edges {
+            if cx.ownFile(e.file) and told(e.from) and told(e.to) {
+                orders.add("order\t${className(e.from)}\t${className(e.to)}\t${e.text}\n")
+            }
+        }
+        for o in orders.toList().sorted() {
+            out.append(o)
+        }
+        let report = EffectsReport(true, "")
+        report.summaries = out.build()
+        return report
+    }
+
     // One line for each function of the project that has a mark or takes a
     // function (34.6).
     fun projectEffects(): EffectsReport {
@@ -1159,6 +1219,29 @@ internal class LockPass(internal ck: Checker) {
         return src.tree.starts[if n >= 0 then n else src.node]
     }
 
+    // Where the name of `f` starts, or for what is made for a type, such as
+    // its constructor, that of the type.
+    fun ownerStart(f: Int): Int {
+        let src = cx.source(f)
+        if src.node < 0 {
+            return 0
+        }
+        var n = src.node
+        while n >= 0 {
+            var name = src.tree.child(n, Kind.NAME)
+            if name < 0 {
+                // `lazy let name = ...`
+                let bound = src.tree.child(n, Kind.BIND_PAT)
+                name = if bound < 0 then -1 else src.tree.child(bound, Kind.NAME)
+            }
+            if name >= 0 {
+                return src.tree.starts[name]
+            }
+            n = src.tree.parents[n]
+        }
+        return src.tree.starts[src.node]
+    }
+
     // Report each cycle of the lock-order graph once, with every edge.
     fun cycles() {
         var graph: Map<Int, List<Int>> = [:]
@@ -1458,7 +1541,11 @@ internal class LockPass(internal ck: Checker) {
             f += 1
         }
         if cx.effectsOf != "" {
-            ck.effectsReport = if cx.effectsOf == "*" then projectEffects() else effectsReport(cx.effectsOf)
+            ck.effectsReport = match cx.effectsOf {
+                "*"  -> projectEffects()
+                "="  -> summaries()
+                else -> effectsReport(cx.effectsOf)
+            }
         }
         // `@NoSuspend` (chapter 34): what carries it never parks, through
         // any call it may make.

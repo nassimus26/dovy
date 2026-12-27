@@ -61,6 +61,9 @@ pub struct Unit {
     pub runners: Vec<(String, Vec<String>)>,
     /// `[test.recursive-comparison]` of the manifest (19.3).
     pub compared: String,
+    /// `[test] timeout` and `grace` of the manifest, in nanoseconds (19.12).
+    pub test_timeout: i64,
+    pub test_grace: i64,
     /// `[target.NAME]` of the microcontroller built for (23.8).
     pub board: dovy_pkg::manifest::Board,
     /// `[profile.release] size-budget`, in bytes.
@@ -559,6 +562,8 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             release_deps: false,
             runners: Vec::new(),
             compared: String::new(),
+            test_timeout: dovy_pkg::manifest::TEST_TIMEOUT,
+            test_grace: dovy_pkg::manifest::TEST_GRACE,
             board: Default::default(),
             size_budget: None,
             embed_sbom: false,
@@ -688,6 +693,8 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         release_deps: graph.packages[0].manifest.release_deps,
         runners: graph.packages[0].manifest.runners.clone(),
         compared: graph.packages[0].manifest.compared.clone(),
+        test_timeout: graph.packages[0].manifest.test_timeout,
+        test_grace: graph.packages[0].manifest.test_grace,
         board,
         size_budget: graph.packages[0].manifest.size_budget,
         embed_sbom: graph.packages[0].manifest.embed_sbom,

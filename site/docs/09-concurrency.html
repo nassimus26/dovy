@@ -514,6 +514,8 @@ a task of a scope failed: disk full</div></div>
 </details>
 <h2 id="cancellation-timeouts-and-races">Cancellation, timeouts and races</h2>
 <p>Cancellation is cooperative and automatic. A cancelled fiber stops at its next cancellation point: a <code>sleep</code>, an <code>await</code>, a channel operation, a <code>select</code>, a <code>waitUntil</code>, or <code>checkCancelled()</code> in a long computation. It unwinds like a failure, so <code>use</code> blocks close their resources. Cancelling a scope cancels its tasks, and theirs, down the tree, and waits for them.</p>
+<p>A loop that meets none of these points cannot be cancelled. The compiler warns about one inside a <code>timeout</code>, a task or a test (<code>unresponsive-cancellation</code>), and <code>checkCancelled()</code> in the loop is the fix.</p>
+<details class="deep"><summary>Read more</summary>
 <p><code>timeout(limit) { }</code> runs a block and gives <code>null</code> if the time ran out:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun slow(label: String, steps: Int): String {
     for i in 1..steps {
@@ -534,8 +536,10 @@ fun main() {
 quick finished
 long timed out
 child cancelled</div></div>
-<p><code>race(a, b)</code> and <code>raceAll(list)</code> run their bodies at once and give the first result; the others are cancelled. A body that fails does not win, and the race fails only if every body fails. It is how to ask two replicas and take the faster answer, as in the scope example above.</p>
+<p><code>race(a, b)</code> and <code>raceAll(list)</code> run their bodies at once and give the first result; the others are cancelled. A body that fails does not win, and the race fails only if every body fails.</p>
+<p>It is how to ask two replicas and take the faster answer, as in the scope example above.</p>
 <p>Waiting for an object's lock is not a cancellation point: the wait is short, and the lock is always released by the method that holds it.</p>
+</details>
 <h2 id="parallel-work-on-every-core">Parallel work on every core</h2>
 <p><code>parMap</code> maps a list on fibers and keeps the order of the results. Without a limit it starts one fiber per element; <code>parMap(limit = n)</code> runs at most <code>n</code> at once, which is a worker pool in one line.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun countPrimes(from: Int, to: Int): Int {
@@ -624,11 +628,14 @@ fun main() {
 epsilon!</div></div>
 <p>How the lock behaves:</p>
 <ul>
+<li><strong>Each call is atomic, two calls are not.</strong> In <code>if account.balance &gt;= n { account.withdraw(n) }</code>, another fiber can withdraw between the test and the action.<details class="more"><summary>Read more</summary>
+<p>The compiler warns (<code>check-then-act</code>): write one method that tests and acts, such as <code>withdrawIfCovered(n): Bool</code>, or hold the lock over both with <code>locked(account, account) { ... }</code>.</p>
+</details></li>
 <li><strong>Immutable fields need no lock.</strong> A method that reads no <code>var</code> field takes none, and a <code>shared class</code> with no <code>var</code> field has no lock at all: the cheapest way to share read-only data.</li>
-<li><strong>The lock belongs to the fiber.</strong> It is re-entrant for the fiber that holds it, a fiber waiting for it parks (it does not hold a thread), and a failure inside a method releases it.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
+<li><strong>The lock belongs to the fiber.</strong> It is re-entrant for the fiber that holds it, a fiber waiting for it parks (it does not hold a thread), and a failure inside a method releases it.</li>
 <li><strong>Fields outside methods.</strong> Reading or writing a <code>var</code> field from outside holds the lock for that one access, and <code>counter.n += 1</code> holds it for the whole read-modify-write.</li>
 <li><strong>Each call is atomic, a sequence of calls is not.</strong> <code>if c.value &lt; 10 { c.increment() }</code> can exceed 10 when two fibers run it. Write one method that checks and acts.</li>
 </ul>

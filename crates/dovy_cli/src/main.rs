@@ -15,6 +15,7 @@ mod cbuild;
 mod changed;
 mod cimport;
 mod clib;
+mod compat;
 mod config;
 mod confine;
 mod coverage;
@@ -66,6 +67,7 @@ mod svd;
 mod targets;
 mod task;
 mod test;
+mod testrun;
 mod timings;
 mod toolchain;
 mod toolchains;
@@ -214,6 +216,14 @@ enum Command {
         /// and where their types would come from (chapter 15.3).
         #[arg(long)]
         python_types: bool,
+        /// Compare the public API with an earlier version, given by its tag
+        /// or its number, and say of each difference whether it breaks who
+        /// uses the package (chapter 33.5).
+        #[arg(long, value_name = "TAG", conflicts_with_all = ["group", "package", "watch", "json", "effects", "costs"])]
+        compatibility: Option<String>,
+        /// What `--compatibility` compares of the bodies.
+        #[arg(long, hide = true)]
+        summaries: bool,
         /// Print every problem as JSON, with its fixes and their class
         /// (`proven` or `compiles`) and the problem it shares a cause with.
         #[arg(long)]
@@ -784,6 +794,8 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
+        Command::Check { path, compatibility: Some(tag), .. } => done(compat::check(path.as_deref(), &tag)),
+        Command::Check { path, summaries: true, .. } => summaries(path.as_deref()),
         Command::Check {
             path,
             group,
@@ -798,6 +810,7 @@ fn command(cli: Cli) -> ExitCode {
             counts,
             python_types,
             json,
+            ..
         } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
             check(
@@ -1943,6 +1956,15 @@ fn cache_dir(unit: &project::Unit) -> PathBuf {
         Some(ws.join(unit.out_dir.strip_prefix(root).ok()?))
     });
     shared.unwrap_or_else(|| unit.out_dir.clone())
+}
+
+/// `dovy check --summaries`: what `--compatibility` compares of the bodies.
+fn summaries(path: Option<&Path>) -> Result<ExitCode, Failure> {
+    dovy_hir::effects::request_report(dovy_hir::effects::SUMMARIES);
+    let (unit, _) = frontend(path, &std::env::temp_dir())?;
+    let text = dovy_hir::effects::take_report().unwrap_or_default();
+    print!("{}", compat::with_paths(&text, &unit));
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `dovy check`: one project or file, or the selected members of a

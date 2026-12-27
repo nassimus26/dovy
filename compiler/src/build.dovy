@@ -41,7 +41,7 @@ import lower.{checkUnitProgram, Checked, LiveCell}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
 import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperList, routeList, annotationList, Quoted, Switch}
 import syntax
-import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
+import driver.{compatibilityReport, summariesWithPaths, render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
 import syntax.Tree
 import mir.{countsReport, cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
@@ -1456,7 +1456,13 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     // `--effects NAME`: what the lock proofs found, when they ran.
     let effects = checked.checker?.effectsReport?.text()
     if effects != null {
-        let _ = fs.stdout().write(effects)
+        var paths: List<String> = []
+        if asked.effectsOf == "=" {
+            for f in unit.files {
+                paths.add(f.path)
+            }
+        }
+        let _ = fs.stdout().write(if asked.effectsOf == "=" then summariesWithPaths(effects, unit.root, paths) else effects)
     }
     // The warnings shown are kept with the cache's record of the build,
     // to be shown again when it is linked again unchanged.
@@ -1648,10 +1654,31 @@ internal fun checkCommand(args: List<String>): Int {
     var asked = Reports()
     var watching = false
     var types = false
+    // `--compatibility TAG` (33.5).
+    var compatibility = ""
     var pathAt = 1
     var i = 1
     while i < args.count {
         let a = args[i]
+        if a == "--summaries" {
+            asked.effectsOf = "="
+            i += 1
+            continue
+        }
+        if a == "--compatibility" or a.startsWith("--compatibility=") {
+            if a.contains("=") {
+                compatibility = a.__slice(16, a.byteCount)
+            } else if i + 1 < args.count {
+                i += 1
+                compatibility = args[i]
+            }
+            if compatibility == "" {
+                printError("error: usage: dovyc check [PATH] --compatibility TAG")
+                return 2
+            }
+            i += 1
+            continue
+        }
         if a == "--python-types" {
             types = true
             i += 1
@@ -1718,6 +1745,23 @@ internal fun checkCommand(args: List<String>): Int {
             pathAt = build.count - 1
         }
         i += 1
+    }
+    if compatibility != "" {
+        let path = if named then build[pathAt] else "."
+        build.removeAt(0)
+        if named {
+            build.removeAt(pathAt - 1)
+        }
+        match compatibilityReport(path, compatibility, build) {
+            Ok(text) -> {
+                let _ = fs.stdout().write(text)
+                return 0
+            }
+            Err(e)   -> {
+                printError("error: $e")
+                return 1
+            }
+        }
     }
     if not named {
         build.insert(1, ".")

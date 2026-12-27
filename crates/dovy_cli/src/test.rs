@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use dovy_hir::testing::{TestDecl, TestView, test_fn_name, tests_kept};
 
-use crate::{Failure, project};
+use crate::{Failure, project, testrun};
 
 #[derive(clap::Args)]
 pub struct TestArgs {
@@ -170,7 +170,7 @@ pub enum Format {
 }
 
 /// A marker the runner starts its result lines with.
-const MARK: char = '\u{1}';
+pub(crate) const MARK: char = '\u{1}';
 
 pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
     if let Some(name) = &args.target {
@@ -492,11 +492,22 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let snapshots = unit.files.iter().any(|f| f.text.contains("assertSnapshot") || f.text.contains("assertExpands"));
     let places: Vec<(String, String)> =
         unit.files.iter().filter(|_| snapshots).map(|f| place(&f.path, &root)).collect();
+    let timeout = unit.test_timeout;
     let mut view_unit = unit.clone();
     view_unit.files.push(project::File {
         display: "<test runner>".into(),
         path: root.join("<test runner>"),
-        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench, &places, &unit.compared),
+        text: runner(
+            &tests,
+            &to_run,
+            jobs,
+            args.fail_fast,
+            &schedules(args),
+            args.bench,
+            &places,
+            &unit.compared,
+            timeout,
+        ),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
         generated: true,
         script: false,
@@ -544,65 +555,71 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let tree = (args.format == Format::Teamcity).then(|| Tree::start(&unit, &tests, &to_run, &ignored));
     let started = std::time::Instant::now();
     let keys_file = out_dir.join("coverage.keys");
-    let _ = std::fs::remove_file(&keys_file);
-    let mut command = match through.split_first() {
-        Some((program, arguments)) => {
-            let mut c = std::process::Command::new(program);
-            c.args(arguments).arg(&exe);
-            c
-        }
-        None => std::process::Command::new(&exe),
-    };
-    if coverage {
-        command.env("DOVY_COVERAGE_OUT", &keys_file);
-    }
-    if args.update_goldens {
-        command.env("DOVY_UPDATE_GOLDENS", "1");
-    }
-    if args.update_snapshots {
-        command.env("DOVY_UPDATE_SNAPSHOTS", "1");
-    }
-    let mut child = command
-        .current_dir(&root)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
-        .spawn()
-        .map_err(|e| match through.first() {
-            Some(program) => format!("cannot run {program}, which runs the tests built for another target: {e}"),
-            None => format!("cannot run {}: {e}", exe.display()),
-        })?;
-    // Read the results as the tests end, so a test tree fills in live.
-    let mut stdout = String::new();
-    {
-        use std::io::BufRead as _;
-        let pipe = child.stdout.take().expect("piped stdout");
-        let mut reader = std::io::BufReader::new(pipe);
-        let mut line = Vec::new();
-        let mut pending = String::new();
-        while reader.read_until(b'\n', &mut line).map_err(|e| format!("cannot read the test runner: {e}"))? > 0 {
-            let text = String::from_utf8_lossy(&line).into_owned();
-            line.clear();
-            stdout.push_str(&text);
-            let Some(tree) = &tree else { continue };
-            let bare = text.trim_end_matches(['\n', '\r']);
-            if bare.starts_with(MARK) || !pending.is_empty() {
-                pending.push_str(&text);
-                let done = bare.starts_with(&format!("{MARK}pass ")) || bare == format!("{MARK}end");
-                if done {
-                    for r in read_results(&pending) {
-                        tree.result(&unit, &tests, &r);
-                    }
-                    pending.clear();
-                }
-            } else {
-                tree.output(&text);
+    // What a process covered, the first of the run and those after it.
+    let keys_of =
+        |turn: usize| if turn == 0 { keys_file.clone() } else { keys_file.with_extension(format!("keys{turn}")) };
+    let mut start = |turn: usize, done: &[usize]| {
+        let _ = std::fs::remove_file(keys_of(turn));
+        let mut command = match through.split_first() {
+            Some((program, arguments)) => {
+                let mut c = std::process::Command::new(program);
+                c.args(arguments).arg(&exe);
+                c
             }
+            None => std::process::Command::new(&exe),
+        };
+        if coverage {
+            command.env("DOVY_COVERAGE_OUT", keys_of(turn));
         }
-    }
-    let status = child.wait().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-    let output = std::process::Output { status, stdout: Vec::new(), stderr: Vec::new() };
+        if args.update_goldens {
+            command.env("DOVY_UPDATE_GOLDENS", "1");
+        }
+        if args.update_snapshots {
+            command.env("DOVY_UPDATE_SNAPSHOTS", "1");
+        }
+        command.env(testrun::DONE, done.iter().map(usize::to_string).collect::<Vec<_>>().join(" "));
+        command
+            .current_dir(&root)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .map_err(|e| match through.first() {
+                Some(program) => format!("cannot run {program}, which runs the tests built for another target: {e}"),
+                None => format!("cannot run {}: {e}", exe.display()),
+            })
+    };
+    // Read the results as the tests end, so a test tree fills in live.
+    let mut pending = String::new();
+    let mut line = |text: &str| {
+        let Some(tree) = &tree else { return };
+        let bare = text.trim_end_matches(['\n', '\r']);
+        if pending.is_empty() && bare.starts_with(&format!("{MARK}begin ")) {
+            return;
+        }
+        if bare.starts_with(MARK) || !pending.is_empty() {
+            pending.push_str(text);
+            let done = bare.starts_with(&format!("{MARK}pass ")) || bare == format!("{MARK}end");
+            if done {
+                for r in read_results(&pending) {
+                    tree.result(&unit, &tests, &r);
+                }
+                pending.clear();
+            }
+        } else {
+            tree.output(text);
+        }
+    };
+    let nanos = |n: i64| std::time::Duration::from_nanos(n.max(0) as u64);
+    let watch = testrun::Watch {
+        limit: &|k| tests.get(k).map_or(std::time::Duration::MAX, |t| nanos(t.timeout_nanos.unwrap_or(timeout))),
+        grace: nanos(unit.test_grace),
+        direct: through.is_empty(),
+        again: !args.fail_fast,
+    };
+    let watched = testrun::run(&to_run, &watch, &mut start, &mut line)?;
+    let stdout = &watched.stdout;
     let elapsed = started.elapsed();
-    let results = read_results(&stdout);
+    let results = read_results(stdout);
     if let Some(tree) = &tree {
         tree.finish(&unit, &tests, &to_run, &results);
     }
@@ -621,10 +638,11 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     // A runner that ends well without running every test did not run
     // them: another target's runner program that is not one, for example.
     let unfinished = !not_run.is_empty() && (failed.is_empty() || !args.fail_fast);
-    let crashed =
-        !output.status.success() && !args.fail_fast || (!output.status.success() && failed.is_empty()) || unfinished;
+    // A process ended for a test that did not stop is that test's failure.
+    let well = watched.status.is_none_or(|s| s.success());
+    let crashed = !well && !args.fail_fast || (!well && failed.is_empty()) || unfinished;
 
-    let other = test_output(&stdout);
+    let other = test_output(stdout);
     for r in &failed {
         let t = &tests[r.k];
         let file = &unit.files[t.file].display;
@@ -648,11 +666,12 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     }
     if crashed && !not_run.is_empty() {
         let names: Vec<String> = not_run.iter().map(|k| format!("\"{}\"", tests[*k].name)).collect();
-        eprintln!("\nthe test runner stopped ({}) before finishing: {}", output.status, names.join(", "));
+        let how = watched.status.map_or("it was ended".to_string(), |s| s.to_string());
+        eprintln!("\nthe test runner stopped ({how}) before finishing: {}", names.join(", "));
     }
     let mut checked = true;
     if args.bench {
-        let (tables, results) = bench_table(&stdout, &tests, &unit);
+        let (tables, results) = bench_table(stdout, &tests, &unit);
         let (changes, passes) = args.against.finish(&root, before.as_deref(), &results)?;
         print!("{tables}{changes}");
         checked = passes;
@@ -677,7 +696,8 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let _ = std::fs::write(out_dir.join("junit.xml"), xml);
     let mut ok = verdict == "ok" && checked;
     if coverage {
-        let keys = std::fs::read_to_string(&keys_file).unwrap_or_default();
+        let keys: String =
+            (0..watched.turns).map(|t| std::fs::read_to_string(keys_of(t)).unwrap_or_default()).collect();
         let mut seen = vec![std::collections::HashSet::new(); own.len()];
         for (file, line) in crate::coverage::read_keys(&keys) {
             if let Some(Some(i)) = measured.get(file as usize) {
@@ -873,6 +893,7 @@ fn runner(
     bench: bool,
     places: &[(String, String)],
     compared: &str,
+    timeout: i64,
 ) -> String {
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
     let mut s = String::from(if bench { "import perf\n\n" } else { "" });
@@ -888,10 +909,20 @@ fn runner(
     return text
 }
 
+// The tests that an earlier process of this run has the results of.
+lazy let __done: List<String> = (__envVar("DOVY_TEST_DONE") ?? "").split(" ")
+
 fun __run(k: Int, limit: Int, body: () -> String): Bool {
+    if __done.contains("$k") {
+        return true
+    }
+    if __watched {
+        print("\u{1}begin $k")
+    }
     let start = nowNanos()
     let caught = catchFailure { __withTestFakes { timeout(Duration(limit)) { body() } } }
-    let ms = (nowNanos() - start) / 1000000
+    let nanos = nowNanos() - start
+    let ms = nanos / 1000000
     var text = ""
     match caught {
         Ok(r) -> {
@@ -900,6 +931,10 @@ fun __run(k: Int, limit: Int, body: () -> String): Bool {
         Err(f) -> {
             text = "failure: ${f.message}\n${f.trace}"
         }
+    }
+    // Past its limit a test has failed, even one that then ended well.
+    if text == "" and nanos >= limit and __watched {
+        text = "timed out after ${limit / 1000000} ms: it ended after $ms ms"
     }
     if text == "" {
         print("\u{1}pass $k $ms")
@@ -928,6 +963,8 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
 }
 "#,
     );
+    // Benchmarks take the time they take: only tests are watched.
+    writeln!(s, "\nconst __watched: Bool = {}", !bench).unwrap();
     for k in to_run {
         let f = test_fn_name(*k);
         let call = if tests[*k].softly { format!("__softTest {{ {f}() }}") } else { format!("{f}()") };
@@ -958,7 +995,7 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
             s.push_str("    if not ok {\n        return\n    }\n");
         }
         for k in wave {
-            let limit = tests[*k].timeout();
+            let limit = tests[*k].timeout_nanos.unwrap_or(timeout);
             if bench {
                 writeln!(s, "    print(\"\\u{{1}}bench {k}\")").unwrap();
             }
@@ -1016,7 +1053,9 @@ fn read_results(stdout: &str) -> Vec<Outcome> {
         }
         out.push(Outcome { k, passed: *kind == "pass", ms, message });
     }
+    // The first result of a test is its result.
     out.sort_by_key(|o| o.k);
+    out.dedup_by_key(|o| o.k);
     out
 }
 

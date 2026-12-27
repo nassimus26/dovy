@@ -9,7 +9,7 @@
 // inside it, and disproved when the two do not meet. It follows
 // crates/dovy_hir/src/conds.rs of the compiler written in Rust.
 
-import syntax.{Tree, Kind}
+import syntax.{Tree, Kind, parse}
 import types.{Type, TypeKind, intBits, intSigned}
 
 // The ends of a set that has none: every number a condition names lies
@@ -353,3 +353,21 @@ pub class CondReader(pub tree: Tree) {
 // `text` on one line.
 pub fun oneLine(text: String): String =
     text.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ").filter { p -> p != "" }.join(" ")
+
+// What a condition given as text describes: whether it speaks of
+// `it.count`, and its numbers. Null when this stage does not read it.
+pub fun writtenCond(text: String): (Bool, NumSet)? {
+    let tree = parse("type T = Int where $text\n")
+    for n in 0..<tree.kinds.count {
+        if tree.kinds[n] == Kind.WHERE_CLAUSE {
+            let first = tree.firstNode(n)
+            if first < 0 {
+                return null
+            }
+            let reader = CondReader(tree)
+            let set = reader.read(first)
+            return if reader.failed >= 0 then null else (reader.subject == 1, set)
+        }
+    }
+    return null
+}

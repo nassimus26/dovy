@@ -151,6 +151,7 @@ too late
 - `timeout(2s) { ... }` stops the work after a delay, and `task.cancel()` stops one task.
 - A task stops at its next wait, not in the middle of a computation, and its `use` blocks close.
 - Cancelling a task cancels those it started, and waits for them.
+- A loop that never waits cannot be stopped: the compiler warns, and `checkCancelled()` in it is the fix.
 
 ## 11.5
 

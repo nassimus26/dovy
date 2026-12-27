@@ -378,6 +378,11 @@ test "rebuilds the shared index" { ... }
 test "VAT on books" {
     assert false
 }</code></pre></div>
+<p>A test past its limit is asked to stop, and has failed even if it then ends well.</p>
+<p>One that never looks up, such as <code>while true { }</code>, cannot be asked: after 10 more seconds <code>dovy test</code> prints the stack of every fiber, ends the process and runs the tests that were interrupted beside it again in a new one. Both times can be set for the project:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[test]
+timeout = "30s"      # for a test with no @Timeout
+grace = "5s"         # what a test past its limit has to stop in</code></pre></div>
 <p><code>--changed</code> asks Git which files have uncommitted changes, new files included, and runs the tests of the packages that can see them: a test runs when a changed file is in its package, or in a package its package imports, directly or through others.</p>
 <p>A change to anything else in the project, such as <code>dovy.toml</code> or a data file, runs every test; Markdown files and <code>target/</code> are left out. It needs the project to be in a Git repository.</p>
 <p><code>--watch</code> keeps the tests beside the work. It runs them, waits, and runs them again whenever a source file, <code>dovy.toml</code> or a file under <code>config/</code> or <code>migrations/</code> changes, with the options it was given:</p>

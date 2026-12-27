@@ -259,6 +259,7 @@ hello, Dana</code></pre></div>
 <p>First published: <code>ui</code>, <code>postgres</code>, <code>mysql</code>, <code>sqlite</code>, <code>mongo</code>, <code>migrate</code>, <code>kafka</code>, <code>xgboost</code>, <code>lightgbm</code>, <code>onnxruntime</code>, <code>keystore_java</code>; then <code>dovy3d</code>, <code>jobs</code>, and the windows of Dovy-UI, <code>uishellmac</code>, <code>uishellwindows</code> and <code>uishelllinux</code> (<a href="../dovy-ui/getting-started.html">Getting started</a>).</p>
 <p>Dovy 0.4.0 and later read it by default; with 0.3.0, set <code>DOVY_REGISTRY=https://github.com/nassimus26/dovy-index</code>.</p>
 </details>
+<p>Before a release, <code>dovy check --compatibility 1.4.0</code> compares the package with that version and says what breaks the programs that use it: a function removed or with another signature, one that newly waits or takes a lock. A breaking change needs a new major version, and <code>dovy release</code> refuses it in any other (<a href="../spec/33-costs-states-compatibility.html#335-compatibility-checked-by-the-compiler">spec 33.5</a>).</p>
 <p>To publish a package: <code>dovy release 1.0.0 --push</code> tags and pushes the version, then <code>dovy publish</code> checks the tag and opens the pull request that adds its entry to the index (<a href="../spec/12-modules-and-packages.html#the-registry">spec 12.4</a>).</p>
 <h2 id="release-and-operations">Release and operations</h2>
 <div class="table"><table>

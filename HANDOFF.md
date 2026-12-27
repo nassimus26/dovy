@@ -96,7 +96,9 @@ fail or park). The decision log has one row for each. Further changes to the cha
 implementation problems, counterexamples or measured costs.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
-only `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
+`check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility` but for
+contracts (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
+`dovy check --summaries` prints), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
 and recorded runs (33.4) are built, and its 24
 cases are the conformance programs to write as the rest is.
@@ -122,14 +124,14 @@ covered in full. By case number:
   recorded once and last) and 15 (a wrong key): `tests/recorded_order.rs`. 13 (a
   change that comes before its turn is held back before it is made) and 14 (a
   replay in which no fiber can go on): `tests/recorded_turns.rs`.
+  5 (a test that ends in its grace period stays failed), 6 (two tests past their
+  own limits both stay failed) and 7 (a neighbour stopped before its limit runs
+  again): `selfhost_test`'s `tests_that_never_stop_are_ended_from_outside`, in both
+  test commands. 8 and 9 (`unresponsive-cancellation`: a `break` before the check
+  gives no warning, a `continue` past it does): `tests/warnings/unresponsive_cancellation.dovy`,
+  whose lines ending in `// warned` `tests/lints.rs` checks, with those of `check_then_act.dovy`.
 - **In part.** 12 compares the whole message, which does not name the fibers yet.
-- **No test yet**, owed with the designs they test: 5 (a test that ends in its
-  grace period stays failed), 6 (two tests past their own limits both stay failed), 7 (a
-  neighbour stopped before its limit runs again), 8 and 9 (the lint
-  `unresponsive-cancellation`: a `break` before the check gives no warning, a
-  `continue` past it does).
 
-5 to 9 are with the lane of the lints and the test runner.
 The first stage of chapter 32 is on `main` in both compilers, and of the second the
 facts along a body, the tests of a value and `dovy check --facts`
 (`run/type_condition*`, `errors/type_condition*`, `tests/facts`). The proofs are in
