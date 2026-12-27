@@ -2547,7 +2547,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::IsNull { value, negated } => {
                 let vt = self.ty(*value);
-                let v = self.expr(*value);
+                let v = match self.peek(*value) {
+                    Some(v) => v,
+                    None => self.expr(*value),
+                };
                 if vt == Ty::Null {
                     return Val::Op(self.int(i64::from(!*negated), MTy::I8));
                 }
@@ -3718,10 +3721,34 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.own(v, ty)
     }
 
+    /// The target of the weak field `e` reads, or null, not counted: for a
+    /// read that comes next, before any code that could let go of it. Only
+    /// for an object that no other fiber can reach (chapter 10.12).
+    fn peek(&mut self, e: ExprId) -> Option<Val> {
+        let ExprKind::Field { base, index } = self.body.expr(e).kind else { return None };
+        let of = self.ty(base);
+        let ty = self.ty(e);
+        if !self.l.is_weak(of, index) || self.l.hir.shareable_with(&mut self.l.tys, ty) {
+            return None;
+        }
+        let p = self.place(e)?;
+        let out = self.temp(MTy::Ptr);
+        let callee = Callee::Runtime(RuntimeFn::WeakPeek);
+        self.push(Stmt::Call { dest: Some(out), callee, args: vec![Operand::Copy(p)] });
+        Some(Val::Op(Operand::Copy(out)))
+    }
+
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
         let bt = self.ty(base);
         let result = self.l.mty(ty).map(|t| self.temp(t));
-        let v = self.subject(base, access);
+        // One field read through a weak reference, and nothing else.
+        let one = matches!(self.body.expr(access).kind, ExprKind::Field { base: b, index }
+            if matches!(self.body.expr(b).kind, ExprKind::Local(l) if l == tmp)
+                && (self.l.is_weak(self.ty(b), index) || !self.l.managed(self.ty(access))));
+        let v = match if one { self.peek(base) } else { None } {
+            Some(v) => v,
+            None => self.subject(base, access),
+        };
         let some = self.some_flag(v, bt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);

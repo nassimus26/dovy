@@ -1131,6 +1131,10 @@ pub enum RuntimeFn {
     WeakRetain,
     WeakRelease,
     WeakLoad,
+    /// `(block) -> block`: the target of a weak reference, or null when it
+    /// is gone, looked at without a reference of its own: for a read that
+    /// nothing can come before, of an object no other fiber can reach.
+    WeakPeek,
     /// `(block) -> Int`: the address that names an object, in a program
     /// built for a recorded run, where a replay gives the recorded one.
     Identity,
@@ -1433,6 +1437,7 @@ impl RuntimeFn {
             RuntimeFn::WeakRetain => "dovy_rt_weak_retain",
             RuntimeFn::WeakRelease => "dovy_rt_weak_release",
             RuntimeFn::WeakLoad => "dovy_rt_weak_load",
+            RuntimeFn::WeakPeek => "dovy_rt_weak_peek",
             RuntimeFn::Identity => "dovy_rt_identity",
             RuntimeFn::FiberStart => "dovy_rt_fiber_start",
             RuntimeFn::TaskWait => "dovy_rt_task_wait",
@@ -1579,7 +1584,7 @@ impl RuntimeFn {
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
             RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr, I64], None),
-            RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
+            RuntimeFn::WeakLoad | RuntimeFn::WeakPeek => (&[Ptr], Some(Ptr)),
             RuntimeFn::Identity => (&[Ptr], Some(I64)),
             RuntimeFn::FiberStart => (&[Ptr, Ptr, Ptr], Some(Ptr)),
             RuntimeFn::TaskWait => (&[Ptr, Ptr], None),

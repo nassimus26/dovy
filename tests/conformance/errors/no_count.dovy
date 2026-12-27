@@ -58,11 +58,13 @@ fun main() {
 
 class Node(pub let v: Int) {
     pub weak var up: Node? = null
+
+    pub fun twice(): Int = v * 2
 }
 
-// A weak reference is read as a counted one, which keeps its object.
+// A method called on it could let go of the object: counted meanwhile.
 @NoCount
-fun parent(n: Node): Int = n.up?.v ?? 0
+fun parent(n: Node): Int = n.up?.twice() ?? 0
 
 fun made(v: Int): Result<Node, String> = if v > 0 then Ok(Node(v)) else Err("none")
 
