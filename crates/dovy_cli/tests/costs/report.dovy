@@ -153,3 +153,31 @@ fun spots() {
     print(s.show())
     print([s])
 }
+
+type Port = Int where it in 1..65535
+
+fun halved(n: Int): Int requires n >= 0 ensures result >= 0 = n / 2
+
+fun checks(xs: List<Int>, i: Int, f: Float): Port {
+    var n = xs[i] + xs[i]
+    n += 1
+    n = halved(n) / i
+    let small = u8(n)
+    let whole = Int(f)
+    let wide = Int(small)
+    let turned = (n << i) + (n << 3)
+    let raised = n ** 2 + n ** i
+    for k in 0..<xs.count {
+        n -= -xs[k]
+    }
+    require(n > 3, "too small: $n")
+    print("$whole $wide $turned $raised")
+    return n - 1
+}
+
+fun asked(n: Int): Result<Int> = Ok(n)
+
+fun early(n: Int): Result<Int> ensures n >= 0 {
+    let a = asked(n)?
+    return Ok(a)
+}

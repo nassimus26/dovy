@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const ASKED: [&[&str]; 17] = [
+const ASKED: [&[&str]; 20] = [
     &["append"],
     &["all"],
     &["total"],
@@ -22,6 +22,9 @@ const ASKED: [&[&str]; 17] = [
     &["keyed"],
     &["spots"],
     &["Spot.show"],
+    &["halved"],
+    &["checks"],
+    &["early"],
     &["nope"],
     &["append", "--counts"],
     &["trims", "--counts"],

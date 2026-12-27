@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, `@Live` with the lint `maybe-finished` (33.2), the lint `check-then-act` (33.3) and `dovy check --compatibility` (33.5), all built in both, and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers, `@Live` with the lint `maybe-finished` (33.2), the lint `check-then-act` (33.3) and `dovy check --compatibility` (33.5), all built in both, and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
 
 | Section | What it adds | Kind |
 |---|---|---|
@@ -90,7 +90,25 @@ append (store.dovy:12)
 - **Calls are not expanded**: a line that calls a function says `see NAME`, when something it does, or something it calls, is a cost; a call that costs nothing is not listed. What the compiler writes for a type, such as its `show()`, is called by the lines that use it, and costs at the line of the type. `--costs --deep NAME` adds, under each call, the lines of the callee, through the call graph: a call through `any Trait` lists each implementation, and a call the build cannot see says `unknown`. A call to a function that is being expanded higher on the same path says `recursive` and is not expanded again; a function already expanded on another path (the bottom of a diamond) says `see NAME, above`. The functions of the prelude (`List.map`) are not expanded: `--costs List.map` asks for one. A name that both the program and the standard library have means the program's.
 - **Totals count places in the code, not runs.** The total is the number of lines of each kind, `always` and `if`, outside loops, in the function's text, and names the loops that hold the others. Lines in the two branches of one `if` are both counted. It is not what a run pays: nothing is multiplied by the turns of a loop, and recursion gets no number.
 - **`--costs --counts NAME`** adds what this compiler leaves of the two informative kinds, once it has lent and moved what it can ([10.15](10-memory.md#1015-nocount-no-reference-counting-proved)): under the report of each function asked for, the lines that count a reference, with its name, those that let one go, and those that copy a value of more than 64 bytes. A generic function has one list for each way its instances differ. What only a failure runs is left out, and so is the code of a lambda, which is a function of its own. Whether a count is atomic is known only when the program runs: it is for an object that several fibers hold.
-- **Not listed yet:** checks, until the proofs of chapter 32 say which remain. A report never says that a function has no checks.
+- **Checks.** A line lists what is tested when it runs and written nowhere: that an index is in the list, that the result of an operation on integers fits its type, that a divisor is not 0, that a shift is less than the bits of its type, that a number fits the type it is converted to, and that a value meets the condition of its type or of a `requires` or an `ensures`. A check that is proved is not listed ([32.10](32-facts.md#3210-using-proofs) says which proofs remove the check from the program). `dovy check --facts NAME` gives the proof, or what is missing for one.
+
+  ```kotlin dovy
+  fun nth(xs: List<Int>, i: Int): Int {
+      if i < 0 or i >= xs.count {
+          return 0
+      }
+      return xs[i] + 1
+  }
+  ```
+
+  ```text
+  $ dovy check --costs nth
+  nth (store.dovy:20)
+    24  return xs[i] + 1  check always: that the result fits `Int`
+    total: 1 check always; nothing in a loop
+  ```
+
+  The index is proved, and the addition is not. A `require` or an `assert` of the program is in its text, so it is not listed, and neither is its message, which is made only when it fails. A check of an `ensures` where a `?` ends the function is made `if` it does. What a function of the standard library tests of its arguments, such as the position given to `removeAt`, belongs to that function and is not repeated at the call. In a generic function, an operation on a type parameter is not listed, since whether it is checked depends on the type.
 - The report is produced from the checked program before any backend runs. What a backend removes afterwards is the business of `--explain`, and `--costs` never claims it.
 
 ### `@NoCopy`

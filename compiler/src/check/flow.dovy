@@ -206,6 +206,7 @@ extend BodyCk {
     // Settles every value of the body that must meet a condition.
     internal fun settleAsks() {
         self.unpledged()
+        moves = []
         let turns = self.changesInPlace()
         let settled =
             asks.isEmpty and turns.isEmpty and pledges.isEmpty and ends.isEmpty and tries.isEmpty and gives.isEmpty
@@ -230,11 +231,6 @@ extend BodyCk {
         flow.onEntry(signatureAt())
         flow.valueOf(body.root)
         flow.keepWord()
-        for (e, proved) in flow.proofs {
-            if proved {
-                body.proved.add(e)
-            }
-        }
         // Code kept beside the body, which was not read, is checked as it
         // runs.
         for a in asks {
@@ -254,6 +250,17 @@ extend BodyCk {
         }
         asks = []
         checkTheRest()
+        // A value that is checked was given another number, in this order.
+        for (from, to) in moves {
+            let proved = flow.proofs[from] ?? continue
+            flow.proofs.remove(from)
+            flow.proofs[to] = proved and (flow.proofs[to] ?? true)
+        }
+        for (e, proved) in flow.proofs {
+            if proved {
+                body.proved.add(e)
+            }
+        }
     }
 
     // The changes in place of the variables whose types have a condition

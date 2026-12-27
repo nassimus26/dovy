@@ -4072,6 +4072,9 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         "keyed",
         "spots",
         "Spot.show",
+        "halved",
+        "checks",
+        "early",
         "List.map",
         "nope",
     ];

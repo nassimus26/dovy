@@ -174,6 +174,7 @@ struct Flow<'c, 'a> {
 /// Settles every value of the body that must meet a condition.
 pub(super) fn settle(ck: &mut BodyCk) {
     ck.unpledged();
+    ck.moves.clear();
     let turns = changes_in_place(ck);
     let asks = std::mem::take(&mut ck.asks);
     let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty() || !ck.tries.is_empty() || !ck.gives.is_empty();
@@ -218,8 +219,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     flow.on_entry();
     flow.value(root);
     flow.keep_word();
-    let mut proved: Vec<ExprId> = flow.proofs.iter().filter(|i| *i.1).map(|i| *i.0).collect();
-    proved.sort_unstable_by_key(|e| e.0);
+    let mut proofs = std::mem::take(&mut flow.proofs);
     let mut unread: Vec<(ExprId, u32)> = flow.turns.into_iter().collect();
     unread.sort_unstable_by_key(|t| t.0.0);
     // Code kept beside the body, which was not read, is checked as it runs.
@@ -239,8 +239,16 @@ pub(super) fn settle(ck: &mut BodyCk) {
             ck.may_break(e, func, l, c, true);
         }
     }
-    ck.body.proved = proved;
     ck.check_the_rest();
+    // A value that is checked was given another number, in this order.
+    for (from, to) in std::mem::take(&mut ck.moves) {
+        if let Some(proved) = proofs.remove(&from) {
+            *proofs.entry(to).or_insert(true) &= proved;
+        }
+    }
+    let mut proved: Vec<ExprId> = proofs.into_iter().filter(|i| i.1).map(|i| i.0).collect();
+    proved.sort_unstable_by_key(|e| e.0);
+    ck.body.proved = proved;
 }
 
 /// Whether `b` is `a` the other way round: together they say `==`.
