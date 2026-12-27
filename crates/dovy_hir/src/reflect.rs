@@ -356,7 +356,7 @@ fn reads_meta(n: &SyntaxNode) -> bool {
 }
 
 /// What reflection reads on a type, `T.name` (13.4).
-pub(crate) const META_PROPS: [&str; 18] = [
+pub(crate) const META_PROPS: [&str; 19] = [
     "name",
     "qualifiedName",
     "kind",
@@ -371,6 +371,7 @@ pub(crate) const META_PROPS: [&str; 18] = [
     "supertype",
     "hasSupertype",
     "hasChecks",
+    "hasConditions",
     "asText",
     "typeArgs",
     "implementations",

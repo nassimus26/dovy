@@ -79,11 +79,9 @@ fun scalar<T>(text: String, name: String, request: Request?): Result<T, Response
         }
         return Err(Response.badRequest("`$name`: `$text` is not a `${T.name}`"))
     } else if T.kind == Value and T.fields.count == 1 {
-        let (x, found) = validation.decoded<T, Response> { Ok(T.construct { f -> scalar(text, name, request)? }) }?
-        if found.count > 0 {
-            return Err(invalid(found.map { Violation(name, it.message, it.code, it.args, it.rejected, it.key) }, request))
-        }
-        return Ok(x)
+        return validation.decode<T, Response>({ found ->
+            invalid(found.map { Violation(name, it.message, it.code, it.args, it.rejected, it.key) }, request)
+        }) { Ok(T.construct { f -> scalar(text, name, request)? }) }
     } else {
         compileError("a parameter read from text is a number, `Bool`, `String` or an enum, not a `${T.name}`")
     }
@@ -132,10 +130,13 @@ pub fun body<T>(request: Request, group: Group? = null): Result<T, Response> {
             Err(e) -> return Err(Response.badRequest(e.message))
         }
     }
-    match encoding.decodeChecked<T>(request.body, format, if group == null { [] } else { [group] }) {
-        Ok(read) -> return if read.1.count > 0 { Err(invalid(read.1, request)) } else { Ok(read.0) }
-        Err(e) -> return Err(Response.badRequest(e.message))
-    }
+    return encoding.__decodeOr<T, Response>(
+        request.body,
+        format,
+        if group == null { [] } else { [group] },
+        { found -> invalid(found, request) },
+        { why -> Response.badRequest(why) },
+    )
 }
 
 // The response for a method's result, in the format `request` asks for.

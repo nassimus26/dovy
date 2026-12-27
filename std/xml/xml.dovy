@@ -63,12 +63,10 @@ pub fun parse(text: String): Result<XmlElement, DecodeError> {
 
 pub fun decode<T>(text: String): Result<T, DecodeError> {
     let root = parse(text)?
-    let (out, found) = validation.decoded<T, DecodeError> { fromElement(root, "/${root.name}") }?
-    if found.count > 0 {
+    return validation.decode<T, DecodeError>({ found ->
         let (path, reason) = validation.located(found, "/${root.name}")
-        return Err(DecodeError(path, reason))
-    }
-    return Ok(out)
+        DecodeError(path, reason)
+    }) { fromElement(root, "/${root.name}") }
 }
 
 pub fun encode<T>(x: T, root: String = "", pretty: Bool = false): String {

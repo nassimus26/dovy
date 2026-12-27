@@ -263,7 +263,7 @@ extend BodyCk {
 
     // A call of the function `name` of the `validation` package for the
     // field `index`, or -1.
-    fun fieldCheck(name: String, at: Constrained, index: Int, args: List<Int>, start: Int, end: Int): Int {
+    internal fun fieldCheck(name: String, at: Constrained, index: Int, args: List<Int>, start: Int, end: Int): Int {
         let f = self.ck.validationFunc(name)
         if f < 0 {
             return -1
@@ -737,18 +737,19 @@ extend BodyCk {
         if made.kind != E_CALL or made.ty.kind == TypeKind.Error {
             return self.errorExpr(start, end)
         }
-        var held: List<Int> = []
-        for e in made.items {
+        var held: List<HeldArg> = []
+        for k in 0..<made.items.count {
+            let e = made.items[k]
             let local = self.temp(self.ty(e))
             stmts.add(Stmt(S_LET, local, e, -1))
-            held.add(local)
+            held.add(HeldArg(made.places[k], local, self.ty(e)))
         }
         let first = self.body.locals.count
         self.lambdaStarts.add(first)
         self.lambdaCaptures.add([])
         var args: List<Int> = []
         for l in held {
-            args.add(self.localExpr(l, start, end))
+            args.add(self.localExpr(l.local, start, end))
         }
         let c = self.alloc(E_CALL, made.ty, start, end)
         c.a = made.a
@@ -757,8 +758,24 @@ extend BodyCk {
         c.places = made.places
         c.more = made.more
         c.tys = made.tys
-        let body = self.body.exprs.count - 1
+        var body = self.body.exprs.count - 1
         self.body.mayBreak.add(body)
+        let settling = self.settleParts(made.a, made.ty, held, start, end)
+        if settling != null {
+            // What an argument breaks is in the result, a constant too.
+            let written = made.items
+            self.asks = self.asks.filter { a -> not written.contains(a.target) }
+            for e in written {
+                self.settled.add(e)
+            }
+            for e in args {
+                self.settled.add(e)
+            }
+            let whole = self.alloc(E_BLOCK, made.ty, start, end)
+            whole.stmts = [settling]
+            whole.a = body
+            body = self.body.exprs.count - 1
+        }
         self.body.mayBreak.add(inner)
         self.lambdaStarts.removeLast()
         let captures = self.lambdaCaptures.removeLast() ?? []
@@ -798,6 +815,6 @@ extend BodyCk {
             }
             i += 1
         }
-        return self.ck.ruled(adt).count > 0
+        return self.asksParts(self.program.adts[adt].ctor) or self.ck.ruled(adt).count > 0
     }
 }

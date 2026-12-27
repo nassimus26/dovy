@@ -176,6 +176,26 @@ pub fun decode<T>(data: Bytes, format: Format, groups: List<Group> = []): Result
     return Ok(out)
 }
 
+// The `T` that `data` holds, or the error of the caller: `broken` makes it
+// of what the constraints and the conditions of types (32.2) refuse, and
+// `unread` of why the data is no `T`.
+pub fun __decodeOr<T, E>(
+    data: Bytes,
+    format: Format,
+    groups: List<Group>,
+    broken: (List<Violation>) -> E,
+    unread: (String) -> E,
+): Result<T, E> {
+    if format == Format.Json {
+        let text = data.decodeUtf8() ?? return Err(unread("the text is not UTF-8"))
+        return json.__decodeOr<T, E>(text, groups, broken, { e -> unread(e.message) })
+    }
+    match decodeChecked<T>(data, format, groups) {
+        Ok(read) -> return if read.1.count > 0 { Err(broken(read.1)) } else { Ok(read.0) }
+        Err(e) -> return Err(unread(e.message))
+    }
+}
+
 // The `T` that `data` holds, with the constraints it breaks: for one who
 // tells them apart, as a controller does in its answer.
 pub fun decodeChecked<T>(data: Bytes, format: Format, groups: List<Group> = []): Result<(T, List<Violation>), EncodingError> {

@@ -294,7 +294,8 @@ internal fun declaredOf(cx: Collected): List<String> {
     for f in cx.program.funcs {
         out.add(f.name)
     }
-    out.add("${cx.program.params.count} ${cx.program.adts.count} ${cx.program.traits.count}")
+    // `T.hasConditions` reads whether a field has a condition, anywhere.
+    out.add("${cx.program.params.count} ${cx.program.adts.count} ${cx.program.traits.count} ${cx.program.fieldConds}")
     return out
 }
 
