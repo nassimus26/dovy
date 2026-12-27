@@ -574,12 +574,23 @@ fn load(path: &[u8]) {
 
 /// Where the running fiber is, as lines of a trace.
 fn place(out: &mut Text) {
+    // Where Dovy code lies, which a walk of the stack needs.
+    crate::trace::find_code();
     let mut stack = [0usize; crate::diag::DEPTH];
     let n = fiber::own_frames(&mut stack, 0);
+    // The program's own frames: what it called in the prelude and the
+    // standard library, whose files are named `<...>`, is left out unless
+    // there is nothing else.
+    let mut own = 0;
+    for pc in &stack[..n] {
+        crate::trace::frames_at(*pc, &mut |name, file, _| {
+            own += usize::from(!name.is_empty() && !file.starts_with(b"<"));
+        });
+    }
     let mut shown = 0;
     for pc in &stack[..n] {
         crate::trace::frames_at(*pc, &mut |name, file, line| {
-            if name.is_empty() || shown == 6 {
+            if name.is_empty() || shown == 6 || (own != 0 && file.starts_with(b"<")) {
                 return;
             }
             shown += 1;
