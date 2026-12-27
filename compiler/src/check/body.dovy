@@ -10,7 +10,7 @@
 // put one expression around another in place, as the Rust one does.
 
 import types.{Type, TypeNames, ERROR}
-import hir.Program
+import hir.{Program, Tags}
 
 // The kinds of expression, with what their fields hold.
 pub const E_LIT: Int = 0           // lit
@@ -210,9 +210,14 @@ pub class Body {
     // loop written must be used when a lambda captures the list's
     // variable, which could then change it from anywhere.
     pub var liveLanes: List<LiveLanes> = []
+    // The tests of the body, for the lint `known-condition` (18.4).
+    pub var tested: List<KnownTest> = []
     // The reads and writes of a list, `xs[i]`, whose index is proved to be
     // in range (32.10): they are made without a check.
     pub var proved: Set<Int> = Set<Int>()
+    // The named facts (13.6) of the variables that have any, for the
+    // language server.
+    pub var facts: Map<Int, Tags> = [:]
 }
 
 // A lanes loop `live` over the variable `list`, and the loop as written.

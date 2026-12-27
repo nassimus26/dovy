@@ -207,8 +207,11 @@ struct Pair {
 
 impl Pair {
     fn start(dir: &Path, scenario: &'static str) -> Pair {
-        let rust = Client::start(Command::new(env!("CARGO_BIN_EXE_dovy")), dir);
+        // Built before any server starts: on macOS a process started
+        // meanwhile can hold the build's output open, which is read to its
+        // end.
         let mut command = Command::new(dovyc());
+        let rust = Client::start(Command::new(env!("CARGO_BIN_EXE_dovy")), dir);
         command.env("DOVY_STD", root().join("std")).env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"));
         let dovy = Client::start(command, dir);
         Pair { rust, dovy, failures: Vec::new(), scenario }
@@ -430,6 +433,40 @@ fn language_server_answers_an_editor() {
         json!({ "textDocument": td, "options": { "tabSize": 4, "insertSpaces": true } }),
     );
     c.request("an unknown request", "dovy/unknown", json!({}));
+    c.finish();
+}
+
+const GIVEN: &str = "value Order(let id: Int)
+
+fact Paid on Order depends id
+
+@Gives
+fun pay(o: Order): Order[Paid] = o
+
+fun ship(orders: List<Order[Paid]>, at: Int): Int = orders[at].id
+
+fun main() {
+    let paid = pay(Order(1))
+    let plain = Order(2)
+    print(ship([paid], plain.id - 2))
+}
+";
+
+#[test]
+fn hovering_shows_named_facts() {
+    let (_dir, root) = project(GIVEN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "named facts");
+    c.initialize(&root, json!({}));
+    c.open(&doc, GIVEN);
+    c.diagnostics("a program with facts", &doc);
+    for needle in ["paid]", "plain.id", "pay(Order", "ship([", "orders[at]"] {
+        c.request(
+            needle,
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": doc }, "position": at(GIVEN, needle, 0, 0) }),
+        );
+    }
     c.finish();
 }
 
@@ -1082,6 +1119,48 @@ fn lints_about_a_class_kind_read_the_whole_program() {
     c.finish();
 }
 
+const KNOWN_TESTS: &str = r#"type Port = Int where 1 <= it and it <= 65535
+
+fun open(port: Port, name: String?): Int {
+    let debug = false
+    if debug { print("opening") }
+    if port > 0 { print("open") }
+    if name != null {
+        if name != null { print(name) }
+    }
+    return port
+}
+
+fun main() {
+    print(open(80, "a"))
+}
+"#;
+
+#[test]
+fn a_test_whose_answer_is_known_is_shown() {
+    let (_dir, root) = project(KNOWN_TESTS);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "known tests");
+    c.initialize(&root, json!({}));
+    c.open(&doc, KNOWN_TESTS);
+    c.diagnostics("tests whose answer is known", &doc);
+    actions(&mut c, "a known test", &doc, pos(5, 8), pos(5, 8));
+    actions(&mut c, "a test known from a `let`", &doc, pos(4, 8), pos(4, 8));
+    c.request(
+        "every known test",
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": doc },
+            "range": { "start": pos(0, 0), "end": pos(0, 0) },
+            "context": { "diagnostics": [], "only": ["source"] },
+        }),
+    );
+    let text = format!("// Ports.\n\n{}", KNOWN_TESTS.replace("port > 0", "port > 1"));
+    c.change(&doc, 2, &text);
+    c.diagnostics("the same after an edit", &doc);
+    c.finish();
+}
+
 #[test]
 fn migrated_code_shows_its_original() {
     let dir = tempfile::tempdir().unwrap();
@@ -1140,6 +1219,18 @@ fn fix_and_check_json_as_the_rust_compiler_gives_them() {
         assert_eq!(String::from_utf8_lossy(&dovy.stderr), String::from_utf8_lossy(&rust.stderr), "{args:?}");
         let text = |d: &tempfile::TempDir| std::fs::read_to_string(d.path().join("main.dovy")).unwrap();
         assert_eq!(text(&dirs[1]), text(&dirs[0]), "{args:?}");
+    }
+    // The tests whose answer is known, then those that need a choice.
+    for d in &dirs {
+        std::fs::copy(root().join("crates/dovy_cli/tests/fix/known.dovy"), d.path().join("main.dovy")).unwrap();
+    }
+    for args in [&["fix", "main.dovy"][..], &["fix", "--compiles", "main.dovy"]] {
+        let texts = [true, false].map(|rust| {
+            let dir = &dirs[usize::from(!rust)];
+            assert!(run(rust, dir.path(), args).status.success(), "{args:?}");
+            std::fs::read_to_string(dir.path().join("main.dovy")).unwrap()
+        });
+        assert_eq!(texts[1], texts[0], "{args:?}");
     }
 }
 

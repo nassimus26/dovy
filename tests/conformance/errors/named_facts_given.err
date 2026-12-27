@@ -1,0 +1,73 @@
+error: only the package that declares `Loaded` gives it
+  --> named_facts_given.dovy:23:22
+   |
+23 |         target.gives(sql.Loaded(path))
+   |                      ^^^^^^^^^^^^^^^^
+   |
+help: write the annotation in that package, or give a fact of this one
+error: `gives` names the facts of the result: `target.gives(Paid)`
+  --> named_facts_given.dovy:29:9
+   |
+29 |         target.gives()
+   |         ^^^^^^^^^^^^^^
+error: `Order` is not a fact
+  --> named_facts_given.dovy:35:22
+   |
+35 |         target.gives(Order)
+   |                      ^^^^^
+   |
+help: the brackets after a type name facts of its values, each declared with `fact` (13.6)
+error: `@WhenMissing` names `{other}`, and `Odd` is given no `other`
+  --> named_facts_given.dovy:45:1
+   |
+45 | @WhenMissing("mark it {other}")
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `@WhenMissing` takes the help as a constant text: `@WhenMissing("call `pay` first")`
+  --> named_facts_given.dovy:48:1
+   |
+48 | @WhenMissing
+   | ^^^^^^^^^^^^
+error: `@Inline` is not used on a fact
+  --> named_facts_given.dovy:51:1
+   |
+51 | @Inline
+   | ^^^^^^^
+error: `@Audited` gives `Checked`, a fact of `Order`, and `count` gives none
+  --> named_facts_given.dovy:61:1
+   |
+61 | @Audited
+   | ^^^^^^^^
+error: `@Audited` gives a fact to the result of `silent`, whose type is not written
+  --> named_facts_given.dovy:64:1
+   |
+64 | @Audited
+   | ^^^^^^^^
+   |
+help: write the result type
+error: what `@Limited` is given is part of the fact `Under`, so it is a constant written here
+  --> named_facts_given.dovy:67:1
+   |
+67 | @Limited(MOST)
+   | ^^^^^^^^^^^^^^
+error: `Orders.find` gives `Checked`, which the result type of `Memory.find` does not name
+  --> named_facts_given.dovy:76:13
+   |
+76 |     pub fun find(id: Int): Order = Order(id, 5)
+   |             ^^^^
+   |
+help: write the same facts in its result type
+error: `ship` needs `Checked` on `o`, which is not known here
+  --> named_facts_given.dovy:84:16
+   |
+84 |     print(ship(o))
+   |                ^
+   |
+help: read the order with a function marked `@Audited`
+error: `post` needs `Under(100)` on `o`, which is not known here
+  --> named_facts_given.dovy:85:16
+   |
+85 |     print(post(one()))
+   |                ^^^^^
+   |
+help: mark the function that made it `@Limited(100)`
+error: could not compile `named_facts_given`: 12 errors

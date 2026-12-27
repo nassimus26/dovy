@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What is refused of `target.gives(...)` and of `@WhenMissing`, and the help
+// that a package writes for a fact a value lacks (chapter 13.6).
+
+import sql
+
+annotation Audited on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.gives(Checked)
+    }
+}
+
+annotation Limited(max: Int) on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.gives(Under(max))
+    }
+}
+
+annotation Reads(path: String) on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.gives(sql.Loaded(path))
+    }
+}
+
+annotation Nothing on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.gives()
+    }
+}
+
+annotation Wrong on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.gives(Order)
+    }
+}
+
+@WhenMissing("read the order with a function marked `@Audited`")
+fact Checked on Order
+
+@WhenMissing("mark the function that made it `@Limited({limit})`")
+fact Under(limit: Int) on Order depends total
+
+@WhenMissing("mark it {other}")
+fact Odd on Order
+
+@WhenMissing
+fact Bare on Order
+
+@Inline
+fact Inlined on Order
+
+value Order(let id: Int, let total: Int)
+
+const MOST: Int = 100
+
+@Audited
+fun one(): Order = Order(1, 2)
+
+@Audited
+fun count(): Int = 3
+
+@Audited
+fun silent() = Order(1, 2)
+
+@Limited(MOST)
+fun small(n: Int): Order = Order(n, 1)
+
+trait Orders {
+    @Audited
+    fun find(id: Int): Order
+}
+
+class Memory() : Orders {
+    pub fun find(id: Int): Order = Order(id, 5)
+}
+
+fun ship(o: Order[Checked]): Int = o.id
+fun post(o: Order[Under(100)]): Int = o.total
+
+fun main() {
+    let o = Order(1, 2)
+    print(ship(o))
+    print(post(one()))
+}

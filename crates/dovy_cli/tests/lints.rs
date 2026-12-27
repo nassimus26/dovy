@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The lints about concurrency (chapters 11.4 and 33.3) warn on the lines
+//! The lints of the checker (chapters 11.4, 18.4 and 33.3) warn on the lines
 //! that end in `// warned` of their programs, and on no other. That the
 //! compiler written in Dovy gives the same warnings, word for word, is
 //! `selfhost.rs`'s `the_dovy_compiler_warns_as_the_rust_compiler_does`.
@@ -12,7 +12,7 @@ use std::process::Command;
 #[test]
 fn the_lints_warn_where_the_programs_say() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/warnings");
-    for lint in ["check-then-act", "unresponsive-cancellation"] {
+    for lint in ["check-then-act", "unresponsive-cancellation", "known-condition"] {
         let name = format!("{}.dovy", lint.replace('-', "_"));
         let text = std::fs::read_to_string(dir.join(&name)).unwrap();
         let marked: Vec<usize> =

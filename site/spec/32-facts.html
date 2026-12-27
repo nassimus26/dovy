@@ -662,12 +662,12 @@ src/net.dovy
                                       known: 0 &lt;= a (line 36), b &lt;= xs.count (line 37); missing: a &lt;= b
                                       nearest: a `require(a &lt;= b)` at line 38, or a `requires` on serve
     44  checked  ensures isOrdered(result)    calls isOrdered at each return
-    52  proved   requires Loaded(orders)      given by package orm (line 50)
+    52  proved   requires Loaded("orders")    given by package std.sql (line 50)
 3 files: 212 conditions, 197 proved (1 on a given fact), 15 checked</code></pre></div>
 <ul>
 <li>Each line has the place, the outcome, the value with the type it must be, and why: the facts of the proof with the lines that gave them, or what is needed and what is known of the value. A value known while compiling needs no fact.</li>
 <li><code>dovy check --facts NAME</code> lists the functions called <code>NAME</code>…<details class="more"><summary>Read more</summary>
-<p>…<code>--facts --json</code> gives the same as data, with each condition's place, kind (<code>index</code>, <code>conversion</code>, <code>division</code>, <code>overflow</code>, <code>requires</code>, <code>ensures</code>, <code>type</code>), outcome, evidence (<code>proved</code>, <code>checked</code> or <code>given</code>, with the package), the facts the proof used with their lines, and the limit reached when there is one (<code>places</code>, <code>inequalities</code>, <code>cases</code> or <code>numbers</code>):</p>
+<p>…<code>--facts --json</code> gives the same as data, with each condition's place, kind (<code>index</code>, <code>conversion</code>, <code>division</code>, <code>overflow</code>, <code>requires</code>, <code>ensures</code>, <code>type</code>), outcome, evidence (<code>proved</code>, <code>checked</code> or <code>given</code>, with the <code>package</code>, empty for the root package), the facts the proof used with their lines, and the limit reached when there is one (<code>places</code>, <code>inequalities</code>, <code>cases</code> or <code>numbers</code>):</p>
 </details></li>
 </ul>
 <p><code></code><code>json {"file": "src/main.dovy", "function": "half", "start": {"line": 7, "column": 20}, "end": {"line": 7, "column": 33}, "kind": "division", "text": "1000 / a.port", "type": null, "needs": "a.port != 0", "outcome": "proved", "evidence": "proved", "facts": [{"fact": "a.port == 81", "line": 6}], "limit": null} </code><code></code></p>
@@ -690,6 +690,7 @@ src/net.dovy
    |
 help: test it where it is read: `if port is Port { listen(port) }`
 note: this is an error because `unproved-condition` is denied in dovy.toml</code></pre></div>
+<p>A test whose answer is already known gets a warning, in the build and in the editor: it can be removed.</p>
 <details class="deep"><summary>Read more</summary>
 <p>A message about a condition says what was needed, what is known, and the nearest place to establish the difference:</p>
 <ul>
@@ -697,6 +698,34 @@ note: this is an error because `unproved-condition` is denied in dovy.toml</code
 <li>"Nearest" is the innermost point that every path to the condition passes through and where its places already have their values: the statement before it, the head of the enclosing <code>if</code>, or the function's signature.</li>
 <li>The value of a <code>@Hidden</code> field (<a href="24-conveniences.html">24.3</a>) is never printed: the message gives the condition and the field's name.</li>
 <li>A check that fails at run time prints the condition, the values and the call: <code></code> <code>slice</code> requires <code>to &lt;= xs.count</code>: to is 12, xs.count is 9 (main.dovy:40) <code></code>.</li>
+</ul>
+</details>
+<h3 id="a-test-whose-answer-is-known">A test whose answer is known</h3>
+<p>The same facts show when a test is of no use. The compiler and the editors warn about it with the lint <code>known-condition</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Port = Int where it in 1..65535
+
+fun listen(port: Port, names: List&lt;String&gt;) {
+    if port &gt; 0 {                       // always true: `port` is a Port
+        print("listening on $port")
+    }
+    if names.isEmpty then return
+    if names.count &gt; 0 {                // always true: line 7 returned otherwise
+        print(names[0])
+    }
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">warning: known-condition: this test is always true: `1 &lt;= port` is known from line 3</code></pre></div>
+<ul>
+<li>It covers the conditions of <code>if</code>, <code>while</code>, <code>and</code>, <code>or</code> and <code>not</code>, a <code>require</code>, and an arm of a <code>match</code> that is never taken when a later arm takes the rest. An <code>assert</code> is never reported: it states a step on purpose.</li>
+<li>Every fact of this chapter counts: the condition of a type, an earlier test, an assignment, a loop, and the <code>requires</code> and <code>ensures</code> of functions. So do two facts used for this only: whether a local is null, and what a <code>Bool</code> local holds.</li>
+<li>Each warning has a quick fix, <em>Remove this test</em>: the code that always runs stays and the code that never runs goes.<details class="more"><summary>Read more</summary>
+<p><em>Remove Useless Tests</em> does it for the whole file, at each save too if the editor is set so (<code>source.fixAll.dovy</code>), and <code>dovy fix</code> for a project. A test that calls a function is left as it is, since the call may do something.</p>
+</details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li>Nothing is said when the answer rests on a <code>const</code>, which another build may change; when code made for several types gets different answers; when the test is what lets the code after it read a <code>T?</code> as a <code>T</code>; or inside code that an earlier warning already calls unreachable.</li>
+<li>When the answer comes from a value written in a <code>let</code>, such as <code>let debug = false</code>, only the editor shows it, as information.</li>
+<li><code>@Suppress("known-condition")</code> on the function keeps the test without a warning.</li>
 </ul>
 </details>
 <h2 id="3214-a-sort-stated-completely">32.14 A sort, stated completely</h2>
@@ -805,7 +834,7 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 <tr><td><code>dovy check --effects</code> (<a href="18-tooling.html">18.1</a>)</td><td>Parking and locks, with the path</td><td>Built; allocation and failure are not listed</td><td>The same</td></tr>
 <tr><td>Validation constraints (<a href="24-conveniences.html#241-validation">24.1</a>)</td><td>Checked where a value is made or changed; constants at compile time</td><td>Built (<code>check/enforce.rs</code>, <code>constraints.rs</code>). They give the checker no fact</td><td>The same</td></tr>
 <tr><td><code>@Requires(key)</code> (<a href="11-concurrency.html">11.9</a>)</td><td>A context key is bound at the call</td><td>Built (<code>dovy_hir/src/requires.rs</code>)</td><td>Built</td></tr>
-<tr><td>Named facts, <code>T[f]</code>, <code>gives</code> (<a href="13-annotations-and-comptime.html#136-annotations-that-act">13.6</a>)</td><td>Declared by a library, carried with the value</td><td>Not built: no <code>fact</code> declaration, no <code>T[f]</code> type. Loaded relations (<a href="24-conveniences.html">24.6</a>) are followed by a checker of their own (<code>check/loaded.rs</code>), by local and by expression</td><td>The same</td></tr>
+<tr><td>Named facts, <code>T[f]</code>, <code>@Gives</code> (<a href="13-annotations-and-comptime.html#136-annotations-that-act">13.6</a>)</td><td>Declared by a package, carried with the value</td><td>Built (<code>named.rs</code>, <code>check/named.rs</code>), for the receivers, parameters, results and bounds of functions, inside other types too, and for the members marked <code>@Requires(fact)</code>; loaded relations (<a href="24-conveniences.html">24.6</a>) are the fact <code>Loaded</code> of <code>sql</code>.<details class="more"><summary>Read more</summary><ul><li>A <code>var</code> has none.</li><li><code>dovy check --facts</code> lists those a call asks for with the package that gives them, and the editor shows them on hover.</li><li>Not yet: their lines in <code>dovy audit</code></li></ul></details></td><td>The same</td></tr>
 <tr><td>Integer ranges</td><td>Literals that do not fit are errors; conversions and arithmetic are checked at run time</td><td>Built. No range is known to the type checker</td><td>The same</td></tr>
 <tr><td>Checks removed in loops (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>)</td><td>One test before the loop, then a copy without checks; element ranges of local lists; counters</td><td>Built in lowering (<code>dovy_mir/src/lower/affine.rs</code>, <code>small.rs</code>, <code>counter.rs</code>, <code>range.rs</code>), for release speed. Nothing is proved for the language: a dev build keeps the checks</td><td>The same (<code>lower/affine.dovy</code>, <code>small.dovy</code>, <code>range.dovy</code>)</td></tr>
 <tr><td><code>--explain</code> (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>)</td><td>Checks left in loops after optimization</td><td>Built (<code>dovy_codegen_llvm/src/residue.rs</code>)</td><td>Built</td></tr>
@@ -813,6 +842,7 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 <tr><td>Facts along a body (32.3 to 32.5, 32.9)</td><td>Facts about integers, floats, the bytes of strings and counts from conditions, arithmetic, assignments, <code>match</code>, loops, <code>require</code> and <code>assert</code>; the fixed proof procedure and its limits</td><td>Built, for the conditions of the row above (<code>check/flow.rs</code>, <code>check/prove.rs</code>): variables that change, the fields of a value and the <code>let</code> fields of a class, sums, quotients and remainders by a constant, and facts that relate several names</td><td>The same. <code>tests/facts/prove.txt</code> holds queries that both answer alike</td></tr>
 <tr><td>Tests of a type with a condition (32.2)</td><td><code>x is Port</code>, <code>x as Port</code>, <code>x as? Port</code>, <code>Port(x)</code>, and <code>Port -&gt;</code> as an arm</td><td>Built (<code>check/typetest.rs</code>, <code>check/pattern.rs</code>). An arm names a condition on an integer, not one on a count, and <code>x as? Port</code> gives an <code>Int?</code> with no fact</td><td>The same</td></tr>
 <tr><td><code>dovy check --facts</code> (32.12)</td><td>Every condition of a program</td><td>Built for the conditions of types, the clauses of functions, the indexes of lists, conversions, divisions and overflows (<code>check/flow.rs</code>, <code>facts_report.rs</code>), also as data with <code>--json</code> (<code>facts_json.rs</code>)</td><td>The same (<code>check/flow.dovy</code>, <code>check/factsreport.dovy</code>, <code>factsjson.dovy</code>)</td></tr>
+<tr><td>Tests whose answer is known (32.13)</td><td>The lint <code>known-condition</code>, in builds and in editors</td><td>Built (<code>tested.rs</code>, <code>check/flow/tested.rs</code>) for facts about integers, counts, the <code>byteCount</code> of strings and fields, null and <code>Bool</code> locals, and the clauses of functions. Floats count in a program that states a condition on one</td><td>The same</td></tr>
 <tr><td>Checks a proof removes (32.10)</td><td>Bounds, conversions, division, overflow, in every build mode</td><td>Bounds: <code>xs[i]</code> and <code>xs[i] = v</code> on a list whose index is proved have no check, in dev builds too.<details class="more"><summary>Read more</summary><ul><li>A list on the way to an element that a call changes, as in <code>rows[i].add(x)</code>, keeps its check.</li><li>Integer conversions, <code>/</code>, <code>%</code>, <code>+</code>, <code>-</code>, <code>*</code> and <code>-x</code> that are proved have none either.</li><li>A kernel keeps the checks of its own code</li></ul></details></td><td>The same</td></tr>
 <tr><td><code>requires</code> and <code>ensures</code> (32.6)</td><td>Clauses after a signature, proved or checked at each call and wherever the function ends, and facts on the other side</td><td>Built (<code>contracts.rs</code>, <code>check/contract.rs</code>, <code>check/flow.rs</code>) for functions, methods, static functions, extensions and the members of traits, with no annotation on them; an implementation and an override take the clauses stated above them, and may add an <code>ensures</code>.<details class="more"><summary>Read more</summary><ul><li>A function with a <code>requires</code> that is used as a value checks it on entry.</li><li>The operations of lists, maps and sets say what the count is after them, and <code>min</code>, <code>max</code> and <code>clamp</code> what an integer result is (<code>check/flow/stated.rs</code>).</li><li>The <code>ensures</code> of a private function with no annotation, which gives an integer or a list, a map or a set, is inferred over the parameters it never changes (<code>check/flow/inferred.rs</code>); through a chain of more than 128 such calls it may not be.</li><li>A clause compares an <code>f64</code> or an <code>f32</code> with constants, or sums of the integer parameters, of the counts of lists, maps and sets, of the <code>byteCount</code> of strings, and of <code>result</code>, with <code>old(...)</code> around an <code>inout</code> parameter or its count, with <code>+</code>, <code>-</code> and a constant factor, and with <code>/</code> and <code>%</code> of one name by a positive constant, joined by <code>and</code>, <code>or</code>, <code>not</code> and <code>in</code>.</li><li>Not built: fields in a clause, <code>old(...)</code> of the receiver of a <code>mut fun</code>, <code>/</code> and <code>%</code> of a sum, and a member that is a field or that the compiler writes.</li><li>A check of a private function with no annotation is left out where every call proves it, for the first 16 checks of a body that name only parameters (<code>check/flow/callers.rs</code>): in a build, in <code>--facts</code> and for <code>@NoFail</code>.</li><li>What is known at a call is what its own body says: a function that passes its parameter on proves nothing by what its callers know</li></ul></details></td><td>The same</td></tr>
 <tr><td><code>unproved-condition</code> (32.8)</td><td><code>[lints]</code> in <code>dovy.toml</code></td><td>Built (<code>facts_report.rs</code>), for programs without other errors</td><td>The same</td></tr>
@@ -834,6 +864,9 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 <li>That cost is a target, and the budget is what holds a compiler to it…<details class="more"><summary>Read more</summary>
 <p>…10% of the time of type checking, against the release before the stage, measured for a build from nothing and for a rebuild after one body changed, on the compiler written in Dovy, on the benchmark programs and on programs written to reach each limit of 32.9.</p>
 <p>It is reported with the build times of <a href="27-performance.html">chapter 27</a>. A stage that exceeds it does not ship.</p>
+</details></li>
+<li>When a function has no condition to prove, the tests of 32.13 are all that is left to look for.<details class="more"><summary>Read more</summary>
+<p>Only the names that a test could be settled by are followed then, and most functions have none, so they are not read at all. On the compiler written in Dovy, this lint adds about 7% to the instructions of <code>dovy check</code>.</p>
 </details></li>
 <li>The cost at run time is measured apart: the checks that remain in the benchmark programs, by kind, with the time they take.</li>
 </ul>

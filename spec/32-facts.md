@@ -406,12 +406,12 @@ src/net.dovy
                                       known: 0 <= a (line 36), b <= xs.count (line 37); missing: a <= b
                                       nearest: a `require(a <= b)` at line 38, or a `requires` on serve
     44  checked  ensures isOrdered(result)    calls isOrdered at each return
-    52  proved   requires Loaded(orders)      given by package orm (line 50)
+    52  proved   requires Loaded("orders")    given by package std.sql (line 50)
 3 files: 212 conditions, 197 proved (1 on a given fact), 15 checked
 ```
 
 - Each line has the place, the outcome, the value with the type it must be, and why: the facts of the proof with the lines that gave them, or what is needed and what is known of the value. A value known while compiling needs no fact.
-- `dovy check --facts NAME` lists the functions called `NAME`; `--facts --json` gives the same as data, with each condition's place, kind (`index`, `conversion`, `division`, `overflow`, `requires`, `ensures`, `type`), outcome, evidence (`proved`, `checked` or `given`, with the package), the facts the proof used with their lines, and the limit reached when there is one (`places`, `inequalities`, `cases` or `numbers`):
+- `dovy check --facts NAME` lists the functions called `NAME`; `--facts --json` gives the same as data, with each condition's place, kind (`index`, `conversion`, `division`, `overflow`, `requires`, `ensures`, `type`), outcome, evidence (`proved`, `checked` or `given`, with the `package`, empty for the root package), the facts the proof used with their lines, and the limit reached when there is one (`places`, `inequalities`, `cases` or `numbers`):
 
   ```json
   {"file": "src/main.dovy", "function": "half", "start": {"line": 7, "column": 20}, "end": {"line": 7, "column": 33},
@@ -445,6 +445,35 @@ note: this is an error because `unproved-condition` is denied in dovy.toml
 - "Nearest" is the innermost point that every path to the condition passes through and where its places already have their values: the statement before it, the head of the enclosing `if`, or the function's signature.
 - The value of a `@Hidden` field ([24.3](24-conveniences.md)) is never printed: the message gives the condition and the field's name.
 - A check that fails at run time prints the condition, the values and the call: `` `slice` requires `to <= xs.count`: to is 12, xs.count is 9 (main.dovy:40) ``.
+
+### A test whose answer is known
+
+The same facts show when a test is of no use. The compiler and the editors warn about it with the lint `known-condition`:
+
+```kotlin dovy
+type Port = Int where it in 1..65535
+
+fun listen(port: Port, names: List<String>) {
+    if port > 0 {                       // always true: `port` is a Port
+        print("listening on $port")
+    }
+    if names.isEmpty then return
+    if names.count > 0 {                // always true: line 7 returned otherwise
+        print(names[0])
+    }
+}
+```
+
+```text
+warning: known-condition: this test is always true: `1 <= port` is known from line 3
+```
+
+- It covers the conditions of `if`, `while`, `and`, `or` and `not`, a `require`, and an arm of a `match` that is never taken when a later arm takes the rest. An `assert` is never reported: it states a step on purpose.
+- Every fact of this chapter counts: the condition of a type, an earlier test, an assignment, a loop, and the `requires` and `ensures` of functions. So do two facts used for this only: whether a local is null, and what a `Bool` local holds.
+- Each warning has a quick fix, *Remove this test*: the code that always runs stays and the code that never runs goes. *Remove Useless Tests* does it for the whole file, at each save too if the editor is set so (`source.fixAll.dovy`), and `dovy fix` for a project. A test that calls a function is left as it is, since the call may do something.
+- Nothing is said when the answer rests on a `const`, which another build may change; when code made for several types gets different answers; when the test is what lets the code after it read a `T?` as a `T`; or inside code that an earlier warning already calls unreachable.
+- When the answer comes from a value written in a `let`, such as `let debug = false`, only the editor shows it, as information.
+- `@Suppress("known-condition")` on the function keeps the test without a warning.
 
 ## 32.14 A sort, stated completely
 
@@ -548,7 +577,7 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | `dovy check --effects` ([18.1](18-tooling.md)) | Parking and locks, with the path | Built; allocation and failure are not listed | The same |
 | Validation constraints ([24.1](24-conveniences.md#241-validation)) | Checked where a value is made or changed; constants at compile time | Built (`check/enforce.rs`, `constraints.rs`). They give the checker no fact | The same (`check/enforce.dovy`, `check/evaluated.dovy`) |
 | `@Requires(key)` ([11.9](11-concurrency.md)) | A context key is bound at the call | Built (`dovy_hir/src/requires.rs`) | Built (`check/requires.dovy`) |
-| Named facts, `T[f]`, `gives` ([13.6](13-annotations-and-comptime.md#136-annotations-that-act)) | Declared by a library, carried with the value | Not built: no `fact` declaration, no `T[f]` type. Loaded relations ([24.6](24-conveniences.md)) are followed by a checker of their own (`check/loaded.rs`), by local and by expression | The same (`check/loaded.dovy`) |
+| Named facts, `T[f]`, `@Gives` ([13.6](13-annotations-and-comptime.md#136-annotations-that-act)) | Declared by a package, carried with the value | Built (`named.rs`, `check/named.rs`), for the receivers, parameters, results and bounds of functions, inside other types too, and for the members marked `@Requires(fact)`; loaded relations ([24.6](24-conveniences.md)) are the fact `Loaded` of `sql`. A `var` has none. `dovy check --facts` lists those a call asks for with the package that gives them, and the editor shows them on hover. Not yet: their lines in `dovy audit` | The same (`hir/named.dovy`, `check/named.dovy`) |
 | Integer ranges | Literals that do not fit are errors; conversions and arithmetic are checked at run time | Built. No range is known to the type checker | The same |
 | Checks removed in loops ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | One test before the loop, then a copy without checks; element ranges of local lists; counters | Built in lowering (`dovy_mir/src/lower/affine.rs`, `small.rs`, `counter.rs`, `range.rs`), for release speed. Nothing is proved for the language: a dev build keeps the checks | The same (`lower/affine.dovy`, `small.dovy`, `range.dovy`) |
 | `--explain` ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | Checks left in loops after optimization | Built (`dovy_codegen_llvm/src/residue.rs`) | Built (`codegen/residue.dovy`) |
@@ -556,6 +585,7 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | Facts along a body (32.3 to 32.5, 32.9) | Facts about integers, floats, the bytes of strings and counts from conditions, arithmetic, assignments, `match`, loops, `require` and `assert`; the fixed proof procedure and its limits | Built, for the conditions of the row above (`check/flow.rs`, `check/prove.rs`): variables that change, the fields of a value and the `let` fields of a class, sums, quotients and remainders by a constant, and facts that relate several names | The same (`check/flow.dovy`, `hir/prove.dovy`, `hir/linear.dovy`). `tests/facts/prove.txt` holds queries that both answer alike |
 | Tests of a type with a condition (32.2) | `x is Port`, `x as Port`, `x as? Port`, `Port(x)`, and `Port ->` as an arm | Built (`check/typetest.rs`, `check/pattern.rs`). An arm names a condition on an integer, not one on a count, and `x as? Port` gives an `Int?` with no fact | The same (`check/pattern.dovy`, `check/known.dovy`) |
 | `dovy check --facts` (32.12) | Every condition of a program | Built for the conditions of types, the clauses of functions, the indexes of lists, conversions, divisions and overflows (`check/flow.rs`, `facts_report.rs`), also as data with `--json` (`facts_json.rs`) | The same (`check/flow.dovy`, `check/factsreport.dovy`, `factsjson.dovy`) |
+| Tests whose answer is known (32.13) | The lint `known-condition`, in builds and in editors | Built (`tested.rs`, `check/flow/tested.rs`) for facts about integers, counts, the `byteCount` of strings and fields, null and `Bool` locals, and the clauses of functions. Floats count in a program that states a condition on one | The same (`check/tested.dovy`) |
 | Checks a proof removes (32.10) | Bounds, conversions, division, overflow, in every build mode | Bounds: `xs[i]` and `xs[i] = v` on a list whose index is proved have no check, in dev builds too. A list on the way to an element that a call changes, as in `rows[i].add(x)`, keeps its check. Integer conversions, `/`, `%`, `+`, `-`, `*` and `-x` that are proved have none either. A kernel keeps the checks of its own code | The same (`lower/lists.dovy`, `lower/function.dovy`) |
 | `requires` and `ensures` (32.6) | Clauses after a signature, proved or checked at each call and wherever the function ends, and facts on the other side | Built (`contracts.rs`, `check/contract.rs`, `check/flow.rs`) for functions, methods, static functions, extensions and the members of traits, with no annotation on them; an implementation and an override take the clauses stated above them, and may add an `ensures`. A function with a `requires` that is used as a value checks it on entry. The operations of lists, maps and sets say what the count is after them, and `min`, `max` and `clamp` what an integer result is (`check/flow/stated.rs`). The `ensures` of a private function with no annotation, which gives an integer or a list, a map or a set, is inferred over the parameters it never changes (`check/flow/inferred.rs`); through a chain of more than 128 such calls it may not be. A clause compares an `f64` or an `f32` with constants, or sums of the integer parameters, of the counts of lists, maps and sets, of the `byteCount` of strings, and of `result`, with `old(...)` around an `inout` parameter or its count, with `+`, `-` and a constant factor, and with `/` and `%` of one name by a positive constant, joined by `and`, `or`, `not` and `in`. Not built: fields in a clause, `old(...)` of the receiver of a `mut fun`, `/` and `%` of a sum, and a member that is a field or that the compiler writes. A check of a private function with no annotation is left out where every call proves it, for the first 16 checks of a body that name only parameters (`check/flow/callers.rs`): in a build, in `--facts` and for `@NoFail`. What is known at a call is what its own body says: a function that passes its parameter on proves nothing by what its callers know | The same (`hir/contracts.dovy`, `check/contract.dovy`, `check/flow.dovy`, `check/stated.dovy`, `check/inferred.dovy`, `check/callers.dovy`) |
 | `unproved-condition` (32.8) | `[lints]` in `dovy.toml` | Built (`facts_report.rs`), for programs without other errors | The same (`check/factsreport.dovy`) |
@@ -568,6 +598,7 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 - Facts are kept per function body and computed with its type check, in the same query ([21.3](21-implementation.md)): a body edit re-checks that body, and the callers of a private function whose inferred contract changed.
 - A proof query is bounded by the limits of 32.9, which also bound the facts it reads while collecting, since facts are kept by the places they name and collecting stops at the limits, so the cost of a function is meant to be its number of conditions times a constant, with facts of the same left side merged when they are recorded, and for a loop, at most 32 candidates, each proved again in at most 32 rounds, for each loop it is nested in. Most queries name one or two places and are answered from their bounds without elimination.
 - That cost is a target, and the budget is what holds a compiler to it: 10% of the time of type checking, against the release before the stage, measured for a build from nothing and for a rebuild after one body changed, on the compiler written in Dovy, on the benchmark programs and on programs written to reach each limit of 32.9. It is reported with the build times of [chapter 27](27-performance.md). A stage that exceeds it does not ship.
+- When a function has no condition to prove, the tests of 32.13 are all that is left to look for. Only the names that a test could be settled by are followed then, and most functions have none, so they are not read at all. On the compiler written in Dovy, this lint adds about 7% to the instructions of `dovy check`.
 - The cost at run time is measured apart: the checks that remain in the benchmark programs, by kind, with the time they take.
 
 ## 32.18 Compared with other languages

@@ -327,7 +327,7 @@ impl BodyCk<'_> {
 
     /// Whether what is proved and what is not is listed, or what is not is
     /// reported (32.8).
-    pub(super) fn tells(&self) -> bool {
+    pub(super) fn reports(&self) -> bool {
         self.cx.unproved_lint.is_some() || crate::facts_report::asked()
     }
 
@@ -369,6 +369,7 @@ impl BodyCk<'_> {
             proved,
             limit: "",
             facts,
+            given: None,
         }
     }
 

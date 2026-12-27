@@ -18,6 +18,7 @@ use crate::check::contract::has_clause;
 use crate::check::known::said_with;
 use crate::collect::Cx;
 use crate::facts_report::{self, Listed};
+use crate::incremental::move_range;
 use crate::{Builtin, ExprId, ExprKind, FuncId, Hir, Span};
 
 /// The checks of one function that its calls are asked to prove at most, in
@@ -27,8 +28,8 @@ const MOST_ASKED: usize = 16;
 /// A check that is left out where every call proves `goal`, in which the
 /// place `i` is the parameter `i`, and for the rank from below of a float
 /// (`measured.rs`) as many more as there are parameters.
+#[derive(Debug, Clone)]
 struct Open {
-    func: FuncId,
     check: ExprId,
     goal: Form,
     /// Where it stands in the listing of the conditions.
@@ -36,20 +37,48 @@ struct Open {
 }
 
 /// What is known at a call, once its arguments are computed.
+#[derive(Debug, Clone)]
 struct Call {
-    from: FuncId,
+    func: FuncId,
     at: Span,
     facts: Facts,
     /// By parameter, where it is given and known.
     args: Vec<Option<Linear>>,
 }
 
-/// What the bodies checked so far leave to the calls of their functions.
-#[derive(Default)]
-pub(crate) struct Callers {
+/// What one body leaves to the calls of its function, and the calls it
+/// makes. A body taken from the check before brings what it left then, and
+/// not what that check found of it: a call elsewhere may have changed.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Left {
     open: Vec<Open>,
-    calls: HashMap<FuncId, Vec<Call>>,
+    calls: Vec<Call>,
 }
+
+impl Left {
+    /// Moves the calls by `delta` bytes, with the body they stand in, for
+    /// a check that does not list the conditions of that body again.
+    pub fn shift(&mut self, delta: i64) {
+        for o in &mut self.open {
+            o.listed = Listed::default();
+        }
+        for c in &mut self.calls {
+            c.at.range = move_range(c.at.range, delta);
+        }
+    }
+
+    /// Gives the functions called the ids they have now; `None` when one
+    /// is gone.
+    pub fn remap(&mut self, new_of: &HashMap<FuncId, FuncId>) -> Option<()> {
+        for c in &mut self.calls {
+            c.func = *new_of.get(&c.func)?;
+        }
+        Some(())
+    }
+}
+
+/// The same of every body checked so far.
+pub(crate) type Callers = BTreeMap<FuncId, Left>;
 
 /// What a check still needs, or `None` when that is not said by the
 /// parameters alone, and where it is listed.
@@ -57,8 +86,7 @@ pub(super) type Waiting = BTreeMap<u32, (Option<Vec<Form>>, Listed)>;
 
 /// Whether the calls of `func` can prove its checks.
 pub(super) fn asks_callers(cx: &Cx, func: FuncId) -> bool {
-    // The lint reports what is left, and keeps no body for the next check.
-    (cx.unproved_lint.is_some() || facts_report::of_checks() && !cx.incr.enabled)
+    (cx.unproved_lint.is_some() || facts_report::of_checks())
         && super::inferred::is_private(cx, func)
         && !has_clause(&cx.hir, func, false)
 }
@@ -80,12 +108,19 @@ fn called_otherwise(hir: &Hir) -> HashSet<FuncId> {
 /// Leaves out the checks that every call proves, once every body is
 /// checked.
 pub(in crate::check) fn settle_callers(cx: &mut Cx) {
-    let Callers { open, calls } = std::mem::take(&mut cx.callers);
+    let left = std::mem::take(&mut cx.callers);
+    let open: Vec<(FuncId, &Open)> = left.iter().flat_map(|(f, l)| l.open.iter().map(|o| (*f, o))).collect();
     if open.is_empty() {
         return;
     }
+    let mut calls: HashMap<FuncId, Vec<(FuncId, &Call)>> = HashMap::new();
+    for (from, l) in &left {
+        for c in &l.calls {
+            calls.entry(c.func).or_default().push((*from, c));
+        }
+    }
     let mut kept = called_otherwise(&cx.hir);
-    let mut written: HashMap<FuncId, usize> = open.iter().map(|o| (o.func, 0)).collect();
+    let mut written: HashMap<FuncId, usize> = open.iter().map(|o| (o.0, 0)).collect();
     for e in cx.hir.funcs.iter().filter_map(|f| f.body.as_ref()).flat_map(|b| &b.exprs) {
         match e.kind {
             ExprKind::Call { func, .. } => {
@@ -102,14 +137,14 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
     // A call that was not read, such as one no path reaches, says nothing.
     for (f, n) in &written {
         let read: HashSet<(FuncId, TextRange)> =
-            calls.get(f).into_iter().flatten().map(|c| (c.from, c.at.range)).collect();
+            calls.get(f).into_iter().flatten().map(|c| (c.0, c.1.at.range)).collect();
         if *n == 0 || read.len() != *n {
             kept.insert(*f);
         }
     }
-    for o in open.iter().filter(|o| !kept.contains(&o.func)) {
-        let calls = &calls[&o.func];
-        let proves = |c: &Call| {
+    for (func, o) in open.into_iter().filter(|o| !kept.contains(&o.0)) {
+        let calls = &calls[&func];
+        let proves = |(_, c): &(FuncId, &Call)| {
             let n = c.args.len();
             let given = |p: &usize| *p < 2 * n && c.args[p % n].is_some();
             let mut each: Vec<Linear> = c.args.iter().map(|a| a.clone().unwrap_or_default()).collect();
@@ -122,8 +157,7 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
         if !calls.iter().all(proves) {
             continue;
         }
-        if !cx.incr.enabled
-            && let Some(body) = &mut cx.hir.funcs[o.func.0 as usize].body
+        if let Some(body) = &mut cx.hir.funcs[func.0 as usize].body
             && let Err(at) = body.proved.binary_search_by_key(&o.check.0, |e| e.0)
         {
             body.proved.insert(at, o.check);
@@ -132,7 +166,7 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
             cx.unproved[at].1.proved = true;
         }
         if let Some(at) = o.listed.report {
-            facts_report::proved_by_calls(at, calls.iter().map(|c| (c.at.file, c.at.range.start().into())));
+            facts_report::proved_by_calls(at, calls.iter().map(|(_, c)| (c.at.file, c.at.range.start().into())));
         }
     }
 }
@@ -147,8 +181,8 @@ impl Flow<'_, '_> {
         for (&(i, _), v) in args.iter().zip(v) {
             each[i] = v.clone();
         }
-        let call = Call { from: self.ck.func, at: self.ck.body.expr(e).span, facts: self.st.facts.clone(), args: each };
-        self.ck.cx.callers.calls.entry(func).or_default().push(call);
+        let call = Call { func, at: self.ck.body.expr(e).span, facts: self.st.facts.clone(), args: each };
+        self.ck.cx.callers.entry(self.ck.func).or_default().calls.push(call);
     }
 
     /// What is not proved here of `goal`, said of the parameters: `None`
@@ -200,10 +234,11 @@ impl Flow<'_, '_> {
 
     /// Leaves the checks of the body that only wait for its calls to them.
     pub(super) fn ask_callers(&mut self) {
-        let func = self.ck.func;
         let waiting = std::mem::take(&mut self.waiting).into_iter();
         let left = waiting.filter_map(|(e, (left, listed))| Some((ExprId(e), Form::All(left?), listed)));
-        let open = left.take(MOST_ASKED).map(|(check, goal, listed)| Open { func, check, goal, listed });
-        self.ck.cx.callers.open.extend(open);
+        let open: Vec<Open> = left.take(MOST_ASKED).map(|(check, goal, listed)| Open { check, goal, listed }).collect();
+        if !open.is_empty() {
+            self.ck.cx.callers.entry(self.ck.func).or_default().open.extend(open);
+        }
     }
 }

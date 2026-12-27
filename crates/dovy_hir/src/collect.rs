@@ -33,6 +33,8 @@ pub(crate) enum Item {
     Annotation(crate::AnnId),
     /// A type alias (chapter 2.12), by its index in [`Cx::aliases`].
     Alias(usize),
+    /// A `fact` (chapter 13.6), by its index in [`Hir::named_facts`].
+    Fact(u32),
 }
 
 /// `type Name<T> = Type` (chapter 2.12): another name for a type.
@@ -272,6 +274,12 @@ pub(crate) struct Cx {
     /// The written type that may name an alias with a condition (32.2):
     /// the whole type of a parameter, of a `let` or of a result.
     pub cond_at: Option<(usize, TextRange)>,
+    /// The written type that may name facts (13.6), those to be read once
+    /// every type has a name, and where one is named.
+    pub(crate) facts_at: Option<(usize, TextRange)>,
+    pub(crate) fact_decls: Vec<(u32, usize, SyntaxNode)>,
+    pub(crate) fact_uses: Vec<crate::named::Use>,
+    pub(crate) fact_gives: Vec<crate::named::Gives>,
     /// The condition of the alias that type named.
     pub cond_found: Option<u32>,
     /// Packages already warned about `dyn` (chapter 2.15).
@@ -971,10 +979,22 @@ impl Cx {
         Some(self.hir.conds.len() as u32 - 1)
     }
 
+    /// The facts of a type written where it names none (13.6).
+    fn stray_facts(&mut self, file: usize, node: &SyntaxNode) {
+        if let Some(list) = child(node, FACT_LIST)
+            && !self.facts_at.is_some_and(|(f, r)| f == file && r.contains_range(node.text_range()))
+        {
+            let what = "a type names facts only in the parameters, the result and the bounds of a function";
+            let help = "leave them out: a `let` keeps the facts of its value (13.6)";
+            self.error(file, list.text_range(), what, Some(help.into()));
+        }
+    }
+
     /// Resolve a written type. `self_adt` is what `Self` means.
     pub fn resolve_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
         match node.kind() {
             PATH_TYPE => {
+                self.stray_facts(file, node);
                 let names: Vec<SyntaxNode> = node
                     .children()
                     .find(|n| n.kind() == PATH)
@@ -1422,6 +1442,7 @@ impl Cx {
     /// `Repository<User, Int>`. `None` after reporting a problem.
     pub fn resolve_trait_ref(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Option<TraitRef> {
         let range = node.text_range();
+        self.stray_facts(file, node);
         let names: Vec<SyntaxNode> = match node.kind() {
             PATH_TYPE => child(node, PATH).map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect()),
             _ => None,
@@ -1850,6 +1871,7 @@ fn describe(kind: SyntaxKind) -> &'static str {
         EXTEND_DECL => "an `extend` block",
         TYPE_ALIAS => "a type alias",
         ANNOTATION_DECL => "an annotation declaration",
+        FACT_DECL => "a `fact`",
         LET_DECL => "a top-level `let`",
         TEST_DECL => "a test",
         BENCH_DECL => "a benchmark",
@@ -1995,6 +2017,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         bound_self: None,
         some_params: None,
         cond_at: None,
+        facts_at: None,
+        fact_decls: Vec::new(),
+        fact_uses: Vec::new(),
+        fact_gives: Vec::new(),
         cond_found: None,
         dyn_warned: Default::default(),
         pending_dyn: Vec::new(),
@@ -2083,6 +2109,13 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     }
     crate::packages::read_imports(&mut cx, files);
 
+    for (file, parse) in prelude_first(files) {
+        for decl in parse.tree().decls().filter(|d| d.kind() == FACT_DECL) {
+            crate::named::declare(&mut cx, file, &decl);
+        }
+    }
+    let loaded = |f: &crate::named::FactDef| f.name == "Loaded" && cx.pkgs.names[f.pkg] == "std.sql";
+    cx.hir.loaded_fact = cx.hir.named_facts.iter().position(loaded).map(|i| i as u32);
     // Traits and types first, so that signatures can name ones declared
     // later.
     let mut traits = Vec::new();
@@ -2253,6 +2286,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     for id in 0..cx.aliases.len() {
         cx.alias_type(id);
     }
+    crate::named::read(&mut cx);
 
     let mut next_test = 0;
     for (file, parse) in prelude_first(files) {
@@ -2373,7 +2407,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 }
                 LET_DECL if token(&decl, LET_KW).is_some() => lazy_let(&mut cx, file, &decl),
                 // Read by `packages::read_imports`.
-                IMPORT => {}
+                IMPORT | FACT_DECL => {}
                 // Test code is compiled only by `dovy test` (chapter 19.1).
                 TEST_DECL | BENCH_DECL if cx.tests.is_none() => {}
                 TEST_DECL | BENCH_DECL => {
@@ -2454,6 +2488,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         m.required = true;
     }
     annotations::resolve(&mut cx);
+    crate::named::vouch(&mut cx);
+    crate::named::check(&mut cx);
     crate::formats::check(&mut cx);
     crate::packages::check_imports(&mut cx);
     check_extensions(&mut cx);
@@ -2918,8 +2954,14 @@ fn resolve_bounds(cx: &mut Cx) {
         cx.scope = scope;
         for t in bound.children().filter(|n| is_type_node(n.kind())) {
             cx.bound_self = Some(Ty::Param(id));
+            let of_function = bound.ancestors().nth(3).is_some_and(|d| d.kind() == FUN_DECL);
+            cx.facts_at = of_function.then(|| (file, t.text_range()));
             let tr = cx.resolve_trait_ref(file, &t, None);
+            cx.facts_at = None;
             cx.bound_self = None;
+            if of_function {
+                crate::named::bound(cx, file, &t, id);
+            }
             if let Some(tr) = tr {
                 let p = &mut cx.hir.params[id.0 as usize];
                 if p.bounds.iter().any(|b| b.trait_ == tr.trait_) {
@@ -4060,12 +4102,17 @@ pub(crate) fn fun_signature(
     let outer = cx.scope.len();
     cx.scope.extend(&own);
     where_bounds(cx, file, decl);
+    let mut param_facts: Vec<(usize, crate::named::Tags)> = Vec::new();
     // `fun List<T>.second<T>()`: the receiver may name the function's own
     // type parameters, so it is resolved with them in scope.
     let receiver = child(decl, RECEIVER).and_then(|r| r.children().find(|n| is_type_node(n.kind())));
     let (kind, name) = match receiver {
         Some(t) => {
+            cx.facts_at = Some((file, t.text_range()));
             let recv = cx.resolve_type(file, &t, None);
+            cx.facts_at = None;
+            let named = crate::named::in_type(cx, file, &t, recv, &[]);
+            param_facts.push((crate::named::RECEIVER_FACTS, named));
             (FuncKind::Extension { recv, getter: false }, format!("{}.{name}", cx.show(recv)))
         }
         None => (kind, name),
@@ -4086,6 +4133,7 @@ pub(crate) fn fun_signature(
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
     let count = param_nodes.len();
+    let all_names: Vec<String> = param_nodes.iter().filter_map(|p| name_of(p).map(|n| n.0)).collect();
     let mut c_variadic = false;
     for (k, p) in param_nodes.into_iter().enumerate() {
         let Some((pname, prange)) = name_of(&p) else { continue };
@@ -4155,7 +4203,17 @@ pub(crate) fn fun_signature(
         if params.iter().any(|q: &Param| q.name == pname) {
             cx.error(file, prange, format!("there are two parameters named `{pname}`"), None);
         }
-        let ty = match written_type(&p) {
+        let written = written_type(&p);
+        if let Some(list) =
+            written.as_ref().filter(|_| inout || lazy).and_then(|t| t.descendants().find(|n| n.kind() == FACT_LIST))
+        {
+            let what = if inout { "an `inout`" } else { "a `lazy`" };
+            let help =
+                if inout { "what it holds changes; take the value, and give the new one back" } else { "drop `lazy`" };
+            cx.error(file, list.text_range(), format!("{what} parameter does not name facts"), Some(help.into()));
+        }
+        cx.facts_at = written.as_ref().map(|t| (file, t.text_range()));
+        let ty = match written.clone() {
             Some(t) if lazy || variadic || !conditioned => cx.resolve_type(file, &t, self_adt),
             Some(t) => {
                 let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
@@ -4169,6 +4227,16 @@ pub(crate) fn fun_signature(
                 Ty::Error
             }
         };
+        cx.facts_at = None;
+        if let Some(t) = written.filter(|_| !inout && !lazy) {
+            let mut tags = crate::named::in_type(cx, file, &t, ty, &all_names);
+            tags = tags.also(&crate::named::loaded_param(cx, &p, ty));
+            // `orders: Order[Paid]...` is a list of them.
+            if variadic {
+                tags = crate::named::Tags { args: vec![tags], ..Default::default() };
+            }
+            param_facts.push((params.len(), tags));
+        }
         let ty = match (lazy, variadic, cx.prelude_item("Lazy"), cx.prelude_item("List")) {
             _ if ty == Ty::Error => ty,
             (true, _, Some(Item::Adt(a)), _) => cx.hir.app(a, vec![ty]),
@@ -4197,6 +4265,9 @@ pub(crate) fn fun_signature(
                     if let Some(&(_, c)) = param_conds.last().filter(|(i, _)| *i == params.len()) {
                         cx.hir.ret_conds.insert(id, c);
                     }
+                    if let Some((_, t)) = param_facts.last().filter(|(i, t)| *i == params.len() && !t.is_plain()) {
+                        cx.hir.ret_facts.insert(id, t.clone());
+                    }
                     id
                 })
             })
@@ -4207,7 +4278,9 @@ pub(crate) fn fun_signature(
     generics.extend(&some);
     let body = fun.body();
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
-    let (ret, state) = match fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind()))) {
+    let ret_node = fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind())));
+    cx.facts_at = ret_node.as_ref().map(|t| (file, t.text_range()));
+    let (ret, state) = match ret_node.clone() {
         Some(t) if !conditioned => (cx.resolve_type(file, &t, self_adt), RetState::Known),
         Some(t) => {
             let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
@@ -4228,6 +4301,8 @@ pub(crate) fn fun_signature(
         }
         None => (Ty::Unit, RetState::Known),
     };
+    cx.facts_at = None;
+    let ret_facts = ret_node.map(|t| crate::named::in_type(cx, file, &t, ret, &all_names)).unwrap_or_default();
     let written_ret = matches!(state, RetState::Known).then_some(ret);
     // The compiler calls `main`, the functions of an annotation and those
     // with an annotation itself.
@@ -4249,6 +4324,9 @@ pub(crate) fn fun_signature(
     }
     if let Some(c) = ret_cond {
         cx.hir.ret_conds.insert(id, c);
+    }
+    if !cx.hir.named_facts.is_empty() {
+        crate::named::note(cx, id, decl, param_facts, ret_facts);
     }
     if !contract.is_empty() {
         cx.hir.contracts.insert(id, contract);

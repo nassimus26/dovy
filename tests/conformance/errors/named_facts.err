@@ -1,0 +1,194 @@
+error: `Wrong` depends on `price`, which is not a field of what it is a fact of
+  --> named_facts.dovy:17:6
+   |
+17 | fact Wrong on Order depends price
+   |      ^^^^^
+   |
+help: name fields of the type after `on`, or a `String` parameter that holds the name of one
+error: `at` is given in a type, so it is a `String`, an `Int` or a `Bool`
+  --> named_facts.dovy:19:12
+   |
+19 | fact Given(at: Float) on Order
+   |            ^^
+error: `@Gives` is for a function whose result type names a fact that this package declares
+  --> named_facts.dovy:30:1
+   |
+30 | @Gives
+   | ^^^^^^
+   |
+help: write the fact in the result type, `Order[Paid]`; only the package that declares a fact gives it
+error: `claimed` gives `Paid`, which is not known of this value
+  --> named_facts.dovy:43:38
+   |
+43 | fun claimed(o: Order): Order[Paid] = o
+   |                                      ^
+   |
+help: write `@Gives` on `claimed` if it is where `Paid` is established: this package then answers for it
+error: `early` gives `Paid`, which is not known of this value
+  --> named_facts.dovy:47:16
+   |
+47 |         return other
+   |                ^^^^^
+   |
+help: write `@Gives` on `early` if it is where `Paid` is established: this package then answers for it
+error: cannot find the fact `Payed`
+  --> named_facts.dovy:52:23
+   |
+52 | fun misnamed(o: Order[Payed]): Int = o.id
+   |                       ^^^^^
+   |
+help: declare it, `fact Payed on ...`, or import it from the package that does
+error: `Cart` is not a fact
+  --> named_facts.dovy:54:20
+   |
+54 | fun aType(o: Order[Cart]): Int = o.id
+   |                    ^^^^
+   |
+help: the brackets after a type name facts of its values, each declared with `fact` (13.6)
+error: `Paid` is a fact of `Order`, and this is a `Cart`
+  --> named_facts.dovy:56:20
+   |
+56 | fun onCart(c: Cart[Paid]): Int = c.orders.count
+   |                    ^^^^
+error: `Order` has no field `notes`
+  --> named_facts.dovy:58:22
+   |
+58 | fun noField(o: Order[Checked("notes")]): Int = o.id
+   |                      ^^^^^^^^^^^^^^^^
+error: `Checked` takes 1 argument, and this gives 0
+  --> named_facts.dovy:60:25
+   |
+60 | fun noArgument(o: Order[Checked]): Int = o.id
+   |                         ^^^^^^^
+error: `field` of `Checked` is a constant `String` here, or a parameter of the function
+  --> named_facts.dovy:62:30
+   |
+62 | fun notText(o: Order[Checked(3)]): Int = o.id
+   |                              ^
+error: an `inout` parameter does not name facts
+  --> named_facts.dovy:64:28
+   |
+64 | fun changing(o: inout Order[Paid]) {
+   |                            ^^^^^^
+   |
+help: what it holds changes; take the value, and give the new one back
+error: `Strict.take` needs `Paid` on `o`, which `Desk.take` does not ask for
+  --> named_facts.dovy:74:9
+   |
+74 |     fun take(o: Order[Paid]): Int = o.id
+   |         ^^^^
+   |
+help: name the fact in `Desk.take` too: it is what callers see
+error: `Desk.give` gives `Paid`, which the result type of `Strict.give` does not name
+  --> named_facts.dovy:75:9
+   |
+75 |     fun give(id: Int): Order = Order(id, name, 1)
+   |         ^^^^
+   |
+help: write the same facts in its result type
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts.dovy:80:16
+   |
+80 |     print(ship(o))
+   |                ^
+   |
+help: `pay` gives it
+error: `receipt` needs `Paid` on what it is called on, which is not known here
+  --> named_facts.dovy:81:11
+   |
+81 |     print(o.receipt())
+   |           ^
+   |
+help: `pay` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts.dovy:85:16
+   |
+85 |     print(ship(paid.copy(total = 9)))
+   |                ^^^^^^^^^^^^^^^^^^^^
+   |
+help: `pay` gives it
+error: `open` needs `Sealed` on `o`, which is not known here
+  --> named_facts.dovy:88:16
+   |
+88 |     print(open(seal(o).copy(note = "gift")))
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: `seal` gives it
+error: `noted` needs `Checked("note")` on `o`, which is not known here
+  --> named_facts.dovy:90:17
+   |
+90 |     print(noted(check(o, "total")))
+   |                 ^^^^^^^^^^^^^^^^^
+   |
+help: `check` gives it
+error: `noted` needs `Checked("note")` on `o`, which is not known here
+  --> named_facts.dovy:92:17
+   |
+92 |     print(noted(check(o, which)))
+   |                 ^^^^^^^^^^^^^^^
+   |
+help: `check` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts.dovy:95:16
+   |
+95 |     print(ship(one))
+   |                ^^^
+   |
+help: `pay` gives it
+error: `shipAll` needs `Paid` on what `all` holds, which is not known here
+  --> named_facts.dovy:97:19
+   |
+97 |     print(shipAll([paid, o]))
+   |                   ^^^^^^^^^
+   |
+help: `pay` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+   --> named_facts.dovy:100:16
+    |
+100 |     print(ship(last))
+    |                ^^^^
+    |
+help: `pay` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+   --> named_facts.dovy:104:20
+    |
+104 |         print(ship(acc))
+    |                    ^^^
+    |
+help: `pay` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+   --> named_facts.dovy:107:16
+    |
+107 |     print(ship(summed))
+    |                ^^^^^^
+    |
+help: `pay` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+   --> named_facts.dovy:108:42
+    |
+108 |     print(Cart([paid]).orders.map { ship(it) })
+    |                                          ^^
+    |
+help: `pay` gives it
+error: `ship` needs `Paid`, which a call through a function value does not check
+   --> named_facts.dovy:109:13
+    |
+109 |     let f = ship
+    |             ^^^^
+    |
+help: call it in a lambda: `{ ... -> ship(...) }`
+error: a type names facts only in the parameters, the result and the bounds of a function
+   --> named_facts.dovy:110:20
+    |
+110 |     let kept: Order[Paid] = paid
+    |                    ^^^^^^
+    |
+help: leave them out: a `let` keeps the facts of its value (13.6)
+error: `Paid` is a fact
+   --> named_facts.dovy:111:11
+    |
+111 |     print(Paid)
+    |           ^^^^
+    |
+help: a type names it: `Type[Paid]` (13.6)
+error: could not compile `named_facts`: 29 errors

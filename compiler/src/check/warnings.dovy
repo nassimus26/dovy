@@ -82,6 +82,7 @@ pub fun finishWarnings(ck: Checker, errors: Int): List<Problem> {
         for w in lints(ck) {
             cx.program.warnings.add(w)
         }
+        knownConditions(ck)
     }
     return cx.program.warnings
 }

@@ -27,7 +27,7 @@ fn fence(doc: &str) -> Option<&str> {
 /// The name of the declaration whose header is `line`: what follows its
 /// keyword, up to its parameters, type or body.
 fn declared(line: &str) -> String {
-    const KEYWORDS: [&str; 15] = [
+    const KEYWORDS: [&str; 16] = [
         "fun",
         "class",
         "value",
@@ -39,6 +39,7 @@ fn declared(line: &str) -> String {
         "type",
         "extend",
         "annotation",
+        "fact",
         "get",
         "set",
         "init",

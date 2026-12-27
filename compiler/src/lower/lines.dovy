@@ -116,7 +116,7 @@ extend Lower {
             let adt = adtOf(ty)
             var targs: List<Type> = []
             for imp in hir.adts[adt].impls {
-                if imp.traitRef.id == def.owner and targs.count == 0 {
+                if imp.traitRef.id == def.owner {
                     for a in imp.traitRef.args {
                         targs.add(tys.subst(a, adtSubst(ty)))
                     }

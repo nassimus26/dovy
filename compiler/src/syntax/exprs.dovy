@@ -378,7 +378,10 @@ fun cast(p: Parser): Done? {
         if p.at(Kind.QUESTION) {
             p.bump(Kind.QUESTION)
         }
+        let outer = p.testedType
+        p.testedType = true
         typeExpr(p)
+        p.testedType = outer
         lhs = p.complete(m, Kind.CAST_EXPR)
     }
     return lhs

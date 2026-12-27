@@ -1,0 +1,578 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Code without the tests whose answer is known (the lint
+// `known-condition`, chapter 18.5), as crates/dovy_cli/src/lsp/known.rs
+// writes it: the code a test always reaches stays, the code nothing
+// reaches goes. A test that calls something else than a count is left
+// alone, and so is one whose code has no simple form without it, such as
+// `while` with a test that is always true.
+
+import syntax.{Tree, Kind}
+
+// A condition without its known tests.
+enum Cond {
+    Yes
+    No
+    Is(text: String)
+}
+
+// What is left of a statement, or of an expression. `Stuck` has no simple
+// form without its test.
+enum Left {
+    Text(text: String)
+    Gone
+    Stuck
+}
+
+value KnownAnswer(start: Int, end: Int, yes: Bool)
+
+// The edits that remove the tests, and whether the program surely does the
+// same after them.
+internal value Cleaned(internal edits: List<Edit>, internal same: Bool)
+
+internal fun withoutTests(a: Analysis, file: Int, problems: List<LspProblem>): Cleaned? {
+    let tree = a.files[file].tree
+    let c = Cleaner(a, file, tree)
+    var roots: List<Int> = []
+    for p in problems {
+        if p.message.contains("this arm is never taken") {
+            c.arms.add((p.start, p.end))
+        } else {
+            let never = p.message.contains(" is always false") or p.message.contains(" always fails")
+            c.tests.add(KnownAnswer(p.start, p.end, not never))
+        }
+        var root = -1
+        var at = nodeIn(a, file, p.start, p.end)
+        while at >= 0 {
+            if [Kind.FUN_BODY, Kind.BLOCK, Kind.LAMBDA].contains(tree.kinds[at]) {
+                root = at
+            }
+            at = tree.parents[at]
+        }
+        if root >= 0 and not roots.contains(root) {
+            roots.add(root)
+        }
+    }
+    var edits: List<Edit> = []
+    for r in roots {
+        c.changed = false
+        let new = c.whole(r)
+        let old = tree.textOf(r)
+        if c.changed and new != old {
+            edits.add(narrowed(file, tree.starts[r], old, new))
+        }
+    }
+    return if edits.isEmpty then null else Cleaned(edits, not c.look)
+}
+
+// The edit that makes `new` of `old`, without the lines they share.
+fun narrowed(file: Int, at: Int, old: String, new: String): Edit {
+    let least = min(old.byteCount, new.byteCount)
+    var start = 0
+    var i = 0
+    while i < least and old.__byte(i) == new.__byte(i) {
+        i += 1
+        if old.__byte(i - 1) == 10 {
+            start = i
+        }
+    }
+    var kept = 0
+    i = 0
+    while i < least - start and old.__byte(old.byteCount - 1 - i) == new.__byte(new.byteCount - 1 - i) {
+        i += 1
+        if old.__byte(old.byteCount - i) == 10 {
+            kept = i
+        }
+    }
+    return Edit(file, at + start, at + old.byteCount - kept, new.__slice(start, new.byteCount - kept))
+}
+
+fun isGap(b: Int): Bool = b == 32 or b == 9
+
+// How many spaces and tabs `text` begins with, from the byte `at`.
+fun gapAt(text: String, at: Int): Int {
+    var i = at
+    while i < text.byteCount and isGap(text.__byte(i)) {
+        i += 1
+    }
+    return i - at
+}
+
+fun withoutGap(text: String): String {
+    var i = text.byteCount
+    while i > 0 and isGap(text.__byte(i - 1)) {
+        i -= 1
+    }
+    return text.__slice(0, i)
+}
+
+fun textLeft(l: Left): String? = match l {
+    Left.Text(t) -> t
+    else         -> null
+}
+
+// What a condition still asks, or null when it asks nothing.
+fun askedBy(c: Cond): String? = match c {
+    Cond.Is(t) -> t
+    else       -> null
+}
+
+class Cleaner(a: Analysis, file: Int, tree: Tree) {
+    // The tests, with their answers, and the arms that are never taken.
+    internal var tests: List<KnownAnswer> = []
+    internal var arms: List<(Int, Int)> = []
+    internal var changed: Bool = false
+    // Someone has to look at the result: names moved to the code around
+    // them, or a value has lost one of its two types.
+    internal var look: Bool = false
+
+    fun touches(n: Int): Bool {
+        let s = tree.starts[n]
+        let e = tree.ends[n]
+        return tests.any { t -> s <= t.start and t.end <= e } or arms.any { t -> s <= t.0 and t.1 <= e }
+    }
+
+    fun parentKind(n: Int): Kind {
+        let p = tree.parents[n]
+        return if p < 0 then Kind.SOURCE_FILE else tree.kinds[p]
+    }
+
+    // The text of `n`, where nothing around it can go.
+    internal fun whole(n: Int): String = match left(n) {
+        Left.Text(t) -> t
+        else         -> tree.textOf(n)
+    }
+
+    fun left(n: Int): Left {
+        if not touches(n) {
+            return Left.Text(tree.textOf(n))
+        }
+        let hadChanged = changed
+        let hadLook = look
+        let kind = tree.kinds[n]
+        var found = Left.Stuck
+        if kind == Kind.IF_EXPR {
+            found = withoutIf(n, if parentKind(n) == Kind.EXPR_STMT then tree.parents[n] else -1)
+        } else if kind == Kind.WHILE_STMT {
+            found = withoutWhile(n)
+        } else if kind == Kind.EXPR_STMT {
+            let x = tree.firstNode(n)
+            if x >= 0 and tree.kinds[x] == Kind.IF_EXPR {
+                found = left(x)
+            } else if x >= 0 and holds(x) {
+                changed = true
+                found = Left.Gone
+            } else {
+                found = Left.Text(parts(n))
+            }
+        } else {
+            found = Left.Text(parts(n))
+        }
+        if found is Left.Stuck {
+            changed = hadChanged
+            look = hadLook
+            return Left.Text(parts(n))
+        }
+        return found
+    }
+
+    // Whether `n` is a `require` that always holds.
+    fun holds(n: Int): Bool {
+        let all = tree.nodes(n)
+        if tree.kinds[n] != Kind.CALL_EXPR or all.count < 2 or tree.textOf(all[0]) != "require" {
+            return false
+        }
+        let arg = tree.firstNode(all[1])
+        let c = if arg < 0 then -1 else tree.firstNode(arg)
+        return c >= 0 and cond(c) is Cond.Yes
+    }
+
+    // The parts of `n` one after the other, without the statements and the
+    // arms that go.
+    fun parts(n: Int): String {
+        let isArms = tree.kinds[n] == Kind.MATCH_ARM_LIST
+        let lists = isArms or tree.kinds[n] == Kind.BLOCK or tree.kinds[n] == Kind.LAMBDA
+        let last = lastNode(n)
+        var out = ""
+        // After something that goes, its line goes too.
+        var skip = false
+        for part in childrenOf(tree, n) {
+            if tree.isToken(part) {
+                let k = tree.kinds[part]
+                if skip and (k == Kind.WHITESPACE or k == Kind.COMMA) {
+                    continue
+                }
+                if not (skip and k == Kind.NEWLINE) {
+                    out += tree.textOf(part)
+                }
+                skip = false
+                continue
+            }
+            skip = false
+            if isArms {
+                let pat = tree.firstNode(part)
+                if pat < 0 or not arms.contains((tree.starts[pat], tree.ends[pat])) {
+                    out += whole(part)
+                    continue
+                }
+                changed = true
+            } else {
+                let hadChanged = changed
+                let hadLook = look
+                let t = textLeft(left(part))
+                if t != null {
+                    out += t
+                    continue
+                }
+                // The last statement of a block can be its value: the one
+                // before it must not become that.
+                if not lists or (last == part and not endsFree(n)) {
+                    changed = hadChanged
+                    look = hadLook
+                    out += parts(part)
+                    continue
+                }
+            }
+            out = withoutGap(out)
+            skip = out.endsWith("\n")
+        }
+        return out
+    }
+
+    fun lastNode(n: Int): Int {
+        let all = tree.nodes(n)
+        return if all.isEmpty then -1 else all[all.count - 1]
+    }
+
+    fun withoutWhile(n: Int): Left {
+        for c in tree.nodes(n) {
+            if tree.kinds[c] == Kind.LABEL {
+                continue
+            }
+            return match cond(c) {
+                Cond.Yes   -> Left.Stuck
+                Cond.No    -> {
+                    changed = true
+                    Left.Gone
+                }
+                Cond.Is(t) -> Left.Text(replaced(n, c, t))
+            }
+        }
+        return Left.Stuck
+    }
+
+    // `n` with the condition `c` written as `t`.
+    fun replaced(n: Int, c: Int, t: String): String {
+        var out = ""
+        for part in childrenOf(tree, n) {
+            if tree.isToken(part) {
+                out += tree.textOf(part)
+            } else if part == c {
+                out += t
+            } else if tree.kinds[part] == Kind.ELSE_BRANCH {
+                // An `else` whose `if` goes, goes with it.
+                let hadChanged = changed
+                let hadLook = look
+                let inner = tree.firstNode(part)
+                if inner >= 0 and tree.kinds[inner] == Kind.IF_EXPR and touches(inner) and withoutIf(inner, -1) is Left.Gone {
+                    out = out.trimEnd()
+                } else {
+                    changed = hadChanged
+                    look = hadLook
+                    out += parts(part)
+                }
+            } else {
+                out += whole(part)
+            }
+        }
+        return out
+    }
+
+    // `at` is the statement the `if` is, or -1.
+    fun withoutIf(n: Int, at: Int): Left {
+        let all = tree.nodes(n)
+        if all.count < 2 {
+            return Left.Stuck
+        }
+        let other = if all.count > 2 then tree.firstNode(all[2]) else -1
+        var kept = all[1]
+        var dropped = other
+        match cond(all[0]) {
+            Cond.Is(t) -> return Left.Text(replaced(n, all[0], t))
+            Cond.Yes   -> {}
+            Cond.No    -> {
+                kept = other
+                dropped = all[1]
+            }
+        }
+        let kind = parentKind(n)
+        changed = true
+        if kept < 0 {
+            return if at >= 0 or kind == Kind.ELSE_BRANCH then Left.Gone else Left.Stuck
+        }
+        // The code after what always leaves is reached no more.
+        let isBlock = tree.kinds[kept] == Kind.BLOCK
+        let final = if isBlock then lastNode(kept) else -1
+        let end = if not isBlock then kept else if final < 0 then -1 else tree.firstNode(final)
+        if end >= 0 and [Kind.RETURN_EXPR, Kind.BREAK_EXPR, Kind.CONTINUE_EXPR].contains(tree.kinds[end]) {
+            look = true
+        }
+        if at >= 0 {
+            if isBlock {
+                return opened(at, kept)
+            }
+            return if tree.kinds[kept] == Kind.IF_EXPR then withoutIf(kept, at) else left(kept)
+        }
+        if kind == Kind.ELSE_BRANCH {
+            return Left.Text(whole(kept))
+        }
+        return valueOf(kept, dropped, kind)
+    }
+
+    // The value `kept` of an `if` inside an element of the kind `kind`.
+    fun valueOf(kept: Int, dropped: Int, kind: Kind): Left {
+        look = true
+        // `let a = if known then 1 else null` is an `Int?`.
+        let isNull = isNullText(kept) or (dropped >= 0 and isNullText(dropped))
+        if kind == Kind.LOCAL_DECL and isNull {
+            return Left.Stuck
+        }
+        var k = kept
+        if tree.kinds[k] == Kind.BLOCK and kind != Kind.MATCH_ARM {
+            let all = tree.nodes(k)
+            if all.count != 1 or tree.kinds[all[0]] != Kind.EXPR_STMT or tree.textOf(k).contains("//") {
+                return Left.Stuck
+            }
+            let x = tree.firstNode(all[0])
+            k = if x < 0 then all[0] else x
+        }
+        let text = whole(k)
+        let around = [Kind.LOCAL_DECL, Kind.RETURN_EXPR, Kind.ARG, Kind.PAREN_EXPR, Kind.MATCH_ARM, Kind.FUN_BODY]
+        let short = [
+            Kind.LITERAL,
+            Kind.PATH_EXPR,
+            Kind.PAREN_EXPR,
+            Kind.STRING_LIT,
+            Kind.CALL_EXPR,
+            Kind.FIELD_EXPR,
+        ]
+        let bare = around.contains(kind) or short.contains(tree.kinds[k])
+        return Left.Text(if bare then text else "($text)")
+    }
+
+    fun isNullText(n: Int): Bool = tree.textOf(n).trim() == "null"
+
+    // The statements of `block`, in the place of the statement `at`.
+    fun opened(at: Int, block: Int): Left {
+        var names: List<String> = []
+        for s in tree.nodes(block) {
+            if tree.kinds[s] == Kind.USE_STMT {
+                // It ends with its block.
+                return Left.Stuck
+            }
+            let p = if tree.kinds[s] == Kind.LOCAL_DECL then tree.firstNode(s) else -1
+            if p >= 0 {
+                for j in p..<tree.afters[p] {
+                    if not tree.isToken(j) and tree.kinds[j] == Kind.NAME {
+                        names.add(tree.textOf(j))
+                    }
+                }
+            }
+        }
+        // A name of the block must mean nothing else around it.
+        if not names.isEmpty {
+            var around = -1
+            var up = block
+            while up >= 0 {
+                if tree.kinds[up] == Kind.FUN_DECL or tree.kinds[up] == Kind.FUN_BODY {
+                    around = up
+                }
+                up = tree.parents[up]
+            }
+            if around < 0 {
+                return Left.Stuck
+            }
+            for j in around..<tree.afters[around] {
+                let inside = j >= block and j < tree.afters[block]
+                if not inside and tree.isToken(j) and tree.kinds[j] == Kind.IDENT and names.contains(tree.textOf(j)) {
+                    return Left.Stuck
+                }
+            }
+            look = true
+        }
+        let text = whole(block)
+        let inner = text.__slice(1, text.byteCount - 1).trimEnd()
+        if inner.trim() == "" {
+            return Left.Gone
+        }
+        let gap = gapAt(inner, 0)
+        if inner.__byte(gap) != 10 {
+            return Left.Text(inner.trimStart())
+        }
+        // As far left as the test was, unless a text has lines of its own.
+        let lines = inner.__slice(gap + 1, inner.byteCount).split("\n")
+        var by = 0
+        for l in lines {
+            if l.trim() != "" {
+                by = gapAt(l, 0)
+                break
+            }
+        }
+        by = max(0, by - gapAt(tree.text, lineStartOf(tree.text, tree.starts[at])))
+        for j in block..<tree.afters[block] {
+            let k = tree.kinds[j]
+            if tree.isToken(j) and k != Kind.NEWLINE and k != Kind.WHITESPACE and tree.textOf(j).contains("\n") {
+                by = 0
+            }
+        }
+        let moved = lines.map { l -> l.__slice(min(by, gapAt(l, 0)), l.byteCount) }
+        return Left.Text(moved.join("\n").trimStart())
+    }
+
+    // Whether the block `n` gives no value: another statement may be its
+    // last.
+    fun endsFree(n: Int): Bool {
+        if tree.kinds[n] != Kind.BLOCK {
+            return tree.kinds[n] == Kind.MATCH_ARM_LIST
+        }
+        let kind = parentKind(n)
+        if kind == Kind.FUN_BODY or kind == Kind.WHILE_STMT or kind == Kind.FOR_STMT {
+            return true
+        }
+        if kind != Kind.IF_EXPR and kind != Kind.ELSE_BRANCH {
+            return false
+        }
+        var up = tree.parents[n]
+        while up >= 0 and (tree.kinds[up] == Kind.IF_EXPR or tree.kinds[up] == Kind.ELSE_BRANCH) {
+            up = tree.parents[up]
+        }
+        if up < 0 or tree.kinds[up] != Kind.EXPR_STMT {
+            return false
+        }
+        let b = tree.parents[up]
+        return b >= 0 and (lastNode(b) != up or endsFree(b))
+    }
+
+    // ------------------------------------------------------ conditions
+
+    fun cond(n: Int): Cond {
+        for t in tests {
+            if t.start == tree.starts[n] and t.end == tree.ends[n] and isQuiet(n) {
+                return if t.yes then Cond.Yes else Cond.No
+            }
+        }
+        if not touches(n) {
+            return Cond.Is(tree.textOf(n))
+        }
+        let kind = tree.kinds[n]
+        let all = tree.nodes(n)
+        if kind == Kind.PAREN_EXPR and all.count == 1 {
+            return match cond(all[0]) {
+                Cond.Is(t) -> Cond.Is("($t)")
+                Cond.Yes   -> Cond.Yes
+                Cond.No    -> Cond.No
+            }
+        }
+        if kind == Kind.PREFIX_EXPR and all.count == 1 and tree.token(n, Kind.NOT_KW) >= 0 {
+            return match cond(all[0]) {
+                Cond.Is(t) -> Cond.Is(tree.text.__slice(tree.starts[n], tree.starts[all[0]]) + t)
+                Cond.Yes   -> Cond.No
+                Cond.No    -> Cond.Yes
+            }
+        }
+        let isAnd = tree.token(n, Kind.AND_KW) >= 0
+        if kind == Kind.BIN_EXPR and all.count == 2 and (isAnd or tree.token(n, Kind.OR_KW) >= 0) {
+            return both(isAnd, all[0], all[1])
+        }
+        return Cond.Is(parts(n))
+    }
+
+    // `x and y`, or `x or y`.
+    fun both(isAnd: Bool, x: Int, y: Int): Cond {
+        let a = cond(x)
+        let b = cond(y)
+        // The answer that leaves the other side to decide.
+        if leavesOpen(a, isAnd) {
+            changed = true
+            return b
+        }
+        let t = askedBy(a) ?? return a
+        if leavesOpen(b, isAnd) {
+            changed = true
+            return a
+        }
+        let u = askedBy(b)
+        if u == null and isQuiet(x) {
+            return b
+        }
+        let op = tree.text.__slice(tree.ends[x], tree.starts[y])
+        return Cond.Is(t + op + (u ?? tree.textOf(y)))
+    }
+
+    fun leavesOpen(c: Cond, isAnd: Bool): Bool = match c {
+        Cond.Yes   -> isAnd
+        Cond.No    -> not isAnd
+        Cond.Is(_) -> false
+    }
+
+    // Whether nothing is lost when `n` is not computed: it reads names and
+    // counts, and cannot fail.
+    fun isQuiet(n: Int): Bool {
+        let kind = tree.kinds[n]
+        if kind == Kind.LITERAL or kind == Kind.PATH_EXPR or kind == Kind.SELF_EXPR {
+            return true
+        }
+        let all = tree.nodes(n)
+        if kind == Kind.PAREN_EXPR or kind == Kind.RANGE_EXPR {
+            return all.all { c -> self.isQuiet(c) }
+        }
+        if all.isEmpty {
+            return false
+        }
+        if kind == Kind.IS_EXPR {
+            return isQuiet(all[0])
+        }
+        if kind == Kind.PREFIX_EXPR {
+            return if tree.token(n, Kind.MINUS) >= 0 then tree.kinds[all[0]] == Kind.LITERAL else isQuiet(all[0])
+        }
+        if kind == Kind.BIN_EXPR {
+            let compares = childrenOf(tree, n).any { t ->
+                [
+                    Kind.AND_KW,
+                    Kind.OR_KW,
+                    Kind.IN_KW,
+                    Kind.LT,
+                    Kind.GT,
+                    Kind.LTEQ,
+                    Kind.GTEQ,
+                    Kind.EQ2,
+                    Kind.NEQ,
+                    Kind.EQ3,
+                    Kind.NEQ2,
+                    Kind.NOT_KW,
+                ].contains(tree.kinds[t])
+            }
+            return compares and all.all { c -> self.isQuiet(c) }
+        }
+        if kind == Kind.FIELD_EXPR {
+            let text = tree.textOf(n)
+            let t = a.exprWithRange(file, tree.starts[all[0]], tree.ends[all[0]]) ?? return false
+            let id = a.types.adtOf(t)
+            let counted = id >= 0 and (id == adtNamed(a, "List") or id == adtNamed(a, "Map") or id == adtNamed(a, "Set"))
+            return counted and (text.endsWith(".count") or text.endsWith(".isEmpty")) and isQuiet(all[0])
+        }
+        if kind == Kind.CALL_EXPR and all.count == 2 {
+            if not ["min", "max", "clamp"].contains(tree.textOf(all[0])) {
+                return false
+            }
+            let o = a.occAt(file, tree.starts[all[0]])
+            let own = if o == null then null else a.defOf(o.target)
+            if own != null and a.files[own.file].user {
+                return false
+            }
+            return tree.nodes(all[1]).all { x -> tree.nodes(x).all { c -> self.isQuiet(c) } }
+        }
+        return false
+    }
+}

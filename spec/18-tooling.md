@@ -107,7 +107,7 @@ help: handle the missing case
 | Level | Meaning | Examples |
 |---|---|---|
 | Error | Rejected by the compiler | Unused `Result`, a `match` arm that can never match ([8.2](08-control-flow.md#82-match)) |
-| Warning | Reported by every build | Unused binding or import, `dyn` in a non-migrated package, deprecated API, a test and an action on a shared object in two steps (`check-then-act`, [33.3](33-costs-states-compatibility.md#333-a-test-and-an-action-in-two-steps)), a loop that nothing can cancel (`unresponsive-cancellation`, [11.4](11-concurrency.md#114-cancellation-and-timeouts)), a call that needs a live object on one that may be closed (`maybe-finished`, [33.2](33-costs-states-compatibility.md#332-a-method-that-needs-a-live-object)) |
+| Warning | Reported by every build | Unused binding or import, `dyn` in a non-migrated package, deprecated API, a test and an action on a shared object in two steps (`check-then-act`, [33.3](33-costs-states-compatibility.md#333-a-test-and-an-action-in-two-steps)), a loop that nothing can cancel (`unresponsive-cancellation`, [11.4](11-concurrency.md#114-cancellation-and-timeouts)), a call that needs a live object on one that may be closed (`maybe-finished`, [33.2](33-costs-states-compatibility.md#332-a-method-that-needs-a-live-object)), a test whose answer is already known (`known-condition`, [32.13](32-facts.md#3213-messages)) |
 | Suggestion | Reported by `dovy lint` | `class` that could be a `value`, `open class` that could be a trait, large value copied in a loop, possible reference cycle, tuple with more than three elements |
 
 A lint is silenced with `@Suppress("name")` on a declaration, or configured for the project under `[lints]` in `dovy.toml`: `unproved-condition = "warn"` or `"deny"` reports each condition that is checked at run time instead of proved ([32.8](32-facts.md#328-when-a-condition-is-not-proved)). `dovy lint --deny warnings` is the usual setting for continuous integration.
@@ -122,7 +122,7 @@ A lint is silenced with `@Suppress("name")` on a declaration, or configured for 
 | Navigation | Definition, implementations of a trait, references, call hierarchy, type hierarchy |
 | Information | Types on hover, inferred types and parameter names inline, documentation; for an annotation, the declaration its name means in that file |
 | Editing | Rename, extract function or variable, inline, change signature, convert `class` to `value` |
-| Diagnostics | Errors and lints as you type, with quick fixes |
+| Diagnostics | Errors and lints as you type, with quick fixes; the tests of a file whose answer is known, removed together ([32.13](32-facts.md#3213-messages)) |
 | Generated code | Show what `@Derive` and other annotations produced: on an annotation, what that one wrote, the types and declarations beside the type included; on the type, all of it |
 | Migration | Show the original Java, Python, PHP or Rust for a migrated declaration |
 

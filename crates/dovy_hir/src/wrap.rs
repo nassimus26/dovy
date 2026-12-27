@@ -303,6 +303,13 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
         .and_then(|p| written_type(&p))
         .map(|t| t.text().to_string());
     let calls: Vec<SyntaxNode> = fun.descendants().filter(|n| n.kind() == CALL_EXPR).collect();
+    let gives = format!("{target}.gives");
+    let mut given = false;
+    for c in calls.iter().filter(|c| c.children().next().is_some_and(|f| f.text().to_string() == gives)) {
+        let params = params.iter().map(|p| p.0.clone()).collect();
+        cx.fact_gives.push(crate::named::Gives { ann, file, call: c.clone(), params });
+        given = true;
+    }
     let wrap =
         calls.iter().find(|c| c.children().next().is_some_and(|f| f.text().to_string() == format!("{target}.wrap")));
     let act = if let Some(c) = wrap {
@@ -354,6 +361,7 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
         });
         match add {
             Some((registry, entry)) => Act::Register { registry, entry },
+            None if given => return,
             None => {
                 cx.not_yet(
                     file,
