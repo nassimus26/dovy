@@ -19,7 +19,8 @@ use crate::conds::{MOST, Set, Subject};
 use crate::contracts::{Clause, Named};
 use crate::facts_report;
 use crate::{
-    BinOp, Builtin, ExprId, ExprKind, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind, Stmt, Ty, UnOp,
+    AdtKind, BinOp, Builtin, ExprId, ExprKind, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind, Stmt, Ty,
+    UnOp,
 };
 
 /// The candidates a loop keeps at most, the rounds that strike them, and
@@ -34,6 +35,10 @@ enum Key {
     Local(LocalId),
     /// The count of the list a local holds.
     Count(LocalId),
+    /// A field of a local, or of a field of it, by the numbers of the
+    /// fields; or the count of the list it holds.
+    Field(LocalId, Vec<usize>),
+    FieldCount(LocalId, Vec<usize>),
     /// The quotient, or the remainder, of a sum by a constant: the sum,
     /// with the stamps its places had.
     Quotient(Linear, Vec<u32>, i64),
@@ -54,10 +59,24 @@ enum Unnamed {
 /// A `let` or a `var` is numbered after its value, where its scope begins.
 struct Place {
     key: Key,
-    least: i128,
-    most: i128,
+    /// What its type says of it.
+    by_type: Vec<Rc<Fact>>,
     /// Nothing changes it once it has its value: a lambda keeps its facts.
     fixed: bool,
+    /// Where a field was first read, as the listing writes it.
+    seen: Option<ExprId>,
+}
+
+impl Key {
+    /// The local a place is, or is a part of, and the fields that lead to
+    /// it.
+    fn path(&self) -> Option<(LocalId, &[usize])> {
+        match self {
+            Key::Local(l) | Key::Count(l) => Some((*l, &[])),
+            Key::Field(l, path) | Key::FieldCount(l, path) => Some((*l, path)),
+            _ => None,
+        }
+    }
 }
 
 /// What is known at a point of the body.
@@ -207,6 +226,31 @@ fn root_of(ck: &BodyCk, e: ExprId) -> Option<LocalId> {
     }
 }
 
+/// The variable a place expression is part of, and the fields that lead to
+/// it: as far as they are known, where a value may be null or of another
+/// type on the way.
+fn part_of(ck: &BodyCk, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
+    fn walk(ck: &BodyCk, e: ExprId, path: &mut Vec<usize>) -> Option<(LocalId, bool)> {
+        match *ck.kind(e) {
+            ExprKind::Local(l) => Some((l, true)),
+            ExprKind::Field { base, index } => {
+                let (l, exact) = walk(ck, base, path)?;
+                if exact {
+                    path.push(index);
+                }
+                Some((l, exact))
+            }
+            ExprKind::NonNull(x) | ExprKind::Downcast(x) | ExprKind::Upcast(x) => {
+                walk(ck, x, path).map(|(l, _)| (l, false))
+            }
+            _ => None,
+        }
+    }
+    let mut path = Vec::new();
+    let (l, _) = walk(ck, e, &mut path)?;
+    Some((l, path))
+}
+
 /// Whether a call of `func` changes its receiver in place.
 fn changes_receiver(ck: &BodyCk, func: FuncId) -> bool {
     matches!(ck.cx.hir.funcs[func.0 as usize].kind, FuncKind::Method { mutates: true, .. })
@@ -215,21 +259,26 @@ fn changes_receiver(ck: &BodyCk, func: FuncId) -> bool {
 
 /// The variables `e` itself changes, those of its parts left aside.
 fn changed_here(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
+    out.extend(changed_places(ck, e).into_iter().filter_map(|x| root_of(ck, x)));
+}
+
+/// The places `e` itself changes, as they are written.
+fn changed_places(ck: &BodyCk, e: ExprId) -> Vec<ExprId> {
     match ck.kind(e) {
         ExprKind::Call { func, receiver, args, .. } => {
             let params = &ck.cx.hir.funcs[func.0 as usize].params;
             let passed = args.iter().filter(|(i, _)| params.get(*i).is_some_and(|p| p.inout)).map(|(_, a)| *a);
             let receiver = receiver.filter(|_| changes_receiver(ck, *func));
-            out.extend(passed.chain(receiver).filter_map(|a| root_of(ck, a)));
+            passed.chain(receiver).collect()
         }
         ExprKind::Block { stmts, .. } => {
-            for s in stmts {
-                if let Stmt::Assign { target, .. } | Stmt::CompoundAssign { target, .. } = s {
-                    out.extend(root_of(ck, *target));
-                }
-            }
+            let target = |s: &Stmt| match s {
+                Stmt::Assign { target, .. } | Stmt::CompoundAssign { target, .. } => Some(*target),
+                _ => None,
+            };
+            stmts.iter().filter_map(target).collect()
         }
-        _ => {}
+        _ => Vec::new(),
     }
 }
 
@@ -291,12 +340,15 @@ impl Flow<'_, '_> {
         }
         let mutable = |l: &LocalId| self.ck.body.locals[l.0 as usize].mutable;
         let fixed = match &key {
-            Key::Local(l) | Key::Count(l) => !mutable(l),
+            Key::Local(l) | Key::Count(l) | Key::Field(l, _) | Key::FieldCount(l, _) => !mutable(l),
             Key::Quotient(a, ..) | Key::Remainder(a, ..) => a.terms.iter().all(|t| self.places[t.0].fixed),
             Key::Value(_) => true,
         };
         self.catch_up();
-        self.places.push(Place { key, least, most, fixed });
+        let at = Linear::place(self.places.len());
+        let bounds = [Linear::constant(least).at_most(&at, 0), at.at_most(&Linear::constant(most), 0)];
+        let by_type = bounds.iter().flatten().map(|f| Rc::new(Fact { form: f.normal(true), at: BY_TYPE })).collect();
+        self.places.push(Place { key, by_type, fixed, seen: None });
         self.catch_up();
         self.places.len() - 1
     }
@@ -311,18 +363,9 @@ impl Flow<'_, '_> {
 
     /// Records what the type of `place` says of it.
     fn say_type(&mut self, place: usize) {
-        let now = std::mem::replace(&mut self.st.facts.now, BY_TYPE);
-        for f in self.type_facts(place) {
-            self.st.facts.add(&f);
+        for f in &self.places[place].by_type {
+            self.st.facts.add_one(f.clone());
         }
-        self.st.facts.now = now;
-    }
-
-    fn type_facts(&self, place: usize) -> Vec<Form> {
-        let (at, p) = (Linear::place(place), &self.places[place]);
-        let least = Linear::constant(p.least).at_most(&at, 0);
-        let most = at.at_most(&Linear::constant(p.most), 0);
-        least.into_iter().chain(most).collect()
     }
 
     /// The places numbered in another branch are places here too.
@@ -348,8 +391,7 @@ impl Flow<'_, '_> {
         if let Some((v, stamps)) = self.temps.get(&l) {
             return self.still(v, stamps).then(|| v.clone());
         }
-        let mutable = self.ck.body.locals[l.0 as usize].mutable;
-        if self.ck.lazy_locals.contains(&l) || self.shared.contains(&l) || (mutable && l.0 < self.lambda) {
+        if !self.is_place(l) {
             return None;
         }
         match ty {
@@ -357,6 +399,46 @@ impl Flow<'_, '_> {
             _ if self.is_list(ty) => Some(Linear::place(self.place(Key::Count(l), 0, i64::MAX.into()))),
             _ => None,
         }
+    }
+
+    /// Whether only the code in sight changes `l` (32.1).
+    fn is_place(&self, l: LocalId) -> bool {
+        let mutable = self.ck.body.locals[l.0 as usize].mutable;
+        !(self.ck.lazy_locals.contains(&l) || self.shared.contains(&l) || (mutable && l.0 < self.lambda))
+    }
+
+    /// The field `e`, when it is a place here: any field of a value, a
+    /// `let` field of a class.
+    fn read_field(&mut self, e: ExprId, ty: Ty) -> Option<Linear> {
+        let list = self.is_list(ty);
+        if !list && !matches!(ty, Ty::Int(_)) {
+            return None;
+        }
+        let mut path = Vec::new();
+        let mut at = e;
+        let l = loop {
+            match *self.ck.kind(at) {
+                ExprKind::Local(l) if !is_temp(self.ck, l) && self.is_place(l) => break l,
+                ExprKind::Field { base, index } => {
+                    let (adt, _) = self.ck.cx.hir.adt_of(self.ck.ty(base))?;
+                    let def = self.ck.cx.hir.adt(adt);
+                    if def.kind != AdtKind::Value && def.fields.get(index).is_none_or(|f| f.mutable) {
+                        return None;
+                    }
+                    path.push(index);
+                    at = base;
+                }
+                _ => return None,
+            }
+        };
+        path.reverse();
+        let p = if list {
+            self.place(Key::FieldCount(l, path), 0, i64::MAX.into())
+        } else {
+            self.place_typed(Key::Field(l, path), ty)
+        };
+        self.places[p].seen.get_or_insert(e);
+        Some(Linear::place(p))
     }
 
     fn is_list(&self, ty: Ty) -> bool {
@@ -413,7 +495,15 @@ impl Flow<'_, '_> {
     /// `l` now holds `v`, where that is known (32.5).
     fn assign(&mut self, l: LocalId, v: Option<Linear>) {
         let ty = self.ck.body.locals[l.0 as usize].ty;
-        let Some(at) = self.read(l, ty) else { return };
+        match self.read(l, ty) {
+            Some(at) => self.assign_place(at, v),
+            // Another value, with other fields.
+            None => self.changed((l, &[]), None),
+        }
+    }
+
+    /// The place `at` now holds `v`.
+    fn assign_place(&mut self, at: Linear, v: Option<Linear>) {
         let place = at.terms[0].0;
         // `i += 1` keeps `i < n`, as `i <= n`.
         let by = v.as_ref().and_then(|v| v.minus(&at)).filter(|d| d.terms.is_empty()).map(|d| d.k);
@@ -462,13 +552,15 @@ impl Flow<'_, '_> {
         self.st.stamps[place] = self.stamp;
     }
 
-    /// `l` was changed in place: nothing is known of it, but for its
-    /// count when a built-in operation says how that moved.
-    fn changed(&mut self, l: LocalId, count: Option<i128>) {
-        let own = |k: &Key| matches!(k, Key::Local(x) | Key::Count(x) if *x == l);
+    /// The variable, or the field of it, `(l, path)` was changed in place:
+    /// nothing is known of it, of its parts and of what it is a part of, but
+    /// for its count when a built-in operation says how that moved.
+    fn changed(&mut self, (l, path): (LocalId, &[usize]), count: Option<i128>) {
         for p in 0..self.places.len() {
-            if own(&self.places[p].key) {
-                self.change(p, count);
+            let Some((of, own)) = self.places[p].key.path() else { continue };
+            if of == l && (own.starts_with(path) || path.starts_with(own)) {
+                let by = count.filter(|_| own.len() == path.len());
+                self.change(p, by);
             }
         }
     }
@@ -640,6 +732,13 @@ impl Flow<'_, '_> {
         match self.ck.kind(e).clone() {
             ExprKind::Lit(Lit::Int(n)) if matches!(ty, Ty::Int(_)) => Some(Linear::constant(n)),
             ExprKind::Local(l) => self.read(l, ty),
+            ExprKind::Field { base, .. } => match self.read_field(e, ty) {
+                Some(v) => Some(v),
+                None => {
+                    self.value(base);
+                    None
+                }
+            },
             ExprKind::NonNull(x) => match *self.ck.kind(x) {
                 ExprKind::Local(l) => self.read(l, ty),
                 _ => {
@@ -945,22 +1044,22 @@ impl Flow<'_, '_> {
 
     /// What the call `e` changed in place.
     fn after_call(&mut self, e: ExprId) {
-        let mut roots = Vec::new();
-        changed_here(self.ck, e, &mut roots);
-        if roots.is_empty() {
+        let changed = changed_places(self.ck, e);
+        if changed.is_empty() {
             return;
         }
         let ExprKind::Call { func, receiver, .. } = *self.ck.kind(e) else { return };
         // The operations of a list that say what its count is after them.
-        let whole = receiver.filter(|r| matches!(self.ck.kind(*r), ExprKind::Local(_)));
         let moved = match self.member(func) {
-            _ if !whole.is_some_and(|r| self.is_list(self.ck.ty(r))) => None,
+            _ if !receiver.is_some_and(|r| self.is_list(self.ck.ty(r))) => None,
             "add" => Some(1),
             "set" | "swap" => Some(0),
             _ => None,
         };
-        for l in roots {
-            self.changed(l, moved);
+        for x in changed {
+            if let Some((l, path)) = part_of(self.ck, x) {
+                self.changed((l, &path), moved.filter(|_| Some(x) == receiver));
+            }
         }
     }
 
@@ -997,8 +1096,11 @@ impl Flow<'_, '_> {
             _ => {
                 let parts = crate::effects::children(&self.ck.body, target);
                 self.values(&parts);
-                if let Some(l) = root_of(self.ck, target) {
-                    self.changed(l, None);
+                let ty = self.ck.ty(target);
+                if let Some(at) = self.read_field(target, ty) {
+                    self.assign_place(at, v);
+                } else if let Some((l, path)) = part_of(self.ck, target) {
+                    self.changed((l, &path), None);
                 }
             }
         }
@@ -1142,10 +1244,10 @@ impl Flow<'_, '_> {
             changed_by(self.ck, p, &mut roots);
         }
         let (entry, first) = (std::mem::take(&mut self.st), self.places.len());
-        let changed: Vec<usize> = (0..first)
-            .filter(|&p| matches!(self.places[p].key, Key::Local(l) | Key::Count(l) if roots.contains(&l)))
-            .collect();
-        let of_type: Vec<Form> = changed.iter().flat_map(|&p| self.type_facts(p)).collect();
+        let changed: Vec<usize> =
+            (0..first).filter(|&p| self.places[p].key.path().is_some_and(|(l, _)| roots.contains(&l))).collect();
+        let of_type: Vec<Form> =
+            changed.iter().flat_map(|&p| self.places[p].by_type.iter().map(|f| f.form.clone())).collect();
         let moves = |f: &Form| changed.iter().any(|&p| f.names(p));
         // A fact the loop does not touch is kept; an inequality it could
         // break is a candidate, struck unless every turn leaves it true.
@@ -1527,6 +1629,11 @@ impl Flow<'_, '_> {
         }
     }
 
+    /// A field, as it was first written.
+    fn field_text(&self, p: usize) -> String {
+        self.places[p].seen.map_or_else(String::new, |e| facts_report::text_at(self.ck.range(e)))
+    }
+
     fn shown_place(&self, p: usize) -> String {
         let of = |a: &Linear, op: &str, k: i64| {
             let a = match a.terms.as_slice() {
@@ -1538,6 +1645,8 @@ impl Flow<'_, '_> {
         match &self.places[p].key {
             Key::Local(l) => self.ck.body.locals[l.0 as usize].name.clone(),
             Key::Count(l) => format!("{}.count", self.ck.body.locals[l.0 as usize].name),
+            Key::Field(..) => self.field_text(p),
+            Key::FieldCount(..) => format!("{}.count", self.field_text(p)),
             Key::Quotient(a, _, k) => of(a, "/", *k),
             Key::Remainder(a, _, k) => of(a, "%", *k),
             Key::Value(Unnamed::Start) => "the start".into(),
