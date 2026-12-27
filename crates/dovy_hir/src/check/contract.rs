@@ -130,11 +130,17 @@ impl BodyCk<'_> {
         }
         let test = self.said_test(&c.said, &reads, range);
         let word = if c.ensures { "ensures" } else { "requires" };
-        let mut parts = vec![InterpPart::Text(format!("`{}` {word} `{}`", self.short_name(func), c.text))];
+        // One piece of text before each value, as the other compiler has.
+        let mut text = format!("`{}` {word} `{}`", self.short_name(func), c.text);
+        let mut parts = Vec::new();
         for (k, n) in c.named.iter().enumerate() {
             let name = self.named_text(func, n);
-            parts.push(InterpPart::Text(format!("{} {name} is ", if k == 0 { ":" } else { "," })));
+            text += &format!("{} {name} is ", if k == 0 { ":" } else { "," });
+            parts.push(InterpPart::Text(std::mem::take(&mut text)));
             parts.push(InterpPart::Expr(self.read_named(reads[k], range)));
+        }
+        if !text.is_empty() {
+            parts.push(InterpPart::Text(text));
         }
         let message = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
         Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range)))
