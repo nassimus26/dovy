@@ -217,12 +217,13 @@ pub enum Target {
     Constant,
     Import,
     TypeArgument,
+    Fact,
     /// An `extend` block; no annotation names it as its target.
     Extend,
 }
 
 impl Target {
-    pub const ALL: [Target; 9] = [
+    pub const ALL: [Target; 10] = [
         Target::Type,
         Target::Function,
         Target::Field,
@@ -232,6 +233,7 @@ impl Target {
         Target::Constant,
         Target::Import,
         Target::TypeArgument,
+        Target::Fact,
     ];
 
     pub fn name(self) -> &'static str {
@@ -245,6 +247,7 @@ impl Target {
             Target::Constant => "Constant",
             Target::Import => "Import",
             Target::TypeArgument => "TypeArgument",
+            Target::Fact => "Fact",
             Target::Extend => "Extend",
         }
     }
@@ -262,6 +265,7 @@ impl Target {
             Target::Constant => "a constant",
             Target::Import => "an import",
             Target::TypeArgument => "a type argument",
+            Target::Fact => "a fact",
         }
     }
 }
@@ -374,6 +378,9 @@ pub struct Hir {
     pub(crate) param_facts: std::collections::HashMap<(FuncId, usize), named::Tags>,
     pub(crate) ret_facts: std::collections::HashMap<FuncId, named::Tags>,
     pub(crate) givers: std::collections::HashSet<FuncId>,
+    /// The facts that an annotation of their package gives the result of a
+    /// function, with `target.gives(...)`.
+    pub(crate) vouched: std::collections::HashMap<FuncId, Vec<u32>>,
     /// `sql.Loaded`, the fact of a loaded relation (24.6).
     pub(crate) loaded_fact: Option<u32>,
     pub adts: Vec<AdtDef>,

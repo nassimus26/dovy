@@ -11,7 +11,7 @@
 // in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, ERROR, INT, STR, BOOL, paramType}
+import types.{Type, TypeKind, ERROR, INT, STR, BOOL, UNIT, paramType}
 
 // The place of a receiver among the parameters that have facts, which are
 // kept by function and position: `func * 4096 + position`.
@@ -26,6 +26,8 @@ pub class FactDef(pub name: String, pub file: Int, pub pkg: Int, pub start: Int,
     // What it speaks of: a copy that changes nothing of it keeps the fact.
     // Without any, it speaks of the whole value.
     pub var depends: List<Depends> = []
+    // What its package suggests where a value lacks it: `@WhenMissing`.
+    pub var help: String? = null
 }
 
 // A field, or the field its parameter `param` names, a path whose first
@@ -258,6 +260,10 @@ fun annotationName(tree: Tree, a: Int): String {
 // type implements are known.
 internal value FactUse(file: Int, tree: Tree, node: Int, named: NamedFact, ty: Type)
 
+// `target.gives(Paid)` in the `apply` of the annotation `ann`, whose
+// parameters are `params`.
+internal value FactGives(ann: Int, file: Int, tree: Tree, call: Int, params: List<String>)
+
 // The annotations beside which a parameter may name facts: they change
 // neither what a function is called with nor who calls it.
 const BESIDE: List<String> = ["Gives", "Deprecated", "Inline", "NoInline", "Cold", "NoAlloc", "NoFail", "NoSuspend", "Requires", "Unwrapped", "Experimental"]
@@ -333,6 +339,201 @@ extend Collector {
                 }
             }
         }
+    }
+
+    // The annotations on the declaration of the fact `id`: `@WhenMissing`,
+    // and those of the program that are `on Fact`.
+    fun writtenOnFact(id: Int, s: Spot) {
+        let tree = s.tree
+        for a in tree.nodes(s.node) {
+            let path = tree.child(a, Kind.PATH)
+            if tree.kinds[a] != Kind.ANNOTATION or path < 0 {
+                continue
+            }
+            let name = tree.textOf(path)
+            if name == "When" {
+                continue
+            }
+            let parts = name.split(".")
+            let short = parts[parts.count - 1]
+            var found: Item? = null
+            if parts.count == 1 {
+                found = self.lookup(s.file, "@$name")
+            } else {
+                let pkg = pkgs.alias(s.file, parts[0])
+                if pkg >= 0 {
+                    found = pkgs.exported(pkg, "@$short")
+                }
+            }
+            let got = found
+            if got == null or got.kind != ANNOTATION {
+                self.problem(s.file, tree, a, "cannot find the annotation `$short`")
+                continue
+            }
+            self.namedAt(s.file, tree, path, got.id)
+            let def = program.annotationDefs[got.id]
+            if not def.targets.contains("Fact") {
+                self.problem(s.file, tree, a, "`@$short` is not used on a fact")
+                continue
+            }
+            if not def.builtin or def.name != "WhenMissing" {
+                continue
+            }
+            let list = tree.child(a, Kind.ARG_LIST)
+            let given = (if list >= 0 then tree.nodes(list) else []).filter { g -> tree.kinds[g] == Kind.ARG }
+            let e = if given.count == 1 then argumentOf(tree, given[0]) else -1
+            let text = if e >= 0 then factArg(tree, e, []) else null
+            if text == null or text.kind != GIVEN_TEXT {
+                self.problem(s.file, tree, a, "`@WhenMissing` takes the help as a constant text: `@WhenMissing(\"call `pay` first\")`")
+                continue
+            }
+            let fact = program.namedFacts[id]
+            for (i, p) in text.text.split("{").indexed() {
+                if i == 0 or not p.contains("}") {
+                    continue
+                }
+                let place = p.split("}")[0]
+                if not fact.params.any({ q -> q.name == place }) {
+                    self.problem(s.file, tree, a, "`@WhenMissing` names `{$place}`, and `${fact.name}` is given no `$place`")
+                    break
+                }
+            }
+            fact.help = text.text
+        }
+    }
+
+    // The annotations on facts; and the results of the functions that carry
+    // an annotation with `target.gives(...)` have its facts, for which its
+    // package answers.
+    internal fun vouch() {
+        for (id, s) in factDecls.indexed() {
+            self.writtenOnFact(id, s)
+        }
+        for g in factGives {
+            let list = g.tree.child(g.call, Kind.ARG_LIST)
+            let given = (if list >= 0 then g.tree.nodes(list) else []).filter { a -> g.tree.kinds[a] == Kind.ARG }
+            if given.isEmpty {
+                self.problem(g.file, g.tree, g.call, "`gives` names the facts of the result: `target.gives(Paid)`")
+            }
+            for a in given {
+                let e = argumentOf(g.tree, a)
+                if e < 0 {
+                    continue
+                }
+                let named = self.factUse(g.file, g.tree, e, g.params) ?? continue
+                let def = program.namedFacts[named.fact]
+                if def.pkg != pkgs.pkgOf(g.file) {
+                    self.problem(g.file, g.tree, e, "only the package that declares `${def.name}` gives it", "write the annotation in that package, or give a fact of this one")
+                    continue
+                }
+                for (i, u) in program.annotations.indexed() {
+                    if u.ann == g.ann and u.on == ON_FUNC {
+                        self.vouchFor(u.id, u.args, u.ann, useSpots[i], named)
+                    }
+                }
+            }
+        }
+    }
+
+    // The result of `f`, which carries the annotation `ann` at `spot`, given
+    // `args`, has the fact `asked` of the annotation.
+    fun vouchFor(f: Int, args: List<Int>, ann: Int, spot: Spot, asked: NamedFact) {
+        let def = program.namedFacts[asked.fact]
+        let by = program.annotationDefs[ann].name
+        var values: List<FactArg> = []
+        for v in asked.args {
+            if v.kind != GIVEN_PARAM {
+                values.add(v)
+                continue
+            }
+            let at = if v.number < args.count then argExprs[args[v.number]] else null
+            let written = if at != null then factArg(at.tree, at.node, []) else null
+            if written == null {
+                self.problem(spot.file, spot.tree, spot.node, "what `@$by` is given is part of the fact `${def.name}`, so it is a constant written here")
+                return
+            }
+            values.add(written)
+        }
+        let named = NamedFact(asked.fact, values)
+        let ret = program.funcs[f].ret
+        let name = program.funcs[f].name
+        if not program.funcs[f].known {
+            self.problem(spot.file, spot.tree, spot.node, "`@$by` gives a fact to the result of `$name`, whose type is not written", "write the result type")
+            return
+        }
+        let tags = self.onValues(ret, def, self.statedFact(named))
+        if tags.isPlain() {
+            if ret.kind != TypeKind.Error {
+                self.problem(spot.file, spot.tree, spot.node, "`@$by` gives `${def.name}`, a fact ${self.shownOn(def)}, and `$name` gives none")
+            }
+            return
+        }
+        factUses.add(FactUse(spot.file, spot.tree, spot.node, named, self.valueIn(ret, def)))
+        program.retFacts[f] = (program.retFacts[f] ?? Tags()).also(tags)
+        var all = program.vouched[f] ?? []
+        all.add(named.fact)
+        program.vouched[f] = all
+    }
+
+    // `own` on each value of a `ty` that the fact `def` is about: the orders
+    // of a `Result<List<Order>>`.
+    fun onValues(ty: Type, def: FactDef, own: Tags): Tags {
+        let inner = program.types.inner(ty)
+        if inner != null {
+            return self.onValues(inner, def, own)
+        }
+        if not anyType(def) and self.isAbout(def, ty) {
+            return own
+        }
+        let args = program.types.argsOf(ty)
+        if program.types.adtOf(ty) >= 0 and args.count > 0 {
+            let below = args.map { a -> self.onValues(a, def, own) }
+            let plain = below.all { b -> b.isPlain() }
+            return if plain then Tags() else Tags(false, KNOWN_NO, [], below)
+        }
+        return if anyType(def) and ty != UNIT and ty.kind != TypeKind.Error then own else Tags()
+    }
+
+    // The type of the first of those values.
+    fun valueIn(ty: Type, def: FactDef): Type {
+        let inner = program.types.inner(ty)
+        if inner != null {
+            return self.valueIn(inner, def)
+        }
+        if not anyType(def) and self.isAbout(def, ty) {
+            return ty
+        }
+        if program.types.adtOf(ty) >= 0 {
+            for a in program.types.argsOf(ty) {
+                let found = self.valueIn(a, def)
+                if found.kind != TypeKind.Error {
+                    return found
+                }
+            }
+        }
+        return if anyType(def) then ty else ERROR
+    }
+
+    // Whether the fact `def` can be one of a `ty`.
+    fun isAbout(def: FactDef, ty: Type): Bool {
+        if ty.kind == TypeKind.Param or anyType(def) {
+            return true
+        }
+        let adt = program.types.adtOf(ty)
+        if def.onTrait < 0 {
+            return def.onType == ty or (adt >= 0 and program.types.adtOf(def.onType) == adt)
+        }
+        let dyn = program.types.dynOf(ty)
+        let implemented = adt >= 0 and program.adts[adt].impls.any { i -> i.traitRef.id == def.onTrait }
+        let builtin = program.builtinImpls.any { b -> b.ty == ty and b.imp.traitRef.id == def.onTrait }
+        return implemented or builtin or (dyn != null and dyn.id == def.onTrait)
+    }
+
+    fun shownOn(def: FactDef): String {
+        if def.onTrait >= 0 {
+            return "of a type that implements `${program.traits[def.onTrait].name}`"
+        }
+        return if anyType(def) then "" else "of `${program.types.show(def.onType, program.names())}`"
     }
 
     // The facts of a type written where it names none (13.6).
@@ -683,23 +884,8 @@ extend Collector {
         for u in factUses {
             let def = program.namedFacts[u.named.fact]
             let shown = program.types.show(u.ty, program.names())
-            let adt = program.types.adtOf(u.ty)
-            var fits = u.ty.kind == TypeKind.Param
-            var on = ""
-            if def.onTrait >= 0 {
-                let dyn = program.types.dynOf(u.ty)
-                let implemented = adt >= 0 and program.adts[adt].impls.any { i -> i.traitRef.id == def.onTrait }
-                let builtin = program.builtinImpls.any { b -> b.ty == u.ty and b.imp.traitRef.id == def.onTrait }
-                fits = fits or implemented or builtin or (dyn != null and dyn.id == def.onTrait)
-                on = "of a type that implements `${program.traits[def.onTrait].name}`"
-            } else if def.onType.kind != TypeKind.Error {
-                fits = fits or def.onType == u.ty or (adt >= 0 and program.types.adtOf(def.onType) == adt)
-                on = "of `${program.types.show(def.onType, program.names())}`"
-            } else {
-                fits = true
-            }
-            if not fits {
-                self.problem(u.file, u.tree, u.node, "`${def.name}` is a fact $on, and this is a `$shown`")
+            if not self.isAbout(def, u.ty) {
+                self.problem(u.file, u.tree, u.node, "`${def.name}` is a fact ${self.shownOn(def)}, and this is a `$shown`")
                 continue
             }
             for d in def.depends {
@@ -787,6 +973,9 @@ extend Collector {
 // The types and constants written directly in `node`.
 fun factParts(tree: Tree, node: Int): List<Int> =
     tree.nodes(node).filter { n -> isTypeNode(tree.kinds[n]) or tree.kinds[n] == Kind.CONST_ARG }
+
+// Whether `def` is a fact of any type.
+fun anyType(def: FactDef): Bool = def.onTrait < 0 and def.onType.kind == TypeKind.Error
 
 // The value of the argument `g`, or -1.
 fun argumentOf(tree: Tree, g: Int): Int {

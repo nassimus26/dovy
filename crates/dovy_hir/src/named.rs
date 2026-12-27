@@ -12,7 +12,7 @@ use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 
 use crate::collect::{Cx, Item, child, is_type_node, name_of};
-use crate::{AdtKind, FuncId, FuncKind, Hir, ParamId, TraitId, Ty};
+use crate::{AdtKind, AnnId, Annotated, FuncId, FuncKind, Hir, ParamId, TraitId, Ty};
 
 /// The place of a receiver among the parameters that have facts.
 pub(crate) const RECEIVER_FACTS: usize = usize::MAX;
@@ -30,6 +30,8 @@ pub struct FactDef {
     /// Without any, it speaks of the whole value.
     pub(crate) depends: Vec<Depends>,
     pub(crate) range: TextRange,
+    /// What its package suggests where a value lacks it: `@WhenMissing`.
+    pub(crate) help: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +289,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
         on: None,
         depends: Vec::new(),
         range,
+        help: None,
     });
     cx.fact_decls.push((id, file, decl.clone()));
     cx.insert_item(file, name, Item::Fact(id));
@@ -294,7 +297,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
 
 /// The rest of each declaration, once every type has a name.
 pub(crate) fn read(cx: &mut Cx) {
-    for (id, file, decl) in std::mem::take(&mut cx.fact_decls) {
+    for (id, file, decl) in cx.fact_decls.clone() {
         let mut params: Vec<(String, Ty)> = Vec::new();
         for f in child(&decl, HEADER).into_iter().flat_map(|h| h.children()).filter(|n| n.kind() == FIELD) {
             let Some((name, range)) = name_of(&f) else { continue };
@@ -333,6 +336,201 @@ pub(crate) fn read(cx: &mut Cx) {
         }
         let def = &mut cx.hir.named_facts[id as usize];
         (def.params, def.on, def.depends) = (params, on, depends);
+    }
+}
+
+/// The annotations on the declaration of the fact `id`: `@WhenMissing`, and
+/// those of the program that are `on Fact`.
+fn written_on(cx: &mut Cx, id: u32, file: usize, decl: &SyntaxNode) {
+    for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
+        let Some(path) = child(&a, PATH) else { continue };
+        let name = path.text().to_string();
+        if name == "When" {
+            continue;
+        }
+        let short = name.rsplit('.').next().unwrap_or_default().to_string();
+        let found = match name.split_once('.') {
+            Some((pkg, last)) => cx.pkgs.alias(file, pkg).and_then(|p| cx.pkgs.exported(p, &format!("@{last}"))),
+            None => cx.lookup(file, &format!("@{name}")),
+        };
+        let Some(Item::Annotation(ann)) = found else {
+            cx.error(file, a.text_range(), format!("cannot find the annotation `{short}`"), None);
+            continue;
+        };
+        crate::annotations::named_at(cx, file, &path, ann);
+        let def = cx.hir.annotation_defs[ann.0 as usize].clone();
+        if !def.targets.as_ref().is_some_and(|t| t.contains(&crate::Target::Fact)) {
+            cx.error(file, a.text_range(), format!("`@{short}` is not used on a fact"), None);
+            continue;
+        }
+        if !def.builtin || def.name != "WhenMissing" {
+            continue;
+        }
+        let given: Vec<SyntaxNode> =
+            child(&a, ARG_LIST).map(|l| l.children().filter(|n| n.kind() == ARG).collect()).unwrap_or_default();
+        let text = match given.as_slice() {
+            [g] => g.children().filter(|n| n.kind() != NAME).last().and_then(|e| constant(&e, &[])),
+            _ => None,
+        };
+        let Some(Value::Text(text)) = text else {
+            let what = "`@WhenMissing` takes the help as a constant text: `@WhenMissing(\"call `pay` first\")`";
+            cx.error(file, a.text_range(), what, None);
+            continue;
+        };
+        let params = &cx.hir.named_facts[id as usize].params;
+        let unknown = places_in(&text).into_iter().find(|p| !params.iter().any(|x| x.0 == *p)).map(str::to_string);
+        if let Some(p) = unknown {
+            let fact = cx.hir.named_facts[id as usize].name.clone();
+            let what = format!("`@WhenMissing` names `{{{p}}}`, and `{fact}` is given no `{p}`");
+            cx.error(file, a.text_range(), what, None);
+        }
+        cx.hir.named_facts[id as usize].help = Some(text);
+    }
+}
+
+/// The names in braces in `text`: `path` in `load {path} first`.
+fn places_in(text: &str) -> Vec<&str> {
+    text.split('{').skip(1).filter_map(|p| p.split_once('}')).map(|p| p.0).collect()
+}
+
+/// `target.gives(Paid)` in the `apply` of the annotation `ann`, whose
+/// parameters are `params`.
+pub(crate) struct Gives {
+    pub ann: AnnId,
+    pub file: usize,
+    pub call: SyntaxNode,
+    pub params: Vec<String>,
+}
+
+/// The annotations on facts; and the results of the functions that carry an
+/// annotation with `target.gives(...)` have its facts, for which its package
+/// answers.
+pub(crate) fn vouch(cx: &mut Cx) {
+    for (id, file, decl) in std::mem::take(&mut cx.fact_decls) {
+        written_on(cx, id, file, &decl);
+    }
+    for g in std::mem::take(&mut cx.fact_gives) {
+        let given: Vec<SyntaxNode> = child(&g.call, ARG_LIST)
+            .into_iter()
+            .flat_map(|l| l.children().filter(|n| n.kind() == ARG).collect::<Vec<_>>())
+            .filter_map(|a| a.children().last())
+            .collect();
+        if given.is_empty() {
+            let what = "`gives` names the facts of the result: `target.gives(Paid)`";
+            cx.error(g.file, g.call.text_range(), what, None);
+        }
+        for e in given {
+            let Some(named) = fact_use(cx, g.file, &e, &g.params) else { continue };
+            let def = cx.hir.named_facts[named.fact as usize].clone();
+            if def.pkg != cx.pkgs.pkg_of(g.file) {
+                let what = format!("only the package that declares `{}` gives it", def.name);
+                let help = "write the annotation in that package, or give a fact of this one";
+                cx.error(g.file, e.text_range(), what, Some(help.into()));
+                continue;
+            }
+            let uses: Vec<crate::AnnotationUse> =
+                cx.hir.annotations.iter().filter(|u| u.ann == g.ann).cloned().collect();
+            for u in uses {
+                if let Annotated::Func(f) = u.owner {
+                    vouched(cx, f, &u, &named, &def);
+                }
+            }
+        }
+    }
+}
+
+/// The result of `f`, which carries the annotation as `u` says, has the fact
+/// `named` of the annotation.
+fn vouched(cx: &mut Cx, f: FuncId, u: &crate::AnnotationUse, named: &Named, def: &FactDef) {
+    let mut named = named.clone();
+    let ann = cx.hir.annotation_defs[u.ann.0 as usize].name.clone();
+    for v in &mut named.args {
+        let Value::Param(i) = *v else { continue };
+        let written = u.args.get(i).and_then(|a| match &cx.sources[a.0 as usize] {
+            crate::collect::Source::Default { expr, .. } => constant(expr, &[]),
+            _ => None,
+        });
+        let Some(written) = written else {
+            let what =
+                format!("what `@{ann}` is given is part of the fact `{}`, so it is a constant written here", def.name);
+            cx.error(u.span.file, u.span.range, what, None);
+            return;
+        };
+        *v = written;
+    }
+    let ret = cx.hir.funcs[f.0 as usize].ret;
+    let name = cx.hir.funcs[f.0 as usize].name.clone();
+    if !matches!(cx.ret_state[f.0 as usize], crate::collect::RetState::Known) {
+        let what = format!("`@{ann}` gives a fact to the result of `{name}`, whose type is not written");
+        cx.error(u.span.file, u.span.range, what, Some("write the result type".into()));
+        return;
+    }
+    let own = stated(cx, named.clone());
+    let tags = on_values(cx, ret, def.on, &own);
+    if tags.is_plain() {
+        if ret != Ty::Error {
+            let on = shown_on(cx, def.on);
+            let what = format!("`@{ann}` gives `{}`, a fact {on}, and `{name}` gives none", def.name);
+            cx.error(u.span.file, u.span.range, what, None);
+        }
+        return;
+    }
+    let ty = value_in(cx, ret, def.on);
+    cx.fact_uses.push(Use { file: u.span.file, range: u.span.range, named: named.clone(), ty });
+    let had = cx.hir.ret_facts.remove(&f).unwrap_or_default();
+    cx.hir.ret_facts.insert(f, had.also(&tags));
+    cx.hir.vouched.entry(f).or_default().push(named.fact);
+}
+
+/// `own` on each value of a `ty` that a fact `on` is about: the orders of a
+/// `Result<List<Order>>`.
+fn on_values(cx: &mut Cx, ty: Ty, on: Option<On>, own: &Tags) -> Tags {
+    if let Some(inner) = cx.hir.inner(ty) {
+        return on_values(cx, inner, on, own);
+    }
+    if on.is_some() && about(cx, ty, on) {
+        return own.clone();
+    }
+    match cx.hir.adt_of(ty).map(|(_, a)| a.to_vec()).unwrap_or_default() {
+        args if !args.is_empty() => {
+            let args: Vec<Tags> = args.iter().map(|a| on_values(cx, *a, on, own)).collect();
+            if args.iter().all(Tags::is_plain) { Tags::default() } else { Tags { args, ..Tags::default() } }
+        }
+        _ if on.is_none() && !matches!(ty, Ty::Unit | Ty::Error) => own.clone(),
+        _ => Tags::default(),
+    }
+}
+
+/// The type of the first of those values.
+fn value_in(cx: &mut Cx, ty: Ty, on: Option<On>) -> Ty {
+    if let Some(inner) = cx.hir.inner(ty) {
+        return value_in(cx, inner, on);
+    }
+    if on.is_some() && about(cx, ty, on) {
+        return ty;
+    }
+    let args = cx.hir.adt_of(ty).map(|(_, a)| a.to_vec()).unwrap_or_default();
+    args.iter().map(|a| value_in(cx, *a, on)).find(|t| *t != Ty::Error).unwrap_or(if on.is_none() {
+        ty
+    } else {
+        Ty::Error
+    })
+}
+
+/// Whether a fact `on` can be one of a `ty`.
+fn about(cx: &mut Cx, ty: Ty, on: Option<On>) -> bool {
+    match (on, ty) {
+        (None, _) | (_, Ty::Param(_)) => true,
+        (Some(On::Type(t)), _) => t == ty || cx.hir.adt_of(t).map(|a| a.0) == cx.hir.adt_of(ty).map(|a| a.0),
+        (Some(On::Trait(t)), _) => cx.hir.impl_of(ty, t).is_some() || cx.hir.dyn_of(ty).is_some_and(|d| d.trait_ == t),
+    }
+}
+
+fn shown_on(cx: &Cx, on: Option<On>) -> String {
+    match on {
+        Some(On::Type(t)) => format!("of `{}`", cx.show(t)),
+        Some(On::Trait(t)) => format!("of a type that implements `{}`", cx.hir.traits[t.0 as usize].name),
+        None => String::new(),
     }
 }
 
@@ -713,19 +911,8 @@ pub(crate) fn check(cx: &mut Cx) {
     for u in std::mem::take(&mut cx.fact_uses) {
         let def = cx.hir.named_facts[u.named.fact as usize].clone();
         let shown = cx.show(u.ty);
-        let fits = match (def.on, u.ty) {
-            (None, _) | (_, Ty::Param(_)) => true,
-            (Some(On::Type(t)), _) => t == u.ty || cx.hir.adt_of(t).map(|a| a.0) == cx.hir.adt_of(u.ty).map(|a| a.0),
-            (Some(On::Trait(t)), _) => {
-                cx.hir.impl_of(u.ty, t).is_some() || cx.hir.dyn_of(u.ty).is_some_and(|d| d.trait_ == t)
-            }
-        };
-        if !fits {
-            let on = match def.on {
-                Some(On::Type(t)) => format!("of `{}`", cx.show(t)),
-                Some(On::Trait(t)) => format!("of a type that implements `{}`", cx.hir.traits[t.0 as usize].name),
-                None => String::new(),
-            };
+        if !about(cx, u.ty, def.on) {
+            let on = shown_on(cx, def.on);
             cx.error(u.file, u.range, format!("`{}` is a fact {on}, and this is a `{shown}`", def.name), None);
             continue;
         }
