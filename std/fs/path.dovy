@@ -48,7 +48,7 @@ pub value Path(pub text: String) : Div<String, Path> {
     }
 
     /// The name without its extension: `a.tar` for `a.tar.gz`.
-    pub get stem: String = if extension == "" { name } else { name.dropLast(extension.count + 1) }
+    pub get stem: String = if extension == "" { name } else { name.dropLast(extension.charCount() + 1) }
 
     /// The same path with `.` and `..` worked out where the text alone
     /// says how: `/srv/a/../b` is `/srv/b`. A link in the path may lead

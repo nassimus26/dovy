@@ -56,7 +56,7 @@ fun main() {
     print(config.load<Store>(Sources(dir = dir, env = [:], args = [])))
     let _ = fs.writeText(
         "$dir/app.toml",
-        "max-body = \"10MiB\"\ncache = 4096\nsince = \"2026-12-09\"\nopened = \"2026-12-09T10:15:30Z\"\nhome = \"https://dovy.cc/docs?x=1\"\npeers = [\"a:1\", \"b:2\"]\nprimary = \"db:5433\"\nidle = 250\nlogs = \"logs/today\"\nskip = \"^/health(/.*)?$\"\n",
+        "max-body = \"10MiB\"\ncache = 4096\nsince = \"2026-12-09\"\nopened = \"2026-12-09T10:15:30Z\"\nhome = \"https://dovy.cc/docs?x=1\"\npeers = [\"a:1\", \"b:2\"]\nprimary = \"db:5433\"\nidle = 250\nlogs = \"logs/today\"\nskip = \"^/health(/.*)?\$\"\n",
     )
     let file = Sources(dir = dir, env = [:], args = [])
     print(config.load<Store>(file))
