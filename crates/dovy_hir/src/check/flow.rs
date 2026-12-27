@@ -1083,9 +1083,8 @@ impl Flow<'_, '_> {
         }
         let (entry, first) = (std::mem::take(&mut self.st), self.places.len());
         let temps = self.temps.clone();
-        let changed: Vec<usize> = (0..first)
-            .filter(|&p| self.local_of(p).is_some_and(|l| roots.contains(&l)))
-            .collect();
+        let changed: Vec<usize> =
+            (0..first).filter(|&p| self.local_of(p).is_some_and(|l| roots.contains(&l))).collect();
         let of_type: Vec<Form> = changed.iter().flat_map(|&p| self.type_facts(p)).collect();
         let moves = |f: &Form| changed.iter().any(|&p| f.names(p));
         // A fact the loop does not touch is kept; an inequality it could
@@ -1095,7 +1094,8 @@ impl Flow<'_, '_> {
         for f in &entry.facts.list {
             if !moves(f) {
                 standing.push((f.clone(), false));
-            } else if matches!(f.form, Form::One(_)) && !self.is_yes_or_no(f) && left > 0 && !of_type.contains(&f.form) {
+            } else if matches!(f.form, Form::One(_)) && !self.is_yes_or_no(f) && left > 0 && !of_type.contains(&f.form)
+            {
                 left -= 1;
                 standing.push((f.clone(), true));
             }

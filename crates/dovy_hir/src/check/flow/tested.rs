@@ -115,7 +115,9 @@ impl Flow<'_, '_> {
     /// The arm `a` of a `match`, whose pattern says `says`, before `later`.
     /// One that nothing reaches can go only where another takes the rest.
     pub(super) fn arm(&mut self, a: &Arm, says: Option<&Form>, later: &[Arm]) {
-        let Some(p) = a.pat.filter(|_| self.tests.wanted && self.trying == 0 && self.st.live && !self.st.idle) else { return };
+        let Some(p) = a.pat.filter(|_| self.tests.wanted && self.trying == 0 && self.st.live && !self.st.idle) else {
+            return;
+        };
         let takes_all = |a: &Arm| {
             a.guard.is_none()
                 && a.pat.is_none_or(|p| matches!(self.ck.body.pat(p).kind, PatKind::Wild | PatKind::Bind(_)))
@@ -197,7 +199,9 @@ impl Flow<'_, '_> {
     /// Whether the code from `start` on reads `l`, a `T?`, as a `T`.
     fn narrows(&self, l: LocalId, start: TextSize) -> bool {
         self.ck.body.exprs.iter().any(|x| match x.kind {
-            ExprKind::NonNull(v) => x.span.range.start() >= start && matches!(*self.ck.kind(v), ExprKind::Local(m) if m == l),
+            ExprKind::NonNull(v) => {
+                x.span.range.start() >= start && matches!(*self.ck.kind(v), ExprKind::Local(m) if m == l)
+            }
             _ => false,
         })
     }
