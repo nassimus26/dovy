@@ -18,6 +18,7 @@
 pub mod actions;
 pub mod analysis;
 mod completion;
+mod known;
 mod lines;
 mod migrated;
 
@@ -391,7 +392,7 @@ impl Server {
                         "callHierarchyProvider": true,
                         "typeHierarchyProvider": true,
                         "codeActionProvider": {
-                            "codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite"],
+                            "codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.fixAll.dovy"],
                         },
                         "referencesProvider": true,
                         "documentHighlightProvider": true,
@@ -1274,6 +1275,10 @@ impl Server {
         let problems = &self.projects[pi].problems;
         let mut out = Vec::new();
         for action in actions::actions(a, problems, fi, range) {
+            // What changes the whole file is asked for by its kind.
+            if only.is_empty() && action.kind.starts_with("source.") {
+                continue;
+            }
             if !only.is_empty() && !only.iter().any(|k| action.kind == *k || action.kind.starts_with(&format!("{k}.")))
             {
                 continue;

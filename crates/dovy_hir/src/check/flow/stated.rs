@@ -5,7 +5,7 @@
 //! a list, a map or a set after an operation that changes it, and the
 //! result of `min`, `max` and `clamp` on integers.
 
-use super::{Flow, Form, Linear};
+use super::{BodyCk, Flow, Form, Linear};
 use crate::{AdtId, ExprId, FuncId, FuncKind, LocalId, Ty};
 
 /// The count of a collection after an operation, from the one before it.
@@ -64,26 +64,39 @@ impl Counted {
     }
 }
 
+/// Whether the count of a value of this type is a place.
+pub(super) fn is_counted(ck: &BodyCk, ty: Ty) -> bool {
+    ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| collection(ck, a))
+}
+
+fn collection(ck: &BodyCk, a: AdtId) -> bool {
+    let hir = &ck.cx.hir;
+    [hir.list, hir.map, hir.set].contains(&Some(a))
+}
+
+/// What the member `func` of a collection does to its count: a member of
+/// the type itself, and no extension of the same name.
+pub(super) fn counted_after(ck: &BodyCk, func: FuncId) -> Option<Counted> {
+    let def = &ck.cx.hir.funcs[func.0 as usize];
+    let FuncKind::Method { adt, .. } = def.kind else { return None };
+    if !collection(ck, adt) {
+        return None;
+    }
+    let member = def.name.rsplit('.').next().unwrap_or(&def.name);
+    if Some(adt) == ck.cx.hir.list { of_list(member) } else { of_keyed(member) }
+}
+
+/// Whether `func` is `min`, `max` or `clamp` of the prelude.
+pub(super) fn is_bound(ck: &BodyCk, func: FuncId) -> bool {
+    let def = &ck.cx.hir.funcs[func.0 as usize];
+    def.kind == FuncKind::Free
+        && def.span.file == ck.cx.hir.prelude_file
+        && matches!(def.name.as_str(), "min" | "max" | "clamp")
+}
+
 impl Flow<'_, '_> {
-    /// Whether the count of a value of this type is a place.
     pub(super) fn is_counted(&self, ty: Ty) -> bool {
-        self.ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| self.collection(a))
-    }
-
-    fn collection(&self, a: AdtId) -> bool {
-        let hir = &self.ck.cx.hir;
-        [hir.list, hir.map, hir.set].contains(&Some(a))
-    }
-
-    /// What the member `func` of a collection does to its count: a member
-    /// of the type itself, and no extension of the same name.
-    pub(super) fn counted_after(&self, func: FuncId) -> Option<Counted> {
-        let FuncKind::Method { adt, .. } = self.ck.cx.hir.funcs[func.0 as usize].kind else { return None };
-        if !self.collection(adt) {
-            return None;
-        }
-        let list = Some(adt) == self.ck.cx.hir.list;
-        if list { of_list(self.member(func)) } else { of_keyed(self.member(func)) }
+        is_counted(self.ck, ty)
     }
 
     /// The collection `e`, at `path` of `l`, was changed by an operation
@@ -107,14 +120,6 @@ impl Flow<'_, '_> {
         {
             self.st.facts.add(&f);
         }
-    }
-
-    /// Whether `func` is `min`, `max` or `clamp` of the prelude.
-    pub(super) fn is_bound(&self, func: FuncId) -> bool {
-        let def = &self.ck.cx.hir.funcs[func.0 as usize];
-        def.kind == FuncKind::Free
-            && def.span.file == self.ck.cx.hir.prelude_file
-            && matches!(def.name.as_str(), "min" | "max" | "clamp")
     }
 
     /// What `min`, `max` or `clamp` ensures of its result `r`, given its

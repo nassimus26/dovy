@@ -68,6 +68,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     }),
     vscode.commands.registerCommand("dovy.runFile", (uri?: vscode.Uri) => runFile(uri)),
     vscode.commands.registerCommand("dovy.debugFile", (uri?: vscode.Uri) => debugFile(uri)),
+    vscode.commands.registerCommand("dovy.removeUselessTests", () =>
+      vscode.commands.executeCommand("editor.action.sourceAction", { kind: "source.fixAll.dovy", apply: "first" }),
+    ),
     vscode.commands.registerCommand("dovy.showGeneratedCode", () => showGeneratedCode()),
     vscode.commands.registerCommand("dovy.showOriginalSource", () => showOriginalSource()),
     vscode.debug.registerDebugAdapterDescriptorFactory("dovy", new DovyDebugAdapterFactory()),

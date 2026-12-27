@@ -87,6 +87,10 @@
     </extensions>
 
     <actions>
+        <action id="Dovy.RemoveUselessTests" class="dev.dovy.intellij.RemoveUselessTestsAction"
+                text="Remove Useless Tests" description="Remove the tests of this Dovy file whose answer is already known">
+            <add-to-group group-id="CodeMenu" anchor="last"/>
+        </action>
         <action id="Dovy.ShowOriginalSource" class="dev.dovy.intellij.migrate.ShowOriginalSourceAction"
                 text="Show Original Source" description="Open the code dovy migrate translated this part from">
             <add-to-group group-id="CodeMenu" anchor="last"/>

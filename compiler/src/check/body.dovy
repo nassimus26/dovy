@@ -210,6 +210,8 @@ pub class Body {
     // loop written must be used when a lambda captures the list's
     // variable, which could then change it from anywhere.
     pub var liveLanes: List<LiveLanes> = []
+    // The tests of the body, for the lint `known-condition` (18.4).
+    pub var tested: List<KnownTest> = []
     // The reads and writes of a list, `xs[i]`, whose index is proved to be
     // in range (32.10): they are made without a check.
     pub var proved: Set<Int> = Set<Int>()
