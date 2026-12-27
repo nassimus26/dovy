@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types with a condition (32.2), first stage: the default value of a
+// parameter meets the condition of the parameter's type. A constant is
+// settled while compiling; another default is checked when it is used,
+// before the body, and is not computed when the argument is given.
+
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty<T> = List<T> where it.count > 0
+
+fun configured(name: String): Int {
+    print("reading $name")
+    return name.toInt() ?? 0
+}
+
+fun listen(port: Port = 8080): Int = port
+
+fun serve(name: String, port: Port = configured(name)): Int {
+    print("serving")
+    return port
+}
+
+fun next(port: Port, after: Port = port): Int = after + 1
+
+fun total(xs: NonEmpty<Int> = [1, 2]): Int {
+    var sum = 0
+    for x in xs { sum += x }
+    return sum
+}
+
+fun main() {
+    print(listen())
+    print(listen(443))
+    print(serve("8081"))
+    // The argument is given: the default is not computed.
+    print(serve("0", 9000))
+    print(next(80))
+    print(next(80, 90))
+    print(total())
+    print(total([5]))
+    // The default is used, and is not a `Port`: the body does not run.
+    print(serve("0"))
+}

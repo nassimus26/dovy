@@ -1,0 +1,36 @@
+error: `Bus.calls` holds the lock of `Bus` and a function value may park (a lambda in main → `sleep`)
+  --> lock_given_function.dovy:29:9
+   |
+29 |         handler(1)
+   |         ^^^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Bus.gives` holds the lock of `Bus` and a function value given to `each` may park (a lambda in main → `sleep`)
+  --> lock_given_function.dovy:33:9
+   |
+33 |         each([1], handler)
+   |         ^^^^^^^^^^^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Bus.givesOn` holds the lock of `Bus` and a function value given to `twice` may park (a lambda in main → `sleep`)
+  --> lock_given_function.dovy:38:9
+   |
+38 |         twice(h)
+   |         ^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Bus.chooses` holds the lock of `Bus` and a function value given to `each` may park (a lambda in main → `sleep`)
+  --> lock_given_function.dovy:42:9
+   |
+42 |         each([1], if first then handler else quiet)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Bus.toList` holds the lock of `Bus` and a function value given to `List.forEach` may park (a lambda in main → `sleep`)
+  --> lock_given_function.dovy:46:9
+   |
+46 |         [1, 2].forEach(handler)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: could not compile `lock_given_function`: 5 errors

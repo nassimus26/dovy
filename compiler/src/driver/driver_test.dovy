@@ -315,7 +315,7 @@ test "the runners of targets are read as manifest.rs reads them" {
     match parseManifest(head + "[target.linux-arm64]\nlinker = \"ld\"\n", "/p") {
         Ok(_)  -> fail("`linker` is read")
         Err(e) -> {
-            assert e == "[target.linux-arm64]: unknown key `linker`; [target.linux-arm64] takes `runner`"
+            assert e == "[target.linux-arm64]: unknown key `linker`; [target.linux-arm64] takes `runner`, and for a microcontroller `chip`, `stack`, `task-stack`, `heap` and `pools`"
         }
     }
 }

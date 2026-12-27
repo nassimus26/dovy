@@ -1452,7 +1452,7 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     saved.layout.costsDeep = asked.deep
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, lower)
     // `--effects NAME`: what the lock proofs found, when they ran.
-    let effects = checked.checker?.effectsReport
+    let effects = checked.checker?.effectsReport?.text()
     if effects != null {
         let _ = fs.stdout().write(effects)
     }

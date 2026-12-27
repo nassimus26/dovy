@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Transactional`'s isolation and timeout on SQLite (24.6): its
+// transactions are serializable whatever is asked, unless the connection
+// reads uncommitted rows, and then a stronger level is an error.
+
+import sql
+import sqlite
+
+class Service(db: sql.Database) {
+    fun add(): Result<Int> {
+        db.execute("insert into t values (1)")?
+        return sql.number(db, "select count(*) from t", [])
+    }
+
+    @Transactional(isolation = Isolation.Serializable)
+    pub fun strict(): Result<Int> = add()
+
+    @Transactional(isolation = Isolation.ReadUncommitted)
+    pub fun loose(): Result<Int> = add()
+
+    // Joins the transaction of `usual`, which is serializable.
+    @Transactional
+    pub fun usual(): Result<Int> = strict()
+
+    @Transactional(timeout = 50ms)
+    pub fun slow(): Result<Int> {
+        let n = add()?
+        sleep(5s)
+        return Ok(n)
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sqlite.open(":memory:")?
+    db.execute("create table t (x integer)")?
+    let s = Service(db)
+    print("strict: ${s.strict()}")
+    print("loose: ${s.loose()}")
+    print("usual: ${s.usual()}")
+    print("slow: ${s.slow()}")
+    db.execute("pragma read_uncommitted = 1")?
+    print("reads uncommitted rows")
+    print("strict: ${s.strict()}")
+    print("loose: ${s.loose()}")
+    print("usual: ${s.usual()}")
+    print("rows: ${sql.number(db, "select count(*) from t", [])}")
+    return Ok(())
+}

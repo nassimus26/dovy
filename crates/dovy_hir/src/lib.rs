@@ -21,6 +21,7 @@ pub use check::{PythonUsed, request_python_used, take_python_used};
 mod codecs;
 mod collect;
 pub mod comptime;
+pub mod conds;
 mod constraints;
 mod consume;
 pub mod costs;
@@ -40,6 +41,7 @@ pub mod fused;
 mod gohandles;
 mod graphql;
 pub mod half;
+mod handed;
 pub mod incremental;
 mod inherit;
 mod init_cycles;
@@ -85,6 +87,7 @@ pub use annotations::EXPERIMENTAL;
 pub use constraints::is_constraint;
 pub use dovy_syntax::{TextRange, TextSize};
 pub use effects::children as expr_children;
+pub use marks::marked;
 pub use ty::{AdtId, FloatTy, IntTy, ParamId, Ty, TyDisplay, TyId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -352,6 +355,11 @@ pub struct RemoteTask {
 /// The checked package.
 #[derive(Debug, Default, Clone)]
 pub struct Hir {
+    /// The conditions of type aliases (32.2), and the parameters and
+    /// results whose written type has one.
+    pub conds: Vec<conds::Cond>,
+    pub param_conds: std::collections::HashMap<(FuncId, usize), u32>,
+    pub ret_conds: std::collections::HashMap<FuncId, u32>,
     pub adts: Vec<AdtDef>,
     pub traits: Vec<TraitDef>,
     pub funcs: Vec<FuncDef>,

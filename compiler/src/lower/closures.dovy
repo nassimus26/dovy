@@ -292,6 +292,7 @@ extend Lower {
         func.loc = pos
         // A lambda is compiled as its function is.
         func.optimize = cx.funcHas(owner, "Optimize")
+        self.markLambda(func, fl.exprTys[e])
         fl.func = func
         fl.loc = pos
         fl.params = x.items
@@ -303,6 +304,7 @@ extend Lower {
             i += 1
         }
         fl.makeLocals(keep)
+        fl.knowLocals()
         let env = fl.newLocal(MTy.Ptr)
         func.params.add(env)
         for p in x.items {
@@ -488,6 +490,7 @@ extend FnLower {
         }
         let rm = l.mty(retTy0)
         let dest = if rm != null then temp(rm) else null
+        self.knowCallee(fat, callee)
         push(Stmt.Call(dest, Callee.Indirect(fat.field(0, MTy.Ptr)), operands))
         return own(resultOf(dest), retTy0)
     }

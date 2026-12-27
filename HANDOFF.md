@@ -104,16 +104,18 @@ Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a design frozen the same way on 27 Dec;
 only `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
-and recorded runs (33.4, but for `--record-key`, `--secrets` and `@Secret`) are built, and its 24 review
+and recorded runs (33.4) are built, and its 24 review
 cases are the conformance programs to write as the rest is.
-Chapter 34 (effects in function types) is built for parking in both
-compilers: `crates/dovy_hir/src/marks.rs` and
-`compiler/src/check/marks.dovy` prove `@NoSuspend` for functions, trait and
-`open` methods and function types, and `dovy check --effects` without a name
-lists a project. Left: `@NoAlloc` and `@NoFail` in function types and in the
-listing, which belong to `crates/dovy_mir/src/effects.rs` and
-`compiler/src/mir/effects.dovy`, after `@NoCopy` lands there; and the
-known gap of the lock proof at the end of 34.9.
+Chapter 34 (effects in function types) is built in both compilers.
+`crates/dovy_hir/src/marks.rs` and `compiler/src/check/marks.dovy` prove
+`@NoSuspend` on the checked program; `effects.rs` of `dovy_mir` and
+`effects.dovy` of `compiler/src/mir` prove `@NoAlloc` and `@NoFail` on the
+lowered one, from what `lower/marks.rs` and `lower/marks.dovy` note of the
+types of function values and of the methods called through a table
+(`Function::marks`, which no backend reads). `dovy check --effects` joins the
+two (`complete_report`). `handed.rs` and `handed.dovy` give the lock proof of
+11.6 the function values a call hands to a function that calls them. Nothing
+is left of the design.
 GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
 and replay rules; its ninth, which found no design problem left, asked which are
 covered in full. By case number:
@@ -134,8 +136,10 @@ covered in full. By case number:
   `unresponsive-cancellation`: a `break` before the check gives no warning, a
   `continue` past it does).
 
-5 to 9 are with the lane of the lints and the test runner. Stage-1 code for both compilers is on
-`claude/lang-facts-stage1`, not yet run on its conformance programs.
+5 to 9 are with the lane of the lints and the test runner.
+The first stage of chapter 32 is on `main` in both compilers
+(`run/type_condition*`, `errors/type_condition*`). The proof procedure of 32.9,
+which the second stage needs, is written for both compilers but is not on `main` yet.
 
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`
@@ -145,7 +149,12 @@ otherwise under `recorded_build()` (Rust) and `Program.recorded` (Dovy,
 `selfhost_recorded.rs`; built with `DOVY_RECORDER=/path/to/dovyc` in the
 environment (with `DOVY_RUNTIME_DIR`, `DOVY_STD` and `DOVY_PRELUDE`), the first
 run on the compiler written in Dovy. A new operation that takes something from
-outside goes through `record::` as an input, or marks the recording. The cost in
+outside goes through `record::` as an input, or marks the recording. An encrypted
+recording is sealed by the runtime's own ChaCha20-Poly1305 (`seal.rs`, since a
+program may link no `libcrypto`) and opened in the tools by AWS-LC, so
+`tests/recorded_sealed.rs` checks one against the other. A `@Hidden` setting is
+read by `std/config` with the flag `SECRET` (4000) on `__fs`, which records its
+digest only: a new source of settings must read with it too. The cost in
 33.4 is processor time, the least of five runs on a busy Mac; the elapsed time is
 still to be measured on a quiet machine.
 
