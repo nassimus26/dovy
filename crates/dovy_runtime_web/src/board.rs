@@ -520,7 +520,8 @@ fn others(from: usize, kept: *mut usize) {
                 Some((f, false)) if f == from => return,
                 Some((f, false)) => {
                     guard(fiber::stack_of(f));
-                    return dovy_board_switch(kept, *fiber::saved(f), fiber::stack_of(f));
+                    dovy_board_switch(kept, *fiber::saved(f), fiber::stack_of(f));
+                    return fiber::stack_left();
                 }
                 Some((f, true)) => {
                     let top = fiber::dovy_web_begin(f as *mut _);
@@ -531,7 +532,8 @@ fn others(from: usize, kept: *mut usize) {
                     at.write_bytes(0, SAVED);
                     at.add(SAVED - 1).write(task as extern "C" fn() -> ! as usize);
                     guard(fiber::stack_of(f));
-                    return dovy_board_switch(kept, at as usize, fiber::stack_of(f));
+                    dovy_board_switch(kept, at as usize, fiber::stack_of(f));
+                    return fiber::stack_left();
                 }
                 None if ALARM != 0 || fiber::listening() => rest_unless_asked(),
                 None => {
@@ -545,7 +547,10 @@ fn others(from: usize, kept: *mut usize) {
 
 /// Where a task starts: on its own stack, as the running fiber.
 extern "C" fn task() -> ! {
-    fiber::dovy_web_run(fiber::dovy_web_current() as *mut _);
+    fiber::stack_left();
+    let f = fiber::dovy_web_current();
+    fiber::dovy_web_run(f as *mut _);
+    fiber::leave_stack(f);
     others(0, &raw mut OVER);
     unreachable!()
 }
