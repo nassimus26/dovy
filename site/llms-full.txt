@@ -1463,7 +1463,9 @@ A float literal is `Float` unless the context asks for another float type, such 
 250ms     5s     2min     1h     7d     1h + 30min
 ```
 
-An integer followed by `ns`, `us`, `ms`, `s`, `min`, `h` or `d` is a `Duration`.
+An integer followed by `ns`, `us`, `ms`, `s`, `min`, `h` or `d` is a `Duration`. Write `200ms` for two hundred milliseconds and `8300us` for 8.3 milliseconds.
+
+For a parameter of type `ByteSize`, import `memory.ByteSize` and write `ByteSize.kib(16)`. For an `Int` byte count, use `16 * 1024`. Size units are not numeric literal suffixes.
 
 ### Booleans and null
 
@@ -1596,7 +1598,7 @@ Everything in this chapter is **Locked**.
 Arithmetic rules:
 
 - There are no implicit conversions between numeric types. Convert with the type's name: `f64(count)`, `u8(n)`. A conversion to an integer type fails if the value is not whole or out of range; `u8.wrapping(n)` and `u8.saturating(n)` are the explicit alternatives. Every integer type has both, and `n` is of any integer type: `wrapping` keeps the low bits of `n` (`u8.wrapping(300)` is 44, `u64.wrapping(-1)` is 18446744073709551615, `Int.wrapping` of that is -1), and `saturating` holds it at the nearest end of the type (`u8.saturating(-5)` is 0). Neither fails. A shift that fills with zeros, Java's `n >>> 2`, is `Int.wrapping(u64.wrapping(n) >> 2)`. A conversion to a float type rounds to the nearest representable value and fails only if the value is too large.
-- Integer overflow fails in every build ([Q6](https://dovy.cc/spec/decisions.md#q6)). Every integer type has the explicit alternatives `a.wrappingAdd(b)`, `a.checkedAdd(b)` (null when the sum does not fit: `Int?` for an `Int`) and `a.saturatingAdd(b)` (held at the nearest end of the type), and the same three for `Sub` and `Mul`. The `wrapping` forms are one machine instruction; they never fail.
+- Integer overflow fails in every build ([Q6](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q6)). Every integer type has the explicit alternatives `a.wrappingAdd(b)`, `a.checkedAdd(b)` (null when the sum does not fit: `Int?` for an `Int`) and `a.saturatingAdd(b)` (held at the nearest end of the type), and the same three for `Sub` and `Mul`. The `wrapping` forms are one machine instruction; they never fail.
 - Integer `/` truncates toward zero and `%` takes the sign of the left operand, as in C. `floorDiv` and `mod` give floored division and a modulus with the sign of the right operand.
 - Integer division by zero fails. Float division follows IEEE 754.
 - `Char` converts to and from integer types by name: `Int(c)` is its scalar value, and `Char(n)` fails unless `n` is a Unicode scalar value, from 0 to 0x10FFFF outside the surrogates 0xD800 to 0xDFFF. Floats do not convert to or from `Char`.
@@ -1893,7 +1895,7 @@ trait Default {
 - `Self` is the implementing type.
 - A trait with type parameters may be implemented more than once with different arguments: `Add<Vec>` and `Add<f64>`.
 
-A trait used as a type is written `any Shape`, and means a box that holds some implementing type and dispatches through its method table ([Q12](https://dovy.cc/spec/decisions.md#q12)):
+A trait used as a type is written `any Shape`, and means a box that holds some implementing type and dispatches through its method table ([Q12](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q12)):
 
 ```kotlin dovy
 fun render(shapes: List<any Shape>) { ... }           // any mix of shapes, boxed, dynamic dispatch
@@ -2179,7 +2181,7 @@ debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug loggi
 
 A `lazy` parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call. This is how `require`, `assert` messages, `??`-like helpers and the logging functions avoid work that is not needed. A `lazy` parameter cannot be `inout` or variadic.
 
-This is the one place where a call does not show how an argument is treated, while `inout` shows itself with `&`. The difference is deliberate. An `inout` argument lets the callee change the caller's variable, so the caller must see it. A `lazy` argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says `lazy`, and the editor and the generated documentation show it. The wording of principle 3 was narrowed to this case ([decision of 2026-12-27](https://dovy.cc/spec/decisions.md)).
+This is the one place where a call does not show how an argument is treated, while `inout` shows itself with `&`. The difference is deliberate. An `inout` argument lets the callee change the caller's variable, so the caller must see it. A `lazy` argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says `lazy`, and the editor and the generated documentation show it. The wording of principle 3 was narrowed to this case ([decision of 2026-12-27](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md)).
 
 - The argument may be passed on to another `lazy` parameter, which stays unevaluated, and a lambda may keep the parameter and read it later. A `lazy` parameter has no default value.
 - Status: implemented. The call allocates the argument's closure and its cache; removing that allocation when the callee does not let the parameter escape is a later optimization.
@@ -2196,7 +2198,7 @@ When the last parameter is a function, the lambda may be written after the paren
 
 ## 3.5 Overloading
 
-Two functions in the same scope cannot share a name ([Q13](https://dovy.cc/spec/decisions.md#q13)). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.
+Two functions in the same scope cannot share a name ([Q13](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q13)). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.
 
 The same method name on different types, and the same extension function name on different receiver types, are not overloads and are allowed.
 
@@ -2240,7 +2242,7 @@ fun report(prices: List<Int>, tax: Int) {
 - A local function cannot call itself, since a closure that holds itself would keep itself alive: a recursive helper is declared at the top level of the file. Status: implemented (`run/local_functions.dovy`).
 
 - A captured `let` is captured by value: a copy for value types, the reference for classes.
-- A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](https://dovy.cc/spec/decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.
+- A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.
 - An `async` block cannot capture a `var`. This would be a data race, and the compiler rejects it. Copy it into a `let` first.
 - A closure that captures a non-shared class instance cannot be sent to another fiber.
 
@@ -3361,7 +3363,7 @@ if name == null then return
 ```
 
 - The condition is a `Bool`. There are no parentheses around it.
-- The body is a block, or `then` followed by a single expression ([Q1](https://dovy.cc/spec/decisions.md#q1)).
+- The body is a block, or `then` followed by a single expression ([Q1](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q1)).
 - Used as an expression, `if` needs an `else`.
 - Its type joins the types of the two branches. An empty `[]` or `[:]` in one branch takes the type of the other, so `if done then [] else pending` needs no written type (`run/empty_branch_literals.dovy`).
 
@@ -3431,7 +3433,7 @@ match value {
 - **Case decides, never scope.** A name that starts with a lowercase letter or `_` always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a `const` or a type, and is a compile error otherwise. So a misspelt variant, `Circel`, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: `n if n == limit`.
 - A range pattern may be open at either end, and a bound is a literal or the name of a `const`: `..<0`, `1..`, `0..<LIMIT`. Ranges count toward exhaustiveness: `..<0`, `0` and `1..` cover every `Int`. Status: implemented, open ends and `const` bounds included, and ranges count toward exhaustiveness and unreachable arms.
 - A `const` used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so `match n { LIMIT -> ... }` behaves like `match n { 10 -> ... }`. Its value must be a number, character, `Bool` or string of the type matched; a constant of any other type is a compile error that suggests a guard (`p if p == ORIGIN`). An arm repeating a constant's value, written either way, is reported as never matching. Status: implemented.
-- A class is taken apart by the fields its constructor's header declares, in their order or by name: `User(name, 36)`, `Node(v, rest)`, `Pair(first = 1)`. A field the code here cannot see is a compile error unless the pattern is `_`. A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (`run/class_patterns.dovy`).
+- A named class pattern such as `Node(v, rest)` works without `@Data`. The tuple pattern `(v, rest)` on a class requires `@Data` (2.7). A named pattern uses the fields the constructor’s header declares, in their order or by name: `User(name, 36)`, `Node(v, rest)`, `Pair(first = 1)`. A field the code here cannot see is a compile error unless the pattern is `_`. A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (`run/class_patterns.dovy`).
 - Patterns nest: `Ok(Point(x, 0))`, `[Circle(r), ...rest]`.
 - Status: literal, range, binding, variant, value, class, tuple, `null` and type-test (`is T`, `u is T`) and list patterns (`[]`, `[x]`, `[first, ...rest]`, `[..., last]`, `[a, ...middle, z]`) are implemented. List patterns count toward exhaustiveness by length, so `[]` and `[head, ...tail]` cover every list. A `...rest` binding may be read in the arm's guard, and bound in every alternative of `|` when each leaves out as many elements before and after it: `["a", ...rest] | ["b", ...rest]`.
 - All alternatives in `a | b` must bind the same names with the same types.
@@ -4171,7 +4173,7 @@ Interrupt handlers and hard real-time loops ([23.8](https://dovy.cc/spec/23-targ
 
 **Check, then act** remains a lint, because it is about intent, not safety: each call is atomic, a sequence of calls is not. `if counter.value < 10 { counter.increment() }` can exceed 10 when two fibers run it. The lint reports two calls on the same `shared class` instance where the result of the first decides the second, and suggests one method that does both under the lock.
 
-This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks ([Q4](https://dovy.cc/spec/decisions.md#q4)).
+This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks ([Q4](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q4)).
 
 ## 11.7 Channels
 
@@ -5610,7 +5612,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 | Classical signatures and key exchange | Ed25519, ECDSA P-256 and P-384, RSA-PSS for verification and legacy use, X25519, ECDH P-256 |
 | Post-quantum | ML-KEM-768 and ML-KEM-1024 (FIPS 203) for key encapsulation; ML-DSA-65 and ML-DSA-87 (FIPS 204) for signatures |
 | Hybrid key exchange | X25519 + ML-KEM-768, used by default in TLS 1.3 |
-| Passwords | Argon2id by default, scrypt and bcrypt for verification of migrated hashes |
+| Passwords | Target default: Argon2id. Until available, `security.Passwords` and hosted pages use PBKDF2-HMAC-SHA-256 with 600,000 iterations for new hashes. Each verifier must continue to read its own historical formats. |
 | Randomness | `crypto.random`, from the operating system's secure source |
 | Certificates | X.509 parsing, and chain validation as a separate step, PEM and DER; PKCS#8, PKCS#12 and PKCS#7 key stores (17.11) |
 
@@ -5634,7 +5636,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 
 Not yet: a TLS 1.2 server, session resumption, 0-RTT, client certificates, OCSP and revocation, and name constraints.
 
-Not yet in `crypto`: ML-DSA, SHAKE and BLAKE2b, Argon2id, scrypt, X.509 parsing, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
+X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAKE2b, Argon2id, scrypt, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
 
 ## 17.9 Stability
 
@@ -5756,7 +5758,7 @@ On the standard input `read(max)` and `readBytes(max)` give what has arrived, at
 
 **Walking a tree.** `fs.walk(root, maxDepth = null, followLinks = false, sameDevice = false)` is a lazy `Seq` over everything under `root`, parents before their contents and names in sorted order, so two runs give the same sequence. Each element is `Entry(path, kind, depth)` or `Failed(path, error)`: a directory that cannot be read, or an entry that vanished, is reported in place and the walk goes on. Symbolic links are reported and not followed; with `followLinks = true` a directory already on the current path, known by its device and file number, is reported as `Failed` with `LinkLoop` instead of being entered again. `skip = { entry -> ... }` prunes a directory before it is read. Memory is proportional to the depth, not to the size of the tree.
 
-**Memory.** `memory.Budget(limit = 8.gib)` bounds the memory of one part of a program ([10.10](https://dovy.cc/spec/10-memory.md#1010-allocation)); `Bytes.aligned(size, alignment = 4096)` and `Bytes.allocate(size, hugePages = true)` give buffers for direct I/O and large caches; `memory.stats()` reports the allocator's use per size class, per budget and per fiber. A refused reservation is kept as the budget's `pressure`, which the caches charged to it give back as they work, then `relieve` ([28.3](https://dovy.cc/spec/28-collections-and-streams.md#283-the-collections)).
+**Memory.** `memory.Budget(limit = 8 * 1024 * 1024 * 1024)` bounds the memory of one part of a program ([10.10](https://dovy.cc/spec/10-memory.md#1010-allocation)); `Bytes.aligned(size, alignment = 4096)` and `Bytes.allocate(size, hugePages = true)` give buffers for direct I/O and large caches; `memory.stats()` reports the allocator's use per size class, per budget and per fiber. A refused reservation is kept as the budget's `pressure`, which the caches charged to it give back as they work, then `relieve` ([28.3](https://dovy.cc/spec/28-collections-and-streams.md#283-the-collections)).
 
 ## 17.11 Reading what is not trusted
 

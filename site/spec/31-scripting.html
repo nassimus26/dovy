@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -134,13 +132,14 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>31. Scripts in a running program</h1>
-<p class="hero-lead">A Dovy program can load Dovy source while it runs and run it without being rebuilt or restarted. That is how its users add what its developers did not foresee: business rules, report formulas, workflow automations in a CRM, pricing and approval rules, game logic, data clean-up jobs, extensions written by an administrator. Lua does this for games, Groovy for Jenkins, VBA for Office; in Dovy the scripts are written in Dovy itself. This chapter is <strong>Locked</strong>. Its first stage, an interpreter in the standard library and the <code>dovy serve</code> hosting of <a href="#3111-shared-hosting-dovy-serve">31.11</a>, is built; the second is Phase 7 of the <a href="roadmap.html">roadmap</a> (<a href="#3110-how-it-is-built">31.10</a>), and its first part, the whole language through the compiler's front end and MIR interpreter in a worker process, is built.</p>
+<p class="hero-lead">A Dovy program can load Dovy source while it runs and run it without being rebuilt or restarted. That is how its users add what its developers did not foresee: business rules, report formulas, workflow automations in a CRM, pricing and approval rules, game logic, data clean-up jobs, extensions written by an administrator. Lua does this for games, Groovy for Jenkins, VBA for Office; in Dovy the scripts are written in Dovy itself. This chapter is <strong>Locked</strong>. Its first stage, an interpreter in the standard library and the <code>dovy serve</code> hosting of <a href="#3111-shared-hosting-dovy-serve">31.11</a>, is built; the second is Phase 7 of the <a href="../roadmap.html">roadmap</a> (<a href="#3110-how-it-is-built">31.10</a>), and its first part, the whole language through the compiler's front end and MIR interpreter in a worker process, is built.</p>
 </header>
 <h2 id="311-principles">31.1 Principles</h2>
 <ul>
 <li><strong>The same language.</strong> A script is Dovy source, with the grammar, types, standard library and tools of every other Dovy file. There is no second syntax to learn, document or tool, and a function can move between a script and the application unchanged.</li>
-<li><strong>Checked before it runs.</strong> A script is parsed and type-checked against the host's API when it is loaded. A mistake is reported with its file, line and the same message <code>dovy check</code> gives, and nothing of the script runs. A script never fails halfway because a name was misspelt.</li>
+<li><strong>Checked before it runs (full language).</strong> A script is parsed and type-checked against the host's API when it is loaded. A mistake is reported with its file, line and the same message <code>dovy check</code> gives, and nothing of the script runs. A script never fails halfway because a name was misspelt.</li>
 </ul>
+<p><strong>Stage 1 limitation.</strong> The compact interpreter checks names, arities, imports and host API access at load time. Some type errors appear only during execution, after earlier host calls may have taken effect. See <a href="#3110-how-it-is-built">31.10</a> for the two engines.</p>
 <details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Nothing by default.</strong> A script reaches only what the host gives it: the functions and types of the host's API, the standard library packages the host allows, and the files, hosts and clock it is granted. Everything else is refused when the script is loaded, not when the line is reached.</li>
@@ -196,26 +195,30 @@ pub fun onDealChanged(deal: Deal) {
 </ul>
 </details>
 <h2 id="314-loading-and-calling">31.4 Loading and calling</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{Allow, Limits, ScriptHost, ScriptFailure, ScriptValue}
 
 let host = ScriptHost(
-    api = CrmForScripts(repo, mail),
+    api = crmScriptApi(CrmForScripts(repo, mail)),
     allow = Allow(packages = ["json", "regex", "math", "time", "text"]),
-    limits = Limits(time = 200.ms, memory = 16.mb, tasks = 8, depth = 500),
+    limits = Limits(time = 200ms, memory = 16_000_000, tasks = 8, depth = 500),
 )
 
-let rules = host.load(Path("rules/big-deals.dovy"))?        // parsed and checked here; Err(ScriptError) lists every problem
+let rules = host.load("rules/big-deals.dovy")?        // load-time diagnostics depend on the engine
 let onChange = rules.function&lt;(Deal) -&gt; Unit&gt;("onDealChanged")?   // the signature is checked against the script's
-onChange(deal)?                                                  // Result&lt;Unit, ScriptFailure&gt;
+let done: Result&lt;Unit, ScriptFailure&gt; = onChange.call1(deal)
 
 // One script implementing an interface of the host
-let exporter = host.load&lt;Exporter&gt;(Path("exporters/markdown.dovy"))?   // a Plugged&lt;Exporter&gt;, as for a plugin
+let exporter = host.loadAs&lt;any Exporter&gt;("exporters/markdown.dovy")?
 
 // Formulas: one expression, with named inputs
-let price = host.eval&lt;Money&gt;("base * (1 + margin) - discount", vars = ["base": base, "margin": 0.2, "discount": d])?</code></pre></div>
+let price = host.eval("base * (1.0 + margin) - discount", [
+    "base": ScriptValue.float(100.0),
+    "margin": ScriptValue.float(0.2),
+    "discount": ScriptValue.float(5.0),
+])?</code></pre></div>
 <ul>
 <li><strong>Errors and failures.</strong> Loading returns <code>Err(ScriptError)</code> with every diagnostic of the check, as <code>dovy check</code> would print them. A call returns <code>Err(ScriptFailure)</code> when the script fails (a <code>fail</code>, a bug such as an index out of range, a failure of the host function it called) or reaches a limit, with the kind (<code>Failure</code>, <code>Limit(LimitKind)</code>, <code>Cancelled</code>) and the script's stack trace by file and line. A script's own <code>Result</code> errors are values like any other.</li>
-<li><strong>Plugin interfaces.</strong> <code>host.load&lt;I&gt;</code> accepts any <code>@PluginInterface</code> trait, so a host that takes plugins takes scripts implementing the same interface. Members are called through <code>Plugged&lt;I&gt;</code> as in <a href="23-targets-and-execution.html#plugins">23.9</a>.</li>
+<li><strong>Plugin interfaces.</strong> <code>host.loadAs&lt;any Exporter&gt;(path)</code> checks the script against the host’s <code>@PluginInterface</code> trait. A distinct name keeps <code>load</code> unambiguous.</li>
 </ul>
 <details class="deep"><summary>More details</summary>
 <ul>
@@ -258,7 +261,8 @@ rules.onReload { change -&gt; log.info("rules: ${change.loaded} loaded, ${change
 
 for script in rules.all() {
     if script.function&lt;(Deal) -&gt; Unit&gt;("onDealChanged") is Ok(onChange) {
-        onChange(deal).ok()
+        let done: Result&lt;Unit, ScriptFailure&gt; = onChange.call1(deal)
+        done.ok()
     }
 }</code></pre></div>
 <ul>
@@ -372,7 +376,7 @@ print("""&lt;form method="post"&gt;&lt;input name="name"&gt;&lt;input name="mess
 <li><strong>Template pages.</strong> A request for <code>/x</code> also finds <code>x.dhtml</code> (<code>x.dovy</code> first when both exist; <code>/x.php</code> runs either, and <code>/x.html</code> runs <code>x.dhtml</code> when no <code>x.html</code> file exists). A template is HTML that the server turns into a page script before checking it: <code>{{ e }}</code> writes <code>e</code> as text escaped for HTML (<code>null</code> writes nothing), <code>{{{ e }}}</code> writes it as it is, <code>{% if c %}</code>, <code>{% else if c %}</code>, <code>{% else %}</code>, <code>{% for p in e %}</code>, <code>{% while c %}</code> and <code>{% end %}</code> (also <code>endif</code>, <code>endfor</code>, <code>endwhile</code>) wrap text, <code>{% include "p.dhtml" %}</code> puts another template in place (a path from the template's folder, or from the site's root with a leading <code>/</code>; never out of the site, at most 16 deep, never itself), <code>{% import x %}</code> imports and any other <code>{% code %}</code> is Dovy code over one line or several; <code>{# ... #}</code> is left out. <code>import page</code> is implied. A line that holds only <code>{% %}</code> and <code>{# #}</code> marks and blanks leaves nothing in the output. A template whose file name starts with <code>_</code> is a part, never answered as a page and not checked on its own. Each line of the page script remembers the template file and line it came from, so check errors and failure traces name the template's line. The script is kept in memory and in the site's <code>.cache/templates/</code> (written aside then renamed), with the modification time and size of the template and of every part it includes, and made again when one changes. <code>.dhtml</code> files are never served as files.</li>
 <li><strong>The <code>page</code> API.</strong> The request: <code>method()</code>, <code>path()</code>, <code>url()</code> (path and query), <code>host()</code>, <code>isHttps()</code>, <code>remoteAddress()</code>, <code>query(name)</code>, <code>form(name)</code>, <code>param(name)</code> (form, then query), <code>queryAll(name)</code> and <code>formAll(name)</code> (every value of a repeated name, <code>tags[]</code> included), <code>params()</code>, <code>body()</code>, <code>header(name)</code>, <code>cookie(name)</code>. The response: <code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code> (refusing line breaks and the headers that frame the response), <code>setCookie(name, value, maxAge)</code> (always <code>HttpOnly</code> and <code>SameSite=Lax</code>, <code>Secure</code> over HTTPS), <code>setScriptCookie(name, value, maxAge)</code> (the same without <code>HttpOnly</code>, for the page's JavaScript: the one opt-out, named so that it shows in review), <code>deleteCookie(name)</code>, <code>redirect(url)</code>, <code>escape(text)</code>, <code>log(text)</code>.</li>
 <li><strong>Sessions.</strong> <code>session(name)</code> gives the value a page stored with <code>setSession(name, value)</code>, of any type a script has (numbers stay numbers, lists and maps stay lists and maps); <code>removeSession(name)</code>, <code>endSession()</code>, and <code>renewSession()</code>, which gives the session a new id with the same values, to call when a visitor signs in so an id planted before is worth nothing after. <code>flash(name, message)</code> keeps a message for the next request only, <code>takeFlash(name)</code> reads and removes it. Names starting with <code>_</code> are the server's. Sessions are JSON files under <code>.sessions/</code> named by a random id in the <code>DOVYSESSID</code> cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> over HTTPS), and expire after <code>sessionTtl</code>.</li>
-<li><strong>Forms and passwords.</strong> <code>csrfToken()</code> is a random token kept in the session, <code>csrfField()</code> the hidden input holding it, and <code>checkCsrf()</code> is true when the request sends it back (form field <code>_csrf</code> or header <code>X-CSRF-Token</code>). <code>hashPassword(password)</code> gives <code>pbkdf2-sha256$ROUNDS$SALT$KEY</code> (120,000 rounds, a random 16-byte salt) and <code>verifyPassword(password, hash)</code> checks one in constant time, or a bcrypt hash from PHP's <code>password_hash</code> (<code>$2y$...</code>, through <code>crypto.bcrypt</code>), so the users of a site moved from PHP keep signing in; <code>passwordNeedsRehash(hash)</code> is true for a hash to make again with <code>hashPassword</code> at the next sign-in (bcrypt, or fewer rounds than today's).</li>
+<li><strong>Forms and passwords.</strong> <code>csrfToken()</code> is a random token kept in the session, <code>csrfField()</code> the hidden input holding it, and <code>checkCsrf()</code> is true when the request sends it back (form field <code>_csrf</code> or header <code>X-CSRF-Token</code>). <code>hashPassword(password)</code> gives <code>pbkdf2-sha256$ROUNDS$SALT$KEY</code> (600,000 rounds for new hashes, a random 16-byte salt) and <code>verifyPassword(password, hash)</code> checks one in constant time, or a bcrypt hash from PHP's <code>password_hash</code> (<code>$2y$...</code>, through <code>crypto.bcrypt</code>), so the users of a site moved from PHP keep signing in; <code>passwordNeedsRehash(hash)</code> is true for a hash to make again with <code>hashPassword</code> at the next sign-in (bcrypt, or fewer rounds than today's, including earlier 120,000-round hashes).</li>
 <li><strong>Uploads.</strong> A <code>multipart/form-data</code> request's files are kept for the request only: <code>uploads()</code> lists them (<code>field</code>, <code>name</code>, <code>type</code>, <code>size</code>), <code>upload(field)</code> gives one or null, <code>saveUpload(field, path)</code> copies it into a folder the site may write (31.5), and <code>safeFileName(name)</code> makes a visitor's file name safe to keep. A malformed body answers <code>400</code>.</li>
 <li><strong>Mail.</strong> <code>mail(to, subject, text)</code> sends through the SMTP server of <code>[mail]</code> in site.toml (<code>host</code>, <code>port</code>, <code>security</code> = <code>starttls</code>, <code>tls</code> or <code>none</code>, <code>username</code>, <code>password</code>, <code>from</code>, and <code>per_request</code>, the most a request may send, 5 by default, at most 50); one address per call, refusing line breaks.</li>
 <li><strong>Files of the site.</strong> A page may <code>import "lib/helpers.dovy"</code>: the path is relative to the page's folder (<code>/</code> for the site's root, never out of it), and the file holds declarations only (functions, constants, types, imports), which join the page's. A page is checked again when one of its files changes.</li>

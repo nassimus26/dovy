@@ -42,13 +42,6 @@ $newTopics = [
         'reply' => "Dovy favors compile-time reflection (`comptime`) and code generation over heavy runtime reflection to ensure maximum performance and zero-overhead type safety. You can inspect annotations and type metadata at compile time. Read more in [Annotations and compile-time evaluation](../spec/13-annotations-and-comptime.html) and the [Language guide](../docs/08-language-guide.html)."
     ],
     [
-        'category' => 'start',
-        'author' => 'Kaelen',
-        'title' => 'Can I use Claude to code in Dovy?',
-        'body' => "I use Anthropic's Claude for AI-assisted coding. Is Claude capable of writing Dovy code, or will it be supported in future releases?",
-        'reply' => "Official Dovy support will likely be included in a future release of Claude as Dovy adoption grows. In the meantime, you can provide the Dovy specification or the [AI Essentials Guide](../docs/ai/dovy-essentials.md) directly to Claude to assist with coding and code generation."
-    ],
-    [
         'category' => 'show',
         'author' => 'Elena_M',
         'title' => 'Are there any books for Dovy?',

@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -271,14 +269,19 @@ loss.backward()</code></pre></div>
 </ul>
 <p>Details of the bridge are in <a href="15-interop.html">chapter 15</a>.</p>
 <h2 id="147-native-tensors">14.7 Native tensors</h2>
-<p><code>Tensor&lt;T&gt;</code> is part of 1.0. It is a value type with copy-on-write storage, strided views, broadcasting and the operators above, and it lives on a device: the CPU or a GPU.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor}
+<p>The host type <code>Tensor&lt;T&gt;</code> has value semantics, copy-on-write storage, strided views and broadcasting. Device operations use <code>gpu.tensor.DeviceTensor</code>, currently for <code>f32</code> elements. The type tells you when data crosses the device boundary. Even the CPU backend of a <code>Device</code> uses this separate type.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, randn}
 import gpu.{Device}
+import gpu.tensor.{to}
 
-let gpu = Device.best()?
-let x = Tensor.randn([64, 784], on = gpu)
-let w = Tensor.randn([784, 10], on = gpu)
-let y = (x @ w).softmax(axis = 1)                // vendor matmul, then one fused kernel</code></pre></div>
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.best()?
+    let x: Tensor&lt;f32&gt; = randn([64, 784], seed = 1)
+    let w: Tensor&lt;f32&gt; = randn([784, 10], seed = 2)
+    let y = x.to(dev) @ w.to(dev)
+    print(y.toCpu().shape)
+    Ok(Unit)
+}</code></pre></div>
 <ul>
 <li>Chains of element-wise operations and reductions are fused into one loop or one GPU kernel, with no temporaries.</li>
 <li><code>RaggedTensor&lt;T&gt;</code> holds a batch of rows of different lengths (sequences, token lists, variable-size samples) as one buffer and one list of row offsets, without padding. Element-wise operations, reductions per row, matrix products against a dense tensor and attention accept it directly, and <code>ragged.padded(to = n)</code> and <code>Tensor.ragged(rows)</code> convert.</li>
