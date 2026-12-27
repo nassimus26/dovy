@@ -80,6 +80,22 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
             "`RequiresNew` needs a connection of its own, which this driver does not have yet; use `Nested`".into()
         );
     }
+    // `isolation` and `timeout` go to the runner only when they are given,
+    // so that the text made names nothing the file may have hidden.
+    let mut asked = String::new();
+    if let Some(level) = arg("isolation").filter(|t| t.rsplit('.').next() != Some("Default")) {
+        asked.push_str(&format!(", isolation = {level}"));
+    }
+    if let Some(limit) = arg("timeout").filter(|t| t != "null") {
+        asked.push_str(&format!(", timeout = {limit}"));
+    }
+    if !asked.is_empty() {
+        if let Some(p) = ["Supports", "NotSupported", "Never"].iter().find(|p| propagation.ends_with(*p)) {
+            return Err(format!(
+                "`isolation` and `timeout` are for a transaction, and `{p}` starts none; use `Required`, `Nested` or `Mandatory`"
+            ));
+        }
+    }
     // `@Retry` with it retries the whole transaction, a new one each time,
     // rather than the body again inside the failed one: the method runs
     // through `runRetrying`, and the annotation's own wrapping is dropped.
@@ -117,8 +133,8 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
     cx.members[id.0 as usize].insert(inner.clone(), m);
     cx.member_vis[id.0 as usize].insert(inner.clone(), Vis::Private);
     let runner = match &retrying {
-        Some(r) => format!("runRetrying({propagation}, {read_only}, {r})"),
-        None => format!("run({propagation}, {read_only})"),
+        Some(r) => format!("runRetrying({propagation}, {read_only}, {r}{asked})"),
+        None => format!("run({propagation}, {read_only}{asked})"),
     };
     let text = format!(
         "fun {name}({}): {ret} {{\n    return {db}.{runner} {{ {inner}({}) }}\n}}\n",

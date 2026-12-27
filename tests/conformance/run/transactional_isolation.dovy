@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `isolation` and `timeout` of @Transactional (chapter 24.6): the
+// driver is asked for the level, a driver or a transaction that does not
+// have it is an error and the method does not run, and past `timeout` the
+// work is rolled back and the call gives `TimedOut`, whether the body
+// waits or not.
+
+import sql
+import sql.{Migration, DbError, DbErrorKind, Driver, Exec, MemoryDriver, Rows, SqlValue}
+import resilience.{Retry}
+import time.{Instant}
+
+// The database in memory behind a driver that knows its levels, as
+// PostgreSQL's: it says what it is asked, and its default is weak.
+class Levels(memory: MemoryDriver) : Driver {
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        if ["commit", "rollback"].contains(text) or text.contains("savepoint") {
+            print("  $text")
+        }
+        return memory.execute(text, params)
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> = memory.query(text, params)
+
+    pub fun returnsKeys(): Bool = false
+
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        if isolation == Isolation.ReadUncommitted {
+            return Err(DbError(DbErrorKind.Driver, "no `read uncommitted` here"))
+        }
+        print("  begin ${sql.levelText(isolation)}")
+        memory.execute("begin", [])?
+        return Ok(if isolation == Isolation.Default { Isolation.ReadCommitted } else { isolation })
+    }
+}
+
+// A driver that says nothing of its levels.
+class Plain(memory: MemoryDriver) : Driver {
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> = memory.execute(text, params)
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> = memory.query(text, params)
+
+    pub fun returnsKeys(): Bool = false
+}
+
+class Shop(db: sql.Database) {
+    pub var runs = 0
+
+    fun add(n: Int): Result<Unit> {
+        db.execute("insert into t values (?)", [sql.toValue(n)])?
+        return Ok(())
+    }
+
+    @Transactional(isolation = Isolation.Serializable)
+    pub fun strict(n: Int): Result<Unit> = add(n)
+
+    @Transactional(isolation = Isolation.ReadUncommitted)
+    pub fun dirty(n: Int): Result<Unit> = add(n)
+
+    @Transactional
+    pub fun usual(n: Int): Result<Unit> = add(n)
+
+    @Transactional
+    pub fun strictInside(n: Int): Result<Unit> = strict(n)
+
+    @Transactional(isolation = Isolation.Serializable)
+    pub fun strictInStrict(n: Int): Result<Unit> = strict(n)
+
+    @Transactional(propagation = Propagation.Nested, isolation = Isolation.RepeatableRead)
+    pub fun nestedLevel(n: Int): Result<Unit> = add(n)
+
+    @Transactional
+    pub fun nestedInside(n: Int): Result<Unit> = nestedLevel(n)
+
+    @Transactional(timeout = 20ms)
+    pub fun waits(n: Int): Result<Unit> {
+        add(n)?
+        sleep(1min)
+        return Ok(())
+    }
+
+    // Meets no cancellation point: late all the same when it ends.
+    @Transactional(timeout = 5ms)
+    pub fun works(n: Int): Result<Unit> {
+        add(n)?
+        let from = Instant.now()
+        while Instant.now() - from < 20ms {
+        }
+        return Ok(())
+    }
+
+    @Transactional(timeout = 1min)
+    pub fun inTime(n: Int): Result<Unit> = add(n)
+
+    // The error of a call that joined is dropped, but part of its work is
+    // in the transaction, which then cannot commit.
+    @Transactional
+    pub fun forgets(n: Int): Result<Unit> {
+        add(n)?
+        print("  inside: ${waits(n + 1)}")
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.Nested, timeout = 20ms)
+    pub fun part(n: Int): Result<Unit> {
+        add(n)?
+        sleep(1min)
+        return Ok(())
+    }
+
+    // A savepoint is rolled back alone.
+    @Transactional
+    pub fun keeps(n: Int): Result<Unit> {
+        add(n)?
+        print("  inside: ${part(n + 1)}")
+        return Ok(())
+    }
+
+    // Each attempt has its own time.
+    @Retry(times = 3, delay = 1ms, on = ["TimedOut"])
+    @Transactional(isolation = Isolation.Serializable, timeout = 150ms)
+    pub fun again(n: Int): Result<Unit> {
+        runs += 1
+        add(n)?
+        if runs < 3 {
+            sleep(1min)
+        }
+        return Ok(())
+    }
+
+    // Cancelled from outside.
+    @Transactional
+    pub fun slow(n: Int): Result<Unit> {
+        db.afterRollback { print("  after the rollback") }
+        add(n)?
+        sleep(1min)
+        return Ok(())
+    }
+}
+
+fun rows(db: sql.Database): String = "${sql.number(db, "select count(*) from t", [])}, open: ${db.inTransaction}"
+
+fun table(db: sql.Database): Result<Unit> {
+    db.execute("create table t (id integer primary key)")?
+    return Ok(())
+}
+
+fun main(): Result<Unit> {
+    let db = sql.Database(Levels(MemoryDriver()))
+    table(db)?
+    let shop = Shop(db)
+    print("strict: ${shop.strict(1)}")
+    print("dirty: ${shop.dirty(2)}")
+    print("usual: ${shop.usual(3)}")
+    print("strictInside: ${shop.strictInside(4)}")
+    print("strictInStrict: ${shop.strictInStrict(5)}")
+    print("nestedInside: ${shop.nestedInside(6)}")
+    print(rows(db))
+    print("waits: ${shop.waits(10)}")
+    print("works: ${shop.works(11)}")
+    print("inTime: ${shop.inTime(12)}")
+    print("forgets: ${shop.forgets(13)}")
+    print("keeps: ${shop.keeps(15)}")
+    print("again: ${shop.again(17)}, runs: ${shop.runs}")
+    print(rows(db))
+    print("slow: ${timeout(20ms) { shop.slow(20) }}")
+    print(rows(db))
+    print("usual: ${shop.usual(21)}")
+    print(db.run(Propagation.Supports, false, isolation = Isolation.Serializable) { shop.usual(22) })
+
+    let plain = sql.Database(Plain(MemoryDriver()))
+    table(plain)?
+    print("plain: ${Shop(plain).strict(1)}")
+    print("plain usual: ${Shop(plain).usual(1)}")
+    print(rows(plain))
+
+    // The database in memory runs one transaction at a time.
+    let memory = sql.memory()
+    table(memory)?
+    print("memory: ${Shop(memory).strictInside(1)}")
+    return Ok(())
+}
