@@ -282,8 +282,26 @@ fun becameOf(old: List<Decl>, new: List<Decl>): List<Int> {
 
 // Whether the type `path` is a member of is in `from` and not in `of`.
 fun ownerGone(path: String, of: Surface, from: Surface): Bool {
+    // An implementation goes with its type and with its trait.
+    let both = implementsOf(path)
+    if both != null {
+        let (ty, tr) = both
+        let cut = rsplitOnce(ty, "/")
+        let prefix = if cut != null then "${cut.0}/" else ""
+        return isGone(ty.split("<")[0], of, from) or isGone("$prefix${tr.split("<")[0]}", of, from)
+    }
     let owner = ownerOf(path) ?? return false
-    return from.of(owner) != null and of.of(owner) == null
+    return isGone(owner, of, from)
+}
+
+fun isGone(path: String, of: Surface, from: Surface): Bool =
+    from.of(path) != null and of.of(path) == null
+
+// The type and the trait of an implementation in an `extend` block, which
+// the surface names `json/Point: Show`.
+fun implementsOf(path: String): (String, String)? {
+    let parts = path.split(": ")
+    return if parts.count == 2 then (parts[0], parts[1]) else null
 }
 
 // A signature without the condition of a type.
@@ -410,7 +428,15 @@ internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
         if now == null {
             // The members of a removed type go with it.
             if not ownerGone(path, new, old) {
-                out.add(Change(BREAKING, path, "removed"))
+                let both = implementsOf(path)
+                out.add(
+                    if both != null then Change(
+                        BREAKING,
+                        both.0,
+                        "no longer implements `${both.1}`",
+                        "what uses one as `${both.1}` stops compiling",
+                    ) else Change(BREAKING, path, "removed"),
+                )
             }
             continue
         }
@@ -481,7 +507,10 @@ internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
             if known.contains(k) {
                 continue
             }
-            if decls[k].required {
+            let both = implementsOf(path)
+            if both != null {
+                out.add(Change(COMPATIBLE, both.0, "now implements `${both.1}`"))
+            } else if decls[k].required {
                 out.add(
                     Change(
                         BREAKING,

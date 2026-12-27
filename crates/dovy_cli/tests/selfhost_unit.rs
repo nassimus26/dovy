@@ -2118,6 +2118,14 @@ pub class Box(pub var n: Int) {
     pub get double: Int = n * 2
 }
 
+pub trait Sized {
+    fun size(): Int
+}
+
+extend Box: Sized {
+    fun size(): Int = n
+}
+
 extend List<Int> {
     pub fun second(): Int = 2
 }
@@ -2149,11 +2157,15 @@ extend List<Int> {
         .replace("get double: Int = n", "get double: Int? = n")
         .replace("in 1..12", ">= 1 and it < 13")
         .replace("in 1..99", "in 10..99")
-        .replace("fun second()", "fun third()");
+        .replace("fun second()", "fun third()")
+        .replace("extend Box: Sized", "extend<T> List<T>: Sized")
+        .replace("fun size(): Int = n", "fun size(): Int = 1");
     write(&pkg, "src/shop.dovy", &v2);
     let (code, told) = both(&["check", "--compatibility", "shop/v1.4.0"]);
     assert_eq!(code, Some(0), "{told}");
     let want = "\
+breaking     Box: no longer implements `Sized`
+             what uses one as `Sized` stops compiling
 breaking     Box.double: `pub get double : Int` is now `pub get double : Int ?`
 breaking     List<Int>.second: removed
 breaking     Pack: the condition changed from `it in 1..99` to `it in 10..99`
@@ -2186,9 +2198,10 @@ compatible   Dozen: the condition changed from `it in 1..12` to `it >= 1 and it 
              the two hold the same values
 compatible   Ledger.move: added
 compatible   List<Int>.third: added
+compatible   List<T>: now implements `Sized`
 compatible   price: is now `@NoFail`
              it promises that it never fails
-9 breaking changes: the next version is 2.0.0
+10 breaking changes: the next version is 2.0.0
 compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute
 ";
     // The prelude's lines move as it is edited.
@@ -2198,7 +2211,12 @@ compared: signatures, annotations, and which functions park, take a lock, alloca
     git(&["commit", "-q", "-a", "-m", "two"]);
     let refused = both(&["release", "1.5.0"]);
     assert_eq!(refused.0, Some(1));
-    assert!(refused.1.contains("which needs version 2.0.0 or later:\n  Box.double: `pub get"), "{refused:?}");
+    assert!(
+        refused.1.contains(
+            "which needs version 2.0.0 or later:\n  Box: no longer implements `Sized`\n  Box.double: `pub get"
+        ),
+        "{refused:?}"
+    );
 
     // A note goes into the tag's message, and refuses nothing.
     write(&pkg, "src/shop.dovy", &v1.replace("Closed }", "Closed, Lost }"));

@@ -322,7 +322,7 @@ compatible   half: added
 compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute
 ```
 
-**What is compared.** Every `pub` and `protected` declaration under `src/`, tests left out: functions, types and their members, properties, constants, and the members of `extend` blocks. A type removed is one difference, not one for each of its members. Three things are read of each:
+**What is compared.** Every `pub` and `protected` declaration under `src/`, tests left out: functions, types and their members, properties, constants, the members of `extend` blocks, and each trait an `extend` block implements when both the type and the trait can be named from outside. A type removed is one difference, not one for each of its members. Three things are read of each:
 
 - **Its signature**, types and nullability included. A declaration removed or with another signature is breaking.
 - **The annotations that promise or ask something**, by the table below. Another annotation that differs is a changed signature. `@Deprecated` and `@Suppress` are always compatible.
@@ -373,6 +373,7 @@ With no proof and no witness the outcome is not decided.
 | `@Live` on a method (33.2) | Adding it is breaking: a caller can now be refused. Removing it is compatible |
 | `@MustConsume` on a type, `@Consumes` on a method | Adding `@MustConsume` is breaking. Removing `@Consumes` from a method of a `@MustConsume` type is breaking. Adding `@Consumes` is breaking when the type has a `@Live` method, since a call after it can now be refused, and compatible otherwise. Removing `@MustConsume` is compatible |
 | A method added to a `pub` trait with no default body | Breaking: every implementation in another package stops compiling |
+| A trait an `extend` block no longer implements for a type, or implements for fewer (`extend<T> List<T>: Show` becoming `extend<T: Ord> List<T>: Show`) | Breaking: a value used as that trait stops compiling. One newly implemented is compatible |
 | A case added to a `pub` enum | A **note**: a `match` in another package that names every case, with no `else`, stops compiling ([8.2](08-control-flow.md#82-match)). It is not breaking, so that an enum can grow in a minor version, as it could before |
 | Any other declaration added | Compatible |
 | Anything else that differs | Breaking, as chapter 12 says of a changed signature |

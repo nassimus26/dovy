@@ -1052,10 +1052,15 @@ fn load(path: &[u8], sealed: bool) {
 
 /// Where the running fiber is, as lines of a trace.
 fn place(out: &mut Text) {
+    place_at(out, 0);
+}
+
+/// The same from the frame record at `record`, or 0 to search for one.
+fn place_at(out: &mut Text, record: usize) {
     // Where Dovy code lies, which a walk of the stack needs.
     crate::trace::find_code();
     let mut stack = [0usize; crate::diag::DEPTH];
-    let n = fiber::own_frames(&mut stack, 0);
+    let n = fiber::own_frames_at(&mut stack, 0, record);
     // The program's own frames: what it called in the prelude and the
     // standard library, whose files are named `<...>`, is left out unless
     // there is nothing else.
@@ -1153,13 +1158,18 @@ fn diverged(recorded: &[u8], asked: &[u8]) -> ! {
 
 /// End the replay where the recording stops being exact.
 fn stopped(why: &[u8]) -> ! {
+    stopped_at(0, why)
+}
+
+/// The same, where the frame record at `record` says.
+fn stopped_at(record: usize, why: &[u8]) -> ! {
     MODE.store(OFF, Ordering::Relaxed);
     let mut out = Text::new();
     out.push(b"dovy replay: stopped at operation ");
     out.int(state().count + 1);
     out.push(b": ");
     out.push(why);
-    place(&mut out);
+    place_at(&mut out, record);
     out.push(b"\nreplay is exact up to here\n");
     sys::write_stderr(out.bytes());
     sys::exit_now(STOPPED)
@@ -2016,13 +2026,19 @@ pub(crate) fn arg(index: usize) -> Option<&'static [u8]> {
 /// replays. Recording: the recording ends here with a mark, and the
 /// program goes on. Replaying: the replay stops here.
 pub(crate) fn outside(what: &'static [u8]) {
+    outside_at(0, what);
+}
+
+/// The same, reached from the Dovy code that the frame record at `record`
+/// names (0: it is searched for).
+pub(crate) fn outside_at(record: usize, what: &'static [u8]) {
     match MODE.load(Ordering::Relaxed) {
         RECORDING => {
             lock();
             if MODE.load(Ordering::Relaxed) == RECORDING {
                 let mut text = Text::new();
                 text.push(what);
-                place(&mut text);
+                place_at(&mut text, record);
                 let digest = digest_of(|d| d.text(what));
                 last(MARK, digest, text.bytes());
             }
@@ -2033,7 +2049,7 @@ pub(crate) fn outside(what: &'static [u8]) {
             match take(MARK, 0, 0) {
                 Some(op) if op.digest == digest => {
                     state().count -= 1;
-                    stopped(what)
+                    stopped_at(record, what)
                 }
                 Some(op) => {
                     state().count -= 1;

@@ -24,6 +24,7 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_epoch_leave epoch",
     "dovy_rt_word_retire epoch",
     "dovy_rt_ffi_call ffi",
+    "dovy_rt_ffi_call ffi",
     "dovy_rt_ffi_recorded ffi",
     "dovy_rt_callback_enter ffi",
     "dovy_rt_run_foreign ffi",
