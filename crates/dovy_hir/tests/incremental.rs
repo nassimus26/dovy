@@ -8,7 +8,6 @@
 //! `DOVY_INCR_SEED` the sequence.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dovy_hir::incremental::Session;
 use dovy_hir::{Diagnostic, Hir};
@@ -172,62 +171,44 @@ fn edit(text: &str, rng: &mut Rng) -> String {
 fn incremental_check_equals_a_check_from_scratch() {
     let edits: usize = std::env::var("DOVY_INCR_EDITS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
     let seed: u64 = std::env::var("DOVY_INCR_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
-    let (reused, signatures) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let mut reused = 0;
+    let mut signatures = 0;
     // `DOVY_INCR_PROGRAM=name` runs that program alone, printing each
     // check's work.
     let only = std::env::var("DOVY_INCR_PROGRAM").ok();
-    // The runners check a program on each of their processors; a
-    // developer's machine checks one at a time.
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let at_once = if only.is_none() && std::env::var_os("CI").is_some() { cores } else { 1 };
-    let programs = programs();
-    let next = AtomicUsize::new(0);
-    let work = || {
-        loop {
-            let n = next.fetch_add(1, Ordering::Relaxed);
-            let Some((path, original)) = programs.get(n) else { break };
-            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (n as u64 + 1));
-            if only.as_ref().is_some_and(|o| !path.contains(o.as_str())) {
-                continue;
+    for (n, (path, original)) in programs().into_iter().enumerate() {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (n as u64 + 1));
+        if only.as_ref().is_some_and(|o| !path.contains(o.as_str())) {
+            continue;
+        }
+        let mut session = Session::new();
+        let mut text = original;
+        let mut previous = String::new();
+        for step in 0..=edits {
+            if step > 0 {
+                previous = std::mem::take(&mut text);
+                text = edit(&previous, &mut rng);
             }
-            let mut session = Session::new();
-            let mut text = original.clone();
-            let mut previous = String::new();
-            for step in 0..=edits {
-                if step > 0 {
-                    previous = std::mem::take(&mut text);
-                    text = edit(&previous, &mut rng);
-                }
-                let (hir, diags) = session.check(&[&text]);
-                if only.is_some() {
-                    eprintln!("edit {step}: {:?}", session.stats());
-                }
-                reused.fetch_add(session.stats().reused, Ordering::Relaxed);
-                signatures.fetch_add(usize::from(session.stats().signatures_changed > 0), Ordering::Relaxed);
-                let incremental = summary(&hir, &diags);
-                let (hir, diags) = session.check_from_scratch(&[&text]);
-                let scratch = summary(&hir, &diags);
-                if incremental != scratch {
-                    let dir = std::env::temp_dir().join(format!("dovy-incr-{n}"));
-                    std::fs::create_dir_all(&dir).unwrap();
-                    std::fs::write(dir.join("program.dovy"), &text).unwrap();
-                    std::fs::write(dir.join("previous.dovy"), &previous).unwrap();
-                    std::fs::write(dir.join("incremental.txt"), &incremental).unwrap();
-                    std::fs::write(dir.join("scratch.txt"), &scratch).unwrap();
-                    panic!("{path}, edit {step}: the incremental check differs; see {}", dir.display());
-                }
+            let (hir, diags) = session.check(&[&text]);
+            if only.is_some() {
+                eprintln!("edit {step}: {:?}", session.stats());
+            }
+            reused += session.stats().reused;
+            signatures += usize::from(session.stats().signatures_changed > 0);
+            let incremental = summary(&hir, &diags);
+            let (hir, diags) = session.check_from_scratch(&[&text]);
+            let scratch = summary(&hir, &diags);
+            if incremental != scratch {
+                let dir = std::env::temp_dir().join("dovy-incr");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("program.dovy"), &text).unwrap();
+                std::fs::write(dir.join("previous.dovy"), &previous).unwrap();
+                std::fs::write(dir.join("incremental.txt"), &incremental).unwrap();
+                std::fs::write(dir.join("scratch.txt"), &scratch).unwrap();
+                panic!("{path}, edit {step}: the incremental check differs; see {}", dir.display());
             }
         }
-    };
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..at_once).map(|_| scope.spawn(work)).collect();
-        for worker in workers {
-            if let Err(e) = worker.join() {
-                std::panic::resume_unwind(e);
-            }
-        }
-    });
-    let (reused, signatures) = (reused.into_inner(), signatures.into_inner());
+    }
     assert!(reused > 0, "no body was ever reused");
     eprintln!("checks after a signature-only change: {signatures}");
 }

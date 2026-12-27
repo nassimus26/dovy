@@ -11,7 +11,6 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How many of the suite's programs the interpreter must run at least.
 const AT_LEAST: usize = 78;
@@ -102,48 +101,29 @@ fn the_interpreter_runs_the_conformance_suite() {
         .filter(|p| p.extension().is_some_and(|e| e == "dovy"))
         .collect();
     programs.sort();
-    // One program after another took close to two hours on the Windows
-    // runners: there, several run at once. A developer's machine runs one.
-    let at_once = if std::env::var_os("CI").is_some() { 3 } else { 1 };
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let (mut ran, mut skipped, mut failures) = (0, Vec::new(), Vec::new());
-        while let Some(program) = programs.get(next.fetch_add(1, Ordering::Relaxed)) {
-            match run(&dir, program, None) {
-                Run::Ran => ran += 1,
-                Run::Skipped(s) => {
-                    skipped.push(s);
-                    continue;
-                }
-                Run::Failed(f) => {
-                    failures.push(f);
-                    continue;
-                }
-            }
-            let source = std::fs::read_to_string(program).unwrap_or_default();
-            if !source.contains("async") {
+    let (mut ran, mut skipped, mut failures) = (0, Vec::new(), Vec::new());
+    for program in &programs {
+        match run(&dir, program, None) {
+            Run::Ran => ran += 1,
+            Run::Skipped(s) => {
+                skipped.push(s);
                 continue;
             }
-            for seed in 1..=SEEDS {
-                if let Run::Failed(f) = run(&dir, program, Some(seed)) {
-                    failures.push(f);
-                }
+            Run::Failed(f) => {
+                failures.push(f);
+                continue;
             }
         }
-        (ran, skipped, failures)
-    };
-    let (mut ran, mut skipped, mut failures) = (0, Vec::new(), Vec::new());
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..at_once).map(|_| scope.spawn(work)).collect();
-        for worker in workers {
-            let (r, s, f) = worker.join().expect("a worker runs its programs");
-            ran += r;
-            skipped.extend(s);
-            failures.extend(f);
+        let source = std::fs::read_to_string(program).unwrap_or_default();
+        if !source.contains("async") {
+            continue;
         }
-    });
-    skipped.sort();
-    failures.sort();
+        for seed in 1..=SEEDS {
+            if let Run::Failed(f) = run(&dir, program, Some(seed)) {
+                failures.push(f);
+            }
+        }
+    }
     eprintln!("ran {ran} of {}; not yet supported:\n  {}", programs.len(), skipped.join("\n  "));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(ran >= AT_LEAST, "the interpreter ran only {ran} programs, fewer than {AT_LEAST}");
