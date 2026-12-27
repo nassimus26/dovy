@@ -4,7 +4,7 @@
 // The `perf` package (19.14): what a block costs, counted exactly, and
 // timed.
 
-import perf.{measure, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
+import perf.{measure, measureFor, measureFibers, assertWithin, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
 
 class Point(pub x: Int, pub y: Int)
 
@@ -25,6 +25,16 @@ fun points(n: Int): List<Point> {
         out.add(Point(i, i))
     }
     return out
+}
+
+shared class Total() {
+    var n = 0
+    pub fun add() {
+        n += 1
+    }
+    pub fun get(): Int {
+        return n
+    }
 }
 
 fun cycle() {
@@ -67,4 +77,17 @@ fun main() {
     var kept: List<Point> = []
     let leak = memoryDelta { kept = points(3) }
     print("kept: ${leak.liveBlocks}, ${kept.count} points")
+
+    // For a time: short runs are timed in batches.
+    let f = measureFor(20ms, warmup = 5ms, samples = 10) { consume(points(4)) }
+    print("batches: ${f.times.count >= 1 and f.times.count <= 10}, ${f.runs >= f.times.count}")
+    print("allocations per run: ${f.allocationsPerRun}, ${f.perSecond >= 0.0}")
+
+    // From several fibers at once, whose own costs are taken off.
+    let sum4 = Total()
+    let shared4 = measureFibers(4, runs = 400, warmup = 0) { sum4.add() }
+    print("from fibers: ${shared4.runs}, ${sum4.get()}, ${shared4.allocationsPerRun <= 1}")
+
+    // A limit that holds in any build.
+    assertWithin(10min, r)
 }

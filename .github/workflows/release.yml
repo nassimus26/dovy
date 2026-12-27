@@ -173,7 +173,16 @@ jobs:
         # A refused token exchange must not keep the extension from Open VSX.
         continue-on-error: true
         working-directory: editors/vscode
-        run: npx --no-install vsce publish --oidc --skip-duplicate --packagePath dovy.vsix
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        # With the secret VSCE_PAT (a Marketplace token of the publisher) the
+        # token publishes; without it, trusted publishing is tried.
+        run: |
+          if [ -n "$VSCE_PAT" ]; then
+            npx --no-install vsce publish --skip-duplicate --packagePath dovy.vsix
+          else
+            npx --no-install vsce publish --oidc --skip-duplicate --packagePath dovy.vsix
+          fi
       - name: Publish to Open VSX
         working-directory: editors/vscode
         env:
