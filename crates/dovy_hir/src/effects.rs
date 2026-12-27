@@ -342,7 +342,11 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
     }
     let asked = REPORT.lock().unwrap().0.clone();
     if let Some(name) = asked {
-        let text = if name.is_empty() { report_all(hir, &pass, own) } else { report(hir, &pass, &name) };
+        let text = match name.as_str() {
+            "" => report_all(hir, &pass, own),
+            SUMMARIES => summaries(hir, &pass, &edges, own),
+            _ => report(hir, &pass, &name),
+        };
         REPORT.lock().unwrap().1 = Some(text);
     }
     // `@NoSuspend` (chapter 34): what carries it never parks, through any
@@ -442,6 +446,10 @@ pub fn request_report(name: &str) {
     *REPORT.lock().unwrap() = (Some(name.to_string()), None);
 }
 
+/// What [`request_report`] is given for the summaries of a package's own
+/// functions, which `dovy check --compatibility` compares (33.5).
+pub const SUMMARIES: &str = "=";
+
 /// The report the last check made for [`request_report`].
 pub fn take_report() -> Option<String> {
     REPORT.lock().unwrap().1.take()
@@ -484,6 +492,65 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> String {
     }
     if out.is_empty() {
         out = format!("no function with a body is called `{name}`\n");
+    }
+    out
+}
+
+/// Each function of the project with a body, and after it what it may do:
+/// `fun FILE START`, where START is that of its name, then `parks PATH`,
+/// `as PARAM` and `lock CLASS PATH`; and `order A B HOW` for a lock taken
+/// while another is held. The words are separated by tabs.
+fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> bool) -> String {
+    let types: std::collections::HashSet<(usize, u32)> = hir
+        .adts
+        .iter()
+        .filter_map(|a| Some(hir.funcs.get(a.ctor.0 as usize)?.span))
+        .map(|s| (s.file, u32::from(s.range.start())))
+        .collect();
+    let asked = |f: FuncId| {
+        let def = &hir.funcs[f.0 as usize];
+        // What is made for a type stands at its name, as its constructor.
+        let derived = !matches!(def.kind, FuncKind::Ctor { .. })
+            && types.contains(&(def.span.file, u32::from(def.span.range.start())));
+        own(def.span.file) && !derived && def.body.is_some() && !def.name.contains(['<', '$']) && !def.name.contains("__")
+    };
+    let marks = crate::marks::Marks::of(pass, asked);
+    let class = |a: AdtId| hir.adts[a.0 as usize].name.as_str();
+    // The prelude's own locks are never held while a program's code runs.
+    let told = |a: AdtId| hir.funcs[hir.adts[a.0 as usize].ctor.0 as usize].span.file != hir.prelude_file;
+    let mut out = String::new();
+    for (i, def) in hir.funcs.iter().enumerate() {
+        let f = FuncId(i as u32);
+        if !asked(f) {
+            continue;
+        }
+        let n = Node::Func(f);
+        out += &format!("fun\t{}\t{}\n", def.span.file, u32::from(def.span.range.start()));
+        let (may, params) = marks.summary(f);
+        if let Some(path) = may {
+            out += &format!("parks\t{path}\n");
+        }
+        for p in params {
+            out += &format!("as\t{p}\n");
+        }
+        let mut locks: BTreeMap<&str, String> = BTreeMap::new();
+        for adt in pass.takes.get(&n).into_iter().flat_map(|t| t.keys()).filter(|a| told(**a)) {
+            locks.insert(class(*adt), pass.take_path(n, *adt));
+        }
+        if let Some(adt) = lock_of(hir, f) {
+            locks.insert(class(adt), format!("{} holds it", def.name));
+        }
+        for (class, path) in locks {
+            out += &format!("lock\t{class}\t{path}\n");
+        }
+    }
+    let orders: std::collections::BTreeSet<(&str, &str, &str)> = edges
+        .iter()
+        .filter(|e| own(e.span.file) && told(e.from) && told(e.to))
+        .map(|e| (class(e.from), class(e.to), e.text.as_str()))
+        .collect();
+    for (from, to, how) in orders {
+        out += &format!("order\t{from}\t{to}\t{how}\n");
     }
     out
 }

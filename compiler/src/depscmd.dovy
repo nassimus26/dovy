@@ -286,24 +286,33 @@ internal fun searchCommand(args: List<String>): Int {
     }
 }
 
-// `dovyc release VERSION [--push] [--allow-dirty]`: the exit status.
+// `dovyc release VERSION [--push] [--allow-dirty] [--compatible NAME]`: the exit status.
 internal fun releaseCommand(args: List<String>): Int {
     var version: String? = null
     var push = false
     var dirty = false
+    var compatible: List<String> = []
+    var naming = false
     for a in args.drop(1) {
-        if a == "--push" {
+        if naming {
+            compatible.add(a)
+            naming = false
+        } else if a == "--compatible" {
+            naming = true
+        } else if a.startsWith("--compatible=") {
+            compatible.add(a.__slice(13, a.byteCount))
+        } else if a == "--push" {
             push = true
         } else if a == "--allow-dirty" {
             dirty = true
         } else if a.startsWith("-") or version != null {
-            return misused("unexpected `$a`", "usage: dovyc release VERSION [--push] [--allow-dirty]")
+            return misused("unexpected `$a`", "usage: dovyc release VERSION [--push] [--allow-dirty] [--compatible NAME]")
         } else {
             version = a
         }
     }
-    let wanted = version ?? return misused("give the new version, such as 1.5.0", "usage: dovyc release VERSION [--push] [--allow-dirty]")
-    match releaseProject(".", wanted, push, dirty) {
+    let wanted = version ?? return misused("give the new version, such as 1.5.0", "usage: dovyc release VERSION [--push] [--allow-dirty] [--compatible NAME]")
+    match releaseProject(".", wanted, push, dirty, compatible) {
         Ok(lines) -> {
             for l in lines {
                 printError(l)

@@ -493,6 +493,7 @@ test "inserting a user" {
 <tr><td><code>dovy test --release</code></td><td>The same, on the fast build</td></tr>
 <tr><td><code>dovy test --fail-fast</code></td><td>Until the first failure</td></tr>
 </table></div>
+<p>A test may take 60 seconds. <code>@Timeout(d)</code> changes that for one test, and <code>[test] timeout</code> in <code>dovy.toml</code> for the project. One that does not stop is ended, and the tests it interrupted run again.</p>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Command</th><th>Does</th></tr>

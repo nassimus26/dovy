@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the two kinds of line 33.1 names, the lint `check-then-act` (33.3), built in both, and recorded runs (33.4), whose first stage and part of the second are. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the two kinds of line 33.1 names, the lint `check-then-act` (33.3), `dovy check --compatibility` without contracts (33.5), both built in both, and recorded runs (33.4), whose first stage and part of the second are. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
 
 | Section | What it adds | Kind |
 |---|---|---|
@@ -249,21 +249,57 @@ A run is reproduced by its inputs and by the order of those operations, without 
 
 ## 33.5 Compatibility checked by the compiler
 
-`dovy release` already compares a package's public API with its previous version tag and refuses a breaking change without the version that chapter 12 asks for, the major one, or the minor one before 1.0 ([26.1](26-evolution.md#261-what-is-versioned), [12](12-modules-and-packages.md)). That comparison is of signatures: a removed declaration or a changed signature is breaking, and this section leaves it as it is, types and nullability included. With chapter 32 a signature also carries conditions and contracts, and 11.6 already makes a function's summary part of the interface. `dovy check --compatibility TAG` prints the whole comparison without releasing anything, and this section says what counts for conditions, contracts, summaries and the annotations that check. A changed signature stays breaking; what the table adds is when a changed condition or contract is not.
+`dovy check --compatibility TAG` compares a package's public API with an earlier version, given by its tag or its number (`1.4.0`), and gives each difference a verdict. Nothing is changed or released. `dovy release` makes the same comparison with the last version, and refuses a breaking change without the version that chapter 12 asks for: the major one, or the minor one before 1.0 ([26.1](26-evolution.md#261-what-is-versioned), [12](12-modules-and-packages.md)).
+
+```kotlin dovy
+// 1.4.0
+pub fun price(n: Int): Int = n * 2
+
+pub enum State { Open, Closed }
+```
+
+```kotlin dovy
+// now
+pub fun price(n: Int): Int {
+    sleep(1ms)
+    return n * 2
+}
+
+pub enum State { Open, Closed, Lost }
+
+@NoAlloc
+pub fun half(n: Int): Int = n / 2
+```
+
+```text
+$ dovy check --compatibility 1.4.0
+breaking     price: may now park: price → `sleep`
+             a caller that holds a lock, or is marked `@NoSuspend`, stops compiling
+note         State.Lost: added
+             a `match` that names every case, with no `else`, stops compiling
+compatible   half: added
+1 breaking change: the next version is 2.0.0
+compared: signatures, annotations, and which functions park or take a lock; not what they compute
+```
+
+**What is compared.** Every `pub` and `protected` declaration under `src/`, tests left out: functions, types and their members, properties, constants, and the members of `extend` blocks. A type removed is one difference, not one for each of its members. Three things are read of each:
+
+- **Its signature**, types and nullability included. A declaration removed or with another signature is breaking.
+- **The annotations that promise or ask something**, by the table below. Another annotation that differs is a changed signature. `@Deprecated` and `@Suppress` are always compatible.
+- **What its body may do** ([11.6](11-concurrency.md#116-shared-class)): park, park as a parameter does, take a lock. Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.
+
+**What is built.** All of the above, in both compilers. The rows of the table on conditions, contracts and predicates are a design, and come with the contracts of [chapter 32](32-facts.md); so is the row of notes on what a function newly may do. An `extend` block that no longer implements a trait is not reported yet.
+
+**Conditions and contracts (a design).** With chapter 32 a signature also carries conditions, and a changed one is not always breaking:
 
 ```kotlin dovy design
 // 1.4.0
 pub type Port = Int where it in 1..65535
-
-// 1.5.0
-pub type Port = Int where it in 1024..65535
 ```
 
 ```text
-$ dovy check --compatibility v1.4.0
-breaking  net.Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
-          a caller that passes 1 compiled and is now refused
-1 breaking change: the next version is 2.0.0
+breaking     net/Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
+             a caller that passes 1 compiled and is now refused
 ```
 
 **The rule for a condition.** Let *old* and *new* be the two conditions on the same thing. "*a* implies *b*" is decided by the procedure of [32.9](32-facts.md#329-what-is-proved), so every compiler gives the same answer, and it has three outcomes: proved, disproved, and not decided.
@@ -297,13 +333,13 @@ With no proof and no witness the outcome is not decided.
 | `@Live` on a method (33.2) | Adding it is breaking: a caller can now be refused. Removing it is compatible |
 | `@MustConsume` on a type, `@Consumes` on a method | Adding `@MustConsume` is breaking. Removing `@Consumes` from a method of a `@MustConsume` type is breaking. Adding `@Consumes` is breaking when the type has a `@Live` method, since a call after it can now be refused, and compatible otherwise. Removing `@MustConsume` is compatible |
 | A method added to a `pub` trait with no default body | Breaking: every implementation in another package stops compiling |
+| A case added to a `pub` enum | A **note**: a `match` in another package that names every case, with no `else`, stops compiling ([8.2](08-control-flow.md#82-match)). It is not breaking, so that an enum can grow in a minor version, as it could before |
+| Any other declaration added | Compatible |
 | Anything else that differs | Breaking, as chapter 12 says of a changed signature |
 
-**Three verdicts, and notes.** Each difference is `compatible`, `breaking`, or `not decided` with the reason (the procedure reached a limit; a predicate's body changed; a declaration the build cannot see). `dovy release` refuses `breaking` without the version bump. Notes are printed and written into the release notes, and refuse nothing. It treats `not decided` as breaking too, unless the release names the declaration with `--compatible NAME`, which is written into the release notes: the author's word, visible to users, never the tool's silence.
+**Three verdicts, and notes.** Each difference is `breaking`, `compatible`, or `not decided` with the reason, such as an old version that does not compile here. `dovy release` refuses `breaking` without the version it needs. It refuses `not decided` too, unless the release answers for it with `--compatible NAME`, where NAME is the one the report gives: the author's word, which goes into the message of the version's tag for users to read. A note refuses nothing, and goes into the tag's message too.
 
-**What it does not check.** Behaviour that no condition states: a function that returns different values within its `ensures` is compatible as far as the tool can tell, and the report says "no behavioural change is checked beyond contracts". Performance and layout are outside the guarantee already (26.3).
-
-The comparison reads the two versions' package metadata (signatures, conditions, contracts, summaries). Where the old tag has none, or one written by a compiler whose summaries are computed differently, the old version is checked again from its source to produce it. No new syntax is needed.
+**What it does not check.** What a function computes: one that returns different values is compatible as far as the tool can tell, and the report says so on its last line. Performance and layout are outside the guarantee already (26.3).
 
 ## 33.6 What is left out on purpose
 

@@ -102,7 +102,9 @@ regenerated. Further changes to the chapter should come from
 implementation problems, counterexamples or measured costs.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a design frozen the same way on 27 Dec;
-only `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
+`check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility` but for
+conditions and contracts (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
+`dovy check --summaries` prints), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
 and recorded runs, in part (33.4 says how far), are built, and its 24 review
 cases are the conformance programs to write as the rest is.

@@ -143,6 +143,8 @@ The [dependencies tutorial](../tutorials/10-dependencies.md) walks through them.
 
 The default registry's index is [github.com/nassimus26/dovy-index](https://github.com/nassimus26/dovy-index), with a [search page](https://nassimus26.github.io/dovy-index/). It holds no code: each entry points to a package's repository, tag, commit and checksum, so a registry package locks exactly as a Git one does. First published: `ui`, `postgres`, `mysql`, `sqlite`, `mongo`, `migrate`, `kafka`, `xgboost`, `lightgbm`, `onnxruntime`, `keystore_java`; then `dovy3d`, `jobs`, and the windows of Dovy-UI, `uishellmac`, `uishellwindows` and `uishelllinux` ([Getting started](../ui/docs/getting-started.md)). Dovy 0.4.0 and later read it by default; with 0.3.0, set `DOVY_REGISTRY=https://github.com/nassimus26/dovy-index`.
 
+Before a release, `dovy check --compatibility 1.4.0` compares the package with that version and says what breaks the programs that use it: a function removed or with another signature, one that newly waits or takes a lock. A breaking change needs a new major version, and `dovy release` refuses it in any other ([spec 33.5](../spec/33-costs-states-compatibility.md#335-compatibility-checked-by-the-compiler)).
+
 To publish a package: `dovy release 1.0.0 --push` tags and pushes the version, then `dovy publish` checks the tag and opens the pull request that adds its entry to the index ([spec 12.4](../spec/12-modules-and-packages.md#the-registry)).
 
 ## Release and operations

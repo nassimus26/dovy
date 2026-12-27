@@ -419,6 +419,7 @@ urls.parEach(limit = 8) { warm(it) }              // for the effect only</code><
 <li><code>timeout(2s) { ... }</code> stops the work after a delay, and <code>task.cancel()</code> stops one task.</li>
 <li>A task stops at its next wait, not in the middle of a computation, and its <code>use</code> blocks close.</li>
 <li>Cancelling a task cancels those it started, and waits for them.</li>
+<li>A loop that never waits cannot be stopped: the compiler warns, and <code>checkCancelled()</code> in it is the fix.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>

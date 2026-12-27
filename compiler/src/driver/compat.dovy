@@ -1,0 +1,557 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy check --compatibility TAG` (chapter 33.5): what changed in a
+// package's public API since a version, each difference with a verdict.
+// `dovy release` refuses what is breaking without the version it needs.
+//
+// Two things are compared. The signatures, read from the syntax by
+// `api.dovy`, with the annotations that promise something apart from the
+// rest. And what the checker infers of each public function's body: that
+// it may park, the locks it takes, and the order it takes them in. For
+// that, each version is checked from its source by a `dovyc` of its own,
+// the old one in a temporary directory. As crates/dovy_cli/src/compat.rs.
+
+import fs
+import os
+
+// The verdicts, the worst first.
+internal const BREAKING = 0
+internal const NOT_DECIDED = 1
+internal const NOTE = 2
+internal const COMPATIBLE = 3
+
+// One difference between two versions: its verdict, the declaration as the
+// surface names it (`json/Parser.parse`), what changed, and what it means
+// for who uses the package.
+internal value Change(internal verdict: Int, internal name: String, internal what: String, internal effect: String = "") {
+    fun word(): String = ["breaking", "not decided", "note", "compatible"][verdict]
+
+    // As the report shows it.
+    internal fun line(): String {
+        let after = if effect == "" then "" else "\n${" ".repeat(13)}$effect"
+        return "${word().padEnd(13, ' ')}$name: $what$after\n"
+    }
+
+    internal fun compare(other: Change): Int {
+        if verdict != other.verdict {
+            return verdict - other.verdict
+        }
+        for pair in [(name, other.name), (what, other.what), (effect, other.effect)] {
+            let c = compareBytes(pair.0, pair.1)
+            if c != 0 {
+                return c
+            }
+        }
+        return 0
+    }
+}
+
+// The annotations before a declaration, and the rest of its signature.
+fun annotationsOf(signature: String): (List<String>, String) {
+    var out: List<String> = []
+    var rest = signature
+    while rest.startsWith("@ ") {
+        // The name, dotted or not, then its arguments if it has some.
+        var end = wordEnd(rest, 2)
+        while rest.__slice(end, rest.byteCount).startsWith(" . ") {
+            end = wordEnd(rest, end + 3)
+        }
+        if rest.__slice(end, rest.byteCount).startsWith(" (") {
+            var depth = 0
+            var quoted = false
+            var i = end + 1
+            while i < rest.byteCount {
+                let b = rest.__byte(i)
+                if b == 92 and quoted {
+                    i += 1
+                } else if b == 34 {
+                    quoted = not quoted
+                } else if b == 40 and not quoted {
+                    depth += 1
+                } else if b == 41 and not quoted {
+                    depth -= 1
+                    if depth == 0 {
+                        break
+                    }
+                }
+                i += 1
+            }
+            end = if i + 1 < rest.byteCount then i + 1 else rest.byteCount
+        }
+        out.add(rest.__slice(0, end))
+        rest = rest.__slice(end, rest.byteCount)
+        while rest.startsWith(" ") {
+            rest = rest.__slice(1, rest.byteCount)
+        }
+    }
+    return (out, rest)
+}
+
+// Where the word of `text` that starts at `from` ends.
+fun wordEnd(text: String, from: Int): Int {
+    var i = from
+    while i < text.byteCount and text.__byte(i) != 32 {
+        i += 1
+    }
+    return i
+}
+
+// An annotation as it is written: `@NoAlloc`, `@Deprecated(...)`.
+fun writtenAs(annotation: String): String {
+    let name = annotation.__slice(2, annotation.byteCount).split(" (")[0].replace(" ", "")
+    return if annotation.contains(" (") then "@$name(...)" else "@$name"
+}
+
+// Whether a signature has `word` before its parameters, such as `open`.
+fun hasWord(signature: String, word: String): Bool = annotationsOf(signature).1.split(" (")[0].split(" ").contains(word)
+
+// The type that `path` is a member of, or null.
+fun ownerOf(path: String): String? {
+    let cut = rsplitOnce(path, ".") ?? return null
+    return cut.0
+}
+
+// Whether the declaration `path` belongs to is a `kind` in `of`.
+fun isInside(of: Surface, path: String, kind: String): Bool {
+    let owner = ownerOf(path) ?? return false
+    for d in of.of(owner) ?? [] {
+        if hasWord(d.signature, kind) {
+            return true
+        }
+    }
+    return false
+}
+
+fun anyHas(decls: List<Decl>, name: String): Bool {
+    for d in decls {
+        if annotationsOf(d.signature).0.contains("@ $name") {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether the type `path` is a member of has the annotation `name`.
+fun typeHas(of: Surface, path: String, name: String): Bool {
+    let owner = ownerOf(path) ?? return false
+    return anyHas(of.of(owner) ?? [], name)
+}
+
+// Whether a member of the type `path` is one of has the annotation `name`.
+fun siblingHas(of: Surface, path: String, name: String): Bool {
+    let owner = ownerOf(path) ?? return false
+    var i = 0
+    while i < of.paths.count {
+        if of.paths[i].startsWith("$owner.") and anyHas(of.decls[i], name) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+// What a function marked `name` never does (11.6, 33.1), or null.
+fun neverDoes(name: String): String? = match name {
+    "NoFail"    -> "fails"
+    "NoAlloc"   -> "allocates"
+    "NoSuspend" -> "parks"
+    "NoCopy"    -> "copies a buffer"
+    else        -> null
+}
+
+// What an annotation added or removed changes for callers, or null for one
+// whose meaning this comparison does not know.
+fun annotated(old: Surface, new: Surface, path: String, rest: String, annotation: String, added: Bool): Change? {
+    let name = annotation.split(" ")[1]
+    let written = writtenAs(annotation)
+    let what = if added then "is now `$written`" else "is no longer `$written`"
+    let does = neverDoes(name)
+    if does != null {
+        if not added {
+            return Change(BREAKING, path, what, "a caller marked `$written` stops compiling")
+        }
+        if hasWord(rest, "open") or isInside(new, path, "trait") {
+            return Change(BREAKING, path, what, "what implements or replaces it must now be `$written` too")
+        }
+        if name == "NoCopy" {
+            for t in ["List", "Map", "Set", "String"] {
+                if rest.contains(": inout $t") {
+                    return Change(BREAKING, path, what, "the copy it made of a shared buffer is now made by its callers")
+                }
+            }
+        }
+        return Change(COMPATIBLE, path, what, "it promises that it never $does")
+    }
+    let nothing = "nothing that compiled is refused"
+    if name == "Deprecated" and added {
+        return Change(COMPATIBLE, path, what, "its callers get a warning")
+    }
+    if name == "Deprecated" or name == "Suppress" {
+        return Change(COMPATIBLE, path, what)
+    }
+    if name == "Live" {
+        return if added then Change(BREAKING, path, what, "a call after the object was closed is now refused") else Change(COMPATIBLE, path, what, nothing)
+    }
+    if name == "MustConsume" {
+        return if added then Change(BREAKING, path, what, "a caller that drops one stops compiling") else Change(COMPATIBLE, path, what, nothing)
+    }
+    if name == "Consumes" {
+        if not added and typeHas(old, path, "MustConsume") {
+            return Change(BREAKING, path, what, "a caller that relied on it to finish the object stops compiling")
+        }
+        if added and siblingHas(new, path, "Live") {
+            return Change(BREAKING, path, what, "a `@Live` method called after it is now refused")
+        }
+        return Change(COMPATIBLE, path, what, nothing)
+    }
+    return null
+}
+
+// The place in `new` of what each declaration of `old` became, or -1: the
+// same one, or the one that differs only by its annotations.
+fun becameOf(old: List<Decl>, new: List<Decl>): List<Int> {
+    var out: List<Int> = []
+    var taken: Set<Int> = []
+    for d in old {
+        var at = -1
+        for i in 0..<new.count {
+            if at < 0 and not taken.contains(i) and new[i].signature == d.signature {
+                at = i
+            }
+        }
+        if at >= 0 {
+            taken.add(at)
+        }
+        out.add(at)
+    }
+    for k in 0..<old.count {
+        if out[k] < 0 {
+            let rest = annotationsOf(old[k].signature).1
+            for i in 0..<new.count {
+                if out[k] < 0 and not taken.contains(i) and annotationsOf(new[i].signature).1 == rest {
+                    out[k] = i
+                    taken.add(i)
+                }
+            }
+        }
+    }
+    return out
+}
+
+// Whether the type `path` is a member of is in `from` and not in `of`.
+fun ownerGone(path: String, of: Surface, from: Surface): Bool {
+    let owner = ownerOf(path) ?? return false
+    return from.of(owner) != null and of.of(owner) == null
+}
+
+// The differences of the signatures.
+internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
+    var out: List<Change> = []
+    for i in 0..<old.paths.count {
+        let path = old.paths[i]
+        let now = new.of(path)
+        if now == null {
+            // The members of a removed type go with it.
+            if not ownerGone(path, new, old) {
+                out.add(Change(BREAKING, path, "removed"))
+            }
+            continue
+        }
+        let to = becameOf(old.decls[i], now)
+        for k in 0..<to.count {
+            let was = old.decls[i][k].signature
+            let changed = Change(BREAKING, path, "`$was`${if now.count == 1 then " is now `${now[0].signature}`" else " is gone"}")
+            if to[k] < 0 {
+                out.add(changed)
+                continue
+            }
+            let a = annotationsOf(was)
+            let b = annotationsOf(now[to[k]].signature)
+            var found: List<Change> = []
+            var known = true
+            for x in a.0 {
+                if not b.0.contains(x) {
+                    let c = annotated(old, new, path, a.1, x, false)
+                    if c != null {
+                        found.add(c)
+                    } else {
+                        known = false
+                    }
+                }
+            }
+            for x in b.0 {
+                if not a.0.contains(x) {
+                    let c = annotated(old, new, path, a.1, x, true)
+                    if c != null {
+                        found.add(c)
+                    } else {
+                        known = false
+                    }
+                }
+            }
+            out.addAll(if known then found else [changed])
+        }
+    }
+    for i in 0..<new.paths.count {
+        let path = new.paths[i]
+        if ownerGone(path, old, new) {
+            continue
+        }
+        let before = old.of(path) ?? []
+        let decls = new.decls[i]
+        var known: Set<Int> = []
+        for at in becameOf(before, decls) {
+            if at >= 0 {
+                known.add(at)
+            }
+        }
+        // One that took the place of a changed declaration was told there.
+        if before.count > known.count and decls.count == 1 {
+            continue
+        }
+        for k in 0..<decls.count {
+            if known.contains(k) {
+                continue
+            }
+            if decls[k].required {
+                out.add(Change(BREAKING, path, "added to a trait, with no body", "what implements the trait must now have it"))
+            } else if isInside(new, path, "enum") and not hasWord(decls[k].signature, "fun") {
+                out.add(Change(NOTE, path, "added", "a `match` that names every case, with no `else`, stops compiling"))
+            } else {
+                out.add(Change(COMPATIBLE, path, "added"))
+            }
+        }
+    }
+    return out
+}
+
+// What the checker infers of a function's body.
+internal class Summary {
+    // The path to what parks, if it may.
+    internal var parks: String? = null
+    // The parameters it parks as.
+    internal var params: Set<String> = []
+    // Each class whose lock it takes, with the path.
+    internal var locks: Map<String, String> = [:]
+}
+
+// The summaries of a package: its functions, by file and by where their
+// names start, and the locks taken while another is held.
+internal class Summaries {
+    internal var funcs: Map<String, Summary> = [:]
+    internal var orders: Map<String, (String, String, String)> = [:]
+
+    internal fun of(d: Decl): Summary? = funcs["${d.file}\t${d.start}"]
+
+    internal fun classes(): Set<String> {
+        var out: Set<String> = []
+        for (_, s) in funcs {
+            for c in s.locks.keys {
+                out.add(c)
+            }
+        }
+        for (_, o) in orders {
+            out.add(o.0)
+            out.add(o.1)
+        }
+        return out
+    }
+}
+
+// What `dovy check --summaries` prints. Several functions start at one
+// name: a class and what is made for it.
+internal fun readSummaries(text: String): Summaries {
+    let out = Summaries()
+    var at = Summary()
+    for line in text.split("\n") {
+        let words = line.split("\t")
+        if words[0] == "fun" and words.count == 3 {
+            let key = "${words[1]}\t${words[2]}"
+            at = out.funcs[key] ?? Summary()
+            out.funcs[key] = at
+        } else if words[0] == "parks" and words.count == 2 {
+            at.parks = at.parks ?? words[1]
+        } else if words[0] == "as" and words.count == 2 {
+            at.params.add(words[1])
+        } else if words[0] == "lock" and words.count == 3 {
+            if at.locks[words[1]] == null {
+                at.locks[words[1]] = words[2]
+            }
+        } else if words[0] == "order" and words.count == 4 {
+            let key = "${words[1]}\t${words[2]}"
+            if out.orders[key] == null {
+                out.orders[key] = (words[1], words[2], words[3])
+            }
+        }
+    }
+    return out
+}
+
+// The differences of what the public functions do.
+internal fun inferredChanges(oldApi: Surface, old: Summaries, newApi: Surface, new: Summaries): List<Change> {
+    var out: List<Change> = []
+    let held = "a caller that holds a lock, or is marked `@NoSuspend`, stops compiling"
+    for i in 0..<oldApi.paths.count {
+        let path = oldApi.paths[i]
+        let now = newApi.of(path) ?? continue
+        let to = becameOf(oldApi.decls[i], now)
+        for k in 0..<to.count {
+            if to[k] < 0 {
+                continue
+            }
+            let was = old.of(oldApi.decls[i][k]) ?? continue
+            let is_ = new.of(now[to[k]]) ?? continue
+            let by = is_.parks
+            if was.parks == null and by != null {
+                out.add(Change(BREAKING, path, "may now park: $by", held))
+            } else if was.parks != null and by == null {
+                out.add(Change(COMPATIBLE, path, "no longer parks by itself"))
+            } else if by == null {
+                for p in is_.params {
+                    if not was.params.contains(p) {
+                        out.add(Change(BREAKING, path, "now parks as `$p` does", held))
+                    }
+                }
+            }
+            for (class_, how) in is_.locks {
+                if was.locks[class_] == null {
+                    out.add(Change(BREAKING, path, "now takes the lock of `$class_`: $how", "a caller's own locks can now form a cycle with it"))
+                }
+            }
+            for class_ in was.locks.keys {
+                if is_.locks[class_] == null {
+                    out.add(Change(COMPATIBLE, path, "no longer takes the lock of `$class_`"))
+                }
+            }
+        }
+    }
+    // Between two locks the old version had: a new lock was told above.
+    let had = old.classes()
+    for (key, o) in new.orders {
+        if old.orders[key] == null and had.contains(o.0) and had.contains(o.1) {
+            out.add(Change(BREAKING, o.1, "its lock is now taken while that of `${o.0}` is held: ${o.2}", "a caller that takes them the other way round now has a cycle"))
+        }
+    }
+    return out
+}
+
+// The summaries the checker wrote, with each file's number replaced by its
+// path under `src/`. Tests are left out.
+pub fun summariesWithPaths(text: String, root: String, files: List<String>): String {
+    let src = "${joinPath(root, "src")}/"
+    var out = StringBuilder()
+    var kept = true
+    for line in text.split("\n") {
+        if line == "" {
+            continue
+        }
+        let words = line.split("\t")
+        if words[0] == "fun" and words.count == 3 {
+            let n = words[1].toInt(10) ?? -1
+            kept = n >= 0 and n < files.count and files[n].startsWith(src)
+            if kept {
+                out.append("fun\t${files[n].__slice(src.byteCount, files[n].byteCount)}\t${words[2]}\n")
+            }
+        } else if kept or words[0] == "order" {
+            out.append("$line\n")
+        }
+    }
+    return out.build()
+}
+
+// The summaries of the project at `root`, from a `dovyc` that checks it,
+// given `options` as this one was.
+fun summariesOf(root: String, options: List<String>): Result<Summaries, String> {
+    let exe = os.executablePath() ?? return Err("cannot find the running `dovyc`")
+    var args = ["check", "--summaries", root]
+    args.addAll(options)
+    let out = match os.run(exe, args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run `dovy check`: ${e.message}")
+    }
+    if not out.success {
+        for l in out.stderr.split("\n") {
+            if l.startsWith("error: ") {
+                return Err(l.__slice(7, l.byteCount))
+            }
+        }
+        return Err("`dovy check` failed")
+    }
+    return Ok(readSummaries(out.stdout))
+}
+
+// The differences between the package at `root`, named `name`, and its
+// version at `tag` in the repository at `work`, the worst first.
+internal fun packageChanges(root: String, work: String, dir: String, tag: String, name: String, options: List<String>): Result<List<Change>, String> {
+    let tmp = joinPath(os.tempDir(), "dovy-compat-${__monotonicNanos()}")
+    let out = comparedIn(tmp, root, work, dir, tag, name, options)
+    let _ = fs.removeAll(tmp)
+    return out
+}
+
+fun comparedIn(tmp: String, root: String, work: String, dir: String, tag: String, name: String, options: List<String>): Result<List<Change>, String> {
+    extractTag(work, tag, tmp)?
+    let whole = joinPath(tmp, "work")
+    let before = if dir == "" then whole else joinPath(whole, dir)
+    if not fs.exists(joinPath(before, "dovy.toml")) {
+        return Err("`$tag` has no dovy.toml${if dir == "" then "" else " in `$dir`"}")
+    }
+    let old = apiSurface(localSources(joinPath(before, "src")))
+    let new = apiSurface(localSources(joinPath(root, "src")))
+    var all = signatureChanges(old, new)
+    let first = async { summariesOf(before, options) }
+    let now = summariesOf(root, options)
+    let was = await first
+    let after = match now {
+        Ok(s)  -> s
+        Err(e) -> return Err("the project does not compile, so what it does cannot be compared: $e")
+    }
+    match was {
+        Ok(s)  -> all.addAll(inferredChanges(old, s, new, after))
+        Err(e) -> all.add(Change(NOT_DECIDED, name, "whether its functions newly park or take a lock: $tag does not compile here", e))
+    }
+    var out: List<Change> = []
+    for c in all.sortedWith({ a, b -> a.compare(b) }) {
+        if out.count == 0 or out[out.count - 1].compare(c) != 0 {
+            out.add(c)
+        }
+    }
+    return Ok(out)
+}
+
+// The whole report. `last` is the version compared with, when the tag
+// names one.
+fun reportOf(changes: List<Change>, tag: String, last: Version?): String {
+    var out = StringBuilder()
+    var breaking = 0
+    var undecided = false
+    for c in changes {
+        out.append(c.line())
+        if c.verdict == BREAKING {
+            breaking += 1
+        }
+        undecided = undecided or c.verdict == NOT_DECIDED
+    }
+    if breaking == 0 {
+        out.append("no breaking change since $tag\n")
+    } else {
+        let next = if last != null then ": the next version is ${nextBreaking(last)}" else ""
+        out.append("$breaking breaking change${if breaking == 1 then "" else "s"}$next\n")
+    }
+    if undecided {
+        out.append("what is not decided counts as breaking, unless `dovy release` is given `--compatible NAME`\n")
+    }
+    out.append("compared: signatures, annotations, and which functions park or take a lock; not what they compute\n")
+    return out.build()
+}
+
+// `dovy check --compatibility TAG`, for the project of `start`: the report.
+// `options` are those the checks are given.
+pub fun compatibilityReport(start: String, given: String, options: List<String>): Result<String, String> {
+    let root = findRoot(start)?
+    let at = placeOf(root)?
+    let tag = knownTag(at.0, at.1, given)?
+    let changes = packageChanges(root, at.0, at.1, tag, at.2, options)?
+    return Ok(reportOf(changes, tag, versionFromTag(tag, at.1)))
+}
