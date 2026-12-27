@@ -255,7 +255,7 @@ Not yet: traits for built-in types with type parameters (`extend<T> (T, T) : Des
 | `hash()` (`Hash`) | Generated | Generated | Always together with `Eq`, over the same fields |
 | `show()` (`Show`) | Generated: `Point(x=1, y=2)` | Generated | Generated: type name and identity. With `@Data`: `Customer(id=1, name=Ada)` |
 | `copy(field = ...)` | Generated | | With `@Data` |
-| Destructuring `let Point(x, y) = p` | Generated | In patterns | With `@Data` |
+| Destructuring `let Point(x, y) = p` | Generated | In patterns | By the header fields the code can see ([8.2](08-control-flow.md#82-match)); the tuple form `let (x, y) = p` with `@Data` ([2.7](02-types.md#27-tuples)) |
 | `T.default()` (`Default`) | With `@Derive(Default)` | | With `@Derive(Default)` |
 | `T.builder()` | With `@Builder` | | With `@Builder` |
 | Ordering (`Ord`) | With `@Derive(Ord)` | With `@Derive(Ord)` | Only if implemented |
@@ -362,7 +362,7 @@ fun main() {
 
 - `@Soa value P(...)` declares `PSoa`, a value type with one public `List` per header field, named as the field: `ps.x` is a `List<f64>`.
 - `PSoa` implements `Growable<P>`: `ps[i]` makes a `P` from the columns, `ps[i] = p` writes each field to its column, and `add`, `removeLast`, `insert`, `removeAt`, `clear`, `count`, `first`, `last` and `for p in ps` work as on a `List<P>`. `PSoa.of(list)` and `ps.toList()` convert, and `show()` prints the elements as a list does.
-- The columns always have the same length; change their lengths only through `PSoa`'s own members. Writing an element of a column, `ps.x[i] = v`, is the point.
+- The columns have the same length as long as their lengths change only through `PSoa`'s own members, which is what those members assume. Writing an element of a column, `ps.x[i] = v`, is the point. Growing or shrinking one column on its own, `ps.x.add(v)`, is not refused by the compiler: `count` is then the first column's, and reading an element that a shorter column lacks fails as any index out of range does ([9.6](09-errors.md#96-bugs-fail-require-assert)).
 - Generic value types work: `@Soa value Tagged<T>(tag: T, weight: Int)` declares `TaggedSoa<T>`.
 - `@Soa` on a class or an enum is an error: a class is shared by reference and an enum's variants have different fields. A value type without fields has nothing to split.
 - Status: the companion is named `PSoa` until nested types can be named from outside (then `P.Soa`).
@@ -370,6 +370,7 @@ fun main() {
 ### Ordering: `@Derive(Ord)`
 
 - `@Derive(Ord)` generates `compare(other)`, returning a negative number, `0` or a positive number. `<`, `<=`, `>` and `>=` on the type call it.
+- A float field is compared by its `compare`, the total order of [25.9](25-semantics.md#259-floating-point), not by its IEEE operators. So `<` on a derived type orders `-0.0` before `0.0` and gives `NaN` a place, where `<` on the two floats alone would not; `==` on the type stays its generated equality, which follows IEEE.
 - A value or class compares its header fields in order, the first difference deciding. `null` comes before any other value, and `false` before `true`.
 - An enum compares by variant first, in declaration order, then by the variant's fields.
 - Every field's type must itself have an order. If one has none, `@Derive(Ord)` does not compile and names the field.

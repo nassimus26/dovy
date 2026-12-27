@@ -158,6 +158,7 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 | 2026-12-27 | Capturing a Rust type that is not `Send` in another fiber, or storing it in a `shared` object, is a compile error ([15.4](15-interop.md#154-rust)) | It is checked as the program runs | an `errors/` program capturing an `Rc` from a crate in an `async` block |
 | 2026-12-27 | A route handler may return `Result<Response>`, whose `Err` is answered with a 500 ([17.5](17-standard-library.md#175-a-web-service)) | A handler returns a `Response`; the example of 17.5 does not compile as written | `run/` program serving the example of 17.5 |
 | 2026-12-27 | JSON encoders and decoders are generated per type and stream, with no tree in between ([24.2](24-conveniences.md#242-serialization)) | A document is parsed into a `JsonValue` first and decoded by a reflective reader | a `run/` program decoding a large array under `perf.assertMaxAllocations` |
+| 2026-12-27 | A cycle of references among `shared class` instances with no `weak` link is a compile error ([10.5](10-memory.md#105-cycles)) | Not checked: such a cycle compiles, and its objects are never freed | an `errors/` program with two shared classes that hold each other in `var` fields |
 
 - A behaviour found in an implementation and not covered by the text is settled by adding a test and, where needed, a sentence to the relevant chapter, recorded in the decision log.
 
