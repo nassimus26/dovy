@@ -14,7 +14,7 @@ use super::BodyCk;
 use super::infer::Infer;
 use super::known::Linear;
 use crate::collect::Item;
-use crate::contracts::{Clause, Said};
+use crate::contracts::{Clause, Named, Said};
 use crate::{
     BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, IntTy, InterpPart, Lit, LocalId, Logic, PatKind, Stmt, Ty,
 };
@@ -29,6 +29,10 @@ pub(super) struct Pledge {
     /// The place given to each `inout` parameter.
     pub places: Vec<Option<ExprId>>,
 }
+
+/// What a test reads for a name of a clause: a local or its count, and
+/// what divides it.
+type Read = (LocalId, bool, Option<(BinOp, i64)>);
 
 impl BodyCk<'_> {
     /// The clauses of a function expanded for its types are not checked.
@@ -118,6 +122,18 @@ impl BodyCk<'_> {
         let at = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
         self.inout_copies.0.push(Stmt::Expr(at));
         self.pledges.insert(at, Pledge { func, call: range, args, places });
+    }
+
+    /// `call`, of a function with a `requires` that is used as a value: the
+    /// clauses are checked first, on the parameters of its lambda.
+    pub(super) fn checked_entry(&mut self, func: FuncId, args: Vec<Option<(LocalId, ExprId)>>, call: ExprId) -> ExprId {
+        let range = self.range(call);
+        self.pledged.insert((func, range));
+        let at = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
+        let places = vec![None; args.len()];
+        self.pledges.insert(at, Pledge { func, call: range, args, places });
+        let kind = ExprKind::Block { stmts: vec![Stmt::Expr(at)], tail: Some(call) };
+        self.alloc(kind, self.ty(call), range)
     }
 
     /// The receiver of the call is computed before the arguments, and so
@@ -281,7 +297,7 @@ impl BodyCk<'_> {
         let (ty, range) = (self.ty(root), self.range(root));
         let mut stmts = Vec::new();
         for (i, count, local) in std::mem::take(&mut self.olds) {
-            let read = self.read_named((self.own_params()[i], count), range);
+            let read = self.read_named((self.own_params()[i], count, None), range);
             stmts.push(Stmt::Let { local, init: Some(read) });
         }
         let gives = !matches!(ty, Ty::Unit | Ty::Never);
@@ -339,14 +355,17 @@ impl BodyCk<'_> {
         if reads.len() != c.named.len() {
             return None;
         }
-        let test = self.said_test(&c.said, reads, range);
+        let parts = |(r, n): (&(LocalId, bool), &Named)| (r.0, r.1, n.part);
+        let divided: Vec<Read> = reads.iter().zip(&c.named).map(parts).collect();
+        let test = self.said_test(&c.said, &divided, range);
         let word = if c.ensures { "ensures" } else { "requires" };
         let mut parts = Vec::new();
         let mut before = format!("`{}` {word} `{}`", self.short_name(func), c.text);
-        for (k, n) in c.named.iter().enumerate() {
+        // What is divided is shown, and not what the division gives.
+        for (k, n) in c.named.iter().enumerate().filter(|(_, n)| n.part.is_none()) {
             before += &format!("{} {} is ", if k == 0 { ":" } else { "," }, n.name);
             parts.push(InterpPart::Text(std::mem::take(&mut before)));
-            parts.push(InterpPart::Expr(self.read_named(reads[k], range)));
+            parts.push(InterpPart::Expr(self.read_named((reads[k].0, reads[k].1, None), range)));
         }
         if !before.is_empty() {
             parts.push(InterpPart::Text(before));
@@ -360,13 +379,17 @@ impl BodyCk<'_> {
         name.rsplit('.').next().unwrap_or(name).to_string()
     }
 
-    fn read_named(&mut self, (local, count): (LocalId, bool), range: TextRange) -> ExprId {
+    fn read_named(&mut self, (local, count, part): Read, range: TextRange) -> ExprId {
         let ty = self.body.locals[local.0 as usize].ty;
         let read = self.alloc(ExprKind::Local(local), ty, range);
-        if count { self.member_of(read, "count", range, range) } else { read }
+        let read = if count { self.member_of(read, "count", range, range) } else { read };
+        let Some((op, by)) = part else { return read };
+        let ty = if count { Ty::INT } else { ty };
+        let by = self.alloc(ExprKind::Lit(Lit::Int(by.into())), ty, range);
+        self.alloc(ExprKind::Binary(op, read, by), ty, range)
     }
 
-    fn said_test(&mut self, said: &Said, reads: &[(LocalId, bool)], range: TextRange) -> ExprId {
+    fn said_test(&mut self, said: &Said, reads: &[Read], range: TextRange) -> ExprId {
         match said {
             Said::All(parts) | Said::Any(parts) => {
                 let logic = if matches!(said, Said::All(_)) { Logic::And } else { Logic::Or };
@@ -385,10 +408,10 @@ impl BodyCk<'_> {
     /// `a op b` in exact integers (32.1): as it stands when each side is a
     /// place or a constant of the same type, else by the sign of `a - b`,
     /// added up in two halves.
-    fn compare(&mut self, op: BinOp, a: &Linear, b: &Linear, reads: &[(LocalId, bool)], range: TextRange) -> ExprId {
+    fn compare(&mut self, op: BinOp, a: &Linear, b: &Linear, reads: &[Read], range: TextRange) -> ExprId {
         let ty_of = |ck: &Self, p: usize| match reads[p] {
-            (_, true) => Ty::INT,
-            (l, false) => ck.body.locals[l.0 as usize].ty,
+            (_, true, _) => Ty::INT,
+            (l, false, _) => ck.body.locals[l.0 as usize].ty,
         };
         let plain = |ck: &Self, s: &Linear| match (s.terms.as_slice(), s.k) {
             (&[(p, 1)], 0) => Some((Some(ty_of(ck, p)), 0)),

@@ -68,7 +68,7 @@ error: `bump` requires `n < 10`, which never holds here: what is known here rule
    |     ^^^^^^^^
    |
 help: test the values before the call, or pass others
-error: `bump` has a `requires`, which a call through a function value does not check yet
+error: `bump` takes an `inout` parameter, `n`, which a function value cannot pass
   --> contract_old.dovy:57:13
    |
 57 |     let f = bump

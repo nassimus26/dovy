@@ -6061,8 +6061,12 @@ impl<'a> BodyCk<'a> {
                 (i, self.alloc(ExprKind::Local(*l), t, range))
             })
             .collect();
+        let given = args.iter().zip(&locals).map(|(a, l)| Some((*l, a.1))).collect();
         let call = ExprKind::Call { func: f, receiver: None, args, defaults: Vec::new(), targs: Vec::new() };
-        let body = self.alloc(call, ret, range);
+        let mut body = self.alloc(call, ret, range);
+        if self.has_clause(f, false) {
+            body = self.checked_entry(f, given, body);
+        }
         let frame = self.lambdas.pop().unwrap();
         self.scopes.pop();
         let ty = self.cx.hir.fn_(params.iter().map(|(_, t)| *t).collect(), ret);
@@ -6114,15 +6118,15 @@ impl<'a> BodyCk<'a> {
                     );
                     return self.error_expr(range);
                 }
-                if self.has_clause(f, false) {
-                    self.error_help(
-                        range,
-                        format!("`{name}` has a `requires`, which a call through a function value does not check yet"),
-                        format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
-                    );
-                    return self.error_expr(range);
-                }
                 if let Some(e) = self.c_callback(f, expect, range) {
+                    if self.has_clause(f, false) {
+                        self.error_help(
+                            range,
+                            format!("`{name}` has a `requires`, which nothing checks when C calls it"),
+                            "leave the clause out, and test the values in the body",
+                        );
+                        return self.error_expr(range);
+                    }
                     return e;
                 }
                 self.function_value(f, &name, range)

@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/flow.rs of the compiler written in Rust.
 
 import syntax.{Kind}
-import types.{Type, TypeKind, NEVER, UNIT, intBits, intSigned}
+import types.{Type, TypeKind, INT, NEVER, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
 import hir.{AdtKind, Clause, SOURCE_GENERATED}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm, normalForm}
@@ -1945,6 +1945,25 @@ class FactFlow(ck: BodyCk) {
         return v
     }
 
+    // What the clause `c` of `f` names, given what each name holds before
+    // it is divided.
+    fun parted(f: Int, c: Clause, each: List<Linear>): List<Linear>? {
+        if each.count != c.named.count {
+            return null
+        }
+        let def = ck.program.funcs[f]
+        var out = each
+        for k in 0..<each.count {
+            let n = c.named[k]
+            if n.by > 0 {
+                let t = if n.count then INT else if n.param < 0 then def.ret else def.params[n.param].ty
+                let op = if n.isRest then B_REM else B_DIV
+                out[k] = divided(each[k], exact(n.by), op, t) ?? return null
+            }
+        }
+        return out
+    }
+
     // What a clause of the function names, read in its body.
     fun parameters(c: Clause, result: Linear?): List<Linear>? {
         var each: List<Linear> = []
@@ -1958,7 +1977,7 @@ class FactFlow(ck: BodyCk) {
                 each.add(read(l, body.locals[l].ty) ?? return null)
             }
         }
-        return each
+        return parted(ck.func, c, each)
     }
 
     // The statement `at`, before a call whose arguments are computed: the
@@ -1977,13 +1996,14 @@ class FactFlow(ck: BodyCk) {
                 }
                 let l = p.locals[n.param]
                 let t = body.locals[l].ty
-                if temps[l] == null {
+                if isTemp(l) and temps[l] == null {
                     temps[l] = stamped(unnamed(p.values[n.param], t))
                 }
                 each.add(read(l, t) ?? continue)
             }
-            let goal = if each.count == c.named.count then saidWith(c.form, each) else null
-            if not settled(c, p.func, goal, each, p.start, p.end, "") {
+            let all = parted(p.func, c, each)
+            let goal = if all == null then null else saidWith(c.form, all)
+            if not settled(c, p.func, goal, all ?? [], p.start, p.end, "") {
                 unproved.add(c)
             }
         }
@@ -2131,7 +2151,7 @@ class FactFlow(ck: BodyCk) {
                 let t = if n.param < 0 then x.ty else ck.program.funcs[x.a].params[n.param].ty
                 each.add(found ?? placeSum(placeTyped(PlaceKey(K_VALUE, e), t)))
             }
-            learn(saidWith(c.form, each))
+            learn(saidWith(c.form, parted(x.a, c, each) ?? continue))
         }
         return result
     }

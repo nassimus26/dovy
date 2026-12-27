@@ -37,6 +37,7 @@ pub mod embed;
 mod exhaust;
 pub mod facts;
 pub mod facts_report;
+mod finished;
 pub mod foreign;
 mod formats;
 pub mod fused;
@@ -2550,6 +2551,7 @@ fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+        cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
     }
@@ -2763,6 +2765,7 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     annotations::must_use(&cx.hir, diags);
     annotations::experimental(cx, diags);
     consume::check(&cx.hir, diags);
+    finished::check(&cx.hir, all, diags);
     requires::check(cx, diags);
     kernel::check_backends(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
@@ -2831,6 +2834,7 @@ pub(crate) fn check_parses(
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+        cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
     }

@@ -32,35 +32,35 @@ error: `Port` has a condition, which is not checked here yet
 18 |     fun listen(port: Port)
    |                      ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` or `var` that is given its value (32.16)
 error: `Port` has a condition, which is not checked here yet
   --> type_condition_places.dovy:22:20
    |
 22 |     fun bind(port: Port) {}
    |                    ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` or `var` that is given its value (32.16)
 error: `Port` has a condition, which is not checked here yet
   --> type_condition_places.dovy:23:17
    |
 23 |     fun port(): Port = 80
    |                 ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` or `var` that is given its value (32.16)
 error: `Port` has a condition, which is not checked here yet
   --> type_condition_places.dovy:24:31
    |
 24 |     static fun standard(port: Port): Server = Server("s")
    |                               ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` or `var` that is given its value (32.16)
 error: `Port` has a condition, which is not checked here yet
   --> type_condition_places.dovy:27:19
    |
 27 | fun Int.asPort(): Port = self
    |                   ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` or `var` that is given its value (32.16)
 error: this is never a `Port`: it is 0
   --> type_condition_places.dovy:29:25
    |
@@ -82,13 +82,6 @@ error: this is never a `Pair`: its count is 1
    |                     ^^^
    |
 help: a `Pair` meets `it.count == 2`
-error: `Port` has a condition, which is not checked here yet
-  --> type_condition_places.dovy:35:23
-   |
-35 | fun later(port: inout Port) {}
-   |                       ^^^^
-   |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
 error: `wire` takes a `Port`, `port`, whose condition a call through a function value does not check yet
   --> type_condition_places.dovy:44:13
    |
@@ -109,7 +102,7 @@ error: `Port` has a condition, which is not checked here yet
 47 |     let h = { p: Port -> p }
    |                  ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` or `var` that is given its value (32.16)
 error: this is never a `Port`: it is at most 0
   --> type_condition_places.dovy:50:20
    |
@@ -166,4 +159,4 @@ error: this is never a `Pair`: its count is 3
    |                   ^^^^^^^^^
    |
 help: a `Pair` meets `it.count == 2`
-error: could not compile `type_condition_places`: 24 errors
+error: could not compile `type_condition_places`: 23 errors

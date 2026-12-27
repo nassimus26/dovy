@@ -156,7 +156,9 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
             let said = read(&mut r, text)?;
             let [of] = r.named.as_slice() else { return None };
             // A place that changes meets it on entry and at the end.
-            for (p, _) in named.iter().enumerate().filter(|(_, n)| n.param == param_at && n.count == of.count) {
+            for (p, _) in
+                named.iter().enumerate().filter(|(_, n)| n.param == param_at && n.count == of.count && n.part.is_none())
+            {
                 given.push(moved(form_of(&said)?, p));
                 let mut own = Vec::new();
                 compared(&said, &mut own);
@@ -182,6 +184,11 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     }
     if to.iter().all(|f| facts.prove(f).proved) {
         return Some(Answer::Implied);
+    }
+
+    // A quotient is not a number to choose.
+    if named.iter().any(|n| n.part.is_some()) {
+        return None;
     }
 
     // What each place may hold: the numbers it is compared with and their
