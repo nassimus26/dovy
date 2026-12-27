@@ -1,0 +1,141 @@
+error: `x == 1.0` is not a bound on a float
+ --> contract_floats.dovy:7:24
+  |
+7 | fun a(x: f64) requires x == 1.0 {}
+  |                        ^^^^^^^^
+  |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `x != 1.0` is not a bound on a float
+ --> contract_floats.dovy:9:24
+  |
+9 | fun b(x: f64) requires x != 1.0 {}
+  |                        ^^^^^^^^
+  |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `not` over a comparison of floats is not a condition: NaN would meet it
+  --> contract_floats.dovy:11:24
+   |
+11 | fun c(x: f64) requires not (x > 1.0) {}
+   |                        ^^^^^^^^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `x` is a float
+  --> contract_floats.dovy:13:24
+   |
+13 | fun d(x: f64) requires x + 1.0 <= 2.0 {}
+   |                        ^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `x <= y` is not a bound on a float
+  --> contract_floats.dovy:15:32
+   |
+15 | fun e(x: f64, y: f64) requires x <= y {}
+   |                                ^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `x in 0..1` is not a bound on a float
+  --> contract_floats.dovy:17:24
+   |
+17 | fun f(x: f64) requires x in 0..1 {}
+   |                        ^^^^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `x <= n` is not a bound on a float
+  --> contract_floats.dovy:19:32
+   |
+19 | fun g(x: f64, n: Int) requires x <= n {}
+   |                                ^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `n <= x` is not a bound on a float
+  --> contract_floats.dovy:21:24
+   |
+21 | fun h(x: f64) requires n <= x {}
+   |                        ^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `s` is not a list, a map or a set
+  --> contract_floats.dovy:23:27
+   |
+23 | fun i(s: String) requires s.count > 0 {}
+   |                           ^^^^^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+error: `s` is a string
+  --> contract_floats.dovy:25:27
+   |
+25 | fun j(s: String) requires s <= 3 {}
+   |                           ^
+   |
+help: compare its count: `s.byteCount`
+error: `xs` is not a string
+  --> contract_floats.dovy:27:31
+   |
+27 | fun k(xs: List<Int>) requires xs.byteCount > 0 {}
+   |                               ^^^^^^^^^^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+error: `x` is not a list, a map or a set
+  --> contract_floats.dovy:29:24
+   |
+29 | fun l(x: f64) requires x.isEmpty {}
+   |                        ^^^^^^^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+error: `result == 1.0` is not a bound on a float
+  --> contract_floats.dovy:31:28
+   |
+31 | fun m(x: f64): f64 ensures result == 1.0 = 1.0
+   |                            ^^^^^^^^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `not` over a comparison of floats is not a condition: NaN would meet it
+  --> contract_floats.dovy:33:24
+   |
+33 | fun n(x: f64) requires not (x > 1.0 or x < 0.0) and x < 2.0 {}
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `x <= 1.0e999` is not a bound on a float
+  --> contract_floats.dovy:35:24
+   |
+35 | fun o(x: f64) requires x <= 1.0e999 {}
+   |                        ^^^^^^^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `low` ensures `result < 0.0`, which never holds here: `result` is 0
+  --> contract_floats.dovy:47:12
+   |
+47 |     return 0.0
+   |            ^^^
+   |
+help: give a result that meets the clause, or change the clause
+error: `share` requires `x >= 0.0 and x <= 1.0`, which never holds here: `x` is 1.5
+  --> contract_floats.dovy:51:5
+   |
+51 |     share(1.5)
+   |     ^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `share` requires `x >= 0.0 and x <= 1.0`, which never holds here: `x` is -0.25
+  --> contract_floats.dovy:52:5
+   |
+52 |     share(-0.25)
+   |     ^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `word` requires `s.byteCount in 2..4`, which never holds here: `s.byteCount` is 6
+  --> contract_floats.dovy:54:5
+   |
+54 |     word("\u{20AC}\u{20AC}")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `share` requires `x >= 0.0 and x <= 1.0`, which never holds here: what is known here rules it out
+  --> contract_floats.dovy:57:5
+   |
+57 |     share(x)
+   |     ^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: could not compile `contract_floats`: 20 errors

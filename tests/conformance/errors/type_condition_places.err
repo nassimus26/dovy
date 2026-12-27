@@ -4,28 +4,28 @@ error: this part of the condition of `Huge` is not read yet
 12 | type Huge = Int where it > 4611686018427387904
    |                       ^^^^^^^^^^^^^^^^^^^^^^^^
    |
-help: for now a type's condition compares `it`, an integer, or `it.count`, of a collection, with integer constants, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)
 error: this part of the condition of `Fraction` is not read yet
   --> type_condition_places.dovy:13:27
    |
 13 | type Fraction = Int where it < 1.5
    |                           ^^^^^^^^
    |
-help: for now a type's condition compares `it`, an integer, or `it.count`, of a collection, with integer constants, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)
 error: this part of the condition of `Other` is not read yet
   --> type_condition_places.dovy:14:24
    |
 14 | type Other = Int where 1 <= 2
    |                        ^^^^^^
    |
-help: for now a type's condition compares `it`, an integer, or `it.count`, of a collection, with integer constants, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)
 error: this part of the condition of `Mixed` is not read yet
   --> type_condition_places.dovy:15:34
    |
 15 | type Mixed = Int where it > 0 or it.count > 0
    |                                  ^^^^^^^^
    |
-help: for now a type's condition compares `it`, an integer, or `it.count`, of a collection, with integer constants, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)
 error: `Port` has a condition, which is not checked here yet
   --> type_condition_places.dovy:18:22
    |

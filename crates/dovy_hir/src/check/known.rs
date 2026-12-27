@@ -11,7 +11,7 @@ use smallvec::smallvec;
 
 use super::BodyCk;
 use super::prove::{Exact, Form, Ineq, Terms};
-use crate::conds::{LEAST, MOST, Set, Subject};
+use crate::conds::{Bounds, Cond, LEAST, MOST, Set, Subject};
 use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
 
 /// A sum of places, each with its coefficient, and a constant: the places
@@ -293,7 +293,7 @@ impl BodyCk<'_> {
         let ty = self.ty(value);
         let tmp = self.temp(ty);
         let cond = self.cx.hir.conds[c as usize].clone();
-        (tmp, self.test_of(tmp, ty, &cond.set, cond.subject, range))
+        (tmp, self.test_of(tmp, ty, &cond, range))
     }
 
     /// Whether a value of the type `from` can be tested for the condition
@@ -379,10 +379,11 @@ impl BodyCk<'_> {
         let (ty, range) = (self.ty(value), self.range(value));
         let cond = self.cx.hir.conds[cond as usize].clone();
         let what = match cond.subject {
-            Subject::It => "it",
+            Subject::It | Subject::Float => "it",
             Subject::Count => "its count",
+            Subject::Bytes => "its byteCount",
         };
-        let test = self.test_of(tmp, ty, &cond.set, cond.subject, range);
+        let test = self.test_of(tmp, ty, &cond, range);
         let read = self.read_subject(tmp, ty, cond.subject, range);
         let text =
             format!("this is not {} `{}`, which meets `{}`: {what} is ", article(&cond.name), cond.name, cond.text);
@@ -402,14 +403,19 @@ impl BodyCk<'_> {
     fn read_subject(&mut self, tmp: LocalId, ty: Ty, subject: Subject, range: TextRange) -> ExprId {
         let read = self.alloc(ExprKind::Local(tmp), ty, range);
         match subject {
-            Subject::It => read,
+            Subject::It | Subject::Float => read,
             Subject::Count => self.member_of(read, "count", range, range),
+            Subject::Bytes => self.member_of(read, "byteCount", range, range),
         }
     }
 
-    /// Whether the subject of `tmp` is in `set`: an `or` of its intervals,
-    /// each written with the ends its type does not already give.
-    fn test_of(&mut self, tmp: LocalId, ty: Ty, set: &Set, subject: Subject, range: TextRange) -> ExprId {
+    /// Whether `tmp` meets the condition: an `or` of the intervals of its
+    /// numbers, each written with the ends its type does not already give.
+    fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
+        if let Some(bounds) = &cond.bounds {
+            return self.bounds_test(tmp, ty, bounds, range);
+        }
+        let (set, subject) = (&cond.set, cond.subject);
         let (least, most, number) = match (subject, ty) {
             (Subject::It, Ty::Int(t)) => (t.min().max(LEAST), t.max().min(MOST), ty),
             _ => (0, MOST, Ty::INT),
@@ -440,6 +446,22 @@ impl BodyCk<'_> {
             });
         }
         test.unwrap_or_else(|| self.alloc(ExprKind::Lit(Lit::Bool(false)), Ty::Bool, range))
+    }
+
+    /// Whether the float `tmp` is within `bounds`, as they are written.
+    fn bounds_test(&mut self, tmp: LocalId, ty: Ty, bounds: &Bounds, range: TextRange) -> ExprId {
+        let (parts, logic) = match bounds {
+            Bounds::One(op, x) => {
+                let read = self.alloc(ExprKind::Local(tmp), ty, range);
+                let lit = self.alloc(ExprKind::Lit(Lit::Float(*x)), ty, range);
+                return self.alloc(ExprKind::Binary(*op, read, lit), Ty::Bool, range);
+            }
+            Bounds::All(parts) => (parts, Logic::And),
+            Bounds::Any(parts) => (parts, Logic::Or),
+        };
+        let a = self.bounds_test(tmp, ty, &parts[0], range);
+        let b = self.bounds_test(tmp, ty, &parts[1], range);
+        self.alloc(ExprKind::Logic(logic, a, b), Ty::Bool, range)
     }
 
     /// The arguments written in a call of `func` meet the conditions of

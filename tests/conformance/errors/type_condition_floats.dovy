@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions on floats and strings (32.1): what cannot be one, and values
+// that never meet one.
+
+type Probability = f64 where 0.0 <= it and it <= 1.0
+type NotAbove = f64 where not (it > 1.0)
+type NotZero = f64 where it != 0.0
+type Zero = f64 where it == 0.0
+type Within = f64 where it in 0.0..1.0
+type Twice = f64 where it * 2.0 < 1.0
+type Whole = Int where it < 1.5
+type Nothing = f64 where it > 1.0 and it <= 1.0
+type Fine = f64 where it > 0.1 and it <= 0.1000000000000001
+type Long = String where it.count > 3
+type Letters = String where it.byteCount > 0 or it.count > 0
+type Same = String where it == "a"
+type Name = String where it.byteCount in 1..5
+type Text = List<Int> where it.byteCount > 0
+
+fun chance(p: Probability): f64 = p
+fun fine(x: Fine): f64 = x
+fun hello(n: Name): String = n
+
+fun main() {
+    let x = "0.5".toFloat() ?? 0.0
+    print(chance(1.5) + chance(-0.1) + chance(-0.0) + chance(1.0000000000000002))
+    print(chance(0.1) + fine(0.1))
+    if x > 1.0 {
+        print(chance(x))
+    }
+    if x < 0.0 {
+        print(chance(x))
+    } else {
+        // NaN, or a number that meets it.
+        print(chance(x))
+    }
+    if x < -1.0 or x >= 2.0 {
+        print(chance(x))
+    }
+    print(hello(""))
+    print(hello("ééé"))
+    let s = x.show()
+    if s.byteCount > 9 {
+        print(hello(s))
+    }
+}

@@ -1,0 +1,43 @@
+error: `x < old(x)` is not a bound on a float
+  --> type_condition_float_vars.dovy:15:13
+   |
+15 |     ensures x < old(x)
+   |             ^^^^^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `raised` ensures `x >= 1.0`, which never holds here: what is known here rules it out
+  --> type_condition_float_vars.dovy:24:1
+   |
+24 | }
+   | ^
+   |
+help: meet the clause before the function ends here, or change it
+error: this is never a `Prob`: it is 1.5
+  --> type_condition_float_vars.dovy:28:9
+   |
+28 |     p = 1.5
+   |         ^^^
+   |
+help: a `Prob` meets `it >= 0.0 and it <= 1.0`
+error: `half` could leave in `p` what is not a `Prob`
+  --> type_condition_float_vars.dovy:29:5
+   |
+29 |     half(&p)
+   |     ^^^^^^^^
+   |
+help: a `Prob` meets `it >= 0.0 and it <= 1.0`: change a copy and assign it back
+error: this is never a `Name`: its byteCount is 0
+  --> type_condition_float_vars.dovy:31:9
+   |
+31 |     s = ""
+   |         ^^
+   |
+help: a `Name` meets `it.byteCount >= 1 and it.byteCount <= 8`
+error: this is never a `Name`: its byteCount is 9
+  --> type_condition_float_vars.dovy:32:9
+   |
+32 |     s = "\u{20AC}\u{20AC}\u{20AC}"
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `Name` meets `it.byteCount >= 1 and it.byteCount <= 8`
+error: could not compile `type_condition_float_vars`: 6 errors
