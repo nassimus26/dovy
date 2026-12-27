@@ -236,7 +236,12 @@ fn script(chosen: &Chosen) -> String {
         }
         _ => ("ORIGIN(FLASH) : {".into(), ":".into(), ": ALIGN(8)".into(), ": ALIGN(8)".into(), "LOADADDR(.data)"),
     };
-    let (in_flash, from_flash) = if chip.name == "esp32c3" { ("", "") } else { (" > FLASH", " AT > FLASH") };
+    // The parts of the ESP32-C3's flash are named one by one, or the linker
+    // adds one of its own for the file's headers.
+    let (parts, in_flash, in_data, from_flash) = match chip.name {
+        "esp32c3" => ("PHDRS { code PT_LOAD; read PT_LOAD; data PT_LOAD; }\n", " :code", " :read", " :data"),
+        _ => ("", " > FLASH", " > FLASH", " AT > FLASH"),
+    };
     let pooled: u64 = pools.iter().map(|(size, count)| u64::from(*size) * u64::from(*count)).sum();
     format!(
         "ENTRY(dovy_board_reset)
@@ -245,7 +250,7 @@ MEMORY {{
   FLASH (rx) : ORIGIN = {:#x}, LENGTH = {:#x}
   RAM (rwx) : ORIGIN = {:#x}, LENGTH = {:#x}
 }}
-__dovy_clock = {};
+{parts}__dovy_clock = {};
 __task_stack = {};
 __dovy_start = {};
 __ram_start = {:#x};
@@ -256,7 +261,7 @@ SECTIONS {{
   .vectors {start} KEEP(*(.vectors)) {vectors}}}{in_flash}
   __dovy_lines = {lines};
   .text {text} {{ *(.text .text.*) }}{in_flash}
-  .rodata {rodata} {{ *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(8); __pools = .; {table}LONG(0) LONG(0) }}{in_flash}
+  .rodata {rodata} {{ *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(8); __pools = .; {table}LONG(0) LONG(0) }}{in_data}
   .data {data} {{ __data_start = .; *(.data .data.* .sdata .sdata.*) . = ALIGN(8); __data_end = .; }} > RAM{from_flash}
   __data_load = {load};
   .bss (NOLOAD) : ALIGN(8) {{ __bss_start = .; *(.sbss .sbss.* .bss .bss.* COMMON) . = ALIGN(8); __bss_end = .; }} > RAM
