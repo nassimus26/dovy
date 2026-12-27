@@ -21,12 +21,12 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.6 Enums | none |
 | 2.7 Tuples | none |
 | 2.8 Arrays | none |
-| 2.9 Nullable types *(Locked)* | errors/type_condition_exits.dovy |
+| 2.9 Nullable types *(Locked)* | none |
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | none |
 | 2.12 Type aliases | none |
 | 2.13 Generics | none |
-| 2.14 Traits | run/trait_extends_show.dovy, errors/trait_value_not_shown.dovy |
+| 2.14 Traits | none |
 | 2.15 The `dyn` type *(Locked as a feature)* | none |
 | 2.16 Type tests and casts | none |
 | 2.17 Type inference | none |
@@ -49,13 +49,13 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.8 Generated members | none |
 | 4.9 Operators on your own types | none |
 | 5.1 The model in one table | none |
-| 5.2 Traits | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Traits with state | run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
+| 5.2 Traits | none |
+| 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | none |
-| 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
+| 5.5 Delegation | none |
 | 5.6 Class inheritance | none |
 | 5.7 Inheritance and composition | none |
-| 5.8 Closed hierarchies | run/trait_types.dovy |
+| 5.8 Closed hierarchies | none |
 | 5.9 Using a trait as a type: `any` | none |
 | 5.10 Cost | none |
 | 5.11 Migration mapping | none |
@@ -106,7 +106,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.12 Owners, the cycle collector and destruction | none |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | none |
-| 10.15 `@NoCount`: no reference counting, proved | run/no_count.dovy, errors/no_count.dovy |
+| 10.15 `@NoCount`: no reference counting, proved | none |
 | 11.1 Fibers | none |
 | 11.2 `async` and `await` | none |
 | 11.3 Structured concurrency | none |
@@ -132,11 +132,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 12.10 Cross-compilation | none |
 | 12.11 Foreign dependencies | none |
 | 13.1 Using annotations | none |
-| 13.2 Built-in annotations | run/wrap_call_site.dovy |
+| 13.2 Built-in annotations | none |
 | 13.3 Declaring an annotation | none |
 | 13.4 Compile-time evaluation | none |
 | 13.5 Reflection | none |
-| 13.6 Annotations that act | run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_everywhere.dovy, run/wrapping_methods.dovy, errors/wrapping.dovy, errors/wrapping_refused.dovy |
+| 13.6 Annotations that act | none |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
 | 13.9 Writing your own annotations | none |
@@ -259,8 +259,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.4 Dependency injection | none |
 | 24.5 HTTP endpoints and clients | none |
 | 24.6 Databases | none |
-| 24.7 Caching, scheduling and resilience | run/wrapping.dovy |
-| 24.8 Observability | run/wrapping.dovy |
+| 24.7 Caching, scheduling and resilience | none |
+| 24.8 Observability | none |
 | 24.9 Events | none |
 | 24.10 Testing these features | none |
 | 24.11 Mapping between types | none |
@@ -344,21 +344,21 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.10 How it is built | none |
 | 31.11 Shared hosting: `dovy serve` | none |
 | 32.1 Conditions | none |
-| 32.2 Types with a condition | run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_conditions.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_places.dovy, errors/type_condition_tests.dovy, errors/type_conditions.dovy |
-| 32.3 Where facts come from | run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_loops.dovy, run/type_condition_sums.dovy, errors/type_condition_exits.dovy |
+| 32.2 Types with a condition | none |
+| 32.3 Where facts come from | none |
 | 32.4 Loops | none |
-| 32.5 When a fact is lost | run/type_condition_loops.dovy |
+| 32.5 When a fact is lost | none |
 | 32.6 Across functions: `requires` and `ensures` | none |
 | 32.7 Opaque conditions | none |
-| 32.8 When a condition is not proved | run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/type_condition_sums.dovy |
-| 32.9 What is proved | run/type_condition_sums.dovy |
+| 32.8 When a condition is not proved | none |
+| 32.9 What is proved | none |
 | 32.10 Using proofs | none |
 | 32.11 Generics, `inout`, shared classes, kernels | none |
 | 32.12 The listing | none |
 | 32.13 Messages | none |
 | 32.14 A sort, stated completely | none |
 | 32.15 What was left out on purpose | none |
-| 32.16 What is built | errors/type_condition_callers.dovy, errors/type_condition_places.dovy |
+| 32.16 What is built | none |
 | 32.17 What it costs to compile | none |
 | 32.18 Compared with other languages | none |
 | 33.1 Costs made visible | none |
@@ -378,12 +378,12 @@ with no program is a gap of the suite (chapter 25.10).
 | 34.8 Compared with other languages | none |
 | 34.9 What is built | none |
 | 5.1 Database: Dovy-DB: 100% | none |
-| 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Message broker: Dovy-Stream: 100% | run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
+| 5.2 Distributed cache: Dovy-Cache: 100% | none |
+| 5.3 Message broker: Dovy-Stream: 100% | none |
 | 5.4 Deep learning: Dovy-AI: 85% | none |
-| 5.5 User interfaces: Dovy-UI: 96% | run/delegation.dovy, errors/delegation.dovy |
+| 5.5 User interfaces: Dovy-UI: 96% | none |
 | 5.6 Jobs, expiry and counters: 100% | none |
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | none |
 
-20 of 379 sections named; 13 programs name no section.
+0 of 379 sections named; 7 programs name no section.

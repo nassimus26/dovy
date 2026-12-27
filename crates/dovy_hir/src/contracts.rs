@@ -7,6 +7,8 @@
 //! parameters it names, or their counts, and `result`. `check/contract.rs`
 //! says it of the arguments of a call and of what a `return` gives.
 
+pub mod compat;
+
 use std::collections::{BTreeMap, HashSet};
 
 use dovy_syntax::SyntaxKind::*;
