@@ -30,3 +30,12 @@ other
 9
 plain of Unit
 7
+box of of[item]
+4
+box of of[item]
+inferred
+both both[item, other]
+(5, five)
+counted add[xs, x]
+2
+[a, b]

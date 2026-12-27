@@ -351,6 +351,18 @@ const BROUGHT: &[&str] = &[
     "Primary",
     "Init",
     "Destroy",
+    "Provides",
+    "Get",
+    "Post",
+    "Put",
+    "Patch",
+    "Delete",
+    "Produces",
+    "GraphQL",
+    "Mutation",
+    "Subscription",
+    "Field",
+    "Batch",
     "Transactional",
     "Deprecated",
     "Experimental",
@@ -476,6 +488,16 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
                     via.range,
                     &format!("a composed annotation that lists `@{name}`, on a parameter,"),
                 );
+                continue;
+            }
+            // The class of an `@HttpClient` trait is written from what its
+            // members say, before any annotation is read.
+            let member = matches!(owner, Annotated::Func(f)
+                if matches!(cx.hir.funcs[f.0 as usize].kind, crate::FuncKind::Trait { .. }));
+            let verb = cx.hir.annotation_defs[found.0 as usize].name.clone();
+            if member && cx.hir.annotation_defs[found.0 as usize].builtin && crate::web::is_verb(&verb) {
+                let message = format!("`@{}` brings `@{verb}`, which a member of a trait says itself", via.name);
+                cx.error(via.file, via.range, message, None);
                 continue;
             }
             read_use(cx, c.file, part, owner, target, Some(via));

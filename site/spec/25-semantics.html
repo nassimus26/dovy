@@ -110,6 +110,8 @@
 <li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
 <li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+<li><a href="32-facts.html">32. Facts about values</a></li>
+<li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -174,7 +176,7 @@
 <ul>
 <li>There are <strong>no implicit conversions</strong> outside this relation: no numeric widening, no string conversion, no truthiness.</li>
 <li><strong>Least upper bound.</strong> The type of <code>if</code>, <code>match</code> and list literals is the least upper bound of the branches or elements: their common supertype, made nullable if any branch is <code>null</code>. If the only common supertype is <code>dyn</code>, a type annotation is required, so <code>dyn</code> is never inferred.</li>
-<li><strong>Narrowing.</strong> After <code>x is T</code>, <code>x != null</code> or a pattern match, <code>x</code> has the narrower type in the branch where the test holds, and in the code after an <code>if</code> whose other branch leaves the scope. Narrowing applies to local <code>let</code> bindings, parameters, and local <code>var</code> bindings not captured by a lambda that may run in between. A field is narrowed only when read through a local <code>let</code>.</li>
+<li><strong>Narrowing.</strong> After <code>x is T</code>, <code>x != null</code> or a pattern match, <code>x</code> has the narrower type in the branch where the test holds, and in the code after an <code>if</code> whose other branch leaves the scope. Narrowing applies to local <code>let</code> bindings and parameters. A <code>var</code> and a field are narrowed only when read through a local <code>let</code>. A <code>while</code> condition, <code>require</code> and <code>assert</code> do not narrow yet. <a href="32-facts.html">Chapter 32</a> states narrowing as one kind of fact and lifts these limits; <a href="32-facts.html#3216-what-is-built">32.16</a> says what is built.</li>
 <li><strong>Trait coherence.</strong> For any type and trait, with the trait's type arguments (for an operator trait, all but <code>Out</code>), there is at most one implementation in a program. Where an implementation may be written, and the whole-build overlap check that rejects two packages supplying the same one, are defined in <a href="04-type-members.html#47-extending-a-type">chapter 4</a>.</li>
 </ul>
 </details>

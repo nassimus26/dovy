@@ -97,6 +97,7 @@ CustomerView(id=1, label=Ada <ada@example.org>)
 | Spring Batch's chunks, restart and skip | The `batch` package: `Job(...).chunks(...)`, a transaction per chunk, restart from the last one | [Batch jobs](11-application-services.md#batch-jobs) |
 | A transactional outbox, Debezium's outbox router | The `outbox` package: `outbox.add` in the transaction, a `Relay` that sends | [The outbox](11-application-services.md#the-outbox-messages-sent-with-a-change) |
 | Spring Data Redis for sessions and locks kept beside a database | The `kv` package: typed keys and values with expiry, in your SQL database | [Keys and values](11-application-services.md#keys-and-values-in-your-database) |
+| Spring Data Neo4j, or a vector, geographic or time-series store beside the database | The `vector`, `geo`, `graph` and `timeseries` packages, in your SQL database | [Vectors, places, graphs and time series](11-application-services.md#vectors-places-graphs-and-time-series-in-your-database) |
 | Togglz, FF4J, Spring Cloud feature flags | The `flags` package: an enum of features, switched by the configuration | [Feature flags](11-application-services.md#feature-flags) |
 | Spring Cloud Gateway | The `gateway` package | [An API gateway](10-web-services.md#an-api-gateway) |
 | Spring HATEOAS | The `hypermedia` package | [Links in responses](10-web-services.md#links-in-responses) |
