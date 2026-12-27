@@ -27,7 +27,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.12 Type aliases | none |
 | 2.13 Generics | none |
 | 2.14 Traits | none |
-| 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_as_trait.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_nullable_elements.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
+| 2.15 The `dyn` type *(Locked as a feature)* | run/dyn_as_trait.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_nullable_elements.dovy, run/dyn_operators.dovy, run/dyn_shared_class.dovy |
 | 2.16 Type tests and casts | none |
 | 2.17 Type inference | none |
 | 3.1 Local bindings | none |
@@ -53,7 +53,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | none |
 | 5.5 Delegation | none |
-| 5.6 Class inheritance | run/dynamic_show.dovy |
+| 5.6 Class inheritance | none |
 | 5.7 Inheritance and composition | none |
 | 5.8 Closed hierarchies | none |
 | 5.9 Using a trait as a type: `any` | none |
@@ -112,7 +112,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.3 Structured concurrency | none |
 | 11.4 Cancellation and timeouts | none |
 | 11.5 What may cross fibers | none |
-| 11.6 `shared class` | none |
+| 11.6 `shared class` | run/dyn_shared_class.dovy |
 | 11.7 Channels | none |
 | 11.8 Classic shared-memory concurrency | none |
 | 11.9 Context values | none |
@@ -382,8 +382,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.3 Message broker: Dovy-Stream: 100% | none |
 | 5.4 Deep learning: Dovy-AI: 85% | none |
 | 5.5 User interfaces: Dovy-UI: 96% | none |
-| 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy |
+| 5.6 Jobs, expiry and counters: 100% | none |
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | none |
 
-3 of 379 sections named; 3 programs name no section.
+2 of 379 sections named; 2 programs name no section.

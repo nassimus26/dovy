@@ -89,12 +89,12 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
     if let Some(limit) = arg("timeout").filter(|t| t != "null") {
         asked.push_str(&format!(", timeout = {limit}"));
     }
-    if !asked.is_empty() {
-        if let Some(p) = ["Supports", "NotSupported", "Never"].iter().find(|p| propagation.ends_with(*p)) {
-            return Err(format!(
-                "`isolation` and `timeout` are for a transaction, and `{p}` starts none; use `Required`, `Nested` or `Mandatory`"
-            ));
-        }
+    if !asked.is_empty()
+        && let Some(p) = ["Supports", "NotSupported", "Never"].iter().find(|p| propagation.ends_with(*p))
+    {
+        return Err(format!(
+            "`isolation` and `timeout` are for a transaction, and `{p}` starts none; use `Required`, `Nested` or `Mandatory`"
+        ));
     }
     // `@Retry` with it retries the whole transaction, a new one each time,
     // rather than the body again inside the failed one: the method runs
