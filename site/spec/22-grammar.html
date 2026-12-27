@@ -114,11 +114,9 @@
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 <li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -208,7 +206,11 @@ TypeAtom      = Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
               | ( "any" | "some" ) Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
               | "dyn" | "Self" ;
 TypeArg       = Type | Expr ;</code></pre></div>
-<p><code>(A, B)</code> is a tuple type; followed by <code>-&gt;</code> it is a function type. Parentheses around one type only group it, as in <code>((Int) -&gt; Int)?</code>. An annotation may precede a function type, and only a function type. <code>any R</code> is a boxed value of some type implementing the trait <code>R</code>; <code>some R</code> is allowed only in a parameter type and stands for an anonymous type parameter bounded by <code>R</code> (<a href="02-types.html#214-traits">2.14</a>). <code>any R?</code> is <code>(any R)?</code>. An expression is allowed as a type argument only where a compile-time integer or shape is expected.</p>
+<p><code>(A, B)</code> is a tuple type; followed by <code>-&gt;</code> it is a function type. Parentheses around one type only group it, as in <code>((Int) -&gt; Int)?</code>. An annotation may precede a function type, and only a function type.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>any R</code> is a boxed value of some type implementing the trait <code>R</code>; <code>some R</code> is allowed only in a parameter type and stands for an anonymous type parameter bounded by <code>R</code> (<a href="02-types.html#214-traits">2.14</a>). <code>any R?</code> is <code>(any R)?</code>.</p>
+<p>An expression is allowed as a type argument only where a compile-time integer or shape is expected.</p>
+</details>
 <h2 id="225-statements">22.5 Statements</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Block         = "{" { Statement } "}" ;
 Statement     = LocalDecl | Assignment | [ "comptime" ] For | While | UseStmt | Assert | Expr | FunDecl ;

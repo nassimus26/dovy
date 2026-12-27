@@ -114,11 +114,9 @@
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 <li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html" aria-current="page">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -137,7 +135,7 @@
 <h1>Design foundations</h1>
 <p class="hero-lead">These are the decisions that shape everything else. Each is taken here, at design level, with the alternatives that were considered and the reason for the choice. Changing one later means rewriting large parts of the compiler, the runtime or user code, so none of them is left implicit.</p>
 </header>
-<p>Every foundation is <strong>Locked</strong>. Those that were Proposed were settled on their recommended choice on 2026-12-06; see the <a href="decisions.html">decision log</a>.</p>
+<p>Every foundation is <strong>Locked</strong>. Those that were Proposed were settled on their recommended choice on 2026-12-06; see the <a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decision log</a>.</p>
 <h2 id="1-execution">1. Execution</h2>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
@@ -147,7 +145,7 @@
 <tr><td>F4</td><td>Linking</td><td>Static by default: one executable containing the program, its dependencies and the runtime. Any dependency can instead be linked dynamically, or loaded lazily on first use, by one line in <code>dovy.toml</code></td><td>Dynamic linking by default; a shared runtime installed on the machine</td><td>Deployment is copying one file, and whole-program optimization needs to see everything. Dynamic and lazy linking remain available for sharing, splitting and on-demand loading (<a href="23-targets-and-execution.html#239-libraries-dynamic-linking-and-plugins">chapter 23</a>)</td><td>Locked</td></tr>
 <tr><td>F5</td><td>Compilation unit</td><td>The whole program, incrementally. Packages are distributed as source</td><td>Separate compilation of binary packages with a stable ABI</td><td>Enables specialization of generics, devirtualization and dead-code removal. Incremental caching recovers build speed</td><td>Locked</td></tr>
 <tr><td>F6</td><td>Backends</td><td>Three, behind one interface and fed by one MIR: Cranelift for fast dev builds, the REPL and JIT; LLVM for optimized release builds, WebAssembly and embedded targets; MLIR for tensor graphs and GPU kernels (revised 2026-12-08)</td><td>LLVM only; Cranelift only; a custom backend</td><td>LLVM alone makes edit-run cycles slow; Cranelift alone does not optimize enough, has no GPU or WebAssembly output; neither represents tensor operations, which fusion and tiling need</td><td>Locked</td></tr>
-<tr><td>F7</td><td>Stable binary interface</td><td>None for Dovy code in general: Dovy dynamic libraries match only the compiler that built them. Two stable boundaries exist: the C ABI, used by <code>@Export</code>, <code>@Layout(C)</code> and every binding, and versioned plugin interfaces with a fixed layout for boundary types</td><td>A stable Dovy ABI for everything, as Swift has</td><td>A general stable ABI freezes layout and calling conventions and blocks optimizations. Plugin interfaces give stability exactly where it is needed. A general one can be added later; it cannot be removed</td><td>Locked</td></tr>
+<tr><td>F7</td><td>Stable binary interface</td><td>None for Dovy code in general: Dovy dynamic libraries match only the compiler that built them.<details class="more"><summary>Read more</summary><ul><li>Two stable boundaries exist: the C ABI, used by <code>@Export</code>, <code>@Layout(C)</code> and every binding, and versioned plugin interfaces with a fixed layout for boundary types</li></ul></details></td><td>A stable Dovy ABI for everything, as Swift has</td><td>A general stable ABI freezes layout and calling conventions and blocks optimizations. Plugin interfaces give stability exactly where it is needed. A general one can be added later; it cannot be removed</td><td>Locked</td></tr>
 </table></div>
 <h2 id="2-memory">2. Memory</h2>
 <div class="table"><table>
@@ -203,13 +201,13 @@
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F37</td><td>Foreign code</td><td>The C ABI is the hub. Interpreted languages are embedded in-process; compiled and managed languages reach Dovy through generated bridges. The languages covered are listed in <a href="15-interop.html">chapter 15</a></td><td>Run on another language's virtual machine or interpreter to reuse its libraries directly</td><td>Running on a host VM would give up F1. Bridges keep libraries reachable while the native ecosystem grows</td><td>Locked</td></tr>
 <tr><td>F38</td><td>Adoption path</td><td>Automatic, test-verified migration from existing languages (listed in <a href="16-migration.html">chapter 16</a>), with compatibility libraries that preserve behaviour and are refined away over time</td><td>Manual porting; source-compatible dialects</td><td>Nobody rewrites a working system by hand for a new language. Proof by the project's own tests is what makes the result trustworthy</td><td>Locked</td></tr>
-<tr><td>F39</td><td>AI workloads</td><td>Native and first class in 1.0: portable <code>Simd</code>, <code>Tensor</code> on CPU and GPU with fusion, <code>@Kernel</code> for CUDA, ROCm, Metal, Vulkan and WebGPU, <code>@Differentiable</code>, and direct bindings to vendor GPU and ML libraries; existing frameworks stay usable through interop</td><td>Interop with existing frameworks only, and a native stack after 1.0</td><td>AI is a lead domain and Dovy must be the fastest practical choice for it. A language that has to call into another runtime to train or run a model cannot beat that runtime; one that compiles the model, its kernels and its gradients together, and calls vendor libraries directly, can</td><td>Locked</td></tr>
+<tr><td>F39</td><td>AI workloads</td><td>Native and first class in 1.0: portable <code>Simd</code>, <code>Tensor</code> on CPU and GPU with fusion, <code>@Kernel</code> for CUDA, ROCm, Metal, Vulkan and WebGPU, <code>@Differentiable</code>, and direct bindings to vendor GPU and ML libraries; existing frameworks stay usable through interop</td><td>Interop with existing frameworks only, and a native stack after 1.0</td><td>AI is a lead domain and Dovy must be the fastest practical choice for it.<details class="more"><summary>Read more</summary><ul><li>A language that has to call into another runtime to train or run a model cannot beat that runtime; one that compiles the model, its kernels and its gradients together, and calls vendor libraries directly, can</li></ul></details></td><td>Locked</td></tr>
 </table></div>
 <h2 id="8-project">8. Project</h2>
 <div class="table"><table>
 <tr><th>#</th><th>Decision</th><th>Choice</th><th>Alternatives considered</th><th>Why</th><th>Status</th></tr>
 <tr><td>F40</td><td>Implementation language</td><td>Rust</td><td>C++; OCaml; self-hosting from the start</td><td>The best compiler-building libraries (Cranelift, LLVM bindings, incremental query engines), memory safety, and the owner's experience</td><td>Locked</td></tr>
-<tr><td>F41</td><td>Licence</td><td>Code under a dual licence: MIT or Apache-2.0, at the user's choice, with their standard notice requirements, the migration tool included. Specification and documentation under CC BY-NC-ND 4.0, with a commercial licence (12% royalty) for paid books, courses, trainings and certifications that reproduce them</td><td>Apache-2.0 alone; MIT alone; copyleft; source-available</td><td>MIT is the simplest for adopters; Apache-2.0 adds a patent grant that companies' lawyers ask for; offering both removes every objection. Keeping the standard notice requirements preserves attribution to Dovy and its author</td><td>Locked</td></tr>
+<tr><td>F41</td><td>Licence</td><td>Code under a dual licence: MIT or Apache-2.0, at the user's choice, with their standard notice requirements, the migration tool included.<details class="more"><summary>Read more</summary><ul><li>Specification and documentation under CC BY-NC-ND 4.0, with a commercial licence (12% royalty) for paid books, courses, trainings and certifications that reproduce them</li></ul></details></td><td>Apache-2.0 alone; MIT alone; copyleft; source-available</td><td>MIT is the simplest for adopters; Apache-2.0 adds a patent grant that companies' lawyers ask for; offering both removes every objection. Keeping the standard notice requirements preserves attribution to Dovy and its author</td><td>Locked</td></tr>
 <tr><td>F42</td><td>Performance as a release gate</td><td>Normative per-domain targets for AI, mathematics and web against the fastest C, C++ and Rust code and against managed stacks; a benchmark suite on dedicated machines on every merge; a release is blocked by a missed target or a regression over 2% (<a href="27-performance.html">chapter 27</a>)</td><td>Targets as aspirations; benchmarks published occasionally</td><td>Speed is half of Dovy's reason to exist. Targets that nothing enforces erode release by release; gates make every regression a bug that is fixed before it ships</td><td>Locked</td></tr>
 </table></div>
 <h2 id="what-follows-from-these">What follows from these</h2>
@@ -225,7 +223,7 @@
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="decisions.html"><small>Previous</small>Decision log</a><a class="next" href="roadmap.html"><small>Next</small>Roadmap</a></nav>
+<nav class="pager"><a class="prev" href="34-effects.html"><small>Previous</small>34. Effects in function types</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

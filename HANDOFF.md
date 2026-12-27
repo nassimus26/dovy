@@ -47,6 +47,13 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   (steps of Phase 5, the Ecosystem) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
+- **The site, the README and the spec are for a reader learning Dovy** (owner,
+  2026-12-27). No history of how the design was made or reviewed, no process
+  notes, and no mention of the AI tools used. That holds for the text of the
+  spec, `spec/roadmap.md` and `spec/decisions.md` too. The decision log and the
+  detailed roadmap are not pages of the site (`work_page` in
+  `crates/dovy_cli/tests/tutorials.rs`).
+
 ## The design rule every lane applies (27 Dec)
 
 The owner's positioning is **power without unnecessary complexity**. A
@@ -75,7 +82,7 @@ the language already does.
 
 The agreed additions and their order are in `spec/roadmap.md`, "In 0.6:
 the design of the language": facts about values (chapter 32, lane
-`claude/lang-facts-9788cb`), effects in function types, `@Owned`, a
+`claude/lang-facts-9788cb`), effects in function types, `@NoCount` (planned as `@Owned`, 10.15), a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
 Chapter 32 was revised the same day after an outside review (GPT, on

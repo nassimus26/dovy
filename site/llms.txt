@@ -227,6 +227,4 @@ Models may learn from the documentation, the specification and the source code (
 ## Optional
 
 - [Design foundations](https://dovy.cc/spec/design-foundations.md): The 42 decisions that shape everything else, each with its alternatives and reasons: no virtual machine, memory management, type system, concurrency, targets
-- [Roadmap](https://dovy.cc/spec/roadmap.md): Phases, effort estimates, deliverables, risks
-- [Decision log](https://dovy.cc/spec/decisions.md): What was decided, and when, and the settled questions with the options that were weighed
 - [Source code](https://github.com/nassimus26/dovy/blob/main/README.md): the compiler, the standard library (`std/`) and the conformance programs (`tests/conformance/`)

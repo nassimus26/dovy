@@ -161,7 +161,12 @@ fun main() {
 true 1
 true</div></div>
 <h2 id="tensors">Tensors</h2>
-<p>Derivatives run through <code>if</code> expressions, <code>var</code>s and <code>for</code> loops, and through tensor operations: broadcasting, matrix products, reductions, <code>softmax</code>, activations, reshapes and slices, rows read by index, single elements, <code>concatenated</code>, and writes at indices. Below, a two-layer network learns XOR from the gradients <code>valueAndGrad</code> gives for its four weight tensors, with no backward pass written anywhere; a recurrent loop is differentiated through its iterations; and a curve gets its derivative in forward mode with <code>jvp</code>, and its Jacobian:</p>
+<p>Derivatives run through <code>if</code> expressions, <code>var</code>s and <code>for</code> loops, and through tensor operations: broadcasting, matrix products, reductions, <code>softmax</code>, activations, reshapes and slices, rows read by index, single elements, <code>concatenated</code>, and writes at indices.</p>
+<ul>
+<li>Below, a two-layer network learns XOR from the gradients <code>valueAndGrad</code> gives for its four weight tensors, with no backward pass written anywhere;</li>
+<li>a recurrent loop is differentiated through its iterations;</li>
+<li>and a curve gets its derivative in forward mode with <code>jvp</code>, and its Jacobian:</li>
+</ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{grad, valueAndGrad, vjp, jacobian, jvp}
 import tensor.{Tensor, tensor, vector, randn}
 import ml.{Sequential, Linear, Tanh}

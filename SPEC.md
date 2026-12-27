@@ -10,9 +10,9 @@ The specification is licensed under [CC BY-NC-ND 4.0](LICENSE-DOCS); commercial 
 
 ## How to read it
 
-Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option, and draft 0.4 did the same for the questions two reviews of the text raised, so no question is open. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/decisions.md#settled-questions).
+The options that were weighed for the choices that shape the language are in [design foundations](spec/design-foundations.md).
 
-The compiler on `main` implements most of the language; the [implementation status](spec/roadmap.md#implementation-status) lists what is still being built.
+The compiler on `main` implements most of the language; the [roadmap](https://dovy.cc/roadmap.html) shows what is still being built.
 
 ## Chapters
 
@@ -71,8 +71,6 @@ The compiler on `main` implements most of the language; the [implementation stat
 | 25 | [Semantic rules and conformance](spec/25-semantics.md) | Name resolution, subtyping, inference, evaluation and initialization order, concurrent memory model, undefined behaviour in `unsafe`, C layout, floating point, the conformance suite |
 | 26 | [Versions, evolution and governance](spec/26-evolution.md) | Release cadence, stability guarantee, deprecation, design proposals, security process, licence |
 | 27 | [Performance goals and benchmark gates](spec/27-performance.md) | Normative targets for AI, mathematics and web, the release backend, SIMD, tensors, GPU, automatic differentiation, zero-copy I/O, benchmark gates on every release |
-| | [Roadmap](spec/roadmap.md) | Phases, effort estimates, deliverables, risks |
-| | [Decision log](spec/decisions.md) | What was decided, and when, and the settled questions with the options that were weighed |
 
 ## Goals
 

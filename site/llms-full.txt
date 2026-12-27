@@ -1598,7 +1598,7 @@ Everything in this chapter is **Locked**.
 Arithmetic rules:
 
 - There are no implicit conversions between numeric types. Convert with the type's name: `f64(count)`, `u8(n)`. A conversion to an integer type fails if the value is not whole or out of range; `u8.wrapping(n)` and `u8.saturating(n)` are the explicit alternatives. Every integer type has both, and `n` is of any integer type: `wrapping` keeps the low bits of `n` (`u8.wrapping(300)` is 44, `u64.wrapping(-1)` is 18446744073709551615, `Int.wrapping` of that is -1), and `saturating` holds it at the nearest end of the type (`u8.saturating(-5)` is 0). Neither fails. A shift that fills with zeros, Java's `n >>> 2`, is `Int.wrapping(u64.wrapping(n) >> 2)`. A conversion to a float type rounds to the nearest representable value and fails only if the value is too large.
-- Integer overflow fails in every build ([Q6](https://dovy.cc/spec/decisions.md#q6)). Every integer type has the explicit alternatives `a.wrappingAdd(b)`, `a.checkedAdd(b)` (null when the sum does not fit: `Int?` for an `Int`) and `a.saturatingAdd(b)` (held at the nearest end of the type), and the same three for `Sub` and `Mul`. The `wrapping` forms are one machine instruction; they never fail.
+- Integer overflow fails in every build ([Q6](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q6)). Every integer type has the explicit alternatives `a.wrappingAdd(b)`, `a.checkedAdd(b)` (null when the sum does not fit: `Int?` for an `Int`) and `a.saturatingAdd(b)` (held at the nearest end of the type), and the same three for `Sub` and `Mul`. The `wrapping` forms are one machine instruction; they never fail.
 - Integer `/` truncates toward zero and `%` takes the sign of the left operand, as in C. `floorDiv` and `mod` give floored division and a modulus with the sign of the right operand.
 - Integer division by zero fails. Float division follows IEEE 754.
 - `Char` converts to and from integer types by name: `Int(c)` is its scalar value, and `Char(n)` fails unless `n` is a Unicode scalar value, from 0 to 0x10FFFF outside the surrogates 0xD800 to 0xDFFF. Floats do not convert to or from `Char`.
@@ -1895,7 +1895,7 @@ trait Default {
 - `Self` is the implementing type.
 - A trait with type parameters may be implemented more than once with different arguments: `Add<Vec>` and `Add<f64>`.
 
-A trait used as a type is written `any Shape`, and means a box that holds some implementing type and dispatches through its method table ([Q12](https://dovy.cc/spec/decisions.md#q12)):
+A trait used as a type is written `any Shape`, and means a box that holds some implementing type and dispatches through its method table ([Q12](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q12)):
 
 ```kotlin dovy
 fun render(shapes: List<any Shape>) { ... }           // any mix of shapes, boxed, dynamic dispatch
@@ -2181,7 +2181,7 @@ debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug loggi
 
 A `lazy` parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call. This is how `require`, `assert` messages, `??`-like helpers and the logging functions avoid work that is not needed. A `lazy` parameter cannot be `inout` or variadic.
 
-This is the one place where a call does not show how an argument is treated, while `inout` shows itself with `&`. The difference is deliberate. An `inout` argument lets the callee change the caller's variable, so the caller must see it. A `lazy` argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says `lazy`, and the editor and the generated documentation show it. The wording of principle 3 was narrowed to this case ([decision of 2026-12-27](https://dovy.cc/spec/decisions.md)).
+This is the one place where a call does not show how an argument is treated, while `inout` shows itself with `&`. The difference is deliberate. An `inout` argument lets the callee change the caller's variable, so the caller must see it. A `lazy` argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says `lazy`, and the editor and the generated documentation show it. The wording of principle 3 was narrowed to this case ([decision of 2026-12-27](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md)).
 
 - The argument may be passed on to another `lazy` parameter, which stays unevaluated, and a lambda may keep the parameter and read it later. A `lazy` parameter has no default value.
 - Status: implemented. The call allocates the argument's closure and its cache; removing that allocation when the callee does not let the parameter escape is a later optimization.
@@ -2198,7 +2198,7 @@ When the last parameter is a function, the lambda may be written after the paren
 
 ## 3.5 Overloading
 
-Two functions in the same scope cannot share a name ([Q13](https://dovy.cc/spec/decisions.md#q13)). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.
+Two functions in the same scope cannot share a name ([Q13](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q13)). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.
 
 The same method name on different types, and the same extension function name on different receiver types, are not overloads and are allowed.
 
@@ -2242,7 +2242,7 @@ fun report(prices: List<Int>, tax: Int) {
 - A local function cannot call itself, since a closure that holds itself would keep itself alive: a recursive helper is declared at the top level of the file. Status: implemented (`run/local_functions.dovy`).
 
 - A captured `let` is captured by value: a copy for value types, the reference for classes.
-- A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](https://dovy.cc/spec/decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.
+- A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.
 - An `async` block cannot capture a `var`. This would be a data race, and the compiler rejects it. Copy it into a `let` first.
 - A closure that captures a non-shared class instance cannot be sent to another fiber.
 
@@ -3363,7 +3363,7 @@ if name == null then return
 ```
 
 - The condition is a `Bool`. There are no parentheses around it.
-- The body is a block, or `then` followed by a single expression ([Q1](https://dovy.cc/spec/decisions.md#q1)).
+- The body is a block, or `then` followed by a single expression ([Q1](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q1)).
 - Used as an expression, `if` needs an `else`.
 - Its type joins the types of the two branches. An empty `[]` or `[:]` in one branch takes the type of the other, so `if done then [] else pending` needs no written type (`run/empty_branch_literals.dovy`).
 
@@ -4173,7 +4173,7 @@ Interrupt handlers and hard real-time loops ([23.8](https://dovy.cc/spec/23-targ
 
 **Check, then act** remains a lint, because it is about intent, not safety: each call is atomic, a sequence of calls is not. `if counter.value < 10 { counter.increment() }` can exceed 10 when two fibers run it. The lint reports two calls on the same `shared class` instance where the result of the first decides the second, and suggests one method that does both under the lock.
 
-This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks ([Q4](https://dovy.cc/spec/decisions.md#q4)).
+This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks ([Q4](https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q4)).
 
 ## 11.7 Channels
 

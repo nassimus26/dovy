@@ -114,11 +114,9 @@
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 <li><a href="34-effects.html" aria-current="page">34. Effects in function types</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -170,13 +168,17 @@ onSample { log(it) }                   // error: this lambda may park</code></pr
 <p>The rule is the same for the three effects. What an operation does by itself is the list of 11.6 for each: <code>sleep</code>, <code>await</code>, a wait and a block that starts a task park; a new string, instance, closure or a growing collection allocates; <code>fail</code>, <code>require</code> and a check that is not proved away fails.</p>
 <h2 id="342-marks-on-function-types">34.2 Marks on function types</h2>
 <ul>
-<li><strong>Where.</strong> One or more marks stand before a function type, in any order, and before <code>shared</code>: <code>@NoSuspend shared (Event) -&gt; Unit</code>. A mark restricts the arrow it stands before: in <code>(@NoFail (Int) -&gt; Int) -&gt; Int</code>, only the parameter is restricted. Other annotations than the three marks and <code>@Convention(C)</code> are refused there, and so is the same mark twice.</li>
+<li><strong>Where.</strong> One or more marks stand before a function type, in any order, and before <code>shared</code>: <code>@NoSuspend shared (Event) -&gt; Unit</code>.<details class="more"><summary>Read more</summary>
+<p>A mark restricts the arrow it stands before: in <code>(@NoFail (Int) -&gt; Int) -&gt; Int</code>, only the parameter is restricted. Other annotations than the three marks and <code>@Convention(C)</code> are refused there, and so is the same mark twice.</p>
+</details></li>
 <li><strong>Part of the type.</strong> <code>@NoFail (Int) -&gt; Int</code> and <code>(Int) -&gt; Int</code> are two types. As type arguments they are different, like any two types: a <code>List&lt;@NoFail (Int) -&gt; Int&gt;</code> is not a <code>List&lt;(Int) -&gt; Int&gt;</code>.</li>
 </ul>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>A mark can be dropped.</strong> A value whose type has more marks is accepted where fewer are asked for, as a <code>shared</code> function is accepted where a plain one is.</li>
-<li><strong>A mark is gained in one way</strong>: a lambda, or the name of a function, written where a marked type is expected. It is then held to the mark as a marked function is. A plain function value never becomes marked, even when every function it could be is free of the effect; the program gives the marked type to the variable, field or parameter it comes from.</li>
+<li><strong>A mark is gained in one way</strong>: a lambda, or the name of a function, written where a marked type is expected. It is then held to the mark as a marked function is.<details class="more"><summary>Read more</summary>
+<p>A plain function value never becomes marked, even when every function it could be is free of the effect; the program gives the marked type to the variable, field or parameter it comes from.</p>
+</details></li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class Player(pub let mix: @NoAlloc @NoSuspend (f32) -&gt; f32)
 
@@ -249,7 +251,7 @@ quick: @NoSuspend, never parks</code></pre></div>
 <tr><th>Not in the design</th><th>Why</th></tr>
 <tr><td>Effect variables (<code>fun map&lt;e&gt;(f: () -&gt; Unit with e) with e</code>)</td><td>34.3 infers what they say for every function the build sees</td></tr>
 <tr><td>Writing that a function may have an effect</td><td>It restricts nothing, and every caller up the chain would have to repeat it</td></tr>
-<tr><td>Effects a program declares, and handlers</td><td>A second way to pass a capability; research (<a href="roadmap.html">roadmap</a>)</td></tr>
+<tr><td>Effects a program declares, and handlers</td><td>A second way to pass a capability; research (<a href="../roadmap.html">roadmap</a>)</td></tr>
 <tr><td>Marking a plain function value by a check at run time</td><td>Nothing in a function value says what it does</td></tr>
 <tr><td><code>@NoCopy</code> in a function type</td><td>It also decides where the caller copies an <code>inout</code> argument (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>), so it would change the call and not only restrict it. It stays on functions</td></tr>
 </table></div>
@@ -276,7 +278,7 @@ quick: @NoSuspend, never parks</code></pre></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="33-costs-states-compatibility.html"><small>Previous</small>33. Costs, finished objects, recorded runs and compatibility</a><a class="next" href="decisions.html"><small>Next</small>Decision log</a></nav>
+<nav class="pager"><a class="prev" href="33-costs-states-compatibility.html"><small>Previous</small>33. Costs, finished objects, recorded runs and compatibility</a><a class="next" href="design-foundations.html"><small>Next</small>Design foundations</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

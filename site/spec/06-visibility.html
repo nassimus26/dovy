@@ -114,11 +114,9 @@
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 <li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -170,17 +168,22 @@ fun main() {                             // the entry point needs no modifier
 }</code></pre></div>
 <h2 id="62-rules">6.2 Rules</h2>
 <ul>
-<li><strong>Private by default.</strong> A declaration is seen only by its type or its file until a modifier widens it. Widening is a decision that is written down and can be searched for, and every declaration without a modifier has all of its users in one place, so the compiler can report it as unused, and renaming or changing it never breaks another file.</li>
+<li><strong>Private by default.</strong> A declaration is seen only by its type or its file until a modifier widens it.<details class="more"><summary>Read more</summary>
+<p>Widening is a decision that is written down and can be searched for, and every declaration without a modifier has all of its users in one place, so the compiler can report it as unused, and renaming or changing it never breaks another file.</p>
+</details></li>
 <li><strong><code>internal</code></strong> opens a declaration to its whole package. <code>pub</code> marks the API of a library, so the public surface is always explicit.</li>
 <li><strong>A member is never more visible than its type.</strong> <code>pub</code> on a member means "as visible as the type": a <code>pub</code> method of a file-private class is visible in that file.</li>
 </ul>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Fields of a <code>value</code> take the visibility of the value.</strong> A value is plain data: anyone who holds one can already copy, compare and destructure it, so hiding its fields protects nothing. Data that must stay hidden belongs in a class. The header fields of a <code>@Data</code> class follow the same rule.</li>
 <li><strong>Trait members take the visibility of the trait.</strong> The methods and properties a trait declares are its contract, and <code>protected</code> restricts one of them to implementing types. Fields of a trait with state follow the general rule: private to the trait unless marked.</li>
 <li><strong>Implementing and overriding keep the visibility</strong> of the member implemented or overridden, so no modifier is repeated. An <code>open</code> member with no modifier is <code>protected</code>.</li>
 <li><strong>Enum variants</strong> take the visibility of the enum, and <strong>members of an <code>extend</code> block</strong> with no modifier are visible in the file where the block is written.</li>
-<li><strong><code>pub(read)</code></strong> makes a declaration readable by everyone while changing it stays inside its type. On a <code>var</code> field, it can be read everywhere and assigned only inside its type; it replaces the private field plus getter pair. There are no getter and setter methods; see <a href="04-type-members.html#no-getters-and-setters">chapter 4</a>. On a type, everyone can use it, read its fields and destructure it, while only the type itself can construct it or change its fields (<code>copy</code> included): <code>pub(read) value Email(raw: String)</code>.</li>
+<li><strong><code>pub(read)</code></strong> makes a declaration readable by everyone while changing it stays inside its type.<details class="more"><summary>Read more</summary>
+<p>On a <code>var</code> field, it can be read everywhere and assigned only inside its type; it replaces the private field plus getter pair. There are no getter and setter methods; see <a href="04-type-members.html#no-getters-and-setters">chapter 4</a>.</p>
+<p>On a type, everyone can use it, read its fields and destructure it, while only the type itself can construct it or change its fields (<code>copy</code> included): <code>pub(read) value Email(raw: String)</code>.</p>
+</details></li>
 <li><strong>A <code>set</code> block</strong> has the visibility of its property.</li>
 <li><strong>Names carry no visibility.</strong> A leading underscore has no meaning to the compiler. Visibility is always a keyword, so changing it never renames a declaration or its uses.</li>
 <li><strong><code>protected</code></strong> is allowed only on members of traits and <code>open</code> classes.</li>
