@@ -141,7 +141,9 @@
 <ul>
 <li><strong>A change drops what is held.</strong> When such a commit becomes visible, the engine tells the cache its number before it answers anyone. A session that waited for the table's lock looks the table up after it gets the lock, so it finds the table as the change left it.</li>
 <li><strong>A read that a change overtook is not kept.</strong> A session notes the version before it reads. If the version has moved when the answer comes, the cache refuses it.</li>
-<li><strong>Who uses it.</strong> <code>ReadCommitted</code>, which sees the catalog as it is now, and <code>RepeatableRead</code> when nothing changed the catalog after its snapshot. A <code>Serializable</code> transaction reads the catalog itself, so that its commit checks those reads too. So does a transaction that changed the catalog, which must see its own changes.</li>
+<li><strong>Who uses it.</strong> <code>ReadCommitted</code>, which sees the catalog as it is now, and <code>RepeatableRead</code> when nothing changed the catalog after its snapshot.<details class="more"><summary>Read more</summary>
+<p>A <code>Serializable</code> transaction reads the catalog itself, so that its commit checks those reads too. So does a transaction that changed the catalog, which must see its own changes.</p>
+</details></li>
 <li><strong>When the disk fails</strong> and the last commits are in doubt (<a href="log-sync.html">how the log is synced</a>), nothing is held until the doubt is over.</li>
 </ul>
 <p>A cluster's transactions do not use it: they read the catalog where its range is.</p>

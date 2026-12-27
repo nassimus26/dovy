@@ -34,11 +34,16 @@ const GITHUB: &str = "https://github.com/nassimus26/dovy/blob/main/";
 enum Block {
     Heading(usize, String),
     Para(String),
+    /// A paragraph shown whole, however long: a part of an opened fold.
+    Whole(String),
     List(Vec<(String, Vec<String>)>),
     Numbered(Vec<(String, Vec<String>)>),
     Quote(Vec<Block>),
     Table(Vec<Vec<String>>),
-    Code { lang: String, body: String },
+    Code {
+        lang: String,
+        body: String,
+    },
     Rule,
     Details(String, Vec<Block>),
 }
@@ -312,6 +317,242 @@ fn sentences(s: &str) -> Vec<String> {
     out
 }
 
+// ------------------------------------------------------------ short first
+
+/// The longest list item or paragraph a page shows whole. A longer one
+/// shows its opening, and the rest folds under "Read more".
+const LONG_ITEM: usize = 300;
+const LONG_PARA: usize = 440;
+
+/// How a long text can be cut, weakest last.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    Sentence,
+    Clause,
+    Comma,
+}
+
+/// Cuts `s` at every point of one kind, never inside code, bold, a link or
+/// brackets. The mark stays with the text before it.
+fn cut_at(s: &str, kind: Cut) -> Vec<String> {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let (mut start, mut i, mut depth) = (0, 0, 0usize);
+    let (mut code, mut bold) = (false, false);
+    while i < c.len() {
+        match c[i] {
+            '`' => code = !code,
+            _ if code => {}
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            '*' if c.get(i + 1) == Some(&'*') => {
+                bold = !bold;
+                i += 1;
+            }
+            _ => {}
+        }
+        let next = c.get(i + 2).copied().unwrap_or(' ');
+        if !code && !bold && depth == 0 && c.get(i + 1) == Some(&' ') {
+            let before: String = c[start..=i].iter().collect();
+            let hit = match kind {
+                Cut::Sentence => {
+                    // The end of a bold lead, `**Lead.** Text`, ends a sentence too.
+                    let ends = before.trim_end_matches("**").trim_end_matches(')').ends_with(['.', '?', '!']);
+                    ends && before.chars().count() > 12
+                        && (next.is_uppercase() || matches!(next, '`' | '(' | '[' | '*' | '"'))
+                        && !["e.g.", "i.e.", "vs.", "etc."].iter().any(|a| before.ends_with(a))
+                }
+                Cut::Clause => c[i] == ';' || c[i] == ':',
+                Cut::Comma => {
+                    let rest: String = c[i + 2..c.len().min(i + 14)].iter().collect();
+                    c[i] == ','
+                        && ["which ", "since ", "because ", "so ", "where ", "with ", "and ", "but ", "even "]
+                            .iter()
+                            .any(|w| rest.starts_with(w))
+                }
+            };
+            if hit {
+                out.push(before.trim().to_string());
+                start = i + 2;
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    let rest: String = c[start.min(c.len())..].iter().collect();
+    if !rest.trim().is_empty() {
+        out.push(rest.trim().to_string());
+    }
+    out
+}
+
+fn len(s: &str) -> usize {
+    // A link's address and the marks are not read.
+    unmarked(s).chars().count()
+}
+
+/// The text without a last `;` or `,`, ended as a cut one.
+fn trail(s: &str) -> String {
+    format!("{}…", s.trim_end_matches([';', ',', ':', '.']))
+}
+
+/// The opening of a long text and what follows it, or `None` when the text
+/// is short enough, or has no good place to be cut.
+fn opening(s: &str, limit: usize) -> Option<(String, String)> {
+    if len(s) <= limit {
+        return None;
+    }
+    let parts = cut_at(s, Cut::Sentence);
+    let mut head = String::new();
+    let mut k = 0;
+    while k < parts.len() && (k == 0 || len(&head) + len(&parts[k]) < limit * 3 / 5) {
+        if k > 0 {
+            head.push(' ');
+        }
+        head.push_str(&parts[k]);
+        k += 1;
+    }
+    // A bold lead alone says too little: the sentence after it goes with it.
+    if k == 1 && parts.len() > 1 && parts[0].ends_with("**") {
+        head = format!("{} {}", parts[0], parts[1]);
+        k = 2;
+    }
+    let mut rest = parts[k..].join(" ");
+    if len(&head) > limit {
+        for kind in [Cut::Clause, Cut::Comma] {
+            let pieces = cut_at(&head, kind);
+            let mut short = String::new();
+            let mut n = 0;
+            while n < pieces.len() && (len(&short) < 45 || len(&short) + len(&pieces[n]) < limit * 3 / 5) {
+                if n > 0 {
+                    short.push(' ');
+                }
+                short.push_str(&pieces[n]);
+                n += 1;
+            }
+            if n < pieces.len() && len(&short) <= limit {
+                rest = format!("…{} {rest}", pieces[n..].join(" ")).trim().to_string();
+                head = trail(&short);
+                break;
+            }
+        }
+    }
+    (len(&rest) > 90).then_some((head, rest))
+}
+
+/// A long text as short paragraphs, one idea each; an enumeration written
+/// in one sentence, `these: a; b; c`, becomes a list.
+fn airy(s: &str) -> Vec<Block> {
+    let mut out = Vec::new();
+    let mut para = String::new();
+    for sentence in cut_at(s, Cut::Sentence) {
+        let clauses = cut_at(&sentence, Cut::Clause);
+        let semis = clauses.iter().filter(|c| c.ends_with(';')).count();
+        if len(&sentence) > 260 && semis >= 2 {
+            let mut intro = std::mem::take(&mut para);
+            let mut items: Vec<(String, Vec<String>)> = Vec::new();
+            for clause in clauses {
+                match items.last_mut() {
+                    None if clause.ends_with(':') => {
+                        intro = format!("{intro} {clause}").trim().to_string();
+                        items.push((String::new(), Vec::new()));
+                    }
+                    Some((t, _)) if t.is_empty() || !t.ends_with(';') => {
+                        *t = format!("{t} {clause}").trim().to_string();
+                    }
+                    _ => items.push((clause, Vec::new())),
+                }
+            }
+            if !intro.is_empty() {
+                out.push(Block::Whole(intro));
+            }
+            out.push(Block::List(items));
+            continue;
+        }
+        if !para.is_empty() && len(&para) + len(&sentence) > 260 {
+            out.push(Block::Whole(std::mem::take(&mut para)));
+        }
+        if !para.is_empty() {
+            para.push(' ');
+        }
+        para.push_str(&sentence);
+    }
+    if !para.is_empty() {
+        out.push(Block::Whole(para));
+    }
+    out
+}
+
+/// The fold a reader opens for the rest of an item or a paragraph.
+fn read_more(rest: &str, dir: &str) -> String {
+    format!("<details class=\"more\"><summary>Read more</summary>\n{}</details>", render(&airy(rest), dir))
+}
+
+fn list_item(item: &str, dir: &str) -> String {
+    match opening(item, LONG_ITEM) {
+        Some((head, rest)) => format!("{}{}", inline(&head, dir), read_more(&rest, dir)),
+        None => inline(item, dir),
+    }
+}
+
+/// The hand-written short versions of a page's sections, by section: the
+/// file of the same name under `short/`. The number of a section names it
+/// (`## 33.4`), or its title when it has none. The page shows the short
+/// version and folds the section's own text under "Read more". A line
+/// `{example}` or `{table}` shows the section's next example or table there.
+fn shorts(dir: &str, file: &str) -> Vec<(String, Vec<Block>)> {
+    let Ok(md) = std::fs::read_to_string(repo().join(dir).join("short").join(format!("{file}.md"))) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, Vec<Block>)> = Vec::new();
+    for block in without_licence(parse(&md)) {
+        match (block, out.last_mut()) {
+            (Block::Heading(1, _), _) => {}
+            (Block::Heading(_, key), _) => out.push((section_key(&key), Vec::new())),
+            (block, Some((_, body))) => body.push(block),
+            (_, None) => {}
+        }
+    }
+    out
+}
+
+/// What names a section: its number, or its title when it has none.
+fn section_key(title: &str) -> String {
+    let first = title.split_whitespace().next().unwrap_or("").trim_end_matches('.');
+    if first.contains('.') && first.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        first.to_string()
+    } else {
+        slug(title)
+    }
+}
+
+/// A section with a short version: the short text with the examples and
+/// tables it asks for, and what is left of the section.
+fn shortened(short: &[Block], mut body: Vec<Block>) -> (Vec<Block>, Vec<Block>) {
+    let mut shown = Vec::new();
+    for block in short {
+        match block {
+            Block::Para(t) if t == "{example}" => {
+                let is_code = |b: &Block| matches!(b, Block::Code { .. });
+                if let Some(at) = body.iter().position(is_code) {
+                    shown.push(body.remove(at));
+                    // The output under a program goes with it.
+                    if matches!(body.get(at), Some(Block::Code { lang, .. }) if lang == "text") {
+                        shown.push(body.remove(at));
+                    }
+                }
+            }
+            Block::Para(t) if t == "{table}" => {
+                if let Some(at) = body.iter().position(|b| matches!(b, Block::Table(_))) {
+                    shown.push(body.remove(at));
+                }
+            }
+            b => shown.push(b.clone()),
+        }
+    }
+    (shown, body)
+}
+
 /// Whether a paragraph opens an implementation status (`**Status ...**`).
 fn status_text(t: &str) -> bool {
     t.trim_start_matches(['*', '_', ' ']).starts_with("Status")
@@ -329,7 +570,7 @@ fn is_status(b: &Block) -> bool {
 /// About how many words a block takes to read.
 fn words(b: &Block) -> usize {
     match b {
-        Block::Para(t) | Block::Heading(_, t) => t.split_whitespace().count(),
+        Block::Para(t) | Block::Whole(t) | Block::Heading(_, t) => t.split_whitespace().count(),
         Block::Quote(inner) => inner.iter().map(words).sum(),
         Block::List(items) | Block::Numbered(items) => items
             .iter()
@@ -346,14 +587,24 @@ fn words(b: &Block) -> usize {
 
 /// A page, lighter by default: an implementation status folds under
 /// "Implementation status", and in the specification each long section
-/// shows its opening and folds the rest under "More details", so a reader
-/// sees the idea first and opens the detail when they want it.
-fn render_page(blocks: &[Block], dir: &str) -> String {
+/// shows its opening, or its short version (see `shorts`), and folds the
+/// rest under "Read more", so a reader sees the idea first and opens the
+/// detail when they want it.
+fn render_page(blocks: &[Block], dir: &str, file: &str) -> String {
     let deep = dir.starts_with("spec");
+    let shorts = shorts(dir, file);
+    for (key, _) in &shorts {
+        assert!(
+            key == "intro" || blocks.iter().any(|b| matches!(b, Block::Heading(_, t) if section_key(t) == *key)),
+            "{dir}/short/{file}.md: no section `{key}` in {dir}/{file}.md; rename or remove its short version"
+        );
+    }
+    let mut section_name = String::new();
     let mut out = String::new();
     let mut i = 0;
     while i < blocks.len() {
-        if let Block::Heading(..) = blocks[i] {
+        if let Block::Heading(_, title) = &blocks[i] {
+            section_name = section_key(title);
             out.push_str(&render(&blocks[i..=i], dir));
             i += 1;
             continue;
@@ -375,6 +626,18 @@ fn render_page(blocks: &[Block], dir: &str) -> String {
             None => (section.to_vec(), Vec::new()),
         };
         let mut body = body;
+        if let Some((_, short)) = shorts.iter().find(|(key, _)| *key == section_name) {
+            let (shown, rest) = shortened(short, body);
+            out.push_str(&render(&shown, dir));
+            if !rest.is_empty() {
+                out.push_str(&fold("deep", "Read more", &rest, dir));
+            }
+            if !status.is_empty() {
+                out.push_str(&fold("deep status", "Implementation status", &status, dir));
+            }
+            i = end;
+            continue;
+        }
         // A long list shows its first items; the rest fold with the detail.
         if deep
             && let Some(at) =
@@ -414,22 +677,38 @@ fn render_page(blocks: &[Block], dir: &str) -> String {
                 shown = k;
             }
         }
-        out.push_str(&render(&body[..shown], dir));
-        if shown < body.len() {
-            out.push_str(&format!(
-                "<details class=\"deep\"><summary>More details</summary>\n{}</details>\n",
-                render(&body[shown..], dir)
-            ));
+        // The tail of a long last paragraph joins the fold under it.
+        let mut hidden = body.split_off(shown);
+        if !hidden.is_empty()
+            && let Some(Block::Para(text)) = body.last_mut()
+            && let Some((head, rest)) = opening(text, LONG_PARA)
+        {
+            *text = head;
+            hidden.insert(0, Block::Para(rest));
+        }
+        out.push_str(&render(&body, dir));
+        if !hidden.is_empty() {
+            out.push_str(&fold("deep", "Read more", &hidden, dir));
         }
         if !status.is_empty() {
-            out.push_str(&format!(
-                "<details class=\"deep status\"><summary>Implementation status</summary>\n{}</details>\n",
-                render(&status, dir)
-            ));
+            out.push_str(&fold("deep status", "Implementation status", &status, dir));
         }
         i = end;
     }
     out
+}
+
+/// A part of a section folded under a title. Its long paragraphs are shown
+/// whole, as short ones: the reader has asked for them.
+fn fold(class: &str, title: &str, blocks: &[Block], dir: &str) -> String {
+    let mut open = Vec::new();
+    for b in blocks {
+        match b {
+            Block::Para(t) => open.extend(airy(t)),
+            b => open.push(b.clone()),
+        }
+    }
+    format!("<details class=\"{class}\"><summary>{title}</summary>\n{}</details>\n", render(&open, dir))
 }
 
 /// Whether byte `at` of `s` is inside a code span.
@@ -438,10 +717,10 @@ fn in_code(s: &str, at: usize) -> bool {
 }
 
 /// A table cell. A long one (a roadmap step, a decision) shows its first
-/// sentence, and the rest as a list under a "Details" toggle, so a table
+/// sentence, and the rest as a list under a "Read more" toggle, so a table
 /// stays scannable instead of turning into a wall of text.
 fn long_cell(cell: &str, dir: &str) -> String {
-    if cell.chars().count() <= 420 {
+    if len(cell) <= 240 {
         return inline(cell, dir);
     }
     let mut parts = sentences(cell);
@@ -462,7 +741,7 @@ fn long_cell(cell: &str, dir: &str) -> String {
     if parts.len() < 2 {
         return inline(cell, dir);
     }
-    let mut html = format!("{}<details class=\"more\"><summary>Details</summary><ul>", inline(&parts[0], dir));
+    let mut html = format!("{}<details class=\"more\"><summary>Read more</summary><ul>", inline(&parts[0], dir));
     for p in &parts[1..] {
         html.push_str(&format!("<li>{}</li>", inline(p, dir)));
     }
@@ -495,6 +774,19 @@ fn inline(s: &str, dir: &str) -> String {
             let inner: String = chars[i + 2..end].iter().collect();
             out.push_str(&format!("<strong>{}</strong>", inline(&inner, dir)));
             i = end + 2;
+            continue;
+        }
+        // `*text*`, and not a product `a * b`.
+        if c == '*'
+            && chars.get(i + 1).is_some_and(|n| n.is_alphanumeric())
+            && (i == 0 || !chars[i - 1].is_alphanumeric())
+            && let Some(end) = find(i + 1, "*")
+            && !chars[end - 1].is_whitespace()
+            && !chars.get(end + 1).is_some_and(|n| n.is_alphanumeric())
+        {
+            let inner: String = chars[i + 1..end].iter().collect();
+            out.push_str(&format!("<em>{}</em>", inline(&inner, dir)));
+            i = end + 1;
             continue;
         }
         if c == '!'
@@ -568,9 +860,17 @@ fn render(blocks: &[Block], dir: &str) -> String {
             Block::Heading(level, text) => {
                 out.push_str(&format!("<h{level} id=\"{}\">{}</h{level}>\n", slug(text), inline(text, dir)));
             }
+            Block::Whole(text) => out.push_str(&format!("<p>{}</p>\n", inline(text, dir))),
             Block::Para(text) => {
                 let class = if text.starts_with("**Level ") { " class=\"lead\"" } else { "" };
-                out.push_str(&format!("<p{class}>{}</p>\n", inline(text, dir)));
+                match opening(text, LONG_PARA) {
+                    // What introduces a list or an example stays whole.
+                    Some(_) if text.ends_with(':') => out.push_str(&render(&airy(text), dir)),
+                    Some((head, rest)) => {
+                        out.push_str(&format!("<p{class}>{}</p>\n{}\n", inline(&head, dir), read_more(&rest, dir)));
+                    }
+                    None => out.push_str(&format!("<p{class}>{}</p>\n", inline(text, dir))),
+                }
             }
             Block::Quote(inner) => out.push_str(&format!("<div class=\"note\">{}</div>\n", render(inner, dir))),
             Block::Details(summary, inner) => {
@@ -584,11 +884,11 @@ fn render(blocks: &[Block], dir: &str) -> String {
                 let tag = if matches!(&blocks[i], Block::Numbered(_)) { "ol" } else { "ul" };
                 out.push_str(&format!("<{tag}>\n"));
                 for (item, subs) in items {
-                    out.push_str(&format!("<li>{}", inline(item, dir)));
+                    out.push_str(&format!("<li>{}", list_item(item, dir)));
                     if !subs.is_empty() {
                         out.push_str("<ul>");
                         for sub in subs {
-                            out.push_str(&format!("<li>{}</li>", inline(sub, dir)));
+                            out.push_str(&format!("<li>{}</li>", list_item(sub, dir)));
                         }
                         out.push_str("</ul>");
                     }
@@ -691,6 +991,17 @@ const SITE: &str = "https://dovy.cc/";
 
 /// Markdown as plain text, for descriptions: no marks, links as their text.
 fn plain(md: &str) -> String {
+    let text = unmarked(md);
+    if text.chars().count() > 300 {
+        let cut: String = text.chars().take(297).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        text
+    }
+}
+
+/// Markdown text without its links' addresses, its bold and its code marks.
+fn unmarked(md: &str) -> String {
     let mut out = String::new();
     let mut rest = md;
     while let Some(open) = rest.find('[') {
@@ -707,13 +1018,7 @@ fn plain(md: &str) -> String {
         }
     }
     out.push_str(rest);
-    let text = out.replace("**", "").replace('`', "");
-    if text.chars().count() > 300 {
-        let cut: String = text.chars().take(297).collect();
-        format!("{}…", cut.trim_end())
-    } else {
-        text
-    }
+    out.replace("**", "").replace('`', "")
 }
 
 fn attr(s: &str) -> String {
@@ -971,7 +1276,8 @@ fn pages(dir: &str) -> Vec<Page> {
         .map(|f| {
             let md = std::fs::read_to_string(f).unwrap();
             let blocks = without_licence(parse(&md));
-            let lead = blocks
+            let file = f.file_stem().unwrap().to_string_lossy().to_string();
+            let mut lead = blocks
                 .iter()
                 .find_map(|b| match b {
                     Block::Para(t) if !back_link(t) => Some(t.clone()),
@@ -985,12 +1291,17 @@ fn pages(dir: &str) -> Vec<Page> {
             if let Some(at) = rest.iter().position(|b| matches!(b, Block::Para(_))) {
                 rest.remove(at);
             }
-            Page {
-                file: f.file_stem().unwrap().to_string_lossy().to_string(),
-                title: title(&blocks),
-                lead,
-                body: render_page(&rest, dir),
+            let mut body = render_page(&rest, dir, &file);
+            // The short opening (`## Intro` of the short versions), over the
+            // chapter's own.
+            if let Some((_, short)) = shorts(dir, &file).into_iter().find(|(key, _)| key == "intro")
+                && let [Block::Para(text), more @ ..] = &short[..]
+            {
+                let own = std::mem::replace(&mut lead, text.clone());
+                let own = fold("deep", "Read more", &[Block::Para(own)], dir);
+                body = format!("{}{own}{body}", render(more, dir));
             }
+            Page { file, title: title(&blocks), lead, body }
         })
         .collect()
 }

@@ -144,7 +144,12 @@
 <tr><td>Distributed collection</td><td>A list split into partitions processed where they are</td><td><code>parMap</code></td></tr>
 </table></div>
 <h3 id="what-may-cross-machines">What may cross machines</h3>
-<p>A value sent to another node must mean the same thing there. The compiler checks that everything a remote block captures, every argument of a remote method and every item of a cluster channel is <strong>transferable</strong>: numbers, strings, values, enums, tuples and collections of transferable types. A <code>shared class</code> instance is not transferable (it has an identity and a lock on one machine): publish it as a remote object and pass its name instead. Functions are not sent either: a remote block is compiled into the build as an entry point, so every node already has its code, and only its captured values travel.</p>
+<p>A value sent to another node must mean the same thing there.</p>
+<details class="more"><summary>Read more</summary>
+<p>The compiler checks that everything a remote block captures, every argument of a remote method and every item of a cluster channel is <strong>transferable</strong>: numbers, strings, values, enums, tuples and collections of transferable types.</p>
+<p>A <code>shared class</code> instance is not transferable (it has an identity and a lock on one machine): publish it as a remote object and pass its name instead.</p>
+<p>Functions are not sent either: a remote block is compiled into the build as an entry point, so every node already has its code, and only its captured values travel.</p>
+</details>
 <h3 id="failure-is-a-value">Failure is a value</h3>
 <p>Every remote call returns <code>Result&lt;T, RemoteError&gt;</code>, and the error says what happened:</p>
 <div class="table"><table>
@@ -739,7 +744,11 @@ true
 true</div></div>
 <p>This is the producer-consumer pattern of <a href="21-producer-consumer.html">Producers and consumers</a> across machines: the same rules about closing and capacities apply, plus one more: a channel whose owner is lost closes, and <code>closedBy()</code> says whether it closed normally or because its owner was lost.</p>
 <h2 id="replicated-state">Replicated state</h2>
-<p>State that must survive the loss of a node is kept by a replicated object. <code>consensus.replicated&lt;S, C&gt;(on, name, initial, replicas = 3) { state, command -&gt; newState }</code> keeps a value of type <code>S</code> on several nodes and changes it only through commands of type <code>C</code>, which Raft puts in the same order on every replica. <code>apply(command)</code> returns once a majority has it; <code>read { }</code> sees every command applied before it, from any node. Logs are compacted every <code>compactEvery</code> commands. When the leader's node leaves, the others elect a new leader and go on with the same state.</p>
+<p>State that must survive the loss of a node is kept by a replicated object.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>consensus.replicated&lt;S, C&gt;(on, name, initial, replicas = 3) { state, command -&gt; newState }</code> keeps a value of type <code>S</code> on several nodes and changes it only through commands of type <code>C</code>, which Raft puts in the same order on every replica.</p>
+<p><code>apply(command)</code> returns once a majority has it; <code>read { }</code> sees every command applied before it, from any node. Logs are compacted every <code>compactEvery</code> commands. When the leader's node leaves, the others elect a new leader and go on with the same state.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
 import cluster.{ClusterConfig, Cluster}
 import cluster.consensus
