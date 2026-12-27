@@ -920,6 +920,9 @@ impl Cx {
         if t == Ty::Error {
             return inherited;
         }
+        if expr.descendants().any(|n| n.kind() == CALL_EXPR) {
+            return self.opaque_cond(name, file, &expr, t, inherited);
+        }
         let is_counted = self.hir.adt_of(t).is_some_and(|(a, _)| self.counted().contains(&Some(a)));
         let base = base_of(t, is_counted);
         let Read { subject, set, form, bounds } = match read(&expr, base) {
@@ -949,13 +952,18 @@ impl Cx {
             );
             return inherited;
         }
-        let mut cond = Cond { name, text: one_line(&expr.text().to_string()), subject, set, form, bounds };
+        let text = one_line(&expr.text().to_string());
+        let mut cond = Cond { name, text, subject, set, form, bounds, ty: t, opaque: Vec::new() };
         if let Some(i) = inherited {
             let first = self.hir.conds[i as usize].clone();
+            cond.opaque = first.opaque;
             if first.subject == subject {
                 cond.set = cond.set.intersect(&first.set);
                 cond.form = crate::check::prove::Form::All(vec![first.form, cond.form]);
-                cond.bounds = first.bounds.zip(cond.bounds).map(|(a, b)| Bounds::All(vec![a, b]));
+                cond.bounds = match (first.bounds, cond.bounds) {
+                    (Some(a), Some(b)) => Some(Bounds::All(vec![a, b])),
+                    (a, b) => a.or(b),
+                };
                 cond.text = format!("{} and {}", first.text, cond.text);
             }
         }
@@ -973,6 +981,50 @@ impl Cx {
                 Some("a type nothing can have is not useful; check the bounds".into()),
             );
         }
+        self.hir.conds.push(cond);
+        Some(self.hir.conds.len() as u32 - 1)
+    }
+
+    /// The condition of an alias that calls a predicate (32.7).
+    fn opaque_cond(
+        &mut self,
+        name: String,
+        file: usize,
+        expr: &SyntaxNode,
+        t: Ty,
+        inherited: Option<u32>,
+    ) -> Option<u32> {
+        use crate::check::prove::Form;
+        use crate::conds::{Cond, NOT_BOUNDS, Set, Subject, UNREAD};
+        let it = [Param { name: "it".into(), ty: t, default: None, inout: false, lazy: false, variadic: false }];
+        let mut clause = match crate::contracts::read_condition(&self.hir, &self.counted(), expr, &it, None, false) {
+            Ok(clause) => clause,
+            Err((range, _, help)) => {
+                let (what, help) = if help == crate::contracts::NOT_BOUNDS {
+                    ("is not a bound on a float", NOT_BOUNDS)
+                } else {
+                    ("is not read yet", UNREAD)
+                };
+                self.error(file, range, format!("this part of the condition of `{name}` {what}"), Some(help.into()));
+                return inherited;
+            }
+        };
+        clause.calls.iter_mut().for_each(|c| c.file = file);
+        let subject = match t {
+            Ty::Int(_) => Subject::It,
+            Ty::Float(_) => Subject::Float,
+            Ty::Str => Subject::Bytes,
+            _ => Subject::Count,
+        };
+        let text = clause.text.clone();
+        let (set, form, opaque) = (Set::all(), Form::All(Vec::new()), Vec::new());
+        let mut cond = Cond { name, text, subject, set, form, bounds: None, ty: t, opaque };
+        if let Some(i) = inherited {
+            let first = self.hir.conds[i as usize].clone();
+            cond.text = format!("{} and {}", first.text, cond.text);
+            (cond.set, cond.form, cond.bounds, cond.opaque) = (first.set, first.form, first.bounds, first.opaque);
+        }
+        cond.opaque.push(clause);
         self.hir.conds.push(cond);
         Some(self.hir.conds.len() as u32 - 1)
     }
@@ -2461,6 +2513,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         extend_builtin(&mut cx, file, &decl, recv, own);
     }
     crate::inherit::finish(&mut cx, &adts);
+    crate::check::opaque::resolve(&mut cx);
     crate::contracts::inherit(&mut cx);
     resolve_bounds(&mut cx);
     // Defaults no reference needed are still checked.

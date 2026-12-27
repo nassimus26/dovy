@@ -30,7 +30,12 @@ internal value OldRead(internal param: Int, internal count: Bool, internal local
 
 // What a clause names, read by a check: a local, or its count, and what
 // divides it.
-value NamedRead(local: Int, count: Bool, by: Int = 0, isRest: Bool = false)
+internal value NamedRead(
+    internal local: Int,
+    internal count: Bool,
+    internal by: Int = 0,
+    internal isRest: Bool = false,
+)
 
 fun comparisonOp(op: Comparing): Int = match op {
     Comparing.Less    -> B_LT
@@ -62,7 +67,13 @@ extend BodyCk {
     internal fun checkTheRest() {
         for at in pledges.keys.sorted() {
             let p = pledges[at] ?? continue
-            checkPledge(at, clausesOf(p.func, false), p)
+            let clauses = clausesOf(p.func, false)
+            for c in clauses {
+                if not c.calls.isEmpty {
+                    self.notKnown(c, p)
+                }
+            }
+            checkPledge(at, clauses.filter { c -> c.calls.isEmpty }, p)
         }
         pledges = [:]
         let clauses = clausesOf(func, true)
@@ -191,7 +202,8 @@ extend BodyCk {
                     reads.add(NamedRead(local, false))
                 }
             }
-            stmts.add(clauseCheck(p.func, c, reads, x.start, x.end) ?? continue)
+            let whole = { i: Int -> if i < 0 then -1 else p.locals[i] }
+            stmts.add(clauseCheck(p.func, c, reads, whole, x.start, x.end) ?? continue)
         }
         body.exprs[at].stmts = stmts
     }
@@ -230,7 +242,8 @@ extend BodyCk {
                     reads.add(NamedRead(tmp, n.count))
                 }
             }
-            out.add(clauseCheck(func, c, reads, start, end) ?? continue)
+            let whole = { i: Int -> if i < 0 then tmp else ownParams()[i] }
+            out.add(clauseCheck(func, c, reads, whole, start, end) ?? continue)
         }
         return out
     }
@@ -412,24 +425,41 @@ extend BodyCk {
         body.exprs[at] = read
     }
 
-    // What a clause names is read from `reads`:
-    // `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
-    fun clauseCheck(
-        f: Int,
+    // The clause `c` as a test: what it names is read from `reads`, and
+    // `whole` gives the variable that holds what its predicates are called
+    // with, a parameter or the result, -1.
+    internal fun clauseTest(
         c: Clause,
         reads: List<NamedRead>,
+        whole: (Int) -> Int,
         start: Int,
         end: Int,
-    ): Stmt? {
+    ): Int? {
         if reads.count != c.named.count {
             return null
+        }
+        var calls: List<Int> = []
+        for call in c.calls {
+            calls.add(self.clauseCall(call, whole, start, end) ?? return null)
         }
         var divided = reads
         for k in 0..<reads.count {
             let n = c.named[k]
             divided[k] = NamedRead(reads[k].local, reads[k].count, n.by, n.isRest)
         }
-        let test = saidTest(c.said, divided, start, end)
+        return saidTest(c.said, divided, calls, start, end)
+    }
+
+    // `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
+    fun clauseCheck(
+        f: Int,
+        c: Clause,
+        reads: List<NamedRead>,
+        whole: (Int) -> Int,
+        start: Int,
+        end: Int,
+    ): Stmt? {
+        let test = clauseTest(c, reads, whole, start, end) ?? return null
         let word = if c.ensures then "ensures" else "requires"
         var texts: List<String> = []
         var items: List<Int> = []
@@ -489,20 +519,22 @@ extend BodyCk {
     fun saidTest(
         said: ClauseSaid,
         reads: List<NamedRead>,
+        calls: List<Int>,
         start: Int,
         end: Int,
     ): Int =
         match said {
-            ClauseSaid.All(a, b)         -> bothTests(0, a, b, reads, start, end)
-            ClauseSaid.Any(a, b)         -> bothTests(1, a, b, reads, start, end)
+            ClauseSaid.All(a, b)         -> bothTests(0, a, b, reads, calls, start, end)
+            ClauseSaid.Any(a, b)         -> bothTests(1, a, b, reads, calls, start, end)
             ClauseSaid.Not(a)            -> {
-                let test = saidTest(a, reads, start, end)
+                let test = saidTest(a, reads, calls, start, end)
                 let no = alloc(E_UNARY, BOOL, start, end)
                 no.b = U_NOT
                 no.a = test
                 body.exprs.count - 1
             }
             ClauseSaid.Compare(op, a, b) -> compareSums(op, a, b, reads, start, end)
+            ClauseSaid.Call(k)           -> calls[k]
             ClauseSaid.Bound(op, at, than) -> {
                 let read = readNamed(reads[at], start, end)
                 let lit = alloc(E_LIT, body.locals[reads[at].local].ty, start, end)
@@ -516,11 +548,12 @@ extend BodyCk {
         a: ClauseSaid,
         b: ClauseSaid,
         reads: List<NamedRead>,
+        calls: List<Int>,
         start: Int,
         end: Int,
     ): Int {
-        let first = saidTest(a, reads, start, end)
-        let second = saidTest(b, reads, start, end)
+        let first = saidTest(a, reads, calls, start, end)
+        let second = saidTest(b, reads, calls, start, end)
         let both = alloc(E_LOGIC, BOOL, start, end)
         both.c = logic
         both.a = first
@@ -528,7 +561,7 @@ extend BodyCk {
         return body.exprs.count - 1
     }
 
-    fun clauseNumber(n: Int, t: Type, start: Int, end: Int): Int {
+    internal fun clauseNumber(n: Int, t: Type, start: Int, end: Int): Int {
         let e = alloc(E_LIT, t, start, end)
         e.lit = Lit(L_INT, n, "")
         return body.exprs.count - 1

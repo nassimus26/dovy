@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A change in place of a variable whose type calls a predicate is an error,
+// and so is a value that was not tested (32.2, 32.7).
+
+fun isOrdered(xs: List<Int>): Bool = xs.count < 2 or xs[0] <= xs[1]
+
+type Sorted = List<Int> where isOrdered(it)
+
+type Some = List<Int> where isOrdered(it) and it.count > 0
+
+fun fill(xs: inout List<Int>) {
+    xs.add(1)
+}
+
+fun grow(xs: inout Sorted) {
+    xs.add(1)
+}
+
+fun main() {
+    let raw = [3, 1]
+    var xs: Sorted = Sorted([1, 2])
+    xs.add(0)
+    xs.clear()
+    xs[0] = 7
+    xs = raw
+    fill(&xs)
+    grow(&xs)
+    var some: Some = Some([1])
+    some.set(0, 4)
+    print("$xs $some")
+}
