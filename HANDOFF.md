@@ -106,7 +106,7 @@ runs, compatibility checking) is a design frozen the same way on 27 Dec;
 conditions and contracts (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
 `dovy check --summaries` prints), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
-and recorded runs (33.4, but for `--record-key`, `--secrets` and `@Secret`) are built, and its 24 review
+and recorded runs (33.4, but for `--secrets` and `@Secret`) are built, and its 24 review
 cases are the conformance programs to write as the rest is.
 Chapter 34 (effects in function types) is built for parking in both
 compilers: `crates/dovy_hir/src/marks.rs` and
@@ -137,8 +137,9 @@ covered in full. By case number:
   whose lines ending in `// warned` `tests/lints.rs` checks, with those of `check_then_act.dovy`.
 - **In part.** 12 compares the whole message, which does not name the fibers yet.
 
-Stage-1 code for both compilers is on
-`claude/lang-facts-stage1`, not yet run on its conformance programs.
+The first stage of chapter 32 is on `main` in both compilers
+(`run/type_condition*`, `errors/type_condition*`). The proof procedure of 32.9,
+which the second stage needs, is written for both compilers but is not on `main` yet.
 
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`
@@ -148,7 +149,10 @@ otherwise under `recorded_build()` (Rust) and `Program.recorded` (Dovy,
 `selfhost_recorded.rs`; built with `DOVY_RECORDER=/path/to/dovyc` in the
 environment (with `DOVY_RUNTIME_DIR`, `DOVY_STD` and `DOVY_PRELUDE`), the first
 run on the compiler written in Dovy. A new operation that takes something from
-outside goes through `record::` as an input, or marks the recording. The cost in
+outside goes through `record::` as an input, or marks the recording. An encrypted
+recording is sealed by the runtime's own ChaCha20-Poly1305 (`seal.rs`, since a
+program may link no `libcrypto`) and opened in the tools by AWS-LC, so
+`tests/recorded_sealed.rs` checks one against the other. The cost in
 33.4 is processor time, the least of five runs on a busy Mac; the elapsed time is
 still to be measured on a quiet machine.
 

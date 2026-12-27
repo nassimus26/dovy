@@ -2,7 +2,7 @@
 
 ## Intro
 
-Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. `@NoCopy`, `copy()`, `dovy check --costs`, the `check-then-act` warning, `dovy check --compatibility` for signatures, annotations and waiting, and a first part of recorded runs work today; the rest is designed and not built yet.
+Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. `@NoCopy`, `copy()`, `dovy check --costs`, the `check-then-act` warning, `dovy check --compatibility` for signatures, annotations and waiting, and recorded runs work today; the rest is designed and not built yet.
 
 ## 33.1
 
@@ -70,7 +70,7 @@ Record a run that fails, then replay it as often as you like, under the debugger
 
 - `dovy replay --until N` stops at operation N, so you can look at the program just before the failure.
 - `--record-limit SIZE` stops the recording at that size.
-- **Keep a recording private.** It can hold passwords or other data the program read.
+- **Keep a recording private.** It can hold passwords or other data the program read. `--record-key my.key` encrypts it, and makes the key the first time; give `dovy replay` the same option.
 
 ## 33.5
 

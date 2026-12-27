@@ -513,3 +513,27 @@ fn editing_an_annotation_checks_the_calls_of_what_it_marks_again() {
     let (hir, diags) = s.check_from_scratch(&[&edited]);
     assert_eq!(incremental, summary(&hir, &diags));
 }
+
+/// `Int` and `Port` are one type, but the bodies that name a function
+/// whose parameter or result gains, loses or changes a condition are
+/// checked again: the check is made in them (32.8).
+#[test]
+fn a_changed_condition_checks_the_bodies_that_name_it_again() {
+    let before = "type Port = Int where 1 <= it and it <= 65535\ntype Low = Int where 1 <= it and it <= 1023\n\nfun listen(p: Int): Int = p\n\nfun first(): Int = 8080\n\nfun user(n: Int): Int = listen(n)\n\nfun low(): Low {\n    let n = first()\n    return n\n}\n\nfun main() {\n    print(listen(0) + user(2) + low())\n}\n";
+    let mut s = Session::new();
+    let steps = [
+        before.to_string(),
+        before.replace("listen(p: Int)", "listen(p: Port)"),
+        before.replace("listen(p: Int)", "listen(p: Low)"),
+        before.replace("first(): Int", "first(): Port"),
+        before.replace("65535", "9"),
+        before.replace("listen(p: Int)", "listen(p: Port)").replace("65535", "9"),
+        before.to_string(),
+    ];
+    for (n, text) in steps.iter().enumerate() {
+        let (hir, diags) = s.check(&[text]);
+        let got = summary(&hir, &diags);
+        let (hir, diags) = s.check_from_scratch(&[text]);
+        assert_eq!(got, summary(&hir, &diags), "step {n}");
+    }
+}

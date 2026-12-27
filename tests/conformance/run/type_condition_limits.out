@@ -1,0 +1,55 @@
+port 0: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+port 1: yes
+port 65535: yes
+port 65536: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 65536
+percent -1: this is not a `Percent`, which meets `it in 0..100`: it is -1
+percent 0: yes
+percent 100: yes
+percent 101: this is not a `Percent`, which meets `it in 0..100`: it is 101
+index 9: yes
+index 10: this is not an `Index`, which meets `it in 0..<10`: it is 10
+digit 9: yes
+digit 10: this is not a `Digit`, which meets `it < 10`: it is 10
+not zero -1: yes
+not zero 0: this is not a `NotZero`, which meets `it != 0`: it is 0
+not zero 1: yes
+outside 0: yes
+outside 1: this is not an `Outside`, which meets `it not in 1..9`: it is 1
+outside 9: this is not an `Outside`, which meets `it not in 1..9`: it is 9
+outside 10: yes
+edge -6: yes
+edge -5: this is not an `Edge`, which meets `it < -5 or it > 5`: it is -5
+edge 5: this is not an `Edge`, which meets `it < -5 or it > 5`: it is 5
+edge 6: yes
+negative -1: yes
+negative 0: this is not a `Negative`, which meets `not (it >= 0)`: it is 0
+low 0: this is not a `Low`, which meets `1 <= it and it <= 65535 and it < 1024`: it is 0
+low 1023: yes
+low 1024: this is not a `Low`, which meets `1 <= it and it <= 65535 and it < 1024`: it is 1024
+answer 41: this is not an `Answer`, which meets `it == 42`: it is 41
+answer 42: yes
+answer 43: this is not an `Answer`, which meets `it == 42`: it is 43
+non-empty []: this is not a `NonEmpty`, which meets `it.count > 0`: its count is 0
+non-empty [7]: yes
+pair [1]: this is not a `Pair`, which meets `it.count == 2`: its count is 1
+pair [1, 2]: yes
+pair [1, 2, 3]: this is not a `Pair`, which meets `it.count == 2`: its count is 3
+few 2: yes
+few 3: this is not a `Few`, which meets `it.count <= 2`: its count is 3
+port 1
+port 65535
+percent 0
+edge -6
+port 100
+not zero 65536
+none
+1
+65535
+above 65536: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 65536
+pair of 4
+from 6
+empty
+10
+65536
+port greatest: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 9223372036854775807
+negative least: yes

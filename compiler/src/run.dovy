@@ -21,9 +21,11 @@ internal fun runCommand(args: List<String>): Int {
     var program: List<String> = []
     var named = false
     var watching = false
-    // `--record [FILE]` and `--record-limit SIZE` (chapter 33.4).
+    // `--record [FILE]`, `--record-limit SIZE` and `--record-key FILE`
+    // (chapter 33.4).
     var recording: String? = null
     var limit: String? = null
+    var key: String? = null
     var i = 1
     while i < args.count {
         let a = args[i]
@@ -64,6 +66,20 @@ internal fun runCommand(args: List<String>): Int {
             i += 1
             continue
         }
+        if a == "--record-key" or a.startsWith("--record-key=") {
+            if a == "--record-key" {
+                i += 1
+                if i >= args.count {
+                    printError("error: `--record-key` needs a value")
+                    return 2
+                }
+                key = args[i]
+            } else {
+                key = a.drop(13)
+            }
+            i += 1
+            continue
+        }
         build.add(a)
         if VALUED.contains(a) and i + 1 < args.count {
             i += 1
@@ -75,6 +91,10 @@ internal fun runCommand(args: List<String>): Int {
     }
     if limit != null and recording == null {
         printError("error: `--record-limit` is for a recorded run: add `--record`")
+        return 2
+    }
+    if key != null and recording == null {
+        printError("error: `--record-key` is for a recorded run: add `--record`")
         return 2
     }
     if recording != null and watching {
@@ -109,7 +129,7 @@ internal fun runCommand(args: List<String>): Int {
     // A single file builds in a directory of this run, so that runs side
     // by side never write each other's objects; it is removed at the end.
     let scratch = runScratch()
-    let status = if recording != null then recordedRun(request, scratch, file, limit, program) else if watching then watchedRun(request, scratch, program) else built(request, scratch, program)
+    let status = if recording != null then recordedRun(request, scratch, file, limit, key, program) else if watching then watchedRun(request, scratch, program) else built(request, scratch, program)
     removeAll(scratch)
     return status
 }

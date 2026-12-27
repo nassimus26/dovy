@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types with a condition (32.2), first stage: an alias of an integer type
+// or of a list may say what its values meet. A value takes such a type
+// where the condition is known from an `if`, from a constant, from the
+// type it already has or from an earlier check; otherwise it is checked
+// there, as `require` would.
+
+type Port = Int where 1 <= it and it <= 65535
+type Percent = Int where it in 0..100
+type Digit = u8 where it < 10
+type NotZero = Int where it != 0
+type Low = Port where it < 1024
+type NonEmpty<T> = List<T> where it.count > 0
+
+fun wire(port: Port): u16 = u16(port)
+
+fun half(p: Percent): Percent = p / 2
+
+fun inverse(n: NotZero): Int = 100 / n
+
+fun first<T>(xs: NonEmpty<T>): T = xs[0]
+
+fun average(xs: NonEmpty<Int>): Int {
+    var sum = 0
+    for x in xs { sum += x }
+    return sum / xs.count
+}
+
+fun defaultPort(): Port = 8080
+
+fun clamped(n: Int): Percent {
+    if n < 0 then return 0
+    if n > 100 then return 100
+    return n
+}
+
+fun pick(big: Bool): Port = if big { 8443 } else { 443 }
+
+fun low(port: Low): Int = port
+
+fun describe(n: Int): String {
+    // The `if` is the proof: nothing is checked inside it.
+    if n >= 1 and n <= 65535 {
+        return "port ${wire(n)}"
+    }
+    return "not a port"
+}
+
+fun main() {
+    print(wire(8080))
+    print(wire(defaultPort()))
+    print(describe(443))
+    print(describe(0))
+    print(describe(70000))
+    print(half(clamped(250)))
+    print(clamped(-3))
+    print(inverse(-4))
+    print(pick(true) + pick(false))
+    print(low(22))
+
+    let d: Digit = 7
+    print(d)
+
+    let xs = [3, 4, 8]
+    if xs.count > 0 {
+        print(average(xs))
+        print(first(xs))
+    }
+    print(first(["a", "b"]))
+
+    // Checked at each use: a `let` of the type is how the fact is kept.
+    let asked = "8081".toInt() ?? 0
+    print(wire(asked))
+    print(wire(asked) + 1)
+
+    let p: Port = asked + 1
+    print(wire(p))
+
+    // An early exit teaches what follows.
+    let n = "90".toInt() ?? 0
+    if n < 0 or n > 100 {
+        print("out of range")
+        return
+    }
+    print(half(n))
+
+    let none: List<Int> = []
+    if none.count == 0 {
+        print("empty")
+    } else {
+        print(average(none))
+    }
+
+    // Not known, and not so: the check stops the program.
+    let zero = "0".toInt() ?? 1
+    print(wire(zero))
+}

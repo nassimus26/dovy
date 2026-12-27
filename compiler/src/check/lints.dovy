@@ -15,15 +15,55 @@
 // Neither changes what a program means. Where the compiler cannot see
 // something, they are silent rather than wrong.
 
-import types.{Type, TypeKind, TypeTable, UNIT, BOOL, NEVER}
 import hir.{Collected, Program, Problem, FuncKind, AdtKind, ON_FUNC, ON_ADT, SOURCE_LAZY_GETTER}
+import types.{Type, TypeKind, TypeTable, UNIT, BOOL, NEVER}
 
 const CHECK: String = "check-then-act"
 const UNRESPONSIVE: String = "unresponsive-cancellation"
 
 // The operations of 28.4 that change a collection or an atomic; every
 // other one reads.
-const WRITES: List<String> = ["include", "set", "put", "putIfAbsent", "getOrPut", "compute", "merge", "replace", "remove", "removeIf", "removeWhere", "removeAt", "removeFirst", "removeLast", "insert", "putAll", "addAll", "clear", "add", "addFirst", "addLast", "push", "pop", "offer", "steal", "pollFirst", "pollLast", "store", "swap", "update", "getAndUpdate", "getAndAdd", "compareAndSet", "sub", "increment", "decrement", "reset", "write", "close"]
+const WRITES: List<String> = [
+    "include",
+    "set",
+    "put",
+    "putIfAbsent",
+    "getOrPut",
+    "compute",
+    "merge",
+    "replace",
+    "remove",
+    "removeIf",
+    "removeWhere",
+    "removeAt",
+    "removeFirst",
+    "removeLast",
+    "insert",
+    "putAll",
+    "addAll",
+    "clear",
+    "add",
+    "addFirst",
+    "addLast",
+    "push",
+    "pop",
+    "offer",
+    "steal",
+    "pollFirst",
+    "pollLast",
+    "store",
+    "swap",
+    "update",
+    "getAndUpdate",
+    "getAndAdd",
+    "compareAndSet",
+    "sub",
+    "increment",
+    "decrement",
+    "reset",
+    "write",
+    "close",
+]
 
 // What is around a loop that something may ask to stop.
 const NOWHERE: Int = 0
@@ -56,7 +96,12 @@ internal fun lints(ck: Checker): List<Problem> {
             checkThenAct(pass, here, body)
         }
         if not pass.quiet(here, UNRESPONSIVE) {
-            pass.unboundedLoops(here, body, body.root, if tests.contains(here) then IN_TEST else NOWHERE)
+            pass.unboundedLoops(
+                here,
+                body,
+                body.root,
+                if tests.contains(here) then IN_TEST else NOWHERE,
+            )
         }
     }
     Meets(pass).report()

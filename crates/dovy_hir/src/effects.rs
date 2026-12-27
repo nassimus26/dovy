@@ -512,7 +512,11 @@ fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> 
         // What is made for a type stands at its name, as its constructor.
         let derived = !matches!(def.kind, FuncKind::Ctor { .. })
             && types.contains(&(def.span.file, u32::from(def.span.range.start())));
-        own(def.span.file) && !derived && def.body.is_some() && !def.name.contains(['<', '$']) && !def.name.contains("__")
+        own(def.span.file)
+            && !derived
+            && def.body.is_some()
+            && !def.name.contains(['<', '$'])
+            && !def.name.contains("__")
     };
     let marks = crate::marks::Marks::of(pass, asked);
     let class = |a: AdtId| hir.adts[a.0 as usize].name.as_str();

@@ -36,7 +36,13 @@ const NEVER_ENDS: Int = 1 << 60
 // - `again`: whether tests may run again in a new process: not after a
 //   failure with `--fail-fast`.
 // - `each`: gets each line as it comes, without its line end.
-internal class TestRun(limits: List<Int>, grace: Int, direct: Bool, again: Bool, each: (String) -> Unit) {
+internal class TestRun(
+    limits: List<Int>,
+    grace: Int,
+    direct: Bool,
+    again: Bool,
+    each: (String) -> Unit,
+) {
     internal let stdout: StringBuilder = StringBuilder()
     // How the last process ended; null when it was ended from here.
     internal var status: Int? = null
@@ -51,7 +57,10 @@ internal class TestRun(limits: List<Int>, grace: Int, direct: Bool, again: Bool,
 
     // Runs `toRun` in as many processes as it takes. `start` starts one,
     // told its number from 0 and the tests to leave out.
-    internal fun run(toRun: List<Int>, start: (Int, String) -> Result<os.Process, String>): Result<Unit, String> {
+    internal fun run(
+        toRun: List<Int>,
+        start: (Int, String) -> Result<os.Process, String>,
+    ): Result<Unit, String> {
         while true {
             let before = done.count
             status = once(start(turns, done.toList().sorted().map({ k -> "$k" }).join(" "))?)?
@@ -68,7 +77,9 @@ internal class TestRun(limits: List<Int>, grace: Int, direct: Bool, again: Bool,
                 return Ok(Unit)
             }
             let tests = if left == 1 then "test is" else "tests are"
-            printError("a test did not stop, so its process was ended; $left $tests left for a new one")
+            printError(
+                "a test did not stop, so its process was ended; $left $tests left for a new one",
+            )
         }
         return Ok(Unit)
     }
@@ -95,7 +106,9 @@ internal class TestRun(limits: List<Int>, grace: Int, direct: Bool, again: Bool,
             var wait = left(now)
             if wait <= 0 {
                 if end < 0 {
-                    end = now + (if direct and program.signal(SIGQUIT).ok() != null then STACKS else 0)
+                    end = now + (
+                        if direct and program.signal(SIGQUIT).ok() != null then STACKS else 0
+                    )
                 }
                 wait = end - now
                 if wait <= 0 {
@@ -215,7 +228,8 @@ internal class TestRun(limits: List<Int>, grace: Int, direct: Bool, again: Bool,
             if ran < limit(k) {
                 continue
             }
-            let why = if ran >= limit(k) + grace then "it did not stop in the ${grace / 1000000} ms it had for that, so its process was ended" else "it was still stopping when its process was ended for another test"
+            let why =
+                if ran >= limit(k) + grace then "it did not stop in the ${grace / 1000000} ms it had for that, so its process was ended" else "it was still stopping when its process was ended for another test"
             line("${MARK}fail $k ${ran / 1000000}\n")
             line("timed out after ${limit(k) / 1000000} ms: $why\n")
             line("${MARK}end\n")

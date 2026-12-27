@@ -36,7 +36,7 @@ ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ Header ]
 TraitDecl     = "trait" Ident [ TypeParams ] [ Header ] [ Parents ] [ Where ] [ Body ] ;
 EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Member } "}" ;
 ExtendDecl    = "extend" [ TypeParams ] Type [ Parents ] [ Where ] Body ;
-TypeAlias     = "type" Ident [ TypeParams ] "=" Type ;
+TypeAlias     = "type" Ident [ TypeParams ] "=" Type [ "where" Expr ] ;   (* 32.2; `it` names the value *)
 AnnotationDecl= "annotation" Ident [ Header ] [ "on" Ident { "," Ident } ] [ Body ] ;
 FactDecl      = "fact" Ident [ Header ] "on" Type ;          (* 13.6; `fact` is a soft keyword *)
 
@@ -63,7 +63,8 @@ InitBlock     = "init" Block ;
 ```ebnf
 FunDecl       = { FunModifier } "fun" [ Type "." ] Ident [ TypeParams ]
                 "(" [ Param { "," Param } [ "," ] ] ")" [ ":" Type ] [ Where ]
-                [ "=" Expr | Block ] ;
+                { Contract } [ "=" Expr | Block ] ;
+Contract      = ( "requires" | "ensures" ) Expr ;            (* 32.6; a design, not built *)
 FunModifier   = "static" | "open" | "override" | "mut" | "unsafe" | "comptime" ;
 Param         = { Annotation } Ident ":" [ "inout" | "lazy" ] Type [ "..." ] [ "=" Expr ] ;
 
@@ -182,7 +183,7 @@ ListPattern   = Pattern | "..." [ Ident ] ;
 
 | Situation | Rule |
 |---|---|
-| `{` after an expression | A trailing lambda when it is on the same line, except in the head of `if`, `while`, `for` and `match`, where it starts the body |
+| `{` after an expression | A trailing lambda when it is on the same line, except in the head of `if`, `while`, `for` and `match` and in a `requires` or `ensures` clause, where it starts the body |
 | `{ ... }` without `->` | A lambda where a function type is expected (an argument, a trailing lambda, a typed binding, a `return`); a block evaluated on the spot elsewhere. `{ -> body }` is always a lambda ([3.6](03-bindings-and-functions.md#36-lambdas)) |
 | `(`, `[` or `?` at the start of a line | Begins a new statement: a call, an index and postfix `?` stay on the line of their operand |
 | `<` after an identifier | Type arguments if the matching `>` is followed by `(`, `.`, `{`, `)` or `,`; otherwise a comparison. So `pipe(json.decodeEach<Event>)` passes a generic function with its type argument |

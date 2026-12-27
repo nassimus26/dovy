@@ -38,6 +38,7 @@ mod process;
 mod profile;
 mod record;
 mod sampler;
+mod seal;
 mod search;
 mod stats;
 mod sys;

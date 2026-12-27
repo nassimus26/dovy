@@ -163,7 +163,7 @@ ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ Header ]
 TraitDecl     = "trait" Ident [ TypeParams ] [ Header ] [ Parents ] [ Where ] [ Body ] ;
 EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Member } "}" ;
 ExtendDecl    = "extend" [ TypeParams ] Type [ Parents ] [ Where ] Body ;
-TypeAlias     = "type" Ident [ TypeParams ] "=" Type ;
+TypeAlias     = "type" Ident [ TypeParams ] "=" Type [ "where" Expr ] ;   (* 32.2; `it` names the value *)
 AnnotationDecl= "annotation" Ident [ Header ] [ "on" Ident { "," Ident } ] [ Body ] ;
 FactDecl      = "fact" Ident [ Header ] "on" Type ;          (* 13.6; `fact` is a soft keyword *)
 
@@ -186,7 +186,8 @@ InitBlock     = "init" Block ;</code></pre></div>
 <h2 id="223-functions">22.3 Functions</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">FunDecl       = { FunModifier } "fun" [ Type "." ] Ident [ TypeParams ]
                 "(" [ Param { "," Param } [ "," ] ] ")" [ ":" Type ] [ Where ]
-                [ "=" Expr | Block ] ;
+                { Contract } [ "=" Expr | Block ] ;
+Contract      = ( "requires" | "ensures" ) Expr ;            (* 32.6; a design, not built *)
 FunModifier   = "static" | "open" | "override" | "mut" | "unsafe" | "comptime" ;
 Param         = { Annotation } Ident ":" [ "inout" | "lazy" ] Type [ "..." ] [ "=" Expr ] ;
 
@@ -294,7 +295,7 @@ ListPattern   = Pattern | "..." [ Ident ] ;</code></pre></div>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Situation</th><th>Rule</th></tr>
-<tr><td><code>{</code> after an expression</td><td>A trailing lambda when it is on the same line, except in the head of <code>if</code>, <code>while</code>, <code>for</code> and <code>match</code>, where it starts the body</td></tr>
+<tr><td><code>{</code> after an expression</td><td>A trailing lambda when it is on the same line, except in the head of <code>if</code>, <code>while</code>, <code>for</code> and <code>match</code> and in a <code>requires</code> or <code>ensures</code> clause, where it starts the body</td></tr>
 <tr><td><code>{ ... }</code> without <code>-&gt;</code></td><td>A lambda where a function type is expected (an argument, a trailing lambda, a typed binding, a <code>return</code>); a block evaluated on the spot elsewhere. <code>{ -&gt; body }</code> is always a lambda (<a href="03-bindings-and-functions.html#36-lambdas">3.6</a>)</td></tr>
 <tr><td><code>(</code>, <code>[</code> or <code>?</code> at the start of a line</td><td>Begins a new statement: a call, an index and postfix <code>?</code> stay on the line of their operand</td></tr>
 <tr><td><code>&lt;</code> after an identifier</td><td>Type arguments if the matching <code>&gt;</code> is followed by <code>(</code>, <code>.</code>, <code>{</code>, <code>)</code> or <code>,</code>; otherwise a comparison. So <code>pipe(json.decodeEach&lt;Event&gt;)</code> passes a generic function with its type argument</td></tr>

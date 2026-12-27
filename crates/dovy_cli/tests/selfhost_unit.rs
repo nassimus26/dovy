@@ -2055,7 +2055,8 @@ fn dovyc_compares_versions_as_dovy_does() {
     // A package in a directory of its repository.
     let pkg = base.join("repo/shop");
     let git = |args: &[&str]| {
-        let who = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"];
+        let who =
+            ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"];
         let out = Command::new("git").current_dir(base.join("repo")).args(who).args(args).output().expect("runs git");
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).to_string()
@@ -2130,7 +2131,10 @@ extend List<Int> {
     assert_eq!(unknown, (Some(1), "error: the repository has no tag `v9`; `git tag` lists those it has\n".to_string()));
 
     let v2 = v1
-        .replace("        total += n\n    }\n", "        total += n\n    }\n\n    pub fun move(s: Stock) {\n        if s.take(1) { total += 1 }\n    }\n")
+        .replace(
+            "        total += n\n    }\n",
+            "        total += n\n    }\n\n    pub fun move(s: Stock) {\n        if s.take(1) { total += 1 }\n    }\n",
+        )
         .replace("@NoSuspend\n", "@NoFail\n")
         .replace("n * 2\n\n", "2\n\n")
         .replace("Bool = stock.take(n)", "Bool {\n    sleep(1ms)\n    return stock.take(n)\n}")

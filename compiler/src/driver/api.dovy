@@ -14,7 +14,12 @@ import syntax.{parse, Kind, Tree}
 // A public declaration: its signature, whether it is a trait's function
 // with no body, which an implementation must have, its file, relative to
 // `src/`, and where its name starts in it.
-internal value Decl(internal signature: String, internal required: Bool, internal file: String, internal start: Int)
+internal value Decl(
+    internal signature: String,
+    internal required: Bool,
+    internal file: String,
+    internal start: Int,
+)
 
 // Each public declaration, by its path (`json/Parser.parse`): several for
 // overloads, in the order of the paths.

@@ -127,6 +127,10 @@ enum Command {
         /// this size: bytes, or a number followed by K, M or G.
         #[arg(long, value_name = "SIZE", requires = "record")]
         record_limit: Option<String>,
+        /// Encrypt the recording with the key in FILE, which is made with
+        /// a new key when there is none. `dovy replay` takes the same.
+        #[arg(long, value_name = "FILE", requires = "record")]
+        record_key: Option<PathBuf>,
         #[arg(last = true)]
         args: Vec<String>,
     },
@@ -141,6 +145,10 @@ enum Command {
         /// there with a breakpoint on `dovy_replay_reached`.
         #[arg(long, value_name = "N")]
         until: Option<u64>,
+        /// The key of an encrypted recording, as `dovy run --record` was
+        /// given it.
+        #[arg(long, value_name = "FILE")]
+        record_key: Option<PathBuf>,
         #[command(flatten)]
         build: BuildArgs,
     },
@@ -753,9 +761,9 @@ fn command(cli: Cli) -> ExitCode {
             Err("`--record` records one run: it does not go with `--watch`".to_string().into())
         }
         Command::Run { build: args, watch: true, args: program_args, .. } => watchrun::run(&args, &program_args),
-        Command::Run { build: args, args: program_args, record: Some(file), record_limit, .. } => {
+        Command::Run { build: args, args: program_args, record: Some(file), record_limit, record_key, .. } => {
             KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
-            let code = replay::record(args, &file, record_limit.as_deref(), &program_args);
+            let code = replay::record(args, &file, record_limit.as_deref(), record_key.as_deref(), &program_args);
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
@@ -765,16 +773,18 @@ fn command(cli: Cli) -> ExitCode {
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
-        Command::Replay { file, until, build: args } => {
+        Command::Replay { file, until, record_key, build: args } => {
             KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
-            let code = replay::replay(&file, args, until);
+            let code = replay::replay(&file, args, until, record_key.as_deref());
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
         Command::Check { path, compatibility: Some(tag), .. } => done(compat::check(path.as_deref(), &tag)),
         Command::Check { path, summaries: true, .. } => summaries(path.as_deref()),
-        Command::Check { path, group, package, jobs, member, watch, effects, costs, deep, python_types, json, .. } => {
+        Command::Check {
+            path, group, package, jobs, member, watch, effects, costs, deep, python_types, json, ..
+        } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
             check(
                 path.as_deref(),

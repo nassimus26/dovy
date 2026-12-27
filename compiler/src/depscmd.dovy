@@ -155,7 +155,7 @@ internal fun pythonCommand(args: List<String>): Int {
     let offline = args.count > 1 and args[1] == "--offline"
     return match runProjectPython(".", args.drop(if offline then 2 else 1), offline) {
         Ok(status) -> status
-        Err(e) -> {
+        Err(e)     -> {
             printError("error: $e")
             1
         }
@@ -229,7 +229,7 @@ internal fun dependencyCommand(args: List<String>): Int {
                 }
                 return 0
             }
-            Err(e) -> {
+            Err(e)   -> {
                 printError("error: $e")
                 return 1
             }
@@ -373,7 +373,7 @@ internal fun publishCommand(args: List<String>): Int {
                 let _ = fs.stdout().write(said)
                 return 0
             }
-            Err(e) -> {
+            Err(e)   -> {
                 printError("error: $e")
                 return 1
             }
