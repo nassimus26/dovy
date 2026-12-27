@@ -729,6 +729,25 @@ mod tests {
         // A subclass of `Base` may add a `var` field back to `Held`.
         assert_eq!(cyclic("Held"), Some(true));
     }
+
+    /// A closure is on a cycle only through a `var`, or through a value that
+    /// can hold a function.
+    #[test]
+    fn closures_that_hold_no_function_are_acyclic() {
+        let source = |held: &str, field: &str| {
+            format!(
+                "class Box(pub var kept: {held})\nfun use(f: () -> Int): Int = f()\n@NoInline\n\
+                 fun later(b: Box): () -> Int = {{ if b.kept == null {{ 1 }} else {{ 2 }} }}\n\
+                 fun main() {{\n    let b = Box({field})\n    let f = later(b)\n    print(use(f))\n}}\n"
+            )
+        };
+        let cyclic = |text: &str| {
+            let program = program(text);
+            program.type_infos.iter().filter(|t| t.name == "cell" || t.name == "closure").any(|t| t.cyclic)
+        };
+        assert!(!cyclic(&source("Box?", "null")));
+        assert!(cyclic(&source("(() -> Int)?", "null")));
+    }
     const SAXPY: &str = "fun saxpy(a: Float, xs: List<Float>, ys: inout List<Float>) {\n    for i in 0..<xs.count {\n        ys[i] = a * xs[i] + ys[i]\n    }\n}\n\
         fun total(xs: List<Int>): Int {\n    var t = 0\n    for x in xs {\n        t = t ^ x\n    }\n    return t\n}\n\
         fun spin(n: Int): Int {\n    var i = 0\n    while i < n {\n        i += 1\n    }\n    return i\n}\n\

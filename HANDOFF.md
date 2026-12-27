@@ -5439,10 +5439,16 @@ without them they are skipped, unless `DOVY_BOARD_REQUIRED` is set. Neither
 ci.yml nor release.yml carries the target: run the tests with a probe on
 linux-x64 after a change there. Fibers switch in `dovy_board_switch`, called
 by `others`, the scheduler. `std/board` has registers and interrupt lines
-(`dovy_board_line`, the one handler). A blinking light takes 13 KB (the test
-`a_small_program_stays_small`); the target is 4 KB. What is left in it:
-`rc::release`, `memmove`, `memcpy`, 64-bit division, the scheduler. The
-profile, the chip and the stacks come from `dovy.toml` (`board::of`, `Board` in
+(`dovy_board_line`, the one handler). `tests/board/serial.dovy`, with tasks, the clock and a
+serial log, takes 15.8 KB, under the 16 KB of the target, and a blinking light
+8.6 KB (the test `a_small_program_stays_small` holds both, with 182 bytes to
+spare for the first). What a release does for size, all in the Rust compiler:
+`small` in the LLVM backend (`minsize`, counting by calls, `dovy.trap`,
+registers as plain loads and stores), `opt::entry_polls`, no lambda inlined by
+force, `dovy_runtime_web`'s `memory.rs` (functions with C's names call `copy`
+and `fill`, never each other: LLVM would make them call themselves), and the
+interrupt table in sixteens, as many as the chip's `lines`. `nm --size-sort`
+of the program shows what is left. The profile, the chip and the stacks come from `dovy.toml` (`board::of`, `Board` in
 the manifest), and so does the heap's size. What only a system has is refused
 in `chip_lacks` (`main.rs`), from `reach::of_a_system`. An
 `@Interrupt(n)` function is exported as `dovy_board_irq_n`, which replaces the
@@ -5450,8 +5456,7 @@ weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
 `compiler/src/driver/svd.dovy`, which write the same text (`tests/svd.rs`, and
 `dovyc_binds_a_chip_as_dovy_does`). `runtime = "freestanding"`
 (`facts::bare_main`, `dovy_board_bare`, the `__wrap_` functions of
-`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 2.2 KB,
-1 KB of it the vector table. `cortex.rs` and `riscv.rs` hold what depends on
+`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 1.3 KB. `cortex.rs` and `riscv.rs` hold what depends on
 the processor, and `cfg(cortex)` of `dovy_runtime_web/build.rs` tells the
 Cortex-M apart. `dovy run` and `dovy test`
 start a chip's program with `board::runner`; `probe-rs` was never tried. Next:
