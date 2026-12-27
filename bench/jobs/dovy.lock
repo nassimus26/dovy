@@ -25,5 +25,9 @@ name     = "jobs"
 source   = "path+../../packages/jobs"
 
 [[package]]
+name     = "migrate"
+source   = "path+../../db-drivers/migrate"
+
+[[package]]
 name     = "postgres"
 source   = "path+../../db-drivers/postgres"

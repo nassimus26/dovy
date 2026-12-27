@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A path as a value of its own (chapter 17.2): taken apart and put
+// together by its text alone, without asking the system. The functions of
+// `fs` take `path.text`. A setting (24.3) or a JSON field of this type is
+// the path's text.
+
+/// The path of a file or directory: `Path("/srv") / "shop" / "app.toml"`.
+/// Its parts are separated by `/`, on every system.
+@EncodedAs(String)
+pub value Path(pub text: String) : Div<String, Path> {
+    /// The path written in `text`, as it is; null when it is empty or holds
+    /// a character no path can (`\u{0}`).
+    pub static fun parse(text: String): Path? =
+        if text == "" or text.contains("\u{0}") { null } else { Path(text) }
+
+    /// `path / "name"`: what `part` names inside this directory. A `part`
+    /// that starts at the root replaces it.
+    fun div(part: String): Path = if part.startsWith("/") { Path(part) } else { Path(join(text, part)) }
+
+    /// Whether it starts at the root, rather than where the program runs.
+    pub get isAbsolute: Bool = text.startsWith("/")
+
+    /// Its names, without the separators nor the `.` that stand for
+    /// nothing: `["srv", "shop"]` for `/srv//shop/.`.
+    pub get parts: List<String> = text.split("/").filter { it != "" and it != "." }
+
+    /// The last of its names, `app.toml` for `/srv/shop/app.toml`; empty
+    /// for the root.
+    pub get name: String = parts.last ?? ""
+
+    /// The path without its last name, or null when it has no more than one
+    /// and does not start at the root.
+    pub get parent: Path? {
+        let all = parts
+        if all.count == 0 or (all.count == 1 and not isAbsolute) {
+            return null
+        }
+        return Path((if isAbsolute { "/" } else { "" }) + all.take(all.count - 1).join("/"))
+    }
+
+    /// What follows the last dot of the name, without it: `gz` for
+    /// `a.tar.gz`; empty for `README` and for `.profile`.
+    pub get extension: String {
+        let pieces = name.split(".")
+        return if pieces.count < 2 or (pieces.count == 2 and pieces[0] == "") { "" } else { pieces[pieces.count - 1] }
+    }
+
+    /// The name without its extension: `a.tar` for `a.tar.gz`.
+    pub get stem: String = if extension == "" { name } else { name.dropLast(extension.count + 1) }
+
+    /// The same path with `.` and `..` worked out where the text alone
+    /// says how: `/srv/a/../b` is `/srv/b`. A link in the path may lead
+    /// elsewhere.
+    pub fun normalized(): Path {
+        var out: List<String> = []
+        for p in parts {
+            if p == ".." and out.count > 0 and out[out.count - 1] != ".." {
+                out.removeLast()
+            } else if p != ".." or not isAbsolute {
+                out.add(p)
+            }
+        }
+        let inner = out.join("/")
+        return Path(if isAbsolute { "/$inner" } else if inner == "" { "." } else { inner })
+    }
+
+    /// Its text.
+    pub fun show(): String = text
+}

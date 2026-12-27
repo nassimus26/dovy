@@ -86,6 +86,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("fs", "fs/fs.dovy"),
     StdFile("fs", "fs/assertions.dovy"),
     StdFile("fs", "fs/disk.dovy"),
+    StdFile("fs", "fs/path.dovy"),
     StdFile("http", "http/client.dovy"),
     StdFile("http", "http/proxy.dovy"),
     StdFile("http", "http/events.dovy"),

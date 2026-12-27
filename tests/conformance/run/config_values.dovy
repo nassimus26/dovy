@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Settings read from their text (chapter 24.3, Values): a size in bytes, a
-// date, an instant, a URL and a type of the program's own that is
+// date, an instant, a URL, a path, a regular expression and a type of the program's own that is
 // `@EncodedAs(String)`, from a file, a variable and an option; a bare
 // number where the text is one; a text that is not one, with its source.
 
 import config
 import config.{Sources}
 import fs
+import fs.{Path}
 import http.{Url}
 import memory.{ByteSize}
 import time.{Date, Instant}
@@ -38,6 +39,8 @@ value Store(
     pub peers: List<Endpoint> = [],
     pub primary: Endpoint = Endpoint("localhost", 5432),
     pub idle: Duration = 5min,
+    pub logs: Path = Path("/var/log/shop"),
+    pub skip: Regex? = null,
 )
 
 fun main() {
@@ -53,7 +56,7 @@ fun main() {
     print(config.load<Store>(Sources(dir = dir, env = [:], args = [])))
     let _ = fs.writeText(
         "$dir/app.toml",
-        "max-body = \"10MiB\"\ncache = 4096\nsince = \"2026-12-09\"\nopened = \"2026-12-09T10:15:30Z\"\nhome = \"https://dovy.cc/docs?x=1\"\npeers = [\"a:1\", \"b:2\"]\nprimary = \"db:5433\"\nidle = 250\n",
+        "max-body = \"10MiB\"\ncache = 4096\nsince = \"2026-12-09\"\nopened = \"2026-12-09T10:15:30Z\"\nhome = \"https://dovy.cc/docs?x=1\"\npeers = [\"a:1\", \"b:2\"]\nprimary = \"db:5433\"\nidle = 250\nlogs = \"logs/today\"\nskip = \"^/health(/.*)?$\"\n",
     )
     let file = Sources(dir = dir, env = [:], args = [])
     print(config.load<Store>(file))
@@ -69,6 +72,12 @@ fun main() {
     print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--opened", "yesterday"])))
     print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--home", "ftp://files"])))
     print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--primary", "db"])))
+    match config.load<Store>(Sources(dir = dir, env = [:], args = ["--logs=/data/logs", "--skip", "^/v\\d+/"])) {
+        Ok(s)  -> print("${s.logs / "app.log"} ${s.skip?.matches("/v2/items")} ${s.skip?.matches("/items")}")
+        Err(e) -> print(e)
+    }
+    print(config.load<Store>(Sources(dir = dir, env = ["SHOP_LOGS": ""], args = [])))
+    print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--skip", "(a"])))
     let _ = fs.remove("$dir/app.toml")
     let _ = fs.removeDir(dir)
 }

@@ -101,6 +101,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("fs", "fs/fs.dovy", include_str!("../../../std/fs/fs.dovy")),
     ("fs", "fs/assertions.dovy", include_str!("../../../std/fs/assertions.dovy")),
     ("fs", "fs/disk.dovy", include_str!("../../../std/fs/disk.dovy")),
+    ("fs", "fs/path.dovy", include_str!("../../../std/fs/path.dovy")),
     ("http", "http/client.dovy", include_str!("../../../std/http/client.dovy")),
     ("http", "http/proxy.dovy", include_str!("../../../std/http/proxy.dovy")),
     ("http", "http/events.dovy", include_str!("../../../std/http/events.dovy")),

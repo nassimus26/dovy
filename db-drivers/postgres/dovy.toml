@@ -12,3 +12,6 @@ description = "PostgreSQL driver for std/sql, also used for Dovy-DB"
 keywords = ["database", "postgres", "sql", "driver"]
 license = "MIT OR Apache-2.0"
 
+# `datasource.migrate` applies the pending migrations.
+[dependencies]
+migrate = { path = "../migrate" }
