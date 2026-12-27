@@ -8,7 +8,7 @@
 // waits or not.
 
 import sql
-import sql.{Migration, DbError, DbErrorKind, Driver, Exec, MemoryDriver, Rows, SqlValue}
+import sql.{DbError, DbErrorKind, Driver, Exec, MemoryDriver, Rows, SqlValue}
 import resilience.{Retry}
 import time.{Instant}
 

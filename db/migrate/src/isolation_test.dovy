@@ -7,7 +7,6 @@
 
 import fs
 import sql
-import sql.{DbError, DbErrorKind}
 import dovydb
 
 // Two doctors, both on call; one may leave while the other stays.
@@ -50,11 +49,6 @@ class Rota(db: sql.Database) {
     pub fun joins(): Result<Unit> = serializable(1) { }
 }
 
-fun need<T, E: Error>(r: Result<T, E>): T = match r {
-    Ok(v) -> v
-    Err(e) -> fail(e.message)
-}
-
 // Two sessions of one database.
 fun two(name: String): (sql.Database, sql.Database) {
     let base = ".dovy-build/dovydb-isolation-$name-${__wallNanos()}"
@@ -77,7 +71,7 @@ test "a write skew commits at repeatable read and is refused at serializable" {
     let r = Rota(a).serializable(1) { need(Rota(b).serializable(2) { }) }
     match r {
         Ok(_) -> fail("the write skew was committed")
-        Err(e) -> assert e.isTransient, e.message
+        Err(e) -> { assert e.isTransient, e.message }
     }
     assert onCall(a) == 1
 }
@@ -99,7 +93,7 @@ test "a level the database lacks, or the open transaction has not, is an error" 
     assert not a.inTransaction
     match Rota(a).joins() {
         Ok(_) -> fail("joined a transaction at a weaker level")
-        Err(e) -> assert e.message.contains("needs `Serializable`"), e.message
+        Err(e) -> { assert e.message.contains("needs `Serializable`"), e.message }
     }
     assert onCall(a) == 2
 }

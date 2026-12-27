@@ -11,7 +11,7 @@ import net.{TcpListener, TcpStream}
 import postgres
 import postgres.{Config, Pool, TlsMode}
 import sql
-import sql.{DbError, DbErrorKind, SqlValue}
+import sql.{DbError, DbErrorKind}
 
 class Peer(stream: TcpStream) {
     var buffer = Bytes.empty()
