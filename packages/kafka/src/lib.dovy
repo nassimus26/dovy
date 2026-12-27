@@ -49,6 +49,9 @@ unsafe fun rd_kafka_destroy(rk: Ptr<Unit>?)
 unsafe fun rd_kafka_flush(rk: Ptr<Unit>?, timeout: c.Int): c.Int
 
 @Foreign
+unsafe fun rd_kafka_outq_len(rk: Ptr<Unit>?): c.Int
+
+@Foreign
 unsafe fun rd_kafka_topic_new(rk: Ptr<Unit>?, name: c.Str, conf: Ptr<Unit>?): Ptr<Unit>?
 
 @Foreign
@@ -537,7 +540,7 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
             return Err(KafkaError(-145, "_NOT_CONFIGURED", "transactions need the setting `transactional.id`"))
         }
         let h = handle
-        let e = resumed(timeout) { unsafe { rd_kafka_init_transactions(h, 1) } }
+        let e = ended(timeout) { ms -> unsafe { rd_kafka_init_transactions(h, ms) } }
         if e != null {
             return Err(e)
         }
@@ -558,40 +561,44 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
         let outcome = catchFailure { body() }
         match outcome {
             Ok(Ok(value)) -> {
-                let e = resumed(timeout) { unsafe { rd_kafka_commit_transaction(h, 1) } }
+                let e = ended(timeout) { ms -> unsafe { rd_kafka_commit_transaction(h, ms) } }
                 if e != null {
                     if e.abortable {
-                        resumed(timeout) { unsafe { rd_kafka_abort_transaction(h, 1) } }
+                        ended(timeout) { ms -> unsafe { rd_kafka_abort_transaction(h, ms) } }
                     }
                     return Err(e)
                 }
                 return Ok(value)
             }
             Ok(Err(e)) -> {
-                resumed(timeout) { unsafe { rd_kafka_abort_transaction(h, 1) } }
+                ended(timeout) { ms -> unsafe { rd_kafka_abort_transaction(h, ms) } }
                 return Err(e)
             }
             Err(f) -> {
-                resumed(timeout) { unsafe { rd_kafka_abort_transaction(h, 1) } }
+                ended(timeout) { ms -> unsafe { rd_kafka_abort_transaction(h, ms) } }
                 fail(f.message)
             }
         }
     }
 
-    // A transactional call of librdkafka, without holding the thread for
-    // its whole wait: made with a 1 ms timeout and resumed, as librdkafka
-    // allows, the fiber sleeping between tries, until it ends or `timeout`
-    // passes. Its error, or null.
-    fun resumed(timeout: Duration, call: () -> Ptr<Unit>?): KafkaError? {
+    // A transactional call of librdkafka, made once with all the time it
+    // has: its error, or null. Made in short steps and resumed, a commit
+    // whose first step runs out of time is forgotten while the cluster
+    // still answers it, and librdkafka takes that answer for an abort and
+    // stops the program. The call holds its thread until the cluster
+    // answers, and other fibers go on elsewhere (11.11). The reports still
+    // to come are read before it: librdkafka waits for that.
+    fun ended(timeout: Duration, call: (c.Int) -> Ptr<Unit>?): KafkaError? {
         let started = __monotonicNanos()
-        while true {
-            let e = takeError(call()) ?? return null
-            if e.code != ERR_TIMED_OUT or not e.retriable or __monotonicNanos() - started >= timeout.nanos {
-                return e
+        while unsafe { Int(rd_kafka_outq_len(handle)) } > 0 {
+            let left = timeout.nanos - (__monotonicNanos() - started)
+            if left <= 0 {
+                break
             }
-            sleep(5ms)
+            drain(nextEvent(queue, Duration(left)) ?? break)
         }
-        return null
+        let left = timeout.millis - (__monotonicNanos() - started) / 1000000
+        return takeError(call(i32(max(left, 1000))))
     }
 
     // Deliver what is waiting, for up to 10 seconds, and close.

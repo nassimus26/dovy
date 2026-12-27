@@ -214,7 +214,7 @@ enum Why {
 
 /// Where a function value comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum From {
+pub(crate) enum From {
     Func(FuncId),
     /// This parameter of this function, by its place among them.
     Param(FuncId, usize),
@@ -225,7 +225,7 @@ enum From {
     Any,
 }
 
-type Froms = BTreeSet<From>;
+pub(crate) type Froms = BTreeSet<From>;
 
 /// The function values a function may call that are given to it: the
 /// parameters, its own or those of the function whose lambda it is, each
@@ -518,7 +518,7 @@ fn source(f: &crate::Function, me: FuncId, p: &Place, effect: Effect) -> Result<
 }
 
 /// One thing a function does that may have the effect.
-enum Step {
+pub(crate) enum Step {
     /// Calls this function, giving it what each argument holds.
     Call(FuncId, Vec<Froms>),
     /// Calls a function value, of the type with this number.
@@ -545,7 +545,7 @@ fn solve(
 }
 
 /// What each function does, in the order it is written, each with where.
-type Steps = Vec<Vec<(Step, Loc)>>;
+pub(crate) type Steps = Vec<Vec<(Step, Loc)>>;
 
 /// The steps of every function, and what each does by itself.
 fn read(
@@ -627,7 +627,10 @@ fn read(
                 match &s.kind {
                     Stmt::Call { callee, args, .. } => match callee {
                         // What a marked function does is its own affair.
-                        Callee::Func(g) if program.functions[g.0 as usize].marks.held(effect).is_some() => {}
+                        // It may take a lock all the same.
+                        Callee::Func(g)
+                            if effect != Effect::Park
+                                && program.functions[g.0 as usize].marks.held(effect).is_some() => {}
                         Callee::Func(g) => mine.push((Step::Call(*g, given(args)), s.loc)),
                         // A cleanup on the way of a failure raises it again:
                         // what failed is counted already.
@@ -659,7 +662,13 @@ fn read(
                                 here = Some(if effect == Effect::Park { what } else { format!("{what} ({})", at()) });
                             }
                         }
-                        Callee::Indirect(p) if f.marks.free(p, effect) => {}
+                        Callee::Indirect(p)
+                            if f.marks.free(p, effect)
+                                && !(effect == Effect::Park
+                                    && matches!(
+                                        f.marks.at(p).next().map(|k| &k.what),
+                                        Some(What::Trait(_) | What::Class(_))
+                                    )) => {}
                         Callee::Indirect(p) => match f.marks.at(p).next().map(|k| &k.what) {
                             Some(What::Trait(_) | What::Class(_)) => {
                                 let what = f.marks.at(p).next().map(|k| &k.what);
@@ -1200,6 +1209,9 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found) -> Vec<Breach> {
             // A lambda given to what holds a lock runs under it.
             let Step::Call(g, args) = s else { return None };
             let to = &program.functions[g.0 as usize];
+            if to.marks.no_suspend.is_some() {
+                return None;
+            }
             let who = match &to.marks.lock {
                 Some(l) if !l.parks => {
                     format!("`{}` holds the lock of `{}` while it runs this lambda,", to.name, l.class)
@@ -1227,6 +1239,7 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found) -> Vec<Breach> {
         }
         out.push(Breach { func: me, effect: Effect::Park, message: what, help, at: Some(at) });
     }
+    out.extend(crate::lockorder::cycles(program, &steps, &lambdas));
     out
 }
 

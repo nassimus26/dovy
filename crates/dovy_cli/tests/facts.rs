@@ -26,6 +26,23 @@ fn a_named_fact_is_listed_with_who_gives_it() {
     listed("given", &[&[], &["again"]]);
 }
 
+/// `dovy audit` lists the facts trusted, and who gives each (13.6).
+#[test]
+fn an_audit_lists_the_facts_trusted() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["audit", "given.dovy"]).current_dir(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Paid, given.dovy:11\n  given by the root package:\n    pay, `@Gives`, given.dovy:15\n    \
+         large, `@Gives`, given.dovy:18\n\
+         Above, given.dovy:12\n  given by the root package:\n    large, `@Gives`, given.dovy:18\n\
+         2 named facts trusted, given by 2 functions\n\
+         not looked at: known vulnerabilities, `unsafe` and foreign code\n"
+    );
+}
+
 /// What `--facts` says of `name`.dovy, with each of `all` after it.
 fn listed(name: &str, all: &[&[&str]]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");

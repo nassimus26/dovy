@@ -581,7 +581,7 @@ extend BodyCk {
             need = need.map { f -> if program.namedFacts[f.fact].pkg != pkg then f else null }
         }
         let vouched = program.vouched[func] ?? []
-        need = need.map { f -> if vouched.contains(f.fact) then null else f }
+        need = need.map { f -> if vouched.any({ v -> v.0 == f.fact }) then null else f }
         if body.root >= 0 {
             self.holdGiven(body.root, need)
         }

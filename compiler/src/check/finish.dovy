@@ -58,6 +58,7 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
         found = locks.errors
         if found.count == 0 {
             locks.markPureStages()
+            ck.program.locksFound = locks.locksFound()
         }
     }
     // Copies of buffers that `@NoCopy` refuses (chapter 33.1).

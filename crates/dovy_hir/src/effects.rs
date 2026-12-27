@@ -420,11 +420,53 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
             });
         }
     }
-    Parking { facts: pass.facts, any: pass.any.into_keys().collect(), wide: std::cell::OnceCell::new() }
+    let locks = locks_found(&pass, &edges);
+    Parking { facts: pass.facts, any: pass.any.into_keys().collect(), wide: std::cell::OnceCell::new(), locks }
+}
+
+/// The lock-order graph of the calls that are written, for the proof on the
+/// lowered program, which adds those that are not. A class is its number.
+/// Those of the prelude, which never run a program's code under their
+/// locks, are left out.
+#[derive(Debug, Clone, Default)]
+pub struct Locks {
+    /// The classes whose objects have a lock.
+    pub names: BTreeMap<u32, String>,
+    /// The locks each function may take, with how: `f → g → A.m`.
+    pub takes: BTreeMap<u32, Vec<(u32, String)>>,
+    /// While the first is held the second is taken, and where that is said.
+    pub edges: BTreeMap<(u32, u32), String>,
+}
+
+fn locks_found(pass: &Pass, edges: &[Edge]) -> Locks {
+    let hir = pass.hir;
+    let mut out = Locks::default();
+    for (i, a) in hir.adts.iter().enumerate() {
+        if locks(hir, AdtId(i as u32)) && hir.funcs[a.ctor.0 as usize].span.file != hir.prelude_file {
+            out.names.insert(i as u32, a.name.clone());
+        }
+    }
+    // One class alone is in no order.
+    if out.names.len() < 2 {
+        return out;
+    }
+    for (n, t) in &pass.takes {
+        let Node::Func(f) = n else { continue };
+        let mine: Vec<(u32, String)> =
+            t.keys().filter(|a| out.names.contains_key(&a.0)).map(|a| (a.0, pass.take_path(*n, *a))).collect();
+        if !mine.is_empty() {
+            out.takes.insert(f.0, mine);
+        }
+    }
+    for e in edges.iter().filter(|e| [e.from, e.to].iter().all(|a| out.names.contains_key(&a.0))) {
+        out.edges.entry((e.from.0, e.to.0)).or_insert_with(|| e.text.clone());
+    }
+    out
 }
 
 /// The call graph's parking facts, after the pass.
 pub(crate) struct Parking {
+    pub(crate) locks: Locks,
     facts: BTreeMap<Node, Facts>,
     any: std::collections::HashSet<Node>,
     /// `any`, where a call on a type parameter may reach every type's
