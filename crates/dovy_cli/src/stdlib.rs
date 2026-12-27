@@ -191,6 +191,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("metrics", "metrics/formats.dovy", include_str!("../../../std/metrics/formats.dovy")),
     ("metrics.push", "metrics/push/push.dovy", include_str!("../../../std/metrics/push/push.dovy")),
     ("otel", "otel/otel.dovy", include_str!("../../../std/otel/otel.dovy")),
+    ("otel", "otel/profiles.dovy", include_str!("../../../std/otel/profiles.dovy")),
     ("trace", "trace/trace.dovy", include_str!("../../../std/trace/trace.dovy")),
     ("data", "data/data.dovy", include_str!("../../../std/data/data.dovy")),
     ("ml", "ml/ml.dovy", include_str!("../../../std/ml/ml.dovy")),

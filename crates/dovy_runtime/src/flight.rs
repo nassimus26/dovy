@@ -264,15 +264,12 @@ pub(crate) fn tick(now: u64, stacks: bool) {
     }
 }
 
-/// `flight NANOS DROPPED`, how long the program ran and how many waits were
-/// only counted, then a line for each event, oldest first: its kind, how
-/// many nanoseconds ago it ended, its value, and its frames after tabs, or
-/// its figures after spaces.
+/// `flight NANOS DROPPED EVERY`, how long the program ran, how many waits
+/// were only counted and the nanoseconds between two looks, then a line for
+/// each event, oldest first: its kind, how many nanoseconds ago it ended,
+/// its value, and its frames after tabs, or its figures after spaces.
 pub(crate) fn read(out: &mut Text) {
-    if on() {
-        fiber::short_lock(&BUSY);
-        write(out);
-        BUSY.store(false, Ordering::Release);
+    if since(0, out) {
         // The waits for a lock that go on, as if they ended now. Not in a
         // file written at a crash: finding them allocates.
         crate::watch::unfinished(0, WAIT, &mut |stack, nanos| {
@@ -287,14 +284,54 @@ pub(crate) fn read(out: &mut Text) {
     }
 }
 
-fn write(out: &mut Text) {
+/// The record of what ended more than `after` nanoseconds after the start,
+/// as [`read`] writes it; false when the recorder is off. The events are
+/// copied under the lock and named after it, so that a program that exports
+/// its profile all the time does not hold up the fibers that note.
+pub(crate) fn since(after: u64, out: &mut Text) -> bool {
+    if !on() {
+        return false;
+    }
+    let after = STARTED.load(Ordering::Relaxed).saturating_add(after);
+    fiber::short_lock(&BUSY);
     let now = sys::now();
-    // SAFETY: `BUSY` is held, or the program crashed.
+    // SAFETY: `BUSY` is held.
     let ring = unsafe { &*(&raw const RING) };
+    let mut first = ring.first;
+    while first < ring.end && ring.word(first + 1) <= after {
+        first += (ring.word(first) >> 8) as usize;
+    }
+    let len = ring.end - first;
+    let room = len.next_power_of_two();
+    let words: *mut u64 = if len == 0 { core::ptr::null_mut() } else { sys::alloc(room * 8).cast() };
+    let mut copy = Ring { words, room, first, end: first, dropped: ring.dropped };
+    if !words.is_null() {
+        for at in first..ring.end {
+            copy.set(at, ring.word(at));
+        }
+        copy.end = ring.end;
+    }
+    BUSY.store(false, Ordering::Release);
+    write_ring(&copy, now, out);
+    if !words.is_null() {
+        // SAFETY: from `sys::alloc`, and no longer used.
+        unsafe { sys::dealloc(words.cast()) };
+    }
+    true
+}
+
+fn write(out: &mut Text) {
+    // SAFETY: the program crashed or fails: nothing else is written.
+    write_ring(unsafe { &*(&raw const RING) }, sys::now(), out);
+}
+
+fn write_ring(ring: &Ring, now: u64, out: &mut Text) {
     out.push(b"flight ");
     out.int(now - STARTED.load(Ordering::Relaxed));
     out.push(b" ");
     out.int(ring.dropped);
+    out.push(b" ");
+    out.int(EVERY.load(Ordering::Relaxed));
     out.push(b"\n");
     let mut at = ring.first;
     while at < ring.end {

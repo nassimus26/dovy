@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Continuous profiling (chapter 20.9): a program sends what its own flight
+// recorder kept to a collector over OTLP. The collector, written here,
+// follows the indices of the document's dictionary back to functions, so
+// the names prove that every table is right.
+
+import http.{Server, Router, Response}
+import json
+import json.{JsonValue}
+import otel
+import time.{Instant}
+
+shared class Received {
+    var bodies: List<String> = []
+
+    pub fun add(body: String) {
+        bodies.add(body)
+    }
+
+    pub fun all(): List<String> = bodies
+}
+
+class Node(let left: Node?, let right: Node?) {
+    pub fun leaf(): Bool = left == null
+}
+
+fun tree(depth: Int): Node = if depth == 0 { Node(null, null) } else { Node(tree(depth - 1), tree(depth - 1)) }
+
+fun build(time: Duration): Int {
+    let start = Instant.now()
+    var n = 0
+    while start.elapsed() < time {
+        if not tree(10).leaf() {
+            n += 1
+        }
+    }
+    return n
+}
+
+shared class Box {
+    var n = 0
+
+    @ParksLocked
+    pub fun hold(d: Duration) {
+        sleep(d)
+        n += 1
+    }
+}
+
+fun items(v: JsonValue?): List<JsonValue> = match v {
+    JsonValue.Array(xs) -> xs
+    else -> []
+}
+
+fun int(v: JsonValue?): Int = match v {
+    JsonValue.Str(s) -> s.toInt() ?? -1
+    JsonValue.Integer(n) -> n
+    else -> 0
+}
+
+fun str(v: JsonValue?): String = match v {
+    JsonValue.Str(s) -> s
+    else -> ""
+}
+
+// The names of the functions in the stacks of each kind of profile, and
+// whether each document keeps the format's rules.
+class Reader(let doc: JsonValue) {
+    let words: List<JsonValue> = items(doc.get("dictionary")?.get("stringTable"))
+
+    fun table(name: String): List<JsonValue> = items(doc.get("dictionary")?.get(name))
+
+    fun word(v: JsonValue?): String = str(words[int(v)])
+
+    pub fun profiles(): List<JsonValue> =
+        items(doc.get("resourceProfiles")?.at(0)?.get("scopeProfiles")?.at(0)?.get("profiles"))
+
+    pub fun kind(p: JsonValue): String {
+        let t = p.get("sampleType")
+        return "${word(t?.get("typeStrindex"))} in ${word(t?.get("unitStrindex"))}"
+    }
+
+    pub fun names(p: JsonValue): List<String> {
+        var out: List<String> = []
+        for s in items(p.get("samples")) {
+            let stack = table("stackTable")[int(s.get("stackIndex"))]
+            for l in items(stack.get("locationIndices")) {
+                let line = table("locationTable")[int(l)].get("lines")?.at(0)
+                let f = table("functionTable")[int(line?.get("functionIndex"))]
+                let file = word(f.get("filenameStrindex"))
+                if file.endsWith("otel_profiles.dovy") and int(line?.get("line")) > 0 {
+                    out.add(word(f.get("nameStrindex")))
+                }
+            }
+        }
+        return out
+    }
+
+    pub fun waits(p: JsonValue): List<String> {
+        var out: List<String> = []
+        for s in items(p.get("samples")) {
+            for a in items(s.get("attributeIndices")) {
+                let attribute = table("attributeTable")[int(a)]
+                out.add("${word(attribute.get("keyStrindex"))} ${str(attribute.get("value")?.get("stringValue"))}")
+            }
+        }
+        return out
+    }
+
+    // The first item of each table is its zero value.
+    pub fun zeros(): Bool {
+        for t in ["mappingTable", "locationTable", "functionTable", "linkTable", "attributeTable", "stackTable"] {
+            if table(t).isEmpty or table(t)[0].show() != "{}" {
+                return false
+            }
+        }
+        return str(words[0]) == "" and words.count > 1
+    }
+}
+
+fun total(p: JsonValue): Int = items(p.get("samples")).map { int(it.get("values")?.at(0)) }.sum()
+
+fun main() {
+    let received = Received()
+    let paths = Router().post("/v1development/profiles") { req ->
+        received.add(req.bodyText().ok() ?? "")
+        Response.jsonText("{}")
+    }
+    let server = match Server(host = "127.0.0.1", port = 0, workers = 1).bind() {
+        Ok(s) -> s
+        Err(e) -> fail(e.message)
+    }
+    let port = server.port
+    let serving = async { server.serve(paths, connections = 1) }
+
+    let box = Box()
+    let holder = async { box.hold(50ms) }
+    sleep(10ms)
+    box.hold(1ms)
+    await holder
+    print(build(1500ms) > 0)
+
+    {
+        use exporter = otel.Exporter("http://127.0.0.1:$port", serviceName = "trees")
+        let to = match exporter.exportProfiles() {
+            Ok(n) -> n
+            Err(e) -> fail(e.message)
+        }
+        print("sent up to a position: ${to > 0}")
+        // From there on, only what is new.
+        match exporter.exportProfiles(to) {
+            Ok(n) -> print("then further: ${n > to}")
+            Err(e) -> print(e.message)
+        }
+    }
+    (await serving).ok()
+
+    let r = Reader(json.parse(received.all()[0]).ok() ?? JsonValue.Null)
+    print("zero values first: ${r.zeros()}")
+    for p in r.profiles() {
+        let kind = r.kind(p)
+        print("$kind, some: ${total(p) > 0}, build seen: ${r.names(p).contains("build")}")
+        if kind.startsWith("off_cpu") {
+            print("a wait for a lock: ${r.waits(p).contains("dovy.wait lock")}")
+        }
+        if kind.startsWith("cpu") {
+            // It ran for 1.5 s; a busy machine gives it less.
+            print("no more than it ran: ${total(p) <= int(p.get("durationNano")) * 2}")
+        }
+    }
+}
