@@ -5258,6 +5258,38 @@ compiles and is always null (`is` likewise).
       databases and the examples use them (`import ui.*`, `import dovydb.*`),
       so it would warn on what the documentation teaches.
 
+### Review of the whole specification (27 Dec)
+
+A review of `SPEC.md` and chapters 0 to 33 at commit 839f6947 listed more than
+100 points (report: https://claude.ai/artifact/5rS8by9iwPwdnzHg6JDddb; it is a
+review, and two of its findings were withdrawn). State:
+
+- **Fixed on main:** broken links, wrong references and stale statements
+  (987c7363); five deviations moved into 25.10 (394d4d3a); chapter 11 (a
+  task's result, the holder of an unkept task, `RwLock.write`, `Share`,
+  `detached`), chapters 2 to 10, 22, 27 and 28, and chapter 24 from 24.3 to
+  its end, which the review had not read (thread "project-thread-t1514u").
+  One row of `spec/decisions.md` sums the rules these state.
+- **Waiting for the owner**, six choices between two rules: tensors on a
+  device (14.7, 27.6 against 27.7), Go handles (15.11), C++ operators (15.6),
+  password hashing (17.8, 24.12, 31.11), `@Id` (24.2, 24.6), and the `5s`
+  against `200.ms` literals (also `90.days` in 24.6).
+- **With the threads that own them:** chapters 19, 32 and 33, 29.11, the
+  inferred summaries (11.6, 21.3, and the escape checks of 9.7 and 10.10).
+- **Left:** chapters 12 to 18, 20, 21, 23, 26 and 29 to 31 of the report's
+  tables; `Config.load` in 19.7; 29.3 still says generic code writes the
+  shareable property as a bound, which 11.5 no longer has; the rows of
+  `spec/decisions.md` after its licence line (from line 701) belong in the
+  table above it; most "Not yet" lists of chapter 24 are not in 25.10.
+- **To build, now listed in 25.10:** the check that shared objects form no
+  cycle (10.5), `@Component` as a `shared class` without the keyword, `wire`
+  closing its components, `@Header` and `@Cookie`. To write:
+  `errors/task_result_kept.dovy` (11.5).
+- **The site pages were not regenerated** (`site/spec/*.html`,
+  `site/llms-full.txt`): that needs
+  `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`, a build of the
+  compiler, which is not run on the owner's Mac. A cloud lane does it.
+
 ## Deploying dovy.cc
 
 - **The `deploy-site` workflow is disabled (owner, 2026-12-22).** Its slow

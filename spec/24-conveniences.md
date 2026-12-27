@@ -491,7 +491,7 @@ enum Mode {
     Maintenance
 }
 
-let config = Config.load<AppConfig>()?
+let settings = config.load<AppConfig>()?
 ```
 
 ```toml
@@ -508,7 +508,7 @@ idle-timeout = "90s"
 
 ### Sources and their order
 
-`Config.load` reads these sources. Each one overrides the ones above it:
+`config.load` reads these sources. Each one overrides the ones above it:
 
 1. The defaults written in the type.
 2. The configuration files: `config/app.<ext>`, then `config/app.<profile>.<ext>` for each active profile in order, then the files named by `DOVY_CONFIG` or `--config` (a comma-separated list; a name starting with `?` may be missing). Each file is read with what it imports (below).
@@ -518,22 +518,22 @@ idle-timeout = "90s"
 6. Command-line options: `--port 9090`, `--pool.max-size 50`, `--pool.max-size=50`.
 7. Overrides given in code, for tests: `Sources(overrides = ["port": "0"])`.
 
-Every value remembers where it came from, so every message, `Config.explain` and the editor name the file and line, the variable or the option that set it.
+Every value remembers where it came from, so every message, `config.explain` and the editor name the file and line, the variable or the option that set it.
 
 ### Files and formats
 
 - A configuration file is TOML (`.toml`), YAML (`.yaml` or `.yml`), JSON (`.json`) or Java properties (`.properties`). The format comes from the extension. A team migrating from Spring Boot keeps its `application.yml` by naming it: `Sources(name = "application")`.
 - One name in two formats in the same place (`app.toml` and `app.yaml`) is an error, not a precedence rule to remember.
 - **Imports.** A file lists other files in `dovy.import`, relative to itself: `dovy.import = ["shared.toml", "?local.toml"]`. An imported file overrides the file that imports it, as in Spring Boot; a name starting with `?` may be missing, and a cycle of imports is an error.
-- **Profiles.** The active profiles come from `--profile`, then `DOVY_PROFILE`, as a comma-separated list read in order (`prod,eu`): each later profile overrides the earlier ones. The default is `dev` under `dovy run` and `dovy test`, and `prod` otherwise. `dovy.profiles.groups` in `app.<ext>` expands one profile into several (`prod = ["prod-db", "metrics"]`), and `dovy.profiles.include` adds profiles to every run. `Config.profiles()` gives the active list, and dependency injection reads the same one ([24.4](#244-dependency-injection)).
+- **Profiles.** The active profiles come from `--profile`, then `DOVY_PROFILE`, as a comma-separated list read in order (`prod,eu`): each later profile overrides the earlier ones. The default is `dev` under `dovy run` and `dovy test`, and `prod` otherwise. `dovy.profiles.groups` in `app.<ext>` expands one profile into several (`prod = ["prod-db", "metrics"]`), and `dovy.profiles.include` adds profiles to every run. `config.profiles()` gives the active list, and dependency injection reads the same one ([24.4](#244-dependency-injection)).
 - The table `dovy` is reserved for these keys; a configuration type cannot have a field of that name.
 
 ### Keys
 
-- A setting's key is the field's name, or its `@Name`, under the field names of the values that hold it: `pool.maxSize`. `@ConfigRoot("pool")` binds a type to the table under that key, so a library's settings type can be loaded on its own, `Config.load<PoolConfig>()`, from the same files as the application's.
+- A setting's key is the field's name, or its `@Name`, under the field names of the values that hold it: `pool.maxSize`. `@ConfigRoot("pool")` binds a type to the table under that key, so a library's settings type can be loaded on its own, `config.load<PoolConfig>()`, from the same files as the application's.
 - **Relaxed keys.** A key matches its field whatever its case and separators: `maxSize`, `max-size`, `max_size` and `MAX_SIZE` are the same key in files and options; kebab case is the recommended spelling in files. An environment variable is the key in screaming snake case after the prefix.
 - **Renamed keys.** `@Renamed("pool.max-idle")` keeps reading an old key: the value is used, and a warning at start-up and in the editor names the new key, with a quick fix that renames it in the file. `@Deprecated("...")` on a field warns the same way wherever the key is set.
-- **Unknown keys.** A key that no configuration type of the program reads is an error at build time and in the editor, with the nearest known key suggested (`did you mean max-size?`). A file meant for something else can opt out with `dovy.ignore = ["legacy.*"]`. At run time `Config.load<T>()` cannot know the other types, so it reports only the unknown keys under its own root.
+- **Unknown keys.** A key that no configuration type of the program reads is an error at build time and in the editor, with the nearest known key suggested (`did you mean max-size?`). A file meant for something else can opt out with `dovy.ignore = ["legacy.*"]`. At run time `config.load<T>()` cannot know the other types, so it reports only the unknown keys under its own root.
 
 ### Values
 
@@ -543,7 +543,7 @@ Every value remembers where it came from, so every message, `Config.explain` and
 
 ### Secrets
 
-- `@Hidden` marks a setting as a secret: masked as `****` by `show()`, `Config.explain` and the observability endpoints (24.8), and never written to logs.
+- `@Hidden` marks a setting as a secret: masked as `****` by `show()`, `config.explain` and the observability endpoints (24.8), and never written to logs.
 - `Sources(secrets = "/run/secrets")` or `DOVY_CONFIG_SECRETS` reads a directory of one file per setting, named by its key (`database-url`, `pool.max-size`) or by its environment variable name: the layout of Kubernetes secrets and Docker secrets. Every value read from it is hidden as well.
 - Writing a `@Hidden` setting in plain text in a configuration file kept in the repository is a warning in the build and the editor, which suggests `${env:...}` or `${file:...}`.
 
@@ -562,9 +562,9 @@ Every value remembers where it came from, so every message, `Config.explain` and
 ### Loading, failures and changes at run time
 
 - Values are validated as in 24.1. Every problem of every source is reported together, at start-up, each with its source: `pool.maxSize: must be at most 500 (from env APP_POOL_MAX_SIZE)`.
-- `Config.explain<AppConfig>()` prints every setting, its value and where it came from, with `@Hidden` values masked. `dovy run -- --config-explain` prints it and exits, for any program that loads its configuration through `Config.load`.
-- **Reloading.** `Config.watch<T>()` gives a `Live<T>`: `live.current` is the last good configuration, `live.onChange { old, new -> ... }` runs after each change, `live.reload()` reads every source again now, `live.reloadIfChanged()` only when a file's time or size changed or a file appeared or went away, and `live.follow(scope, every = 2s)` does that in a task of the scope. The files and the secrets directory are watched; a new configuration that fails to load or validate is reported and the last good one stays. A field marked `@Fixed` (a port, a pool size) keeps the value it had at start-up, and a change to it is reported as needing a restart.
-- **Injection.** A type with `@Derive(Config)` is provided to `wire` without a `@Provides` function: `Config.load<T>()` builds it, so the wiring returns `Result` and fails with the configuration's problems. A `@Provides` function of that type, or a replacement given to `wire`, comes first. A component that takes `Live<T>` receives the watched configuration. `@Component(whenConfig = "search.enabled")` registers a component only when that setting is `true` as the program is wired (Spring Boot's `@ConditionalOnProperty`); a setting no source gives is `false`. Since configuration is read at run time, the graph is checked with and without it: what needs such a component takes it as `T?`, and taking it as `T` is a compile error that names the setting. What the component itself needs is built either way, so the rest of the graph shares it. The setting is one of the program's settings: configuration files that set it are checked and completed like the others, with `--search.enabled` as its option and `APP_SEARCH_ENABLED` as its variable.
+- `config.explain<AppConfig>()` prints every setting, its value and where it came from, with `@Hidden` values masked. `dovy run -- --config-explain` prints it and exits, for any program that loads its configuration through `config.load`.
+- **Reloading.** `config.watch<T>()` gives a `Live<T>`: `live.current` is the last good configuration, `live.onChange { old, new -> ... }` runs after each change, `live.reload()` reads every source again now, `live.reloadIfChanged()` only when a file's time or size changed or a file appeared or went away, and `live.follow(scope, every = 2s)` does that in a task of the scope. The files and the secrets directory are watched; a new configuration that fails to load or validate is reported and the last good one stays. A field marked `@Fixed` (a port, a pool size) keeps the value it had at start-up, and a change to it is reported as needing a restart.
+- **Injection.** A type with `@Derive(Config)` is provided to `wire` without a `@Provides` function: `config.load<T>()` builds it, so the wiring returns `Result` and fails with the configuration's problems. A `@Provides` function of that type, or a replacement given to `wire`, comes first. A component that takes `Live<T>` receives the watched configuration. `@Component(whenConfig = "search.enabled")` registers a component only when that setting is `true` as the program is wired (Spring Boot's `@ConditionalOnProperty`); a setting no source gives is `false`. Since configuration is read at run time, the graph is checked with and without it: what needs such a component takes it as `T?`, and taking it as `T` is a compile error that names the setting. What the component itself needs is built either way, so the rest of the graph shares it. The setting is one of the program's settings: configuration files that set it are checked and completed like the others, with `--search.enabled` as its option and `APP_SEARCH_ENABLED` as its variable.
 - **The data layer.** `sql.DataSourceConfig` (`url`, `user`, `@Hidden password`, `pool`, `migrate`, `migrations`) is a configuration type with the root `datasource` (`migrations` names the directory of the migrations), and a program that wires a `Pool` without providing one gets it from `[datasource]`, as `spring.datasource` does. The database drivers, Dovy-DB's client, the cache and the broker clients ship configuration types of their own, so their keys are completed and checked like the program's.
 - **Tests.** A configuration type is an ordinary value, so a test builds one directly. `Sources(dir = ..., profile = "test", env = [...], args = [...], overrides = [...])` loads from given sources, and `test.env` (19) sets variables for one test.
 
@@ -580,12 +580,12 @@ Every value remembers where it came from, so every message, `Config.explain` and
 | `${...}` placeholders, `${random.*}` | The same, plus `${env:}` and `${file:}`, with cycles reported |
 | `@Validated` with Bean Validation | Validation is always on (24.1), every problem reported at once, with its source |
 | Configuration metadata from an annotation processor, warnings in the IDE | Metadata from the compiler for the whole program; unknown keys and bad values are build errors; hover shows the value in each profile |
-| `/actuator/env`, `/actuator/configprops` with sanitizing | `Config.explain`, and the same over the observability endpoint, `@Hidden` masked |
+| `/actuator/env`, `/actuator/configprops` with sanitizing | `config.explain`, and the same over the observability endpoint, `@Hidden` masked |
 | `spring-boot-properties-migrator` | `@Renamed`, with a warning and a quick fix |
-| `@RefreshScope` (Spring Cloud) | `Config.watch<T>()` and `Live<T>`, validated before it replaces the last good value, `@Fixed` for settings that need a restart |
+| `@RefreshScope` (Spring Cloud) | `config.watch<T>()` and `Live<T>`, validated before it replaces the last good value, `@Fixed` for settings that need a restart |
 | `@ConditionalOnProperty` | `@Component(whenConfig = ...)`, both graphs checked |
 
-**Status.** The `config` package implements this as `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()`. `dovy run` and `dovy test` build and run in the profile of `--profile`, else `DOVY_PROFILE`, else the manifest's `[inject] profile`, else `dev`, and pass it to the program as `DOVY_PROFILE`; the profile is part of the build's fingerprint, so changing it builds again (`tests/cache.rs`). `dovy build` with no profile chosen builds with none (every `!prod` component), and the built program then defaults to `prod` at run time.
+**Status.** The `config` package implements this: `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()` are its functions, used after `import config`. `dovy run` and `dovy test` build and run in the profile of `--profile`, else `DOVY_PROFILE`, else the manifest's `[inject] profile`, else `dev`, and pass it to the program as `DOVY_PROFILE`; the profile is part of the build's fingerprint, so changing it builds again (`tests/cache.rs`). `dovy build` with no profile chosen builds with none (every `!prod` component), and the built program then defaults to `prod` at run time.
 
 - **Sources:** TOML, YAML, JSON and properties files, `dovy.import`, profiles (`--profile`, `DOVY_PROFILE`, groups and includes), extra files (`DOVY_CONFIG`, `--config`), a secrets directory masked in `explain`, and environment variables with relaxed keys.
 - **Values:** placeholders (`${key:default}`, `${env:...}`, `${file:...}`, `${random.uuid}`...), enums, durations and lists; `memory.ByteSize`, `Date`, `Instant`, `Url` and every type that is `@EncodedAs(String)`, from files, variables and options (`run/config_values.dovy`); `@Renamed`, `@ConfigRoot`, `@Prefix` and `@Fixed`.
@@ -646,7 +646,7 @@ shared class SmtpMailer(config: AppConfig) : Mailer
 fun pool(config: AppConfig): Result<Pool> = Pool.connect(config.db)
 
 @Provides
-fun config(): Result<AppConfig> = Config.load<AppConfig>()
+fun appConfig(): Result<AppConfig> = config.load<AppConfig>()
 
 fun main(): Result<Unit> {
     let service = wire<OrderService>()?
@@ -939,7 +939,7 @@ Status: in a project with a `migrations/` directory, the schema is built from it
 
 ### Migrations
 
-Migration files live in `migrations/`, named `0001_create_todos.sql`, `0002_add_due_date.sql`, and so on. `db.migrate()?` applies the pending ones, each in a transaction, and records them in the database. `dovy db new <name>`, `dovy db migrate` and `dovy db status` do the same from the command line.
+Migration files live in `migrations/`, named `0001_create_todos.sql`, `0002_add_due_date.sql`, and so on. `Migrator(db, "migrations").migrate()?`, from the `migrate` package (below), applies the pending ones, each in a transaction, and records them in the database. `dovy db new <name>`, `dovy db migrate` and `dovy db status` do the same from the command line.
 
 A migration may end with a line `-- down` followed by the statements that undo it; only the part before it is applied and checksummed. `R_name.sql` is a repeatable migration, applied after the versioned ones and again whenever its checksum changes. `0008_backfill.dovy` is a code migration: `fun up(db: Database): Result<Unit>` and an optional `fun down`, run in the same order and transaction. A file in `migrations/<dialect>/` (`postgres`, `mysql`, `sqlite`, `dovydb`, `memory`) replaces the file of the same name on that dialect. Comment lines at a file's top control it: `-- context: a, b` (applied only when one of them is active), `-- precondition: QUERY` with `-- on-fail: halt|skip|mark-ran`, and `-- transaction: none`.
 
@@ -1092,7 +1092,7 @@ trait PlaceRepo : SqlRepository<Place, Int>, VectorRepository<Place, Int> {
 
 fun popular(articles: ArticleRepo, id: String): Result<Unit> {
     articles.patch(id, Changes<Article>().increment { it.views })?
-    return Ok(())
+    return Ok(Unit)
 }
 ```
 
@@ -1410,7 +1410,7 @@ Repositories, derived queries and object mapping live in the first-party `sql` p
 
 `db.transaction { tx -> ... }` commits when the block returns `Ok` and rolls back on `Err`, on a failure and on cancellation. A transaction is a `Finish` ([9.7](09-errors.md#97-deterministic-cleanup)), so `use tx = db.begin()?` does the same for the rest of a block: `finish()` commits and reports a failed commit as an error, `close()` rolls back. `@Transactional` on a function does the same, and nested calls join the outer transaction. The transaction travels as a context value, so repositories called inside it use it automatically.
 
-Status: `db.transaction { ... }` is implemented in the `sql` package without the `tx` parameter: it commits on `Ok` and rolls back on `Err`, and a transaction inside another joins it. `begin`, rollback on a failure or cancellation, and the transaction as a context value are not yet.
+Status: `db.transaction { ... }` is implemented in the `sql` package without the `tx` parameter: it commits on `Ok`, rolls back on `Err` and on a failure, which then goes on, and a transaction inside another joins it. The open transaction is the context value `sql.openTransaction` ([11.9](11-concurrency.md#119-context-values)). Not yet: `begin`, and the `tx` parameter.
 
 ### `@Transactional`
 
@@ -1540,6 +1540,7 @@ Each annotation is also a function in the `resilience`, `cache` and `schedule` m
 A job is work a service wants done later, once, whatever crashes. The `jobs` package runs such work from a queue kept where the data is, so a service needs no second system for it:
 
 ```kotlin dovy
+import dovydb.{Database, DbError}
 import dovydb_jobs
 import jobs
 import jobs.{Job}
@@ -1571,8 +1572,6 @@ fun main() {
 **Status:** written in Dovy, in `packages/jobs`, with its backends `db/jobs` (one database and a cluster) and `cache/jobs` (Dovy-Cache, one node and a cluster).
 
 The engine features under it are Dovy-DB's own: rows that expire, waits woken by a commit, queue storage without bloat, and counters without a hot row ([Queues, expiry and counters](../db/docs/queues-expiry-counters.md)).
-
-**Status.** The `jobs` package and its Dovy-DB backend work, on one database and on a cluster. The rest is being built, in the order of step 5.6 of the [roadmap](roadmap.md); the guides say what works today.
 
 ### Batch jobs
 
@@ -1683,6 +1682,7 @@ events.publish(OrderPlaced(order.id, order.total))
 
 - `@On(T)` registers a handler at compile time. Its other parameters are injected as in 24.4.
 - `publish` runs each handler on its own fiber in the current scope and returns at once. `publishAndWait` returns when every handler has finished, with the first error if any failed.
+- Inside a database transaction, `publish` holds the event until the outermost transaction commits and drops it if it rolls back ([24.6](#transactional)); `@On(phase = ...)` chooses another moment, and `publishNow` delivers at once.
 - Events stay inside the process. Messaging between services uses a broker client from the standard library or a package.
 
 **Status.** The `events` package has `Topic<T>` with `subscribe`, `publish` and `publishAndWait`, each handler on its own fiber.
@@ -1826,7 +1826,7 @@ The `security` package is in the standard library: sessions, bearer tokens, OAut
 
 | Spring Security | Dovy |
 |---|---|
-| `SecurityFilterChain` bean, `authorizeHttpRequests` | `@Auth`, `@Public` and `config/security.toml`; checked at compile time |
+| `SecurityFilterChain` bean, `authorizeHttpRequests` | `@Auth`, `@Public` and the `[security]` table of the configuration; checked at compile time |
 | `@PreAuthorize("hasRole('ADMIN')")`, `@Secured`, `@RolesAllowed` | `@Auth(role = "admin")` |
 | `@PreAuthorize("#id == principal.id")`, `@PostAuthorize` | `@Allow(owner = ...)`, `@Allow(rule = "...")` |
 | `SecurityContextHolder` (a thread-local) | `Principal.current()`, a context value that follows tasks |
