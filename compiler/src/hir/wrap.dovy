@@ -567,10 +567,10 @@ extend Collector {
         } else if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod {
             problem(at.file, at.tree, at.node, "an annotation that registers a method is not compiled yet")
             return null
-        } else if def.kind == FuncKind.Static and wrap and program.adts[def.owner].generics.count == 0 {
+        } else if def.kind == FuncKind.Static and wrap {
             method = -1
         } else {
-            let what = if def.kind == FuncKind.Static and wrap then "acts on a static function of a generic type" else if def.kind == FuncKind.Static then "registers a static function" else "acts on a trait member"
+            let what = if def.kind == FuncKind.Static then "registers a static function" else "acts on a trait member"
             problem(at.file, at.tree, at.node, "an annotation that $what is not compiled yet")
             return null
         }

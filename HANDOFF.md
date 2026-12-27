@@ -47,12 +47,64 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   (steps of Phase 5, the Ecosystem) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
+## The design rule every lane applies (27 Dec)
+
+The owner's positioning is **power without unnecessary complexity**. A
+feature enters the language, the standard library or a tool only if it
+passes all seven principles, stated in full in
+[SPEC.md, "Design rules"](SPEC.md#design-rules):
+
+1. **Readability**: understood where it is used.
+2. **Writability**: the author writes only what the compiler cannot find out.
+3. **Understandability**: behaviour predictable from the code around it.
+4. **Safety**: fails at compile time or at a stated point, never silently.
+5. **Performance**: free where unused, visible and removable where used.
+6. **Consistency**: reuses rules the developer already knows.
+7. **Verifiability**: a promise the compiler, a test or a report can check.
+
+One rule governs the seven: every increase in the complexity of the
+language must remove more complexity from the programs written in it.
+Safety is not traded in a decision entry: a promise a build cannot
+substantiate is a check, an error or a stated limit.
+
+Before adding anything, say in the decision log (`spec/decisions.md`) how
+it passes, and what was traded if it gains on one by losing on another.
+Refused and not to be reopened without the owner: lifetime annotations,
+macros that rewrite syntax, laziness by default, a second way to do what
+the language already does.
+
+The agreed additions and their order are in `spec/roadmap.md`, "After 0.6:
+the design of the language": facts about values (chapter 32, lane
+`claude/lang-facts-9788cb`), effects in function types, `@Owned`, a
+machine-checked core, and traits over type constructors as considered, not
+planned. What exists today about facts, by compiler, is in spec 32.16.
+Chapter 32 was revised the same day after an outside review (GPT, on
+commit 8c1fa71f): no contract is trusted in release builds, a value of a
+type with a condition meets it at every moment (changes in place proved
+or refused), the compiler adds no pass over a collection, function
+values check their `requires` on entry, and the proof procedure is fixed
+step by step. A second review (commit e1eb98c0) gave the chapter its one
+rule: a fact holds only while the value in use is the value that was
+checked (no facts on thread-safe collections, on classes, or from the
+annotations of 24.1; changes in place only through callees that cannot
+fail or park). The decision log has one row for each. After a third GPT review
+and four passes by Opus 5.6, the latter judged the text ready to be
+frozen, and GPT did too in its fifth review (27 Dec, commits 0a1fb1a4 and
+99d94147); the owner asked for that validation before the site was
+regenerated. Further changes to the chapter should come from
+implementation problems, counterexamples or measured costs.
+Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
+runs, compatibility checking) is a design frozen the same way on 27 Dec;
+nothing of it is built, and its 24 review cases are the conformance
+programs to write when it is. Stage-1 code for both compilers is on
+`claude/lang-facts-stage1`, not yet run on its conformance programs.
+
 ## Where progress is recorded
 
 - The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
   much to promise while nobody outside uses the stack): the units done in
   Phases 0 to 5 and 7 over 115.2, that is every phase but the migration demo
-  (6) and the stable release (8). When a row's Done changes, update it with
+  (6) and version 0.7 (8). When a row's Done changes, update it with
   the overall figure in `spec/roadmap.md`, the README's "Total to 0.6" row and
   the `overall` line and the `overall-bar` width (the 0.6 figure) of
   `site/index.html` and `site/roadmap.html`.
@@ -61,7 +113,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
-  5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
+  5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Version 0.6: ready to use
   Phase 7, 1.0 Phase 8.
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
   `bench/README.md`.
@@ -713,6 +765,20 @@ that compares their dumps.
      server waited for idle kept-alive connections, which the S3 client
      keeps. `Listening.close()` now closes idle connections and `serve`
      returns Ok (main 659047f, `run/server_close_idle.dovy`).
+   27 Dec, paused by the owner at 10:20, nothing left unpushed. Main's full
+   run 52077150087 (722505c3, the first with all of these fixes) was still
+   going; what to read in it:
+   - windows-x64 had been stopped at its 350 minutes. On a runner (`CI`
+     set) the interpreter's suite now runs three programs at once and the
+     incremental check one per processor. Whether windows-x64 now fits is
+     not confirmed.
+   - macos-arm64 was cancelled there after 15 minutes without a runner:
+     run that job again alone once the run has ended.
+   - `rust-cache` in ci.yml is shared between Ubuntu versions: a probe on
+     ubuntu-22.04 must go without it, or aws-lc does not link.
+   - Rehearse release.yml's Linux steps on ubuntu-22.04, which it uses,
+     not on ubuntu-latest: its clang is 14, and `dovy-monitor` needs 15
+     (installed since 05842093).
    Fixed on 15 Dec:
    - `os.run` no longer ends the program with SIGPIPE on macOS when the
      child stops reading its input (`F_SETNOSIGPIPE` on the pipe). EPIPE
@@ -3000,13 +3066,23 @@ that compares their dumps.
    `packages/`, and `[modules]` of `dovy.toml` (`module_refusal` in
    crates/dovy_hir/src/packages.rs, `moduleRefusal` in
    compiler/src/hir/packages.dovy). Tests: `cargo test -p dovy_cli --test
-   build -- modules_import the_service_packages`. `batch` and
-   `outbox` were tried by hand on PostgreSQL 17 and MySQL 8.4 (no test in
-   the repository does it). The gateway streams, keeps connections
+   build -- modules_import the_service_packages`. `batch`,
+   `outbox`, `kv`, `vector`, `geo`, `graph` and `timeseries` run on real servers in `cargo test -p dovy_cli --test
+   models_sql`, when `DOVY_POSTGRES_URL` and `DOVY_MYSQL_URL` name them
+   (CI names none; SQLite always runs, and a `dovy-db` node was tried
+   by giving its address as `DOVY_POSTGRES_URL`). The gateway streams, keeps connections
    (`http.Pool`, std/http/pool.dovy) and carries WebSockets
    (`http.tunnel`). Left: HTTP/2 to the services; two processes fighting
    over one batch run, tried only in one process; publishing the packages
    in the index.
+   Paused by the owner on 27 December at 10:20, for the language upgrade.
+   Open, nobody on it: `ConcurrentMap` as an open-addressed table with 16
+   stripes (local branch `claude/concurrent-map-table`, not timed: reads
+   within 1.3 times a plain `Map` is the target, not met so far); context
+   switches under 50 ns; `mir(instance)`; in Dovy-DB, plain indexes on
+   several columns and queries inside `from`; an index through `pgvector`
+   for `packages/vector`; the repository traits of 24.6 over `kv`,
+   `vector`, `graph` and `timeseries`.
    What is where: `db-drivers/migrate/src/` (files.dovy: step files,
    sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
    trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
@@ -4011,7 +4087,7 @@ that compares their dumps.
    `Checker`, and the call becomes the prelude's
    `__compileAssertion(ok, message)`. Tested by the `compiles` project of
    `selfhost_test` (both compilers, same report).
-   Aspects (13.6, Phase 7 row at 90% on 26 Dec): a use of a wrapping annotation
+   Aspects (13.6, Phase 7 row at 95% on 27 Dec): a use of a wrapping annotation
    (declared `on Function`, with a Wrap apply) on a class or value is
    allowed by `read_use`/`readUse`, which takes `only`/`except`/`members`
    off its arguments into `cx.type_wraps[(adt, ann)]` (`typeWraps` keyed
@@ -4024,8 +4100,12 @@ that compares their dumps.
    function kind, composed annotations (`annotation Service = [A, B]`),
    `call.receiver`/`call.proceedWith`/`target.declaringType`, and the
    wrappers in the editor (`run/wrapping_everywhere`,
-   `run/composed_annotations`, `errors/wrapping_refused`). Left: static
-   functions of generic types, some built-in annotations in a composed one.
+   `run/composed_annotations`, `errors/wrapping_refused`). 27 Dec: static
+   functions of generic types, and routes, providers and GraphQL operations
+   in a composed one (`BROUGHT`, `run/composed_routes`). Left:
+   `@Repository`, `@Query` and `@Derive` there, read from the syntax.
+   This lane is paused since 27 Dec, 10:20 (owner's decision); its rows left
+   open: Your own annotations (88%), Aspects (95%), Fluent assertions (94%).
    Spec examples of syntax designed but not parsed yet (composed
    annotations, object expressions, `for ... where`, validation forms,
    multi-key `with`, `bench` with a parameter) are tagged
