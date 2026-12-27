@@ -1137,8 +1137,14 @@ impl<'a> Prover<'a> {
 
     fn materialize(&self, st: &mut State, r: Region, off: u32, refs: &[RefSlot], born: (u32, u32)) {
         for slot in refs {
+            // What another variant has at the offset is no reference.
+            let mut other = false;
             for g in &slot.guards {
-                self.read(st, r, off + g.offset, g.ty, born);
+                let v = self.read(st, r, off + g.offset, g.ty, born);
+                other |= self.truth(st, v, &g.test.into()) == Truth::False;
+            }
+            if other {
+                continue;
             }
             if let Av::Sym(s) = self.read(st, r, off + slot.offset, MTy::Ptr, born) {
                 self.info(st, s).counted = true;

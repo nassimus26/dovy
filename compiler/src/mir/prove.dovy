@@ -1240,8 +1240,9 @@ class Prover(program: Program, func: Function, pass: String) {
     // that a copy carries the same symbols.
     fun materialize(st: State, r: Region, off: Int, refs: List<RefSlot>, born: Born) {
         for slot in refs {
-            for g in slot.guards {
-                read(st, r, off + g.offset, g.ty, born)
+            // What another variant has at the offset is no reference.
+            if guardedOut(st, r, off, slot, born) {
+                continue
             }
             let s = symOf(read(st, r, off + slot.offset, MTy.Ptr, born))
             if s != null {
