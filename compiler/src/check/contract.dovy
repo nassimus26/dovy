@@ -27,8 +27,9 @@ internal value Pledge(
 // What an `inout` parameter, or its count, held on entry, kept in `local`.
 internal value OldRead(internal param: Int, internal count: Bool, internal local: Int)
 
-// What a clause names, read by a check: a local, or its count.
-value NamedRead(local: Int, count: Bool)
+// What a clause names, read by a check: a local, or its count, and what
+// divides it.
+value NamedRead(local: Int, count: Bool, by: Int = 0, isRest: Bool = false)
 
 fun comparisonOp(op: Comparing): Int = match op {
     Comparing.Less    -> B_LT
@@ -128,6 +129,20 @@ extend BodyCk {
         inoutPre.add(exprStmt(at))
         pledges[at] = Pledge(f, start, end, locals, values, held)
         return Written(items, places)
+    }
+
+    // `call`, of a function with a `requires` that is used as a value: the
+    // clauses are checked first, on the parameters of its lambda.
+    internal fun checkedEntry(f: Int, locals: List<Int>, args: List<Int>, call: Int): Int {
+        let x = body.exprs[call]
+        pledgedCalls.add((f, x.start, x.end))
+        alloc(E_BLOCK, UNIT, x.start, x.end)
+        let at = body.exprs.count - 1
+        pledges[at] = Pledge(f, x.start, x.end, locals, args, args.map { _ -> -1 })
+        let whole = alloc(E_BLOCK, x.ty, x.start, x.end)
+        whole.stmts = [exprStmt(at)]
+        whole.a = call
+        return body.exprs.count - 1
     }
 
     // Checks the clauses at `at`, the statement before the call.
@@ -283,7 +298,7 @@ extend BodyCk {
         let x = body.exprs[root]
         var stmts: List<Stmt> = []
         for o in olds {
-            let read = readNamed(ownParams()[o.param], o.count, x.start, x.end)
+            let read = readNamed(NamedRead(ownParams()[o.param], o.count), x.start, x.end)
             stmts.add(Stmt(S_LET, o.local, read, -1))
         }
         olds = []
@@ -384,19 +399,28 @@ extend BodyCk {
         if reads.count != c.named.count {
             return null
         }
-        let test = saidTest(c.said, reads, start, end)
+        var divided = reads
+        for k in 0..<reads.count {
+            let n = c.named[k]
+            divided[k] = NamedRead(reads[k].local, reads[k].count, n.by, n.isRest)
+        }
+        let test = saidTest(c.said, divided, start, end)
         let word = if c.ensures then "ensures" else "requires"
         var texts: List<String> = []
         var items: List<Int> = []
         var before = "`${shortName(f)}` $word `${c.text}`"
         for k in 0..<c.named.count {
+            // What is divided is shown, and not what the division gives.
+            if c.named[k].by > 0 {
+                continue
+            }
             before += if k == 0 then ": " else ", "
             before += "${c.named[k].name} is "
             texts.add(before)
             items.add(-1)
             before = ""
             texts.add("")
-            items.add(readNamed(reads[k].local, reads[k].count, start, end))
+            items.add(readNamed(reads[k], start, end))
         }
         if before != "" {
             texts.add(before)
@@ -417,11 +441,24 @@ extend BodyCk {
         return parts[parts.count - 1]
     }
 
-    fun readNamed(local: Int, count: Bool, start: Int, end: Int): Int {
-        let read = alloc(E_LOCAL, body.locals[local].ty, start, end)
-        read.a = local
-        let id = body.exprs.count - 1
-        return if count then memberOf(id, "count", start, start, end) else id
+    fun readNamed(n: NamedRead, start: Int, end: Int): Int {
+        let own = body.locals[n.local].ty
+        let read = alloc(E_LOCAL, own, start, end)
+        read.a = n.local
+        var id = body.exprs.count - 1
+        if n.count {
+            id = memberOf(id, "count", start, start, end)
+        }
+        if n.by == 0 {
+            return id
+        }
+        let t = if n.count then INT else own
+        let by = clauseNumber(n.by, t, start, end)
+        let part = alloc(E_BINARY, t, start, end)
+        part.c = if n.isRest then B_REM else B_DIV
+        part.a = id
+        part.b = by
+        return body.exprs.count - 1
     }
 
     fun saidTest(
@@ -497,12 +534,7 @@ extend BodyCk {
             }
             if t.kind == TypeKind.Int and fits(a) and fits(b) {
                 let sides = [a, b].map { s ->
-                    if s.isConstant() then clauseNumber(small(s.k) ?? 0, t, start, end) else readNamed(
-                        reads[s.places[0]].local,
-                        reads[s.places[0]].count,
-                        start,
-                        end,
-                    )
+                    if s.isConstant() then clauseNumber(small(s.k) ?? 0, t, start, end) else readNamed(reads[s.places[0]], start, end)
                 }
                 return comparedBy(op, sides[0], sides[1], start, end)
             }
@@ -512,7 +544,7 @@ extend BodyCk {
         var sum = exactCall("__exact", [clauseNumber(small(diff.k) ?? 0, INT, start, end)], start, end)
         for i in 0..<diff.places.count {
             let p = diff.places[i]
-            let read = readNamed(reads[p].local, reads[p].count, start, end)
+            let read = readNamed(reads[p], start, end)
             let unsigned = isUnsigned64(typeAt(p))
             var value = read
             if not unsigned and typeAt(p) != INT {

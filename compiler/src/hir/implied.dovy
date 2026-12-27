@@ -212,7 +212,7 @@ fun askImplied(q: Question, back: Bool): Answer? {
             let of = if i < known.count then i else -1
             // A place that changes meets it on entry and at the end.
             for p in 0..<named.count {
-                if named[p].param == of and named[p].count == own.named[0].count {
+                if named[p].param == of and named[p].count == own.named[0].count and named[p].by == 0 {
                     given.add(saidOf(clauseForm(said) ?? return null, placeSum(p)) ?? return null)
                     var its: List<Linear> = []
                     differences(said, &its)
@@ -245,6 +245,10 @@ fun askImplied(q: Question, back: Bool): Answer? {
     }
     if to.all({ facts.prove(it).proved }) {
         return Answer.Implied
+    }
+    // A quotient is not a number to choose.
+    if named.any({ it.by > 0 }) {
+        return null
     }
 
     var at: List<Int> = tried.map { 0 }

@@ -107,7 +107,7 @@ help: handle the missing case
 | Level | Meaning | Examples |
 |---|---|---|
 | Error | Rejected by the compiler | Unused `Result`, a `match` arm that can never match ([8.2](08-control-flow.md#82-match)) |
-| Warning | Reported by every build | Unused binding or import, `dyn` in a non-migrated package, deprecated API, a test and an action on a shared object in two steps (`check-then-act`, [33.3](33-costs-states-compatibility.md#333-a-test-and-an-action-in-two-steps)), a loop that nothing can cancel (`unresponsive-cancellation`, [11.4](11-concurrency.md#114-cancellation-and-timeouts)) |
+| Warning | Reported by every build | Unused binding or import, `dyn` in a non-migrated package, deprecated API, a test and an action on a shared object in two steps (`check-then-act`, [33.3](33-costs-states-compatibility.md#333-a-test-and-an-action-in-two-steps)), a loop that nothing can cancel (`unresponsive-cancellation`, [11.4](11-concurrency.md#114-cancellation-and-timeouts)), a call that needs a live object on one that may be closed (`maybe-finished`, [33.2](33-costs-states-compatibility.md#332-a-method-that-needs-a-live-object)) |
 | Suggestion | Reported by `dovy lint` | `class` that could be a `value`, `open class` that could be a trait, large value copied in a loop, possible reference cycle, tuple with more than three elements |
 
 A lint is silenced with `@Suppress("name")` on a declaration, or configured for the project in `dovy.toml`. `dovy lint --deny warnings` is the usual setting for continuous integration.

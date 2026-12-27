@@ -9,7 +9,7 @@
 // follows crates/dovy_hir/src/contracts.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind}
+import types.{Type, TypeKind, intBits}
 
 // The coefficients of a comparison add up to less than this, so that a
 // check adds two halves of 32 bits in an `Int` each.
@@ -30,13 +30,16 @@ pub enum Comparing {
 
 // What a clause names: a parameter, by its position, or the result, -1;
 // `count` for the count of a list, `old` for what an `inout` parameter held
-// on entry, and `name` as a message writes it: `to`, `xs.count`, `old(n)`
-// or `result`.
+// on entry, `by` for what is divided by a positive constant, whose
+// remainder it is when `isRest`, and `name` as a message writes it: `to`,
+// `xs.count`, `old(n)`, `result` or `n / 2`. What is divided is named too.
 pub value ClauseName(
     pub param: Int,
     pub count: Bool,
     pub old: Bool,
     pub name: String,
+    pub by: Int = 0,
+    pub isRest: Bool = false,
 )
 
 // A clause as written, over the places of its `Clause`.
@@ -289,6 +292,11 @@ internal class ClauseReader(
             return notSum(node, "this is not a sum")
         }
         let op = ops[0]
+        if op == Kind.SLASH or op == Kind.PERCENT {
+            let by = sum(parts[1]) ?? return null
+            let of = sum(parts[0]) ?? return null
+            return divided(node, of.sum, by.sum, op == Kind.PERCENT)
+        }
         if op != Kind.PLUS and op != Kind.MINUS and op != Kind.STAR {
             return notSum(node, "`${written(node)}` is not a sum a clause can state")
         }
@@ -299,6 +307,44 @@ internal class ClauseReader(
         }
         let both = if op == Kind.PLUS then a.sum.plus(b.sum) else a.sum.minus(b.sum)
         return SizedSum(both ?? return tooLarge(node), a.size + b.size)
+    }
+
+    // `of / by`, or its remainder, a place of its own.
+    fun divided(node: Int, of: Linear, by: Linear, isRest: Bool): SizedSum? {
+        if not by.isConstant() or not exact(1).atMost(by.k) {
+            return notSum(node, "a clause divides by a positive constant only")
+        }
+        if of.isConstant() {
+            let (q, r) = quotientOf(of.k, by.k)
+            return SizedSum(constantSum(if isRest then r else q), 0)
+        }
+        if of.coeffs != [1] or of.k != exact(0) {
+            return notSum(node, "a clause divides one name, and this is a sum")
+        }
+        let base = named[of.places[0]]
+        if base.by > 0 {
+            return notSum(node, "a clause divides a name once")
+        }
+        // The divisor is a number of the type it divides.
+        let t = if base.count then null else if base.param < 0 then result else params[base.param].ty
+        let k = small(by.k) ?? return tooLarge(node)
+        let isInt = t != null and t.kind == TypeKind.Int and intBits(t.id) < 64
+        if k >= 2147483648 or (t != null and isInt and k > mostOf(t)) {
+            return tooLarge(node)
+        }
+        let name = "${base.name} ${if isRest then "%" else "/"} $k"
+        return SizedSum(placeSum(numbered(ClauseName(base.param, base.count, base.old, name, k, isRest))), 1)
+    }
+
+    // The place `one` is, a new one when no other names the same.
+    fun numbered(one: ClauseName): Int {
+        for i in 0..<named.count {
+            if named[i] == one {
+                return i
+            }
+        }
+        named.add(one)
+        return named.count - 1
     }
 
     // What `old(...)` holds, when the call `node` is one, or -1.
@@ -412,13 +458,7 @@ internal class ClauseReader(
         let old = isOld or (entry and param >= 0 and params[param].isInout)
         let shown = if count then "$name.count" else name
         let one = ClauseName(param, count, old, if old then "old($shown)" else shown)
-        for i in 0..<named.count {
-            if named[i] == one {
-                return SizedSum(placeSum(i), 1)
-            }
-        }
-        named.add(one)
-        return SizedSum(placeSum(named.count - 1), 1)
+        return SizedSum(placeSum(numbered(one)), 1)
     }
 }
 
@@ -591,7 +631,8 @@ fun sameClause(a: Clause, b: Clause): Bool {
         return false
     }
     for (i, n) in a.named.indexed() {
-        if n.param != b.named[i].param or n.count != b.named[i].count or n.old != b.named[i].old {
+        let o = b.named[i]
+        if n.param != o.param or n.count != o.count or n.old != o.old or n.by != o.by or n.isRest != o.isRest {
             return false
         }
     }

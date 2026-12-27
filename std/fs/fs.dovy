@@ -175,6 +175,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
 
     // Up to about `max` bytes of text from the cursor on, never cut inside a
     // character; "" at the end of the file.
+    @Live
     pub fun read(max: Int = CHUNK): Result<String, IoError> {
         if pending != "" {
             return Ok(held(max))
@@ -198,6 +199,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     }
 
     // Everything from the cursor to the end.
+    @Live
     pub fun readAll(): Result<String, IoError> {
         var text = pending
         pending = ""
@@ -212,6 +214,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     }
 
     // The next line without its line ending, or null at the end.
+    @Live
     pub fun readLine(): Result<String?, IoError> {
         var from = 0
         while true {
@@ -243,6 +246,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
 
     /// The rest of the file in chunks of up to `max` bytes, as a sequence
     /// (chapter 28.10). Closing the sequence leaves the file open.
+    @Live
     pub fun chunks(max: Int = CHUNK): Seq<Bytes, IoError> {
         let file = self
         return Seq<Bytes, IoError>.pulling({ -> file.nextChunk(max) })
@@ -255,6 +259,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
 
     /// The rest of the file line by line, as `readLine` reads them, as a
     /// sequence (chapter 28.10). Closing the sequence leaves the file open.
+    @Live
     pub fun lines(): Seq<String, IoError> {
         let file = self
         return Seq<String, IoError>.pulling({ -> file.readLine() })
@@ -274,6 +279,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
 
     // Up to `max` bytes from the cursor on; empty at the end of the file.
     // On a direct file `max` is a multiple of `DIRECT_ALIGNMENT`.
+    @Live
     pub fun readBytes(max: Int = CHUNK): Result<Bytes, IoError> {
         let flags = binary(0, max)?
         if pending != "" {
@@ -287,6 +293,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // `count` bytes from `offset`, fewer at the end of the file, without
     // moving the cursor. On a direct file both are multiples of
     // `DIRECT_ALIGNMENT`.
+    @Live
     pub fun readBytesAt(offset: Int, count: Int): Result<Bytes, IoError> {
         let flags = binary(offset, count)?
         let data = call(READ_AT + flags, "$offset $count")?
@@ -297,6 +304,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // from `offset` without moving the cursor, or from the cursor when no
     // offset is given; how many it read, 0 at the end of the file. One
     // buffer serves many reads, so a loop keeps no list of chunks.
+    @Live
     pub fun readInto(buffer: ByteBuffer, offset: Int? = null, max: Int = CHUNK): Result<Int, IoError> {
         let chunk = match offset {
             null -> readBytes(max)?
@@ -307,6 +315,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     }
 
     // Write `bytes` at the cursor.
+    @Live
     pub fun writeBytes(bytes: Bytes): Result<Unit, IoError> {
         let flags = binary(0, bytes.count)?
         call(WRITE_FD + flags, __string(bytes.toList()))?
@@ -314,6 +323,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     }
 
     // Write `bytes` at `offset` without moving the cursor.
+    @Live
     pub fun writeBytesAt(offset: Int, bytes: Bytes): Result<Unit, IoError> {
         let flags = binary(offset, bytes.count)?
         call(WRITE_AT + flags, __string(bytes.toList()), "$offset")?
@@ -323,37 +333,44 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // Reserve space for the bytes `offset..<offset + length` ahead of
     // writing them, growing the file to their end, so later writes there
     // do not fail for lack of space.
+    @Live
     pub fun allocate(offset: Int, length: Int): Result<Unit, IoError> {
         call(ALLOCATE, "$length", "$offset")?
         return Ok(Unit)
     }
 
     // Write `text` at the cursor.
+    @Live
     pub fun write(text: String): Result<Unit, IoError> {
         call(WRITE_FD, text)?
         return Ok(Unit)
     }
 
     // Write `text` and a line ending.
+    @Live
     pub fun writeLine(text: String = ""): Result<Unit, IoError> = write("$text\n")
 
     // `count` bytes of text from `offset`, fewer at the end of the file,
     // without moving the cursor; one read never cuts a character.
+    @Live
     pub fun readAt(offset: Int, count: Int): Result<String, IoError> = call(READ_AT, "$offset $count")
 
     // Write `text` at `offset` without moving the cursor.
+    @Live
     pub fun writeAt(offset: Int, text: String): Result<Unit, IoError> {
         call(WRITE_AT, text, "$offset")?
         return Ok(Unit)
     }
 
     // The file's size in bytes.
+    @Live
     pub fun size(): Result<Int, IoError> {
         let text = call(SIZE)?
         return Ok(text.toInt() ?? 0)
     }
 
     // Wait until the data and the metadata are on stable storage.
+    @Live
     pub fun sync(): Result<Unit, IoError> {
         call(SYNC)?
         return Ok(Unit)
@@ -361,9 +378,11 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
 
     // A handle that syncs this file's data from any fiber, so several
     // files can be synced side by side; valid while the file is open.
+    @Live
     pub fun dataSync(): DataSync = DataSync(fd, path)
 
     // Wait until the data is on stable storage.
+    @Live
     pub fun syncData(): Result<Unit, IoError> {
         call(SYNC_DATA)?
         return Ok(Unit)
@@ -377,6 +396,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // It is advice: it stops only those that ask for it (17.10). Waiting
     // can be cancelled and bounded with `timeout`. Asking again in the
     // other way gives up the lock held first.
+    @Live
     pub fun lock(shared: Bool = false): Result<Unit, IoError> {
         var pause = 1ms
         while not tryLock(shared)? {
@@ -389,9 +409,11 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     }
 
     // Take the lock if it is free now; whether it was taken.
+    @Live
     pub fun tryLock(shared: Bool = false): Result<Bool, IoError> = Ok(call(LOCK, if shared { "s" } else { "x" })? == "1")
 
     // Give the lock back; nothing happens when it is not held.
+    @Live
     pub fun unlock(): Result<Unit, IoError> {
         call(LOCK, "u")?
         return Ok(Unit)
@@ -400,6 +422,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // Complete the file: one from `create` reaches stable storage and
     // replaces its target; any other is closed, and a failure to close is
     // reported. A second call does nothing; after `close()` it fails.
+    @Consumes
     pub fun finish(): Result<Unit, IoError> {
         if finished {
             return Ok(Unit)

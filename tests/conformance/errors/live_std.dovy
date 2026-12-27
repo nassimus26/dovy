@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The standard library marks its files, sockets and streams `@Live`
+// (33.2): using one after it was closed or finished does not compile.
+
+import fs
+import net
+
+fun copied(from: String, to: String): Result<Unit> {
+    let input = fs.File.open(from)?
+    let text = input.readAll()?
+    input.close()
+    let more = input.readLine()?
+    let output = fs.File.create(to)?
+    output.write(text)?
+    output.finish()?
+    output.write(more ?? "")?
+    // Accepted: what it holds, and finishing it again.
+    print(output.path)
+    output.finish()?
+    return Ok(Unit)
+}
+
+fun asked(port: Int): Result<Unit> {
+    let stream = net.TcpStream.connect("127.0.0.1", port)?
+    stream.writeLine("hello")?
+    stream.close()
+    print(stream.readText()?)
+    return Ok(Unit)
+}
+
+fun main() {
+    print(copied("a", "b"))
+    print(asked(1))
+}
