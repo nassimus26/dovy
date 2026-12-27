@@ -87,7 +87,11 @@ step by step. A second review (commit e1eb98c0) gave the chapter its one
 rule: a fact holds only while the value in use is the value that was
 checked (no facts on thread-safe collections, on classes, or from the
 annotations of 24.1; changes in place only through callees that cannot
-fail or park). The decision log has one row for each.
+fail or park). The decision log has one row for each. After a third GPT review
+and four passes by Opus 5.6, the latter judged the text ready to be
+frozen (commit 5ef218ec); the owner asked for that validation before the
+site was regenerated. Stage-1 code for both compilers is on
+`claude/lang-facts-stage1`, not yet run on its conformance programs.
 
 ## Where progress is recorded
 
