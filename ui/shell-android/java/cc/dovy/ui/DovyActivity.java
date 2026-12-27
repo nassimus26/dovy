@@ -38,6 +38,8 @@ public class DovyActivity extends Activity {
     private static boolean started;
     /** Given each line the library prints, as it reaches the log (the instrumentation's check). */
     static volatile java.util.function.Consumer<String> lineListener;
+    // Whether the activity is stopped, for DovyInstrumentation.
+    static volatile boolean stopped;
     private DovyView view;
 
     @Override
@@ -131,6 +133,7 @@ public class DovyActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        stopped = false;
         DovyNative.resume();
         view.startBeats();
     }
@@ -140,6 +143,7 @@ public class DovyActivity extends Activity {
         view.stopBeats();
         DovyNative.pause();
         super.onStop();
+        stopped = true;
     }
 
     @Override

@@ -22,7 +22,8 @@ envs="DOVY_UI_TEST=1"
 "$adb" install -r "$apk" >/dev/null
 "$adb" shell am force-stop "$app"
 if [ -n "${DOVY_UI_INSTRUMENT:-}" ]; then
-    out=$("$adb" shell am instrument -w -e renderer "${DOVY_UI_RENDERER:-}" "$app/cc.dovy.ui.DovyInstrumentation")
+    # An empty argument would be lost on the way to the device's shell.
+    out=$("$adb" shell am instrument -w -r ${DOVY_UI_RENDERER:+-e renderer "$DOVY_UI_RENDERER"} "$app/cc.dovy.ui.DovyInstrumentation")
     echo "$out"
     echo "$out" | grep -q "dovy-ui-test=passed"
     exit $?
@@ -35,7 +36,13 @@ for _ in $(seq 1 120); do
     log=$("$adb" logcat -d -s dovy:* 2>/dev/null | grep "dovy-ui" || true)
     if [ -z "$sent" ] && echo "$log" | grep -q "waiting for the background"; then
         "$adb" shell input keyevent KEYCODE_HOME
-        sleep 2
+        # Back only once the activity is stopped: on a slow device the
+        # home screen's animation still runs seconds later, and an
+        # activity called back before it stopped was never paused.
+        for _ in $(seq 1 30); do
+            sleep 1
+            "$adb" shell dumpsys activity activities | grep -A12 "Hist .*$app/" | grep -q "state=STOPPED" && break
+        done
         "$adb" shell am start -n "$app/cc.dovy.ui.DovyActivity" >/dev/null
         sent=1
     fi

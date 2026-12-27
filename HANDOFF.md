@@ -4334,7 +4334,14 @@ that compares their dumps.
    DOVY_UI_TEST=1 check to "passed"); `gradle test` in
    editors/gradle-android (TestKit, offline, Gradle 8.14 in /opt);
    `cargo test -p dovy_cli --test android` (NDK builds skip with a reason).
-   LEFT: a link with a real NDK and a run on an emulator or phone. The
+   RUN ON THE EMULATOR (27 Dec, on the Mac: NDK 28.2, AVD Small_Tablet,
+   arm64, Android 15): `apk.sh -a arm64-v8a`, then `emulator-check.sh`,
+   passes on the CPU and on Vulkan, also with DOVY_UI_INSTRUMENT=1. Start
+   it with `-gpu swiftshader -no-window -read-only -no-snapshot` to leave
+   the GPU and the image alone. On arm64 `malloc`'s addresses carry a tag
+   in the top byte: `address` is negative, so convert with `u64.wrapping`,
+   and the runtime's pool takes chunks from `mmap` (`alloc_aligned`).
+   LEFT: a run on a phone, and x64 on an emulator. In the cloud the
    NDK and SDK come from dl.google.com, which the Default cloud
    environment's proxy refuses (maven.google.com, Maven Central work);
    moving to the "dovy" environment and adding dl.google.com was asked and
