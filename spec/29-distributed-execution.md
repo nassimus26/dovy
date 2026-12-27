@@ -31,6 +31,8 @@ fun main() {
 
 ## 29.2 Nodes and the cluster
 
+**Deployment warning.** The current transport uses unauthenticated plaintext TCP. Use an isolated, trusted network. The certificate configuration and mutual authentication below are design requirements ([25.10](25-semantics.md#2510-conformance-suite)).
+
 A program becomes a node by calling `cluster.join()`, which returns a `Node` handle for itself and closes its membership when the handle is closed. The configuration comes from the `[cluster]` table of `dovy.toml` ([chapter 12](12-modules-and-packages.md)) and may be overridden by the environment, like any configuration ([24.3](24-conveniences.md#243-configuration)):
 
 ```toml
@@ -78,7 +80,7 @@ A type is **transferable** if a value of it can be copied to another machine and
 | Primitives, `String`, `Bytes`, `Decimal`, `Duration`, `Instant`, dates and times, `Uuid` | Yes |
 | Values, enums, tuples, `Array<T, N>` and collections of transferable types | Yes. They are copied |
 | `Remote<T>`, `Node`, a `Channel<T>` of a transferable `T` | Yes. They are addresses, not the things they name ([29.5](#295-remote-objects), [29.7](#297-channels-across-machines)) |
-| Tensors of transferable elements | Yes; [29.10](#tensors-and-training-on-many-machines) |
+| Host tensors of transferable elements | Yes. A `DeviceTensor` names local device storage. Use `toCpu()` before transfer and `to(dev)` at the destination. See [29.10](#tensors-and-training-on-many-machines) |
 | A lambda | Only if everything it captures is transferable. Its code is not sent: an identifier of code compiled into every node is ([29.8](#298-code-identity-and-rolling-upgrades)) |
 | An instance of a plain `class` | No. It belongs to one fiber |
 | An instance of a `shared class` | Not by value. It is reached through `Remote<T>` |
@@ -128,8 +130,8 @@ scope.spawn(on = cluster.least(Load.Cpu)) {
 
 - `node.run { }` runs the block on `node` and returns its value as `Result<T, RemoteError>`. The calling fiber parks while it waits, so concurrency comes from the usual tools: `async`, `parMap`, `race`.
 - `scope.spawn(on = placement) { }` starts long-lived work on another node, owned by a local `TaskScope`, exactly as in [11.3](11-concurrency.md#113-structured-concurrency).
-- **Structure holds across machines.** A remote task belongs to the scope that started it. When the scope ends, fails or is cancelled, its remote tasks are cancelled and awaited like local ones, and the scope does not finish until each of them is *settled*, in the sense of the table below.
-- **Leases.** A remote task holds a lease from its parent's node, renewed by the membership protocol. If the parent's node is lost, the lease runs out and the task is cancelled on its own node. No work outlives the lease that owns it.
+- **Scope ownership across machines.** A remote task belongs to the scope that started it. When the scope ends, fails or is cancelled, the parent asks its remote tasks to stop, and the scope does not finish until each of them is *settled*, in the sense of the table below.
+- **Leases.** A remote task holds a lease from its parent's node, renewed by the membership protocol. When the lease expires, the remote node requests cancellation under [11.4](11-concurrency.md#114-cancellation-and-timeouts). A computation without a cancellation point or a blocking foreign call can continue past expiry.
 
 **The life of a remote cancellation.** Across a partition the parent cannot see the child stop, so "cancelled and awaited" is a protocol with named states, not a promise:
 
@@ -137,11 +139,11 @@ scope.spawn(on = cluster.least(Load.Cpu)) {
 |---|---|---|
 | requested | The parent sent the cancellation; no answer yet | No |
 | acknowledged | The child's node confirmed that the task stopped, with its outcome | Yes, with that outcome |
-| lease expired | No answer, but the lease the task ran under has run out on the parent's clock, plus the drift bound of 29.9. The child's node stops any task whose lease it cannot renew before that point, so the task is known to have stopped running | Yes, as `NodeLost`: whether its effects happened is unknown |
+| lease expired | No answer, but the lease the task ran under has run out on the parent's clock, plus the drift bound of 29.9. The parent can stop waiting, but the child may still be running | Yes, as `NodeLost`: whether its effects happened is unknown |
 | completion unknown | The child's node was lost before acknowledging and the lease has not yet run out | No: the scope waits for the lease |
 
-- A scope returns `NodeLost` for a task only in the *lease expired* state: it never reports a task as gone while that task could still be running. The wait is bounded by the lease time (`cluster.config.leaseTtl`, 10 s by default), and a scope that must answer sooner uses a deadline, which gives `TimedOut` and leaves the task in *completion unknown*, visible through `task.state`.
-- **Effects outside the cluster are fenced.** A task that ran under a lease carries its lease's fencing token (`lease.token`, increasing for each grant). A write to an external system that may outlive the lease passes that token, and a system that accepts it rejects any write carrying an older token than one it has seen. `sql` transactions, the `events` queues and `cluster.lock` take the token directly; for other systems, the token is a value the program passes on. A task with no fencing whose effect must not happen after cancellation is the case the lease cannot cover, and the documentation of `spawn(on =)` says so.
+- A scope returns `NodeLost` for a task only in the *lease expired* state: this settles the parent’s wait for a reply. Only acknowledgement confirms termination. The expiry threshold includes the lease time (`cluster.config.leaseTtl`, 10 s by default) and the drift allowance. A caller that must answer sooner can report `TimedOut` while the scope continues to settle the task. The current implementation checks the local lease time after each probe without adding the drift allowance ([25.10](25-semantics.md#2510-conformance-suite)).
+- **Fencing external effects.** A task that ran under a lease carries its lease's fencing token (`lease.token`, increasing for each grant). A write to an external system that may outlive the lease passes that token, and a system that accepts it rejects any write carrying an older token than one it has seen. The design requires `sql` transactions, the `events` queues and `cluster.lock` to take the token directly. SQL and event queues currently lack automatic enforcement ([25.10](25-semantics.md#2510-conformance-suite)). For other systems, the token is a value the program passes on. A task with no fencing whose effect must not happen after cancellation is the case the lease cannot cover, and the documentation of `spawn(on =)` says so.
 - **Cancellation and deadlines travel.** Cancelling a remote task cancels it on its node with the semantics of [11.4](11-concurrency.md#114-cancellation-and-timeouts). A `Deadline` in the context goes with the task, and so does every context value whose type is transferable ([11.9](11-concurrency.md#119-context-values)): request identifiers and trace spans follow work from node to node without code.
 - **Failures.** A bug in a remote task, `fail(...)`, comes back as `RemoteError.Failed`, carrying the message and the remote stack trace. The caller decides: `?` passes it on as an error, and `.orFail()` turns it back into a failure of the calling fiber.
 - `parMap(on = placement)` and `race(on = ...)` are the distributed forms of the helpers of 11.2.
@@ -149,14 +151,14 @@ scope.spawn(on = cluster.least(Load.Cpu)) {
 **Status (2026-12-11).** Remote tasks are in.
 
 - `on.run(node) { ... }` runs a block on another node and gives `Result<T, RemoteError>`. Capturing `self`, an object or a `var` is a compile error.
-- `on.spawn(node) { ... }` starts long-lived remote work owned by the current `TaskScope`. Closing the scope stops it where it runs.
-- Leases: the caller's node renews each task's lease. A task whose lease runs out stops, so closing a scope never leaves remote work running.
+- `on.spawn(node) { ... }` starts long-lived remote work owned by the current `TaskScope`. Closing the scope requests cancellation and waits for settlement.
+- Leases: the caller's node renews each task's lease. Expiry requests cooperative cancellation. A lost reply leaves the outcome unknown.
 - A `RemoteTask` reports its state: running, done, failed, requested, acknowledged, lease expired or completion unknown.
 - Placements: `cluster.any(label)`, `cluster.least(load)`, `cluster.owner(key)` and `cluster.on(node)`. `scope.spawn(on = placement) { ... }` uses them.
 - `on.parMap(items, placement)` runs one task per item at once. `on.race(nodes)` keeps the first answer and cancels the rest.
 - A failure comes back with its message and the stack trace from the remote node.
 - Context travels with a task: the deadline, declared context keys, log fields and the current trace span.
-- Fencing tokens (`lease.fence()`, `cluster.fenced`, `cluster.FenceGate`) refuse writes from a holder whose lease has passed.
+- A receiver using `cluster.FenceGate` rejects tokens older than the newest it has seen. Token ordering alone cannot detect expiry before a newer token arrives.
 
 Not yet: `sql` transactions and `events` queues that check the fence themselves.
 
@@ -238,7 +240,7 @@ enum RemoteCallError<E> : Error {
 - **`?` and conversions.** `RemoteCallError<E>` implements `From<RemoteError>`, and `E2` gets an automatic conversion from `RemoteCallError<E>` when it implements both `From<E>` and `From<RemoteError>`, by the rule of [9.4](09-errors.md#94-postfix-). `call.app()` gives `Result<Result<R, E>, RemoteError>` for code that handles the network first and the method's error second.
 
 - **What a lost reply means.** If a node is lost during a call, the call returns `NodeLost`, and the caller cannot know whether the work was done. Remote calls are at most once: the runtime never retries one on its own.
-- **Retrying.** A method or a block that is safe to repeat says so with `@Idempotent`, and then the runtime retries it on a transient error, on another node if the placement allows it. `@Retry`, `@Timeout` and `@CircuitBreaker` of [24.7](24-conveniences.md#247-caching-scheduling-and-resilience) apply to remote calls unchanged, since they act on `isTransient`.
+- **Retrying.** `@Idempotent` declares that repeating a remote operation is safe. `@Retry` selects the retry policy for such an operation. A transient failure alone gives no permission to repeat a remote effect. A retry is a new attempt and must reuse the logical operation’s idempotency key when one is needed. `@Timeout` and `@CircuitBreaker` follow [24.7](24-conveniences.md#247-caching-scheduling-and-resilience).
 - **Exactly once** is not promised by the transport, which no system can do across failures. Effects that must happen once use an idempotency key, as `charge` does in 24.7, or the replicated state of 29.9.
 - **Supervision.** A `Supervisor` ([11.12](11-concurrency.md#1112-supervision)) takes a placement: `Supervisor(on = cluster.nodes(label = "worker"), restart = Backoff(1s, max = 1min))`. When a supervised remote task fails or its node is lost, it is restarted according to its policy on a live node. Supervisors nest across machines as they do on one.
 - **Rebalancing.** A service that keeps data on the nodes reacts to the members it places data on: `cluster.rebalancing(on, label, grace) { change, coordinating -> ... }` gives `MemberChange.Joined(node)` for each node with the label that comes alive, and `MemberChange.Lost(node)` for each one gone for `grace` without coming back, so a restart or a short cut moves nothing. `coordinating` is true on the live member with the smallest id, where work that must run once (moving data) runs; work every node needs (learning an address) runs on each. Until SWIM settles two nodes may both coordinate, so that work is safe to repeat. Dovy-DB moves its ranges with it, and the cache and the broker their shards and partitions.
@@ -275,7 +277,7 @@ Dovy ships no bytecode and has no interpreter ([23.1](23-targets-and-execution.m
 Three things are kept apart: what an entry point *is* (its identity), which *version* of its shape a build has (its schema), and whether two versions *can talk* (compatibility).
 
 - **Identity.** Every block that may run on another node, every method reachable through `Remote<T>` and every transferable type gets a stable identifier. For a named function, method or type, it is its package and its path. A lambda that may run remotely has no name of its own, so its identity would change whenever the code around it moves; such a lambda must be given one, with `@Remote("indexer.v1")` or by being a named function, before it can be used with `node.run`, `spawn(on =)` or a distributed pipeline. A lambda without one is accepted only in programs that never mix builds (`[cluster] mixedBuilds = false`, the default for `dovy run` and tests), where its identity is its position and the build's own hash.
-- **Schema.** Each field of a transferable type and each enum variant has a stable *field id*. By default it is derived from its name; `@Id(4)` fixes it, so that a field can be renamed without changing its id. The *fingerprint* of an entry point is a hash of its parameter and result schemas. Ids are never reused: `dovy cluster check` keeps the retired ids of each type in `cluster-schema.lock`, which is committed with the code.
+- **Schema.** Each field of a transferable type and each enum variant has a stable *field id*. By default it is derived from its name; `@Id(4)` from `encoding.binary` fixes it, so that a field can be renamed without changing its id. The *fingerprint* of an entry point is a hash of its parameter and result schemas. Ids are never reused: `dovy cluster check` keeps the retired ids of each type in `cluster-schema.lock`, which is committed with the code.
 - **Compatibility is directional.** On the wire, a value carries field ids. A receiver fills a field missing from the message with its declared default, and a field without a default makes the change incompatible. A receiver skips a field id it does not know, and keeps it in the value's `unknownFields` when the value is sent on unchanged, so a middle node on an older build does not lose data. A new enum variant is compatible only in the direction where the receiver knows it: the check reports, for each type and each direction, old to new and new to old, whether the two builds can exchange it. A receiver that gets an unknown variant anyway returns `Incompatible` for that call, never a wrong value.
 - **The cluster manifest.** The compiler writes identities, schemas and fingerprints into the binary. When two nodes connect, they exchange manifests, and each call is checked against the receiver's schema for that entry point in that direction. Two builds of the same source always agree, on every target and architecture.
 - **Rolling upgrades are checked before deployment.** `dovy cluster check old new` compares the manifests of two builds and reports every entry point and type the two would not agree on, with the reason and the direction. What it checks is the shapes: field ids, defaults, variants and signatures. It does not check that a method still means what it meant, which no compiler can know: a change of meaning behind an unchanged signature needs a new entry point, such as `reserveV2`. The report says which changes need a two-step rollout, and in which order.
@@ -303,7 +305,7 @@ let ledger = consensus.replicated<Ledger, Command>(cluster, "ledger", Ledger.emp
         Credit(account, amount) -> state.credit(account, amount)
     }
 }
-ledger.apply(Credit(id, Money(50)))?            // linearizable: applied once, by every replica, in one order
+ledger.apply(Credit(id, Money(50)))?            // one ordered update per committed request. A lost reply leaves its outcome unknown
 let balance = ledger.read { it.balance(id) }?   // reads the agreed state
 ```
 
