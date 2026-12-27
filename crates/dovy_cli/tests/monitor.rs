@@ -155,7 +155,10 @@ fn a_running_program_is_watched_and_profiled() {
     // What the flight recorder kept since the start.
     let flight = tmp.join("flight.dovyrec");
     let flight = flight.to_str().unwrap();
-    ok(&["profile", "dump", &pid, "-o", flight], &["live memory", "hot", "lock: Box.", "allocated, from samples", "build"]);
+    ok(
+        &["profile", "dump", &pid, "-o", flight],
+        &["live memory", "hot", "lock: Box.", "allocated, from samples", "build"],
+    );
     ok(&["profile", "show", flight], &["samples", "hot"]);
     drop(watched);
 

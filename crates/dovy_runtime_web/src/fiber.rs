@@ -91,6 +91,9 @@ pub struct Fiber {
     held: u64,
     shield: u32,
     shield_from: u64,
+    /// As in the native runtime: `shield` plus 1 while a handler lets go
+    /// of a value that may hold tasks, else 0.
+    failing: i64,
     /// The fiber whose call started this one as a task, in which catch
     /// region, and the tasks it started itself.
     owner: *mut Fiber,
@@ -127,6 +130,7 @@ impl Fiber {
             held: 0,
             shield: 0,
             shield_from: 0,
+            failing: 0,
             owner: null_mut(),
             owner_region: 0,
             tasks: Vec::new(),
@@ -802,6 +806,10 @@ pub extern "C" fn dovy_rt_fiber_join(f: W) {
     if f.is_null() {
         return;
     }
+    let me = current();
+    if me.failing == i64::from(me.shield) + 1 {
+        cancel(f, CANCELLED);
+    }
     wait(f, true);
     // SAFETY: done, and nothing else names it but its owner.
     unsafe {
@@ -877,6 +885,14 @@ pub fn seen_by_owner(failure: W) -> W {
 
 pub fn drop_task_failure() {
     rc::dovy_rt_release(core::mem::take(&mut current().task_failure));
+}
+
+/// As the native runtime's.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_tasks_failing(v: i64) -> i64 {
+    let f = current();
+    let v = if v < 0 { i64::from(f.shield) + 1 } else { v };
+    core::mem::replace(&mut f.failing, v)
 }
 
 #[unsafe(no_mangle)]

@@ -340,6 +340,56 @@ extend Lower {
         return false
     }
 
+    // Whether letting go of a value of `ty` may let go of a task, in a
+    // collection or a field, at any depth. What a function value or an
+    // `any Trait` holds is not known here.
+    internal fun holdsTask(ty: Type): Bool {
+        let key = tkey(ty)
+        let known = tasksHeld[key]
+        if known != null {
+            return known
+        }
+        var seen: List<Type> = []
+        let holds = reachesTask(ty, &seen)
+        tasksHeld[key] = holds
+        return holds
+    }
+
+    fun reachesTask(ty: Type, seen: inout List<Type>): Bool {
+        if isTask(ty) {
+            return true
+        }
+        let k = ty.kind
+        var parts: List<Type> = []
+        if k == TypeKind.Nullable {
+            parts.add(tys.inner(ty) ?? ty)
+        } else if isClass(ty) or isList(ty) {
+            parts = strongParts(ty).map { it.ty }
+        } else if k == TypeKind.Adt or k == TypeKind.App {
+            let def = hir.adts[adtOf(ty)]
+            for i in 0..<def.fields.count {
+                parts.add(fieldTy(ty, i))
+            }
+            for v in 0..<def.variants.count {
+                for i in 0..<def.variants[v].fields.count {
+                    parts.add(variantFieldTy(ty, v, i))
+                }
+            }
+        } else {
+            return false
+        }
+        if seen.contains(ty) {
+            return false
+        }
+        seen.add(ty)
+        for p in parts {
+            if reachesTask(p, &seen) {
+                return true
+            }
+        }
+        return false
+    }
+
     // The type information for a heap block holding a `ty`; null when
     // the block holds nothing to release or visit.
     internal fun typeInfo(ty: Type): Int? {

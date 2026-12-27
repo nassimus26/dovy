@@ -3817,6 +3817,19 @@ that compares their dumps.
    - `[profile] flight-recorder` (27 Dec) is packed by both manifests
     (`Manifest.recorder`), carried in the last header word of every trace
     table and read by `trace::recorder()`; it is in dovyc's cache keys.
+   - 27 Dec: the recorder samples allocations (`flight::pick`: carriers
+     leave the inline pool until one of the next 64 is noted) and a program
+     reads its own record (`__fs` op 82, `flight::since(after)`), which
+     `otel.install(..., profiles = true)` sends (`std/otel/profiles.dovy`,
+     `run/otel_profiles`); never tried against a real collector.
+   - A failing block cancels the tasks its collections hold: handlers put
+     `dovy_rt_tasks_failing(-1)` and back around the release of a value
+     whose type can hold a task (`Lower::holds_task`; dovyc `holdsTask`);
+     `dovy_rt_fiber_join` then cancels first (`run/failing_holder_cancels`,
+     `run/http_failing_owner`).
+   - PAUSED 27 Dec by the owner's decision (language work first). Next when
+     it resumes: remote access to the diagnostics (item 5: endpoint with
+     mTLS or a token, `--remote`), then what the rows leave open.
   - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
      takes a `shared` lock again at once starves the one that waits (no
      hand-over after a time).

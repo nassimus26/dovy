@@ -571,6 +571,47 @@ impl Lower<'_> {
         }
     }
 
+    /// Whether letting go of a value of `ty` may let go of a task, in a
+    /// collection or a field, at any depth. What a function value or an
+    /// `any Trait` holds is not known here.
+    pub(super) fn holds_task(&mut self, ty: Ty) -> bool {
+        if let Some(known) = self.tasks_held.get(&ty) {
+            return *known;
+        }
+        let holds = self.reaches_task(ty, &mut Vec::new());
+        self.tasks_held.insert(ty, holds);
+        holds
+    }
+
+    fn reaches_task(&mut self, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+        if self.is_task(ty) {
+            return true;
+        }
+        let parts: Vec<Ty> = match ty {
+            Ty::Nullable(_) => vec![self.tys.inner(ty).unwrap()],
+            _ if self.is_class(ty) || self.list_elem(ty).is_some() => {
+                self.strong_parts(ty).into_iter().map(|(p, _)| p).collect()
+            }
+            Ty::Adt(_) | Ty::App(_) => {
+                let (id, _) = self.tys.adt_of(ty).unwrap();
+                let def = self.hir.adt(id);
+                let own = def.fields.len();
+                let variants: Vec<usize> = def.variants.iter().map(|v| v.fields.len()).collect();
+                let mut parts: Vec<Ty> = (0..own).map(|i| self.field_ty(ty, i)).collect();
+                for (v, n) in variants.into_iter().enumerate() {
+                    parts.extend((0..n).map(|i| self.variant_field_ty(ty, v, i)));
+                }
+                parts
+            }
+            _ => return false,
+        };
+        if seen.contains(&ty) {
+            return false;
+        }
+        seen.push(ty);
+        parts.into_iter().any(|p| self.reaches_task(p, seen))
+    }
+
     /// The function that visits the blocks a heap block holding a `ty`
     /// references; `None` when it references none.
     fn trace_fn(&mut self, ty: Ty) -> Option<FuncId> {
@@ -953,18 +994,48 @@ impl FnLower<'_, '_> {
         let p = Place::local(l, self.func.locals[l.0 as usize]);
         if self.in_handler && self.l.is_task(ty) {
             // A failing scope cancels its tasks before waiting for them
-            // (chapter 11.3).
+            // (chapter 11.3), even one something else holds as well.
             let at = self.int(i64::from(super::task::TASK_FIBER), MTy::Ptr);
             let args = vec![Operand::Copy(p), at];
             self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::TaskCancel), args });
         }
+        let failing = self.tasks_failing(ty);
         if self.cell_locals.contains(&l) {
             let args = vec![Operand::Copy(p)];
             self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Release), args });
         } else {
             self.release(at(p), ty);
         }
+        self.tasks_failed(failing);
         self.zero(p);
+    }
+
+    /// Release what a handler owns, cancelling the tasks that go with it.
+    pub(super) fn release_failing(&mut self, p: Place, ty: Ty) {
+        let failing = self.tasks_failing(ty);
+        self.release(at(p), ty);
+        self.tasks_failed(failing);
+    }
+
+    /// In a handler, before a `ty` that may hold tasks is let go of: a
+    /// failing block cancels its tasks before waiting for them, those in a
+    /// list or an object too (chapter 11.3). What `tasks_failed` puts back.
+    fn tasks_failing(&mut self, ty: Ty) -> Option<Place> {
+        if !self.in_handler || !self.l.holds_task(ty) {
+            return None;
+        }
+        let was = self.new_local(MTy::I64);
+        let was = Place::local(was, MTy::I64);
+        let args = vec![self.int(-1, MTy::I64)];
+        self.push(Stmt::Call { dest: Some(was), callee: Callee::Runtime(RuntimeFn::TasksFailing), args });
+        Some(was)
+    }
+
+    fn tasks_failed(&mut self, was: Option<Place>) {
+        if let Some(was) = was {
+            let args = vec![Operand::Copy(was)];
+            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::TasksFailing), args });
+        }
     }
 
     /// Release the temporaries and variables of the scopes from these

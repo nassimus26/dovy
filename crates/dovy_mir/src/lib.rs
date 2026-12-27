@@ -1164,6 +1164,10 @@ pub enum RuntimeFn {
     CheckCancelled,
     /// `(task, fiber offset)`: cancel a task's fiber (chapter 11.3).
     TaskCancel,
+    /// While a handler lets go of a value that may hold tasks, the tasks
+    /// that end with it are cancelled before they are waited for (chapter
+    /// 11.3): with -1 from here on, giving what it was; with that, back.
+    TasksFailing,
     /// `(nanos) -> timer`: cancel the current fiber after `nanos`.
     TimeoutArm,
     /// `(timer)`: disarm a timer, forgetting the cancellation it caused.
@@ -1408,6 +1412,7 @@ impl RuntimeFn {
             RuntimeFn::FailureText => "dovy_rt_failure_text",
             RuntimeFn::CheckCancelled => "dovy_rt_check_cancelled",
             RuntimeFn::TaskCancel => "dovy_rt_task_cancel",
+            RuntimeFn::TasksFailing => "dovy_rt_tasks_failing",
             RuntimeFn::TimeoutArm => "dovy_rt_timeout_arm",
             RuntimeFn::TimeoutDisarm => "dovy_rt_timeout_disarm",
             RuntimeFn::TimeoutFire => "dovy_rt_timeout_fire",
@@ -1535,6 +1540,7 @@ impl RuntimeFn {
             RuntimeFn::TaskWait => (&[Ptr, Ptr], None),
             RuntimeFn::TaskFailed => (&[Ptr], None),
             RuntimeFn::CatchEnter => (&[], Some(I64)),
+            RuntimeFn::TasksFailing => (&[I64], Some(I64)),
             RuntimeFn::CatchLeave => (&[I64], None),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),

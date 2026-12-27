@@ -109,6 +109,8 @@ pub enum RuntimeFn {
     FailureText
     CheckCancelled
     TaskCancel
+    // While a handler lets go of a value that may hold tasks.
+    TasksFailing
     TimeoutArm
     TimeoutDisarm
     TimeoutFire
@@ -266,6 +268,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.FailureText -> "dovy_rt_failure_text"
     RuntimeFn.CheckCancelled -> "dovy_rt_check_cancelled"
     RuntimeFn.TaskCancel -> "dovy_rt_task_cancel"
+    RuntimeFn.TasksFailing -> "dovy_rt_tasks_failing"
     RuntimeFn.TimeoutArm -> "dovy_rt_timeout_arm"
     RuntimeFn.TimeoutDisarm -> "dovy_rt_timeout_disarm"
     RuntimeFn.TimeoutFire -> "dovy_rt_timeout_fire"
@@ -421,6 +424,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_failure_text"] = RuntimeFn.FailureText
     out["dovy_rt_check_cancelled"] = RuntimeFn.CheckCancelled
     out["dovy_rt_task_cancel"] = RuntimeFn.TaskCancel
+    out["dovy_rt_tasks_failing"] = RuntimeFn.TasksFailing
     out["dovy_rt_timeout_arm"] = RuntimeFn.TimeoutArm
     out["dovy_rt_timeout_disarm"] = RuntimeFn.TimeoutDisarm
     out["dovy_rt_timeout_fire"] = RuntimeFn.TimeoutFire
@@ -570,6 +574,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_task_wait"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_task_failed"] = signature([MTy.Ptr], null)
     out["dovy_rt_catch_enter"] = signature(none, MTy.I64)
+    out["dovy_rt_tasks_failing"] = signature([MTy.I64], MTy.I64)
     out["dovy_rt_catch_leave"] = signature([MTy.I64], null)
     out["dovy_rt_fiber_wait"] = signature([MTy.Ptr], null)
     out["dovy_rt_fiber_join"] = signature([MTy.Ptr], null)
