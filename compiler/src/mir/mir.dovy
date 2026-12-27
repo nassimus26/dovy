@@ -406,6 +406,13 @@ pub class Program(pub var ptrBytes: Int) {
     // What letting go of each kind of value may run, by the numbers the
     // functions' `releases` have for them.
     pub var letGo: List<List<Int>> = []
+    // The order of the locks taken in calls that are written (chapter
+    // 11.6): the classes whose objects have a lock, the locks each function
+    // of the checked program may take, with how, and those taken while
+    // another is held, with where that is said.
+    pub var lockNames: Map<Int, String> = [:]
+    pub var lockTakes: Map<Int, List<(Int, String)>> = [:]
+    pub var lockEdges: Map<(Int, Int), String> = [:]
     // Whether it is a library that a process holding the runtime loads: a
     // cell of a notebook (chapter 18.7).
     pub var hosted: Bool = false

@@ -1380,6 +1380,9 @@ pub class Collected(c: Collector) {
 
     // The type arguments written on `node`: `<A, B>`.
     // A trait named with its type arguments, or null (reported).
+    // What `dovy audit` says of the named facts (13.6).
+    pub fun trustedFacts(shown: List<String>): String = c.trustedFacts(shown)
+
     pub fun traitRefAt(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? = c.traitRef(file, tree, node, selfAdt)
 
     pub fun typeArgNodes(tree: Tree, node: Int): List<Int> = typeArgs(tree, node).nodes

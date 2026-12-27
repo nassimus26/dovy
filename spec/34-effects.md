@@ -170,13 +170,15 @@ Dovy is nearest to Nim here. What it takes from Koka is the inference for functi
 | `@NoSuspend` by the rule of 34.1, on functions, trait methods and `open` methods | Built (`errors/function_effects.dovy`) | Built, with the same messages |
 | `@NoSuspend` in function types | Built (`run/function_effects.dovy`, `errors/function_effects_lambdas.dovy`, `errors/function_effect_types.dovy`) | The same |
 | `@NoAlloc` and `@NoFail` by the same rule, on functions, trait methods and `open` methods, and in function types | Built, on the lowered program (`run/function_effects_alloc_fail.dovy`, `errors/function_effects_alloc_fail.dovy`) | The same |
-| Calls that are not written ([11.6](11-concurrency.md#116-shared-class)): `show()` in a string, reading a `lazy let`, `close()` when an object is let go of | Count for `@NoSuspend`, `@NoAlloc` and the proof that nothing parks under a lock (`run/hidden_calls.dovy`, `errors/hidden_calls_locks.dovy`, `errors/hidden_calls_no_suspend.dovy`, `errors/hidden_calls_no_alloc.dovy`) | The same |
+| Calls that are not written ([11.6](11-concurrency.md#116-shared-class)): `show()` in a string, reading a `lazy let`, `close()` when an object is let go of | Count for `@NoSuspend`, `@NoAlloc`, the proof that nothing parks under a lock and the order in which locks are taken (`run/hidden_calls.dovy`, `errors/hidden_calls_locks.dovy`, `errors/hidden_calls_no_suspend.dovy`, `errors/hidden_calls_no_alloc.dovy`, `errors/hidden_calls_lock_order.dovy`) | The same |
 | A trait's method called on a type parameter (`a > b` with `T : Ord`) | Counts for the type `T` stands for in each use (`run/waiting_compare.dovy`, `errors/hidden_calls_generic.dovy`) | The same |
 | `dovy check --effects` | Built, by name and for the whole project, with those calls | The same |
 
 The lock proof of 11.6 counts a function value the same way: under a lock, `each(self.handler)` is refused when a function of that type may park, as `self.handler()` is, and handing it to a function that only keeps it is not (`errors/lock_given_function.dovy`).
 
-Three cases of calls that are not written are not found yet. A lock such a call takes adds no edge to the proof that locks are taken in one order. What a lambda holds is not known from its type, so letting go of a function value counts as no `close()`. And `@NoFail` does not count the `close()` of an object let go of.
+A failure in the `close()` of an object let go of does not count for `@NoFail`: it is reported and the cleanup goes on ([10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction)), so the function itself does not fail (`run/close_failure.dovy`). In a `use` block, where such a failure does leave the function, it counts.
+
+One case is not found yet. What a lambda holds is not known from its type, so letting go of a function value counts as no `close()`. Counting what any lambda of the same type holds would refuse correct programs, since `() -> Unit` is the type of many lambdas that have nothing in common: it has to follow which lambda a value is.
 
 ---
 

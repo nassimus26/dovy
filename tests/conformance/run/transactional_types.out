@@ -1,0 +1,8 @@
+Ok(1)
+Ok((1, 1))
+Ok([(2, two, false), (3, three, false), (4, four, true)])
+Ok([])
+Ok((2, found))
+Ok(null)
+true
+Ok((1, 4))
