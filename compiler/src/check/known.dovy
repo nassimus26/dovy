@@ -1,19 +1,17 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// What is known about numbers (chapter 32), first stage: a `let` or a
-// parameter of an integer type, and the count of one that holds a list,
-// lie in a set that `if` conditions, their declared type and earlier
-// checks narrow. Where a value takes a type with a condition, the
-// condition is proved from that set, refused when it cannot hold, or
-// checked there as `require` would. It follows
-// crates/dovy_hir/src/check/known.rs of the compiler written in Rust.
+// Where a value takes a type with a condition (chapter 32.8). While a body
+// is checked each such place is noted; once it is whole, `flow.dovy`
+// settles them: proved, refused, or checked as `require` would by the code
+// made here. It follows crates/dovy_hir/src/check/known.rs of the compiler
+// written in Rust.
 
-import types.{Type, TypeKind, ERROR, NEVER, UNIT, BOOL, STR, INT}
-import hir.{NumSet, LEAST, MOST, named, between, allNumbers, leastOf, mostOf, article}
+import types.{Type, TypeKind, NEVER, UNIT, BOOL, STR, INT}
+import hir.{NumSet, LEAST, MOST, leastOf, mostOf, article}
 
 // `5`, `from 1 to 9`, `at most 9`, `at least 1`.
-fun spanText(lo: Int, hi: Int): String {
+internal fun spanText(lo: Int, hi: Int): String {
     if lo == hi {
         return "$lo"
     }
@@ -29,171 +27,71 @@ fun spanText(lo: Int, hi: Int): String {
     return "from $lo to $hi"
 }
 
+// A value that must meet the condition `cond` where it is computed. `tmp`
+// is the temporary its check uses, made with the locals of the lambda the
+// value is in.
+internal value Ask(internal target: Int, internal cond: Int, internal tmp: Int)
+
+// The local `local` meets the condition `cond` while it is in scope.
+internal value Met(internal local: Int, internal cond: Int)
+
 extend BodyCk {
-    // The number facts of the comparison `c`, when it is `positive` or
-    // not, added to `out`.
-    internal fun setFacts(c: Expr, positive: Bool, out: inout List<Fact>) {
-        let direct = countedPlace(c.a)
-        let directN = constant(c.b)
-        let turned = direct == null or directN == null
-        // `5 > x` is read turned around.
-        let place = (if turned then countedPlace(c.b) else direct) ?? return
-        let n = (if turned then constant(c.a) else directN) ?? return
-        var op = c.c
-        if turned {
-            if op == B_LT {
-                op = B_GT
-            } else if op == B_LE {
-                op = B_GE
-            } else if op == B_GT {
-                op = B_LT
-            } else if op == B_GE {
-                op = B_LE
-            }
-        }
-        var set = allNumbers()
-        if op == B_LT {
-            set = between(LEAST, n - 1)
-        } else if op == B_LE {
-            set = between(LEAST, n)
-        } else if op == B_GT {
-            set = between(n + 1, MOST)
-        } else if op == B_GE {
-            set = between(n, MOST)
-        } else if op == B_EQ {
-            set = between(n, n)
-        } else if op == B_NE {
-            set = between(n, n).complement()
-        } else {
-            return
-        }
-        out.add(Fact(place.local, ERROR, place.count, if positive then set else set.complement()))
-    }
-
-    // The place `e` reads: a `let` or a parameter of an integer type, or
-    // the count of one that holds a list. Neither can change.
-    fun countedPlace(e: Int): Fact? {
-        let x = body.exprs[e]
-        if x.kind == E_LOCAL and not body.locals[x.a].mutable and x.ty.kind == TypeKind.Int {
-            return Fact(x.a, ERROR, false, null)
-        }
-        if x.kind == E_CALL and x.b >= 0 and x.items.count == 0 and program.funcs[x.a].name.endsWith(".count") {
-            let r = body.exprs[x.b]
-            if r.kind == E_LOCAL and not body.locals[r.a].mutable and isListType(r.ty) {
-                return Fact(r.a, ERROR, true, null)
-            }
-        }
-        return null
-    }
-
-    fun isListType(t: Type): Bool {
-        let adt = types.adtOf(t)
-        return adt >= 0 and adt == preludeAdt("List")
-    }
-
-    // The integer constant `e` is.
-    fun constant(e: Int): Int? {
-        let x = body.exprs[e]
-        var n = 0
-        if x.kind == E_LIT and x.lit.kind == L_INT {
-            n = x.lit.int
-        } else if x.kind == E_UNARY and x.b == U_NEG and body.exprs[x.a].kind == E_LIT and body.exprs[x.a].lit.kind == L_INT {
-            n = -body.exprs[x.a].lit.int
-        } else {
-            return null
-        }
-        return if named(n) then n else null
-    }
-
-    // Every number the local `l`, or its count, can be here.
-    fun knownPlace(l: Int, count: Bool, t: Type): NumSet {
-        var set = if count then between(0, MOST) else if t.kind == TypeKind.Int then between(leastOf(t), mostOf(t)) else allNumbers()
-        for f in narrow {
-            let s = f.set
-            if s != null and f.local == l and f.count == count {
-                set = set.intersect(s)
-            }
-        }
-        return set
-    }
-
-    // Every number that the value `e`, or its count, can be.
-    fun knownOf(e: Int, count: Bool): NumSet {
-        let x = body.exprs[e]
-        let all = if count then between(0, MOST) else if x.ty.kind == TypeKind.Int then between(leastOf(x.ty), mostOf(x.ty)) else allNumbers()
-        if x.kind == E_LIST_LIT and count {
-            return between(x.items.count, x.items.count)
-        }
-        if x.kind == E_LOCAL and not body.locals[x.a].mutable {
-            return knownPlace(x.a, count, x.ty)
-        }
-        if x.kind == E_CALL {
-            let c = program.retConds[x.a]
-            if c != null and program.conds[c].count == count {
-                return all.intersect(program.conds[c].set)
-            }
-            return all
-        }
-        if not count {
-            let n = constant(e)
-            if n != null {
-                return between(n, n)
-            }
-        }
-        return all
-    }
-
-    // From here to the end of the block, `local` meets the condition `c`.
+    // `local` meets the condition `c` for as long as it is in scope.
     internal fun meets(local: Int, c: Int) {
-        let cond = program.conds[c]
-        narrow.add(Fact(local, ERROR, cond.count, cond.set))
+        met.add(Met(local, c))
     }
 
-    // `value` where the condition `c` must hold: itself when the condition
-    // is proved, an error when it cannot hold, and otherwise the value
-    // once checked.
-    internal fun hold(value: Int, c: Int): Int {
-        let t = ty(value)
-        if t.kind == TypeKind.Error or t == NEVER {
-            return value
+    // `target` must meet the condition `c`.
+    internal fun hold(target: Int, c: Int) {
+        let t = ty(target)
+        if t.kind != TypeKind.Error and t != NEVER {
+            asks.add(Ask(target, c, temp(t)))
         }
+    }
+
+    // `target` cannot meet the condition: `why` says what is known.
+    internal fun neverMeets(target: Int, c: Int, why: String) {
         let cond = program.conds[c]
-        let start = body.exprs[value].start
-        let end = body.exprs[value].end
-        let known = knownOf(value, cond.count)
-        if known.within(cond.set) {
-            return value
-        }
+        let a = article(cond.name)
+        let x = body.exprs[target]
+        error(
+            x.start,
+            "this is never $a `${cond.name}`: $why",
+            x.end,
+            "$a `${cond.name}` meets `${cond.text}`",
+        )
+    }
+
+    // Checks the condition where the value is computed, keeping its number:
+    // `let tmp = value; require(test, "..."); tmp`.
+    internal fun checkHere(ask: Ask) {
+        let old = body.exprs[ask.target]
+        let t = old.ty
+        let start = old.start
+        let end = old.end
+        let cond = program.conds[ask.cond]
         let what = if cond.count then "its count" else "it"
-        if known.intersect(cond.set).isEmpty() {
-            // Each interval the value can lie in: `0`, `from 1 to 9`, `at least 3`.
-            var spans: List<String> = []
-            for s in known.spans {
-                spans.add(spanText(s.lo, s.hi))
-            }
-            let a = article(cond.name)
-            error(start, "this is never $a `${cond.name}`: $what is ${spans.join(" or ")}", end, "$a `${cond.name}` meets `${cond.text}`")
-            return value
-        }
-        // let tmp = value; require(test, "..."); tmp
-        let tmp = temp(t)
-        let test = testOf(tmp, t, cond.set, cond.count, start, end)
-        let read = readSubject(tmp, t, cond.count, start, end)
+        let test = testOf(ask.tmp, t, cond.set, cond.count, start, end)
+        let read = readSubject(ask.tmp, t, cond.count, start, end)
         let message = alloc(E_INTERP, STR, start, end)
         message.items = [-1, read]
-        message.texts = ["this is not ${article(cond.name)} `${cond.name}`, which meets `${cond.text}`: $what is ", ""]
+        message.texts = [
+            "this is not ${article(cond.name)} `${cond.name}`, which meets `${cond.text}`: $what is ",
+            "",
+        ]
         let messageId = body.exprs.count - 1
         let check = alloc(E_BUILTIN, UNIT, start, end)
         check.a = BI_REQUIRE
         check.items = [test, messageId]
         let checkId = body.exprs.count - 1
         let tail = alloc(E_LOCAL, t, start, end)
-        tail.a = tmp
+        tail.a = ask.tmp
         let tailId = body.exprs.count - 1
-        let blk = alloc(E_BLOCK, t, start, end)
-        blk.stmts = [Stmt(S_LET, tmp, value, -1), exprStmt(checkId)]
-        blk.a = tailId
-        return body.exprs.count - 1
+        let whole = Expr(E_BLOCK, t, start, end)
+        whole.stmts = [Stmt(S_LET, ask.tmp, body.exprs.count, -1), exprStmt(checkId)]
+        whole.a = tailId
+        body.exprs[ask.target] = whole
+        body.exprs.add(old)
     }
 
     // `tmp`, or its count.
@@ -280,40 +178,31 @@ extend BodyCk {
 
     // The arguments written in a call of `f`, at the positions `places`,
     // meet the conditions of its parameters.
-    internal fun holdArguments(f: Int, items: List<Int>, places: List<Int>): List<Int> {
+    internal fun holdArguments(f: Int, items: List<Int>, places: List<Int>) {
         if program.paramConds.count == 0 {
-            return items
+            return
         }
-        var out: List<Int> = []
-        var k = 0
-        while k < items.count {
+        for k in 0..<items.count {
             let c = program.paramConds[f * 4096 + places[k]]
-            out.add(if c != null then hold(items[k], c) else items[k])
-            k += 1
+            if c != null {
+                hold(items[k], c)
+            }
         }
-        return out
     }
 
     // What the function gives meets the condition of its result type:
     // each branch of an `if` and the last value of a block on their own,
     // so a constant is proved where another branch is checked.
-    internal fun holdResult(e: Int): Int {
-        let c = program.retConds[func] ?? return e
-        if ty(e) == NEVER {
-            return e
-        }
+    internal fun holdResult(e: Int) {
+        let c = program.retConds[func] ?? return
         let x = body.exprs[e]
         if x.kind == E_IF and x.c >= 0 {
-            let th = holdResult(x.b)
-            let el = holdResult(x.c)
-            x.b = th
-            x.c = el
-            return e
+            holdResult(x.b)
+            holdResult(x.c)
+        } else if x.kind == E_BLOCK and x.a >= 0 {
+            holdResult(x.a)
+        } else {
+            hold(e, c)
         }
-        if x.kind == E_BLOCK and x.a >= 0 {
-            x.a = holdResult(x.a)
-            return e
-        }
-        return hold(e, c)
     }
 }

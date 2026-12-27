@@ -34,7 +34,13 @@ pub value NumSet(pub spans: List<NumSpan>) {
         var j = 0
         while i < spans.count or j < other.spans.count {
             var next = NumSpan(0, 0)
-            if j >= other.spans.count or (i < spans.count and (spans[i].lo < other.spans[j].lo or (spans[i].lo == other.spans[j].lo and spans[i].hi <= other.spans[j].hi))) {
+            if j >= other.spans.count or (
+                i < spans.count and (
+                    spans[i].lo < other.spans[j].lo or (
+                        spans[i].lo == other.spans[j].lo and spans[i].hi <= other.spans[j].hi
+                    )
+                )
+            ) {
                 next = spans[i]
                 i += 1
             } else {
@@ -43,7 +49,10 @@ pub value NumSet(pub spans: List<NumSpan>) {
             }
             if out.count > 0 and next.lo <= out[out.count - 1].hi + 1 {
                 let last = out[out.count - 1]
-                out[out.count - 1] = NumSpan(last.lo, if next.hi > last.hi then next.hi else last.hi)
+                out[out.count - 1] = NumSpan(
+                    last.lo,
+                    if next.hi > last.hi then next.hi else last.hi,
+                )
             } else {
                 out.add(next)
             }
@@ -102,11 +111,30 @@ pub fun between(lo: Int, hi: Int): NumSet {
 
 // The condition of a type alias: its name as messages give it, the
 // condition as written, whether it speaks of `it.count` (of a list) and
-// not of `it` (an integer), and the numbers that meet it.
-pub class TypeCond(pub name: String, pub text: String, pub count: Bool, pub set: NumSet)
+// not of `it` (an integer), the numbers that meet it, and the condition as
+// the proof procedure takes it (32.9), in the order written; place 0 is
+// what it speaks of.
+pub class TypeCond(
+    pub name: String,
+    pub text: String,
+    pub count: Bool,
+    pub set: NumSet,
+    pub form: Form,
+)
+
+// What a written condition says, both ways.
+pub value CondRead(pub set: NumSet, pub form: Form)
+
+fun nothingRead(): CondRead = CondRead(noNumbers(), Form.All([]))
+
+// `place 0 <= n`, and `n <= place 0`.
+fun placeAtMost(n: Int): Form = Form.One(Ineq([0], [1], exact(n)))
+
+fun placeAtLeast(n: Int): Form = Form.One(Ineq([0], [-1], exact(-n)))
 
 // What a condition that this stage does not read is told.
-pub const UNREAD: String = "for now a type's condition compares `it`, an integer, or `it.count`, of a list, with integer constants, joined by `and`, `or` and `not` (32.16)"
+pub const UNREAD: String =
+    "for now a type's condition compares `it`, an integer, or `it.count`, of a list, with integer constants, joined by `and`, `or` and `not` (32.16)"
 
 // What a type with a condition is told where this stage does not check it.
 pub const UNCHECKED: String = "for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)"
@@ -132,14 +160,14 @@ pub fun mostOf(t: Type): Int {
 pub fun article(name: String): String =
     if name.startsWith("A") or name.startsWith("E") or name.startsWith("I") or name.startsWith("O") or name.startsWith("U") then "an" else "a"
 
-// Reads a written condition: the set it describes, and what it speaks of.
+// Reads a written condition: the set it describes, its form, and what it speaks of.
 pub class CondReader(pub tree: Tree) {
     // The first part that is not read, or -1.
     pub var failed = -1
     // 0 for `it`, 1 for `it.count`, -1 before either is named.
     pub var subject = -1
 
-    pub fun read(node: Int): NumSet {
+    pub fun read(node: Int): CondRead {
         let set = setOf(node)
         if failed < 0 and subject < 0 {
             failed = node
@@ -147,16 +175,16 @@ pub class CondReader(pub tree: Tree) {
         return set
     }
 
-    fun fail(node: Int): NumSet {
+    fun fail(node: Int): CondRead {
         if failed < 0 {
             failed = node
         }
-        return noNumbers()
+        return nothingRead()
     }
 
-    fun setOf(node: Int): NumSet {
+    fun setOf(node: Int): CondRead {
         if failed >= 0 {
-            return noNumbers()
+            return nothingRead()
         }
         let kind = tree.kinds[node]
         if kind == Kind.PAREN_EXPR {
@@ -169,7 +197,7 @@ pub class CondReader(pub tree: Tree) {
                 return fail(node)
             }
             let set = setOf(inner)
-            return if failed >= 0 then noNumbers() else set.complement()
+            return if failed >= 0 then nothingRead() else CondRead(set.set.complement(), contraryOf(set.form))
         }
         if kind != Kind.BIN_EXPR {
             return fail(node)
@@ -194,20 +222,22 @@ pub class CondReader(pub tree: Tree) {
         if op == Kind.AND_KW or op == Kind.OR_KW {
             let a = setOf(l)
             if failed >= 0 {
-                return noNumbers()
+                return nothingRead()
             }
             let b = setOf(r)
             if failed >= 0 {
-                return noNumbers()
+                return nothingRead()
             }
-            return if op == Kind.AND_KW then a.intersect(b) else a.union(b)
+            return if op == Kind.AND_KW then CondRead(a.set.intersect(b.set), Form.All([a.form, b.form])) else CondRead(a.set.union(b.set), Form.Any([a.form, b.form]))
         }
         if op == Kind.IN_KW {
             if not names(l) {
-                return noNumbers()
+                return nothingRead()
             }
             let range = inRange(r) ?? return fail(r)
-            return if negated then range.complement() else range
+            let set = between(range.lo, range.hi)
+            let form = Form.All([placeAtLeast(range.lo), placeAtMost(range.hi)])
+            return if negated then CondRead(set.complement(), contraryOf(form)) else CondRead(set, form)
         }
         if op != Kind.LT and op != Kind.LTEQ and op != Kind.GT and op != Kind.GTEQ and op != Kind.EQ2 and op != Kind.NEQ {
             return fail(node)
@@ -218,12 +248,12 @@ pub class CondReader(pub tree: Tree) {
         var n = 0
         if ln == null and rn != null {
             if not names(l) {
-                return noNumbers()
+                return nothingRead()
             }
             n = rn
         } else if ln != null and rn == null {
             if not names(r) {
-                return noNumbers()
+                return nothingRead()
             }
             n = ln
             if op == Kind.LT {
@@ -239,21 +269,21 @@ pub class CondReader(pub tree: Tree) {
             return fail(node)
         }
         if op == Kind.LT {
-            return between(LEAST, n - 1)
+            return CondRead(between(LEAST, n - 1), placeAtMost(n - 1))
         }
         if op == Kind.LTEQ {
-            return between(LEAST, n)
+            return CondRead(between(LEAST, n), placeAtMost(n))
         }
         if op == Kind.GT {
-            return between(n + 1, MOST)
+            return CondRead(between(n + 1, MOST), placeAtLeast(n + 1))
         }
         if op == Kind.GTEQ {
-            return between(n, MOST)
+            return CondRead(between(n, MOST), placeAtLeast(n))
         }
         if op == Kind.EQ2 {
-            return between(n, n)
+            return CondRead(between(n, n), Form.All([placeAtMost(n), placeAtLeast(n)]))
         }
-        return between(n, n).complement()
+        return CondRead(between(n, n).complement(), Form.Any([placeAtMost(n - 1), placeAtLeast(n + 1)]))
     }
 
     // The kind of the first token under `node`.
@@ -268,8 +298,9 @@ pub class CondReader(pub tree: Tree) {
         return Kind.ERROR
     }
 
-    // `a..b` or `a..<b` between two constants.
-    fun inRange(node: Int): NumSet? {
+    // The least and greatest number of `a..b` or `a..<b` between two
+    // constants.
+    fun inRange(node: Int): NumSpan? {
         if tree.kinds[node] != Kind.RANGE_EXPR {
             return null
         }
@@ -280,7 +311,7 @@ pub class CondReader(pub tree: Tree) {
         let lo = number(ends[0]) ?? return null
         let hi = number(ends[1]) ?? return null
         let open = tree.token(node, Kind.DOT2_LT) >= 0
-        return between(lo, if open then hi - 1 else hi)
+        return NumSpan(lo, if open then hi - 1 else hi)
     }
 
     // `it` or `it.count`: every part of a condition names the same one.

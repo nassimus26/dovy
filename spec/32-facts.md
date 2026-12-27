@@ -403,6 +403,7 @@ src/net.dovy
 3 files: 212 conditions, 197 proved (1 on a given fact), 15 checked
 ```
 
+- Each line has the place, the outcome, the value with the type it must be, and why: the facts of the proof with the lines that gave them, or what is needed and what is known of the value. A value known while compiling needs no fact.
 - `dovy check --facts NAME` lists the functions called `NAME`; `--facts --json` gives the same as data, with each condition's place, kind (`index`, `conversion`, `division`, `overflow`, `requires`, `ensures`, `type`), outcome, evidence (`proved`, `checked` or `given`, with the package), the facts the proof used with their lines, and the limit reached when there is one.
 - The editor shows the facts in force at the cursor, and marks each checked condition.
 - `dovy build --release --explain` (27.4) stays the report of what the optimizer did with the checks that remain.
@@ -536,11 +537,13 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | Integer ranges | Literals that do not fit are errors; conversions and arithmetic are checked at run time | Built. No range is known to the type checker | The same |
 | Checks removed in loops ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | One test before the loop, then a copy without checks; element ranges of local lists; counters | Built in lowering (`dovy_mir/src/lower/affine.rs`, `small.rs`, `counter.rs`, `range.rs`), for release speed. Nothing is proved for the language: a dev build keeps the checks | The same (`lower/affine.dovy`, `small.dovy`, `range.dovy`) |
 | `--explain` ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | Checks left in loops after optimization | Built (`dovy_codegen_llvm/src/residue.rs`) | Built (`codegen/residue.dovy`) |
-| Conditions on a type alias, first stage (32.2, 32.3, 32.8) | `where` on an alias of an integer type or of a `List`, comparing `it` or `it.count` with integer constants; facts from `if` conditions and early exits; proved, refused or checked | Built (`dovy_hir/src/conds.rs`, `check/known.rs`) for the parameters and results of top-level functions, their default values, and a `let` given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet" | The same (`hir/conds.dovy`, `check/known.dovy`) |
-| Second stage, first part (32.2 to 32.5, 32.9) | Facts that relate several names, sums, quotients and counts; from `while`, `for`, `match`, `require`, `assert` and assignments, on `let` and `var` locals; `x is Port`, `x as Port`, `x as? Port`, `Port(x)`, and `Port ->` as an arm for an integer | Built (`check/prove.rs`, `check/flow.rs`, `check/typetest.rs`). A condition on a count is not an arm yet, and a `Port?` is an `Int?` with no fact | Not built |
-| The rest of this chapter: the other conditions of 32.1, facts on fields, `requires`, `ensures`, opaque conditions, the removal of proved checks, `dovy check --facts`, `unproved-condition` | This chapter | Not built | Not built |
+| Conditions on a type alias, first stage (32.2, 32.3, 32.8) | `where` on an alias of an integer type or of a `List`, comparing `it` or `it.count` with integer constants; proved, refused or checked | Built (`dovy_hir/src/conds.rs`, `check/known.rs`) for the parameters and results of top-level functions, their default values, and a `let` given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet" | The same (`hir/conds.dovy`, `check/known.dovy`) |
+| Facts along a body (32.3 to 32.5, 32.9) | Facts about integers and counts from conditions, arithmetic, assignments, `match`, loops, `require` and `assert`; the fixed proof procedure and its limits | Built, for the conditions of the row above (`check/flow.rs`, `check/prove.rs`): variables that change, sums, quotients and remainders by a constant, and facts that relate several names | The same (`check/flow.dovy`, `hir/prove.dovy`, `hir/linear.dovy`). `tests/facts/prove.txt` holds queries that both answer alike |
+| Tests of a type with a condition (32.2) | `x is Port`, `x as Port`, `x as? Port`, `Port(x)`, and `Port ->` as an arm | Built (`check/typetest.rs`, `check/pattern.rs`). An arm names a condition on an integer, not one on a count, and `x as? Port` gives an `Int?` with no fact | Not built |
+| `dovy check --facts` (32.12) | Every condition of a program | Built for the conditions of types (`check/flow.rs`, `facts_report.rs`), without `--json` | Not built |
+| The rest of this chapter: the other conditions of 32.1, facts about fields and strings, `requires`, `ensures`, opaque conditions, the removal of proved checks, `unproved-condition` | This chapter | Not built | Not built |
 
-**Status:** the first stage is built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
+**Status:** conditions on a type alias and the facts that prove them are built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
 
 ## 32.17 What it costs to compile
 

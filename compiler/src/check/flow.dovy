@@ -1,0 +1,1263 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Facts about numbers along a body (chapter 32.3 to 32.5). Once a body is
+// checked, it is read in the order it runs. A state holds the facts in
+// force: `if`, `match`, loops, `require` and `assert` add to it, an
+// assignment rewrites or drops what names its variable, and branches that
+// meet keep what both prove. Each value that must meet a type's condition
+// is settled on the way (`known.dovy`). It follows
+// crates/dovy_hir/src/check/flow.rs of the compiler written in Rust.
+
+import types.{Type, TypeKind, NEVER, UNIT, intBits, intSigned}
+import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
+import hir.{Known, Form, Exact, exact, contraryOf, namesPlace, placesIn, sameForm}
+import hir.{Linear, constantSum, placeSum, saidOf, small, nearest, quotientOf}
+
+// The candidates a loop keeps at most, the rounds that strike them, and
+// how deep a loop is that still has any (32.4).
+const MOST_CANDIDATES = 32
+const MOST_ROUNDS = 4
+const MOST_DEPTH = 3
+
+// What a place of the body is: a local; the count of the list a local
+// holds; the quotient or the remainder of a sum by a constant, with the
+// stamps the places of the sum had; or a value written once that is none
+// of these.
+const K_LOCAL = 0
+const K_COUNT = 1
+const K_QUOTIENT = 2
+const K_REMAINDER = 3
+const K_VALUE = 4
+
+value PlaceKey(kind: Int, local: Int, of: Linear? = null, stamps: List<Int> = [], by: Int = 0)
+
+// A place, by its number: the order in which they first appear (32.9, 1).
+// A `let` or a `var` is numbered after its value, where its scope begins.
+// `fixed`: nothing changes it once it has its value, and a lambda keeps
+// its facts.
+value PlaceDef(key: PlaceKey, least: Exact, most: Exact?, fixed: Bool)
+
+// What is known at a point of the body: whether it can be reached, the
+// facts, for each place a number that is new each time the place changes,
+// and how many places have their type's facts recorded.
+value Point(live: Bool, facts: Known, stamps: List<Int>, known: Int) {
+    pub fun stamp(place: Int): Int = if place < stamps.count then stamps[place] else 0
+
+    // Whether no place of `f` differs between the two states.
+    pub fun agrees(o: Point, f: Form): Bool {
+        for p in placesIn(f) {
+            if stamp(p) != o.stamp(p) {
+                return false
+            }
+        }
+        return true
+    }
+
+    pub fun knowing(f: Form?): Point {
+        if f == null {
+            return self
+        }
+        var out = self
+        out.facts.add(f)
+        return out
+    }
+
+    pub fun dead(): Point {
+        var out = self
+        out.live = false
+        return out
+    }
+}
+
+fun noPoint(): Point = Point(false, Known(), [], 0)
+
+// A condition that was evaluated: the state where it holds and the one
+// where it does not, and what it says itself, where it says something.
+value Tested(yes: Point, no: Point, holds: Form?, fails: Form?) {
+    pub fun turned(): Tested = Tested(no, yes, fails, holds)
+}
+
+// A state, and what is said there.
+value Said(at: Point, form: Form?)
+
+// A sum, with the stamps its places had.
+value StampedSum(sum: Linear, stamps: List<Int>)
+
+// What a pattern asks of the value: `whole` when that is all it asks.
+value PatternSays(form: Form?, whole: Bool)
+
+// A fact a loop starts with: a candidate is struck unless every turn
+// leaves it true.
+value Standing(form: Form, candidate: Bool)
+
+// An open loop: the candidates it keeps so far, and the states at its
+// `break`s and at its `continue`s.
+class LoopRead(pub candidates: List<Form>) {
+    pub var breaks: List<Point> = []
+    pub var continues: List<Point> = []
+}
+
+fun typeLeast(t: Type): Exact {
+    if not intSigned(t.id) {
+        return exact(0)
+    }
+    return if intBits(t.id) == 64 then exact(
+        -9223372036854775807,
+    ).plus(exact(-1)) else exact(leastOf(t))
+}
+
+fun typeMost(t: Type): Exact {
+    if intBits(t.id) < 64 {
+        return exact(mostOf(t))
+    }
+    return if intSigned(t.id) then exact(9223372036854775807) else Exact(
+        0,
+        0,
+        4294967295,
+        4294967295,
+    )
+}
+
+// A literal's number: one past `Int` is kept as its bits.
+fun literalOf(l: Lit): Exact {
+    if l.text == "" {
+        return exact(l.int)
+    }
+    let bits = u64.wrapping(l.int)
+    return Exact(0, 0, Int(bits >> 32), Int(bits & 4294967295))
+}
+
+// The numbers a fact about `place` alone leaves it, or null for another.
+fun spanOfFact(f: Form, place: Int): NumSet? {
+    match f {
+        Form.One(i)     -> {
+            if i.places != [place] {
+                return null
+            }
+            if i.coeffs[0] == 1 {
+                return between(LEAST, nearest(i.k))
+            }
+            return if i.coeffs[0] == -1 then between(nearest(i.k.negated()), MOST) else null
+        }
+        Form.All(parts) -> {
+            var out = allNumbers()
+            for p in parts {
+                out = out.intersect(spanOfFact(p, place) ?? return null)
+            }
+            return out
+        }
+        Form.Any(parts) -> {
+            var out = noNumbers()
+            for p in parts {
+                out = out.union(spanOfFact(p, place) ?? return null)
+            }
+            return out
+        }
+    }
+}
+
+extend BodyCk {
+    // Settles every value of the body that must meet a condition.
+    internal fun settleAsks() {
+        if asks.isEmpty or body.root < 0 {
+            return
+        }
+        let flow = FactFlow(self)
+        for a in asks {
+            flow.asks[a.target] = a
+        }
+        flow.changedByLambdas(body.root)
+        for p in body.params {
+            flow.declare(p, null)
+        }
+        flow.valueOf(body.root)
+        // Code kept beside the body, which was not read, is checked as it
+        // runs.
+        for a in asks {
+            if flow.asks[a.target] != null {
+                flow.asks.remove(a.target)
+                checkHere(a)
+            }
+        }
+        asks = []
+    }
+}
+
+class FactFlow(ck: BodyCk) {
+    let body: Body = ck.body
+    var st: Point = Point(true, Known(), [], 0)
+    var places: List<PlaceDef> = []
+    // The last stamp given.
+    var stamp = 0
+    // The values of the compiler's own temporaries.
+    var temps: Map<Int, StampedSum> = [:]
+    pub var asks: Map<Int, Ask> = [:]
+    // The variables a lambda changes: never a place (32.5).
+    var captured: List<Int> = []
+    // The first local of the innermost lambda: a variable declared before
+    // it can change while the lambda does not run.
+    var lambda = 0
+    var loops: List<LoopRead> = []
+    // How many loops are being read for their candidates only, when
+    // nothing is reported or changed.
+    var trying = 0
+
+    // ------------------------------------------------------------ changes
+
+    // The variable a place expression is part of, or -1.
+    fun rootOf(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return x.a
+        }
+        if x.kind == E_FIELD or x.kind == E_NON_NULL or x.kind == E_DOWNCAST or x.kind == E_UPCAST {
+            return rootOf(x.a)
+        }
+        return -1
+    }
+
+    // The variables `e` itself changes, those of its parts left aside.
+    fun changedHere(e: Int, out: inout List<Int>) {
+        let x = body.exprs[e]
+        if x.kind == E_CALL {
+            let params = ck.program.funcs[x.a].params
+            for i in 0..<x.items.count {
+                if x.places[i] < params.count and params[x.places[i]].isInout {
+                    addRoot(x.items[i], &out)
+                }
+            }
+            if x.b >= 0 and ck.changesReceiver(x.a) {
+                addRoot(x.b, &out)
+            }
+        } else if x.kind == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                    addRoot(s.a, &out)
+                }
+            }
+        }
+    }
+
+    fun addRoot(e: Int, out: inout List<Int>) {
+        let l = rootOf(e)
+        if l >= 0 {
+            out.add(l)
+        }
+    }
+
+    // Adds the variables `e` changes to `out`.
+    fun changedBy(e: Int, out: inout List<Int>) {
+        changedHere(e, &out)
+        for c in children(body, e) {
+            changedBy(c, &out)
+        }
+    }
+
+    // Notes the variables that a lambda inside `e` changes and does not
+    // declare.
+    pub fun changedByLambdas(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_LAMBDA {
+            var inside: List<Int> = []
+            changedBy(x.a, &inside)
+            for l in inside {
+                if l < x.b or l >= x.c {
+                    captured.add(l)
+                }
+            }
+        }
+        for c in children(body, e) {
+            changedByLambdas(c)
+        }
+    }
+
+    // ------------------------------------------------------------- places
+
+    // The number of the place `key`, a new one with what its type says when
+    // it was not seen before.
+    fun place(key: PlaceKey, least: Exact, most: Exact?): Int {
+        var fixed = true
+        if key.kind != K_VALUE {
+            for i in 0..<places.count {
+                if places[i].key == key {
+                    return i
+                }
+            }
+            let of = key.of
+            if of != null {
+                for p in of.places {
+                    fixed = fixed and places[p].fixed
+                }
+            } else {
+                fixed = not body.locals[key.local].mutable
+            }
+        }
+        catchUp()
+        places.add(PlaceDef(key, least, most, fixed))
+        catchUp()
+        return places.count - 1
+    }
+
+    fun placeTyped(key: PlaceKey, t: Type): Int =
+        if t.kind == TypeKind.Int then place(
+            key,
+            typeLeast(t),
+            typeMost(t),
+        ) else place(key, exact(0), null)
+
+    // What the type of `place` says of it.
+    fun typeFacts(place: Int): List<Form> {
+        let at = placeSum(place)
+        var out: List<Form> = []
+        let low = constantSum(places[place].least).atMost(at, 0)
+        if low != null {
+            out.add(low)
+        }
+        let most = places[place].most
+        if most != null {
+            let high = at.atMost(constantSum(most), 0)
+            if high != null {
+                out.add(high)
+            }
+        }
+        return out
+    }
+
+    fun sayType(place: Int) {
+        for f in typeFacts(place) {
+            st.facts.add(f)
+        }
+    }
+
+    // The places numbered in another branch are places here too.
+    fun catchUp() {
+        for p in st.known..<places.count {
+            sayType(p)
+        }
+        st.known = places.count
+    }
+
+    fun goTo(to: Point) {
+        st = to
+        catchUp()
+    }
+
+    // The state here, which is left.
+    fun leave(): Point {
+        let out = st
+        st = noPoint()
+        return out
+    }
+
+    // The local `l`, read as a `t`, when it is a place here.
+    fun read(l: Int, t: Type): Linear? {
+        let temp = temps[l]
+        if temp != null {
+            return if still(temp) then temp.sum else null
+        }
+        if ck.lazyLocals.contains(l) or (
+            body.locals[l].mutable and (captured.contains(l) or l < lambda)
+        ) {
+            return null
+        }
+        if t.kind == TypeKind.Int {
+            return placeSum(placeTyped(PlaceKey(K_LOCAL, l), t))
+        }
+        return if isListType(t) then placeSum(place(PlaceKey(K_COUNT, l), exact(0), null)) else null
+    }
+
+    fun isListType(t: Type): Bool {
+        let adt = ck.types.adtOf(t)
+        return adt >= 0 and adt == ck.preludeAdt("List")
+    }
+
+    fun stamped(v: Linear): StampedSum {
+        var stamps: List<Int> = []
+        for p in v.places {
+            stamps.add(st.stamp(p))
+        }
+        return StampedSum(v, stamps)
+    }
+
+    // Whether the places of `v` still hold what they did.
+    fun still(v: StampedSum): Bool {
+        for i in 0..<v.stamps.count {
+            if st.stamp(v.sum.places[i]) != v.stamps[i] {
+                return false
+            }
+        }
+        return true
+    }
+
+    // The values of `parts`, computed in this order. One whose places a
+    // later part changes is known no more.
+    fun values(parts: List<Int>): List<Linear?> {
+        var had: List<StampedSum?> = []
+        for e in parts {
+            let v = valueOf(e)
+            had.add(if v == null then null else stamped(v))
+        }
+        var out: List<Linear?> = []
+        for h in had {
+            out.add(if h != null and still(h) then h.sum else null)
+        }
+        return out
+    }
+
+    // `l` begins, holding `v` where that is known.
+    pub fun declare(l: Int, v: Linear?) {
+        let local = body.locals[l]
+        if not local.mutable and local.name == "<temp>" {
+            if v != null {
+                temps[l] = stamped(v)
+            }
+            return
+        }
+        if local.ty.kind == TypeKind.Int or v != null {
+            assign(l, v)
+        }
+        for m in ck.met {
+            if m.local == l {
+                let at = read(l, local.ty)
+                let f = if at == null then null else asked(m.cond, at)
+                if f != null {
+                    st.facts.add(f)
+                }
+            }
+        }
+    }
+
+    // `l` now holds `v`, where that is known (32.5).
+    fun assign(l: Int, v: Linear?) {
+        let at = read(l, body.locals[l].ty) ?? return
+        let place = at.places[0]
+        // `i += 1` keeps `i < n`, as `i <= n`.
+        var by: Exact? = null
+        var kept: List<Form> = []
+        if v != null {
+            let d = v.minus(at)
+            if d != null and d.isConstant() {
+                by = d.k
+            } else {
+                kept = keptBy(place, v)
+            }
+        }
+        change(place, by)
+        for f in kept {
+            st.facts.addOne(f)
+        }
+        if v != null and not v.places.contains(place) {
+            let f = at.equals(v)
+            if f != null {
+                st.facts.add(f)
+            }
+        }
+    }
+
+    // The candidates of the open loops that still hold once `place` holds
+    // `v`: each is proved of the new value, before the old one is lost.
+    fun keptBy(place: Int, v: Linear): List<Form> {
+        var out: List<Form> = []
+        for l in loops {
+            for f in l.candidates {
+                if namesPlace(f, place) {
+                    let g = afterStore(f, place, v)
+                    if g != null and st.facts.prove(g).proved {
+                        out.add(f)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // The inequality `f` with `v` for `place`.
+    fun afterStore(f: Form, place: Int, v: Linear): Form? {
+        match f {
+            Form.One(i) -> {
+                var sum = constantSum(exact(0))
+                for n in 0..<i.places.count {
+                    let part = if i.places[n] == place then v else placeSum(i.places[n])
+                    sum = sum.plus(part.times(i.coeffs[n]) ?? return null) ?? return null
+                }
+                return sum.atMost(constantSum(i.k), 0)
+            }
+            else        -> { return null }
+        }
+    }
+
+    fun change(place: Int, by: Exact?) {
+        st.facts.change(place, by)
+        newStamp(place)
+        sayType(place)
+    }
+
+    fun newStamp(place: Int) {
+        stamp += 1
+        while st.stamps.count <= place {
+            st.stamps.add(0)
+        }
+        st.stamps[place] = stamp
+    }
+
+    // `l` was changed in place: nothing is known of it, but for its count
+    // when a built-in operation says how that moved.
+    fun changed(l: Int, count: Exact?) {
+        for p in 0..<places.count {
+            let k = places[p].key
+            if (k.kind == K_LOCAL or k.kind == K_COUNT) and k.local == l {
+                change(p, count)
+            }
+        }
+    }
+
+    // ----------------------------------------------------------- branches
+
+    // Where the branches that end in `one` and `two` meet.
+    fun meet(one: Point, two: Point): Point {
+        goTo(one)
+        let a = leave()
+        goTo(two)
+        let b = leave()
+        if not a.live or not b.live {
+            return if a.live or not b.live then a else b
+        }
+        var stamps = a.stamps
+        while stamps.count < b.stamps.count {
+            stamps.add(0)
+        }
+        for p in 0..<stamps.count {
+            if a.stamp(p) != b.stamp(p) {
+                stamp += 1
+                stamps[p] = stamp
+            }
+        }
+        return Point(true, a.facts.meet(b.facts), stamps, a.known)
+    }
+
+    // Where one of two conditions decided: what both prove, and that one
+    // of them says what it says.
+    fun either(a: Said, b: Said): Said {
+        let f = a.form
+        let g = b.form
+        var one: Form? = null
+        if f != null and g != null and a.at.live and b.at.live and a.at.agrees(b.at, f) and a.at.agrees(b.at, g) {
+            one = Form.Any([f, g])
+        }
+        return Said(meet(a.at, b.at).knowing(one), one)
+    }
+
+    // Evaluates the condition `e`.
+    fun test(e: Int): Tested {
+        let x = body.exprs[e]
+        if x.kind == E_LIT and x.lit.kind == L_BOOL {
+            let here = leave()
+            return if x.lit.int != 0 then Tested(here, here.dead(), null, null) else Tested(here.dead(), here, null, null)
+        }
+        if x.kind == E_UNARY and x.b == U_NOT {
+            return test(x.a).turned()
+        }
+        if x.kind == E_LOGIC {
+            return logic(x)
+        }
+        // `x in a..b`: the value and the ends, then the test.
+        if x.kind == E_BLOCK and x.a >= 0 {
+            for s in x.stmts {
+                stmt(s)
+            }
+            return test(x.a)
+        }
+        let holds = comparison(e)
+        let fails = if holds == null then null else contraryOf(holds)
+        let here = leave()
+        return Tested(here.knowing(holds), here.knowing(fails), holds, fails)
+    }
+
+    // `a or b` is `not (not a and not b)`.
+    fun logic(x: Expr): Tested {
+        let isOr = x.c == 1
+        let a = test(x.a)
+        let first = if isOr then a.turned() else a
+        goTo(first.yes)
+        let b = test(x.b)
+        let second = if isOr then b.turned() else b
+        let f = first.holds
+        let g = second.holds
+        var holds = g
+        if f != null and first.yes.agrees(second.yes, f) {
+            holds = if g == null then f else Form.All([f, g])
+        }
+        let other = either(Said(first.no, first.fails), Said(second.no, second.fails))
+        let both = Tested(second.yes, other.at, holds, other.form)
+        return if isOr then both.turned() else both
+    }
+
+    // Evaluates `e`, a condition of one part: what it says of numbers.
+    fun comparison(e: Int): Form? {
+        let x = body.exprs[e]
+        if x.kind == E_BINARY and isComparison(x.c) {
+            let v = values([x.a, x.b])
+            if body.exprs[x.a].ty.kind != TypeKind.Int {
+                return null
+            }
+            return compared(x.c, v[0] ?? return null, v[1] ?? return null)
+        }
+        if x.kind == E_CALL and x.b >= 0 and x.items.isEmpty {
+            let onList = isListType(body.exprs[x.b].ty)
+            let v = values([x.b])
+            if not onList {
+                afterCall(e)
+                return null
+            }
+            let count = v[0] ?? return null
+            let member = memberName(x.a)
+            if member == "isEmpty" {
+                return count.equals(constantSum(exact(0)))
+            }
+            afterCall(e)
+            return null
+        }
+        valueOf(e)
+        return null
+    }
+
+    fun compared(op: Int, a: Linear, b: Linear): Form? {
+        if op == B_LT {
+            return a.atMost(b, -1)
+        }
+        if op == B_LE {
+            return a.atMost(b, 0)
+        }
+        if op == B_GT {
+            return b.atMost(a, -1)
+        }
+        if op == B_GE {
+            return b.atMost(a, 0)
+        }
+        if op == B_EQ {
+            return a.equals(b)
+        }
+        if op == B_NE {
+            return Form.Any([a.atMost(b, -1) ?? return null, b.atMost(a, -1) ?? return null])
+        }
+        return null
+    }
+
+    fun memberName(f: Int): String {
+        let parts = ck.program.funcs[f].name.split(".")
+        return parts[parts.count - 1]
+    }
+
+    // ------------------------------------------------------------ reading
+
+    // Evaluates `e`: the integer it gives, or the count of the list, as a
+    // sum of places, where it is one.
+    pub fun valueOf(e: Int): Linear? {
+        let v = computed(e)
+        let ask = asks[e]
+        if ask != null {
+            settle(ask, v)
+        }
+        if body.exprs[e].ty == NEVER {
+            st.live = false
+        }
+        return v
+    }
+
+    fun computed(e: Int): Linear? {
+        let x = body.exprs[e]
+        let k = x.kind
+        let isInt = x.ty.kind == TypeKind.Int
+        if k == E_LIT and x.lit.kind == L_INT and isInt {
+            return constantSum(literalOf(x.lit))
+        }
+        if k == E_LOCAL {
+            return read(x.a, x.ty)
+        }
+        if k == E_NON_NULL {
+            let inner = body.exprs[x.a]
+            if inner.kind == E_LOCAL {
+                return read(inner.a, x.ty)
+            }
+            valueOf(x.a)
+            return null
+        }
+        if k == E_UNARY and x.b == U_NEG {
+            let v = valueOf(x.a) ?? return null
+            return v.times(-1)
+        }
+        if k == E_LOGIC or (k == E_UNARY and x.b == U_NOT) {
+            let t = test(e)
+            st = meet(t.yes, t.no)
+            return null
+        }
+        if k == E_BINARY {
+            let v = values([x.a, x.b])
+            if not isInt {
+                return null
+            }
+            return arithmetic(x.c, v[0] ?? return null, v[1] ?? return null, x.ty)
+        }
+        if k == E_CALL {
+            return called(e, x)
+        }
+        if k == E_LIST_LIT {
+            values(x.items)
+            return if isListType(x.ty) then constantSum(exact(x.items.count)) else null
+        }
+        if k == E_BLOCK {
+            for s in x.stmts {
+                stmt(s)
+            }
+            return if x.a >= 0 then valueOf(x.a) else null
+        }
+        if k == E_BUILTIN and x.a == BI_CONVERT and x.items.count == 1 {
+            return converted(x)
+        }
+        branching(e, x)
+        return null
+    }
+
+    fun called(e: Int, x: Expr): Linear? {
+        var parts: List<Int> = []
+        if x.b >= 0 {
+            parts.add(x.b)
+        }
+        for a in x.items {
+            parts.add(a)
+        }
+        let v = values(parts)
+        let onList = x.b >= 0 and isListType(body.exprs[x.b].ty)
+        afterCall(e)
+        return if onList and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null
+    }
+
+    fun converted(x: Expr): Linear? {
+        let v = valueOf(x.items[0]) ?? return null
+        if x.ty.kind != TypeKind.Int or body.exprs[x.items[0]].ty.kind != TypeKind.Int {
+            return null
+        }
+        // It fails unless the number fits.
+        learn(constantSum(typeLeast(x.ty)).atMost(v, 0))
+        learn(v.atMost(constantSum(typeMost(x.ty)), 0))
+        return v
+    }
+
+    fun learn(f: Form?) {
+        if f != null {
+            st.facts.add(f)
+        }
+    }
+
+    // The expressions that choose what runs next, and all the others: none
+    // gives a number here.
+    fun branching(e: Int, x: Expr) {
+        let k = x.kind
+        if k == E_IF {
+            let t = test(x.a)
+            goTo(t.yes)
+            valueOf(x.b)
+            let end = leave()
+            goTo(t.no)
+            if x.c >= 0 {
+                valueOf(x.c)
+            }
+            let other = leave()
+            st = meet(end, other)
+        } else if k == E_MATCH {
+            matched(x)
+        } else if k == E_ELVIS or k == E_SAFE_ACCESS {
+            valueOf(x.a)
+            let without = st
+            valueOf(if k == E_ELVIS then x.b else x.c)
+            let taken = leave()
+            st = meet(without, taken)
+        } else if k == E_LAMBDA {
+            lambdaBody(x.a, x.b)
+        } else if k == E_WHILE {
+            goTo(turns(x, [x.a, x.b], []))
+        } else if k == E_FOR_EACH {
+            valueOf(x.a)
+            goTo(turns(x, [x.b], []))
+        } else if k == E_FOR_RANGE {
+            let ends = values([x.a, x.b])
+            // The ends are places of their own: the body may change what
+            // they were computed from.
+            let t = body.locals[x.c].ty
+            let lo = placeSum(placeTyped(PlaceKey(K_VALUE, -1), t))
+            let hi = placeSum(placeTyped(PlaceKey(K_VALUE, -1), t))
+            let from = ends[0]
+            learn(if from == null then null else lo.equals(from))
+            let to = ends[1]
+            learn(if to == null then null else hi.equals(to))
+            goTo(turns(x, [x.d], [lo, hi]))
+        } else if k == E_BREAK or k == E_CONTINUE {
+            let at = loops.count - 1 - (if x.a > 0 then x.a else 0)
+            if st.live and at >= 0 {
+                if k == E_BREAK {
+                    loops[at].breaks.add(st)
+                } else {
+                    loops[at].continues.add(st)
+                }
+            }
+        } else if k == E_BUILTIN and (x.a == BI_REQUIRE or x.a == BI_ASSERT) and not x.items.isEmpty {
+            let t = test(x.items[0])
+            // The message is made only when the condition fails.
+            goTo(t.no)
+            values(x.items.drop(1))
+            goTo(t.yes)
+        } else {
+            values(children(body, e))
+        }
+    }
+
+    fun arithmetic(op: Int, a: Linear, b: Linear, t: Type): Linear? {
+        if op == B_ADD {
+            return a.plus(b)
+        }
+        if op == B_SUB {
+            return a.minus(b)
+        }
+        if op == B_MUL and b.isConstant() {
+            return a.times(small(b.k) ?? return null)
+        }
+        if op == B_MUL and a.isConstant() {
+            return b.times(small(a.k) ?? return null)
+        }
+        if (op == B_DIV or op == B_REM) and b.isConstant() and not b.k.atMost(exact(0)) {
+            return divided(a, b.k, op, t)
+        }
+        return null
+    }
+
+    // `a / k` or `a % k`, with what the division says recorded where it is
+    // written (32.9, 4).
+    fun divided(a: Linear, k: Exact, op: Int, t: Type): Linear? {
+        if a.isConstant() {
+            let (q, r) = quotientOf(a.k, k)
+            return constantSum(if op == B_DIV then q else r)
+        }
+        let by = small(k) ?? return null
+        let of = stamped(a)
+        let q = placeSum(placeTyped(PlaceKey(K_QUOTIENT, -1, a, of.stamps, by), t))
+        let r = placeSum(placeTyped(PlaceKey(K_REMAINDER, -1, a, of.stamps, by), t))
+        if by < 2147483648 {
+            divisionFacts(a, by, q, r, not intSigned(t.id))
+        }
+        return if op == B_DIV then q else r
+    }
+
+    fun divisionFacts(a: Linear, k: Int, q: Linear, r: Linear, unsigned: Bool) {
+        let zero = constantSum(exact(0))
+        let part = q.times(k) ?? return
+        let whole = part.plus(r) ?? return
+        let same = a.equals(whole) ?? return
+        let positive = zero.atMost(a, 0) ?? return
+        let negative = a.atMost(zero, -1) ?? return
+        let up = zero.atMost(r, 0) ?? return
+        let upEnd = r.atMost(zero, k - 1) ?? return
+        let down = constantSum(exact(1 - k)).atMost(r, 0) ?? return
+        let downEnd = r.atMost(zero, 0) ?? return
+        st.facts.add(same)
+        let above = Form.All([positive, up, upEnd])
+        let below = Form.All([negative, down, downEnd])
+        if unsigned or st.facts.states(positive) {
+            st.facts.add(above)
+        } else if st.facts.states(negative) {
+            st.facts.add(below)
+        } else {
+            st.facts.add(Form.Any([above, below]))
+        }
+    }
+
+    // What the call `e` changed in place.
+    fun afterCall(e: Int) {
+        var roots: List<Int> = []
+        changedHere(e, &roots)
+        if roots.isEmpty {
+            return
+        }
+        let x = body.exprs[e]
+        // The operations of a list that say what its count is after them.
+        var moved: Exact? = null
+        if x.b >= 0 and body.exprs[x.b].kind == E_LOCAL and isListType(body.exprs[x.b].ty) {
+            let member = memberName(x.a)
+            if member == "add" {
+                moved = exact(1)
+            } else if member == "set" or member == "swap" {
+                moved = exact(0)
+            }
+        }
+        for l in roots {
+            changed(l, moved)
+        }
+    }
+
+    fun stmt(s: Stmt) {
+        if s.kind == S_LET {
+            declare(s.a, if s.b >= 0 then valueOf(s.b) else null)
+        } else if s.kind == S_EXPR {
+            valueOf(s.a)
+        } else if s.kind == S_USE {
+            valueOf(s.b)
+            valueOf(s.c)
+        } else if s.kind == S_ASSIGN {
+            let v = valueOf(s.b)
+            stored(s.a, v)
+        } else {
+            let t = body.exprs[s.a].ty
+            let v = values([s.a, s.b])
+            let a = v[0]
+            let b = v[1]
+            stored(s.a, if a != null and b != null and t.kind == TypeKind.Int then arithmetic(s.c, a, b, t) else null)
+        }
+    }
+
+    fun stored(target: Int, v: Linear?) {
+        if body.exprs[target].kind == E_LOCAL {
+            assign(body.exprs[target].a, v)
+            return
+        }
+        values(children(body, target))
+        let l = rootOf(target)
+        if l >= 0 {
+            changed(l, null)
+        }
+    }
+
+    // A lambda's body runs later, or never: it knows what names nothing
+    // that changes, and what it learns ends with it (32.5).
+    fun lambdaBody(root: Int, first: Int) {
+        let outside = st
+        var lasting: List<Form> = []
+        for f in st.facts.facts {
+            var fixed = true
+            for p in placesIn(f) {
+                fixed = fixed and places[p].fixed
+            }
+            if fixed {
+                lasting.add(f)
+            }
+        }
+        st.facts = Known(lasting)
+        st.known = 0
+        catchUp()
+        st.live = true
+        let outerLoops = loops
+        let outerLambda = lambda
+        loops = []
+        lambda = first
+        valueOf(root)
+        lambda = outerLambda
+        loops = outerLoops
+        goTo(outside)
+    }
+
+    // ----------------------------------------------------------- patterns
+
+    fun matched(x: Expr) {
+        let subject = if x.a >= 0 then valueOf(x.a) else null
+        let had = if subject == null then null else stamped(subject)
+        var rest = leave()
+        var ends: List<Point> = []
+        for arm in x.arms {
+            goTo(rest)
+            let v = if had != null and still(had) then had.sum else null
+            let says = if arm.pat >= 0 then pattern(arm.pat, v) else PatternSays(Form.All([]), true)
+            let form = says.form
+            rest = st.knowing(if form != null and says.whole then contraryOf(form) else null)
+            // A pattern that says nothing and says it all always matches.
+            if form != null and says.whole and sameForm(form, Form.All([])) {
+                rest.live = false
+            }
+            st = leave().knowing(form)
+            if arm.pat >= 0 {
+                bind(arm.pat, v)
+            }
+            if arm.guard >= 0 {
+                let t = test(arm.guard)
+                rest = meet(rest, t.no)
+                goTo(t.yes)
+            }
+            valueOf(arm.body)
+            ends.add(leave())
+        }
+        // A `match` with a subject always takes an arm.
+        if x.a >= 0 and not x.arms.isEmpty {
+            rest.live = false
+        }
+        if ends.isEmpty {
+            goTo(rest)
+            return
+        }
+        var end = ends[0]
+        for i in 1..<ends.count {
+            end = meet(end, ends[i])
+        }
+        goTo(meet(end, rest))
+    }
+
+    // What `v` meets when it matches `p`.
+    fun pattern(p: Int, v: Linear?): PatternSays {
+        let x = body.pats[p]
+        if x.kind == P_WILD or x.kind == P_BIND {
+            return PatternSays(Form.All([]), true)
+        }
+        if x.kind == P_LIT and x.lit.kind == L_INT {
+            let n = literalOf(x.lit)
+            return inRangeOf(v, n, n)
+        }
+        if x.kind == P_RANGE and x.lit.kind == L_INT and x.hi.kind == L_INT {
+            let hi = literalOf(x.hi)
+            return inRangeOf(v, literalOf(x.lit), if x.flag then hi else hi.plus(exact(-1)))
+        }
+        if x.kind == P_OR {
+            var whole = true
+            var all = true
+            var forms: List<Form> = []
+            for part in x.items {
+                let says = pattern(part, v)
+                whole = whole and says.whole
+                let f = says.form
+                if f != null {
+                    forms.add(f)
+                } else {
+                    all = false
+                }
+            }
+            return PatternSays(if all then Form.Any(forms) else null, whole)
+        }
+        return PatternSays(null, false)
+    }
+
+    fun inRangeOf(v: Linear?, lo: Exact, hi: Exact): PatternSays {
+        let nothing = PatternSays(null, false)
+        let of = v ?? return nothing
+        let low = constantSum(lo).atMost(of, 0) ?? return nothing
+        let high = of.atMost(constantSum(hi), 0) ?? return nothing
+        return PatternSays(Form.All([low, high]), true)
+    }
+
+    // The names `p` binds begin; one that is the whole value is `v`.
+    fun bind(p: Int, v: Linear?) {
+        let x = body.pats[p]
+        if x.kind == P_BIND {
+            declare(x.a, v)
+        } else if x.kind == P_LIST {
+            for q in x.items {
+                bind(q, null)
+            }
+            for q in x.more {
+                bind(q, null)
+            }
+            if x.a >= 0 {
+                declare(x.a, v)
+            }
+        } else if x.kind == P_VARIANT or x.kind == P_FIELDS {
+            for q in x.items {
+                bind(q, null)
+            }
+        } else if x.kind == P_OR {
+            // Its alternatives bind the same names.
+            if not x.items.isEmpty {
+                bind(x.items[0], null)
+            }
+        } else if x.kind == P_SOME {
+            bind(x.a, null)
+        } else if x.kind == P_TYPE and x.a >= 0 {
+            declare(x.a, null)
+        }
+    }
+
+    // -------------------------------------------------------------- loops
+
+    // Reads one turn of the loop `x` from its head, and gives the state in
+    // which the loop ends by itself. `ends` are those of a range.
+    fun turn(x: Expr, ends: List<Linear>): Point {
+        if x.kind == E_WHILE {
+            let t = test(x.a)
+            goTo(t.yes)
+            valueOf(x.b)
+            return t.no
+        }
+        let none = st
+        declare(x.c, null)
+        if x.kind == E_FOR_EACH {
+            valueOf(x.b)
+            return none
+        }
+        let i = read(x.c, body.locals[x.c].ty)
+        if i != null {
+            learn(ends[0].atMost(i, 0))
+            learn(i.atMost(ends[1], if x.flag then 0 else -1))
+        }
+        valueOf(x.d)
+        return none
+    }
+
+    // Reads the loop `x`, whose `parts` run at each turn (32.4). The result
+    // is the state after the loop.
+    fun turns(x: Expr, parts: List<Int>, ends: List<Linear>): Point {
+        var roots: List<Int> = []
+        for p in parts {
+            changedBy(p, &roots)
+        }
+        let entry = leave()
+        let first = places.count
+        var moved: List<Int> = []
+        var ofType: List<Form> = []
+        for p in 0..<first {
+            let key = places[p].key
+            if (key.kind == K_LOCAL or key.kind == K_COUNT) and roots.contains(key.local) {
+                moved.add(p)
+                for f in typeFacts(p) {
+                    ofType.add(f)
+                }
+            }
+        }
+        // A fact the loop does not touch is kept; an inequality it could
+        // break is a candidate, struck unless every turn leaves it true.
+        var standing = standingAt(entry, moved, ofType)
+        if trying >= MOST_DEPTH {
+            standing = withoutCandidates(standing)
+        }
+        var round = 0
+        while standing.any({ s -> s.candidate }) {
+            if round == MOST_ROUNDS {
+                standing = withoutCandidates(standing)
+                break
+            }
+            round += 1
+            atHead(entry, first, moved, standing)
+            trying += 1
+            loops.add(LoopRead(candidatesOf(standing)))
+            turn(x, ends)
+            trying -= 1
+            var backs = loops[loops.count - 1].continues
+            loops.removeLast()
+            backs.add(leave())
+            let before = standing.count
+            for back in backs {
+                if back.live {
+                    goTo(back)
+                    standing = standing.filter { s -> not s.candidate or st.facts.prove(s.form).proved }
+                }
+            }
+            if standing.count == before {
+                break
+            }
+        }
+        atHead(entry, first, moved, standing)
+        loops.add(LoopRead(candidatesOf(standing)))
+        var end = turn(x, ends)
+        let breaks = loops[loops.count - 1].breaks
+        loops.removeLast()
+        st = noPoint()
+        for b in breaks {
+            end = meet(end, b)
+        }
+        return end
+    }
+
+    fun standingAt(entry: Point, moved: List<Int>, ofType: List<Form>): List<Standing> {
+        var left = MOST_CANDIDATES
+        var out: List<Standing> = []
+        for f in entry.facts.facts {
+            if not moved.any({ p -> namesPlace(f, p) }) {
+                out.add(Standing(f, false))
+            } else if left > 0 and isOne(f) and not ofType.any({ g -> sameForm(f, g) }) {
+                left -= 1
+                out.add(Standing(f, true))
+            }
+        }
+        return out
+    }
+
+    fun isOne(f: Form): Bool = match f {
+        Form.One(_) -> true
+        else        -> false
+    }
+
+    fun withoutCandidates(all: List<Standing>): List<Standing> = all.filter { s -> not s.candidate }
+
+    fun candidatesOf(all: List<Standing>): List<Form> = all.filter({ s -> s.candidate }).map { s -> s.form }
+
+    // The state where a turn begins, with only the first `first` places.
+    fun atHead(entry: Point, first: Int, moved: List<Int>, standing: List<Standing>) {
+        while places.count > first {
+            places.removeLast()
+        }
+        st = Point(entry.live, Known(standing.map { s -> s.form }), entry.stamps, first)
+        for p in moved {
+            newStamp(p)
+            sayType(p)
+        }
+    }
+
+    // --------------------------------------------------------- conditions
+
+    // The condition `c` said of `what`.
+    fun asked(c: Int, what: Linear): Form? = saidOf(ck.program.conds[c].form, what)
+
+    // The value of `ask` was just computed; `v` is its number or count.
+    fun settle(ask: Ask, v: Linear?) {
+        let count = ck.program.conds[ask.cond].count
+        let t = if count then UNIT else body.exprs[ask.target].ty
+        let what = v ?? ownPlace(ask, count, t)
+        let goal = asked(ask.cond, what)
+        let proved = goal != null and st.facts.prove(goal).proved
+        let never = goal != null and not proved and st.facts.prove(contraryOf(goal)).proved
+        if trying == 0 {
+            asks.remove(ask.target)
+            if never {
+                ck.neverMeets(ask.target, ask.cond, knownOf(t, what, ask.cond))
+            } else if not proved {
+                ck.checkHere(ask)
+            }
+        }
+        // Checked once, it holds from here on.
+        if not proved and not never {
+            learn(goal)
+        }
+    }
+
+    // A value that is no sum of places is one of its own, with what a
+    // call's result type says.
+    fun ownPlace(ask: Ask, count: Bool, t: Type): Linear {
+        let at = placeSum(placeTyped(PlaceKey(K_VALUE, -1), t))
+        let x = body.exprs[ask.target]
+        if x.kind == E_CALL {
+            let c = ck.program.retConds[x.a]
+            if c != null and ck.program.conds[c].count == count {
+                learn(asked(c, at))
+            }
+        }
+        return at
+    }
+
+    // What a message says is known of `what`, which cannot meet `c`.
+    fun knownOf(t: Type, what: Linear, c: Int): String {
+        let cond = ck.program.conds[c]
+        let all = if t.kind == TypeKind.Int then between(leastOf(t), mostOf(t)) else between(0, MOST)
+        var known = all
+        if what.isConstant() {
+            let n = nearest(what.k)
+            known = between(n, n)
+        } else if what.coeffs == [1] and what.k == exact(0) {
+            for f in st.facts.facts {
+                known = known.intersect(spanOfFact(f, what.places[0]) ?? continue)
+            }
+        }
+        let name = if cond.count then "its count" else "it"
+        if not known.intersect(cond.set).isEmpty() {
+            return "what is known here about $name rules it out"
+        }
+        // Each interval the value can lie in: `0`, `from 1 to 9`, `at least 3`.
+        var spans: List<String> = []
+        for s in known.spans {
+            spans.add(spanText(s.lo, s.hi))
+        }
+        return "$name is ${spans.join(" or ")}"
+    }
+}
