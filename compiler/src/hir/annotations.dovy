@@ -150,7 +150,7 @@ fun describeTarget(target: String): String = match target {
 }
 
 // The kinds of declaration `annotation Name on Kind` may list.
-internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import", "TypeArgument"]
+internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import", "TypeArgument", "Fact"]
 
 // A declaration with annotations, kept until every name is known.
 // `uses` are the annotations themselves for a type argument, whose `node`
