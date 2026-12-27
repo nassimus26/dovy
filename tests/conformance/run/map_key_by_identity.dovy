@@ -1,4 +1,4 @@
-// A class with `hash` and no `Eq` is a map key and a set element by identity.
+// A class with `hash` and no `Eq` is a map key and a set element by identity (2.5).
 class Key(pub let n: Int) : Hash {
     override fun hash(): Int = 1
 }
