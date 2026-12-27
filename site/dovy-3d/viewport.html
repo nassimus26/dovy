@@ -111,7 +111,10 @@ import dovy3dui.{Viewport3D, OrbitCamera}
 
 let camera = state(OrbitCamera.framing(mesh))
 Viewport3D(mesh, camera, label = "Engine block", modifier = Modifier.fill())</code></pre></div>
-<p>The camera is a <code>State&lt;OrbitCamera&gt;</code> the caller owns, so the program can read where the person looks, set it (a "front view" button is <code>camera.value = camera.value.copy(yaw = 0, pitch = 0)</code>), or share it between two viewports. An <code>OrbitCamera</code> orbits a <code>target</code> at a <code>distance</code>, <code>yaw</code> radians about the vertical axis and <code>pitch</code> radians above the horizon; <code>orbited</code>, <code>panned</code> and <code>zoomed</code> return a moved copy, and <code>camera()</code> gives the <code>dovy3d.Camera</code> it stands for.</p>
+<p>The camera is a <code>State&lt;OrbitCamera&gt;</code> the caller owns, so the program can read where the person looks, set it (a "front view" button is <code>camera.value = camera.value.copy(yaw = 0, pitch = 0)</code>), or share it between two viewports.</p>
+<details class="more"><summary>Read more</summary>
+<p>An <code>OrbitCamera</code> orbits a <code>target</code> at a <code>distance</code>, <code>yaw</code> radians about the vertical axis and <code>pitch</code> radians above the horizon; <code>orbited</code>, <code>panned</code> and <code>zoomed</code> return a moved copy, and <code>camera()</code> gives the <code>dovy3d.Camera</code> it stands for.</p>
+</details>
 <h2 id="input">Input</h2>
 <div class="table"><table>
 <tr><th>Input</th><th>Does</th></tr>
@@ -124,17 +127,29 @@ Viewport3D(mesh, camera, label = "Engine block", modifier = Modifier.fill())</co
 <tr><td>Home</td><td>Frame the whole mesh again</td></tr>
 <tr><td>Click or tap (moving less than <code>PICK_SLOP_DP</code>, 4 dp)</td><td>Calls <code>onPick</code> with what is under it</td></tr>
 </table></div>
-<p>The viewport is focusable, so it takes keys once clicked or reached with Tab; a drag that leaves it keeps orbiting until the button is released. It uses three hooks Dovy-UI gained for it, usable by any component: <code>Modifier.onPointer</code> (press, move and release, captured until release, in the element's own coordinates), <code>Modifier.onWheel</code>, and <code>Modifier.onKey</code> (keys of the focused element, before shortcuts), and the <code>Canvas</code> component, which draws operations a function returns for its bounds.</p>
+<p>The viewport is focusable, so it takes keys once clicked or reached with Tab; a drag that leaves it keeps orbiting until the button is released.</p>
+<details class="more"><summary>Read more</summary>
+<p>It uses three hooks Dovy-UI gained for it, usable by any component: <code>Modifier.onPointer</code> (press, move and release, captured until release, in the element's own coordinates), <code>Modifier.onWheel</code>, and <code>Modifier.onKey</code> (keys of the focused element, before shortcuts), and the <code>Canvas</code> component, which draws operations a function returns for its bounds.</p>
+</details>
 <h2 id="picking">Picking</h2>
 <p><code>onPick</code> is called when the person clicks or taps without dragging: <code>Viewport3D</code> passes the <code>Hit</code> under the pointer (its face, its point in the mesh's own coordinates, its normal), or null over the background; <code>SceneViewport3D</code> passes a <code>SceneHit</code> naming the node. The ray goes through the full mesh, not the simplified one the GPU draws, through a bounding volume hierarchy made on the first pick and kept until the mesh changes.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">Viewport3D(mesh, camera, onPick = { hit -&gt; selected.value = hit?.face ?? -1 })</code></pre></div>
 <h2 id="drawing-gpu-when-there-is-one">Drawing: GPU when there is one</h2>
 <p>The options are <code>dovy3d.RenderOptions</code> (the size is the element's). How the mesh is drawn depends on the window:</p>
 <ul>
-<li><strong>On a window a GPU draws</strong> (Vulkan on Linux, Direct3D 12 on Windows, Metal on macOS and iOS, which set <code>Window.gpuDrawn</code>), the mesh goes into the display list as a 3D scene, <code>Op.Scene</code>: its vertices, one mesh per material, its edges when they are drawn, its textures, the camera's matrices, the lights and the environment. Vulkan draws it with its scene pipeline: a depth buffer of its own, per-pixel shading, two samples per pixel side averaged down, so faces that cut through each other show as they should. Back ends without a scene pipeline yet (Metal, Direct3D 12, the web) draw Dovy-UI's reference rasterizer's image of the same scene, which follows the same rules. The vertices go to the GPU once and stay there while the mesh is unchanged; turning the camera sends only the matrices. Meshes larger than <code>maxTriangles</code> (20,000) are simplified first. Points (<code>DrawMode.Points</code>) still go in as small squares sorted from far to near.</li>
+<li><strong>On a window a GPU draws</strong> (Vulkan on Linux, Direct3D 12 on Windows, Metal on macOS and iOS, which set <code>Window.gpuDrawn</code>), the mesh goes into the display list as a 3D scene, <code>Op.Scene</code>…<details class="more"><summary>Read more</summary>
+<p>…its vertices, one mesh per material, its edges when they are drawn, its textures, the camera's matrices, the lights and the environment.</p>
+<p>Vulkan draws it with its scene pipeline: a depth buffer of its own, per-pixel shading, two samples per pixel side averaged down, so faces that cut through each other show as they should.</p>
+<p>Back ends without a scene pipeline yet (Metal, Direct3D 12, the web) draw Dovy-UI's reference rasterizer's image of the same scene, which follows the same rules.</p>
+<p>The vertices go to the GPU once and stay there while the mesh is unchanged; turning the camera sends only the matrices. Meshes larger than <code>maxTriangles</code> (20,000) are simplified first. Points (<code>DrawMode.Points</code>) still go in as small squares sorted from far to near.</p>
+</details></li>
 <li><strong>Elsewhere</strong> (the CPU rasterizer of Dovy-UI, headless tests, a machine with no GPU), Dovy-3D's own rasterizer draws the mesh with a depth buffer and per-pixel shading into a picture, kept until the mesh, the camera, the options or the size change.</li>
 </ul>
-<p><code>renderer = ViewportRenderer.Cpu</code> or <code>ViewportRenderer.Gpu</code> forces one. Both shade per pixel with the same lights and materials; they agree to within a few levels on most pixels. The Vulkan test draws the viewport's display list with lavapipe and compares it with Dovy-UI's reference rasterizer: the same pixels, but for a sample on the silhouette now and then. <code>DOVY_UI_GPU_SCENES=0</code> makes the Vulkan renderer draw scenes as the reference rasterizer's pictures.</p>
+<details class="deep"><summary>Read more</summary>
+<p><code>renderer = ViewportRenderer.Cpu</code> or <code>ViewportRenderer.Gpu</code> forces one. Both shade per pixel with the same lights and materials; they agree to within a few levels on most pixels.</p>
+<p>The Vulkan test draws the viewport's display list with lavapipe and compares it with Dovy-UI's reference rasterizer: the same pixels, but for a sample on the silhouette now and then.</p>
+<p><code>DOVY_UI_GPU_SCENES=0</code> makes the Vulkan renderer draw scenes as the reference rasterizer's pictures.</p>
+</details>
 <h2 id="testing-a-viewport">Testing a viewport</h2>
 <p>Dovy-UI's <code>render</code> test API drives it like a person: <code>screen.dispatch(InputEvent.PointerDown(x, y))</code>, moves and releases orbit it, <code>InputEvent.Wheel</code> and <code>Pinch</code> zoom, <code>screen.pressKeys(...)</code> turns it, and <code>screen.image()</code> gives the pixels for <code>expectGolden</code>.</p>
 <aside class="licence" aria-label="Licence">

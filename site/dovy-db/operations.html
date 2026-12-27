@@ -137,6 +137,7 @@
 <tr><td><code>archive</code></td><td>none</td><td>A directory that receives every finished log segment, for point-in-time recovery (<a href="backup-and-restore.html">Backup and restore</a>)</td></tr>
 <tr><td><code>encryption</code></td><td>none</td><td>Encrypts the whole database at rest; tables, collections, columns and fields can also be encrypted on their own (<a href="security.html">Security</a>)</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <p>A replicated or clustered node also takes:</p>
 <div class="table"><table>
 <tr><th>Setting</th><th>Default</th><th>What it does</th></tr>
@@ -148,15 +149,22 @@
 <tr><td><code>expireEvery</code></td><td>1 min</td><td>How often range leaders remove rows that expired (cluster only); readers stop seeing them at once either way</td></tr>
 <tr><td><code>splitAbove</code>, <code>splitLoad</code>, <code>splitEvery</code></td><td>off, off, 10 s</td><td>Automatic splits of a range by rows or by requests a second (cluster only)</td></tr>
 </table></div>
+</details>
 <h2 id="durability">Durability</h2>
-<p>A commit is acknowledged once its log record is synced: on one node, by the node's write-ahead log (commits that arrive during a sync share the next one, and reads do not wait: <a href="log-sync.html">how the log is synced</a>); on a replicated database or a cluster, by the Raft log on a majority of the range's replicas. The engine applies agreed entries without syncing them on its own, because the Raft log can replay them. The log keeps <code>keepEntries</code> entries past the last durable apply.</p>
+<p>A commit is acknowledged once its log record is synced: on one node, by the node's write-ahead log (commits that arrive during a sync share the next one, and reads do not wait: <a href="log-sync.html">how the log is synced</a>); on a replicated database or a cluster, by the Raft log on a majority of the range's replicas.</p>
+<details class="more"><summary>Read more</summary>
+<p>The engine applies agreed entries without syncing them on its own, because the Raft log can replay them. The log keeps <code>keepEntries</code> entries past the last durable apply.</p>
+</details>
 <h2 id="watching-it">Watching it</h2>
 <ul>
 <li><strong><code>db.stats(range)</code></strong> gives a range's rows, bytes and recent requests a second, from its leader. Use it to see hot or growing ranges before the automatic splits and <code>rebalance</code> act on them.</li>
 <li><strong><code>ReplicatedDatabase</code> and <code>ClusterDatabase</code></strong> say whether this node leads (<code>isLeader()</code>, <code>leads(range)</code>) and how far it has applied (<code>applied(range)</code>). A read replica also reports how far it is behind its leader.</li>
 <li><strong>The change feed</strong> (<code>Database.changes(since)</code>) streams every commit in order, with its writes and wall time, for audit trails, caches and copies into other systems.</li>
 <li><strong>Backups</strong> report what they wrote and verify what they read back (<a href="backup-and-restore.html">Backup and restore</a>). A scheduled backup (<code>BackupSchedule.start</code>) that fails calls its <code>alert</code> with the error.</li>
-<li><strong>Errors carry PostgreSQL SQLSTATE codes.</strong> For example: <code>40001</code> (serialization; retry), <code>40P01</code> (deadlock victim; retry), <code>55P03</code> (lock not available), <code>55006</code> (the database directory is already open), <code>08006</code> (no reachable leader), <code>08007</code> (outcome unknown) and <code>XX001</code> (damaged data, reported and never read as data). Drivers and tools that understand PostgreSQL understand these.</li>
+<li><strong>Errors carry PostgreSQL SQLSTATE codes.</strong> For example…<details class="more"><summary>Read more</summary>
+<p>…<code>40001</code> (serialization; retry), <code>40P01</code> (deadlock victim; retry), <code>55P03</code> (lock not available), <code>55006</code> (the database directory is already open), <code>08006</code> (no reachable leader), <code>08007</code> (outcome unknown) and <code>XX001</code> (damaged data, reported and never read as data).</p>
+<p>Drivers and tools that understand PostgreSQL understand these.</p>
+</details></li>
 </ul>
 <h2 id="capacity">Capacity</h2>
 <ul>

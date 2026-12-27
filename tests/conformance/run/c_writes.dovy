@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Foreign(writes = false)` (chapters 15.2 and 33.4): a C function that
+// writes no memory of Dovy's and calls nothing back. It is called as any
+// other; a recorded run holds its result.
+
+@Foreign("abs", writes = false)
+unsafe fun cAbs(n: c.Int): c.Int
+
+@Foreign(writes = false)
+unsafe fun strlen(s: c.Str): c.Size
+
+@Foreign("toupper", false)
+unsafe fun upper(c: c.Int): c.Int
+
+@Foreign(writes = true)
+unsafe fun labs(n: c.Long): c.Long
+
+fun main() {
+    unsafe {
+        print("${cAbs(-5)} ${strlen("seven c".toC())} ${upper(97)} ${labs(-9)}")
+    }
+}

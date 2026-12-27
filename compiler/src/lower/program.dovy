@@ -1095,6 +1095,10 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             l.registerClasses()
         }
     }
+    if cx.recorded {
+        l.program.recorded = true
+        l.markSeen()
+    }
     lap("lower functions", t)
     // `@NoAlloc` and `@NoFail` (chapter 11.6), and `@NoCount` (chapter
     // 10.15), proved on the lowered program.

@@ -129,7 +129,7 @@ Added greetings</div></div>
 <div class="code-card"><div class="code-out"><span class="prompt">app $ dovy run</span>
 Hello, Ada, from a dependency</div></div>
 <p><code>dovy add</code> wrote the dependency into <code>app/dovy.toml</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 greetings = { path = "../greetings" }</code></pre></div>
 <p>The key, <code>greetings</code>, is the name the code imports.</p>
 <h2 id="dependencies-from-git">Dependencies from Git</h2>
@@ -137,7 +137,7 @@ greetings = { path = "../greetings" }</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add github.com/acme/orm@0.9
 dovy add github.com/acme/tools --branch main
 dovy add github.com/acme/testkit@1.2 --dev</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 orm   = "github.com/acme/orm@0.9"                              # newest tag compatible with 0.9
 tools = { git = "github.com/acme/tools", branch = "main" }     # follows a branch
 core  = { git = "github.com/acme/platform", dir = "packages/core", version = "2" }
@@ -164,12 +164,12 @@ testkit = "github.com/acme/testkit@1.2"                         # for tests only
 <tr><td><code>dovy vendor</code></td><td>Copies every dependency's source into <code>vendor/</code></td></tr>
 </table></div>
 <h2 id="optional-parts-of-a-library">Optional parts of a library</h2>
-<p>A library can keep parts of itself optional, as *features* named in its <code>dovy.toml</code>, so a program pays only for what it uses. You ask for them where you declare the dependency:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+<p>A library can keep parts of itself optional, as <em>features</em> named in its <code>dovy.toml</code>, so a program pays only for what it uses. You ask for them where you declare the dependency:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 postgres = { version = "0.9", features = ["tls"] }         # what it enables by default, and `tls`
 json     = { version = "1.4", default-features = false }   # only what you ask for</code></pre></div>
 <p><code>dovy add postgres --features tls</code> writes the first line. In the library, the optional code sits behind <code>@When(feature = "tls")</code>, and its manifest declares the feature:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[features]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[features]
 default = ["pool"]
 pool = []
 tls = []</code></pre></div>
@@ -177,7 +177,7 @@ tls = []</code></pre></div>
 <p>A dependency can itself be optional. <code>redis = { version = "2.0", optional = true }</code> (<code>dovy add redis --optional</code>) stays out of the build until someone asks for the feature <code>redis</code>, with <code>--features redis</code> or from another feature. The code that needs it, its <code>import</code> included, goes under <code>@When(feature = "redis")</code>. <code>dovy tree</code> marks it <code>(optional, left out)</code> until then.</p>
 <h2 id="libraries-from-other-languages">Libraries from other languages</h2>
 <p>Dovy calls C, Python and Java libraries directly, and <code>dovy.toml</code> declares them in their own sections. <code>dovy</code> resolves and pins them in the same lock file:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[c-dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[c-dependencies]
 sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }
 
 [python-dependencies]

@@ -128,19 +128,33 @@
 <tr><td><code>dovy_cache_errors_total{err}</code></td><td><code>INFO errorstats</code>, by the error's first word</td></tr>
 <tr><td><code>dovy_cache_db_keys{db}</code>, <code>dovy_cache_db_keys_expiring{db}</code></td><td>Keys of each database, and those with a time to live</td></tr>
 <tr><td><code>dovy_cache_cluster_state</code></td><td>1 when every slot is assigned and every group has a leader</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Metric</th><th>What it is</th></tr>
 <tr><td><code>dovy_cache_cluster_nodes</code>, <code>_groups</code>, <code>_groups_led</code>, <code>_groups_without_leader</code>, <code>_slots_led</code>, <code>_slots_moving</code></td><td>The layout as this node sees it</td></tr>
 <tr><td><code>dovy_cache_cluster_group_leader{group}</code></td><td>The node leading each group (0 when none is known)</td></tr>
 <tr><td><code>dovy_cache_cluster_group_keys{group}</code></td><td>Keys of each group this node keeps a replica of</td></tr>
 </table></div>
-<p>Alerts worth having: <code>dovy_cache_cluster_state == 0</code>, <code>dovy_cache_cluster_groups_without_leader &gt; 0</code> for more than a few seconds, <code>dovy_cache_cluster_slots_moving &gt; 0</code> for long, and memory near <code>maxmemory</code>. <code>INFO</code>, <code>SLOWLOG</code>, <code>MONITOR</code>, <code>CLIENT LIST</code> and keyspace notifications work as in Redis for looking closer.</p>
+<p>Alerts worth having: <code>dovy_cache_cluster_state == 0</code>, <code>dovy_cache_cluster_groups_without_leader &gt; 0</code> for more than a few seconds, <code>dovy_cache_cluster_slots_moving &gt; 0</code> for long, and memory near <code>maxmemory</code>.</p>
+<p><code>INFO</code>, <code>SLOWLOG</code>, <code>MONITOR</code>, <code>CLIENT LIST</code> and keyspace notifications work as in Redis for looking closer.</p>
+</details>
 <h2 id="stopping-a-node">Stopping a node</h2>
-<p><code>SIGTERM</code> or Ctrl-C stops a node in order: it stops serving metrics, then, in a cluster, hands every group it leads (and the metadata, if it leads it) to a live replica and waits until it leads none, at most 5 seconds; then it closes its connections and its logs, syncing what is not yet on disk. Clients get <code>MOVED</code> to the new leaders at once instead of waiting out an election. <code>CacheServer.shutdown()</code> does the same from a program; <code>CacheServer.close()</code> stops at once.</p>
+<p><code>SIGTERM</code> or Ctrl-C stops a node in order: it stops serving metrics, then, in a cluster, hands every group it leads (and the metadata, if it leads it) to a live replica and waits until it leads none, at most 5 seconds; then it closes its connections and its logs, syncing what is not yet on disk.</p>
+<details class="more"><summary>Read more</summary>
+<p>Clients get <code>MOVED</code> to the new leaders at once instead of waiting out an election. <code>CacheServer.shutdown()</code> does the same from a program; <code>CacheServer.close()</code> stops at once.</p>
+</details>
 <p><code>kill -9</code> or a crash loses nothing either: the other replicas hold every acknowledged write and elect new leaders within about a second.</p>
 <h2 id="upgrading-a-cluster">Upgrading a cluster</h2>
 <p>Restart the nodes one at a time, each with the new binary, the same <code>--node-id</code>, <code>--cluster</code> address and <code>--dir</code>, waiting for <code>cluster_state:ok</code> (or <code>dovy_cache_cluster_groups_without_leader == 0</code>) before the next. Give each node the other nodes' cluster addresses in <code>--seeds</code>, so a node finds the cluster again whichever node it is.</p>
 <p><code>cache/tests/rolling_restart.py</code> does this against three <code>dovy-cache</code> processes while a redis-py cluster client writes without pause: on 2026-12-17, two rounds over the three nodes kept every one of 32,290 acknowledged writes, and the client saw no error.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">python3 cache/tests/rolling_restart.py --bin ./dovy-cache --fsync everysec --rounds 2</code></pre></div>
-<p>Nodes of two releases serve side by side during such an upgrade. <code>cache/tests/rolling_restart.py --old-bin OLD --bin NEW</code> starts the cluster on one build and brings each node back on the other while a redis-py client writes, and checks between nodes that every acknowledged write reads back through the mixed cluster. From 0.2.0 to the current build, 12,509 writes kept with no client error; back from the current build to 0.2.0, 16,935 kept. What this release added to the cluster's messages (the metadata's entries for replica-only nodes, and the <code>cache.learners</code> request) is only sent once a replica-only node joins: add replica-only nodes, and use <code>--sentinel-master</code>, after every node runs this release.</p>
+<p>Nodes of two releases serve side by side during such an upgrade.</p>
+<p><code>cache/tests/rolling_restart.py --old-bin OLD --bin NEW</code> starts the cluster on one build and brings each node back on the other while a redis-py client writes, and checks between nodes that every acknowledged write reads back through the mixed cluster.</p>
+<p>From 0.2.0 to the current build, 12,509 writes kept with no client error; back from the current build to 0.2.0, 16,935 kept.</p>
+<p>What this release added to the cluster's messages (the metadata's entries for replica-only nodes, and the <code>cache.learners</code> request) is only sent once a replica-only node joins: add replica-only nodes, and use <code>--sentinel-master</code>, after every node runs this release.</p>
+</details>
 <h2 id="security">Security</h2>
 <ul>
 <li><code>--requirepass</code> and <code>ACL SETUSER</code> for users and their rights; <code>ACL LOG</code> records refusals.</li>

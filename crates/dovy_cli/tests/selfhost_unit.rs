@@ -3742,6 +3742,12 @@ fun slowly(l: Ledger) {
     l.add(1)
 }
 
+fun each(xs: List<Int>, f: (Int) -> Unit) {
+    for x in xs {
+        f(x)
+    }
+}
+
 @NoSuspend
 fun plain(a: Int): Int = a + 1
 
@@ -3819,6 +3825,8 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     );
     assert!(same(&["--effects", "plain"]).1.contains("plain\n  @NoSuspend\n  never parks\n"));
     assert_eq!(same(&["--effects", "nope"]).1, "no function with a body is called `nope`\n");
+    // With no name, a line for each function with a mark or taking one.
+    assert_eq!(same(&["--effects"]).1, "each: parks as `f` does\nplain: @NoSuspend, never parks\n");
     // And what each line costs (33.1).
     let costly = include_str!("costs/report.dovy");
     for who in ["rust", "dovyc"] {
@@ -3831,8 +3839,8 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         assert_eq!(same(&["costly.dovy", "--deep", "--costs", name]).0, Some(0), "{name}");
     }
     // Each says in its own words how the command is used.
-    assert_eq!(run("rust", &["--effects"]).0, Some(2));
-    assert_eq!(run("dovyc", &["--effects"]).0, Some(2));
+    assert_eq!(run("rust", &["--costs"]).0, Some(2));
+    assert_eq!(run("dovyc", &["--costs"]).0, Some(2));
 
     // Watching: the first check, one after an edit that leaves two
     // errors, one after an edit that mends them.
@@ -5081,7 +5089,10 @@ fn dovyc_binds_a_cpp_header_as_dovy_does() {
     }
     let package = std::fs::read_to_string(base.join("cpp_more-dovy/cpp_more.dovy")).unwrap();
     for wanted in [
-        ": Add<Vec, Vec>, Neg<Vec>, Mul<f64, Vec>, Ord,",
+        "pub unsafe fun add(o: Vec): Result<Vec, cppbridge.CppError>",
+        "pub unsafe fun neg(): Result<Vec, cppbridge.CppError>",
+        "pub unsafe fun lessThan(o: Vec): Result<Bool, cppbridge.CppError>",
+        "pub unsafe fun show2(): String",
         "pub unsafe fun put(s: Shape): Result<Unit, cppbridge.CppError>",
         "pub unsafe fun counts(words: List<String>): Result<Map<String, Int>, cppbridge.CppError>",
         "// namespace geo::detail: Point2 as Point, area2 as area",

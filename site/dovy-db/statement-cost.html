@@ -134,17 +134,23 @@
 <tr><td><code>insert ... on conflict (key) do update</code> of a row that is there</td><td>6 at most</td></tr>
 <tr><td><code>insert</code> of a new row with one unique key</td><td>3 at most</td></tr>
 </table></div>
-<p>Tests hold the server to these figures (<code>db/sql/src/sql_test.dovy</code>). <code>Database.engineCalls()</code> counts the calls, so you can measure any other statement the same way.</p>
+<p>Tests hold the server to these figures. <code>Database.engineCalls()</code> counts the calls, so you can measure any other statement the same way.</p>
 <p>Three things keep the numbers low.</p>
 <h2 id="the-catalog-is-held-in-memory">The catalog is held in memory</h2>
 <p>To run a statement, the SQL layer must know the table, its constraints and its indexes, and whether the name is a view or a collection. It asks the catalog (<code>Catalog.find</code> and <code>Catalog.list</code>) several times for each statement. A database keeps what the catalog answered (<code>CatalogCache</code>), for all its sessions, with a version: the newest visible commit that changed the catalog.</p>
 <ul>
 <li><strong>A change drops what is held.</strong> When such a commit becomes visible, the engine tells the cache its number before it answers anyone. A session that waited for the table's lock looks the table up after it gets the lock, so it finds the table as the change left it.</li>
 <li><strong>A read that a change overtook is not kept.</strong> A session notes the version before it reads. If the version has moved when the answer comes, the cache refuses it.</li>
-<li><strong>Who uses it.</strong> <code>ReadCommitted</code>, which sees the catalog as it is now, and <code>RepeatableRead</code> when nothing changed the catalog after its snapshot. A <code>Serializable</code> transaction reads the catalog itself, so that its commit checks those reads too. So does a transaction that changed the catalog, which must see its own changes.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li><strong>Who uses it.</strong> <code>ReadCommitted</code>, which sees the catalog as it is now, and <code>RepeatableRead</code> when nothing changed the catalog after its snapshot.<details class="more"><summary>Read more</summary>
+<p>A <code>Serializable</code> transaction reads the catalog itself, so that its commit checks those reads too. So does a transaction that changed the catalog, which must see its own changes.</p>
+</details></li>
 <li><strong>When the disk fails</strong> and the last commits are in doubt (<a href="log-sync.html">how the log is synced</a>), nothing is held until the doubt is over.</li>
 </ul>
 <p>A cluster's transactions do not use it: they read the catalog where its range is.</p>
+</details>
 <h2 id="a-transaction-that-only-reads-is-not-started-in-the-engine">A transaction that only reads is not started in the engine</h2>
 <p>A <code>ReadCommitted</code> transaction reads what is committed at each read. The engine has nothing to keep for it until it writes. So <code>Store.beginTxn(ReadCommitted)</code> asks the engine nothing. The engine answers the reads of such a transaction as they come, and starts the transaction at its first write or savepoint. A transaction that never wrote ends without a call.</p>
 <p>If a read comes while commits are in doubt, the engine does start the transaction. It must remember that read: the transaction may not write what it saw then.</p>

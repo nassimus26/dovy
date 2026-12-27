@@ -161,7 +161,7 @@ dovy --version</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new hello
 cd hello</code></pre></div>
 <p>This creates:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">hello/
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>text</em></div><pre><code class="plain">hello/
 ├── dovy.toml          the manifest: name, version, edition
 ├── .gitignore         ignores target/
 └── src/
@@ -188,17 +188,21 @@ dovy check shapes.dovy</code></pre></div>
 <p>The executable is a native program with no virtual machine and nothing to install next to it.</p>
 <h3 id="errors-and-failures">Errors and failures</h3>
 <p>A compile error points at the exact place and often says how to fix it:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: cannot find `Circel`
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: cannot find `Circel`
   --&gt; shapes.dovy:21:19
    |
 21 |     let s = Circel(1.0)
    |             ^^^^^^</code></pre></div>
 <p>A bug found while the program runs, such as an index out of range, an integer overflow or a division by zero, stops the program with a stack trace and exit status 70:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">failure: index out of range
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">failure: index out of range
   at main  shapes.dovy:31</code></pre></div>
 <h2 id="4-targets">4. Targets</h2>
 <p><code>dovy build --target &lt;name&gt;</code> selects a target. The names are <code>macos-arm64</code>, <code>macos-x64</code>, <code>linux-x64</code>, <code>linux-arm64</code>, <code>windows-x64</code>, <code>windows-arm64</code>, <code>linux-x64-musl</code>, <code>linux-arm64-musl</code>, <code>wasm32-wasi</code> and <code>wasm32-web</code>.</p>
-<p>Dovy is native cross-platform: write it once, run everywhere. The same project builds a native executable for each target (<a href="20-cross-platform.html">cross-platform guide</a>). <code>dovy targets</code> lists the targets and whether this <code>dovy</code> can build for each. A <code>dovy</code> built from source carries the runtime of the machine it was built on; to cross-compile, build it with the other targets' runtimes, for example <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu cargo build</code>. All six native targets are built and tested in continuous integration.</p>
+<p>Dovy is native cross-platform: write it once, run everywhere. The same project builds a native executable for each target (<a href="20-cross-platform.html">cross-platform guide</a>). <code>dovy targets</code> lists the targets and whether this <code>dovy</code> can build for each.</p>
+<details class="more"><summary>Read more</summary>
+<p>A <code>dovy</code> built from source carries the runtime of the machine it was built on; to cross-compile, build it with the other targets' runtimes, for example <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu cargo build</code>.</p>
+<p>All six native targets are built and tested in continuous integration.</p>
+</details>
 <div class="table"><table>
 <tr><th>Build</th><th>Command</th><th>What you get</th></tr>
 <tr><td>Dev</td><td><code>dovy build</code></td><td>Cranelift: fast to compile, unoptimized, fully debuggable</td></tr>
@@ -216,8 +220,10 @@ total = 0
 s = {variant = Circle, Circle = {radius = 1}}
 (gdb) bt</code></pre></div>
 <p>On Windows, open the executable in Visual Studio or WinDbg; the PDB sits next to it.</p>
-<p><strong>From an editor</strong>: <code>dovy dap</code> speaks the Debug Adapter Protocol on standard input and output. It builds the program named in the <code>launch</code> request, then hands the session to LLVM's <code>lldb-dap</code>, which must be installed. It ships with LLVM's lldb, and with Xcode on macOS, and <code>DOVY_LLDB_DAP</code> points to it if it is not on the <code>PATH</code>. The Dovy extensions for VS Code and IntelliJ start it for you. In another editor, configure its generic DAP support to start <code>dovy dap</code> as the adapter, with a <code>launch</code> request such as:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{
+<p><strong>From an editor</strong>: <code>dovy dap</code> speaks the Debug Adapter Protocol on standard input and output. It builds the program named in the <code>launch</code> request, then hands the session to LLVM's <code>lldb-dap</code>, which must be installed.</p>
+<p>It ships with LLVM's lldb, and with Xcode on macOS, and <code>DOVY_LLDB_DAP</code> points to it if it is not on the <code>PATH</code>. The Dovy extensions for VS Code and IntelliJ start it for you.</p>
+<p>In another editor, configure its generic DAP support to start <code>dovy dap</code> as the adapter, with a <code>launch</code> request such as:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>json</em></div><pre><code class="code">{
     "request": "launch",
     "program": "/home/ada/hello",
     "cwd": "/home/ada/hello"
@@ -255,7 +261,7 @@ fun main() {
     print("ada is ${ages["ada"] ?? 0}")
     print(parsePort("x").ok() ?? 80)
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy run shapes.dovy
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy run shapes.dovy
 total area: 9.14159
 ada is 36
 80</code></pre></div>

@@ -575,6 +575,22 @@ impl Lower<'_> {
     }
 }
 
+/// The slots of a call of `c` as [`RuntimeFn::FfiRecorded`] takes them;
+/// `None` when there are too many for one number, or for a result it cannot
+/// describe.
+fn slots_shape(c: &crate::Foreign) -> Option<i64> {
+    let bits = |ty: MTy| match ty {
+        MTy::I8 => 1,
+        MTy::I16 => 2,
+        MTy::I32 | MTy::F32 => 3,
+        MTy::I64 | MTy::F64 => 4,
+        _ => 0,
+    };
+    let slots = c.params.iter().map(|p| bits(p.0)).chain([c.ret.map_or(0, |r| bits(r.0))]);
+    let known = c.ret.is_none_or(|r| bits(r.0) != 0);
+    (c.params.len() < 20 && known).then(|| slots.enumerate().fold(0i64, |n, (i, b)| n | b << (3 * i)))
+}
+
 /// Whether C extends a narrow integer of `ty` as signed.
 fn signed(ty: Ty) -> bool {
     matches!(ty, Ty::Int(t) if t.signed())
@@ -653,7 +669,8 @@ impl FnLower<'_, '_> {
         let _ = ty;
         // A leaf of a Rust bridge calls nothing and keeps nothing on the
         // stack: it needs no other than the fiber's, so no thunk either.
-        if c.symbol.starts_with("dovyrs_leaf_") {
+        // A recorded run (33.4) sees every call.
+        if c.symbol.starts_with("dovyrs_leaf_") && !crate::recorded_build() {
             let args = ops.into_iter().flatten().map(|(op, _)| op).collect();
             let dest = c.ret.map(|(ty, _)| self.temp(ty));
             self.push(Stmt::Call { dest, callee: Callee::Foreign(id), args });
@@ -666,11 +683,17 @@ impl FnLower<'_, '_> {
         }
         let offset = c.params.len() as u32 * SLOT;
         let ret = self.slot_result(pack, offset, c.ret.map(|r| r.0));
-        self.push(Stmt::Call {
-            dest: None,
-            callee: Callee::Runtime(RuntimeFn::FfiCall),
-            args: vec![Operand::Const(Const::FuncAddr(thunk)), Operand::Addr(pack)],
-        });
+        let mut call = vec![Operand::Const(Const::FuncAddr(thunk)), Operand::Addr(pack)];
+        let shape = (crate::recorded_build() && self.l.hir.foreign_reads.contains(&func)).then(|| slots_shape(&c));
+        let callee = match shape.flatten() {
+            Some(shape) => {
+                call.push(Operand::Const(Const::Int(shape, MTy::I64)));
+                call.push(Operand::Const(Const::Int(i64::from(offset / SLOT), MTy::I64)));
+                RuntimeFn::FfiRecorded
+            }
+            None => RuntimeFn::FfiCall,
+        };
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(callee), args: call });
         self.slot_value(pack, offset, c.ret.map(|r| r.0), ret)
     }
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Distributed systems · Dovy documentation</title>
-<meta name="description" content="A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. A remote task is an async block that runs elsewhere, a remote object is a shared class called over the network, and a cluster channel…">
+<meta name="description" content="Run the same program on several machines, which share the work. Tasks, shared objects and channels are used as on one machine.">
 <link rel="canonical" href="https://dovy.cc/docs/16-distributed-systems.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/16-distributed-systems.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Distributed systems · Dovy documentation">
-<meta property="og:description" content="A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. A remote task is an async block that runs elsewhere, a remote object is a shared class called over the network, and a cluster channel…">
+<meta property="og:description" content="Run the same program on several machines, which share the work. Tasks, shared objects and channels are used as on one machine.">
 <meta property="og:url" content="https://dovy.cc/docs/16-distributed-systems.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Distributed systems",
-  "description": "A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. A remote task is an async block that runs elsewhere, a remote object is a shared class called over the network, and a cluster channel…",
+  "description": "Run the same program on several machines, which share the work. Tasks, shared objects and channels are used as on one machine.",
   "url": "https://dovy.cc/docs/16-distributed-systems.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,9 +126,16 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Distributed systems</h1>
-<p class="hero-lead">A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. A remote task is an <code>async</code> block that runs elsewhere, a remote object is a <code>shared class</code> called over the network, and a cluster channel is a <code>Channel</code> with ends on several nodes. What is different is that the network can fail, so every remote operation returns a <code>Result</code>, and every distributed feature can be tested inside one process, with a simulated network that loses messages, cuts the cluster in two and crashes nodes, deterministically.</p>
+<p class="hero-lead">Run the same program on several machines, which share the work. Tasks, shared objects and channels are used as on one machine.</p>
 </header>
-<p>This guide explains the concepts, the API of each part, when to choose which, and the pitfalls, with complete programs. Each program on this page is one of the compiler's conformance tests and prints what is shown under it. They run their cluster in one process with <code>cluster.simulate</code>; the same code runs on real machines with <code>cluster.join</code>. The <a href="09-concurrency.html">concurrency guide</a> covers the single-machine model this builds on.</p>
+<p>One thing changes: the network can fail, so each remote call returns a <code>Result</code>. You can test a whole cluster inside one program. Read <a href="09-concurrency.html">the concurrency guide</a> first.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine.</p>
+<p>A remote task is an <code>async</code> block that runs elsewhere, a remote object is a <code>shared class</code> called over the network, and a cluster channel is a <code>Channel</code> with ends on several nodes.</p>
+<p>What is different is that the network can fail, so every remote operation returns a <code>Result</code>, and every distributed feature can be tested inside one process, with a simulated network that loses messages, cuts the cluster in two and crashes nodes, deterministically.</p>
+<p>This guide explains the concepts, the API of each part, when to choose which, and the pitfalls, with complete programs. Each program on this page is one of the compiler's conformance tests and prints what is shown under it.</p>
+<p>They run their cluster in one process with <code>cluster.simulate</code>; the same code runs on real machines with <code>cluster.join</code>. The <a href="09-concurrency.html">concurrency guide</a> covers the single-machine model this builds on.</p>
+</details>
 <h2 id="the-concepts">The concepts</h2>
 <div class="table"><table>
 <tr><th>Concept</th><th>What it is</th><th>Single-machine equivalent</th></tr>
@@ -144,7 +151,12 @@
 <tr><td>Distributed collection</td><td>A list split into partitions processed where they are</td><td><code>parMap</code></td></tr>
 </table></div>
 <h3 id="what-may-cross-machines">What may cross machines</h3>
-<p>A value sent to another node must mean the same thing there. The compiler checks that everything a remote block captures, every argument of a remote method and every item of a cluster channel is <strong>transferable</strong>: numbers, strings, values, enums, tuples and collections of transferable types. A <code>shared class</code> instance is not transferable (it has an identity and a lock on one machine): publish it as a remote object and pass its name instead. Functions are not sent either: a remote block is compiled into the build as an entry point, so every node already has its code, and only its captured values travel.</p>
+<p>A value sent to another node must mean the same thing there.</p>
+<details class="more"><summary>Read more</summary>
+<p>The compiler checks that everything a remote block captures, every argument of a remote method and every item of a cluster channel is <strong>transferable</strong>: numbers, strings, values, enums, tuples and collections of transferable types.</p>
+<p>A <code>shared class</code> instance is not transferable (it has an identity and a lock on one machine): publish it as a remote object and pass its name instead.</p>
+<p>Functions are not sent either: a remote block is compiled into the build as an entry point, so every node already has its code, and only its captured values travel.</p>
+</details>
 <h3 id="failure-is-a-value">Failure is a value</h3>
 <p>Every remote call returns <code>Result&lt;T, RemoteError&gt;</code>, and the error says what happened:</p>
 <div class="table"><table>
@@ -248,10 +260,15 @@ true true</div></div>
 <tr><td><code>labels</code></td><td>none</td><td>What this node offers, for placements</td></tr>
 <tr><td><code>probeInterval</code>, <code>probeTimeout</code>, <code>suspectTimeout</code></td><td>200 ms, 150 ms, 1 s</td><td>Failure detection: how fast a lost node is noticed, against how many false alarms</td></tr>
 <tr><td><code>callTimeout</code></td><td>10 s</td><td>The longest a remote call waits</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th><code>ClusterConfig</code> field</th><th>Default</th><th>Meaning</th></tr>
 <tr><td><code>taskTimeout</code></td><td>1 h</td><td>The longest a caller waits for a remote task; it is then cancelled where it runs</td></tr>
 <tr><td><code>leaseTtl</code></td><td>10 s</td><td>A remote task whose starting node stops renewing its lease stops</td></tr>
 </table></div>
 <p>Typed endpoints (<code>Endpoint&lt;Order, Quote&gt;</code>, served with <code>cluster.serve</code> and called with <code>cluster.request</code>) encode their values in Dovy's binary format and check both sides agree, which is how the mismatched endpoint above fails with <code>Incompatible</code> instead of decoding garbage.</p>
+</details>
 <h2 id="remote-tasks">Remote tasks</h2>
 <p><code>on.run(node) { }</code> runs a block on another node and gives its value back as a <code>Result</code>. What the block captures is copied there, and the block reads that node's own state, such as its disk. A failure in the block comes back as <code>Failed</code>; a lost node as <code>NodeLost</code>. The task stops when its caller stops waiting, and once the node that started it is lost.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
@@ -739,7 +756,11 @@ true
 true</div></div>
 <p>This is the producer-consumer pattern of <a href="21-producer-consumer.html">Producers and consumers</a> across machines: the same rules about closing and capacities apply, plus one more: a channel whose owner is lost closes, and <code>closedBy()</code> says whether it closed normally or because its owner was lost.</p>
 <h2 id="replicated-state">Replicated state</h2>
-<p>State that must survive the loss of a node is kept by a replicated object. <code>consensus.replicated&lt;S, C&gt;(on, name, initial, replicas = 3) { state, command -&gt; newState }</code> keeps a value of type <code>S</code> on several nodes and changes it only through commands of type <code>C</code>, which Raft puts in the same order on every replica. <code>apply(command)</code> returns once a majority has it; <code>read { }</code> sees every command applied before it, from any node. Logs are compacted every <code>compactEvery</code> commands. When the leader's node leaves, the others elect a new leader and go on with the same state.</p>
+<p>State that must survive the loss of a node is kept by a replicated object.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>consensus.replicated&lt;S, C&gt;(on, name, initial, replicas = 3) { state, command -&gt; newState }</code> keeps a value of type <code>S</code> on several nodes and changes it only through commands of type <code>C</code>, which Raft puts in the same order on every replica.</p>
+<p><code>apply(command)</code> returns once a majority has it; <code>read { }</code> sees every command applied before it, from any node. Logs are compacted every <code>compactEvery</code> commands. When the leader's node leaves, the others elect a new leader and go on with the same state.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
 import cluster.{ClusterConfig, Cluster}
 import cluster.consensus
@@ -872,6 +893,7 @@ let hidden = product.relu()?
 let partial = hidden.matmulLocal(w2)?                 // a partial sum on each device
 let out = partial.allReduce()?</code></pre></div>
 <p>Layers that do not fit one device can run as a <strong>pipeline</strong>: <code>mesh.pipeline([w1, w2, w3])</code> keeps one layer on each device, and micro-batches flow from device to device so every device works at once.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let pipe = mesh.pipeline([w1, w2, w3])
 let y = pipe.forward(x, micro = 4)                        // the batch cut into 4 micro-batches
 pipe.train(x, target, micro = 4, optimizer = Optimizer.adam())</code></pre></div>
@@ -885,7 +907,9 @@ pipe.train(x, target, micro = 4, optimizer = Optimizer.adam())</code></pre></div
 <p>For a chain of products, Dovy can <strong>plan the sharding</strong> for you so the fewest elements cross machines. Write ordinary tensor code between sharded tensors, and the expression is planned when it runs:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let y = ((x @ w1).relu() @ w2).run()     // planned as a whole</code></pre></div>
 <p><code>mesh.plan()</code> builds a plan explicitly, <code>plan.explain(y)</code> shows the choices and <code>plan.cost(y)</code> the data moved. Or mark a function <code>@AutoShard</code>, take <code>ShardedTensor</code> parameters, and write its body as plain tensor code: the compiler plans it.</p>
-<p>When two operands are split differently, the operation moves data between the nodes itself: <code>a.add(b)</code> reshards <code>b</code> to match <code>a</code>, <code>resharded(axis)</code> moves a tensor to another axis, and <code>matmulSharded</code> on two sharded tensors gathers the right side where it is needed. The collectives <code>allGather</code>, <code>reduceScatter</code>, <code>allReduce</code> and <code>broadcast</code> go node to node, and <code>@Differentiable</code> functions get gradients through all of them (<a href="13-ai-and-numbers.html">AI and numbers</a>).</p>
+<p>When two operands are split differently, the operation moves data between the nodes itself: <code>a.add(b)</code> reshards <code>b</code> to match <code>a</code>, <code>resharded(axis)</code> moves a tensor to another axis, and <code>matmulSharded</code> on two sharded tensors gathers the right side where it is needed.</p>
+<p>The collectives <code>allGather</code>, <code>reduceScatter</code>, <code>allReduce</code> and <code>broadcast</code> go node to node, and <code>@Differentiable</code> functions get gradients through all of them (<a href="13-ai-and-numbers.html">AI and numbers</a>).</p>
+</details>
 <h2 id="testing-a-cluster">Testing a cluster</h2>
 <p><code>cluster.simulate(nodes = 5, faults = Faults(...))</code> runs a whole cluster inside one process over a simulated network. It loses (<code>drop</code>), delays (<code>delay</code>, <code>jitter</code>) and reorders messages, cuts the network (<code>isolate(i)</code>, <code>heal()</code>), crashes and restarts nodes (each with a disk of its own that keeps only what was synced), and skews their clocks (<code>drift</code>). <code>sim.run(i) { }</code> runs a block on node <code>i</code>, with its disk.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
@@ -999,6 +1023,7 @@ durable false
 true
 true</div></div>
 <p>Inside <code>deterministic(seed) { }</code>, the whole simulated cluster runs on one carrier with a virtual clock: seconds of cluster time pass in milliseconds, and the same seed replays the same run to the nanosecond. A failure found once with a seed can be replayed and debugged; <code>dovy test --race</code> runs each test under many seeds.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
 import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node}
 
@@ -1051,6 +1076,7 @@ fun main() {
 converged and lost: true
 replayed: true
 another seed, another run: true</div></div>
+</details>
 <h2 id="rolling-upgrades">Rolling upgrades</h2>
 <p>During an upgrade, old and new builds run side by side, so they must agree on what they send each other. <code>dovy build --cluster-manifest</code> writes the remote methods, tasks and entry points of a build, with the shapes of the values they carry. <code>dovy cluster check old new</code> compares the manifests of two builds and reports what they would not agree on, before the upgrade starts.</p>
 <p>Fields marked <code>@Id(n)</code> keep their identity across renames, and a field added with a default value is compatible in both directions. Removing or retyping a field is reported.</p>
@@ -1060,10 +1086,14 @@ another seed, another run: true</div></div>
 <li><strong>Chatty calls.</strong> Ten remote calls in a loop are ten round trips. Send one task that does the ten steps where the data is (<code>on.run(owner) { }</code>), or one call with a list.</li>
 <li><strong>Moving data to code.</strong> Prefer moving the code to the data: <code>cluster.owner(key)</code> and sharded objects put the work where the state is.</li>
 <li><strong>Assuming membership is instant.</strong> A lost node is noticed after <code>suspectTimeout</code>, and for that time calls to it time out. Size the timeouts for your network, and test with <code>Faults</code>.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Split brain.</strong> During a network cut, both sides may think the other is lost. Use replicated state, leases and fencing tokens for anything that must have a single owner, never "the node with the smallest id".</li>
 <li><strong>Clocks.</strong> Nodes' clocks drift. Order events with a replicated log or version numbers, not with timestamps from different machines.</li>
 <li><strong>Testing only the happy path.</strong> Run the cluster tests under <code>Faults</code> and several seeds; that is what the simulator is for.</li>
 </ul>
+</details>
 <h2 id="akka-erlang-and-kubernetes-in-dovy">Akka, Erlang and Kubernetes in Dovy</h2>
 <div class="table"><table>
 <tr><th>Elsewhere</th><th>Dovy</th></tr>

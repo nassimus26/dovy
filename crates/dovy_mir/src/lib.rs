@@ -981,6 +981,12 @@ pub enum RuntimeFn {
     /// `(thunk: fn(*u8), data: *u8)`: run the thunk of a C call on the
     /// carrier's stack (chapter 15.8).
     FfiCall,
+    /// `(thunk: fn(*u8), data: *u8, shape: i64, count: i64)`: the same for
+    /// a C function declared `writes = false`, in a program built for a
+    /// recorded run (33.4), which holds its result. Three bits for each
+    /// slot of `data`, the result's last: 0 for one left out, an address,
+    /// else 1 more than the logarithm of its size.
+    FfiRecorded,
     /// `(text: *String) -> *u8`: a copy ending in a zero byte, freed by
     /// `CRelease`.
     ToC,
@@ -1365,6 +1371,7 @@ impl RuntimeFn {
             RuntimeFn::FmtU64In => "dovy_rt_fmt_u64_in",
             RuntimeFn::FmtHex => "dovy_rt_fmt_hex",
             RuntimeFn::FfiCall => "dovy_rt_ffi_call",
+            RuntimeFn::FfiRecorded => "dovy_rt_ffi_recorded",
             RuntimeFn::ToC => "dovy_rt_to_c",
             RuntimeFn::FromC => "dovy_rt_from_c",
             RuntimeFn::CMark => "dovy_rt_c_mark",
@@ -1520,6 +1527,7 @@ impl RuntimeFn {
             RuntimeFn::FmtI64 | RuntimeFn::FmtU64 | RuntimeFn::FmtHex => (&[Ptr, I64], None),
             RuntimeFn::FmtI64In | RuntimeFn::FmtU64In => (&[Ptr, I64, Ptr], None),
             RuntimeFn::FfiCall | RuntimeFn::FromC => (&[Ptr, Ptr], None),
+            RuntimeFn::FfiRecorded => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ToC => (&[Ptr], Some(Ptr)),
             RuntimeFn::CMark => (&[], Some(I64)),
             RuntimeFn::BufferHold => (&[Ptr], Some(Ptr)),

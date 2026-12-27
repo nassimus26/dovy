@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GPU · Dovy-AI documentation</title>
-<meta name="description" content="Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.">
+<meta name="description" content="Write the code that runs on the GPU in Dovy, with @Kernel.">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/gpu.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/gpu.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="GPU · Dovy-AI documentation">
-<meta property="og:description" content="Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.">
+<meta property="og:description" content="Write the code that runs on the GPU in Dovy, with @Kernel.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/gpu.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "GPU",
-  "description": "Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.",
+  "description": "Write the code that runs on the GPU in Dovy, with @Kernel.",
   "url": "https://dovy.cc/dovy-ai/gpu.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -114,8 +114,12 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>GPU</h1>
-<p class="hero-lead">Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.</p>
+<p class="hero-lead">Write the code that runs on the GPU in Dovy, with <code>@Kernel</code>.</p>
 </header>
+<p><strong>Today</strong> it runs on Apple GPUs. It compiles for NVIDIA, but has not been run on that hardware yet. AMD, Vulkan and WebGPU come after.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.</p>
+</details>
 <div class="note"><p><strong>Where it stands.</strong> The <code>gpu</code> package and <code>@Kernel</code> are built, in both compilers. Kernels run on Apple GPUs through Metal today, and a multimodal model trains there: see the <a href="https://dovy.cc/genta.html">GENTA benchmark</a> against PyTorch. For CUDA the kernels compile to PTX and pass NVIDIA's assembler, but they have not been run on NVIDIA hardware yet. ROCm, Vulkan and WebGPU come after.</p>
 </div>
 <h2 id="a-kernel">A kernel</h2>
@@ -137,7 +141,9 @@ fun main(): Result&lt;Unit&gt; {
 }</code></pre></div>
 <h2 id="how-it-is-built">How it is built</h2>
 <ul>
-<li><strong>One kernel language, every vendor.</strong> A <code>@Kernel</code> function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and <code>Device.best()</code> chooses at run time.</li>
+<li><strong>One kernel language, every vendor.</strong> A <code>@Kernel</code> function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time.<details class="more"><summary>Read more</summary>
+<p>The kernel is embedded in the binary for every enabled backend, and <code>Device.best()</code> chooses at run time.</p>
+</details></li>
 <li><strong>No hidden slow path.</strong> A kernel may use value types, <code>Simd</code>, <code>Array</code>, the mathematical functions of <code>f32</code> and <code>f64</code>, <code>GpuSlice</code> and shared memory; allocation, class references, fibers and I/O are compile errors inside it.</li>
 <li><strong>Control.</strong> Thread, block and grid indices, <code>gpu.sync()</code>, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, streams.</li>
 <li><strong>Launch graphs.</strong> <code>dev.capture { step(batch) }</code> records a training step's kernels, copies and collectives once, and <code>graph.replay(...)</code> runs them again with one call, through CUDA graphs or Metal indirect command buffers.</li>
@@ -151,7 +157,10 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>Peak memory of a training step</td><td>At most 70% of the leading eager frameworks, without checkpointing</td></tr>
 </table></div>
 <h2 id="choosing-code-for-the-device">Choosing code for the device</h2>
-<p><code>dev.backend</code> names the device's kind, <code>dev.has(Feature.TensorCores)</code> (also <code>Fp8</code>, <code>Bf16</code>, <code>Tma</code>, <code>UnifiedMemory</code>, <code>SubgroupMatrix</code>) asks what it has, and <code>dev.cuda?.computeCapability</code> gives a CUDA GPU's capability (<code>sm_90</code>), <code>null</code> elsewhere. An operation with implementations per device is a <code>gpu.Op</code>: declared with its reference implementation, then given implementations per backend and per minimum capability; each call runs the most specific one the device has, and <code>verify</code> checks each against the reference.</p>
+<p><code>dev.backend</code> names the device's kind, <code>dev.has(Feature.TensorCores)</code> (also <code>Fp8</code>, <code>Bf16</code>, <code>Tma</code>, <code>UnifiedMemory</code>, <code>SubgroupMatrix</code>) asks what it has, and <code>dev.cuda?.computeCapability</code> gives a CUDA GPU's capability (<code>sm_90</code>), <code>null</code> elsewhere.</p>
+<details class="more"><summary>Read more</summary>
+<p>An operation with implementations per device is a <code>gpu.Op</code>: declared with its reference implementation, then given implementations per backend and per minimum capability; each call runs the most specific one the device has, and <code>verify</code> checks each against the reference.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, Backend, Capability, Op}
 
 fun twice(x: f64): f64 = x * 2.0
@@ -167,7 +176,11 @@ reference hopper
 42</div></div>
 <p><code>Device.planned</code> makes a device that answers but runs nothing, to test the choice on a machine without it.</p>
 <h2 id="mathematical-functions-in-kernels">Mathematical functions in kernels</h2>
-<p>A kernel calls the mathematical functions of <code>f32</code> and <code>f64</code> as any code does: <code>exp</code>, <code>log</code>, <code>tanh</code>, <code>pow</code>, <code>erf</code>, <code>atan2</code>, <code>floor</code> and the others the C library has, but <code>gamma</code> and <code>lnGamma</code>. On CUDA they are the compiler's own, written in plain arithmetic (a GPU has no C library), within 4 ulp of the C library for <code>f64</code> (16 for <code>pow</code>) and 2 ulp for <code>f32</code>; only those a kernel calls go into its code. On Metal they are its <code>precise</code> functions. The CPU fallback calls the C library, so it gives the same numbers as the same code run as a loop.</p>
+<p>A kernel calls the mathematical functions of <code>f32</code> and <code>f64</code> as any code does: <code>exp</code>, <code>log</code>, <code>tanh</code>, <code>pow</code>, <code>erf</code>, <code>atan2</code>, <code>floor</code> and the others the C library has, but <code>gamma</code> and <code>lnGamma</code>.</p>
+<details class="more"><summary>Read more</summary>
+<p>On CUDA they are the compiler's own, written in plain arithmetic (a GPU has no C library), within 4 ulp of the C library for <code>f64</code> (16 for <code>pow</code>) and 2 ulp for <code>f32</code>; only those a kernel calls go into its code. On Metal they are its <code>precise</code> functions.</p>
+<p>The CPU fallback calls the C library, so it gives the same numbers as the same code run as a loop.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
 
 @Kernel
@@ -209,7 +222,12 @@ fun main(): Result&lt;Unit&gt; {
 [4, 5, 10, 11]
 [0.26894143, 0.7310586, 0.26894143, 0.7310586]</div></div>
 <h3 id="attention">Attention</h3>
-<p><code>attention(q, k, v, out, lse, batchHeads, seqQ, seqK, dim, causal, on = device)</code> is fused scaled-dot-product attention: for each head, <code>out = softmax(q kᵀ / sqrt(dim)) v</code>, the heads one after the other in each slice and head sizes up to 128. It never keeps the matrix of scores: the keys and values go through shared memory 16 at a time and the softmax is computed as they come. <code>lse</code> gets each query's log-sum-exp, which <code>attentionBackward(q, k, v, out, lse, dOut, dq, dk, dv, batchHeads, seqQ, seqK, dim, causal, on = device)</code> reads to give the gradients of <code>q</code>, <code>k</code> and <code>v</code> from <code>dOut</code>, the gradient of <code>out</code>. With <code>causal</code>, query <code>i</code> sees the keys up to <code>i + seqK - seqQ</code>.</p>
+<p><code>attention(q, k, v, out, lse, batchHeads, seqQ, seqK, dim, causal, on = device)</code> is fused scaled-dot-product attention: for each head, <code>out = softmax(q kᵀ / sqrt(dim)) v</code>, the heads one after the other in each slice and head sizes up to 128.</p>
+<details class="more"><summary>Read more</summary>
+<p>It never keeps the matrix of scores: the keys and values go through shared memory 16 at a time and the softmax is computed as they come.</p>
+<p><code>lse</code> gets each query's log-sum-exp, which <code>attentionBackward(q, k, v, out, lse, dOut, dq, dk, dv, batchHeads, seqQ, seqK, dim, causal, on = device)</code> reads to give the gradients of <code>q</code>, <code>k</code> and <code>v</code> from <code>dOut</code>, the gradient of <code>out</code>.</p>
+<p>With <code>causal</code>, query <code>i</code> sees the keys up to <code>i + seqK - seqQ</code>.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, attention}
 
 fun main(): Result&lt;Unit&gt; {
@@ -228,7 +246,11 @@ fun main(): Result&lt;Unit&gt; {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [10, 0, 3.3023844, 13.395231]</div></div>
 <h2 id="shared-memory-and-barriers">Shared memory and barriers</h2>
-<p>The threads of a block share memory: <code>thread.shared&lt;T&gt;(n)</code> is a <code>GpuSlice</code> of <code>n</code> elements that every thread of the block sees, and <code>thread.sync()</code> waits until every thread of the block has reached it. On CUDA the array is in shared memory and <code>sync</code> a barrier; on Metal they are <code>threadgroup</code> memory and <code>threadgroup_barrier</code>. On the CPU a kernel that syncs runs each block's threads together, so the same code gives the same result there. Call <code>sync</code> and <code>shared</code> in the kernel's own body, and launch a multiple of the block size.</p>
+<p>The threads of a block share memory: <code>thread.shared&lt;T&gt;(n)</code> is a <code>GpuSlice</code> of <code>n</code> elements that every thread of the block sees, and <code>thread.sync()</code> waits until every thread of the block has reached it.</p>
+<details class="more"><summary>Read more</summary>
+<p>On CUDA the array is in shared memory and <code>sync</code> a barrier; on Metal they are <code>threadgroup</code> memory and <code>threadgroup_barrier</code>. On the CPU a kernel that syncs runs each block's threads together, so the same code gives the same result there.</p>
+<p>Call <code>sync</code> and <code>shared</code> in the kernel's own body, and launch a multiple of the block size.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
 
 @Kernel
@@ -251,7 +273,12 @@ fun main(): Result&lt;Unit&gt; {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [4, 3, 2, 1, 8, 7, 6, 5]</div></div>
 <h2 id="variants-and-operations-declared">Variants and operations, declared</h2>
-<p>The same choices can be written on the functions themselves. <code>@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")</code> makes a kernel the code of another kernel of the file for one backend, from one capability on: it takes the same parameters, has no launcher of its own, and the other kernel's launcher runs it on such a device (the most specific variant first, the kernel itself elsewhere; a variant <code>on = "Cpu"</code> replaces it on the CPU). <code>@Op</code> makes a function the reference of an operation; <code>@OpImpl(of = "name", on = "Cuda")</code> registers an implementation with the same parameters and result, and <code>@OpGrad(of = "name")</code> its derivative, taking the parameters and the cotangent of the result. The compiler declares <code>nameOn(..., on = dev)</code>, which runs the most specific implementation the device has, and <code>nameOp()</code>, the operation as a <code>gpu.Op</code> for <code>chosen</code>, <code>verify</code> and <code>backward</code>.</p>
+<p>The same choices can be written on the functions themselves.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")</code> makes a kernel the code of another kernel of the file for one backend, from one capability on: it takes the same parameters, has no launcher of its own, and the other kernel's launcher runs it on such a device (the most specific variant first, the kernel itself elsewhere; a variant <code>on = "Cpu"</code> replaces it on the CPU).</p>
+<p><code>@Op</code> makes a function the reference of an operation; <code>@OpImpl(of = "name", on = "Cuda")</code> registers an implementation with the same parameters and result, and <code>@OpGrad(of = "name")</code> its derivative, taking the parameters and the cotangent of the result.</p>
+<p>The compiler declares <code>nameOn(..., on = dev)</code>, which runs the most specific implementation the device has, and <code>nameOp()</code>, the operation as a <code>gpu.Op</code> for <code>chosen</code>, <code>verify</code> and <code>backward</code>.</p>
+</details>
 <p>A function that uses one backend's own instructions is marked <code>@BackendOnly(on = "Cuda")</code>: calling it from anything but a variant, an implementation or another such function of that backend is a compile error, so portable code cannot reach a CUDA instruction by accident.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, Backend, Capability}
 

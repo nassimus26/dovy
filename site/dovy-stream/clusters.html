@@ -127,13 +127,16 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <h2 id="what-is-replicated-and-how">What is replicated, and how</h2>
 <div class="table"><table>
 <tr><th>What</th><th>Where</th><th>How</th></tr>
-<tr><td>A partition's records</td><td>The partition's Raft group, on its replicas</td><td>A produce is proposed to the group by its leader; once a majority has the entry, every replica applies it to its own Dovy-DB, giving the batches the same offsets and making the same idempotence decisions. The leader answers the producer with what its apply decided</td></tr>
+<tr><td>A partition's records</td><td>The partition's Raft group, on its replicas</td><td>A produce is proposed to the group by its leader; once a majority has the entry, every replica applies it to its own Dovy-DB, giving the batches the same offsets and making the same idempotence decisions.<details class="more"><summary>Read more</summary><ul><li>The leader answers the producer with what its apply decided</li></ul></details></td></tr>
 <tr><td>Retention and <code>DeleteRecords</code></td><td>The partition's group</td><td>The leader decides the new start offset and proposes it; every replica applies it</td></tr>
 <tr><td>Topics, their partitions' groups and replicas</td><td>The metadata group, on every node</td><td>Created and deleted through the group's leader, whichever node the client asked</td></tr>
 <tr><td>Committed offsets, producer ids, brokers' addresses</td><td>The metadata group</td><td>The same</td></tr>
 <tr><td>Consumer group memberships</td><td>The memory of the metadata group's leader, which coordinates every group</td><td>Members join again after a failover, as they do with Kafka</td></tr>
 </table></div>
-<p>An entry is applied only once a majority stored it, so everything a fetch can read is committed: the high watermark is the end of what the leader applied, and <code>acks=1</code> is acknowledged like <code>acks=all</code>. A node that keeps no replica of a partition learns its leader from the leaders themselves, which say every half second which groups they lead, so any node answers metadata for every partition.</p>
+<details class="deep"><summary>Read more</summary>
+<p>An entry is applied only once a majority stored it, so everything a fetch can read is committed: the high watermark is the end of what the leader applied, and <code>acks=1</code> is acknowledged like <code>acks=all</code>.</p>
+<p>A node that keeps no replica of a partition learns its leader from the leaders themselves, which say every half second which groups they lead, so any node answers metadata for every partition.</p>
+</details>
 <h2 id="no-separate-controller">No separate controller</h2>
 <p>Kafka needs a controller quorum (KRaft, or ZooKeeper before it) to hold metadata. In Dovy-Stream, the cluster's metadata (topics, partitions, their placement and configuration) is itself a replicated state machine (<code>consensus.replicated</code>) on the cluster runtime, run by the same nodes. Membership comes from SWIM, so nodes find each other and notice failures without a coordinator.</p>
 <h2 id="placement">Placement</h2>
@@ -141,14 +144,33 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <h2 id="rebalancing">Rebalancing</h2>
 <p>Every node watches the cluster's members (SWIM). The coordinating node, the live one with the smallest member id, makes the moves; any node can take over that role when it is lost.</p>
 <ul>
-<li><strong>A node joins.</strong> It becomes a voter of the metadata group, and the coordinating node moves replicas onto it from the nodes keeping the most, one at a time, until no two nodes differ by more than one replica. A move adds the new replica first: the metadata records it, the new node opens the partition's group empty and installs the partition's latest snapshot, then replays the log after it, which rebuilds the partition with the same offsets and producer state, then the group's leader makes it a voter. Then the old replica goes: the leader removes its vote, the metadata records it, and the old node drops the group and deletes its copy. The partition serves producers and consumers throughout. *Planned:* moving leadership onto the new node.</li>
-<li><strong>Snapshots.</strong> Every 1,000 entries or 8 MiB of a partition's Raft log (<code>snapshotEvery</code>, <code>snapshotBytes</code>), each replica replaces the log up to there by a snapshot: the partition's bounds, producers, aborted transactions and tiered segments, and its local batches. Small partitions' snapshots carry the batches; above 1 MiB a snapshot lists them, and a replica that installs it keeps the batches it already has and pulls the others from the partition's other replicas, 16 MiB at a time (<code>snapshot.dovy</code>). A node's Raft logs stay bounded however large its partitions grow, and however many partitions it holds: past 256 MiB of log entries across all its partitions (<code>raftLogBudget</code>), each partition that gets an entry snapshots at once. Under a 1 GB load spread on 64 partitions this keeps each node of a three-node cluster at 0.45 GB of memory, against 1.3 GB without the budget.</li>
-<li><strong>A node is lost</strong> for longer than a grace period (<code>--reassign-after</code>, 30 seconds by default). Each partition it held gets a new replica on the live node keeping the fewest, and the lost one is removed, so the replication factor comes back. A restart or a short cut within the grace moves nothing; a node that comes back later catches up the metadata, drops what it no longer keeps, and gets replicas again from the rebalancing.</li>
-<li><strong>A partition with no leader does not move.</strong> Changing a Raft group's voters needs its leader, so a partition that lost a majority of its replicas keeps them until enough are back. With two replicas, losing either one stops the partition; three replicas keep serving through the loss of one, which is why 3 is the default.</li>
+<li><strong>A node joins.</strong> It becomes a voter of the metadata group, and the coordinating node moves replicas onto it from the nodes keeping the most, one at a time, until no two nodes differ by more than one replica.<details class="more"><summary>Read more</summary>
+<p>A move adds the new replica first: the metadata records it, the new node opens the partition's group empty and installs the partition's latest snapshot, then replays the log after it, which rebuilds the partition with the same offsets and producer state, then the group's leader makes it a voter.</p>
+<p>Then the old replica goes: the leader removes its vote, the metadata records it, and the old node drops the group and deletes its copy. The partition serves producers and consumers throughout. <em>Planned:</em> moving leadership onto the new node.</p>
+</details></li>
+<li><strong>Snapshots.</strong> Every 1,000 entries or 8 MiB of a partition's Raft log (<code>snapshotEvery</code>, <code>snapshotBytes</code>), each replica replaces the log up to there by a snapshot: the partition's bounds, producers, aborted transactions and tiered segments, and its local batches.<details class="more"><summary>Read more</summary>
+<p>Small partitions' snapshots carry the batches; above 1 MiB a snapshot lists them, and a replica that installs it keeps the batches it already has and pulls the others from the partition's other replicas, 16 MiB at a time (<code>snapshot.dovy</code>).</p>
+<p>A node's Raft logs stay bounded however large its partitions grow, and however many partitions it holds: past 256 MiB of log entries across all its partitions (<code>raftLogBudget</code>), each partition that gets an entry snapshots at once.</p>
+<p>Under a 1 GB load spread on 64 partitions this keeps each node of a three-node cluster at 0.45 GB of memory, against 1.3 GB without the budget.</p>
+</details></li>
+<li><strong>A node is lost</strong> for longer than a grace period (<code>--reassign-after</code>, 30 seconds by default).<details class="more"><summary>Read more</summary>
+<p>Each partition it held gets a new replica on the live node keeping the fewest, and the lost one is removed, so the replication factor comes back.</p>
+<p>A restart or a short cut within the grace moves nothing; a node that comes back later catches up the metadata, drops what it no longer keeps, and gets replicas again from the rebalancing.</p>
+</details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li><strong>A partition with no leader does not move.</strong> Changing a Raft group's voters needs its leader, so a partition that lost a majority of its replicas keeps them until enough are back.<details class="more"><summary>Read more</summary>
+<p>With two replicas, losing either one stops the partition; three replicas keep serving through the loss of one, which is why 3 is the default.</p>
+</details></li>
 <li><strong>Clients follow.</strong> Producers and consumers learn the new leaders from metadata, as they do in Kafka; a request sent to a node that no longer leads a partition gets <code>NOT_LEADER_OR_FOLLOWER</code> and is retried at the new leader.</li>
-<li><strong>A move that stops halfway is finished later.</strong> A move changes the metadata and the group's voters one after the other, and a node can be lost or a call time out between the two. Every topic records its replication factor, and every 5 seconds the coordinating node takes out the replicas a partition has beyond it (a lost node's first) and drains the lost nodes again, while each partition's leader brings its group's voters in line with the replicas the metadata gives it. A live replica never goes while another replica of the partition is on a lost node, and a node taken out keeps its copy until the group's final configuration has committed, so a group is never left without a majority of live voters.</li>
+<li><strong>A move that stops halfway is finished later.</strong> A move changes the metadata and the group's voters one after the other, and a node can be lost or a call time out between the two.<details class="more"><summary>Read more</summary>
+<p>Every topic records its replication factor, and every 5 seconds the coordinating node takes out the replicas a partition has beyond it (a lost node's first) and drains the lost nodes again, while each partition's leader brings its group's voters in line with the replicas the metadata gives it.</p>
+<p>A live replica never goes while another replica of the partition is on a lost node, and a node taken out keeps its copy until the group's final configuration has committed, so a group is never left without a majority of live voters.</p>
+</details></li>
 </ul>
 <p>Committed offsets live in the metadata, so consumer groups keep them when the partitions they read move.</p>
+</details>
 <h2 id="failures">Failures</h2>
 <div class="table"><table>
 <tr><th>Failure</th><th>What happens</th></tr>
@@ -159,27 +181,47 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 </table></div>
 <h2 id="tested-like-the-database">Tested like the database</h2>
 <p>Today the cluster is tested by <code>stream/broker/src/cluster_test.dovy</code> (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four <code>dovy-stream</code> processes driven by Kafka 4.4's tools: one killed with <code>kill -9</code> under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again.</p>
-<p>It is also tested by deterministic simulations replayable from a seed (<code>stream/broker/src/sim_test.dovy</code>). Three brokers run in one process on <code>cluster.simulate</code>: a network that loses 2% of messages and delays and reorders the rest, and a simulated disk per node that tears unsynced writes on a crash. Under <code>deterministic(seed)</code> they share a virtual clock, so a minute of cluster time passes in about a second. Two producers write 120 numbered values into three partitions. Meanwhile one node is cut off and healed, then crashed, and a new node joins in its place. The test then checks that the replicas moved to the new node, that every replica ends with the same log, and that every acknowledged value is read back once, at the offset its producer was told. A value whose produce failed may be there or not, but only once. The same seed replays the same run to the millisecond in the same process. Across processes it does too, given the same <code>DOVY_HASH_SEED</code>, which fixes the order of hashed collections. The test runs six seeds, and a sweep of 36 more runs passed. The seeds found four bugs before this was written, all fixed:</p>
+<p>It is also tested by deterministic simulations replayable from a seed.</p>
+<p>Three brokers run in one process on <code>cluster.simulate</code>: a network that loses 2% of messages and delays and reorders the rest, and a simulated disk per node that tears unsynced writes on a crash.</p>
+<p>Under <code>deterministic(seed)</code> they share a virtual clock, so a minute of cluster time passes in about a second. Two producers write 120 numbered values into three partitions. Meanwhile one node is cut off and healed, then crashed, and a new node joins in its place.</p>
+<p>The test then checks that the replicas moved to the new node, that every replica ends with the same log, and that every acknowledged value is read back once, at the offset its producer was told. A value whose produce failed may be there or not, but only once.</p>
+<p>The same seed replays the same run to the millisecond in the same process. Across processes it does too, given the same <code>DOVY_HASH_SEED</code>, which fixes the order of hashed collections. The test runs six seeds, and a sweep of 36 more runs passed.</p>
+<p>The seeds found four bugs before this was written, all fixed:</p>
 <ul>
 <li>a move left halfway by a timeout;</li>
 <li>a live replica taken out while another replica was on a lost node;</li>
 <li>a voter change reported done before its final configuration committed;</li>
 <li>a Raft leader probing a returning node from what that node held before it left.</li>
 </ul>
-<p>Kafka clients' own test suites run against three <code>dovy-stream</code> processes (see <a href="compatibility.html">Compatibility</a>): librdkafka's suite passes whole on three nodes, and passes again with a node killed partway through and a fourth node joining later, apart from the two tests that ask for three replicas while only two nodes are alive, which Kafka refuses too. franz-go's suite passes there too. Those runs found what follows, all fixed:</p>
+<details class="deep"><summary>Read more</summary>
+<p>Kafka clients' own test suites run against three <code>dovy-stream</code> processes (see <a href="compatibility.html">Compatibility</a>): librdkafka's suite passes whole on three nodes, and passes again with a node killed partway through and a fourth node joining later, apart from the two tests that ask for three replicas while only two nodes are alive, which Kafka refuses too. franz-go's suite passes there too.</p>
+<p>Those runs found what follows, all fixed:</p>
 <ul>
 <li>a topic created in the seconds after a node died could be placed on it: new replicas now go only to nodes the membership sees, and <code>Metadata</code> and <code>DescribeCluster</code> leave a missing node out, as Kafka leaves out a fenced broker, and list a replica on it as offline;</li>
-<li>a node's applier held the Raft service when it fell behind, so groups lost their leaders under load: partitions' records are applied without a sync of their own (their Raft log, synced before they commit, keeps them, and the database is synced before a snapshot drops that log), in a lane of their own beside the metadata's, and every leader lookup reads a book the service keeps rather than waiting for its loop;</li>
-<li>elections every second or so under load: a node's groups now hold their leaders through a busy disk, with Kafka's KRaft timings (a heartbeat every 100 ms, an election after 1 to 2 s without one), while a partition just created gets its leader at once, its first replica standing without waiting, as Kafka's controller names it (a group reopened after a restart waits as before, so it does not disturb its leader);</li>
-<li>a retried proposal could apply a transaction's abort marker a second time, after the producer's next transaction had begun on that partition, and so abort records whose consumed offsets that next transaction committed: 608 of 50,000 records went missing in franz-go's exactly-once chain. Each marker now carries its transaction's serial, and a partition skips a marker older than the last it applied;</li>
+<li>a node's applier held the Raft service when it fell behind, so groups lost their leaders under load…<details class="more"><summary>Read more</summary>
+<p>…partitions' records are applied without a sync of their own (their Raft log, synced before they commit, keeps them, and the database is synced before a snapshot drops that log), in a lane of their own beside the metadata's, and every leader lookup reads a book the service keeps rather than waiting for its loop;</p>
+</details></li>
+<li>elections every second or so under load: a node's groups now hold their leaders through a busy disk…<details class="more"><summary>Read more</summary>
+<p>…with Kafka's KRaft timings (a heartbeat every 100 ms, an election after 1 to 2 s without one), while a partition just created gets its leader at once, its first replica standing without waiting, as Kafka's controller names it (a group reopened after a restart waits as before, so it does not disturb its leader);</p>
+</details></li>
+<li>a retried proposal could apply a transaction's abort marker a second time, after the producer's next transaction had begun on that partition, and so abort records whose consumed offsets that next transaction committed: 608 of 50,000 records went missing in franz-go's exactly-once chain.<details class="more"><summary>Read more</summary>
+<p>Each marker now carries its transaction's serial, and a partition skips a marker older than the last it applied;</p>
+</details></li>
 <li>a consumer group's members were unknown to a new coordinator: the groups are now stored through the metadata group (see <a href="consumer-groups.html">Consumer groups</a>);</li>
 <li>the transaction coordinator's round aborted a transaction begun just after the one it saw prepared, fencing a live producer: the round now names the transaction it saw, and waits two rounds before finishing one left prepared;</li>
 <li>a node ran out of memory in franz-go's suite at its default of 500,000 records per test: each partition kept up to 32 MiB of Raft log in memory, and the suite makes hundreds of partitions. Snapshots now come every 8 MiB, and a node-wide budget caps the total (see Snapshots above);</li>
-<li>at that load the metadata group still lost its leader every two minutes or so, and with it the group coordinator, so consumers mid-rebalance were told they were unknown. Two causes: each Raft round synced every busy partition's log one after the other, and the Raft loop waited whenever an applier fell behind; in both cases heartbeats stopped. The logs of a round are now synced side by side, and committed entries are handed to the appliers without waiting (producers, who wait for their records' outcomes, slow down instead). The whole group and transactional chains then ran with the coordinator never moving;</li>
-<li>a new partition leader answered before applying what its predecessor had committed, so a consumer saw the log end go back: a leader now serves a partition, and coordinates groups and transactions, only once it has applied every command committed before its term (the Raft service tells it when the entry opening its term commits);</li>
+<li>at that load the metadata group still lost its leader every two minutes or so, and with it the group coordinator, so consumers mid-rebalance were told they were unknown.<details class="more"><summary>Read more</summary>
+<p>Two causes: each Raft round synced every busy partition's log one after the other, and the Raft loop waited whenever an applier fell behind; in both cases heartbeats stopped.</p>
+<p>The logs of a round are now synced side by side, and committed entries are handed to the appliers without waiting (producers, who wait for their records' outcomes, slow down instead).</p>
+<p>The whole group and transactional chains then ran with the coordinator never moving;</p>
+</details></li>
+<li>a new partition leader answered before applying what its predecessor had committed, so a consumer saw the log end go back…<details class="more"><summary>Read more</summary>
+<p>…a leader now serves a partition, and coordinates groups and transactions, only once it has applied every command committed before its term (the Raft service tells it when the entry opening its term commits);</p>
+</details></li>
 <li>a coordinator that lost its term and won the next one reloaded its groups from their records, dropping members of a rebalance in progress: it now keeps a group it holds unless another coordinator stored a newer record of it;</li>
 <li>a proposal made on a node the leader book still named leader, a moment after it lost the lead, failed instead of going to the new leader.</li>
 </ul>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

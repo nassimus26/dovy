@@ -112,6 +112,11 @@ internal class BuildRequest(pub var path: String) {
     // session's process (chapter 18.7, jupyterlive.dovy).
     pub var live: LiveCell? = null
     pub var host = false
+    // `dovyc run --record` and `dovyc replay` (chapter 33.4): the program
+    // is built for a recorded run, and the build says what names it in a
+    // recording.
+    pub var recorded = false
+    pub var identity: String = ""
     // Set by a build of a program: whether it gave warnings.
     pub var warned = false
 }
@@ -710,6 +715,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     if cache.on {
         cache.salt = compilerIdentity(cache)
     }
+    if request.recorded {
+        request.identity = recordedAs(cache, request, unit, layoutText, runtime, libs, triple)
+    }
     // An extension module is linked again each time: the record names
     // an executable.
     // A notebook's cell is a library, and what it needs is not all in its
@@ -744,6 +752,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let saved = savedUnit(request.prelude, layoutText, texts, unit.migrationTexts)
     // `@When(profile = "release")` (chapter 12.7).
     saved.layout.release = request.release
+    saved.layout.recorded = request.recorded
     saved.layout.vectorBytes = vectorBytes(triple, request.cpu)
     // `Target.cpuHas(name)` (chapter 23.4): the baseline of `--cpu` in
     // release builds, nothing in dev builds.
@@ -827,6 +836,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     program.hosted = live != null
     program.recorder = unit.recorder
+    program.recorded = request.recorded
     optimize(program)
     // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in the
     // program, as the compiler written in Rust does: after the passes
@@ -1278,6 +1288,10 @@ fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, 
     for name in ["DOVY_MIXED", "DOVY_NATIVE", "DOVY_MIR_TEXT", "DOVY_DIRECT_IR", "DOVY_UNITS", "DOVY_UNIT_MIN", "DOVY_LINKER", "DOVY_CLANG"] {
         parts.add("$name=${os.env(name) ?? "-"}")
     }
+    if request.recorded {
+        // Its atomics are calls (chapter 33.4).
+        parts.add("recorded build")
+    }
     if tests != null {
         parts.add("tests ${tests.runner} ${tests.cover}")
     }
@@ -1291,6 +1305,21 @@ fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, 
         parts.add(f.path)
         parts.add(f.text)
     }
+    return cacheKey(parts)
+}
+
+// What names the build of `unit` in a recording (chapter 33.4): what it is
+// made from, without where its files go, which `dovyc run` of a single file
+// changes at every run. `dovyc replay` refuses a recording of another one.
+fun recordedAs(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, layout: String, runtime: String, libs: List<String>, triple: String): String {
+    let anywhere = { text: String -> if unit.outDir == "" or unit.root != "" then text else text.replace(unit.outDir, "") }
+    var parts = [unitFingerprint(cache, request, unit, null, anywhere(layout), runtime, libs.map(anywhere), triple)]
+    if not cache.on {
+        // No salt names this compiler then.
+        let me = os.executablePath() ?? ""
+        parts.add("$me ${fs.size(me).ok() ?? -1} ${fs.modified(me).ok() ?? -1}")
+    }
+    parts.addAll(configTexts(unit))
     return cacheKey(parts)
 }
 
@@ -1378,7 +1407,7 @@ fun remember(cache: ObjectCache, stampPath: String, fingerprint: String, objects
 }
 
 // `path` from the root, as the working directory makes it.
-fun absolutePath(path: String): String {
+internal fun absolutePath(path: String): String {
     if path.startsWith("/") or (path.byteCount > 1 and path.__byte(1) == 58) {
         return path
     }
@@ -1624,9 +1653,13 @@ internal fun checkCommand(args: List<String>): Int {
             var name = ""
             if a.contains("=") {
                 name = a.__slice(if costs then 8 else 10, a.byteCount)
-            } else if i + 1 < args.count {
+            } else if i + 1 < args.count and not args[i + 1].startsWith("-") {
                 i += 1
                 name = args[i]
+            }
+            // Every function of the project, with no name.
+            if name == "" and not costs {
+                name = "*"
             }
             if name == "" {
                 printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep]]")

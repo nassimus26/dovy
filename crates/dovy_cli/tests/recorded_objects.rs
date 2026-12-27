@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 const LIMIT: Duration = Duration::from_secs(600);
 
 fn dovy(dir: &Path, words: &[&str]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
+    let mut child = Command::new(option_env!("DOVY_RECORDER").unwrap_or(env!("CARGO_BIN_EXE_dovy")))
         .args(words)
         .current_dir(dir)
         .env("NO_COLOR", "1")

@@ -88,7 +88,7 @@ extend Lower {
         if def.kind == AdtKind.Class {
             // A `shared class` that holds a type parameter in a field is
             // safe to share only when the type given for it is (11.6).
-            if not def.shared {
+            if not def.shared or def.confined {
                 return false
             }
             if def.trusted or args.count == 0 {

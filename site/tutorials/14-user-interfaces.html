@@ -109,13 +109,17 @@
 <h1>User interfaces with Dovy-UI</h1>
 <p class="hero-lead"><strong>Level 14 · Advanced.</strong> Build an interface from components and state, test it without a screen, and open it in a window on Linux and Windows.</p>
 </header>
-<p>Dovy-UI is the <code>ui</code> package (<a href="../spec/30-user-interfaces.html">chapter 30</a>). It lays out and draws the interface itself, with its own fonts and design system, so an application looks and behaves the same everywhere, while text input, the clipboard, the keyboard and the screen's scale come from the system. The shells for Linux (X11) and Windows run today; macOS, the web, iOS and Android are next. Everything on this page runs: the documentation's tests build it and run its tests.</p>
+<p>Dovy-UI is the <code>ui</code> package (<a href="../spec/30-user-interfaces.html">chapter 30</a>).</p>
+<details class="more"><summary>Read more</summary>
+<p>It lays out and draws the interface itself, with its own fonts and design system, so an application looks and behaves the same everywhere, while text input, the clipboard, the keyboard and the screen's scale come from the system.</p>
+<p>The shells for Linux (X11) and Windows run today; macOS, the web, iOS and Android are next. Everything on this page runs: the documentation's tests build it and run its tests.</p>
+</details>
 <h2 id="a-project-that-uses-dovy-ui">A project that uses Dovy-UI</h2>
 <p>Until the package registry carries it, Dovy-UI comes from the Dovy repository. Clone it next to your project:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy
 dovy new hotel</code></pre></div>
 <p>and name the <code>ui</code> package in the project's <code>dovy.toml</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/dovy.toml</em></div><pre><code class="sh">[package]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hotel/dovy.toml</em></div><pre><code class="conf">[package]
 name = "hotel"
 version = "0.1.0"
 edition = "2027"
@@ -223,7 +227,7 @@ test result: ok. 2 passed, 0 failed; 0.01 s</div></div>
 <p>In the calendar the arrows move by a day and a week, Page Up and Page Down by a month, Enter chooses and Escape closes; every day is named by its full date, so <code>byLabel("Sunday, February 1, 2026")</code> finds it too.</p>
 <h2 id="in-a-window">In a window</h2>
 <p>A shell opens the interface in a window of the system and gives it the pointer, the keys, the input method, the clipboard and the screen's scale. Add the shell of your system to <code>dovy.toml</code>, <code>uishell = { path = "../dovy/ui/shell-linux" }</code> on Linux or <code>uishell = { path = "../dovy/ui/shell-windows" }</code> on Windows; both are the package <code>uishell</code>, with the same API. Then <code>main</code> opens the form:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">// hotel/src/main.dovy
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">// hotel/src/main.dovy
 import ui.*
 import uishell
 
@@ -233,7 +237,7 @@ fun main(): Result&lt;Unit&gt; {
     }?
     return Ok(())
 }</code></pre></div>
-<p><code>dovy run</code> opens the window. The same tests run against it through a driver that sends real input events to the window, as the shell's own tests do (<code>ui/shell-linux/src/shell_test.dovy</code>).</p>
+<p><code>dovy run</code> opens the window. The same tests run against it through a driver that sends real input events to the window, as the shell's own tests do.</p>
 <h2 id="where-next">Where next</h2>
 <ul>
 <li>The Dovy-UI guides, from components and state to focus, layout, styling and testing: <a href="../dovy-ui/index.html">ui/docs</a>.</li>

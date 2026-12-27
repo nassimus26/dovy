@@ -109,7 +109,7 @@
 <h1>Background jobs</h1>
 <p class="hero-lead"><strong>Level 18 · Advanced.</strong> Work done later, once, even when the program stops: saved with your data, retried, and run on a schedule.</p>
 </header>
-<p>A customer orders a book. The order must be saved now; the mail that confirms it can leave a moment later, and must not be lost if the mail server is down or your program restarts. That mail is a *background job*. You will build a small shop that queues such jobs and runs them.</p>
+<p>A customer orders a book. The order must be saved now; the mail that confirms it can leave a moment later, and must not be lost if the mail server is down or your program restarts. That mail is a <em>background job</em>. You will build a small shop that queues such jobs and runs them.</p>
 <p>Two packages do the work:</p>
 <ul>
 <li><strong><code>jobs</code></strong> is the general part: what a job is, the workers that run it, retries and schedules. It stores nothing itself.</li>
@@ -121,7 +121,7 @@
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy
 dovy new shop</code></pre></div>
 <p>and name them in the project's <code>dovy.toml</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/dovy.toml</em></div><pre><code class="sh">[package]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/dovy.toml</em></div><pre><code class="conf">[package]
 name = "shop"
 version = "0.1.0"
 edition = "2027"
@@ -237,7 +237,7 @@ mail: 1 ready, 0 delayed, 0 dead</div></div>
 mail to ada@example.com: Your book
 done: 1, failed attempts: 0</div></div>
 <h2 id="when-a-job-fails">When a job fails</h2>
-<p>A handler that returns an <code>Err</code> runs again after a delay: <code>backoff</code> (1 second by default), then twice that, and so on. After <code>attempts</code> tries (5 by default) the job is *dead*: it is kept, with its last error, until someone looks at it.</p>
+<p>A handler that returns an <code>Err</code> runs again after a delay: <code>backoff</code> (1 second by default), then twice that, and so on. After <code>attempts</code> tries (5 by default) the job is <em>dead</em>: it is kept, with its last error, until someone looks at it.</p>
 <p>Make the mail server busy at the first try, and refuse an address that can never work:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import jobs
 import jobs.{Job}
@@ -274,7 +274,7 @@ mail: 0 ready, 0 delayed, 1 dead
   dead: {"to":"bob","subject":"Your cup"}: bob is not an address</div></div>
 <p><code>work</code> also logs a warning for each failed attempt, with its error. Once the cause is repaired, <code>queue.revive("mail", job.id)</code> queues a dead job again, and <code>queue.remove("mail", job.id)</code> forgets it.</p>
 <h2 id="exactly-once">Exactly once</h2>
-<p>A job runs *at least* once. If the machine loses power after the mail has left and before the job is marked as done, the job runs again, and Ada gets two mails. For a mail, that is a small harm. For loyalty points, it is a mistake in the accounts.</p>
+<p>A job runs <em>at least</em> once. If the machine loses power after the mail has left and before the job is marked as done, the job runs again, and Ada gets two mails. For a mail, that is a small harm. For loyalty points, it is a mistake in the accounts.</p>
 <p>When the work is in the same database, end the job in the transaction that does the work, with <code>finishIn</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/handlers.dovy</em></div><pre><code class="dovy">import dovydb.{DbError, DbErrorKind}
 import dovydb_jobs
@@ -366,7 +366,7 @@ let report = await running</code></pre></div>
 <ul>
 <li><code>every</code> and <code>cron</code> add a job at each tick. When several processes share the queue, each tick still adds only one.</li>
 <li><code>grace</code> is how long the jobs that are running may take to end. The others go back to the queue.</li>
-<li>A worker holds a job by a *lease*, which it renews while the job runs. If its process dies, the lease ends after 30 seconds and another worker takes the job.</li>
+<li>A worker holds a job by a <em>lease</em>, which it renews while the job runs. If its process dies, the lease ends after 30 seconds and another worker takes the job.</li>
 </ul>
 <p>One program at a time can open a database directory, as in this tutorial; a second one gets an error. For workers in several processes, use a <a href="../dovy-db/clusters.html">cluster</a>, or Dovy-Cache.</p>
 <h2 id="the-same-jobs-on-dovy-cache">The same jobs on Dovy-Cache</h2>

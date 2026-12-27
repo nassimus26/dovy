@@ -1,0 +1,8 @@
+error: `show()` cannot be `unsafe`: `print` and text call it from safe code
+ --> unsafe_show.dovy:9:20
+  |
+9 |     pub unsafe fun show(): String = "handle ${n}"
+  |                    ^^^^
+  |
+help: give the `unsafe` method another name
+error: could not compile `unsafe_show`: 1 error

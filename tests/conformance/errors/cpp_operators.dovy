@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A C++ operator is a named `unsafe` method (chapter 15.6): Dovy's own
+// operators do not call it, a bound asks for a trait the class does not
+// have, and nothing calls the method outside `unsafe`.
+
+import cpp "cpp_operators.hpp" as cpp
+
+trait Signed {
+    fun neg(): cpp.Money
+}
+
+extend cpp.Money : Signed {}
+
+fun plus<T: Add<T, T>>(a: T, b: T): T = a + b
+
+fun least<T: Ord>(a: T, b: T): T = if a < b { a } else { b }
+
+fun main() {
+    let a = unsafe { cpp.Money.create(150) }
+    let b = unsafe { cpp.Money.create(275) }
+    unsafe {
+        let sum = a + b
+        let less = -a
+        print(a == b)
+        print(a < b)
+        plus(a, b)
+        least(a, b)
+        print([a, b].sorted().count)
+    }
+    let total = a.add(b)
+    print(a.equals(b))
+    print(a[0])
+    print([a].map { it.lessThan(b) })
+}
