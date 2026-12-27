@@ -14,8 +14,8 @@ KB: null null
 10241KiB
 1500KB
 true
-Ok(Store(maxBody=1MiB, cache=null, since=2026-01-01, opened=null, home=null, peers=[], primary=localhost:5432, idle=PT5M))
-Ok(Store(maxBody=10MiB, cache=4KiB, since=2026-12-09, opened=2026-12-09T10:15:30Z, home=https://dovy.cc/docs?x=1, peers=[a:1, b:2], primary=db:5433, idle=PT0.25S))
+Ok(Store(maxBody=1MiB, cache=null, since=2026-01-01, opened=null, home=null, peers=[], primary=localhost:5432, idle=PT5M, logs=/var/log/shop, skip=null))
+Ok(Store(maxBody=10MiB, cache=4KiB, since=2026-12-09, opened=2026-12-09T10:15:30Z, home=https://dovy.cc/docs?x=1, peers=[a:1, b:2], primary=db:5433, idle=PT0.25S, logs=logs/today, skip=^/health(/.*)?$))
 maxBody = "10MiB"  (<dir>/app.toml)
 cache = "4KiB"  (<dir>/app.toml)
 since = "2026-12-09"  (<dir>/app.toml)
@@ -24,10 +24,15 @@ home = "https://dovy.cc/docs?x=1"  (<dir>/app.toml)
 peers = ["a:1","b:2"]  (<dir>/app.toml)
 primary = "db:5433"  (<dir>/app.toml)
 idle = PT0.25S  (<dir>/app.toml)
+logs = "logs/today"  (<dir>/app.toml)
+skip = "^/health(/.*)?$"  (<dir>/app.toml)
 
-Ok(Store(maxBody=2GiB, cache=4KiB, since=2024-02-29, opened=2026-12-09T10:15:30.5Z, home=http://localhost:8080/, peers=[c:3, d:4], primary=replica:5434, idle=PT0.25S))
+Ok(Store(maxBody=2GiB, cache=4KiB, since=2024-02-29, opened=2026-12-09T10:15:30.5Z, home=http://localhost:8080/, peers=[c:3, d:4], primary=replica:5434, idle=PT0.25S, logs=logs/today, skip=^/health(/.*)?$))
 Err(maxBody: `10 parsecs` is not a `ByteSize` (from env SHOP_MAX_BODY))
 Err(since: `2026-02-30` is not a `Date` (from env SHOP_SINCE))
 Err(opened: `yesterday` is not a `Instant` (from --opened))
 Err(home: not supported: the scheme `ftp` (from --home))
 Err(primary: `db` is not a `Endpoint` (from --primary))
+/data/logs/app.log true false
+Err(logs: `` is not a `Path` (from env SHOP_LOGS))
+Err(skip: invalid regular expression `(a`: a group that is not closed at byte 2 (from --skip))

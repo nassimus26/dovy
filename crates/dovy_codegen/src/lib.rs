@@ -292,9 +292,23 @@ pub const TRACE_TABLE_SYMBOL: &str = "dovy_trace_table";
 /// How an object was built, in the last word of its trace table's header,
 /// for `runtime.stats()` (chapter 20.10): the backend ([`BUILT_CRANELIFT`],
 /// [`BUILT_LLVM`]; 3 is dovyc's own code generator), and
-/// [`BUILT_RELEASE`] added in a release build. 0 when unknown.
+/// [`BUILT_RELEASE`] added in a release build. 0 when unknown. The
+/// settings of the flight recorder follow ([`set_recorder`]).
 pub fn built(backend: usize, opt: OptLevel) -> usize {
-    backend + if opt == OptLevel::Release { BUILT_RELEASE } else { 0 }
+    let recorder = RECORDER.load(std::sync::atomic::Ordering::Relaxed) as usize;
+    backend + if opt == OptLevel::Release { BUILT_RELEASE } else { 0 } + (recorder << 8)
+}
+
+/// `[profile] flight-recorder` of the project being built (chapter 20.9),
+/// from the ninth bit of [`built`]; see `dovy_pkg::manifest::Recorder`.
+static RECORDER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_recorder(settings: u32) {
+    RECORDER.store(settings, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn recorder() -> u32 {
+    RECORDER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub const BUILT_CRANELIFT: usize = 1;

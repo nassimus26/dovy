@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The checks `assertThat { ... }` offers on what a block allocates (19.3),
+// imported by name from `perf` as any extension is. A program that does not call these
+// compiles none of them.
+
+import memory.ByteSize
+
+extend<T> Subject<() -> T> {
+    /// Runs the block and fails if it allocated a heap block; the subject
+    /// of what it gave.
+    pub fun allocatesNothing(): Subject<T> {
+        let o = overhead(false)
+        let before = costsNow(false)
+        let result = actual()
+        let c = minus(costsNow(false).since(before), o)
+        if c.allocatedBlocks > 0 {
+            failWith("expected the block to allocate nothing, but it allocated ${allocated(c)}")
+        }
+        return Subject(result, description)
+    }
+
+    /// Runs the block and fails if it allocated more than `limit` bytes in
+    /// all, freed since or not; the subject of what it gave.
+    pub fun allocatesAtMost(limit: ByteSize): Subject<T> {
+        let o = overhead(false)
+        let before = costsNow(false)
+        let result = actual()
+        let c = minus(costsNow(false).since(before), o)
+        if c.allocatedBytes > limit.bytes {
+            failWith("expected the block to allocate at most ${limit}, but it allocated ${allocated(c)}")
+        }
+        return Subject(result, description)
+    }
+}
+
+fun allocated(c: Costs): String {
+    let blocks = if c.allocatedBlocks == 1 { "1 heap block" } else { "${c.allocatedBlocks} heap blocks" }
+    return "$blocks (${c.allocatedBytes} bytes)"
+}

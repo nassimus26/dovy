@@ -185,6 +185,8 @@ fun coreCodes(head: String, tail: String, low: Bool): CoreCodes = CoreCodes(
 
 lazy let FULL_CODES: CoreCodes = coreCodes(FULL, "", false)
 lazy let MIXED_CODES: CoreCodes = coreCodes(MIXED, "Mixed", true)
+// The kernel that copies `f32` into `bf16`, for the products too.
+internal fun lowerCode(): KernelCode = MIXED_CODES.lower
 lazy let WEIGHTS_OUT_CODE: KernelCode = KernelCode("dtConvWeightsOut", "", COMMON + PLANES + CORE_WEIGHTS_OUT)
 
 // The kernels for `on`: those of mixed precision where it is asked for and
@@ -213,7 +215,7 @@ fun planes(s: Windows, batch: Int, filters: Int, biased: Bool = false, act: Int 
         i32((s.rows - 1) * s.stride + s.size), i32(min(s.stride, s.size)))
 }
 
-fun upTo(n: Int, by: Int): Int = (n + by - 1) / by
+internal fun upTo(n: Int, by: Int): Int = (n + by - 1) / by
 
 // The elements of the copy in lines.
 fun linesOf(p: Planes): Int = Int(p.batch) * Int(p.down) * Int(p.channels) * Int(p.starts) * Int(p.reach)
@@ -370,10 +372,28 @@ fun lowTried(apart: Device): Result<String, GpuError> {
             }
         }
     }
+    // Products, plain and transposed, with a bias and through an activation.
+    for (m, k, n, turned) in [(70, 300, 90, false), (33, 259, 120, true), (130, 512, 66, false)] {
+        let numbers = { count: Int, by: Int -> apart.upload(List.generate(count) { i -> f32(i * by % 101) * 0.02 - 1.0 }) }
+        let (x, y, bias) = (numbers(m * k, 37)?, numbers(k * n, 53)?, numbers(n, 29)?)
+        let s = plain(m, k, n, aT = turned, bT = turned, bias = true, act = TANH)
+        let (u, v) = (apart.allocate<f32>(m * n)?, apart.allocate<f32>(m * n)?)
+        launchSimd(true, x.slice, y.slice, u.slice, bias.slice, u.slice, u.slice, s, 1, apart, false)?
+        launchSimd(true, x.slice, y.slice, v.slice, bias.slice, v.slice, v.slice, s, 1, apart, true)?
+        let (f, g) = (u.download()?, v.download()?)
+        var (off, size2) = (0.0, 0.0)
+        for i in 0..<f.count {
+            off += f64(f[i] - g[i]) * f64(f[i] - g[i])
+            size2 += f64(f[i]) * f64(f[i])
+        }
+        if not (off <= 1e-4 * size2) {
+            return Ok("a product of $m x $k x $n (transposed $turned) was ${(off / size2).sqrt()} off in mixed precision")
+        }
+    }
     return Ok("")
 }
 
-/// Why the convolutions on `on` do not run in mixed precision
+/// Why the convolutions and large products on `on` do not run in mixed precision
 /// (`Device.mixedPrecision`), `""` when they do: it is not asked for, the
 /// device has no matrix hardware for them, or their results were not those
 /// of `f32` to `bf16`'s precision.
@@ -390,6 +410,6 @@ pub fun mixedRefusal(on: Device): String {
 
 // Holds `x` to here: what it was let go of before a kernel that reads it
 // was queued could be another's.
-fun heldTo(x: DeviceTensor) {
+internal fun heldTo(x: DeviceTensor) {
     _ = x.count
 }

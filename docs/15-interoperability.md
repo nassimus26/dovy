@@ -749,7 +749,7 @@ fun main(): Result<Unit> {
 200 {"page":2}
 ```
 
-What `requests` raises in Python is an `Err` here, so a failed request cannot be missed. `httpx` runs on `http` too, with `httpx.Client(baseUrl = "...")` and redirects followed only when asked (`followRedirects = true`), and `tomllib.loads` runs on `toml`.
+What `requests` raises in Python is an `Err` here, so a failed request cannot be missed. `httpx` runs on `http` too, with `httpx.Client(baseUrl = "...")` and redirects followed only when asked (`followRedirects = true`), and `tomllib.loads` runs on `toml`. `hashlib`, `hmac`, `secrets` and `base64` run on `crypto`: `hashlib.sha256(data).hexdigest()` and `hmac.new(key, data, hashlib.sha256)` need no Python, and `base64.b64decode(text)` gives a `Result`.
 
 `re` runs on Dovy's `Regex`, and a pattern means what it means in Python:
 

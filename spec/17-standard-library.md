@@ -21,7 +21,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |
 | `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
 | `io` | `Reader`, `Writer`, buffering, `stdin`, `stdout`, `stderr` |
-| `fs` | `Path`, `File`, symbolic links and permission bits, the standard streams as files (`fs.stdin()`, `fs.stdout()`, `fs.stderr()`), directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
+| `fs` | `Path` (a path taken apart and put together by its text: `dir / "app.toml"`, `name`, `stem`, `extension`, `parent`, `normalized()`; the functions take `path.text`), `File`, symbolic links and permission bits, the standard streams as files (`fs.stdin()`, `fs.stdout()`, `fs.stderr()`), directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
 | `net` | TCP, UDP, Unix sockets; DNS with record queries (`net.dns`); TLS 1.3 and 1.2 with session inspection and X.509 validation (`net.tls`); QUIC (`net.quic`) (17.11). Each is a package of its own, compiled only when imported |
 | `http` | Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events |
 | `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
@@ -38,7 +38,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
 | `runtime` | `runtime.stats()`: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); [20.10](20-debugging.md#2010-runtime-metrics-and-monitoring) |
-| `perf` | What a block costs, for tests and benchmarks: `measure`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
+| `perf` | What a block costs, for tests and benchmarks: `measure`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`, and the checks `allocatesNothing` and `allocatesAtMost` of `assertThat { }`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
 | `term` | Colours, tables, progress bars, prompts, terminal size |

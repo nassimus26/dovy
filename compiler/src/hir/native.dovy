@@ -23,6 +23,10 @@ lazy let NATIVE: List<Native> = [
     Native("tomli", "tomli", "toml", "toml.compat.tomllib"),
     Native("re", "re", "Regex", "text.compat.re"),
     Native("regex", "regex", "Regex", "text.compat.re"),
+    Native("hashlib", "hashlib", "crypto", "crypto.compat.hashlib"),
+    Native("hmac", "hmac", "crypto", "crypto.compat.hmac"),
+    Native("secrets", "secrets", "crypto", "crypto.compat.secrets"),
+    Native("base64", "base64", "Bytes", "encoding.compat.base64"),
 ]
 
 // Dovy's typed bindings of Python packages (15.3): the package, the module

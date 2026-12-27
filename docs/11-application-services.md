@@ -1394,6 +1394,8 @@ annotation Service = [Component, Transactional, Timed, Traced]
 class OrderService(repo: OrderRepository) { ... }
 ```
 
+A composed annotation also carries what a route needs, and its arguments go to its parts: after `annotation CsvGet(path: String) = [Get(path), Produces(Format.Csv), Timed]`, the method marked `@CsvGet("/export")` is a `GET` route answered in CSV and timed. The methods of an `@HttpClient` trait take `@Get` and the other verbs directly.
+
 There are no pointcut expressions: an aspect only reaches code that names it, directly or through a composed annotation, and the editor lists every wrapper of a function.
 
 ## Logs, metrics and traces
@@ -1954,6 +1956,64 @@ outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).ru
 ```
 
 A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../db/docs/jobs.md) instead.
+
+### Keys and values in your database
+
+Sessions, carts and saved answers are often kept in a key-value store beside the database. The `kv` package (`packages/kv`) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:
+
+```kotlin dovy preview
+import kv
+
+@Derive(Json)
+value Cart(pub items: List<String>, pub total: Int)
+
+kv.prepare(db)?                           // once, at start-up
+
+let carts = kv.KeyValues<Cart>(db, "carts")
+carts.put("ada", Cart(["pen"], 3), ttl = 30min)?
+let cart = carts.get("ada")?              // null when missing or expired
+```
+
+`putIfAbsent` gives a key to one caller only, `compareAndSet` changes a value that is still the one you read, and `expire` gives a key a new end. `scan("user:")` lists the keys with a prefix in order, a page at a time: pass the last key you got as `after`. A key that has expired reads as missing at once; call `kv.purge(db)` now and then to free its row.
+
+Each read is a query. For values read many times a second, put a [cache](#caches) in front.
+
+### Vectors, places, graphs and time series in your database
+
+Four more packages keep other kinds of data in the database you have, in its transactions and with no extension to install. Each has a `prepare(db)` to call once at start-up:
+
+```kotlin dovy preview
+import vector
+import geo
+import graph
+import timeseries
+
+// The notes whose meaning is nearest: exact, by cosine unless you choose.
+let notes = vector.Vectors<Note>(db, "notes", dims = 384)
+notes.put("n1", embed(text), Note("Groceries"))?
+let hits = notes.nearest(embed("what to buy"), 5)?
+
+// The shops within 2 km, nearest first.
+let shops = geo.Places<Shop>(db, "shops")
+shops.put("s1", geo.Point(48.8566, 2.3522), Shop("Seine"))?
+let near = shops.within(geo.Point(48.86, 2.35), 2000.0)?
+
+// Who knows whom, and through whom.
+let people = graph.Graph<Person, Since>(db, "people")
+people.addEdge("ada", "knows", "bob", Since(2024))?
+let way = people.shortestPath("ada", "eve", maxDepth = 6)?
+
+// The average of each hour, and 90 days kept.
+let metrics = timeseries.TimeSeries(db, "metrics")
+metrics.append("cpu", Instant.now(), 0.42)?
+let hours = metrics.aggregate("cpu", from, until, 1h, timeseries.Aggregate.Avg)?
+metrics.dropBefore(Instant.now() - 90.days)?
+```
+
+- `vector` measures every vector of its space at each search, so it suits tens of thousands of them. For more, use Dovy-DB's vector index.
+- `geo` also finds the `nearest`, what is `inBox` and what is `inPolygon`. It reads only the cells around the place asked about.
+- `graph` has `neighbours`, `reachable` and `shortestPath`, each in one direction or both. A walk asks the database at least once for each step.
+- `timeseries` folds buckets by average, sum, count, smallest, largest, first or last, and `downsample` keeps the result as another series.
 
 ## Events
 

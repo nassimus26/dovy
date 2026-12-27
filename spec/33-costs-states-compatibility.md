@@ -1,0 +1,324 @@
+# 33. Costs, finished objects, recorded runs and compatibility
+
+[Back to the index](../SPEC.md)
+
+Everything in this chapter is a **design**: none of it is built. It holds five additions proposed on 27 December 2026 after the review of [chapter 32](32-facts.md), each judged by the [design rules](../SPEC.md#design-rules). The design was frozen the same day, after three passes by Opus 5.6 and four reviews by GPT; the 24 cases those reviews settled are the conformance programs each part must pass in both compilers when it is built. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+
+| Section | What it adds | Kind |
+|---|---|---|
+| 33.1 | `dovy check --costs`, `@NoCopy` | A report, and one annotation that checks |
+| 33.2 | A method that needs a live object is not called on a finished one | A compile error, and one annotation for the author of a type |
+| 33.3 | The lint `check-then-act` of 11.6, made exact | A warning |
+| 33.4 | `dovy run --record`, `dovy replay` | A tool |
+| 33.5 | `dovy check --compatibility` | A report, and what `dovy release` refuses |
+
+What they share: each one tells the programmer something the compiler already knows or can know by a fixed rule, and none asks the programmer to write more in a program that does not use it.
+
+## 33.1 Costs made visible
+
+`dovy build --release --explain` ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) reports what the optimizer left inside loops, and it depends on the backend. `dovy check --costs NAME` answers an earlier question, the same in every compiler and every build mode: **what does the language make this function do that its text does not show**, in a loop or not.
+
+### What is a cost
+
+| Cost | Where it comes from |
+|---|---|
+| Allocation | A new string, instance, closure or block, a collection growing, a new task: the list of `@NoAlloc` ([11.6](11-concurrency.md#116-shared-class)) |
+| Copy of a buffer | A change to a collection or a string whose buffer something else holds ([10.3](10-memory.md#103-copies), [28.1](28-collections-and-streams.md#281-principles)) |
+| Copy of a large value *(informative)* | A value of more than 64 bytes that is assigned, passed or returned where the compiler does not avoid the copy (10.3) |
+| Box | A value converted to `any Trait` or to `dyn` ([2.10](02-types.md)) |
+| Count *(informative)* | A reference count raised or lowered, with whether it is atomic, after the compiler's own cancelling (10.4) |
+| Dynamic call | A call through `any Trait`, `dyn`, an `open` method or a function value |
+| Lock | An object lock or a collection's internal lock taken |
+| Park | A point where the fiber may park, as `@NoSuspend` counts them |
+| Transfer | Data moved between the host and a device ([27.7](27-performance.md#277-gpu-programming)) |
+| Check | A bounds, overflow, division, conversion or condition check that is not proved ([32.8](32-facts.md#328-when-a-condition-is-not-proved)) |
+
+A scalar that is assigned, a value of 64 bytes or less that is copied, and a call that is resolved at compile time are not costs and are never listed.
+
+### How each cost is qualified
+
+Every line of the report says three separate things: **when** the cost is paid (`always`, or `if` with the condition), **how much** (nothing for a constant cost, or `grows with` and what it grows with), and, for a cost the language would ask for and a rule of this section takes away, `removed` with the rule. For every cost but the two marked informative, the lines are decided by rules this section fixes, so that two compilers print the same ones. Counts and copies of large values depend on optimizations that 10.3 and 10.4 leave to each compiler and on the size of a pointer: they are printed only with `--costs --counts`, marked as this compiler's, and nothing is accepted or refused on them.
+
+| Attribute | Meaning | Example |
+|---|---|---|
+| `always` | It happens each time the line runs | `any Shape` made from a `Circle`: one box |
+| `if` | It happens under a condition the report names | `data.add(r)`: a copy of the buffer **if** something else holds it; an allocation **if** the buffer is full |
+| `removed` | The language would ask for it and a rule of this section takes it away | A change to a buffer that is held once: no copy |
+| `grows with` | Its size is not constant, and the report names what it grows with | A copy of the buffer: `data.count` elements |
+
+They combine: `copy of the buffer if shared, grows with data.count`.
+
+```kotlin dovy design
+fun append(record: Record) {
+    var data = loadRecords()
+    let backup = data
+    data.add(record)
+    save(data, backup)
+}
+```
+
+```text
+$ dovy check --costs append
+append (store.dovy:12)
+  13  loadRecords()      see loadRecords
+  14  let backup = data  no copy: the buffer is now shared
+  15  data.add(record)   copy of the buffer always: `backup` holds it (line 14), grows with data.count
+                         allocation always: the copy
+  16  save(data, backup) see save
+  total: 1 allocation always, 1 buffer copy always; nothing in a loop
+```
+
+**Held once.** A copy of a buffer happens when a collection or a string is changed while something else holds its buffer. The rule that decides what the report says is fixed here, and it is deliberately coarse:
+
+- It speaks of *places*: a local or an `inout` parameter, and a field of a place that is a value. An element of a collection is not a place for this rule: a collection inside a collection (`rows[0]` of a `List<List<Int>>`) is never known to be held once, since copying the outer buffer is what shares the inner ones.
+- A place **becomes held once** when it receives a collection or string literal, the result of `copy()`, the operation this chapter adds to collections and strings, which returns the same contents in a buffer nothing else holds, or the result of a call whose summary says it **returns a fresh buffer**. It also becomes held once by a built-in operation that writes its buffer and whose contract says it always leaves the buffer unshared (`List.add`, `xs[i] = v` on a list or an array, `Map[k] = v`, and not `removeIf`, `remove`, `clear` or `Set.add` of an element already there, which may write nothing and leave the buffer shared). This is a property of the operation the call resolves to, on the receiver's type, as contracts are in [32.6](32-facts.md#326-across-functions-requires-and-ensures); an assignment is not such an operation. Assigning to a place, or to a value that contains it, ends held once unless the value assigned makes it so by this rule. A field of a value built by a constructor or a tuple is held once only if the expression written for it is one of these. An `inout` parameter of a `@NoCopy` function is held once on entry (below).
+- **Returns a fresh buffer** is part of a function's summary: every `return` gives a literal, a `copy()`, a call that returns a fresh buffer, or a local that is held once there; like "may keep", it is computed over the call graph, a call inside a cycle of calls or one the build cannot see answering no. The built-in operations state it: `map`, `filter` and `List.generate` do, and `map.keys` does not, since it is a view that shares the storage ([28.3](28-collections-and-streams.md#283-the-collections)).
+- It **stops being held once**, until it becomes so again, when a holder appears: another binding, field or element the place, or a value that contains it, is assigned to or added to (`rows[0] = xs`, `rows.add(xs)`: the element is not a place, and it is still a holder); a lambda or a task that captures it; a `for` over it, for the whole loop, since the loop reads the collection as it was ([28.1](28-collections-and-streams.md#281-principles)); a view taken from it, whether or not the view is given a name; an argument position that **may keep** it; and an `inout` argument position, unless the callee's summary says it **keeps it held once**, which means that the parameter, taken as held once on entry, is held once at every return by these same rules, with the same answer for cycles and for calls the build cannot see.
+- **Where paths join**, a place is held once only if it is on every path that arrives, and a copy is `always` only if the holder is there on every path; otherwise it is `if`.
+- **May keep** is defined, not left to an optimizer: a parameter may be kept when the function's body stores it or a value that contains it, directly or through a local it was assigned to, in a field, a collection, a top-level binding or an `inout` parameter, returns it, captures it in a lambda or a task, passes it to a parameter that may be kept, or passes it to a call through a function value. It is the least set closed under that rule over the call graph; a call through `any Trait`, `dyn` or an `open` method takes every implementation, and a call the build cannot see may keep. These three answers are part of the function's summary in the package's metadata, beside its effects (11.6).
+- **Three states.** At each point a place is *held once* (above), *shared* (a holder appeared, on every path that arrives, that is still in scope and read later), or *possibly shared* (anything else: a buffer from a call, a holder on some paths only).
+
+  | Change by | Held once | Shared | Possibly shared | Afterwards |
+  |---|---|---|---|---|
+  | An operation that always writes | no copy (`removed`) | copy `always` (line 15) | copy `if` shared | held once |
+  | An operation that may write nothing | no copy | copy `if` it writes | copy `if` it writes and the buffer is shared | held once stays so; otherwise possibly shared |
+
+  After `let backup = data; data.removeIf { it < 0 }`, `data` is possibly shared: the removal detached it if it removed something. A `data.add(3)` that follows is reported with a copy `if` shared, not `always`. `@NoCopy` refuses a change to a place that is shared or possibly shared.
+- **Calls are not expanded**: a line that calls a function of the program says `see NAME`. `--costs --deep NAME` adds, under each call, the lines of the callee, through the call graph: a call through `any Trait` lists each implementation, and a call the build cannot see says `unknown`. A call to a function that is being expanded higher on the same path says `recursive` and is not expanded again; a function already expanded on another path (the bottom of a diamond) says `see NAME, above`.
+- **Totals count places in the code, not runs.** The total is the number of lines of each kind, `always` and `if`, outside loops, in the function's text, and names the loops that hold the others. Lines in the two branches of one `if` are both counted. It is not what a run pays: nothing is multiplied by the turns of a loop, and recursion gets no number.
+- The report is produced from the checked program before any backend runs. What a backend removes afterwards is the business of `--explain`, and `--costs` never claims it.
+
+### `@NoCopy`
+
+```kotlin dovy design
+@NoCopy
+fun normalize(samples: inout List<f32>, gain: f32) {
+    for i in 0..<samples.count {
+        samples[i] = samples[i] * gain
+    }
+}
+```
+
+- Marked `@NoCopy`, a function must not make **a copy of a buffer that the program did not write**, `always` or `if`, through any call it may make. It is proved as `@NoAlloc` is, over the call graph, and the error names the path and the holder: `` `normalize` is `@NoCopy`, but `trim` may copy the buffer of `xs`: it is passed to `keep`, which may keep it ``.
+- **The caller answers for an `inout` argument, and this changes where a copy is made.** An `inout` collection or string parameter of a `@NoCopy` function is held once on entry: a call makes it so before the call. Where the argument is held once in the caller, nothing is done. Otherwise the buffer is copied at the call if it is shared, where it is the caller's cost, listed in the caller's report and refused if the caller is itself `@NoCopy`. This is the one thing `@NoCopy` changes in the code that runs: a shared buffer is copied before the call even on a path where the callee would not have written to it.
+- **Traits and overrides.** A method that implements a trait method or overrides an `open` method may be `@NoCopy` only if the method it implements or overrides is, so a call through `any Trait` knows whether to make the argument held once.
+- **What `@NoCopy` does not refuse:** a copy the program writes, `xs.copy()`; the growth of a buffer that is full, which is an allocation and `@NoAlloc`'s to refuse; copies of large values and counts, which are informative. `@NoCopy` and `@NoAlloc` are written together for a function that must do neither.
+- `@NoCopy` is never switchable ([13](13-annotations-and-comptime.md)), and it is part of the function's public surface (33.5).
+
+## 33.2 A method that needs a live object
+
+[9.7](09-errors.md#97-deterministic-cleanup) promises that using an object after its `use` block is "a compile error where the compiler can see it and a failure otherwise". This section says where the compiler sees it. Most things remain correct on a closed object: reading what it holds, asking whether it failed, comparing it, removing it from a pool, calling `close()` or `finish()` again (9.7 defines both). So nothing is refused by default. The author of a type says which methods cannot work once the object is finished, with one annotation, and programs that use the type write nothing.
+
+```kotlin dovy design
+class File : Closeable {
+    @Live pub fun readAll(): Result<Bytes> { ... }
+    @Live pub fun write(data: Bytes): Result<Unit> { ... }
+    pub fun path(): Path { ... }
+    pub fun close() { ... }
+}
+
+fun export(path: Path): Result<Unit> {
+    let file = File.open(path)?
+    let text = file.readAll()?
+    file.close()
+    print(file.path())              // accepted: `path` is not `@Live`
+    let more = file.readAll()?      // error: `readAll` needs a live `File`, and `file` was closed on line 4
+    Ok(Unit)
+}
+
+fun reply(response: Response, a: Page, b: Page) {
+    response.send(a)                // `send` is `@Consumes` and `@Live`, and returns nothing
+    response.send(b)                // error: `send` needs a live `Response`, and `response` was consumed on line 2
+}
+
+fun settle(tx: Tx): Result<Unit> {
+    match tx.commit() {
+        Ok(_) -> Ok(Unit)
+        Err(e) -> { tx.rollback(); Err(e) }     // accepted: nothing here says the commit succeeded
+    }
+}
+```
+
+**`@Live`** is written on a method of a class that is `Closeable` or has a `@Consumes` method ([10.14](10-memory.md#1014-types-that-must-be-consumed)), or on a trait method, where it binds every implementation. It is the author's declaration that the method needs a live object. The compiler trusts it and does not verify it: like `@Consumes`, it is a compile-time rule only, and what the method does at run time on a finished object is the type's own code, as today. So the error reports a call the author declared wrong, which for the standard library is a call that fails.
+
+**When an object is finished.** A *name* is a `let`, a parameter, or a `var` that no lambda changes; `self` is not one. The object a name holds becomes finished, until the name is assigned again or passed `inout` (the callee may have put another object there: after `file.close(); reopen(&file)`, `file.readAll()` is accepted), after one of these, written as a statement through the name:
+
+- `name.close()`, the `close` of `Closeable` (9.7), not another method of that name;
+- a call of a `@Consumes` method whose result is `Unit`;
+- a call of a `@Consumes` method or of the `finish()` of `Finish` (9.7) whose result is a `Result`, followed directly by `?`, as a statement or inside a larger expression (`let n = name.commit()?`). Past the `?`, it succeeded.
+
+Nothing else finishes it: not `name?.close()`, not a `Result` that is matched or stored (the `Err` case is the program's to handle, as in `settle`), not a finish made by a callee, through another name or a field, by another fiber or inside a lambda. The body of a lambda starts with nothing finished, whatever was closed before it was written, since it may run at another time.
+
+**The error.** Calling a `@Live` method through a name is a compile error where the object is finished on every path that arrives. Where it is finished on some paths only (`if flag { file.close() }`, or a `close()` in a loop's body seen from the top of the next turn), the lint `maybe-finished` warns. Every other use of a finished object is accepted.
+
+- The error does not depend on who else holds the object: an object this function has closed is closed for everyone. That is why no ownership is needed.
+- No run-time check is added or removed. A call that certainly breaks the declared need for a live object becomes a compile error.
+- This is the per-function analysis `@MustConsume` already runs (10.14), reading the same calls. `@MustConsume` reports an instance that is not consumed on a path; this reports a `@Live` call after it certainly was. `@Consumes` keeps its meaning: it discharges an obligation and does not by itself forbid anything afterwards.
+- The standard library marks the reading and writing methods of files, sockets, streams, transactions and responses. Until a type marks its methods, nothing changes for it.
+
+## 33.3 A test and an action in two steps
+
+[11.6](11-concurrency.md#116-shared-class) already has this lint: "two calls on the same `shared class` instance where the result of the first decides the second". [32.1](32-facts.md#321-conditions) refuses for the same reason to treat `account.balance >= n` as a fact. This section makes the lint exact, so that both compilers report the same places, and extends it to the thread-safe collections. It stays a **warning**: the compiler does not know the meaning of the test, and some of these are intended.
+
+```kotlin dovy design
+shared class Account(pub(read) var balance: Int) {
+    pub fun withdraw(n: Int) { balance -= n }
+    pub fun withdrawIfCovered(n: Int): Bool {
+        if balance < n then return false
+        balance -= n
+        return true
+    }
+}
+
+fun pay(account: Account, n: Int) {
+    if account.balance >= n {       // warning: check-then-act
+        account.withdraw(n)
+    }
+}
+```
+
+```text
+warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 3;
+  another fiber can change `account` between the two.
+  do both in one method of `Account`, or hold its lock over both: locked(account) { ... }
+```
+
+**What a method reads and writes.** The summary of a method of a `shared class` (11.6) holds two sets of the class's fields: those it may read and those it may write, through any call. A `let` field of a plain type is in neither, since it cannot change. An operation on a field that is an atomic or a thread-safe collection counts as a read or a write of that field, as 28.4 classes the operation.
+
+**When it is reported.** All of these hold:
+
+1. a value is read from a `shared class` instance or a thread-safe collection ([28.4](28-collections-and-streams.md#284-thread-safe-collections)) through a name: a `var` field, a method with an empty write set, or a reading operation of 28.4 (`count`, `isEmpty`, `contains`, `get`, `first`, `peek`);
+2. that value decides whether a later call runs: it is the condition of an `if`, a `while`, a `require` or a `match`, or part of it, directly or through a `let` it was stored in (`let b = account.balance; if b >= n { ... }`);
+3. the call that it guards is made through the same name and may write something the first read: for a `shared class`, its write set meets the read set of the test; for a thread-safe collection, it is a writing operation of 28.4;
+4. the call does not itself report whether it acted. It does when it is an operation of 28.4 whose result says so (`pop`, `push` on a bounded queue, `putIfAbsent`, `remove`, `compareAndSet`), or a method whose result is a `Bool`, a `T?` or a `Result`, and that result is tested: in a condition, a `match`, `?` or `??`. `let job = queue.pop()` and then a test of `job` is the correct way to write it. A method that returns something else, a receipt for instance, is reported like one that returns nothing. The lint does not know what a result means: a method that always acts and returns a `Bool` about something else (`withdrawAndIsEmpty`) escapes it when that result is tested, a false negative that is accepted for a lint;
+5. the lock of the object that is read is not held over both: the two are not inside `locked(x) { ... }` for that same name, and not inside a locked method of its class called on it. Holding the lock of another instance of the class does not count.
+
+**What it suggests.** For a thread-safe collection, the single operation of 28.4 that does both: `putIfAbsent`, `getOrPut`, `compute`, `replace(k, old, new)`, `compareAndSet`, or `pop` and a test of its result. For a `shared class`, a method of the class, or `locked`.
+
+It is silenced with `@Suppress("check-then-act")`, like any lint ([18.4](18-tooling.md#184-lints)). It does not look for deadlocks: lock-order cycles are already compile errors (11.6), and waits that never end are outside it.
+
+## 33.4 Recorded runs
+
+```text
+$ dovy run --record              # writes app.dovytrace
+$ dovy replay app.dovytrace      # runs the same build again, the same way
+```
+
+A failure that shows once in a thousand runs is found once and then run again at will, under the debugger. This is a tool: it changes no rule of the language and costs nothing in a run that is not recorded.
+
+**Why a recording can be small.** Safe Dovy code has no data race ([11.8](11-concurrency.md#what-the-model-guarantees)). A fiber's steps depend on another fiber only at the points where the language lets one observe or wait for another, and those points are a closed list, the **ordered operations**:
+
+- taking and releasing an object lock, `locked`, `waitUntil`; channel operations and `select`; atomics with the default, sequentially consistent order ([25.6](25-semantics.md)); `lazy let`, `Once`, `Latch`, `Semaphore` and the other waiting tools of 11.8;
+- the linearizable operations of the thread-safe collections (28.4). A bulk operation (`putAll`, `clear`, `removeIf`), which 28.4 says is not atomic as a whole, is recorded as the element operations it is made of;
+- the release that brings to zero the count of an object shared between fibers, since it decides which fiber runs its `close()` and drop ([10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction)), and each reading of a `weak` reference to such an object;
+- starting, parking, waking and cancelling a fiber. A cancellation or a preemption is placed by the number of preemption checks (27.4) the fiber has passed, so a loop with no other operation in it is still counted.
+
+A run is reproduced by its inputs and by the order of those operations, without recording memory. What is not a single point in that order is recorded as an **input**, with its result: `count`, `isEmpty` and iteration of a thread-safe collection, which 28.4 defines as readings; the seed of hashing; identity hashes and the order `locked(a, b)` chose; the number of cores; the moments the cycle collector runs destructors in a fiber; evictions under memory pressure and the entries a `WeakMap` loses; what the runtime reports about itself (`runtime.stats()` and the like).
+
+**What is recorded, in four stages.** Each stage is useful alone and ships when its own tests pass.
+
+| Stage | Recorded | Replayed |
+|---|---|---|
+| 1 | The inputs: arguments, the environment that is read, each reading of the clock, each value from a random source, and the inputs listed above | The program reads the recorded values |
+| 2 | The order of the ordered operations | The scheduler runs the fibers, on one carrier, so that the same order results |
+| 3 | The result of each operation of `fs`, `net` and `process` of the standard library: the bytes read, the count written, the error | Those operations touch nothing and return what was recorded |
+| 4 | The messages between the nodes of a cluster ([29](29-distributed-execution.md)), on the simulation the tests already replay ([19.9](19-testing.md#199-concurrency-in-tests)); the results of foreign calls declared to write no Dovy memory | As stage 3 |
+
+**What a recording never claims.**
+
+- **Unsupported operations are reported, not guessed.** A run that reaches something outside the stage built (an atomic operation with another memory order, `Relaxed`, `Acquire` or `Release`, whose results no single order of operations explains; a platform thread of 11.8, which the fiber scheduler does not order; an `unsafe` block that shares memory between fibers; a foreign call that writes Dovy memory or calls back; memory mapped from a file; a device) is recorded with a mark at that point, and `dovy replay` stops there with the operation and its line: "replay is exact up to here". It never continues as if it were exact.
+- **A replay that diverges says so.** Each recorded operation carries its kind, its fiber, its object, and a digest of its arguments and of its result, so that two writes of the same length with different bytes are told apart. The digest is keyed, as for secrets below, and an object is named by its number in the recording, not by its bytes or its address. A replay whose next operation or result differs stops with "diverged at operation N", which means a different build or an unsupported operation that was missed. The recording names its build, and `dovy replay` refuses another one.
+- **Secrets.** A replay never performs a real operation, not even to read a secret again. A field of a `@Secret` type ([24.2](24-conveniences.md)) that the configuration loader fills is read outside the recording, which holds a keyed digest only; the replay takes the value from an offline provider, `dovy replay --secrets FILE`, checks the digest, and stops at the first use if none is given. That is the whole of what is redacted. A secret that enters as ordinary input, an environment variable read by hand or a password in the bytes of a request, is recorded as those bytes, before any type could mark it. So a recording is written readable by its owner only, is treated like a core file, and `--record-key FILE` encrypts it.
+- **Size and cost** are measured and published for each stage before it ships. No figure is promised here. `--record-limit SIZE` stops the recording when it reaches that size, and the recording says so: the replay is exact up to that point and ends there. Nothing is dropped from the start, since starting a replay later would need a copy of the whole memory, which a recording does not hold.
+
+`dovy replay --until N` stops at the Nth ordered operation, under the debugger if asked. Going back is running the replay again to an earlier number.
+
+## 33.5 Compatibility checked by the compiler
+
+`dovy release` already compares a package's public API with its previous version tag and refuses a breaking change without the version that chapter 12 asks for, the major one, or the minor one before 1.0 ([26.1](26-evolution.md#261-what-is-versioned), [12](12-modules-and-packages.md)). That comparison is of signatures: a removed declaration or a changed signature is breaking, and this section leaves it as it is, types and nullability included. With chapter 32 a signature also carries conditions and contracts, and 11.6 already makes a function's summary part of the interface. `dovy check --compatibility TAG` prints the whole comparison without releasing anything, and this section says what counts for conditions, contracts, summaries and the annotations that check. A changed signature stays breaking; what the table adds is when a changed condition or contract is not.
+
+```kotlin dovy design
+// 1.4.0
+pub type Port = Int where it in 1..65535
+
+// 1.5.0
+pub type Port = Int where it in 1024..65535
+```
+
+```text
+$ dovy check --compatibility v1.4.0
+breaking  net.Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
+          a caller that passes 1 compiled and is now refused
+1 breaking change: the next version is 2.0.0
+```
+
+**The rule for a condition.** Let *old* and *new* be the two conditions on the same thing. "*a* implies *b*" is decided by the procedure of [32.9](32-facts.md#329-what-is-proved), so every compiler gives the same answer, and it has three outcomes: proved, disproved, and not decided.
+
+**What is assumed.** An implication is asked under the *standing assumptions*, and a witness must meet them too, so that no value a legal caller could never produce decides anything: the conditions of the types of every place named, `count >= 0` for every count, and the relations 32.6 gives between a place, its value on entry and the result. For an `ensures`, the old `requires` is assumed as well: the question is whether the old `requires` and the new `ensures` imply the old `ensures`. With `requires x >= 0` unchanged, `ensures result >= 0` becoming `ensures result >= x` is compatible, and `x = -1` is not a witness against it.
+
+**Disproved needs a witness, found by a fixed search.** 32.9 proves; it does not produce a value when it fails. So when "*a* implies *b*" is not proved, the tool looks for values of the places that meet the assumptions and *a*, and not *b*. The search is fixed in every detail, so that every compiler reaches the same verdict:
+
+1. It applies only when the assumptions and both conditions are built from comparisons of integers and counts. For floats, flags, null, enum cases, type tests and opaque conditions there is no search: a proof gives compatible, and anything else is not decided.
+2. The places are numbered once for the two versions together, by 32.9's rule, reading in this order, and a place keeps the first number it gets: the old condition; the new condition; then the standing assumptions, which are the old `requires` clauses in the order they are declared, the type conditions of the parameters in the order of the parameters and then of the result, and last the other assumptions (`count >= 0`, the relations of 32.6), parameter by parameter in the same order and then the result.
+3. The candidates of a place are a set: each constant that a written comparison names for it, in the assumptions or either condition (declared type conditions and contracts included), that constant plus one and minus one, zero, and the two ends of its base type. The bounds a built-in integer type has by itself (32.9) give those two ends only, with no neighbours. Values outside the base type are dropped, duplicates count once, and the set is sorted in increasing order. An `Int` parameter compared only with 0 and 1 has exactly six candidates: the least `Int`, -1, 0, 1, 2 and the greatest `Int`.
+4. Assignments are tried in lexicographic order of the places' numbers, the highest-numbered place changing fastest. Each complete assignment counts as one, whether or not it meets the assumptions, and the search stops after 4,096.
+5. Each is checked by evaluating the assumptions and both conditions in exact integers. The first that meets the assumptions and *a*, and not *b*, is the witness, printed in the report ("a caller that passes 1").
+
+With no proof and no witness the outcome is not decided.
+
+- All the `requires` of a function are compared as one condition, their conjunction, and so are its `ensures`. What counts is the meaning, not the number of clauses: a clause that is added and already follows from the others, or a redundant one that is removed, is compatible when that is proved.
+- A predicate is the same when it has the same full name and is applied to the same arguments. The metadata holds a digest of each predicate's body and of the functions it calls; when one differs, the outcome is not decided.
+
+| Change | Verdict |
+|---|---|
+| The `requires` of a function | Compatible when *old* implies *new* is proved: everything a caller could pass is still accepted (a weaker one, or an added clause that the old ones imply). Breaking when a witness shows a call that was accepted and no longer is |
+| The `ensures` of a function | Compatible when, under the old `requires`, *new* implies *old* is proved: everything a caller could rely on still holds (a stronger one, or a removed clause that the others imply). Breaking when a witness shows a result the new contract allows and the old one did not |
+| The type named for a parameter, a result or a field (`Int` to `Port`, or back) | Breaking, as any changed signature: the type of a result is inferred into callers' variables, and `var xs = [f()]` passed as `inout List<Int>` stops compiling when `f` returns a `Port` ([32.2](32-facts.md#322-types-with-a-condition)) |
+| The condition of a `pub` type alias | Compatible only when both hold: callers build values of it and read values of it. The `Port` above is breaking |
+| An opaque condition ([32.7](32-facts.md#327-opaque-conditions)) | Compatible when it is the same predicate, by name, in the same position. Whether a predicate whose body changed still means the same is not decided |
+| A contract of a trait method or an `open` method | As a parameter and a result for callers, and the reverse for implementers and overriders, who must now meet it: compatible only when both implications hold each way |
+| The summary: newly may park, a new lock, a new lock order | Breaking, as 11.6 already says |
+| The summary: newly may fail, may allocate, may copy; a parameter that newly may be kept; a result that no longer returns a fresh buffer; an `inout` parameter no longer kept held once | A **note**, not breaking, for a function that is not marked: a package that uses no annotation is not made to change its major version by a new `+`. The note names the callers' annotations it can break (`@NoFail`, `@NoAlloc`, `@NoCopy`). This is a choice with a price, stated here: a minor version of a package can make a marked caller of an unmarked function stop compiling, and that caller then changes its source. A function that wants to promise it marks itself, and then the change is breaking |
+| `@NoFail`, `@NoAlloc`, `@NoSuspend`, `@NoCopy` on a `pub` function | Removing one is breaking. Adding one is compatible, with two exceptions that are breaking: on a trait method or an `open` method, whose implementations and overrides in other packages must now meet it; and `@NoCopy` on a function with an `inout` collection or string parameter, which moves a copy to its callers |
+| `@Live` on a method (33.2) | Adding it is breaking: a caller can now be refused. Removing it is compatible |
+| `@MustConsume` on a type, `@Consumes` on a method | Adding `@MustConsume` is breaking. Removing `@Consumes` from a method of a `@MustConsume` type is breaking. Adding `@Consumes` is breaking when the type has a `@Live` method, since a call after it can now be refused, and compatible otherwise. Removing `@MustConsume` is compatible |
+| A method added to a `pub` trait with no default body | Breaking: every implementation in another package stops compiling |
+| Anything else that differs | Breaking, as chapter 12 says of a changed signature |
+
+**Three verdicts, and notes.** Each difference is `compatible`, `breaking`, or `not decided` with the reason (the procedure reached a limit; a predicate's body changed; a declaration the build cannot see). `dovy release` refuses `breaking` without the version bump. Notes are printed and written into the release notes, and refuse nothing. It treats `not decided` as breaking too, unless the release names the declaration with `--compatible NAME`, which is written into the release notes: the author's word, visible to users, never the tool's silence.
+
+**What it does not check.** Behaviour that no condition states: a function that returns different values within its `ensures` is compatible as far as the tool can tell, and the report says "no behavioural change is checked beyond contracts". Performance and layout are outside the guarantee already (26.3).
+
+The comparison reads the two versions' package metadata (signatures, conditions, contracts, summaries). Where the old tag has none, or one written by a compiler whose summaries are computed differently, the old version is checked again from its source to produce it. No new syntax is needed.
+
+## 33.6 What is left out on purpose
+
+| Left out | Why |
+|---|---|
+| Typestate in types (`File<Open>`, `File<Closed>`) | It needs a type per state and ownership of the object to change its type. 33.2 gets the certain cases from one annotation on the type's methods |
+| Refusing every use of a finished object | Reading it, comparing it and closing it again are correct and common. Only what its author marks is refused |
+| Counts and copies of large values as rules | They depend on each compiler's optimizations; they are shown, and decide nothing |
+| Removing the run-time state check of a resource | It would need proof that no alias finished the object; that is ownership ([roadmap](roadmap.md): `@Owned`) |
+| An estimate in bytes or nanoseconds in `--costs` | It depends on the run. The report says what happens and what it grows with |
+| `@NoCopy` refusing growth | Growth is an allocation; one annotation per thing refused |
+| Deadlock and starvation detection in `check-then-act` | Lock-order cycles are already errors (11.6); the rest needs the meaning of the program |
+| Replaying unsafe code that shares memory | Its interleavings are not ordered by the operations a recording holds |
+| Behavioural compatibility beyond contracts | Not decidable; contracts are what a package promised |
+
+## 33.7 How each addition meets the design rules
+
+| Principle | Costs, `@NoCopy` | Live methods | `check-then-act` | Recorded runs | Compatibility |
+|---|---|---|---|---|---|
+| Readability | Nothing is added to code that does not ask | Nothing is written | Nothing is written | Nothing is written | Nothing is written |
+| Writability | One annotation, where wanted | One annotation for a type's author, none for its users | The fix is one call | One flag | One command |
+| Understandability | Four words with fixed meanings | "Certainly finished on every path, and the method says it needs a live object" is the whole rule | Five conditions, all visible at the place | Exact, or stopped with the reason | Two implications |
+| Safety | Removes nothing | A certain violation of the declared requirement becomes a compile error; every run-time check stays | Finds a wrong program that has no data race | Never replays wrongly in silence | A narrowed condition cannot ship as a minor version |
+| Performance | Hidden copies are named, and refused on request | No cost | No cost | No cost unless recording | No cost |
+| Consistency | `@NoCopy` is proved like `@NoAlloc` | The analysis of `@MustConsume`, read the other way | The lint of 11.6 and the operations of 28.4 | The model of 11.8 and the simulation of 19.9 | The procedure of 32.9 |
+| Verifiability | The lines that decide anything are the same in every compiler | The error names the line that finished it | The warning names both lines | Divergence is detected | Every difference has a verdict and a reason |
+
+The governing rule: each addition is paid for by the compiler and the tools. A program that uses none of them is written exactly as before.
+
+---
+
+This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.

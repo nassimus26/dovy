@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Places in a SQL database (chapter 24), without an extension.
+[package]
+name = "geo"
+version = "0.1.0"
+description = "Places on the Earth kept in PostgreSQL or another SQL database: within a distance, a box or a polygon, and the nearest, with no extension to install"
+keywords = ["geography", "places", "postgres", "search", "database"]
+license = "MIT OR Apache-2.0"

@@ -14,7 +14,7 @@
 //! and `cc`. Otherwise each test says what it skipped. The programs run
 //! when `adb` sees a device or an emulator of the same architecture.
 
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -64,7 +64,9 @@ fn device_abi() -> Option<String> {
     o.status.success().then(|| text(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
-const MAIN: &str = "@When(os = \"android\")\nfun place(): String = \"android\"\n\n@When(os != \"android\")\nfun place(): String = \"elsewhere\"\n\nfun main() {\n    print(\"hello from ${place()}\")\n}\n";
+// Strings, lists and tasks: what needs the runtime's memory pool, whose
+// chunks must not come from Android's `malloc` (tagged addresses on arm64).
+const MAIN: &str = "import sync\n\n@When(os = \"android\")\nfun place(): String = \"android\"\n\n@When(os != \"android\")\nfun place(): String = \"elsewhere\"\n\nfun main() {\n    let words = [\"a\", \"b\", \"c\"].map { \"$it from ${place()}\" }\n    let scope = TaskScope()\n    let n = sync.Counter()\n    for i in 0..<100 {\n        scope.spawn {\n            sleep(1ms)\n            n.add(i)\n        }\n    }\n    scope.join()\n    print(\"hello from ${place()}, ${words.count} words, ${n.sum()}\")\n}\n";
 
 #[test]
 fn programs_and_c_libraries_build_for_android() {
@@ -98,7 +100,7 @@ fn programs_and_c_libraries_build_for_android() {
             let to = "/data/local/tmp/dovy-hi";
             assert!(Command::new("adb").arg("push").arg(&exe).arg(to).output().unwrap().status.success());
             let run = Command::new("adb").args(["shell", &format!("chmod 755 {to} && {to}")]).output().unwrap();
-            assert_eq!(text(&run.stdout).trim(), "hello from android", "{target}: {}", text(&run.stderr));
+            assert_eq!(text(&run.stdout).trim(), "hello from android, 3 words, 4950", "{target}: {}", text(&run.stderr));
         } else {
             eprintln!("not run on {target}: adb sees no {abi} device or emulator");
         }
@@ -131,6 +133,7 @@ fn the_android_example_builds_for_both_abis() {
 /// JVM on the host against a stand-in libandroid: touches, the input
 /// method, TalkBack, keys, the surface lost and given again, the CPU
 /// fallback, then the example's own check.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_android_shell_runs_in_a_jvm_on_the_host() {
     if !have("javac", "-version") || !have("java", "-version") || !have("cc", "--version") {

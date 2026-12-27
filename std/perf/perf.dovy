@@ -62,7 +62,7 @@ pub value Costs(
 
 // What the program has cost so far; with `collect`, after a run of the
 // cycle collector, so that garbage cycles count as freed.
-fun costsNow(collect: Bool): Costs {
+internal fun costsNow(collect: Bool): Costs {
     let text = __fs(81, if collect { "collect" } else { "" }, "")
     let n = text.split(" ")
     if n.count < 11 {
@@ -84,7 +84,7 @@ fun costsNow(collect: Bool): Costs {
 }
 
 // What reading the counters twice costs, taken off every measurement.
-fun overhead(collect: Bool): Costs {
+internal fun overhead(collect: Bool): Costs {
     let empty = { -> Unit }
     let before = costsNow(collect)
     empty()
@@ -92,7 +92,7 @@ fun overhead(collect: Bool): Costs {
 }
 
 // The counts only, without the times, which the overhead cannot take off.
-fun minus(c: Costs, o: Costs): Costs =
+internal fun minus(c: Costs, o: Costs): Costs =
     Costs(
         c.allocatedBlocks - o.allocatedBlocks,
         c.allocatedBytes - o.allocatedBytes,

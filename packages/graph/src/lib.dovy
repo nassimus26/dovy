@@ -1,0 +1,269 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Graphs in a SQL database (chapter 24): nodes and the edges between them,
+// kept beside the program's rows and in the same transactions.
+//
+//     let people = graph.Graph<Person, Since>(db, "people")
+//     people.addNode("ada", Person("Ada"))?
+//     people.addNode("bob", Person("Bob"))?
+//     people.addEdge("ada", "knows", "bob", Since(2024))?
+//     people.neighbours("ada", type = "knows")?       // ["bob"]
+//     people.shortestPath("ada", "eve", maxDepth = 6)?
+//
+// An edge is known by its two nodes and its type: there is one of a type
+// from a node to another. A walk asks the database once for each step away
+// from the start (and once more for each 500 nodes met there), and never
+// goes through a node twice, so a graph with cycles ends.
+
+import json
+import sql
+import sql.{Database, SqlValue}
+
+// Which edges of a node: those that start at it, those that end at it.
+pub enum Direction {
+    Out
+    In
+    Both
+}
+
+pub value Edge<E>(pub from: String, pub type: String, pub to: String, pub item: E)
+
+// The longest space or edge type, and the longest key of a node, in
+// characters.
+const MAX_NAME: Int = 64
+const MAX_KEY: Int = 255
+
+const PAGE: Int = 500
+
+// A name that cannot be kept, or an edge without its nodes.
+pub value GraphError(pub detail: String) : Error {
+    pub get message: String = detail
+}
+
+// Make the tables if they are missing. Call it once, outside a transaction.
+pub fun prepare(db: Database): Result<Unit> {
+    // Keys are compared byte by byte in every database (as in `kv`).
+    let (text, item) = match db.dialect() {
+        "postgres" -> ("varchar(%) collate \"C\"", "text")
+        "mysql"    -> ("varbinary(%)", "longtext character set utf8mb4")
+        else       -> ("varchar(%)", "text")
+    }
+    let wide = if db.dialect() == "mysql" { 4 } else { 1 }
+    let name = text.replace("%", "${MAX_NAME * wide}")
+    let key = text.replace("%", "${MAX_KEY * wide}")
+    // MySQL has no `create index if not exists`.
+    let inside = if db.dialect() == "mysql" { ", index dovy_edges_to (space, to_key, type)" } else { "" }
+    db.execute("create table if not exists dovy_nodes (space $name not null, item_key $key not null, item $item not null, primary key (space, item_key))")?
+    db.execute("create table if not exists dovy_edges (space $name not null, from_key $key not null, type $name not null, to_key $key not null, item $item not null, primary key (space, from_key, type, to_key)$inside)")?
+    if inside == "" {
+        // A plain index of Dovy-DB has one column.
+        let columns = if db.dialect() == "dovydb" { "to_key" } else { "space, to_key, type" }
+        db.execute("create index if not exists dovy_edges_to on dovy_edges ($columns)")?
+    }
+    return Ok(Unit)
+}
+
+// The graph named `space` in `db`: its nodes have an item of type `N`, its
+// edges one of type `E`.
+pub class Graph<N, E>(let db: Database, let space: String) {
+    // Add a node, or give the one there another item.
+    pub fun addNode(key: String, item: N): Result<Unit> {
+        check("a node's key", key, MAX_KEY)?
+        check("a space", space, MAX_NAME)?
+        return keep("dovy_nodes", ["space", "item_key"], [SqlValue.Text(space), SqlValue.Text(key)], json.encode(item))
+    }
+
+    pub fun node(key: String): Result<N?> {
+        let rows = db.query("select item from dovy_nodes where space = ? and item_key = ?", [SqlValue.Text(space), SqlValue.Text(key)])?
+        if rows.rows.isEmpty {
+            return Ok(null)
+        }
+        return Ok(json.decode<N>(textIn(rows.rows[0][0]))?)
+    }
+
+    // Remove a node with its edges: whether it was there.
+    pub fun removeNode(key: String): Result<Bool> = db.transaction {
+        db.execute("delete from dovy_edges where space = ? and (from_key = ? or to_key = ?)", [SqlValue.Text(space), SqlValue.Text(key), SqlValue.Text(key)])?
+        Ok((db.execute("delete from dovy_nodes where space = ? and item_key = ?", [SqlValue.Text(space), SqlValue.Text(key)])?).rows == 1)
+    }
+
+    // Add an edge between two nodes of the graph, or give the one there
+    // another item.
+    pub fun addEdge(from: String, type: String, to: String, item: E): Result<Unit> {
+        check("an edge's type", type, MAX_NAME)?
+        for key in [from, to] {
+            if sql.number(db, "select count(*) from dovy_nodes where space = ? and item_key = ?", [SqlValue.Text(space), SqlValue.Text(key)])? == 0 {
+                return Err(GraphError("an edge joins two nodes of the graph, and `$key` is not one"))
+            }
+        }
+        return keep("dovy_edges", ["space", "from_key", "type", "to_key"], [SqlValue.Text(space), SqlValue.Text(from), SqlValue.Text(type), SqlValue.Text(to)], json.encode(item))
+    }
+
+    // Remove an edge: whether it was there.
+    pub fun removeEdge(from: String, type: String, to: String): Result<Bool> =
+        Ok((db.execute("delete from dovy_edges where space = ? and from_key = ? and type = ? and to_key = ?", [SqlValue.Text(space), SqlValue.Text(from), SqlValue.Text(type), SqlValue.Text(to)])?).rows == 1)
+
+    // The edges of a node, by their nodes and types; only those of `type`
+    // when it is given. One from the node to itself comes once.
+    pub fun edges(key: String, direction: Direction = Direction.Out, type: String = ""): Result<List<Edge<E>>> {
+        let (chosen, params) = touching([key], direction, type)
+        let rows = db.query("select ${shown("from_key")}, ${shown("type")}, ${shown("to_key")}, item from dovy_edges where $chosen order by from_key, type, to_key", params)?
+        var out = List<Edge<E>>()
+        for r in rows.rows {
+            out.add(Edge(textIn(r[0]), textIn(r[1]), textIn(r[2]), json.decode<E>(textIn(r[3]))?))
+        }
+        return Ok(out)
+    }
+
+    // The nodes one edge away, each once, by key.
+    pub fun neighbours(key: String, direction: Direction = Direction.Out, type: String = ""): Result<List<String>> {
+        var met = Set<String>()
+        var out = List<String>()
+        for (_, other) in step([key], direction, type)? {
+            if not met.contains(other) {
+                met.add(other)
+                out.add(other)
+            }
+        }
+        return Ok(out.sorted())
+    }
+
+    // The nodes at most `depth` edges from `start`, with how many edges
+    // away each is, the nearest first and then by key; not `start` itself.
+    pub fun reachable(start: String, depth: Int, direction: Direction = Direction.Out, type: String = ""): Result<List<(String, Int)>> {
+        var before = Map<String, String>()
+        before[start] = start
+        var edge = [start]
+        var out = List<(String, Int)>()
+        var away = 1
+        while away <= depth and not edge.isEmpty {
+            let met = widen(edge, before, direction, type)?
+            edge = []
+            for (key, source) in met {
+                before[key] = source
+                edge.add(key)
+            }
+            for key in edge {
+                out.add((key, away))
+            }
+            away += 1
+        }
+        return Ok(out)
+    }
+
+    // The nodes on a shortest way from one to another, both included, or
+    // null when none has at most `maxDepth` edges.
+    pub fun shortestPath(from: String, to: String, direction: Direction = Direction.Out, type: String = "", maxDepth: Int = 64): Result<List<String>?> {
+        var before = Map<String, String>()
+        before[from] = from
+        var edge = [from]
+        var away = 0
+        while before[to] == null {
+            if away >= maxDepth or edge.isEmpty {
+                return Ok(null)
+            }
+            let met = widen(edge, before, direction, type)?
+            edge = []
+            for (key, source) in met {
+                before[key] = source
+                edge.add(key)
+            }
+            away += 1
+        }
+        var way = [to]
+        while way[way.count - 1] != from {
+            way.add(before[way[way.count - 1]] ?? from)
+        }
+        return Ok(way.reversed())
+    }
+
+    // The nodes one edge from those of `edge` that `before` does not have,
+    // by key, each with the node it was met from.
+    fun widen(edge: List<String>, before: Map<String, String>, direction: Direction, type: String): Result<List<(String, String)>> {
+        var next = Map<String, String>()
+        for (from, other) in step(edge, direction, type)? {
+            if before[other] == null and next[other] == null {
+                next[other] = from
+            }
+        }
+        var out = List<(String, String)>()
+        for key in next.keys.sorted() {
+            out.add((key, next[key] ?? ""))
+        }
+        return Ok(out)
+    }
+
+    // The edges of `keys`, each as the node of `keys` and the other one.
+    fun step(keys: List<String>, direction: Direction, type: String): Result<List<(String, String)>> {
+        var out = List<(String, String)>()
+        var at = 0
+        while at < keys.count {
+            let some = keys.slice(at, if at + PAGE < keys.count { at + PAGE } else { keys.count })
+            let asked = some.toSet()
+            let (chosen, params) = touching(some, direction, type)
+            let rows = db.query("select ${shown("from_key")}, ${shown("to_key")} from dovy_edges where $chosen order by from_key, type, to_key", params)?
+            for r in rows.rows {
+                let from = textIn(r[0])
+                let to = textIn(r[1])
+                if direction != Direction.In and asked.contains(from) {
+                    out.add((from, to))
+                }
+                if direction != Direction.Out and asked.contains(to) {
+                    out.add((to, from))
+                }
+            }
+            at += PAGE
+        }
+        return Ok(out)
+    }
+
+    // The condition for the edges of `keys`, and its parameters.
+    fun touching(keys: List<String>, direction: Direction, type: String): (String, List<SqlValue>) {
+        let many = SqlValue.Many(keys.map { SqlValue.Text(it) })
+        var params = [SqlValue.Text(space), many]
+        var chosen = match direction {
+            Direction.Out  -> "space = ? and from_key in (?)"
+            Direction.In   -> "space = ? and to_key in (?)"
+            Direction.Both -> "space = ? and (from_key in (?) or to_key in (?))"
+        }
+        if direction == Direction.Both {
+            params.add(many)
+        }
+        if type != "" {
+            chosen = "$chosen and type = ?"
+            params.add(SqlValue.Text(type))
+        }
+        return (chosen, params)
+    }
+
+    fun shown(column: String): String = if db.dialect() == "mysql" { "convert($column using utf8mb4)" } else { column }
+
+    // Write the row of `table` with this key, in place of the one there.
+    fun keep(table: String, columns: List<String>, key: List<SqlValue>, item: String): Result<Unit> {
+        var row = [SqlValue.Text(item)]
+        for v in key {
+            row.add(v)
+        }
+        let insert = "insert into $table (item, ${columns.join(", ")}) values (?${", ?".repeat(columns.count)})"
+        match db.dialect() {
+            "mysql"  -> db.execute("$insert on duplicate key update item = values(item)", row)?
+            "memory" -> {
+                let done = db.execute("update $table set item = ? where ${columns.map({ "$it = ?" }).join(" and ")}", row)?
+                if done.rows == 0 {
+                    _ = db.execute(insert, row)?
+                }
+            }
+            else -> db.execute("$insert on conflict (${columns.join(", ")}) do update set item = excluded.item", row)?
+        }
+        return Ok(Unit)
+    }
+}
+
+fun check(what: String, name: String, most: Int): Result<Unit> =
+    if name == "" or name.charCount() > most { Err(GraphError("$what has 1 to $most characters, and `$name` has ${name.charCount()}")) } else { Ok(Unit) }
+
+fun textIn(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    else             -> v.show()
+}
