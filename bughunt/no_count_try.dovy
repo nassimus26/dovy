@@ -1,0 +1,21 @@
+// `@NoCount` (10.15): the result of a call is owned, so `make(n)?` moves
+// the object out of the `Result`. It is refused.
+class Node(pub let v: Int)
+
+@NoCount
+fun make(n: Int): Result<Node, String> {
+    if n == 0 {
+        return Err("no")
+    }
+    return Ok(Node(n))
+}
+
+@NoCount
+fun read(n: Int): Result<Int, String> {
+    let x = make(n)?
+    return Ok(x.v)
+}
+
+fun main() {
+    print(read(1))
+}

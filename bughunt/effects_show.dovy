@@ -1,0 +1,15 @@
+// `@NoSuspend` (11.6, 34.1): a `show()` that parks, called by an
+// interpolation, by `print` or by `join`, is not counted.
+class Slow : Show {
+    override fun show(): String {
+        sleep(1ms)
+        return "slow"
+    }
+}
+
+@NoSuspend
+fun text(q: Slow): String = "$q"
+
+fun main() {
+    print(text(Slow()))
+}

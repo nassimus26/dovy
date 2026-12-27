@@ -1,0 +1,8 @@
+// 22.8: `<` is a comparison here. The `>` of the next statement is taken for
+// the end of a list of type arguments.
+fun main() {
+    let x = 5
+    let y = 1
+    require(y < x)
+    print(x > (y))
+}

@@ -1,0 +1,26 @@
+// `@NoAlloc` (11.6): letting the last reference go runs `close()`, which
+// allocates here. `allocated` is the number of blocks made by `drop`.
+import runtime
+
+class Slot(pub let n: Int) : Closeable {
+    pub fun close() {
+        let all = List.generate(400) { it }
+        print("closed $n ${all.count}")
+    }
+}
+
+@NoAlloc
+fun drop(xs: inout List<Slot>) {
+    xs.clear()
+}
+
+fun blocks(): Int = runtime.stats().memory.allocatedBlocks
+
+fun main() {
+    var xs = [Slot(1)]
+    let first = blocks()
+    let own = blocks() - first
+    let before = blocks()
+    drop(&xs)
+    print("allocated ${blocks() - before - own > 0}")
+}

@@ -1,0 +1,19 @@
+// 32.8: in code whose facts contradict each other a condition is proved,
+// not disproved.
+type Two = Int where it == 2 or it in 7..8
+
+fun two(n: Two): Int = n
+
+fun pick(x: Int): Int {
+    if x == 4 {
+        return match x {
+            3 | 5 | 7..9 -> two(x)
+            else         -> 0
+        }
+    }
+    return 1
+}
+
+fun main() {
+    print(pick(4))
+}

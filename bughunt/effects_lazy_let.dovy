@@ -1,0 +1,15 @@
+// `@NoSuspend` (11.6, 34.1): reading a `lazy let` runs its initializer,
+// which parks here.
+lazy let LIMIT: Int = load()
+
+fun load(): Int {
+    sleep(1ms)
+    return 3
+}
+
+@NoSuspend
+fun limit(): Int = LIMIT
+
+fun main() {
+    print(limit())
+}

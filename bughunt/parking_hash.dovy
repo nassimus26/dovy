@@ -1,0 +1,13 @@
+// A `hash` that parks is ordinary code; nothing here holds a lock.
+class Key(pub let n: Int) : Hash {
+    override fun hash(): Int {
+        sleep(1ms)
+        return n
+    }
+}
+
+fun main() {
+    var m: Map<Key, Int> = [:]
+    m[Key(1)] = 2
+    print(m.count)
+}

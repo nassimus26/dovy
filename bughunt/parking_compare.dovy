@@ -1,0 +1,11 @@
+// A `compare` that parks is ordinary code; nothing here holds a lock.
+value Key(n: Int) : Ord {
+    override fun compare(other: Key): Int {
+        sleep(1ms)
+        return n - other.n
+    }
+}
+
+fun main() {
+    print(Key(1) < Key(2))
+}

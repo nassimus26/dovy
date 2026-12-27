@@ -1,0 +1,15 @@
+// `@NoCount` (10.15): keeping what is owned moves it. `xs[0] = Node(9)`
+// keeps an object made here, and is refused; `xs.add(Node(9))` is accepted.
+class Node(pub let v: Int)
+
+@NoCopy
+@NoCount
+fun put(xs: inout List<Node>) {
+    xs[0] = Node(9)
+}
+
+fun main() {
+    var xs = [Node(1)]
+    put(&xs)
+    print(xs[0].v)
+}

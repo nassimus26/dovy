@@ -1,0 +1,25 @@
+// `@NoSuspend` (11.6, 34.1): letting the last reference go runs `close()`,
+// which parks here.
+class Slow(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+        print("closed $n")
+    }
+}
+
+@NoSuspend
+fun drop(xs: inout List<Slow>) {
+    xs.clear()
+}
+
+@NoSuspend
+fun local(): Int {
+    let s = Slow(2)
+    return s.n
+}
+
+fun main() {
+    var xs = [Slow(1)]
+    drop(&xs)
+    print(local())
+}

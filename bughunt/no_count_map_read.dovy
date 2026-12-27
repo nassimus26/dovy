@@ -1,0 +1,14 @@
+// `@NoCount` (10.15): "Reading needs none". Reading through an index is
+// accepted for a list and refused for a map.
+class Node(pub let v: Int)
+
+@NoCount
+fun ofList(xs: List<Node>): Int = xs[0].v
+
+@NoCount
+fun ofMap(m: Map<Int, Node>): Int = m[1]?.v ?? 0
+
+fun main() {
+    print(ofList([Node(1)]))
+    print(ofMap([1: Node(2)]))
+}

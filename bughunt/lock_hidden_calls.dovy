@@ -1,0 +1,37 @@
+// The first proof of 11.6: no call that may park under an object lock.
+// Three hidden calls park while the lock of `Store` is held.
+class Slow(pub let n: Int) : Show, Closeable {
+    override fun show(): String {
+        sleep(1ms)
+        return "slow $n"
+    }
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+lazy let LIMIT: Int = load()
+
+fun load(): Int {
+    sleep(1ms)
+    return 3
+}
+
+shared class Store(var n: Int = 0) {
+    pub fun byText(): String = "${Slow(n)}"
+    pub fun byLazy(): Int {
+        n += LIMIT
+        return n
+    }
+    pub fun byClose(): Int {
+        let s = Slow(n)
+        return s.n
+    }
+}
+
+fun main() {
+    let s = Store()
+    print(s.byText())
+    print(s.byLazy())
+    print(s.byClose())
+}
