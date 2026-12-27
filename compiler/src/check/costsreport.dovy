@@ -120,7 +120,7 @@ internal fun costsReport(ck: Checker, name: String, deep: Bool): List<CostPart> 
             report.expand(h, [h], &out)
         }
         report.done = Set()
-        parts.add(CostPart(ck.cx.source(h).file, pass.nameOf(h), pass.lineIn(h, pass.nameStart(h)), "${out.join("\n")}\n"))
+        parts.add(CostPart(ck.cx.source(h).file, pass.nameOf(h), pass.lineNamed(h), "${out.join("\n")}\n"))
     }
     return parts
 }
@@ -172,7 +172,7 @@ class CostReport(internal c: CostPass) {
     // Each line of `f` with what it costs, in the order of the text.
     internal fun lines(f: Int): List<String> {
         let src = c.cx.source(f)
-        var out = ["${c.nameOf(f)} (\u{1}${src.file}\u{1}:${c.lineIn(f, c.nameStart(f))})"]
+        var out = ["${c.nameOf(f)} (\u{1}${src.file}\u{1}:${c.lineNamed(f)})"]
         var at: Map<Int, List<String>> = [:]
         for i in items[f] ?? [] {
             var l = at[i.line] ?? []
@@ -193,7 +193,7 @@ class CostReport(internal c: CostPass) {
             out.add("  no cost")
             return out
         }
-        let texts = c.textAt(f).split("\n")
+        let texts = c.cx.linesOf(f)
         var number = 0
         var width = 0
         var shown: Map<Int, String> = [:]

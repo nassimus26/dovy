@@ -87,9 +87,9 @@ pub fn asked() -> bool {
     REPORT.lock().unwrap().0.is_some()
 }
 
-pub(crate) fn make(hir: &Hir, files: &Files) {
+pub(crate) fn make(hir: &Hir, files: &Files, traits: &[Span]) {
     let Some(asked) = REPORT.lock().unwrap().0.clone() else { return };
-    let parts = report(hir, files, &asked);
+    let parts = report(hir, files, traits, &asked);
     REPORT.lock().unwrap().1 = Some(parts);
 }
 
@@ -129,7 +129,7 @@ struct Item {
     calls: Vec<FuncId>,
 }
 
-fn report(hir: &Hir, files: &Files, asked: &Asked) -> Vec<Part> {
+fn report(hir: &Hir, files: &Files, traits: &[Span], asked: &Asked) -> Vec<Part> {
     let mut hits: Vec<FuncId> = Vec::new();
     for (i, def) in hir.funcs.iter().enumerate() {
         let f = FuncId(i as u32);
@@ -146,7 +146,7 @@ fn report(hir: &Hir, files: &Files, asked: &Asked) -> Vec<Part> {
         hits.retain(exact);
     }
     let costs = Costs::new(hir, files, &hits);
-    let mut r = Report { c: costs, items: HashMap::new(), costly: HashSet::new() };
+    let mut r = Report { c: costs, traits, items: HashMap::new(), costly: HashSet::new() };
     r.solve();
     let mut parts = Vec::new();
     for f in hits {
@@ -176,6 +176,8 @@ fn of_prelude(hir: &Hir, f: FuncId) -> bool {
 
 struct Report<'a> {
     c: Costs<'a>,
+    /// Where the name of each trait is.
+    traits: &'a [Span],
     /// What each function reached costs, by itself.
     items: HashMap<FuncId, Vec<Item>>,
     /// Those that cost something, by themselves or through a call.
@@ -207,6 +209,21 @@ impl Report<'_> {
         }
     }
 
+    /// Where `f` is said to be: a type that an annotation made, whose code
+    /// is not in the text of the file, is where its trait is.
+    fn place(&self, f: FuncId) -> Span {
+        let (hir, files) = (self.c.hir, self.c.files);
+        let def = &hir.funcs[f.0 as usize];
+        let (FuncKind::Method { adt, .. } | FuncKind::Static { adt } | FuncKind::Ctor { adt }) = def.kind else {
+            return def.span;
+        };
+        if files.written(def.span) {
+            return def.span;
+        }
+        let of = hir.adts[adt.0 as usize].impls.iter().map(|i| self.traits[i.trait_ref.trait_.0 as usize]);
+        of.into_iter().find(|t| t.file == def.span.file && files.written(*t)).unwrap_or(def.span)
+    }
+
     fn name(&self, f: FuncId) -> &str {
         &self.c.hir.funcs[f.0 as usize].name
     }
@@ -222,7 +239,7 @@ impl Report<'_> {
 
     fn function(&self, f: FuncId, out: &mut String) {
         let def = &self.c.hir.funcs[f.0 as usize];
-        *out += &format!("{} (\u{1}{}\u{1}:{})\n", def.name, def.span.file, self.c.files.line(def.span));
+        *out += &format!("{} (\u{1}{}\u{1}:{})\n", def.name, def.span.file, self.c.files.line(self.place(f)));
         // Each line with what it costs, in the order of the text.
         let mut lines: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for i in &self.items[&f] {
@@ -341,7 +358,8 @@ impl Report<'_> {
             loops: Vec::new(),
             items: Vec::new(),
             made: BTreeSet::new(),
-            written: body.expr(root).span.file != file,
+            place: self.place(f),
+            written: body.expr(root).span.file != file || self.place(f) != hir.funcs[f.0 as usize].span,
             early: false,
         };
         out.walk(root);
@@ -470,6 +488,8 @@ struct Collect<'a> {
     items: Vec<Item>,
     /// The literals already counted, by the local each is made in.
     made: BTreeSet<LocalId>,
+    /// Where the function is said to be.
+    place: Span,
     /// Whether the compiler wrote the function, for a type.
     written: bool,
     /// Whether this runs only where a `?` ends the function.
@@ -486,9 +506,8 @@ impl Collect<'_> {
     }
 
     fn item(&mut self, span: Span, kind: usize, always: bool, text: String, calls: Vec<FuncId>) {
-        let def = self.hir.funcs[self.f.0 as usize].span;
         // What the compiler wrote for a type costs where the type is.
-        let span = if self.written { def } else { span };
+        let span = if self.written { self.place } else { span };
         // What an annotation or a default brings is not in the text here.
         if span.file != self.file {
             return;
