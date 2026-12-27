@@ -986,8 +986,196 @@ test "alter table add column: constraints, serial and generated columns, and wha
     assert q(s, "select * from mv order by name") == ["lead", "won"]
     assert code(s, "alter table nowhere add column a int") == "42P01"
     assert code(s, "alter table mv add column a int") == "42809"
-    assert code(s, "alter table deals drop column stage") == "0A000"
-    assert code(s, "alter table deals alter column amount type text") == "0A000"
+    db.close()
+}
+
+test "writes through a view reach its table" {
+    let db = open("viewwrite")
+    let s = Session(db)
+    ok(s, "create table staff (id int primary key, name text not null, team text default 'none', pay int check (pay > 0), secret text)")
+    ok(s, "insert into staff values (1, 'Ada', 'db', 10, 's'), (2, 'Bo', 'ui', 20, 't')")
+    ok(s, "create view dbs as select id, name as who, team, pay, pay * 2 as twice from staff m where m.team = 'db'")
+    assert q(s, "insert into dbs (id, who, team, pay) values (3, 'Cy', 'db', 30) returning *") == ["3|Cy|db|30|60"]
+    assert q(s, "select id, name, secret from staff where id = 3") == ["3|Cy|null"]
+    // Only what the view shows is changed or deleted.
+    assert q(s, "update dbs set pay = pay + 1 returning id, twice") == ["1|22", "3|62"]
+    assert q(s, "update dbs set who = 'x' where id = 2 returning id") == []
+    ok(s, "delete from dbs where id = 2")
+    ok(s, "delete from dbs where twice = 62")
+    assert q(s, "select id, pay from staff order by id") == ["1|11", "2|20"]
+    // The table's own constraints hold.
+    assert code(s, "insert into dbs (id, who) values (1, 'again')") == "23505"
+    assert code(s, "insert into dbs (id, pay) values (9, 1)") == "23502"
+    assert code(s, "update dbs set pay = 0") == "23514"
+    ok(s, "insert into dbs (id, who) values (1, 'again') on conflict (id) do nothing")
+    assert code(s, "insert into dbs (id, who) values (1, 'z') on conflict (id) do update set who = excluded.who") == "0A000"
+    ok(s, "create view plain as select id, name as who from staff")
+    ok(s, "insert into plain values (1, 'Eve') on conflict (id) do update set who = excluded.who where plain.who <> excluded.who")
+    assert q(s, "select name, team from staff where id = 1") == ["Eve|db"]
+    // Without `with check option` a row may leave the view.
+    ok(s, "insert into plain values (5, 'Flo')")
+    assert q(s, "select team from staff where id = 5") == ["none"]
+    ok(s, "update dbs set team = 'ops' where id = 1")
+    assert q(s, "select count(*) from dbs") == ["0"]
+    // What is not a column of the table cannot be written.
+    assert code(s, "update dbs set twice = 1") == "0A000"
+    assert code(s, "insert into dbs values (7, 'G', 'db', 1, 2)") == "0A000"
+    assert code(s, "update dbs set name = 'x'") == "42703"
+    assert code(s, "update dbs set who = 'x' where secret = 's'") == "42703"
+    assert code(s, "delete from dbs where secret = 's'") == "42703"
+    assert code(s, "update dbs set who = 'x' returning secret") == "42703"
+    db.close()
+}
+
+test "views that cannot be written, and with check option" {
+    let db = open("viewcheck")
+    let s = Session(db)
+    ok(s, "create table n (id int, v int)")
+    ok(s, "insert into n values (1, 1), (2, 2)")
+    ok(s, "create view grouped as select v, count(*) as c from n group by v")
+    ok(s, "create view one as select id from n order by id limit 1")
+    ok(s, "create view uniq as select distinct v from n")
+    ok(s, "create view pair as select a.id from n a join n b on a.id = b.id")
+    ok(s, "create view total as select sum(v) as t from n")
+    for view in ["grouped", "one", "uniq", "pair", "total"] {
+        assert code(s, "delete from $view") == "55000"
+    }
+    assert code(s, "create view bad as select distinct v from n with check option") == "0A000"
+    assert code(s, "select * from bad") == "42P01"
+    ok(s, "create materialized view mat as select * from n")
+    ok(s, "create view overmat as select * from mat")
+    assert code(s, "delete from mat") == "42809"
+    assert code(s, "delete from overmat") == "42809"
+
+    ok(s, "create view low as select * from n where v > 0")
+    ok(s, "create view mid as select id, v as w from low where v < 100 with check option")
+    ok(s, "create view loc as select * from low where v < 100 with local check option")
+    ok(s, "insert into mid values (3, 3)")
+    assert code(s, "insert into mid values (4, 100)") == "44000"
+    // Cascaded: the filter of the view below holds too; local: it does not.
+    assert code(s, "insert into mid values (4, 0)") == "44000"
+    assert code(s, "update mid set w = w - 3 where id = 3") == "44000"
+    ok(s, "insert into loc values (4, 0)")
+    assert code(s, "insert into loc values (5, 100)") == "44000"
+    ok(s, "update mid set w = 50 where id = 3")
+    assert q(s, "select * from n order by id") == ["1|1", "2|2", "3|50", "4|0"]
+    // Through a view over the one with the option.
+    ok(s, "create view top as select w, id from mid")
+    assert code(s, "insert into top values (200, 9)") == "44000"
+    assert q(s, "insert into top values (7, 9) returning id, w") == ["9|7"]
+    assert q(s, "delete from top where w = 7 returning *") == ["7|9"]
+    // The parameters keep their places.
+    assert q(s, "update top set w = \$1 where id = \$2 returning w", [Datum.I(8), Datum.I(1)]) == ["8"]
+    db.close()
+}
+
+test "alter table drop column: the rows, indexes and constraints left" {
+    let db = open("dropcolumn")
+    let s = Session(db)
+    for storage in ["rows", "columns"] {
+        let t = "d_$storage"
+        ok(s, "create table $t (id int, a text, b int, c text) with (storage = $storage)")
+        ok(s, "insert into $t values (1, 'x', 10, 'one'), (2, 'y', 20, 'two')")
+        ok(s, "alter table $t add column late int default 5")
+        ok(s, "alter table $t drop column a")
+        assert q(s, "select * from $t order by id") == ["1|10|one|5", "2|20|two|5"]
+        assert code(s, "select a from $t") == "42703"
+        ok(s, "insert into $t values (3, 30, 'three', 6)")
+        ok(s, "update $t set c = 'TWO' where id = 2")
+        ok(s, "delete from $t where id = 1")
+        assert q(s, "select id, b, c, late from $t order by id") == ["2|20|TWO|5", "3|30|three|6"]
+        assert code(s, "alter table $t drop column a") == "42703"
+        ok(s, "alter table $t drop column if exists a")
+        // A column of the same name later is another one.
+        ok(s, "alter table $t add column a text")
+        assert q(s, "select a from $t where id = 2") == ["null"]
+        ok(s, "alter table $t drop column a, add column a int default 1")
+        assert q(s, "select a from $t where id = 2") == ["1"]
+    }
+    ok(s, "create table p (id int primary key, k text unique, n serial, qty int check (qty > 0), note text)")
+    ok(s, "create index p_note on p (note)")
+    ok(s, "create index p_qty on p (qty)")
+    ok(s, "insert into p (id, k, qty, note) values (1, 'a', 1, 'm'), (2, 'b', 2, 'm')")
+    ok(s, "alter table p drop column k")
+    // The keys and indexes on the other columns still hold.
+    assert code(s, "insert into p (id, qty) values (1, 1)") == "23505"
+    assert code(s, "insert into p (id, qty) values (3, 0)") == "23514"
+    assert q(s, "select id from p where note = 'm' order by id") == ["1", "2"]
+    assert q(s, "select id from p where qty = 2") == ["2"]
+    ok(s, "alter table p drop column qty, drop column n")
+    ok(s, "insert into p values (3, 'z')")
+    assert q(s, "select * from p order by id") == ["1|m", "2|m", "3|z"]
+    // Its index and its sequence went with it, so their names are free.
+    ok(s, "create index p_qty on p (id)")
+    ok(s, "create sequence p_n_seq")
+    db.close()
+}
+
+test "alter table drop column: what depends on it refuses, and a rollback leaves all as it was" {
+    let db = open("dropcolumn2")
+    let s = Session(db)
+    ok(s, "create table parent (id int primary key, code text unique, other int, twice int generated always as (other * 2) stored)")
+    ok(s, "create table child (id int, code text references parent (code))")
+    ok(s, "insert into parent (id, code, other) values (1, 'a', 4)")
+    ok(s, "insert into child values (1, 'a')")
+    ok(s, "create view v as select p.id, p.code from parent p")
+    assert code(s, "alter table parent drop column code") == "2BP01"
+    assert code(s, "alter table parent drop column id") == "2BP01"
+    assert code(s, "alter table parent drop column other") == "2BP01"
+    ok(s, "drop view v")
+    assert code(s, "alter table parent drop column code") == "2BP01"
+    assert code(s, "alter table parent drop column twice cascade") == "0A000"
+    ok(s, "alter table child drop column code")
+    ok(s, "begin")
+    ok(s, "alter table parent drop column code, drop column twice")
+    assert q(s, "select * from parent") == ["1|4"]
+    ok(s, "rollback")
+    assert q(s, "select * from parent") == ["1|a|4|8"]
+    assert code(s, "insert into parent (id, code) values (2, 'a')") == "23505"
+    ok(s, "alter table parent drop column twice, drop column other")
+    assert q(s, "select * from parent") == ["1|a"]
+    assert code(s, "alter table parent drop column id, drop column code") == "0A000"
+    ok(s, "create table h (id int, v text)")
+    ok(s, "alter table h set history = on")
+    assert code(s, "alter table h drop column v") == "0A000"
+    db.close()
+}
+
+test "alter table alter column type" {
+    let db = open("altertype")
+    let s = Session(db)
+    for storage in ["rows", "columns"] {
+        let t = "t_$storage"
+        ok(s, "create table $t (id int, n int, f float, w text) with (storage = $storage)")
+        ok(s, "insert into $t values (1, 9, 2.5, '7'), (2, 10, 3.5, '80'), (3, null, -1.4, null)")
+        ok(s, "alter table $t alter column n type text")
+        assert q(s, "select n from $t order by n") == ["10", "9", "null"]
+        // To an integer a float is rounded, half to even.
+        ok(s, "alter table $t alter f set data type integer")
+        assert q(s, "select f from $t order by id") == ["2", "4", "-1"]
+        assert code(s, "alter table $t alter column w type integer") == "42804"
+        ok(s, "alter table $t alter column w type integer using w::integer + 1")
+        assert q(s, "select sum(w) from $t") == ["89"]
+        assert q(s, "select id from $t where w > 8") == ["2"]
+        // One value that cannot be read leaves the table as it was.
+        ok(s, "insert into $t values (4, 'many', 1, 1)")
+        assert code(s, "alter table $t alter column n type integer using n::integer") == "22P02"
+        assert q(s, "select n from $t where id = 4") == ["many"]
+    }
+    ok(s, "create table u (id int primary key, v float unique, d int default 3, name text)")
+    ok(s, "create index u_d on u (d)")
+    ok(s, "insert into u values (1, 1.2, 5, 'a'), (2, 1.4, 6, 'b')")
+    assert code(s, "alter table u alter column v type integer") == "23505"
+    assert q(s, "select v from u order by id") == ["1.2", "1.4"]
+    ok(s, "alter table u alter column id type text, alter column d type text")
+    assert code(s, "insert into u values ('1', 9.0, 'q', 'c')") == "23505"
+    assert q(s, "select id from u where d = '6'") == ["2"]
+    ok(s, "insert into u (id, v) values ('x', 9.0)")
+    assert q(s, "select d from u where id = 'x'") == ["3"]
+    ok(s, "alter table u alter column d set default 'none'")
+    assert code(s, "alter table u alter column d type integer using 1") == "42804"
+    ok(s, "create view uv as select name from u")
+    assert code(s, "alter table u alter column name type integer using 1") == "0A000"
     db.close()
 }
 
@@ -1006,6 +1194,31 @@ test "a unique encrypted column stays unique when its constraints are written ag
     assert code(other, "insert into e values (3, 'a@x')") == "23505"
     ok(other, "insert into e values (4, 'd@x')")
     assert code(s, "insert into e values (5, 'd@x')") == "23505"
+    db.close()
+}
+
+test "an encrypted column keeps its values when another is dropped, also after a reopen" {
+    let dir = ".dovy-build/sql-test-dropsealed-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
+    let options = Options(encryption = Encryption([master], files = false))
+    if true {
+        let db = Database.open(dir, options).orFail("open")
+        let s = Session(db)
+        ok(s, "create table e (id int primary key, gone text, mail text encrypted deterministic unique, pin int encrypted)")
+        ok(s, "create index e_mail on e (mail)")
+        ok(s, "insert into e values (1, 'g', 'a@x', 11), (2, 'g', 'b@x', 22)")
+        ok(s, "alter table e drop column gone")
+        ok(s, "alter table e alter column pin type text")
+        assert q(s, "select id from e where mail = 'b@x'") == ["2"]
+        db.close()
+    }
+    let db = Database.open(dir, options).orFail("open")
+    let s = Session(db)
+    assert q(s, "select * from e order by id") == ["1|a@x|11", "2|b@x|22"]
+    assert code(s, "insert into e values (3, 'a@x', '1')") == "23505"
+    ok(s, "insert into e values (3, 'c@x', '1')")
+    assert q(s, "select id from e where mail = 'c@x'") == ["3"]
     db.close()
 }
 
