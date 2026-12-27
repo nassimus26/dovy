@@ -135,7 +135,7 @@
 <h1>34. Effects in function types</h1>
 <p class="hero-lead">An effect is something a call may do besides giving its result. Three matter enough to be proved absent: a call may <strong>park</strong> its fiber, <strong>allocate</strong> on Dovy's heap, or <strong>fail</strong>. <a href="11-concurrency.html#116-shared-class">11.6</a> gives a mark for each, written on a function: <code>@NoSuspend</code>, <code>@NoAlloc</code>, <code>@NoFail</code>. This chapter lets the same three marks be written on a function type, and states one rule for all of them.</p>
 </header>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun onSample(f: @NoSuspend @NoAlloc (f32) -&gt; f32) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun onSample(f: @NoSuspend @NoAlloc (f32) -&gt; f32) {
     ...
 }
 
@@ -147,11 +147,16 @@ onSample { log(it) }                   // error: this lambda may park</code></pr
 <tr><td>Readability</td><td>A mark reads the same on a function and on a type, before what it restricts. No effect variables, no rows, no set of effects to read in a signature</td></tr>
 <tr><td>Writability</td><td>Nothing is written on lambdas or on the functions they call. A mark is needed only where a function value is stored or handed to code that must not have the effect</td></tr>
 <tr><td>Understandability</td><td>Whether a mark is accepted depends on the function, what it calls and the types it names, never on which lambdas happen to exist elsewhere in the program</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Principle</th><th>What it decides here</th></tr>
 <tr><td>Safety</td><td>A marked function or value cannot have the effect. Where the compiler cannot see, the answer is no</td></tr>
 <tr><td>Performance</td><td>Marks are erased: a marked function value has the layout and the call of a plain one</td></tr>
 <tr><td>Consistency</td><td>The annotations of 11.6, in the place where <code>@Convention(C)</code> already stands, with the conversions <code>shared</code> already has</td></tr>
 <tr><td>Verifiability</td><td>An error names the path to the effect, and <code>dovy check --effects</code> prints what was inferred</td></tr>
 </table></div>
+</details>
 <h2 id="341-the-rule">34.1 The rule</h2>
 <div class="note"><p><strong>A marked body may call only what is proved free of the effect.</strong> Its own operations are looked at directly. A call counts as follows:</p>
 </div>
@@ -164,23 +169,24 @@ onSample { log(it) }                   // error: this lambda may park</code></pr
 <tr><td>Any other function value: a parameter, a field, an element, a result, a <code>var</code></td><td>Never: its type does not say so</td></tr>
 <tr><td>Code the build cannot see</td><td>Its summary says so (<a href="11-concurrency.html#116-shared-class">11.6</a>)</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <p>A call of something marked counts for nothing, even when that function breaks its own mark: the error is given once, where the mark is.</p>
-<p>The rule is the same for the three effects. What an operation does by itself is the list of 11.6 for each: <code>sleep</code>, <code>await</code>, a wait and a block that starts a task park; a new string, instance, closure or a growing collection allocates; <code>fail</code>, <code>require</code> and a check that is not proved away fails.</p>
+<p>The rule is the same for the three effects.</p>
+<p>What an operation does by itself is the list of 11.6 for each: <code>sleep</code>, <code>await</code>, a wait and a block that starts a task park; a new string, instance, closure or a growing collection allocates; <code>fail</code>, <code>require</code> and a check that is not proved away fails.</p>
+</details>
 <h2 id="342-marks-on-function-types">34.2 Marks on function types</h2>
 <ul>
 <li><strong>Where.</strong> One or more marks stand before a function type, in any order, and before <code>shared</code>: <code>@NoSuspend shared (Event) -&gt; Unit</code>.<details class="more"><summary>Read more</summary>
 <p>A mark restricts the arrow it stands before: in <code>(@NoFail (Int) -&gt; Int) -&gt; Int</code>, only the parameter is restricted. Other annotations than the three marks and <code>@Convention(C)</code> are refused there, and so is the same mark twice.</p>
 </details></li>
 <li><strong>Part of the type.</strong> <code>@NoFail (Int) -&gt; Int</code> and <code>(Int) -&gt; Int</code> are two types. As type arguments they are different, like any two types: a <code>List&lt;@NoFail (Int) -&gt; Int&gt;</code> is not a <code>List&lt;(Int) -&gt; Int&gt;</code>.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
 <li><strong>A mark can be dropped.</strong> A value whose type has more marks is accepted where fewer are asked for, as a <code>shared</code> function is accepted where a plain one is.</li>
 <li><strong>A mark is gained in one way</strong>: a lambda, or the name of a function, written where a marked type is expected. It is then held to the mark as a marked function is.<details class="more"><summary>Read more</summary>
 <p>A plain function value never becomes marked, even when every function it could be is free of the effect; the program gives the marked type to the variable, field or parameter it comes from.</p>
 </details></li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">class Player(pub let mix: @NoAlloc @NoSuspend (f32) -&gt; f32)
+<details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">class Player(pub let mix: @NoAlloc @NoSuspend (f32) -&gt; f32)
 
 let gain: @NoAlloc (f32) -&gt; f32 = { it * 0.5 }   // proved here
 let plain: (f32) -&gt; f32 = gain                   // the mark is dropped
@@ -193,7 +199,7 @@ let back: @NoAlloc (f32) -&gt; f32 = plain          // error: expected `@NoAlloc
 </details>
 <h2 id="343-a-function-that-takes-a-function">34.3 A function that takes a function</h2>
 <p>A function without a mark needs nothing. Its summary says which of its parameters it may call, itself or by handing them on, and each call answers for the function value it gives:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">fun twice(f: () -&gt; Unit) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun twice(f: () -&gt; Unit) {
     f()
     f()
 }
@@ -206,18 +212,20 @@ fun tick(): Int {
 }</code></pre></div>
 <p>So <code>map</code>, <code>filter</code>, <code>forEach</code> and the rest of the library serve marked and unmarked code alike, with one declaration and no annotation. This is what other languages write with effect variables; here it is inferred.</p>
 <p>A function <strong>with</strong> a mark makes a promise to every caller, whatever they give it. So a parameter it calls must have the mark in its type:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@NoSuspend
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">@NoSuspend
 fun twiceQuick(f: () -&gt; Unit) {   // error: `twiceQuick` is `@NoSuspend`, but may park:
     f()                           //   twiceQuick → a call through `f`, whose type is not `@NoSuspend`
     f()
 }</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>A lambda that is only stored does nothing by being stored. Calling it later, through the field or the list it went to, is a call of a function value, and the type found there decides.</li>
 <li>A parameter's default value is a function value the call gives, like a written one.</li>
 </ul>
+</details>
 <h2 id="344-traits-and-open-methods">34.4 Traits and <code>open</code> methods</h2>
 <p>A mark on a trait's method, or on an <code>open</code> method, is a duty of every implementation and override: each is held to it as if it carried the mark itself, and the error names both. A call through the trait or the parent then relies on the declaration alone, so an implementation added later cannot break a caller.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">trait Sink {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">trait Sink {
     @NoSuspend
     fun put(x: Int)
 }
@@ -237,12 +245,12 @@ class Remote : Sink {
 </ul>
 <h2 id="346-the-listing">34.6 The listing</h2>
 <p><code>dovy check --effects NAME</code> prints, for each function called <code>NAME</code>, the three effects, the locks of 11.6, and the parameters it may call. <code>dovy check --effects</code> with no name prints one line for each function of the project that has a mark or takes a function, constructors aside.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy check --effects twice
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy check --effects twice
 twice
   parks as `f` does
   allocates as `f` does
   fails as `f` does</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy check --effects
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy check --effects
 twice: parks as `f` does
 quick: @NoSuspend, never parks</code></pre></div>
 <p>An effect is <code>never</code>, <code>may</code> with the path, or <code>as</code> the parameters it depends on.</p>
@@ -269,8 +277,8 @@ quick: @NoSuspend, never parks</code></pre></div>
 <h2 id="349-what-is-built">34.9 What is built</h2>
 <div class="table"><table>
 <tr><th>Piece</th><th>Rust compiler</th><th>Compiler written in Dovy</th></tr>
-<tr><td><code>@NoSuspend</code> by the rule of 34.1, on functions, trait methods and <code>open</code> methods</td><td>Built (<code>errors/function_effects.dovy</code>)</td><td>Built, with the same messages</td></tr>
-<tr><td><code>@NoSuspend</code> in function types</td><td>Built (<code>run/function_effects.dovy</code>, <code>errors/function_effects_lambdas.dovy</code>, <code>errors/function_effect_types.dovy</code>)</td><td>The same</td></tr>
+<tr><td><code>@NoSuspend</code> by the rule of 34.1, on functions, trait methods and <code>open</code> methods</td><td>Built</td><td>Built, with the same messages</td></tr>
+<tr><td><code>@NoSuspend</code> in function types</td><td>Built</td><td>The same</td></tr>
 <tr><td><code>@NoAlloc</code> and <code>@NoFail</code> in function types</td><td>Not built: refused with a message. On functions they are checked as 11.6 says</td><td>The same</td></tr>
 <tr><td><code>dovy check --effects</code></td><td>Parking and locks by name, and parking for the whole project without a name. Allocation and failure are not listed</td><td>The same</td></tr>
 </table></div>

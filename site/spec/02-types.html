@@ -623,8 +623,6 @@ if x is String then print(x.upper())        // narrowed to String</code></pre></
 <li>Lambda parameter types are inferred from the expected function type.</li>
 <li>Function parameters are always annotated. A block body with no return type returns <code>Unit</code>.</li>
 <li>A return type may be omitted only on an expression-bodied function, property or <code>const</code> that is not <code>pub</code>. Every <code>pub</code> declaration spells out its types, so the API of a library is read from its signatures and never changes because a body changed. A recursive function always declares its return type.</li>
-</ul>
-<ul>
 <li>Inference is local to one function body.<details class="more"><summary>Read more</summary>
 <p>A change inside a block-bodied function never changes how another function type-checks, which keeps errors near their cause and incremental builds fast.</p>
 <p>The one exception is visible at the declaration: the inferred type of a non-<code>pub</code> expression-bodied function is its signature.</p>

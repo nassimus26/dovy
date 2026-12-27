@@ -236,6 +236,7 @@
 <li><strong>A summary is a query</strong>, with early cut-off: a body edit that leaves it unchanged re-checks nothing else.</li>
 <li><strong>At a package boundary</strong> the summary is computed into the package's metadata, never written by hand. A change of one in a <code>pub</code> function is reported when two versions are compared (<a href="33-costs-states-compatibility.html#335-compatibility-checked-by-the-compiler">33.5</a>). An author who promises it writes the mark, which is part of the signature.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Summary</th><th>Used by</th></tr>
 <tr><td>May park, and which parameters it may call</td><td>Object locks (<a href="11-concurrency.html#116-shared-class">11.6</a>), <code>@NoSuspend</code> (<a href="34-effects.html">34</a>), stages of a distributed pipeline that may run again (<a href="29-distributed-execution.html">29.10</a>)</td></tr>
@@ -246,6 +247,7 @@
 <tr><td>Whether a constraint's <code>isValid</code> is pure</td><td>Constraints checked at compile time (<a href="24-conveniences.html">24.1</a>)</td></tr>
 <tr><td>Ambient values it reads</td><td>Views (<a href="30-user-interfaces.html">30.2</a>)</td></tr>
 </table></div>
+</details>
 <h2 id="214-middle-end">21.4 Middle end</h2>
 <p>In the middle of the compiler, each reference has a known owner. This is where most of the reference counting is removed (<a href="10-memory.html">chapter 10</a>).</p>
 <details class="deep"><summary>Read more</summary>
