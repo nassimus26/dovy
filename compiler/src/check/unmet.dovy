@@ -18,7 +18,7 @@ internal value HeldArg(internal place: Int, internal local: Int, internal ty: Ty
 // of the constraints of 24.1.
 fun must(cond: TypeCond): String {
     let other = "must meet `${cond.text}`"
-    if cond.bounds != null or cond.set.spans.count != 1 {
+    if cond.bounds != null or not cond.opaque.isEmpty or cond.set.spans.count != 1 {
         return other
     }
     let what = match cond.subject {
@@ -102,6 +102,7 @@ extend BodyCk {
             return null
         }
         var whole = -1
+        var runs = false
         var notes: List<Stmt> = []
         for h in held {
             let c = program.paramConds[ctor * 4096 + h.place] ?? -1
@@ -112,6 +113,7 @@ extend BodyCk {
                 return null
             }
             let cond = program.conds[c]
+            runs = runs or not cond.opaque.isEmpty
             let test = self.testOf(h.local, h.ty, cond, start, end)
             if whole >= 0 {
                 let both = alloc(E_LOGIC, BOOL, start, end)
@@ -141,8 +143,9 @@ extend BodyCk {
         let told = self.plainCall(collects, [], BOOL, start, end)
         let both = alloc(E_LOGIC, BOOL, start, end)
         both.c = 0
-        both.a = broken
-        both.b = told
+        // A predicate runs only where a decoder is told.
+        both.a = if runs then told else broken
+        both.b = if runs then broken else told
         let bothId = body.exprs.count - 1
         let notedAll = alloc(E_BLOCK, UNIT, start, end)
         notedAll.stmts = notes
@@ -196,6 +199,25 @@ extend BodyCk {
             }
         }
         return -1
+    }
+
+    // `test`, run only where a decoder is told when it calls a predicate,
+    // whose work is not a fixed number of comparisons (32.8).
+    internal fun toldOnly(test: Int, cond: TypeCond, start: Int, end: Int): Int {
+        let collects = ck.validationFunc("__collects")
+        if cond.opaque.isEmpty or collects < 0 {
+            return test
+        }
+        let told = self.plainCall(collects, [], BOOL, start, end)
+        let alone = alloc(E_UNARY, BOOL, start, end)
+        alone.a = told
+        alone.b = U_NOT
+        let aloneId = body.exprs.count - 1
+        let either = alloc(E_LOGIC, BOOL, start, end)
+        either.c = 1
+        either.a = aloneId
+        either.b = test
+        return body.exprs.count - 1
     }
 
     // Whether a constructor asks a condition of one of its arguments.

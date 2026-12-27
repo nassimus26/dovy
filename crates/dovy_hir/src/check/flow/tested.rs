@@ -7,15 +7,16 @@
 //! a place that is 0 or 1. Its facts live and die as those of numbers do,
 //! and never join them: a condition of a type is proved as without them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use dovy_syntax::{TextRange, TextSize};
 
 use super::near::Near;
 use super::{BodyCk, Flow, Key, Linear, State, Test, inferred, is_temp, stated};
+use crate::check::opaque::is_opaque;
 use crate::check::prove::{BY_TYPE, Form, Ineq};
 use crate::tested::{Kind, Tested, Verdict};
-use crate::{Arm, Builtin, ExprId, ExprKind, Lit, LocalId, PatKind, Ty, UnOp};
+use crate::{Arm, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
 
 /// The tests of a body, as they are read.
 #[derive(Default)]
@@ -23,6 +24,10 @@ pub(super) struct Tests {
     /// Whether they are noted.
     pub wanted: bool,
     pub found: Vec<Tested>,
+    /// What each condition, and each pattern of an arm, was found to give
+    /// wherever it was read.
+    answers: HashMap<ExprId, Verdict>,
+    arms: HashMap<PatId, Verdict>,
     /// The text of the test being read: its parts that stand for all of
     /// it, as the two comparisons of `x in 1..9`, are not tests.
     whole: Option<TextRange>,
@@ -70,10 +75,25 @@ impl Tests {
         Tests { wanted, ..Tests::default() }
     }
 
+    /// The conditions with one answer, and the patterns that never match.
+    pub fn settled(&self) -> (Vec<(ExprId, bool)>, Vec<PatId>) {
+        let of = |(e, v): (&ExprId, &Verdict)| (*v != Verdict::Open).then_some((*e, *v == Verdict::Always));
+        let mut tests: Vec<(ExprId, bool)> = self.answers.iter().filter_map(of).collect();
+        tests.sort_unstable_by_key(|t| t.0.0);
+        let mut arms: Vec<PatId> = self.arms.iter().filter(|a| *a.1 == Verdict::Never).map(|a| *a.0).collect();
+        arms.sort_unstable_by_key(|p| p.0);
+        (tests, arms)
+    }
+
     /// Whether what `l` holds is of use here.
     pub fn follows(&self, l: LocalId) -> bool {
         self.near.as_ref().is_none_or(|n| n.has(l))
     }
+}
+
+/// `of` was found to give `v`: code read twice must give it both times.
+fn answered<T: Eq + std::hash::Hash>(all: &mut HashMap<T, Verdict>, of: T, v: Verdict) {
+    all.entry(of).and_modify(|was| *was = if *was == v { v } else { Verdict::Open }).or_insert(v);
 }
 
 impl Flow<'_, '_> {
@@ -101,6 +121,7 @@ impl Flow<'_, '_> {
         if std::mem::replace(&mut self.tests.needed, needed) {
             self.tests.needed = outer.0.is_some();
             self.tests.found.push(Tested::open(range));
+            answered(&mut self.tests.answers, e, Verdict::Open);
             return t;
         }
         let plain = matches!(self.ck.kind(e), ExprKind::Binary(..) | ExprKind::Call { .. });
@@ -111,7 +132,9 @@ impl Flow<'_, '_> {
         let holds = t.holds.as_ref().filter(|f| t.yes.agrees(&before, f));
         // Of a float that may be NaN, only what holds is concluded.
         let exact = !vague && (t.fails.is_some() || self.is_float_test(e));
-        match self.note(range, self.tests.kind, before, holds, exact) {
+        let verdict = self.note(range, self.tests.kind, before, holds, exact);
+        answered(&mut self.tests.answers, e, verdict);
+        match verdict {
             Verdict::Always => t.no.idle = true,
             Verdict::Never => t.yes.idle = true,
             Verdict::Open => {}
@@ -143,7 +166,8 @@ impl Flow<'_, '_> {
         };
         if later.iter().any(takes_all) {
             let range = self.ck.body.pat(p).span.range;
-            self.note(range, Kind::Arm, self.st.clone(), says, false);
+            let verdict = self.note(range, Kind::Arm, self.st.clone(), says, false);
+            answered(&mut self.tests.arms, p, verdict);
         }
     }
 
@@ -156,6 +180,12 @@ impl Flow<'_, '_> {
         // A comparison of constants is a switch: `if LEVEL > 2`.
         if let Some(f) = holds.filter(|f| !f.places().is_empty()) {
             let not = f.contrary();
+            if is_opaque(f) {
+                (verdict, facts) = self.said_before(f, &not, exact);
+                self.st = here;
+                self.tests.found.push(Tested { range, kind, verdict, facts, written });
+                return verdict;
+            }
             let (yes, no) = (self.st.facts.prove(f), self.st.facts.prove(&not));
             if yes.proved && no.proved {
                 // What is known contradicts itself: nothing comes here.
@@ -176,6 +206,16 @@ impl Flow<'_, '_> {
         self.st = here;
         self.tests.found.push(Tested { range, kind, verdict, facts, written });
         verdict
+    }
+
+    /// The same of a test `f` that calls a predicate (32.7), whose contrary
+    /// is `not`: known where the predicate said it of the same values.
+    fn said_before(&self, f: &Form, not: &Form, exact: bool) -> (Verdict, Vec<(String, u32)>) {
+        match (self.st.knows(f), self.st.knows(not)) {
+            (true, false) if exact => (Verdict::Always, self.said_of(f)),
+            (false, true) => (Verdict::Never, self.said_of(not)),
+            _ => (Verdict::Open, Vec::new()),
+        }
     }
 
     /// Whether `e` can be a number that names no local, such as `-1`, or
@@ -315,14 +355,19 @@ impl Flow<'_, '_> {
 
     /// Whether `f` is about null or a `Bool`, not about numbers.
     pub(super) fn is_yes_or_no(&self, f: &Form) -> bool {
-        f.places().iter().any(|&p| matches!(self.places[p].key, Key::Null(_) | Key::Flag(_)))
+        f.places().iter().any(|&p| self.says_yes_or_no(p))
+    }
+
+    /// The call of a predicate is a place that is not one of these.
+    fn says_yes_or_no(&self, p: usize) -> bool {
+        self.places.get(p).is_some_and(|p| matches!(p.key, Key::Null(_) | Key::Flag(_)))
     }
 
     /// Two conditions one of which decided, to be joined by `or`: both
     /// about numbers, with what else they say left out, or neither.
     pub(super) fn of_one_kind(&self, a: Option<Form>, b: Option<Form>) -> (Option<Form>, Option<Form>) {
         let (Some(a), Some(b)) = (a, b) else { return (None, None) };
-        let only = |f: &Form| f.places().iter().all(|&p| matches!(self.places[p].key, Key::Null(_) | Key::Flag(_)));
+        let only = |f: &Form| f.places().iter().all(|&p| self.says_yes_or_no(p));
         if only(&a) && only(&b) && !a.places().is_empty() && !b.places().is_empty() {
             return (Some(a), Some(b));
         }

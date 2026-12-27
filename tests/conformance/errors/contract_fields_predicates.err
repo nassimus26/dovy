@@ -1,0 +1,22 @@
+error: a clause calls a predicate on the function's parameters, and `s.cells` is not one
+  --> contract_fields_predicates.dovy:19:24
+   |
+19 |     requires isOrdered(s.cells)
+   |                        ^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, called on parameters, `result` and integers: `isOrdered(xs)` (32.7)
+error: `width` requires `isOrdered(xs) and s.lo <= s.hi`, which is not known here
+  --> contract_fields_predicates.dovy:26:16
+   |
+26 |         return width(xs, s)
+   |                ^^^^^^^^^^^^
+   |
+help: keep each argument in a `let`, and test `isOrdered(xs) and s.lo <= s.hi` on them before the call
+error: `width` requires `isOrdered(xs) and s.lo <= s.hi`, which is not known here
+  --> contract_fields_predicates.dovy:33:16
+   |
+33 |         return width(xs, s)
+   |                ^^^^^^^^^^^^
+   |
+help: keep each argument in a `let`, and test `isOrdered(xs) and s.lo <= s.hi` on them before the call
+error: could not compile `contract_fields_predicates`: 3 errors

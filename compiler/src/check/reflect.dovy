@@ -2834,7 +2834,7 @@ extend BodyCk {
         c.places = places
         c.tys = targs
         let made = body.exprs.count - 1
-        self.holdParts(made)
+        self.holdParts(made, isWritten = true)
         if stmts.isEmpty {
             return made
         }

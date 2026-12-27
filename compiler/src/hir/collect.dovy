@@ -329,6 +329,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // The members of each type that are not public, with how far they
     // are seen; and the names a class declared again over its superclass's.
     internal var memberVis: Map<Int, Map<String, Vis>> = [:]
+    // The clauses to read once every type has its fields, and whether each
+    // has.
+    internal var unreadClauses: List<UnreadClauses> = []
+    var fieldsKnown: Bool = false
     var replaced: List<String> = []
     // The members of the type being read that are marked `override`, with
     // where `override` is written.
@@ -1821,14 +1825,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // The compiler calls `main`, the functions of an annotation and
         // those with an annotation itself.
         let stated = (tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and not (kind == FuncKind.Free and name == "main") and not name.startsWith("@") and tree.child(decl, Kind.ANNOTATION) < 0
-        let contract = self.contractOf(file, tree, decl, stated, params, if known then ret else null)
         let id = addFunc(def)
         funcSpots[id] = Spot(file, tree, decl)
         if not program.namedFacts.isEmpty {
             self.noteFacts(id, file, tree, decl, factPlaces, factTags, retFacts)
         }
-        if not contract.isEmpty {
-            program.contracts[id] = contract
+        if tree.child(decl, Kind.CONTRACT) >= 0 {
+            unreadClauses.add(UnreadClauses(id, file, tree, decl, stated, if known then ret else null, selfAdt))
+            if fieldsKnown {
+                self.readClauses()
+            }
         }
         var pc = 0
         while pc + 1 < paramConds.count {
@@ -4419,6 +4425,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             extendBuiltin(e)
         }
         parentParts()
+        fieldsKnown = true
+        self.readClauses()
+        self.resolvePredicates()
         self.inheritContracts()
         resolveBounds()
         resolveDefaults()
@@ -4437,6 +4446,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.checkDyn()
         self.checkValueCycles()
         self.checkCloseable()
+        // Before the members made from text: types are written in it.
+        wellKnown()
         self.reflectable()
         self.generatedMembers()
         // Only a program that writes `dyn` somewhere, or reflects while it
@@ -4456,7 +4467,6 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.generateWraps()
         self.finishAnnotations()
         self.detectReflection()
-        wellKnown()
     }
 }
 

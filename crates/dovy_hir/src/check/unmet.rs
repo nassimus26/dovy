@@ -7,13 +7,15 @@
 //! `std/validation` gives what was noted.
 
 use super::enforce::function;
-use super::known::article;
 use super::*;
 use crate::conds::{Cond, LEAST, MOST, Subject};
 
 /// What a decoder says of a value that does not meet `cond`, in the words
 /// of the constraints of 24.1.
 fn must(cond: &Cond) -> String {
+    if !cond.opaque.is_empty() {
+        return format!("must meet `{}`", cond.text);
+    }
     let what = match cond.subject {
         Subject::It => "",
         Subject::Count => "count ",
@@ -75,6 +77,17 @@ impl BodyCk<'_> {
         Some(Stmt::Expr(self.alloc(ExprKind::If { cond: test, then, els: Some(els) }, Ty::Unit, range)))
     }
 
+    /// `test`, run only where a decoder is told when it calls a predicate,
+    /// whose work is not a fixed number of comparisons (32.8).
+    pub(super) fn told_only(&mut self, test: ExprId, cond: &Cond, range: TextRange) -> Option<ExprId> {
+        if cond.opaque.is_empty() {
+            return Some(test);
+        }
+        let told = self.plain_call(function(self.cx, "__collects")?, Vec::new(), Ty::Bool, range);
+        let alone = self.alloc(ExprKind::Unary(UnOp::Not, told), Ty::Bool, range);
+        Some(self.alloc(ExprKind::Logic(Logic::Or, alone, test), Ty::Bool, range))
+    }
+
     /// Whether a constructor asks a condition of one of its arguments.
     pub(super) fn asks_parts(&self, ctor: FuncId) -> bool {
         let n = self.cx.hir.funcs[ctor.0 as usize].params.len();
@@ -93,6 +106,7 @@ impl BodyCk<'_> {
     ) -> Option<Stmt> {
         let (collects, unmade) = (function(self.cx, "__collects")?, function(self.cx, "__unmade")?);
         let mut whole: Option<ExprId> = None;
+        let mut runs = false;
         let mut notes = Vec::new();
         for &(i, local, ty) in held {
             let Some(&c) = self.cx.hir.param_conds.get(&(ctor, i)) else { continue };
@@ -100,6 +114,7 @@ impl BodyCk<'_> {
                 return None;
             }
             let cond = self.cx.hir.conds[c as usize].clone();
+            runs |= !cond.opaque.is_empty();
             let name = self.cx.hir.funcs[ctor.0 as usize].params[i].name.clone();
             let test = self.test_of(local, ty, &cond, range);
             whole = Some(match whole {
@@ -116,18 +131,10 @@ impl BodyCk<'_> {
         notes.push(Stmt::Expr(self.plain_call(unmade, vec![name], Ty::Unit, range)));
         let broken = self.alloc(ExprKind::Unary(UnOp::Not, whole), Ty::Bool, range);
         let told = self.plain_call(collects, Vec::new(), Ty::Bool, range);
-        let cond = self.alloc(ExprKind::Logic(Logic::And, broken, told), Ty::Bool, range);
+        // A predicate runs only where a decoder is told.
+        let (first, then) = if runs { (told, broken) } else { (broken, told) };
+        let cond = self.alloc(ExprKind::Logic(Logic::And, first, then), Ty::Bool, range);
         let then = self.alloc(ExprKind::Block { stmts: notes, tail: None }, Ty::Unit, range);
         Some(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)))
-    }
-
-    /// What a check that `value` meets `cond` says when it fails.
-    pub(super) fn unmet_text(cond: &Cond) -> String {
-        let what = match cond.subject {
-            Subject::It | Subject::Float => "it",
-            Subject::Count => "its count",
-            Subject::Bytes => "its byteCount",
-        };
-        format!("this is not {} `{}`, which meets `{}`: {what} is ", article(&cond.name), cond.name, cond.text)
     }
 }

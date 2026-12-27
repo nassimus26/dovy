@@ -215,6 +215,10 @@ pub class Body {
     // The reads and writes of a list, `xs[i]`, whose index is proved to be
     // in range (32.10): they are made without a check.
     pub var proved: Set<Int> = Set<Int>()
+    // The tests with the one answer they can give, 1 or 0, and the patterns
+    // that never match, which are not in the program made (32.10).
+    pub var settled: Map<Int, Int> = [:]
+    pub var neverTaken: Set<Int> = Set<Int>()
     // The named facts (13.6) of the variables that have any, for the
     // language server.
     pub var facts: Map<Int, Tags> = [:]

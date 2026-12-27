@@ -87,8 +87,9 @@ machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
 Named facts (13.6: `fact`, `T[f]`, `@Gives`) are in `named.rs` and `check/named.rs` of
 `dovy_hir`, `hir/named.dovy` and `check/named.dovy` of the other compiler: a tree `Tags`
-beside each type, found when asked for, checked once the body is whole. Left:
-`dovy audit`.
+beside each type, found when asked for, checked once the body is whole. Nothing
+is left of the rules of 13.6 (`target.gives`, `@WhenMissing` and `dovy audit` included); `dovy audit`
+does not look at vulnerabilities, `unsafe` or foreign code yet.
 What chapter 32 holds to: no contract is trusted in release builds, a value of a
 type with a condition meets it at every moment (changes in place proved
 or refused), the compiler adds no pass over a collection, function
@@ -105,7 +106,9 @@ kind of fact reaches it with no more work. `check/flow/near.rs` and
 `check/near.dovy` choose the names worth following when a body has nothing else
 to prove; a new source of facts about a name says so there too. The quick fix, the
 clean-up of a whole file and `dovy fix` remove such tests (`lsp/known.rs` of
-`dovy_cli`, `lsp_known.dovy`).
+`dovy_cli`, `lsp_known.dovy`). A test the lint finds is in no build, dev builds
+included (32.10): `Body.settled` and `Body.never_taken`, read by
+`lower/settled.rs` of `dovy_mir` and `lower/settled.dovy`.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`
@@ -136,8 +139,12 @@ prelude's own classes and of the generic classes of `std` are not reported on.
 A real wait under a lock is marked `@ParksLocked`; closing a socket is
 `__fsNow`, which never counts as waiting. A trait's method called on a type
 parameter is left to that proof too (`Pass::bound`, `LockPass.bound`): the
-checked program would count every type's method. Left: lock-order edges through these
-calls, what a lambda holds, `close()` for `@NoFail`.
+checked program would count every type's method. The checked program's
+lock-order graph is handed to the lowered one (`Hir.locks`, `LocksFound`), and
+`lockorder.rs` / `lockorder.dovy` add the edges of these calls and report the
+cycles that need one. A failing `close()` on release never fails the function, so
+`@NoFail` rightly ignores it. Left: what a lambda holds. Taking every lambda of
+the same type refused 49 correct programs of `run/`; it has to follow the value.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 
@@ -175,7 +182,9 @@ document again for the other violations. Not built: forms (`ui/core/src/form.dov
 hold a value that may be wrong. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
-32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
+32.16 lists what is left of 32.6. A clause names fields too (`Named.path`,
+`ClauseName.path`): `check/flow/parts.rs` and `check/parts.dovy` hold what is known of the
+fields of a value an expression gave. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
 A float is known by its *rank*, its bits as a signed ordinal, and is two places, one for
 `<` and `<=` and the next for `>` and `>=` (32.9, rule 11; `check/flow/measured.rs`,
@@ -5807,3 +5816,32 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   `whole_projects`, which copies a project with a `../dovy/...` path
   dependency (tutorial 14's `hotel`) next to a `dovy` link in its temp dir
   as tutorials.rs does (no link in the repo).
+
+### Opaque conditions (32.7), 27 Dec 2026
+
+- Built in both compilers: `check/opaque.rs`, and `hir/opaque.dovy` with
+  `check/opaque.dovy`. Programs: `opaque_*` in `run` and `errors`. To compare
+  the two compilers on them, build `dovyc` and run `check` and `check --facts`
+  with both; `DOVY_LOWER_ONLY=opaque_` limits `selfhost_lower`.
+- Left: `xs is Sorted` inside a clause, a predicate on an `inout` parameter,
+  and the arm `Sorted ->`.
+
+### Two rare failures of the test machines, 27 Dec 2026
+
+- `db/replicate-stream`, "Invalid transaction state transition": `packages/kafka`
+  made each transactional call of librdkafka in 1 ms steps. When the first step
+  of a resumed commit ran out of time, librdkafka forgot the commit, took its
+  answer for an abort and stopped. Seen in a C program with librdkafka 2.0.2 on
+  one busy core; the code is the same up to 2.10. Each call is now made once,
+  with all its time. To confirm: repeat `dovy test -p dovydb_replicate_stream`
+  on Linux.
+- `the_dovy_compiler_checks_incrementally_as_from_scratch`, a memory fault with
+  no message, once, on x86-64: the flight recorder's look at the stack
+  (`crates/dovy_runtime/src/walk.rs`) read outside it when the frame register
+  held -16 or -8, which code without frame pointers may leave there. It could
+  stop any program that computes for a while. Tested by `walk.rs` of `dovy_cli`.
+  The fault of that run left no address, so that it was this one is likely, not
+  proved: if it comes back, look at the address first. Ruled out by reading: the
+  incremental check (one fiber, no task, no `unsafe`), the change from plain to
+  atomic counts, the stacks given back, the allocator while allocations are
+  sampled.

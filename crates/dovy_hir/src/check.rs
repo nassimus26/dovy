@@ -17,6 +17,7 @@ pub(crate) mod known;
 mod lanes;
 mod late;
 mod named;
+pub(crate) mod opaque;
 mod pattern;
 pub(crate) mod prove;
 mod reflect;
@@ -643,8 +644,10 @@ struct BodyCk<'a> {
     /// The `?`s that may end the function, which has an `ensures`.
     tries: std::collections::HashSet<ExprId>,
     /// What the checks of an `ensures` read of an `inout` parameter on
-    /// entry: its index, whether it is its count, and the temporary.
-    olds: Vec<(usize, bool, LocalId)>,
+    /// entry: its name, and the temporary.
+    olds: Vec<(crate::contracts::Named, LocalId)>,
+    /// The expressions given another number, in order: from, to.
+    moves: Vec<(ExprId, ExprId)>,
     /// The calls whose clauses are checked, by the function and where.
     pledged: std::collections::HashSet<(FuncId, TextRange)>,
     /// The statement of a block being checked, when it is an expression:
@@ -848,6 +851,7 @@ impl<'a> BodyCk<'a> {
             gives: std::collections::HashSet::new(),
             tries: std::collections::HashSet::new(),
             olds: Vec::new(),
+            moves: Vec::new(),
             pledged: std::collections::HashSet::new(),
             met: Vec::new(),
             teaches: None,
@@ -5850,7 +5854,7 @@ impl<'a> BodyCk<'a> {
                 self.expr(&node, Expect::Ty(t))
             };
             if self.ty(made) == t {
-                self.hold(made, c);
+                self.hold_written(made, c);
             }
             return made;
         }
@@ -6201,6 +6205,17 @@ impl<'a> BodyCk<'a> {
                             known::article(&cname)
                         ),
                         format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
+                    );
+                    return self.error_expr(range);
+                }
+                if let Some(c) = self.clauses(f, false).into_iter().find(|c| !c.calls.is_empty()) {
+                    self.error_help(
+                        range,
+                        format!(
+                            "`{name}` requires `{}`, which only the program tests, so `{name}` is not used as a value",
+                            c.text
+                        ),
+                        format!("call it in a lambda, where the test is known: `{{ ... -> {name}(...) }}`"),
                     );
                     return self.error_expr(range);
                 }

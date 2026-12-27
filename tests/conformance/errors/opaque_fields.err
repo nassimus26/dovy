@@ -1,0 +1,57 @@
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> opaque_fields.dovy:18:27
+   |
+18 |     pub let own: Sorted = [1]
+   |                           ^^^
+   |
+help: test it: `Sorted(...)` runs the test, and fails where it is not one
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> opaque_fields.dovy:27:14
+   |
+27 |     u.rows = xs
+   |              ^^
+   |
+help: test it: `if xs is Sorted { ... }`, or `Sorted(xs)`, which fails where it is not one
+error: `add` could leave in `u.rows` what is not a `Sorted`
+  --> opaque_fields.dovy:29:5
+   |
+29 |     u.rows.add(1)
+   |     ^^^^^^^^^^^^^
+   |
+help: a `Sorted` meets `isOrdered(it)`: change a copy and assign it back
+error: `add` could leave in `s.rows` what is not a `Sorted`
+  --> opaque_fields.dovy:30:5
+   |
+30 |     s.rows.add(1)
+   |     ^^^^^^^^^^^^^
+   |
+help: a `Sorted` meets `isOrdered(it)`: change a copy and assign it back
+error: this is not known to be a `Paired`, which meets `isEven(it)`
+  --> opaque_fields.dovy:32:34
+   |
+32 |     return first(u.rows) + pairs(t.rows)
+   |                                  ^^^^^^
+   |
+help: test it: `Paired(...)` runs the test, and fails where it is not one
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> opaque_fields.dovy:37:19
+   |
+37 |     let t = Table(raw, "a")
+   |                   ^^^
+   |
+help: test it: `if raw is Sorted { ... }`, or `Sorted(raw)`, which fails where it is not one
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> opaque_fields.dovy:38:28
+   |
+38 |     print(changed(t, Store([1]), raw))
+   |                            ^^^
+   |
+help: test it: `Sorted(...)` runs the test, and fails where it is not one
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> opaque_fields.dovy:39:31
+   |
+39 |     print(first(t.copy(rows = [3, 1]).rows))
+   |                               ^^^^^^
+   |
+help: test it: `Sorted(...)` runs the test, and fails where it is not one
+error: could not compile `opaque_fields`: 8 errors

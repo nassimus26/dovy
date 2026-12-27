@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The tests whose answer the facts already give (chapter 32.10): only the
+// code of that answer is made. What such a test computes is left out too
+// where computing it does nothing else; a call is still made. As
+// crates/dovy_mir/src/lower/settled.rs of the compiler written in Rust.
+
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_LIFT, E_NON_NULL, E_IS_NULL, L_INT, L_FLOAT, S_LET, U_NEG, U_NOT, BI_BYTE_COUNT, B_EQ}
+import types.{Type, TypeKind, STR}
+
+extend Lower {
+    // Whether `t` is a list, a map or a set.
+    fun isCollection(t: Type): Bool {
+        let adt = adtOf(t)
+        return adt >= 0 and (adt == list or adt == cx.preludeAdt("Map") or adt == cx.preludeAdt("Set"))
+    }
+}
+
+extend FnLower {
+    // The answer of the condition `e`, 1 or 0, where the facts give it, and
+    // -1 where they do not.
+    fun answer(e: Int): Int {
+        let settled = body.settled[e]
+        if settled != null {
+            return settled
+        }
+        let x = body.exprs[e]
+        if x.kind == E_UNARY and x.b == U_NOT {
+            let a = answer(x.a)
+            return if a < 0 then -1 else 1 - a
+        }
+        // Either side can decide: `n > 3 and never`.
+        if x.kind == E_LOGIC {
+            let decides = if x.c == 1 then 1 else 0
+            let a = answer(x.a)
+            let b = answer(x.b)
+            if a == decides or b == decides {
+                return decides
+            }
+            return if a >= 0 and b >= 0 then 1 - decides else -1
+        }
+        return -1
+    }
+
+    // The answer of `e`, when nothing has to be computed for it.
+    internal fun quietAnswer(e: Int): Int {
+        let known = answer(e)
+        return if known >= 0 and isQuiet(e) then known else -1
+    }
+
+    // Whether the condition `e` is known to give `wanted`. When it is, what
+    // `e` does besides giving it is done here.
+    internal fun always(e: Int, wanted: Int): Bool {
+        let known = knownBool(e)
+        let foreseen = if known >= 0 then known else answer(e)
+        return foreseen == wanted and decided(e) >= 0
+    }
+
+    // The answer of the condition `e`, where it is known. What `e` does
+    // besides giving it is done here.
+    internal fun decided(e: Int): Int {
+        let known = knownBool(e)
+        if known >= 0 {
+            return known
+        }
+        let settled = answer(e)
+        if settled >= 0 {
+            let _ = condition(e)
+        }
+        return settled
+    }
+
+    // Whether computing `e` gives its value and does nothing else: no call,
+    // and nothing that can fail.
+    fun isQuiet(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LIT or k == E_LOCAL {
+            return true
+        }
+        if k == E_UNARY and x.b == U_NEG {
+            let of = body.exprs[x.a]
+            return of.kind == E_LIT and (of.lit.kind == L_INT or of.lit.kind == L_FLOAT)
+        }
+        if k == E_FIELD or (k == E_UNARY and x.b == U_NOT) or k == E_IS_NULL or k == E_NON_NULL or k == E_LIFT {
+            return isQuiet(x.a)
+        }
+        if k == E_BINARY {
+            let of = ty(x.a).kind
+            let isNumber = of == TypeKind.Int or of == TypeKind.Float
+            return isNumber and (x.c >= B_EQ or body.proved.contains(e)) and isQuiet(x.a) and isQuiet(x.b)
+        }
+        if k == E_LOGIC {
+            return isQuiet(x.a) and isQuiet(x.b)
+        }
+        if k == E_BUILTIN and x.a == BI_BYTE_COUNT {
+            return x.items.all { a -> isQuiet(a) }
+        }
+        if k == E_CALL and x.b >= 0 {
+            return x.items.isEmpty and givesCount(x.a, ty(x.b)) and isQuiet(x.b)
+        }
+        if k == E_BLOCK and x.a >= 0 {
+            return x.stmts.all { s -> s.kind == S_LET and s.b >= 0 and isQuiet(s.b) } and isQuiet(x.a)
+        }
+        return false
+    }
+
+    // Whether `func` is the `count` or the `isEmpty` of a list, a map, a
+    // set or a string, `of` being the type it is called on.
+    fun givesCount(func: Int, of: Type): Bool {
+        let name = lastName(l.hir.funcs[func].name)
+        if name != "count" and name != "isEmpty" {
+            return false
+        }
+        return (of == STR or l.isCollection(of)) and l.cx.source(func).file == l.preludeFile
+    }
+}

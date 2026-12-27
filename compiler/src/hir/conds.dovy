@@ -196,14 +196,22 @@ pub enum Bounds {
 // written; place 0 is what it speaks of, and of a float the rank from
 // above, with place 1 the rank from below. `bounds` is how a condition on a
 // float is tested.
+// `ty` is the type it is a condition on, and `opaque` are the conditions that
+// call a predicate, `isOrdered(it)`, each over `it` as its one parameter: the
+// type is then entered only by a test the program writes (32.7).
 pub class TypeCond(
     pub name: String,
     pub text: String,
     pub subject: Int,
     pub set: NumSet,
     pub form: Form,
+    pub ty: Type,
     pub bounds: Bounds? = null,
+    pub opaque: List<Clause> = [],
 ) {
+    // Whether it says something of numbers on its own.
+    pub fun isNumeric(): Bool = opaque.isEmpty or not sameForm(form, Form.All([]))
+
     // Whether it speaks of how much the value holds.
     pub get counts: Bool = subject == OF_COUNT or subject == OF_BYTES
 }
@@ -229,7 +237,7 @@ internal fun turned(op: Kind): Kind = match op {
 
 // What a condition that this stage does not read is told.
 pub const UNREAD: String =
-    "for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)"
+    "for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)"
 
 // What a condition on a float that is not made of bounds is told (32.1).
 pub const NOT_BOUNDS: String =

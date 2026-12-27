@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A field of a type whose condition calls a predicate: what is stored
+// there was tested, and what is read from it needs no other test (32.2,
+// 32.7).
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] { return false }
+    }
+    return true
+}
+
+fun isOdd(n: Int): Bool = n % 2 != 0
+
+type Sorted = List<Int> where isOrdered(it)
+
+type Odd = Int where isOdd(it) and it > 0
+
+value Table(name: String, rows: Sorted)
+
+class Store(pub var rows: Sorted, pub let step: Odd) {
+    pub fun least(): Int = first(self.rows)
+}
+
+class Shelf {
+    pub let best: Odd = Odd(7)
+}
+
+fun first(xs: Sorted): Int = if xs.isEmpty { 0 } else { xs[0] }
+
+fun half(n: Odd): Int = n / 2
+
+// Neither a `let` nor a parameter is asked again.
+fun both(t: Table, s: Store): Int {
+    let rows = t.rows
+    return first(rows) + first(t.rows) + s.least() + half(s.step)
+}
+
+fun replaced(t: Table, xs: List<Int>): Table {
+    var out = t
+    if xs is Sorted {
+        out.rows = xs
+        print(first(out.rows))
+    }
+    return out
+}
+
+fun main() {
+    let xs = [3, 4, 5]
+    if xs is Sorted {
+        let t = Table("a", xs)
+        let s = Store(t.rows, Odd(9))
+        print(both(t, s))
+        s.rows = replaced(t, [1, 2]).rows
+        print(s.least())
+        print(replaced(t, [2, 1]).rows)
+    }
+    print(half(Shelf().best))
+    let n = 4
+    print(Table("b", Sorted([n, 1])).rows)
+}

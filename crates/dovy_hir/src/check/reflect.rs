@@ -1957,7 +1957,7 @@ impl BodyCk<'_> {
         }
         let call = ExprKind::Call { func: def.ctor, receiver: None, args: call_args, defaults: Vec::new(), targs };
         let call = self.alloc(call, t, range);
-        self.hold_parts(call);
+        self.hold_constructed(call);
         if stmts.is_empty() {
             return Some(call);
         }

@@ -969,6 +969,9 @@ impl FnLower<'_, '_> {
     /// The `Bool` `e`, with the temporaries made for it released before
     /// the code that depends on it.
     pub(super) fn condition(&mut self, e: ExprId) -> Operand {
+        if let Some(known) = self.known_bool(e) {
+            return self.int(known as i64, MTy::I8);
+        }
         self.open_temps();
         let v = self.expr(e);
         let v = self.settle(v, Ty::Bool);

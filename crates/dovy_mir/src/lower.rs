@@ -31,6 +31,7 @@ mod marks;
 mod range;
 mod rc;
 mod reduce;
+mod settled;
 mod simd;
 mod small;
 mod string;
@@ -246,6 +247,7 @@ pub fn lower_for(
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     l.find_let_go();
+    l.program.locks = l.hir.locks.clone();
     if crate::recorded_build() {
         l.mark_seen();
     }
@@ -2622,7 +2624,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::If { cond, then, els } => self.if_expr(ty, *cond, *then, *els),
             ExprKind::While { cond, body } => {
-                if let Some(plan) = self.small_loop(*cond, *body) {
+                if self.always(*cond, false) {
+                    // No turn is ever made.
+                } else if let Some(plan) = self.small_loop(*cond, *body) {
                     self.small_while(&plan, *cond, *body);
                 } else if let Some((j, end, plan)) = self.counted_while(*cond, *body) {
                     self.counted_loop(j, end, &plan, *cond, *body);
@@ -3946,7 +3950,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         });
         let result = self.l.mty(ty).map(|t| self.temp(t));
         let join = self.new_block();
-        for arm in arms {
+        for arm in arms.iter().filter(|a| !self.never_taken(a.pat)).collect::<Vec<_>>() {
             let next = self.new_block();
             if let (Some(p), Some((place, sty))) = (arm.pat, subject) {
                 self.match_pat(p, place, sty, next);
@@ -4187,6 +4191,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             // A check of the compiler's own that every call proves.
             hir::Builtin::Require if self.proved(e) => Val::None,
+            hir::Builtin::Require if self.always(args[0], true) => Val::None,
             hir::Builtin::Require | hir::Builtin::Assert => {
                 let c = self.expr(args[0]);
                 let c = self.op(c, MTy::I8);
@@ -4575,7 +4580,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn logic(&mut self, op: hir::Logic, a: ExprId, b: ExprId) -> Val {
+        // A side whose answer is known, and that does nothing else.
+        let neutral = matches!(op, hir::Logic::And);
+        if self.known_bool(b) == Some(neutral) {
+            return self.expr(a);
+        }
+        let first = self.decided(a);
+        if first == Some(!neutral) {
+            return Val::Op(self.int(!neutral as i64, MTy::I8));
+        }
         let result = self.temp(MTy::I8);
+        if first.is_some() {
+            self.branch_into(Some(result), Ty::Bool, |f| f.expr(b));
+            return Val::Op(Operand::Copy(result));
+        }
         let ca = self.condition(a);
         let (rhs, short, join) = (self.new_block(), self.new_block(), self.new_block());
         let (then, els) = match op {
@@ -4593,9 +4611,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     /// Whether `e` holds, when that is known as this instance is lowered:
     /// a literal, a comparison of size parameters and numbers, the
-    /// prelude's `__sameType`, and those joined by `and`, `or` and `not`.
+    /// prelude's `__sameType`, a test the facts settle, and those joined
+    /// by `and`, `or` and `not`.
     /// None of them does anything but give its value.
     fn known_bool(&mut self, e: ExprId) -> Option<bool> {
+        if let Some(answer) = self.quiet_answer(e) {
+            return Some(answer);
+        }
         match &self.body.expr(e).kind {
             ExprKind::Lit(hir::Lit::Bool(b)) => Some(*b),
             ExprKind::Unary(hir::UnOp::Not, a) => {
@@ -4666,7 +4688,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // lowered, so that what the other one calls is not made an
         // instance of (a kernel for each size of a vector register, of
         // which a type uses one).
-        if let Some(known) = self.known_bool(cond) {
+        if let Some(known) = self.decided(cond) {
             let result = self.l.mty(ty).map(|t| self.temp(t));
             if known {
                 self.branch_into(result, ty, |f| f.expr(then));

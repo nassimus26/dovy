@@ -1,0 +1,28 @@
+error: lock-order cycle: `Log` → `Account` → `Log`
+  --> hidden_calls_lock_order.dovy:14:13
+   |
+14 |         add("$a")
+   |             ^
+   |
+help: Log.note holds Log and calls Account.show
+Account.pay holds Account and calls Log.add
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: lock-order cycle: `Pool` → `Line` → `Pool`
+  --> hidden_calls_lock_order.dovy:32:9
+   |
+32 |         last = l
+   |         ^
+   |
+help: Pool.keep holds Pool and lets go of an object, which calls Line.close
+Line.finish holds Line and calls Pool.ended
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: lock-order cycle: `Cache` → `Store` → `Cache`
+  --> hidden_calls_lock_order.dovy:54:16
+   |
+54 |         room = ROOM
+   |                ^
+   |
+help: Cache.fill holds Cache and calls ROOM → ROOM.init → Store.count
+Store.put holds Store and calls Cache.clear
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: could not compile `hidden_calls_lock_order`: 3 errors

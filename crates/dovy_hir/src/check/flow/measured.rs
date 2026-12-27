@@ -8,7 +8,7 @@
 //! the value of a float is the first, or the rank of a constant.
 
 use super::{Flow, Key, Linear};
-use crate::check::known::{said_of, said_with};
+use crate::check::known::{said_of, said_with, said_with_calls};
 use crate::check::prove::{Form, Ineq};
 use crate::conds::{Subject, of_rank, rank};
 use crate::contracts::{Clause, Named};
@@ -116,19 +116,20 @@ impl Flow<'_, '_> {
         }
     }
 
-    /// The clause `c` said of `each`, the values of what it names.
-    pub(super) fn said_of_all(&self, c: &Clause, each: &[Linear]) -> Option<Form> {
+    /// The clause `c` said of `each`, the values of what it names, and of
+    /// `calls`, the places of its calls of predicates.
+    pub(in crate::check) fn said_of_all(&self, c: &Clause, each: &[Linear], calls: &[usize]) -> Option<Form> {
         let known = |(n, v): (&Named, &Linear)| {
-            n.float.is_none_or(|t| self.float(Ty::Float(t)).is_some())
-                && (n.float.is_none() || v.terms.iter().all(|t| self.places[t.0].float.is_some()))
+            n.float().is_none_or(|t| self.float(Ty::Float(t)).is_some())
+                && (n.float().is_none() || v.terms.iter().all(|t| self.places[t.0].float.is_some()))
         };
         if each.len() != c.named.len() || !c.named.iter().zip(each).all(known) {
             return None;
         }
         // An integer has no other rank, and its place there is never named.
-        let low = c.named.iter().zip(each).map(|(n, v)| if n.float.is_some() { Self::low(v) } else { v.clone() });
+        let low = c.named.iter().zip(each).map(|(n, v)| if n.float().is_some() { Self::low(v) } else { v.clone() });
         let both: Vec<Linear> = each.iter().cloned().chain(low).collect();
-        said_with(&c.form, &both)
+        said_with_calls(&c.form, &both, calls)
     }
 
     /// Whether `func` is the `isEmpty` of a string.

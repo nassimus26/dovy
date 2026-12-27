@@ -76,6 +76,9 @@ impl Near {
             match &x.kind {
                 ExprKind::Block { stmts, .. } => stmts.iter().for_each(|s| near.stmt(ck, s)),
                 ExprKind::Call { func, .. } if ck.has_clause(*func, true) => return None,
+                // What a predicate says is of whole values, followed
+                // wherever they go (32.7).
+                ExprKind::Call { func, .. } if ck.cx.hir.predicates.contains(func) => return None,
                 ExprKind::Call { func, receiver: Some(r), args, .. } if has_count(ck, ck.ty(*r)) => {
                     let mut of = Vec::new();
                     if !reads(ck, *r, &mut of) {

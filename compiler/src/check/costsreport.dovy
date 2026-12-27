@@ -6,8 +6,8 @@
 // backend runs. The copies come from the analysis of costs.dovy; the rest
 // is read from the body.
 
-import types.{Type, TypeKind, STR}
-import hir.{Program, FuncKind, AdtKind}
+import types.{Type, TypeKind, STR, intBits}
+import hir.{Program, FuncKind, AdtKind, exact}
 
 // The kinds of cost, in the order the totals name them.
 const COST_ALLOC: Int = 0
@@ -18,11 +18,12 @@ const COST_LOCK: Int = 4
 const COST_PARK: Int = 5
 const COST_TRANSFER: Int = 6
 const COST_OPAQUE: Int = 7
+const COST_CHECK: Int = 8
 // Not a cost: a copy that is not made, or a call to look at.
-const COST_NOTE: Int = 8
+const COST_NOTE: Int = 9
 
 lazy let ONE_COST: List<String> =
-    ["allocation", "buffer copy", "box", "dynamic call", "lock", "park", "transfer", "unknown call"]
+    ["allocation", "buffer copy", "box", "dynamic call", "lock", "park", "transfer", "unknown call", "check"]
 lazy let MANY_COSTS: List<String> = [
     "allocations",
     "buffer copies",
@@ -32,6 +33,7 @@ lazy let MANY_COSTS: List<String> = [
     "parks",
     "transfers",
     "unknown calls",
+    "checks",
 ]
 
 // How much of a line of source is shown.
@@ -93,7 +95,7 @@ internal fun costsReport(ck: Checker, name: String, deep: Bool): List<CostPart> 
     var f = 0
     while f < pass.program.funcs.count {
         let full = pass.nameOf(f)
-        if (full == name or full.endsWith(".$name")) and pass.bodyOf(f) != null {
+        if (full == name or full.endsWith(".$name")) and not full.startsWith("__Lambda_") and pass.bodyOf(f) != null {
             hits.add(f)
             if full == name {
                 exact.add(f)
@@ -118,7 +120,7 @@ internal fun costsReport(ck: Checker, name: String, deep: Bool): List<CostPart> 
             report.expand(h, [h], &out)
         }
         report.done = Set()
-        parts.add(CostPart(ck.cx.source(h).file, pass.nameOf(h), pass.lineIn(h, pass.nameStart(h)), "${out.join("\n")}\n"))
+        parts.add(CostPart(ck.cx.source(h).file, pass.nameOf(h), pass.lineNamed(h), "${out.join("\n")}\n"))
     }
     return parts
 }
@@ -170,7 +172,7 @@ class CostReport(internal c: CostPass) {
     // Each line of `f` with what it costs, in the order of the text.
     internal fun lines(f: Int): List<String> {
         let src = c.cx.source(f)
-        var out = ["${c.nameOf(f)} (\u{1}${src.file}\u{1}:${c.lineIn(f, c.nameStart(f))})"]
+        var out = ["${c.nameOf(f)} (\u{1}${src.file}\u{1}:${c.lineNamed(f)})"]
         var at: Map<Int, List<String>> = [:]
         for i in items[f] ?? [] {
             var l = at[i.line] ?? []
@@ -191,7 +193,7 @@ class CostReport(internal c: CostPass) {
             out.add("  no cost")
             return out
         }
-        let texts = c.textAt(f).split("\n")
+        let texts = c.cx.linesOf(f)
         var number = 0
         var width = 0
         var shown: Map<Int, String> = [:]
@@ -456,6 +458,8 @@ class CostCollect(internal c: CostPass, internal body: Body, internal f: Int) {
     internal var items: List<CostItem> = []
     // The literals already counted, by the local each is made in.
     internal var made: Set<Int> = Set()
+    // Whether this runs only where a `?` ends the function.
+    var early: Bool = false
 
     internal fun add(start: Int, kind: Int, always: Bool, text: String) {
         item(start, kind, always, text, [])
@@ -529,11 +533,107 @@ class CostCollect(internal c: CostPass, internal body: Body, internal f: Int) {
         } else if k == E_NEW {
             objectMade(x.a, start)
         } else if k == E_CALL {
+            let name = program.funcs[x.a].name
+            if (name == "List.get" or name == "List.set") and c.cx.isPrelude(c.cx.source(x.a).file) {
+                checked(e, start, "that the index is in the list")
+            }
             called(e, x)
+        } else if k == E_BINARY {
+            arithmetic(e, x.c, body.exprs[x.a].ty, x.b, start)
+        } else if k == E_UNARY and x.b == U_NEG {
+            arithmetic(e, B_SUB, body.exprs[x.a].ty, x.a, start)
+        } else if k == E_BUILTIN and x.a == BI_CONVERT and x.items.count == 1 {
+            if not alwaysFits(body.exprs[x.items[0]].ty, x.ty) {
+                checked(e, start, "that the number fits `${shownType(x.ty)}`")
+            }
+        } else if k == E_BUILTIN and (x.a == BI_REQUIRE or x.a == BI_ASSERT) and x.items.count > 0 {
+            // The compiler's own is written nowhere: its test stands where
+            // it does.
+            if x.items.count > 1 and standsAt(x.items[0], x) {
+                // Every call of the function proves it.
+                if body.proved.contains(e) {
+                    return
+                }
+                let text = said(body.exprs[x.items[1]])
+                add(start, COST_CHECK, not early, if early then "check if `?` ends the function: $text" else "check always: $text")
+                return
+            }
+            // The message is made only when it fails.
+            walk(x.items[0])
+            return
+        } else if k == E_IF and x.c < 0 and standsAt(x.a, x) and standsAt(x.b, x) {
+            // What the compiler checks where a `?` ends the function.
+            let outer = early
+            early = true
+            walk(x.b)
+            early = outer
+            return
+        } else if k == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_COMPOUND {
+                    arithmetic(s.a, s.c, body.exprs[s.a].ty, s.b, body.exprs[s.a].start)
+                }
+            }
         }
         for y in children(body, e) {
             walk(y)
         }
+    }
+
+    fun standsAt(e: Int, x: Expr): Bool = body.exprs[e].start == x.start and body.exprs[e].end == x.end
+
+    fun shownType(t: Type): String = c.ck.program.types.show(t, c.ck.names)
+
+    // The operation `e` is checked, unless it is proved not to fail.
+    fun checked(e: Int, start: Int, what: String) {
+        if not body.proved.contains(e) {
+            add(start, COST_CHECK, true, "check always: $what")
+        }
+    }
+
+    // The check of an operation `op` on integers of the type `t`, whose
+    // second operand is `b`.
+    fun arithmetic(e: Int, op: Int, t: Type, b: Int, start: Int) {
+        if t.kind != TypeKind.Int {
+            return
+        }
+        let shown = shownType(t)
+        let second = body.exprs[b]
+        let isLiteral = second.kind == E_LIT and second.lit.kind == L_INT and (second.lit.text != "" or second.lit.int >= 0)
+        let isShort = isLiteral and second.lit.text == "" and second.lit.int < intBits(t.id)
+        if op == B_ADD or op == B_SUB or op == B_MUL or (op == B_POW and isLiteral) {
+            checked(e, start, "that the result fits `$shown`")
+        } else if op == B_DIV or op == B_REM {
+            checked(e, start, "that the divisor is not 0")
+        } else if op == B_POW {
+            checked(e, start, "that the exponent is not negative and the result fits `$shown`")
+        } else if (op == B_SHL or op == B_SHR) and not isShort {
+            checked(e, start, "that the shift is less than the ${intBits(t.id)} bits of `$shown`")
+        }
+    }
+
+    // Whether every number of the type `from` is one of the type `to`.
+    fun alwaysFits(from: Type, to: Type): Bool {
+        if from.kind == TypeKind.Float {
+            return to.kind != TypeKind.Int
+        }
+        if from.kind != TypeKind.Int {
+            return true
+        }
+        if to.kind == TypeKind.Int {
+            return typeLeast(to).atMost(typeLeast(from)) and typeMost(from).atMost(typeMost(to))
+        }
+        // The first number that is no character is 0xD800.
+        return to.kind != TypeKind.Char or (typeLeast(from).atMost(exact(0)) and exact(0).atMost(typeLeast(from)) and typeMost(from).atMost(exact(0xD7FF)))
+    }
+
+    // The condition that the message of a check of the compiler's names.
+    fun said(message: Expr): String {
+        let text = if message.kind == E_INTERP and message.texts.count > 0 then message.texts[0] else message.lit.text
+        // The values come after the condition.
+        let parts = text.split("`: ")
+        let first = if parts.count > 1 then parts[0] + "`" else text
+        return if first.startsWith("this is not ") then "that this is ${first.split("this is not ")[1]}" else first
     }
 
     fun isTraitValue(t: Type): Bool = (c.types.inner(t) ?? t).kind == TypeKind.Dyn

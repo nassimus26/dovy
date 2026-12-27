@@ -60,6 +60,18 @@ value Halved(a: Int, port: Port) {
 
 value Point(x: Port)
 
+// A condition that calls a predicate, which a decoder runs.
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] { return false }
+    }
+    return true
+}
+
+type Sorted = List<Int> where isOrdered(it)
+
+value Table(name: String, rows: Sorted, port: Port)
+
 fun counter(n: Int): String = match Counter.checked(n) {
     Ok(_)  -> "ok"
     Err(e) -> e.message
@@ -89,6 +101,10 @@ fun main() {
     print(json.decode<Point>("0"))
     print(json.decode<Point>("{\"x\":0}"))
     print(json.decode<Own>("{\"a\":0}"))
+    print(Table.checked("t", [2, 1], zero))
+    print(Table.checked("t", [1, 2], 1))
+    print(json.decode<Table>("{\"name\":\"t\",\"rows\":[1,2],\"port\":4}"))
+    print(json.decode<List<Table>>("[{\"name\":\"t\",\"rows\":[2,1],\"port\":0}]"))
     // What cannot be read at all is said first.
     print(json.decode<Server>("{\"host\":3,\"port\":0}"))
     print(toml.decode<Server>("host = \"h\"\nport = 0\n"))

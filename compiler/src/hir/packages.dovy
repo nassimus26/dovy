@@ -147,6 +147,9 @@ pub class Layout {
     // are reported, or "", and whether with those of what they call.
     pub var costsOf: String = ""
     pub var costsDeep: Bool = false
+    // With them, each file as its author wrote it: a call of `grad` is
+    // replaced by one of the derivative before the program is read.
+    pub var asWritten: List<String> = []
     // `dovy check --facts [NAME]` (chapter 32.12): the functions whose
     // conditions are listed, "" for all of them, or null.
     pub var factsOf: String? = null
