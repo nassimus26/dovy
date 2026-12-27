@@ -899,6 +899,7 @@ extend Collector {
             }
             let func = addMember(id, a.file, "__dynCall", "pub fun __dynCall(name: String, args: List<dyn>): dyn? = match name {\n${arms.build()}        else -> null\n    }\n", false)
             if func >= 0 {
+                program.unlocked.add(func)
                 def.impls.add(Impl(TraitRef(tr, []), [func]))
             }
         }

@@ -32,7 +32,8 @@ pub struct Decl {
 /// What a function's contract (32.6) speaks of, as it is written.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Fun {
-    /// Its parameters with their types, `inout` and `lazy` ones left out.
+    /// Its parameters with their types, `lazy` ones left out: `inout List
+    /// < Int >` for one that is `inout`.
     pub params: Vec<(String, String)>,
     pub ret: String,
     pub requires: Vec<String>,
@@ -47,11 +48,10 @@ fn fun(n: &SyntaxNode) -> Fun {
     for p in kids(n, SyntaxKind::PARAM_LIST).iter().flat_map(|l| kids(l, SyntaxKind::PARAM)) {
         let has = |k: SyntaxKind| p.children_with_tokens().any(|t| t.kind() == k);
         let mut parts = p.children().filter(|c| c.kind() != SyntaxKind::ANNOTATION);
-        if let (Some(name), Some(ty), false) =
-            (parts.next(), parts.next(), has(SyntaxKind::INOUT_KW) || has(SyntaxKind::LAZY_KW))
-        {
+        if let (Some(name), Some(ty), false) = (parts.next(), parts.next(), has(SyntaxKind::LAZY_KW)) {
             let ty = words(&ty).join(" ");
             let ty = if has(SyntaxKind::DOT3) { format!("List < {ty} >") } else { ty };
+            let ty = if has(SyntaxKind::INOUT_KW) { format!("inout {ty}") } else { ty };
             out.params.push((name.text().to_string(), ty));
         }
     }
