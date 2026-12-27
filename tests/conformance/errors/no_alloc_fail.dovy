@@ -37,7 +37,7 @@ fun describe(n: Int): Int = label(n).byteCount
 fun scaled(n: Int): Int = n * 3
 
 @NoFail
-fun mix(n: Int): Int = n / 2 + 1
+fun mix(n: Int): Int = n * 2 + 1
 
 @NoFail
 fun triple(n: Int): Int = scaled(n).wrappingAdd(1)

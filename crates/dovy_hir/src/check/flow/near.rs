@@ -11,7 +11,7 @@
 
 use super::inferred::infers;
 use super::stated::{Counted, counted_after, is_bound, is_counted};
-use super::{BodyCk, is_list};
+use super::{BodyCk, field_of, is_list};
 use crate::effects::children;
 use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
 
@@ -135,13 +135,20 @@ impl Near {
     fn stmt(&mut self, ck: &BodyCk, s: &Stmt) {
         match *s {
             Stmt::Let { local, init: Some(e) } => self.given(ck, local, e),
-            Stmt::Assign { target, value } => {
-                if let ExprKind::Local(l) = *ck.kind(target) {
-                    self.given(ck, l, value);
+            Stmt::Assign { target, value } => match *ck.kind(target) {
+                ExprKind::Local(l) => self.given(ck, l, value),
+                _ => {
+                    if let Some((l, _)) = field_of(ck, target) {
+                        self.say_of(ck, value, vec![l]);
+                    }
                 }
-            }
+            },
             Stmt::CompoundAssign { target, value, .. } => {
-                if let ExprKind::Local(l) = *ck.kind(target) {
+                let l = match *ck.kind(target) {
+                    ExprKind::Local(l) => Some(l),
+                    _ => field_of(ck, target).map(|f| f.0),
+                };
+                if let Some(l) = l {
                     self.say_of(ck, value, vec![l]);
                 }
             }
@@ -275,6 +282,13 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
             out.push(*l);
             true
         }
+        ExprKind::Field { .. } if int || is_counted(ck, ty) => match field_of(ck, e) {
+            Some((l, _)) => {
+                out.push(l);
+                true
+            }
+            None => false,
+        },
         ExprKind::Lit(Lit::Int(_)) => int,
         ExprKind::NonNull(x) => match *ck.kind(*x) {
             ExprKind::Local(l) => {

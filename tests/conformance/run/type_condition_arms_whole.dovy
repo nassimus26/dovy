@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Two conditions that cover every `Int` make a whole `match` (32.2).
+type Low = Int where it <= 5
+type High = Int where it > 5
+
+fun name(n: Int): String = match n {
+    Low -> "low"
+    High -> "high"
+}
+
+fun main() {
+    print(name(3))
+}

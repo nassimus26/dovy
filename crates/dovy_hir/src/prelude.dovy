@@ -169,6 +169,10 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// `list[index] = element`.
     pub mut fun set(index: Int, element: T): Unit = intrinsic()
 
+    /// `list[index] = element` with nothing checked: what the compiler calls
+    /// where it has proved the index to be in range (32.10).
+    pub mut fun __setUnchecked(index: Int, element: T): Unit = intrinsic()
+
     /// Element `index & (count - 1)`: for a table whose size is a power
     /// of two, the element `index` wraps around to. Fails when the list
     /// is empty, the only way that place is not in the list (`Map`, 28.3).

@@ -9,7 +9,7 @@
 // far more than this look, and most bodies have no such group. The Rust
 // compiler does the same (crates/dovy_hir/src/check/flow/near.rs).
 
-import hir.FuncKind
+import hir.{FuncKind, AdtKind}
 import types.{Type, TypeKind, BOOL, intBits, intSigned}
 
 internal class Near(count: Int) {
@@ -99,11 +99,14 @@ extend BodyCk {
                     } else if s.kind == S_ASSIGN {
                         if body.exprs[s.a].kind == E_LOCAL {
                             self.givenNear(body.exprs[s.a].a, s.b, near)
+                        } else if self.rootOfField(s.a) >= 0 {
+                            self.sayOf(s.b, [self.rootOfField(s.a)], near)
                         }
-                    } else if s.kind == S_COMPOUND and body.exprs[s.a].kind == E_LOCAL {
-                        var of = [body.exprs[s.a].a]
-                        if self.readsLocals(s.b, &of) {
-                            near.say(of, false)
+                    } else if s.kind == S_COMPOUND {
+                        let of = body.exprs[s.a]
+                        let l = if of.kind == E_LOCAL then of.a else self.rootOfField(s.a)
+                        if l >= 0 {
+                            self.sayOf(s.b, [l], near)
                         }
                     }
                 }
@@ -297,6 +300,26 @@ extend BodyCk {
         return adt >= 0 and adt == preludeAdt("List")
     }
 
+    // The variable that the field `e` is a part of, when it can be a place:
+    // a field of a value, a `let` field of a class. Else -1.
+    internal fun rootOfField(e: Int): Int {
+        var at = e
+        while body.exprs[at].kind == E_FIELD {
+            let x = body.exprs[at]
+            let adt = types.adtOf(body.exprs[x.a].ty)
+            if adt < 0 {
+                return -1
+            }
+            let def = program.adts[adt]
+            if def.kind != AdtKind.Value and (x.b >= def.fields.count or def.fields[x.b].mutable) {
+                return -1
+            }
+            at = x.a
+        }
+        let l = body.exprs[at].a
+        return if body.exprs[at].kind != E_LOCAL or (not body.locals[l].mutable and body.locals[l].name == "<temp>") then -1 else l
+    }
+
     // Whether `e` is a sum the facts can name; its locals are added.
     fun readsLocals(e: Int, out: inout List<Int>): Bool {
         let x = body.exprs[e]
@@ -307,6 +330,13 @@ extend BodyCk {
             }
             out.add(x.a)
             return true
+        }
+        if k == E_FIELD and (x.ty.kind == TypeKind.Int or self.isCountedType(x.ty)) {
+            let l = self.rootOfField(e)
+            if l >= 0 {
+                out.add(l)
+            }
+            return l >= 0
         }
         if k == E_LIT {
             return x.lit.kind == L_INT and x.ty.kind == TypeKind.Int

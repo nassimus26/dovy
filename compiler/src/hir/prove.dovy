@@ -170,6 +170,26 @@ pub enum Form {
     Any(parts: List<Form>)
 }
 
+// The first inequality written in `f`.
+fun firstLine(f: Form): Ineq? {
+    match f {
+        Form.One(i)     -> { return i }
+        Form.All(parts) -> {
+            for p in parts {
+                let i = firstLine(p) ?? continue
+                return i
+            }
+        }
+        Form.Any(parts) -> {
+            for p in parts {
+                let i = firstLine(p) ?? continue
+                return i
+            }
+        }
+    }
+    return null
+}
+
 pub fun contraryOf(f: Form): Form = match f {
     Form.One(i)     -> Form.One(i.contrary())
     Form.All(parts) -> Form.Any(parts.map { p -> contraryOf(p) })
@@ -178,7 +198,7 @@ pub fun contraryOf(f: Form): Form = match f {
 
 // `f` in normal form: what always holds is an `All` of nothing, and with
 // `drop`, so is an inequality whose numbers pass the bounds.
-fun normalForm(f: Form, drop: Bool): Form {
+pub fun normalForm(f: Form, drop: Bool): Form {
     match f {
         Form.One(i)     -> {
             let n = i.normal()
@@ -749,6 +769,18 @@ pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: 
             }
             other           -> { return provePart(other) }
         }
+    }
+
+    // Whether `goal` can hold nowhere the facts do. Facts that contradict
+    // each other prove any contrary, and refute nothing: the code that has
+    // them does not run (32.8).
+    pub fun refutes(goal: Form): Bool {
+        if not prove(contraryOf(goal)).proved {
+            return false
+        }
+        let line = firstLine(goal) ?? return true
+        let one = Form.One(line)
+        return not (prove(one).proved and prove(contraryOf(one)).proved)
     }
 
     fun provePart(g: Form): Proof {

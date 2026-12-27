@@ -1954,10 +1954,7 @@ impl<'a> Prover<'a> {
             }
         };
         // The runtime goes by the table: with one, it counts the data.
-        if matches!(rt, R::RetainDyn | R::ReleaseDyn)
-            && Self::null(st, vals[0])
-            && !Self::null(st, vals[1])
-        {
+        if matches!(rt, R::RetainDyn | R::ReleaseDyn) && Self::null(st, vals[0]) && !Self::null(st, vals[1]) {
             return self.fail(pos, "counts a trait value whose data is gone and whose table is not".into());
         }
         match rt {

@@ -101,8 +101,7 @@ kind of fact reaches it with no more work. `check/flow/near.rs` and
 `check/near.dovy` choose the names worth following when a body has nothing else
 to prove; a new source of facts about a name says so there too. The quick fix, the
 clean-up of a whole file and `dovy fix` remove such tests (`lsp/known.rs` of
-`dovy_cli`, `lsp_known.dovy`). Left: facts about fields, which the chapter does
-not have yet.
+`dovy_cli`, `lsp_known.dovy`).
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`
@@ -144,15 +143,19 @@ covered in full. By case number:
 - **In part.** 12 compares the whole message, which does not name the fibers yet.
 
 The first stage of chapter 32 is on `main` in both compilers, and of the second the
-facts along a body, the tests of a value and `dovy check --facts`
-(`run/type_condition*`, `errors/type_condition*`, `tests/facts`). The proofs are in
-`check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). Not built:
-the removal of proved checks (32.10), the lint `unproved-condition`, `--facts --json`,
-the messages of 32.13, conditions on fields, `var`s and `inout` parameters. Of the third stage, `requires` and
+facts along a body and about fields, conditions on `var`s and `inout` parameters, the
+tests of a value, `dovy check --facts` with `--json`, and the checks a proof removes
+(32.10: `Flow.needed` fills `body.proved`, which lowering reads). Programs:
+`run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
+`check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
+leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
+`@NoFail`. Written and not yet merged: conditions on fields and the lint
+`unproved-condition`. Not built: the messages of 32.13. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
+A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`

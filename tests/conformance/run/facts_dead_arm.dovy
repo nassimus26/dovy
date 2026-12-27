@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Code whose facts contradict each other cannot run, and no value in it is
+// refused (32.8).
+type Two = Int where it == 2 or it in 7..8
+
+fun two(n: Two): Int = n
+
+fun pick(x: Int): Int {
+    if x == 4 {
+        return match x {
+            3 | 5 | 7..9 -> two(x)
+            else         -> 0
+        }
+    }
+    return 1
+}
+
+fun main() {
+    print(pick(4))
+}

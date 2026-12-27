@@ -749,6 +749,7 @@ internal fun movedBody(body: Body, delta: Int): Body {
     out.direct = body.direct
     out.liveLanes = body.liveLanes
     out.tested = body.tested.map { t -> t.moved(delta) }
+    out.proved = body.proved
     for l in body.locals {
         let c = LocalDef(l.name, l.ty, l.mutable, l.isSelf)
         c.boxed = l.boxed

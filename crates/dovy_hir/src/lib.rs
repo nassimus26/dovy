@@ -1649,6 +1649,10 @@ pub struct Body {
     pub live_lanes: Vec<(ExprId, LocalId, ExprId)>,
     /// The tests of the body, for the lint `known-condition` (18.4).
     pub tested: Vec<tested::Tested>,
+    /// The operations proved not to fail (32.10), which are made without a
+    /// check: `xs[i]`, read or written, integer arithmetic, conversions,
+    /// and `x += 1` by its `x`. In order.
+    pub proved: Vec<ExprId>,
 }
 
 impl Body {

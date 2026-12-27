@@ -205,7 +205,7 @@ impl Flow<'_, '_> {
         {
             return None;
         }
-        Some(Linear::place(self.place(key, 0, Some(1))))
+        Some(Linear::place(self.place(key, 0, 1)))
     }
 
     /// What the condition `e` says when it is a null test of a local, or
@@ -306,9 +306,9 @@ impl Flow<'_, '_> {
 
     /// The local that the place `p` is about.
     pub(super) fn local_of(&self, p: usize) -> Option<LocalId> {
-        match self.places[p].key {
-            Key::Local(l) | Key::Count(l) | Key::Null(l) | Key::Flag(l) => Some(l),
-            _ => None,
+        match &self.places[p].key {
+            Key::Null(l) | Key::Flag(l) => Some(*l),
+            key => key.path().map(|(l, _)| l),
         }
     }
 
