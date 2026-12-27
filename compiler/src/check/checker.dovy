@@ -14,7 +14,7 @@ import hir.{closestName, reflects, resultHelp, NOT_YET, Program, FuncDef, FieldD
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_TRAIT_INIT, SOURCE_FIELD_SETTER}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
-import hir.{ON_PARAM, SITE_PARAM, CHECKS}
+import hir.{ON_PARAM, SITE_PARAM, CHECKS, namesSwapped}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -2472,6 +2472,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // `let x = 100 + 20`: a line that starts with an operator begins a new
     // statement (1.7), so the warning says how to continue the line before.
     fun unusedValue(node: Int, e: Int) {
+        // Not of code the compiler writes, such as a wrap's.
+        if ck.cx.inGeneratedCode {
+            return
+        }
         let first = tree.textOf(node).trimStart().take(1)
         if first == "-" or first == "+" {
             ck.cx.warn(file, body.exprs[e].start, body.exprs[e].end, "this value is not used: a line that starts with `$first` begins a new statement, it does not continue the line before", "to continue the expression, end the line before with `$first` or put the expression in parentheses; to drop the value on purpose, write `_ = ...`")
@@ -3101,8 +3105,42 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return e
     }
 
+    // An annotation named by an argument of `disabling` or `replacing`
+    // (13.6): the prelude's `AnnotationName` of it; -1 for anything else.
+    fun annotationValue(node: Int, expect: Expect): Int {
+        if expect.kind != X_TY and expect.kind != X_HINT or not namesSwapped(tree, node) {
+            return -1
+        }
+        let adt = self.preludeAdt("AnnotationName")
+        if adt < 0 or expect.ty != adtType(adt) {
+            return -1
+        }
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let key = ck.cx.swapName(file, tree, node)
+        if key == null {
+            error(start, "`${tree.textOf(node)}` is not an annotation", end)
+            return errorExpr(start, end)
+        }
+        if not ck.cx.testAccess(file) {
+            error(start, "an annotation is turned off or replaced in a test only", end, "in the program, `@Unwrapped` on a method exempts it, and `@Switchable` lets the configuration choose")
+            return errorExpr(start, end)
+        }
+        let text = self.strExpr(key, start, end)
+        let nw = alloc(E_NEW, adtType(adt), start, end)
+        nw.a = adt
+        nw.items = [text]
+        return body.exprs.count - 1
+    }
+
     internal fun exprInner(node: Int, expect: Expect): Int {
         let k = tree.kinds[node]
+        if k == Kind.PATH_EXPR or k == Kind.FIELD_EXPR {
+            let named = annotationValue(node, expect)
+            if named >= 0 {
+                return named
+            }
+        }
         if k == Kind.LITERAL {
             return literal(node, expect, false)
         }

@@ -155,7 +155,7 @@ One command adds a package, with everything it needs:
 ```
 $ dovy add --python python-dateutil
 Added python python-dateutil >=2.9
-  python   3.13.1 (pinned; none was set)
+  python   3.13.9 (pinned; none was set)
   resolve  python-dateutil 2.9.0.post0, six 1.17.0
   install  target/python/3.13 (2 wheels)
   use      import py "dateutil"

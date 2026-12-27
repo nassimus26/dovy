@@ -33,6 +33,9 @@ pub(crate) const TASK_FAILED: u64 = u64::MAX - 2;
 const FIBER_BLOCKS: u64 = 0xE000_0000;
 /// The virtual nanoseconds one statement takes.
 const NANOS_PER_STEP: u64 = 10;
+/// How long a test clock waits for fibers that go on running, in virtual
+/// nanoseconds.
+const SETTLE_NANOS: u64 = 1_000_000_000;
 /// Polls between preemptions when the order is fixed.
 const SLICE: u64 = 1000;
 /// Polls between preemptions on average, with a seed.
@@ -93,6 +96,8 @@ pub(crate) struct Fiber {
     /// addresses of the sites kept, and how many there were.
     pub err_sites: Vec<u64>,
     pub err_count: usize,
+    /// It waits for every other fiber to wait (`clock_settle`).
+    settles: bool,
 }
 
 #[derive(Default)]
@@ -552,6 +557,21 @@ impl Machine<'_> {
         }
         self.park()?;
         self.fail_if_cancelled()
+    }
+
+    /// Before a test clock moves (chapter 19.7): let the other fibers run
+    /// until each of them waits. The runtime looks at the clock's own
+    /// fibers; here one program or test runs at a time.
+    pub(crate) fn clock_settle(&mut self) -> Result<(), Raise> {
+        let me = self.sched.cur;
+        let until = self.now().saturating_add(SETTLE_NANOS);
+        self.sched.fibers[me].settles = true;
+        while self.sched.ready.iter().any(|&f| !self.sched.fibers[f].settles) && self.now() < until {
+            self.make_ready(me);
+            self.park()?;
+        }
+        self.sched.fibers[me].settles = false;
+        Ok(())
     }
 
     pub(crate) fn check_cancelled(&mut self) -> Result<(), Raise> {

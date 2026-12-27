@@ -265,6 +265,10 @@ static mut READY: usize = 0;
 static mut SINCE: u64 = 0;
 static mut POLLS: u32 = 0;
 static mut HELD: u32 = 0;
+/// Fibers that wait for all the others to wait ([`dovy_rt_clock_group`]).
+static mut SETTLING: usize = 0;
+/// How long they wait for fibers that go on running.
+const SETTLE_NANOS: u64 = 10_000_000_000;
 
 /// How long a fiber runs while others wait.
 const TURN: u64 = 2_000_000;
@@ -1001,6 +1005,26 @@ pub extern "C" fn dovy_rt_timeout_fire(id: i64) {
         let (f, _, id) = timers().remove(i);
         cancel(f, id);
     }
+}
+
+/// The prelude's `__clockGroup`: before a test clock moves (chapter 19.7),
+/// let the other fibers run until each of them waits. There is one thread,
+/// so all of them are looked at, and there are no groups to keep.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_clock_group(op: i64, _group: i64) -> i64 {
+    if op < 2 || !host::can_park() {
+        return 0;
+    }
+    let until = host::now().saturating_add(SETTLE_NANOS);
+    // SAFETY: one thread.
+    unsafe {
+        SETTLING += 1;
+        while READY + fresh().len() >= SETTLING && host::now() < until {
+            give_way();
+        }
+        SETTLING -= 1;
+    }
+    0
 }
 
 // ------------------------------------------------------------------- locks
