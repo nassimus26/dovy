@@ -319,7 +319,8 @@ extend BodyCk {
     internal fun holdResult(e: Int) {
         let c = program.retConds[func] ?? -1
         let ensures = hasClause(func, true)
-        if c < 0 and not ensures {
+        let infers = infersFor(ty(e))
+        if c < 0 and not ensures and not infers {
             return
         }
         let x = body.exprs[e]
@@ -336,6 +337,9 @@ extend BodyCk {
                 hold(e, c)
             }
             let t = ty(e)
+            if infers {
+                gives.add(e)
+            }
             if ensures and t.kind != TypeKind.Error and t != NEVER {
                 ends[e] = temp(t)
             }

@@ -166,9 +166,9 @@ still to be measured on a quiet machine.
 Hidden settings (24.3, 33.4) in `std/config`: `Key.inner` holds the paths of the
 hidden fields of what a map, a list or a variant holds, `Gathered.hidden(path)`
 answers for `explain`, errors and recordings, and `hide` marks a setting made of
-a hidden one. Left: `dovy check` does not warn of plain text in a hidden field of
-a value held in a map or a list, and it refuses a table for a variant that holds
-values, which `config.load` reads.
+a hidden one. `dovy check`
+knows the same paths (`Prop.hidden_in`, `hiddenIn`); it does not check the names
+of the keys inside a map's, a list's or a variant's values.
 
 ## Where progress is recorded
 

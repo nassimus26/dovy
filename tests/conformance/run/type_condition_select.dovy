@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Facts around a `select` (32.3): the compiler's own variable says which
 // arm was taken, it is written in a loop, and nothing is known of it.
 

@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The operations of a collection say what the count of a field is too (32.6).
+
+class Box {
+    var items: List<Int> = []
+    let fixed: List<Int> = []
+}
+
+value Pair(a: List<Int>, m: Map<String, Int>)
+
+fun atLeast(xs: List<Int>, n: Int)
+    requires xs.count >= n
+{
+    print(n)
+}
+
+fun field(p: inout Pair, more: List<Int>) {
+    p.a.add(1)
+    atLeast(p.a, 1)
+    p.a.addAll(more)
+    atLeast(p.a, 1)
+    p.a.addAll(p.a)
+    atLeast(p.a, 2)
+    p.a.removeLast()
+    atLeast(p.a, 1)
+    p.a.clear()
+    p.a.removeLast()
+    p.m["x"] = 1
+    if p.m.count < 10 {
+        p.m.remove("x")
+        assert(p.m.count < 11)
+    }
+    p.a.add(3)
+    p.a.removeWhere { x -> x > 2 }
+    if p.a.count > 0 {
+        atLeast(p.a, 1)
+    }
+}
+
+fun local(more: List<Int>) {
+    var xs = [1, 2, 3]
+    xs.addAll(more)
+    atLeast(xs, 3)
+    xs.removeLast()
+    atLeast(xs, 2)
+    xs.removeWhere { x -> x > 2 }
+    atLeast(xs, 1)
+}
+
+fun main() {
+    var p = Pair([1], [:])
+    field(&p, [2])
+    local([4])
+}

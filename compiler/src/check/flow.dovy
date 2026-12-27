@@ -208,7 +208,7 @@ extend BodyCk {
         self.unpledged()
         let turns = self.changesInPlace()
         let settled =
-            asks.isEmpty and turns.isEmpty and pledges.isEmpty and ends.isEmpty and tries.isEmpty
+            asks.isEmpty and turns.isEmpty and pledges.isEmpty and ends.isEmpty and tries.isEmpty and gives.isEmpty
         if body.root < 0 or (settled and not isListed() and not provesChecks()) {
             return
         }
@@ -229,6 +229,7 @@ extend BodyCk {
         flow.required()
         flow.onEntry(signatureAt())
         flow.valueOf(body.root)
+        flow.keepWord()
         for (e, proved) in flow.proofs {
             if proved {
                 body.proved.add(e)
@@ -433,6 +434,9 @@ class FactFlow(ck: BodyCk) {
     var loops: List<LoopRead> = []
     // What the `ensures` name of `inout` parameters on entry.
     var entryOlds: List<EntryOld> = []
+    // What the ends read so far all say of the result, when that is
+    // inferred.
+    var results: Known? = null
     // How many loops are being read for their candidates only, when
     // nothing is reported or changed.
     var trying = 0
@@ -1066,6 +1070,9 @@ class FactFlow(ck: BodyCk) {
         if end != null {
             v = ensured(e, end, v)
         }
+        if ck.gives.contains(e) {
+            given(e, v)
+        }
         if ck.tries.contains(e) {
             early(e)
         }
@@ -1159,15 +1166,20 @@ class FactFlow(ck: BodyCk) {
         }
         let ensures = ck.hasClause(x.a, true)
         let olds = if ensures then before(x, parts.count - x.items.count, &v) else []
-        let given = v.drop(parts.count - x.items.count)
-        if ensures {
-            // An argument is the value it had: one whose place the call
-            // changed is known no more.
-            let had = v.map { n -> if n == null then null else stamped(n) }
-            afterCall(e, given)
-            return promised(e, x, had.map { h -> if h != null and still(h) then h.sum else null }, olds)
-        }
+        let first = parts.count - x.items.count
+        let given = v.drop(first)
+        // An argument is the value it had: one whose place the call changed
+        // is known no more.
+        let had = v.map { n -> if n == null then null else stamped(n) }
         afterCall(e, given)
+        let kept: List<Linear?> = had.map { h -> if h != null and still(h) then h.sum else null }
+        if ensures {
+            return promised(e, x, kept, olds)
+        }
+        let result = told(e, x, kept.drop(first))
+        if result != null {
+            return result
+        }
         if x.ty.kind == TypeKind.Int and ["min", "max", "clamp"].contains(ck.program.funcs[x.a].name) and x.a == ck.preludeFunc(ck.program.funcs[x.a].name) {
             var ordered: List<Linear?> = x.items.map { null }
             for k in 0..<given.count {
@@ -2200,6 +2212,72 @@ class FactFlow(ck: BodyCk) {
             }
             learn(saidWith(c.form, parted(x.a, c, each) ?? continue))
         }
+        return result
+    }
+
+    // The function gives `e` here, which is `v`: only what every such end
+    // says of the result is kept.
+    fun given(e: Int, v: Linear?) {
+        if trying > 0 {
+            return
+        }
+        ck.gives.remove(e)
+        if not st.live {
+            return
+        }
+        let params = ck.ownParams()
+        var each: List<Linear?> = []
+        for p in places {
+            let l = p.key.local
+            let isWhole = p.key.kind == K_LOCAL or p.key.kind == K_COUNT
+            var at = -1
+            if isWhole and not body.locals[l].mutable {
+                for i in 0..<params.count {
+                    if params[i] == l {
+                        at = i
+                    }
+                }
+            }
+            each.add(if at < 0 then null else placeSum(at + 1))
+        }
+        let says = saidAtEnd(st.facts, v, each)
+        let before = results
+        results = if before == null then says else before.meet(says)
+    }
+
+    // Records what the function was found to say of its result.
+    pub fun keepWord() {
+        ck.ck.said.remove(ck.func)
+        let all = results ?? return
+        if ck.gives.isEmpty and ck.infersFor(ck.def.ret) and ck.ck.cycles[ck.func] == null {
+            ck.ck.said[ck.func] = wordOf(all) ?? return
+        }
+    }
+
+    // The result of the call `x` of a private function, with what its body
+    // was found to say of it. `v` are the values of its arguments.
+    fun told(e: Int, x: Expr, v: List<Linear?>): Linear? {
+        let whole = ck.ck
+        if (x.ty.kind != TypeKind.Int and not isCounted(x.ty)) or not whole.infersWord(x.a) {
+            return null
+        }
+        if not whole.wordReady(x.a) {
+            return null
+        }
+        let form = whole.said[x.a] ?? return null
+        let result = unnamed(e, x.ty)
+        var each = [result]
+        let params = ck.program.funcs[x.a].params
+        for i in 0..<params.count {
+            var found: Linear? = null
+            for k in 0..<x.places.count {
+                if x.places[k] == i and found == null {
+                    found = v[k]
+                }
+            }
+            each.add(found ?? placeSum(placeTyped(PlaceKey(K_VALUE, e), params[i].ty)))
+        }
+        learn(saidWith(form, each))
         return result
     }
 

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // An `ensures` a caller relies on was kept: where a function gives nothing,
 // where `?` leaves it, and when the call is in a loop (32.6).
 type Positive = Int where it > 0
@@ -6,7 +9,7 @@ fun positive(n: Positive): Int = n
 
 fun number(text: String): Int = text.toInt() ?? 0
 
-fun said(message: String): Result<Int, String> = Err(message)
+internal fun said(message: String): Result<Int, String> = Err(message)
 
 fun difference(a: Int, b: Int): Int
     requires a != b

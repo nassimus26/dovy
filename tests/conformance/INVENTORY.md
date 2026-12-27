@@ -21,7 +21,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.6 Enums | none |
 | 2.7 Tuples | none |
 | 2.8 Arrays | none |
-| 2.9 Nullable types *(Locked)* | errors/type_condition_exits.dovy |
+| 2.9 Nullable types *(Locked)* | none |
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | none |
 | 2.12 Type aliases | none |
@@ -30,12 +30,12 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.15 The `dyn` type *(Locked as a feature)* | none |
 | 2.16 Type tests and casts | none |
 | 2.17 Type inference | none |
-| 3.1 Local bindings | run/function_values.dovy |
+| 3.1 Local bindings | none |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
 | 3.4 Parameters and arguments | none |
 | 3.5 Overloading | none |
-| 3.6 Lambdas | run/function_values.dovy, run/lambda_inferred_exits.dovy |
+| 3.6 Lambdas | none |
 | 3.7 Closures | none |
 | 3.8 Extension functions | none |
 | 3.9 Program entry | none |
@@ -87,7 +87,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 9.1 Three kinds of "it did not work" | none |
 | 9.2 Null operators *(Locked)* | none |
 | 9.3 `Result` | none |
-| 9.4 Postfix `?` | run/lambda_inferred_exits.dovy |
+| 9.4 Postfix `?` | none |
 | 9.5 Error types | none |
 | 9.6 Bugs: `fail`, `require`, `assert` | none |
 | 9.7 Deterministic cleanup | none |
@@ -112,7 +112,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.3 Structured concurrency | none |
 | 11.4 Cancellation and timeouts | none |
 | 11.5 What may cross fibers | none |
-| 11.6 `shared class` | none |
+| 11.6 `shared class` | errors/no_alloc_fail.dovy |
 | 11.7 Channels | none |
 | 11.8 Classic shared-memory concurrency | none |
 | 11.9 Context values | none |
@@ -344,21 +344,21 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.10 How it is built | none |
 | 31.11 Shared hosting: `dovy serve` | none |
 | 32.1 Conditions | none |
-| 32.2 Types with a condition | run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_conditions.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_places.dovy, errors/type_condition_tests.dovy, errors/type_conditions.dovy |
-| 32.3 Where facts come from | run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_loops.dovy, run/type_condition_sums.dovy, errors/type_condition_exits.dovy |
+| 32.2 Types with a condition | none |
+| 32.3 Where facts come from | none |
 | 32.4 Loops | none |
-| 32.5 When a fact is lost | run/type_condition_loops.dovy |
-| 32.6 Across functions: `requires` and `ensures` | none |
+| 32.5 When a fact is lost | none |
+| 32.6 Across functions: `requires` and `ensures` | run/contract_std_fields.dovy |
 | 32.7 Opaque conditions | none |
-| 32.8 When a condition is not proved | run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/type_condition_sums.dovy |
-| 32.9 What is proved | run/type_condition_sums.dovy |
+| 32.8 When a condition is not proved | none |
+| 32.9 What is proved | none |
 | 32.10 Using proofs | none |
 | 32.11 Generics, `inout`, shared classes, kernels | none |
 | 32.12 The listing | none |
 | 32.13 Messages | none |
 | 32.14 A sort, stated completely | none |
 | 32.15 What was left out on purpose | none |
-| 32.16 What is built | errors/type_condition_callers.dovy, errors/type_condition_places.dovy |
+| 32.16 What is built | none |
 | 32.17 What it costs to compile | none |
 | 32.18 Compared with other languages | none |
 | 33.1 Costs made visible | none |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | none |
 
-10 of 379 sections named; 19 programs name no section.
+2 of 379 sections named; 0 programs name no section.
