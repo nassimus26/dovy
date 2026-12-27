@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is a **design**: none of it is built. It holds five additions proposed on 27 December 2026 after the review of [chapter 32](32-facts.md), each judged by the [design rules](../SPEC.md#design-rules). The design was frozen the same day, after three passes by Opus 5.6 and four reviews by GPT; the 24 cases those reviews settled are the conformance programs each part must pass in both compilers when it is built. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+Everything in this chapter is a **design**, and none of it is built except the first stage of recorded runs (33.4). It holds five additions proposed on 27 December 2026 after the review of [chapter 32](32-facts.md), each judged by the [design rules](../SPEC.md#design-rules). The design was frozen the same day, after three passes by Opus 5.6 and four reviews by GPT; the 24 cases those reviews settled are the conformance programs each part must pass in both compilers when it is built. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
 
 | Section | What it adds | Kind |
 |---|---|---|
@@ -215,7 +215,7 @@ A failure that shows once in a thousand runs is found once and then run again at
 
 A run is reproduced by its inputs and by the order of those operations, without recording memory. What is not a single point in that order is recorded as an **input**, with its result: `count`, `isEmpty` and iteration of a thread-safe collection, which 28.4 defines as readings; the seed of hashing; identity hashes and the order `locked(a, b)` chose; the number of cores; the moments the cycle collector runs destructors in a fiber; evictions under memory pressure and the entries a `WeakMap` loses; what the runtime reports about itself (`runtime.stats()` and the like).
 
-**What is recorded, in four stages.** Each stage is useful alone and ships when its own tests pass.
+**What is recorded, in four stages.** Each stage is useful alone and ships when its own tests pass. The first is built: the inputs of a program of one fiber (its arguments, the hash seed, each reading of the clocks, each environment variable read, each value from the system's random source, the numbers of cores and carriers, the runtime's own figures), with marks, `--record-limit`, the key file and the refusal of another build. In it, starting a fiber and every file, network, process and console operation is a mark. `dovy run --record prog.dovy`, with no file named, records into `prog.dovytrace`. Its size is 20 bytes for a clock reading and 12 bytes and the value for the others; its cost has not been measured yet.
 
 | Stage | Recorded | Replayed |
 |---|---|---|
