@@ -308,7 +308,7 @@ internal class LockPass(internal ck: Checker) {
     // property of a `shared class` with a `var` field.
     fun lockOf(f: Int): Int {
         let def = program.funcs[f]
-        if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and locks(def.owner) {
+        if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and locks(def.owner) and not program.unlocked.contains(f) {
             return def.owner
         }
         return -1
@@ -366,13 +366,15 @@ internal class LockPass(internal ck: Checker) {
         return unique
     }
 
-    fun recv(b: Body, e: Int): Int {
+    // The receiver `e` of a call in `f`. One that holds no lock calls its
+    // own object as anything else does.
+    fun recv(f: Int, b: Body, e: Int): Int {
         if e < 0 {
             return R_NONE
         }
         let x = b.exprs[e]
         if x.kind == E_LOCAL {
-            return if b.locals[x.a].isSelf then R_SELF else x.a
+            return if not b.locals[x.a].isSelf then x.a else if program.unlocked.contains(f) then R_OTHER else R_SELF
         }
         return R_OTHER
     }
@@ -519,7 +521,7 @@ internal class LockPass(internal ck: Checker) {
             for h in places.given(x, to) {
                 into.hands.add(h)
             }
-            into.calls.add(CallFact(to, recv(b, x.b)))
+            into.calls.add(CallFact(to, recv(f, b, x.b)))
             for d in x.more {
                 let params = program.funcs[g].params
                 if d < params.count and params[d].fallback >= 0 {
@@ -539,7 +541,7 @@ internal class LockPass(internal ck: Checker) {
             }
         } else if k == E_FIELD {
             let adt = lockedClass(b.exprs[x.a].ty)
-            if adt >= 0 and x.b < program.adts[adt].fields.count and program.adts[adt].fields[x.b].mutable and recv(b, x.a) != R_SELF {
+            if adt >= 0 and x.b < program.adts[adt].fields.count and program.adts[adt].fields[x.b].mutable and recv(f, b, x.a) != R_SELF {
                 into.takes.add(adt)
             }
         }
@@ -1071,7 +1073,7 @@ internal class LockPass(internal ck: Checker) {
             }
         } else if k == E_CALL {
             let f = x.a
-            let r = recv(body, x.b)
+            let r = recv(func, body, x.b)
             let heldHere = holds(held, r, false)
             let name = program.funcs[f].name
             if f == lockedFn and lockedFn >= 0 {
@@ -1141,7 +1143,7 @@ internal class LockPass(internal ck: Checker) {
             }
         } else if k == E_FIELD {
             let adt = lockedClass(body.exprs[x.a].ty)
-            let r = recv(body, x.a)
+            let r = recv(func, body, x.a)
             if adt >= 0 and x.b < program.adts[adt].fields.count and program.adts[adt].fields[x.b].mutable and r != R_SELF and not holds(held, r, true) {
                 let field = program.adts[adt].fields[x.b].name
                 edge(held, adt, start, "reads `${className(adt)}.$field`")
@@ -1169,7 +1171,7 @@ internal class LockPass(internal ck: Checker) {
                 badLocked = BodyError(file, ax.start, "`locked` takes objects with a lock, and `${types.show(ax.ty, ck.names)}` has none", help = "only an instance of a `shared class` with a `var` field has a lock")
             }
             if adt >= 0 {
-                let r = recv(body, a)
+                let r = recv(func, body, a)
                 if not holds(held, r, true) {
                     edge(held, adt, start, "takes `${className(adt)}` with `locked`")
                 }
