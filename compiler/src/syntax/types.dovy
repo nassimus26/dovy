@@ -182,8 +182,9 @@ fun afterTypeAnnotation(p: Parser, from: Int): (Int, Bool) {
 }
 
 // Whether the annotations here stand before a function type, rather than
-// being constraints of a type argument: `List<@NoSuspend () -> Unit>`.
-fun atMarkedFunctionType(p: Parser): Bool {
+// being constraints of a type argument or of a result:
+// `List<@NoSuspend () -> Unit>`.
+internal fun atMarkedFunctionType(p: Parser): Bool {
     var n = 0
     while p.nthAt(n, Kind.AT) {
         let (next, _) = afterTypeAnnotation(p, n)

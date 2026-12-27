@@ -1,0 +1,22 @@
+error: `key` is `@NoSuspend`, but may park: key → larger<Key> → Key.compare → `sleep`
+  --> hidden_calls_generic.dovy:33:5
+   |
+33 | fun key(a: Key, b: Key): Key = larger(a, b)
+   |     ^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Best.sort` holds the lock of `Best` and `List<T>.sorted<Key>` may park (List<T>.sorted<Key> → __mergeSortOrd<Key> → Key.compare → `sleep`)
+  --> hidden_calls_generic.dovy:23:33
+   |
+23 |     pub fun sort(): List<Key> = all.sorted()
+   |                                 ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Best.name` holds the lock of `Best` and `Map.get<Key, Int>` may park (Map.get<Key, Int> → Map.find<Key, Int> → Key.hash → `sleep`)
+  --> hidden_calls_generic.dovy:25:33
+   |
+25 |     pub fun name(k: Key): Int = names[k] ?? 0
+   |                                 ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: could not compile `hidden_calls_generic`: 3 errors

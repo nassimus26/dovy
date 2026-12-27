@@ -118,6 +118,18 @@ types of function values and of the methods called through a table
 two (`complete_report`). `handed.rs` and `handed.dovy` give the lock proof of
 11.6 the function values a call hands to a function that calls them. Nothing
 is left of the design.
+Calls that are not written (`show()`, a `lazy let`, `close()` of what is let
+go of) are found on the lowered program: `Effect::Park` in both `effects`
+files, for `@NoSuspend` and for locks (`under_locks`), beside the proof on the
+checked program, which keeps its messages. `letgo.rs` and `letgo.dovy` say
+which releases may end an object: not one of a reference something else holds,
+nor of what a method takes out of a field and gives back. Locks of the
+prelude's own classes and of the generic classes of `std` are not reported on.
+A real wait under a lock is marked `@ParksLocked`; closing a socket is
+`__fsNow`, which never counts as waiting. A trait's method called on a type
+parameter is left to that proof too (`Pass::bound`, `LockPass.bound`): the
+checked program would count every type's method. Left: lock-order edges through these
+calls, what a lambda holds, `close()` for `@NoFail`.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 
@@ -151,6 +163,11 @@ leaves the proofs of arithmetic out (`facts_report::only_check`) unless a progra
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
+A float is known by its *rank*, its bits as a signed ordinal, and is two places, one for
+`<` and `<=` and the next for `>` and `>=` (32.9, rule 11; `check/flow/measured.rs`,
+`check/measured.dovy`): NaN is above every rank in the first and below every one in the
+second, so no test that is false for NaN proves anything of it. They are kept only in a
+program that has a condition or a clause on a float. A string is known by its `byteCount`.
 A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
 Recorded runs, where things are: the format and the replay in

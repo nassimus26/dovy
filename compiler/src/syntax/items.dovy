@@ -402,7 +402,9 @@ fun funDecl(p: Parser): Kind {
         let m = p.start()
         p.bump(Kind.COLON)
         // `): @NotEmpty List<Receipt>`: constraints of the result (24.1).
-        while p.at(Kind.AT) {
+        // Before a function type, `): @NoFail (Int) -> Int`, they are its
+        // marks (34.2).
+        while p.at(Kind.AT) and not atMarkedFunctionType(p) {
             annotation(p)
         }
         typeExpr(p)

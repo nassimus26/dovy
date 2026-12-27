@@ -732,6 +732,19 @@ fun main() {
 error: `mix` is `@NoFail`, but may fail: mix → an integer overflow (main.dovy:32)</code></pre></div>
 <p>Arithmetic that may overflow is a failure; <code>wrappingAdd</code>, <code>wrappingMul</code> and the like are not. Both marks can stand before a function type and on a trait's method, as <code>@NoSuspend</code> can: <code>f: @NoAlloc (f32) -&gt; f32</code>.</p>
 <p><code>dovy check --effects NAME</code> says what a function may do, and through which call.</p>
+<p><strong>Calls you do not write count too.</strong> Putting an object in a string calls its <code>show()</code>, the first read of a <code>lazy let</code> runs what computes it, and letting go of the last reference to an object runs its <code>close()</code>.</p>
+<p>If one of them may wait, it is refused under a lock, and in a <code>@NoSuspend</code> function, as a call you write is:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: `Pool.keep` holds the lock of `Pool` and `Line.close`, which letting go of an object runs, may park (Line.close → `sleep`)</code></pre></div>
+<p>The fix is to hand the old object back, so that the caller lets go of it after the lock is freed:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Pool {
+    var last: Line? = null
+
+    pub fun swap(line: Line): Line? {
+        let old = last
+        last = line
+        return old
+    }
+}</code></pre></div>
 <p><strong>No lock-order cycles.</strong> While one object's lock is held, calling a method that takes another object's lock adds an edge between their classes. A cycle in that graph is a compile error, with both call paths:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: lock-order cycle: `Account` → `Ledger` → `Account`
   --&gt; ledger.dovy:30:9

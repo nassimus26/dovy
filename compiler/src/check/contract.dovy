@@ -180,7 +180,7 @@ extend BodyCk {
                         let read =
                             if n.count then memberOf(
                                 place,
-                                "count",
+                                countName(body.exprs[place].ty),
                                 x.start,
                                 x.start,
                                 x.end,
@@ -471,7 +471,7 @@ extend BodyCk {
         read.a = n.local
         var id = body.exprs.count - 1
         if n.count {
-            id = memberOf(id, "count", start, start, end)
+            id = memberOf(id, countName(own), start, start, end)
         }
         if n.by == 0 {
             return id
@@ -502,6 +502,12 @@ extend BodyCk {
                 body.exprs.count - 1
             }
             ClauseSaid.Compare(op, a, b) -> compareSums(op, a, b, reads, start, end)
+            ClauseSaid.Bound(op, at, than) -> {
+                let read = readNamed(reads[at], start, end)
+                let lit = alloc(E_LIT, body.locals[reads[at].local].ty, start, end)
+                lit.lit = Lit(L_FLOAT, 0, "$than")
+                comparedBy(op, read, body.exprs.count - 1, start, end)
+            }
         }
 
     fun bothTests(

@@ -352,7 +352,9 @@ fn fun_decl(p: &mut Parser<'_>) -> SyntaxKind {
         let m = p.start();
         p.bump(COLON);
         // `): @NotEmpty List<Receipt>`: constraints of the result (24.1).
-        while p.at(AT) {
+        // Before a function type, `): @NoFail (Int) -> Int`, they are its
+        // marks (34.2).
+        while p.at(AT) && !types::at_marked_function_type(p) {
             annotation(p);
         }
         type_(p);

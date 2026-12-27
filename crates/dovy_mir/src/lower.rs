@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use dovy_hir as hir;
-use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
+use dovy_hir::{AdtKind, ExprId, ExprKind, FnMarks, FuncKind, Hir, Ty};
 
 use crate::effects::What;
 
@@ -86,6 +86,9 @@ pub fn lower_for(
         hir,
         no_alloc: hir::marked(hir, "NoAlloc"),
         no_fail: hir::marked(hir, "NoFail"),
+        no_suspend: hir::marked(hir, "NoSuspend"),
+        let_go: Vec::new(),
+        let_go_ids: HashMap::new(),
         recognised: &recognised,
         session,
         tys: hir.tys.clone(),
@@ -242,6 +245,7 @@ pub fn lower_for(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    l.find_let_go();
     if crate::recorded_build() {
         l.mark_seen();
     }
@@ -370,6 +374,11 @@ struct Lower<'a> {
     /// one it is written on (chapter 34).
     no_alloc: BTreeMap<hir::FuncId, hir::FuncId>,
     no_fail: BTreeMap<hir::FuncId, hir::FuncId>,
+    no_suspend: BTreeMap<hir::FuncId, hir::FuncId>,
+    /// The kinds of values released, by the numbers the functions' marks
+    /// have for them ([`crate::Program::let_go`]).
+    let_go: Vec<marks::LetGo>,
+    let_go_ids: HashMap<marks::LetGo, u32>,
     /// Functions lowered from another body than their own
     /// (`idiom::recognise`).
     recognised: &'a HashMap<hir::FuncId, hir::Body>,
@@ -1900,7 +1909,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
                 FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
                 FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
-                FuncKind::Free if def.name == "__fs" => f.fs_intrinsic(),
+                FuncKind::Free if matches!(def.name.as_str(), "__fs" | "__fsNow") => f.fs_intrinsic(),
                 FuncKind::Free if def.name == "__errorTrace" => f.err_trace_intrinsic(),
                 FuncKind::Free if matches!(def.name.as_str(), "__argAt" | "__printError") => {
                     f.string_intrinsic(&def.name)
@@ -2027,7 +2036,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let Base::Local(t) = table.base else { unreachable!() };
         self.func.vcalls.insert(t, key);
         let callee = Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + slot as u32), ty: MTy::Ptr };
-        self.know(callee, false, false, What::Trait(key));
+        self.know(callee, FnMarks::default(), What::Trait(key));
         let mut args = vec![Operand::Copy(fat.field(0, MTy::Ptr))];
         for &q in &params[1..] {
             let m = self.func.locals[q.0 as usize];
@@ -2885,7 +2894,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let slot =
                     Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + index as u32), ty: MTy::Ptr };
                 if let Ty::Dyn(id) = ty {
-                    self.know(slot, false, false, What::Trait(id.0));
+                    self.know(slot, FnMarks::default(), What::Trait(id.0));
                 }
                 let out = self.temp(MTy::Agg(STRING));
                 self.push(Stmt::Call {
@@ -4176,6 +4185,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.term(Terminator::Fail { message: Operand::Addr(s), site });
                 Val::None
             }
+            // A check of the compiler's own that every call proves.
+            hir::Builtin::Require if self.proved(e) => Val::None,
             hir::Builtin::Require | hir::Builtin::Assert => {
                 let c = self.expr(args[0]);
                 let c = self.op(c, MTy::I8);

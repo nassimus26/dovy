@@ -39,7 +39,7 @@ internal class EnvLayout(pub size: Int, pub align: Int) {
 // A new environment: its address and where its slots are.
 internal value EnvBlock(pub ptr: Place, pub layout: EnvLayout)
 
-fun slotsKey(slots: List<Slot>): String {
+internal fun slotsKey(slots: List<Slot>): String {
     var out = StringBuilder()
     for s in slots {
         out.append(if s.cell then "c;" else "${tkey(s.ty)};")
@@ -292,7 +292,7 @@ extend Lower {
         func.loc = pos
         // A lambda is compiled as its function is.
         func.optimize = cx.funcHas(owner, "Optimize")
-        self.markLambda(func, fl.exprTys[e])
+        self.markLambda(func, owner, fl.exprTys[e])
         fl.func = func
         fl.loc = pos
         fl.params = x.items
@@ -408,6 +408,7 @@ extend FnLower {
         }
         // A cell made again (in a loop) replaces the one before.
         if cellLocals[id] ?? false {
+            l.knowRelease(func, localPlace(id, MTy.Ptr), lty, true)
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Release)), [Operand.Copy(localPlace(id, MTy.Ptr))]))
         }
         assign(localPlace(id, MTy.Ptr), Rvalue.Use(cell))

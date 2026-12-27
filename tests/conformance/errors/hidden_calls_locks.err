@@ -1,0 +1,43 @@
+error: `Pool.each` holds the lock of `Pool` while it runs this lambda, and `LIMIT` may park (LIMIT → load → `sleep`)
+  --> hidden_calls_locks.dovy:66:5
+   |
+66 |     p.each { print("$LIMIT") }
+   |     ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: `Store.byText` holds the lock of `Store` and `Slow.show` may park (Slow.show → `sleep`)
+  --> hidden_calls_locks.dovy:26:32
+   |
+26 |     pub fun byText(): String = "${Slow(n)}"
+   |                                ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Store.byLazy` holds the lock of `Store` and `LIMIT` may park (LIMIT → load → `sleep`)
+  --> hidden_calls_locks.dovy:29:14
+   |
+29 |         n += LIMIT
+   |              ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Store.byClose` holds the lock of `Store` and `Slow.close`, which letting go of an object runs, may park (Slow.close → `sleep`)
+  --> hidden_calls_locks.dovy:35:9
+   |
+35 |         return s.n
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Pool.keep` holds the lock of `Pool` and `Slow.close`, which letting go of an object runs, may park (Slow.close → `sleep`)
+  --> hidden_calls_locks.dovy:45:9
+   |
+45 |         last = s
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Pool.remove` holds the lock of `Pool` and `Map.remove<Int, Slow>` may park (Map.remove<Int, Slow> → Map.rebuild<Int, Slow> → Map.compact<Int, Slow> → Slow.close → `sleep`)
+  --> hidden_calls_locks.dovy:49:13
+   |
+49 |         _ = idle.remove(n)
+   |             ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: could not compile `hidden_calls_locks`: 6 errors

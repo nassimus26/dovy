@@ -654,6 +654,17 @@ urls.parMap { url -&gt;
 </ul>
 <p>The optimizer may move a release earlier only within the same lock region: it never moves one from outside a locked method to inside it, or across a lock taken or freed.</p>
 <p>A type whose <code>close()</code> the compiler cannot see (it comes through <code>any Closeable</code>, a plugin or a foreign callback) counts as parking and as taking an unknown lock.</p>
+<p>Letting go of a reference that something else still holds ends no object, so it is no such call. This is why a method can hand back what a field held, and leave the closing to its caller, outside the lock:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Pool {
+    var idle: List&lt;Conn&gt; = []
+
+    pub fun drain(): List&lt;Conn&gt; {
+        let all = idle
+        idle = []          // ends nothing: `all` still holds the list
+        return all
+    }
+}</code></pre></div>
+<p>Closing a socket or a listener never waits, so it does not count as parking.</p>
 <p><strong>Code the build cannot see.</strong></p>
 <p>The proofs are compositional: each function's summary (whether it may park, which classes' locks it may take, in what order) is part of its package's metadata, beside its signature, and a library built separately ships the summaries of its public functions.</p>
 <p>A change to a summary is a change to the library's interface, so <code>dovy release</code> treats a newly parking or newly locking public function as a breaking change (<a href="12-modules-and-packages.html#124-dependencies-versions-and-resolution">12.4</a>). Where a call leads to code with no summary, it is treated as parking and as taking every lock:</p>
@@ -672,7 +683,7 @@ urls.parMap { url -&gt;
 <p><code>@NoAlloc</code> and <code>@NoFail</code> make the same claim for allocation and failure (below).</p>
 <p><strong><code>@NoAlloc</code> and <code>@NoFail</code>.</strong> Marked <code>@NoAlloc</code>, a function must not allocate on Dovy's heap, through any call it may make. Marked <code>@NoFail</code>, it must not fail. Both are proved on the lowered program, after the compiler's own proofs.</p>
 <ul>
-<li>An allocation is a new string, instance, closure or block, a list growing, or a new task.</li>
+<li>An allocation is a new string, instance, closure or block, a list growing, or a new task. The text of a failure (<code>fail("$n is odd")</code>, the check of a condition) does not count: it is made once the function has failed. In a <code>freestanding</code> program, which has no heap to make it in, it does.</li>
 <li>A failure is <code>fail</code>, <code>require</code>, <code>assert</code>, a checked operation that can fail (overflow, division by zero, a lossy conversion, an index not proved in range), or a failure from a call.</li>
 <li>A loop counter's step after its test, a division by a constant other than 0 and -1, and wrapping arithmetic do not count.</li>
 <li>A call of a function a parameter gives counts for what is given: <code>change { it + 1 }</code> does what that lambda does. A lambda that captures is a new block.<details class="more"><summary>Read more</summary>

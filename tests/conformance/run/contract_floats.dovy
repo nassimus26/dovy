@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Clauses on floats and on the length of strings (32.6): a float is
+// compared with constants, NaN meets no bound, and a string is known by
+// its `byteCount`.
+
+fun mix(a: f64, b: f64, share: f64): f64
+    requires 0.0 <= share and share <= 1.0
+{
+    return a * (1.0 - share) + b * share
+}
+
+fun clamped(x: f64): f64
+    ensures result >= 0.0 and result <= 1.0
+{
+    if x >= 0.0 and x <= 1.0 {
+        return x
+    }
+    if x > 1.0 {
+        return 1.0
+    }
+    // What is left is below 0, or NaN.
+    return 0.0
+}
+
+// NaN reaches the last `return`: the clause is checked there.
+fun wrong(x: f64): f64
+    ensures result >= 0.0
+{
+    if x < 0.0 {
+        return -x
+    }
+    return x
+}
+
+fun half(x: f32): f32
+    requires x > -1.5 or x < -8.0
+    ensures result < 3
+{
+    return if x < 4.0 then x else 2.5
+}
+
+fun small(x: f16): f16
+    requires x <= 2.0
+    ensures result >= 0.0
+{
+    return x
+}
+
+fun initial(name: String): String
+    requires not name.isEmpty
+    ensures result.byteCount <= 4 and result.byteCount <= name.byteCount
+{
+    for c in name.chars() {
+        return "$c"
+    }
+    return ""
+}
+
+fun pad(s: String, width: Int): String
+    requires s.byteCount <= width and width < 100
+    ensures result.byteCount >= width
+{
+    var out = s
+    while out.byteCount < width {
+        out += " "
+    }
+    return out
+}
+
+value Meter(level: f64) {
+    pub fun shown(top: f64): String
+        requires top >= 1.0
+    {
+        return "$level of $top"
+    }
+}
+
+fun nan(): f64 = 0.0 / 0.0
+
+fun refused<T>(f: () -> T) {
+    match catchFailure(f) {
+        Ok(_)    -> print("accepted")
+        Err(why) -> print(why.message)
+    }
+}
+
+fun main() {
+    print(mix(0.0, 10.0, 0.25))
+    let s = clamped(7.5)
+    // What `clamped` ensures is what `mix` asks.
+    print(mix(0.0, 10.0, s))
+    print(mix(0.0, 10.0, clamped(nan())))
+    refused { mix(0.0, 10.0, nan()) }
+    refused { mix(0.0, 10.0, 0.0 - s) }
+    print(wrong(-2.0))
+    refused { wrong(nan()) }
+    print(half(8.0))
+    print(half(-9.0))
+    refused { half(f32(0.0) - 3.0) }
+    print(small(f16(0.5)))
+    refused { small(f16(8.0)) }
+    refused { small(f16(-1.0)) }
+    let name = "\u{20AC}uro"
+    print("${initial(name)} ${initial(name).byteCount}")
+    if name.byteCount <= 10 {
+        print("[${pad(name, 10)}]")
+    }
+    let long = (name + name).replace("x", "")
+    refused { pad(long, 3) }
+    refused { initial(long.replace("\u{20AC}uro", "")) }
+    print(Meter(0.5).shown(2.0))
+    refused { Meter(0.5).shown(s / 2.0) }
+}

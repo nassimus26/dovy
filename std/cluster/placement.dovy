@@ -171,6 +171,8 @@ shared class JoinedNode() {
 
     internal fun get(): Cluster? = node
 
+    // It may wait for the tasks of the node it lets go of.
+    @ParksLocked
     internal fun forget(id: String) {
         let n = node ?? return
         if n.node.id == id {

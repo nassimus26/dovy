@@ -184,8 +184,9 @@ fn after_type_annotation(p: &Parser<'_>, n: usize) -> (usize, bool) {
 }
 
 /// Whether the annotations here stand before a function type, rather than
-/// being constraints of a type argument: `List<@NoSuspend () -> Unit>`.
-fn at_marked_function_type(p: &Parser<'_>) -> bool {
+/// being constraints of a type argument or of a result:
+/// `List<@NoSuspend () -> Unit>`.
+pub(super) fn at_marked_function_type(p: &Parser<'_>) -> bool {
     let mut n = 0;
     while p.nth(n) == AT {
         n = after_type_annotation(p, n).0;

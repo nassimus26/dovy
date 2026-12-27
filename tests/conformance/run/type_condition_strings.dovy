@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions on the `byteCount` of a string (32.1): bytes of UTF-8, not
+// characters.
+
+type Name = String where it.byteCount in 1..5
+type Text = String where not it.isEmpty
+type Code = Name where it.byteCount == 2
+
+value User(name: String, id: Int)
+
+fun some(s: String): String = s + ""
+fun hello(n: Name): String = "hello $n"
+fun first(t: Text): u8 = t.byteAt(0)
+fun code(c: Code): Int = c.byteCount + hello(c).byteCount
+
+fun attempt(what: String, body: () -> String) {
+    match catchFailure(body) {
+        Ok(x) -> print("$what: $x")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
+
+fun greet(s: String): String {
+    if s.isEmpty then return "nobody"
+    if s.byteCount > 5 then return "long, from ${first(s)}"
+    return hello(s)
+}
+
+// As many characters say nothing of the bytes: checked.
+fun counted(s: String): String = if s.charCount() == 2 { hello(s) } else { "no" }
+
+fun changed(s: String): String {
+    var t = s
+    if t.byteCount == 2 {
+        let a = "${code(t)}"
+        t += "!"
+        let b = hello(t)
+        t = "ab"
+        return "$a $b ${code(t)}"
+    }
+    return ""
+}
+
+fun fields(u: User): String {
+    var v = u
+    if v.name.byteCount >= 1 and v.name.byteCount < 4 {
+        let a = hello(v.name)
+        v.name = "é€"
+        return a + hello(v.name)
+    }
+    return ""
+}
+
+fun next(s: String, i: Int): Int = if i < s.byteCount then i + 1 else 0
+
+// The bytes of two strings put together are those of both.
+fun joined(a: Name, b: Name): String {
+    var both = a + b
+    if both.byteCount <= 4 {
+        let short: Name = both
+        both += "!"
+        return hello(both) + hello(short)
+    }
+    return both
+}
+
+fun main() {
+    for s in ["", "a", "ab", "é", "éé", "héllo", "€€"] {
+        print("$s: ${greet(s)}, ${s as? Name}, ${s is Code}, ${changed(s)}")
+    }
+    attempt("counted") { counted(some("éa")) }
+    attempt("three bytes each") { counted(some("€€")) }
+    attempt("empty") { hello(some("")) }
+    attempt("Code") { "${code(Code(some("abc")))}" }
+    attempt("as Text") { "${first(some("") as Text)}" }
+    print(hello("é\u{20AC}"))
+    print(fields(User("Ada", 1)))
+    print(joined("é", "a"))
+    print(joined("é", "abc"))
+    print(next("abc", 1))
+}

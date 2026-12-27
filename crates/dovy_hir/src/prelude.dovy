@@ -3591,10 +3591,8 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0,
         let frame = __contextIds.next()
         let values = store
         let forget: shared (FrameForgotten) -> Unit = { f -> values.forget(f.frame) }
-        var held: ContextHeldValue? = null
-        if __shareable<T>() {
-            held = ContextHeld<T>(value)
-        } else {
+        let held: ContextHeldValue? = if __shareable<T>() { ContextHeld<T>(value) } else { null }
+        if not __shareable<T>() {
             store.put(frame, value)
         }
         let top = ContextFrame(id, frame, __contextGet(), held, forget)
@@ -5326,6 +5324,10 @@ pub lazy let test: TestKit = TestKit()
 /// path, `b` a second path or the text to write. The text result is
 /// returned and the status kept for `__fsStatus`.
 pub fun __fs(op: Int, a: String, b: String): String = intrinsic()
+
+/// `__fs` for an operation that never waits, such as closing a socket: code
+/// that holds a lock may call it.
+pub fun __fsNow(op: Int, a: String, b: String): String = intrinsic()
 
 /// The status of this fiber's last `__fs`: 0, or kind * 10000 + errno.
 pub fun __fsStatus(): Int = intrinsic()
