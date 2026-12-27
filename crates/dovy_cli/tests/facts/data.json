@@ -67,6 +67,46 @@
         "column": 35,
         "line": 24
       },
+      "evidence": "checked",
+      "facts": [],
+      "file": "data.dovy",
+      "function": "use",
+      "kind": "overflow",
+      "limit": null,
+      "needs": "a result that fits the type",
+      "outcome": "checked",
+      "start": {
+        "column": 20,
+        "line": 24
+      },
+      "type": null,
+      "value": "xs[n] + half(n)"
+    },
+    {
+      "end": {
+        "column": 45,
+        "line": 24
+      },
+      "evidence": "checked",
+      "facts": [],
+      "file": "data.dovy",
+      "function": "use",
+      "kind": "overflow",
+      "limit": null,
+      "needs": "a result that fits the type",
+      "outcome": "checked",
+      "start": {
+        "column": 20,
+        "line": 24
+      },
+      "type": null,
+      "value": "xs[n] + half(n) + open(n)"
+    },
+    {
+      "end": {
+        "column": 35,
+        "line": 24
+      },
       "evidence": "proved",
       "facts": [
         {

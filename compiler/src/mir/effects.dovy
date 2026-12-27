@@ -1169,7 +1169,11 @@ fun trapText(kind: TrapKind): String = match kind {
 
 // What an operation that may fail is, or "".
 fun failingRvalue(rv: Rvalue): String = match rv {
-    Rvalue.Bin(op, num, _, b, _) -> match num {
+    // Proved not to (32.10).
+    Rvalue.Bin(_, _, _, _, site) if site == PROVED -> ""
+    Rvalue.Un(_, _, _, site) if site == PROVED     -> ""
+    Rvalue.Cast(_, _, _, site) if site == PROVED   -> ""
+    Rvalue.Bin(op, num, _, b, _)                   -> match num {
         Num.Int(bits, _) -> match op {
             BinOp.Add | BinOp.Sub | BinOp.Mul -> "an integer overflow"
             // A constant divisor other than 0 and -1 cannot fail, nor a
@@ -1186,12 +1190,12 @@ fun failingRvalue(rv: Rvalue): String = match rv {
         }
         else             -> ""
     }
-    Rvalue.Un(op, num, _, _)     -> match num {
+    Rvalue.Un(op, num, _, _)                       -> match num {
         Num.Int(_, signed) -> if op == UnOp.Neg and signed then "an integer overflow" else ""
         else               -> ""
     }
-    Rvalue.Cast(from, to, _, _)  -> if numHolds(from, to) then "" else "a lossy conversion"
-    else                         -> ""
+    Rvalue.Cast(from, to, _, _)                    -> if numHolds(from, to) then "" else "a lossy conversion"
+    else                                           -> ""
 }
 
 // Whether every value of `from` converts to `to` without failing.

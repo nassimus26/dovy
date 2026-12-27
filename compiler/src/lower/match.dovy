@@ -142,7 +142,7 @@ extend FnLower {
                 return v
             }
             let value = op(v, numTy(from))
-            let st = site(e)
+            let st = siteOf(e, e)
             let out = compute(numTy(to), Rvalue.Cast(from, to, value, st))
             if ty(e) == CHAR {
                 // A Unicode scalar value: at most 0x10FFFF, and not a

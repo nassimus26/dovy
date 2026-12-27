@@ -10,6 +10,8 @@
 
 use std::rc::Rc;
 
+use smallvec::SmallVec;
+
 /// The limits of a query (32.9, 9).
 pub(crate) const MOST_PLACES: usize = 12;
 pub(crate) const MOST_CASES: usize = 8;
@@ -74,11 +76,15 @@ impl Exact {
     }
 }
 
+/// Places by their numbers, each with its coefficient. Nearly all sums have
+/// one or two, held in place.
+pub(crate) type Terms = SmallVec<[(usize, i64); 2]>;
+
 /// `c1*p1 + ... + cn*pn <= k`, the places in order and no coefficient
 /// zero. With no place left it says `0 <= k`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ineq {
-    pub terms: Vec<(usize, i64)>,
+    pub terms: Terms,
     pub k: Exact,
 }
 
@@ -139,7 +145,10 @@ impl Form {
     }
 
     pub(crate) fn names(&self, place: usize) -> bool {
-        self.lines().iter().any(|i| i.terms.iter().any(|t| t.0 == place))
+        match self {
+            Form::One(i) => i.terms.iter().any(|t| t.0 == place),
+            Form::All(parts) | Form::Any(parts) => parts.iter().any(|p| p.names(place)),
+        }
     }
 
     /// The places it names, each once.
@@ -164,7 +173,7 @@ impl Form {
 
     /// In normal form: what always holds is an `All` of nothing, and with
     /// `drop`, so is an inequality whose numbers pass the bounds.
-    fn normal(&self, drop: bool) -> Form {
+    pub(crate) fn normal(&self, drop: bool) -> Form {
         let one = |mut out: Vec<Form>, join: fn(Vec<Form>) -> Form| {
             if out.len() == 1 { out.remove(0) } else { join(out) }
         };
@@ -213,8 +222,19 @@ impl Form {
         }
     }
 
+    /// Whether it names one of `places`.
+    fn reaches(&self, places: &[usize]) -> bool {
+        match self {
+            Form::One(i) => i.terms.iter().any(|t| places.contains(&t.0)),
+            Form::All(parts) | Form::Any(parts) => parts.iter().any(|p| p.reaches(places)),
+        }
+    }
+
     fn in_bounds(&self) -> bool {
-        self.lines().iter().all(|i| i.in_bounds())
+        match self {
+            Form::One(i) => i.in_bounds(),
+            Form::All(parts) | Form::Any(parts) => parts.iter().all(Form::in_bounds),
+        }
     }
 }
 
@@ -271,7 +291,7 @@ fn contradiction(held: &[Held]) -> Option<u64> {
 fn joined(a: &Ineq, b: &Ineq, p: i64, q: i64) -> Ineq {
     let g = gcd(p.abs(), q.abs());
     let (ta, tb) = (q.abs() / g, p.abs() / g);
-    let mut terms = Vec::new();
+    let mut terms = Terms::new();
     let (mut x, mut y) = (0, 0);
     while x < a.terms.len() || y < b.terms.len() {
         match (a.terms.get(x), b.terms.get(y)) {
@@ -399,10 +419,10 @@ fn collect(against: &Form, facts: &[Rc<Fact>]) -> Result<Vec<usize>, &'static st
             if taken.contains(&k) {
                 continue;
             }
-            let own = f.lines();
-            if !own.iter().any(|i| i.terms.iter().any(|t| reach.contains(&t.0))) {
+            if !f.reaches(&reach) {
                 continue;
             }
+            let own = f.lines();
             let more = places_of(&own, &places);
             let split = cases * f.cases();
             if more.len() > MOST_PLACES || size + own.len() > MOST_INEQS || split > MOST_CASES {
@@ -432,7 +452,7 @@ impl Form {
         let all = |parts: &[Form]| parts.iter().map(|p| p.renamed(from, to)).collect();
         match self {
             Form::One(i) => {
-                let mut terms: Vec<_> = i.terms.iter().map(|&(p, c)| (if p == from { to } else { p }, c)).collect();
+                let mut terms: Terms = i.terms.iter().map(|&(p, c)| (if p == from { to } else { p }, c)).collect();
                 terms.sort_unstable_by_key(|t| t.0);
                 Form::One(Ineq { terms, k: i.k.clone() })
             }
@@ -558,6 +578,18 @@ impl Facts {
         }
     }
 
+    /// Whether `goal` can hold nowhere the facts do. Facts that contradict
+    /// each other prove any contrary, and refute nothing: the code that has
+    /// them does not run (32.8).
+    pub(crate) fn refutes(&self, goal: &Form) -> bool {
+        if !self.prove(&goal.contrary()).proved {
+            return false;
+        }
+        let Some(&line) = goal.lines().first() else { return true };
+        let one = Form::One(line.clone());
+        !(self.prove(&one).proved && self.prove(&one.contrary()).proved)
+    }
+
     fn prove_part(&self, g: &Form) -> Proof {
         if !g.in_bounds() {
             return Proof::stopped("numbers");
@@ -598,7 +630,7 @@ mod tests {
 
     /// c1*p1 + ... <= k.
     fn le(terms: &[(usize, i64)], k: i128) -> Form {
-        Form::One(Ineq { terms: terms.to_vec(), k: Exact::new(k) })
+        Form::One(Ineq { terms: Terms::from_slice(terms), k: Exact::new(k) })
     }
 
     fn at_least(p: usize, n: i128) -> Form {
@@ -778,7 +810,7 @@ mod tests {
         }
 
         fn line(&mut self) -> Form {
-            let terms: Vec<(usize, i64)> = (0..3).map(|p| (p, self.roll(7) - 3)).filter(|t| t.1 != 0).collect();
+            let terms: Terms = (0..3).map(|p| (p, self.roll(7) - 3)).filter(|t| t.1 != 0).collect();
             le(&terms, i128::from(self.roll(15) - 7))
         }
 

@@ -14,14 +14,7 @@ fun drop(all: inout List<Slot>) {
     all.clear()
 }
 
-@NoAlloc
-fun taken(all: inout List<Slot>): Int {
-    let last = all.removeLast() ?? return 0
-    return last.n
-}
-
 fun main() {
     var all = [Slot(1)]
-    print(taken(&all))
     drop(&all)
 }

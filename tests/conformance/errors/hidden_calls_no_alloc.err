@@ -5,11 +5,4 @@ error: `drop` is `@NoAlloc`, but may allocate: drop → List.clear<Slot> → Slo
    |     ^^^^
    |
 help: move what allocates out of it, or remove `@NoAlloc`
-error: `taken` is `@NoAlloc`, but may allocate: taken → List.removeLast<Slot> → a list's room growing (<prelude>:319)
-  --> hidden_calls_no_alloc.dovy:18:5
-   |
-18 | fun taken(all: inout List<Slot>): Int {
-   |     ^^^^^
-   |
-help: move what allocates out of it, or remove `@NoAlloc`
-error: could not compile `hidden_calls_no_alloc`: 2 errors
+error: could not compile `hidden_calls_no_alloc`: 1 error

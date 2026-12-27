@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The checks a proof removes (32.10). A conversion, a division or a sum
+// proved not to fail has no check, and one that is not proved keeps its own,
+// at the limits of the types too.
+type Port = Int where 1 <= it and it <= 65535
+
+fun wire(p: Port): u16 = u16(p)
+
+fun low(p: Port): u8 = u8(p)
+
+fun average(xs: List<Int>): Int {
+    if xs.count == 0 { return 0 }
+    var sum = 0
+    for x in xs { sum += x }
+    return sum / xs.count
+}
+
+fun next(n: i8): i8 = if n < 127 { n + 1 } else { n }
+
+fun after(n: i8): i8 = if n <= 127 { n + 1 } else { n }
+
+fun over(a: i32, b: i32): i32 = if b != 0 { a / b } else { 0 }
+
+fun left(a: i32, b: i32): i32 = if b < -1 or b > 0 { a / b } else { a % b }
+
+fun down(from: u32): u32 {
+    var n = from
+    var steps: u32 = 0
+    while n > 0 {
+        n -= 1
+        steps += 1
+    }
+    return steps
+}
+
+fun opposite(n: i16): i16 = if n > -32768 { -n } else { 0 }
+
+fun twice(n: i16): i16 = if -20000 < n and n < 16384 { n * 2 } else { 0 }
+
+fun say<T>(what: String, f: () -> T) {
+    match catchFailure(f) {
+        Ok(v)  -> print("$what $v")
+        Err(_) -> print("$what fails")
+    }
+}
+
+fun main() {
+    say("wire") { wire(65535) }
+    say("low") { low(255) }
+    say("low") { low(256) }
+    say("average") { average([1, 2, 6]) }
+    say("next") { next(126) }
+    say("next") { next(127) }
+    say("after") { after(127) }
+    say("over") { over(-9, 2) }
+    say("over") { over(-2147483648, -1) }
+    say("left") { left(-2147483648, -1) }
+    say("left") { left(-2147483648, -2) }
+    say("left") { left(1, 0) }
+    say("down") { down(3) }
+    say("opposite") { opposite(-32767) }
+    say("opposite") { opposite(-32768) }
+    say("twice") { twice(16383) }
+    say("twice") { twice(-16384) }
+    say("twice") { twice(-16385) }
+}

@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An arm `Low ->` tests the condition of `Low`, as `n is Low` does (32.2):
+// with no lower or upper end in the condition, down or up to the last
+// number of the type.
+type Low = Int where it <= 5
+type Large = u64 where it >= 10
+
+fun main() {
+    let n = "-9000000000000000000".toInt() ?? 0
+    print(n is Low)
+    match n {
+        Low -> print("Low")
+        else -> print("not Low")
+    }
+    let m: u64 = 9000000000000000000
+    print(m is Large)
+    match m {
+        Large -> print("Large")
+        else -> print("not Large")
+    }
+}
