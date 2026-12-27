@@ -1,0 +1,282 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Whether the contract of one version of a function implies that of
+// another (chapter 33.5), for `dovy check --compatibility`. The clauses are
+// read from their text, with the types the public surface gives. A proof is
+// that of 32.9; without one, a search that is fixed in every detail looks
+// for numbers that show the contrary, so that every compiler answers alike.
+// It follows crates/dovy_hir/src/contracts/compat.rs.
+
+import syntax.{Kind, Tree, parse}
+import types.{Type, TypeKind, I8, I16, I32, I64, U8, U16, U32, U64}
+
+// How many assignments the search tries.
+const MOST_TRIED: Int = 4096
+
+// A parameter or the result, as the public surface gives it. `base` is
+// `Int`, another integer type, or `List`; anything else is a type no clause
+// compares. `conds` are the conditions of its type, as written.
+pub value Whole(pub name: String, pub base: String, pub conds: List<String> = [])
+
+// What is asked: the old clauses and the new ones, of one kind, and what is
+// assumed of both: the old `requires`, when the clauses are `ensures`.
+pub value Question(
+    pub old: List<String>,
+    pub new: List<String>,
+    pub assumed: List<String>,
+    pub params: List<Whole>,
+    // The result, when the clauses may name it.
+    pub result: Whole? = null,
+)
+
+pub enum Answer {
+    Implied
+    // What each place holds where it is not.
+    Witness(places: List<(String, String)>)
+    NotDecided
+}
+
+value WholeNumbers(id: Int, lo: Exact, hi: Exact)
+
+fun signedOf(id: Int, bits: Int): WholeNumbers {
+    let half = exact(1 << (bits - 2)).times(2)
+    return WholeNumbers(id, half.negated(), half.plus(exact(-1)))
+}
+
+fun unsignedOf(id: Int, bits: Int): WholeNumbers =
+    WholeNumbers(id, exact(0), exact(1 << (bits - 2)).times(4).plus(exact(-1)))
+
+fun wholeNumbers(base: String): WholeNumbers? = match base {
+    "Int" -> signedOf(I64, 64)
+    "i64" -> signedOf(I64, 64)
+    "i8"  -> signedOf(I8, 8)
+    "i16" -> signedOf(I16, 16)
+    "i32" -> signedOf(I32, 32)
+    "u8"  -> unsignedOf(U8, 8)
+    "u16" -> unsignedOf(U16, 16)
+    "u32" -> unsignedOf(U32, 32)
+    "u64" -> unsignedOf(U64, 64)
+    else  -> null
+}
+
+fun typeNamed(base: String): Type? {
+    if base == "List" {
+        return Type(TypeKind.Adt, 0)
+    }
+    let n = wholeNumbers(base) ?? return null
+    return Type(TypeKind.Int, n.id)
+}
+
+// The clauses given as text, over the places of one numbering.
+class ClauseTexts(params: List<Param>, result: Type?) {
+    pub var named: List<ClauseName> = []
+
+    pub fun read(text: String): ClauseSaid? {
+        let tree = parse("fun f() requires $text\n{}\n")
+        for n in 0..<tree.kinds.count {
+            if tree.kinds[n] == Kind.CONTRACT {
+                let first = tree.firstNode(n)
+                if first < 0 {
+                    return null
+                }
+                let reader = ClauseReader(
+                    tree,
+                    params,
+                    0,
+                    { t: Type -> if t.kind == TypeKind.Adt then t.id else -1 },
+                )
+                reader.result = result
+                reader.named = named
+                let said = reader.condition(first) ?? return null
+                named = reader.named
+                return said
+            }
+        }
+        return null
+    }
+
+    pub fun readAll(texts: List<String>): List<ClauseSaid>? {
+        var out: List<ClauseSaid> = []
+        for t in texts {
+            out.add(read(t) ?? return null)
+        }
+        return out
+    }
+}
+
+fun formsOf(all: List<ClauseSaid>): List<Form>? {
+    var out: List<Form> = []
+    for s in all {
+        out.add(clauseForm(s) ?? return null)
+    }
+    return out
+}
+
+// The comparisons of a clause, each as `a - b`.
+fun differences(said: ClauseSaid, out: inout List<Linear>) {
+    match said {
+        ClauseSaid.All(a, b)        -> {
+            differences(a, &out)
+            differences(b, &out)
+        }
+        ClauseSaid.Any(a, b)        -> {
+            differences(a, &out)
+            differences(b, &out)
+        }
+        ClauseSaid.Not(a)           -> differences(a, &out)
+        ClauseSaid.Compare(_, a, b) -> {
+            let d = a.minus(b)
+            if d != null {
+                out.add(d)
+            }
+        }
+    }
+}
+
+// Whether `form` holds where each place has its number of `at`.
+fun holdsAt(form: Form, at: List<Exact>): Bool {
+    match form {
+        Form.One(i)     -> {
+            var sum = exact(0)
+            for k in 0..<i.places.count {
+                sum = sum.plus(scaled(at[i.places[k]], i.coeffs[k]) ?? return false)
+            }
+            return sum.atMost(i.k)
+        }
+        Form.All(parts) -> { return parts.all { holdsAt(it, at) } }
+        Form.Any(parts) -> { return parts.any { holdsAt(it, at) } }
+    }
+}
+
+fun atLeastNumber(p: Int, n: Exact): Form = Form.One(Ineq([p], [-1], n.negated()))
+
+fun atMostNumber(p: Int, n: Exact): Form = Form.One(Ineq([p], [1], n))
+
+// Whether the old clauses imply the new ones, or with `back` the new ones
+// the old ones.
+pub fun implied(q: Question, back: Bool): Answer = askImplied(q, back) ?? Answer.NotDecided
+
+fun askImplied(q: Question, back: Bool): Answer? {
+    // A parameter of another type is left out: a clause that names it is
+    // one that cannot be read.
+    var known: List<Whole> = []
+    var params: List<Param> = []
+    for w in q.params {
+        let ty = typeNamed(w.base) ?? continue
+        known.add(w)
+        params.add(Param(w.name, ty, -1, false, false, false))
+    }
+    let result = q.result
+    let texts = ClauseTexts(params, if result != null then typeNamed(result.base) else null)
+    // The places are numbered in this order, whichever way is asked.
+    let old = texts.readAll(q.old) ?? return null
+    let new = texts.readAll(q.new) ?? return null
+    let assumed = texts.readAll(q.assumed) ?? return null
+    let named = texts.named
+    let from = formsOf(if back then new else old) ?? return null
+    let to = formsOf(if back then old else new) ?? return null
+    var given = formsOf(assumed) ?? return null
+    var lines: List<Linear> = []
+    for all in [old, new, assumed] {
+        for s in all {
+            differences(s, &lines)
+        }
+    }
+
+    // The conditions of the types: of the parameters, then of the result.
+    for i in 0..known.count {
+        let w = if i < known.count then known[i] else result ?? continue
+        for text in w.conds {
+            let it = Param("it", typeNamed(w.base) ?? return null, -1, false, false, false)
+            let own = ClauseTexts([it], null)
+            let said = own.read(text) ?? return null
+            if own.named.count != 1 {
+                return null
+            }
+            let name = ClauseName(if i < known.count then i else -1, own.named[0].count)
+            for p in 0..<named.count {
+                if named[p] == name {
+                    given.add(saidOf(clauseForm(said) ?? return null, placeSum(p)) ?? return null)
+                    var its: List<Linear> = []
+                    differences(said, &its)
+                    for l in its {
+                        lines.add(Linear(l.places.map { p }, l.coeffs, l.k))
+                    }
+                }
+            }
+        }
+    }
+    for p in 0..<named.count {
+        if named[p].count {
+            given.add(atLeastNumber(p, exact(0)))
+        }
+    }
+
+    var facts = Known()
+    for all in [from, given] {
+        for f in all {
+            facts.add(f)
+        }
+    }
+    var tried: List<List<Exact>> = []
+    for p in 0..<named.count {
+        let w = if named[p].param >= 0 then known[named[p].param] else result ?? return null
+        let ends = wholeNumbers(if named[p].count then "Int" else w.base) ?? return null
+        facts.addOne(atLeastNumber(p, ends.lo), 0)
+        facts.addOne(atMostNumber(p, ends.hi), 0)
+        tried.add(candidates(p, ends, lines))
+    }
+    if to.all({ facts.prove(it).proved }) {
+        return Answer.Implied
+    }
+
+    var at: List<Int> = tried.map { 0 }
+    for _ in 0..<MOST_TRIED {
+        var values: List<Exact> = []
+        for p in 0..<at.count {
+            values.add(tried[p][at[p]])
+        }
+        if from.all({ holdsAt(it, values) }) and given.all({ holdsAt(it, values) }) and not to.all({ holdsAt(it, values) }) {
+            var shown: List<(String, String)> = []
+            for p in 0..<named.count {
+                let name = if named[p].param >= 0 then known[named[p].param].name else "result"
+                shown.add((if named[p].count then "$name.count" else name, values[p].decimal()))
+            }
+            return Answer.Witness(shown)
+        }
+        // The last place changes fastest.
+        var p = at.count - 1
+        while p >= 0 and at[p] + 1 >= tried[p].count {
+            at[p] = 0
+            p -= 1
+        }
+        if p < 0 {
+            return null
+        }
+        at[p] += 1
+    }
+    return null
+}
+
+// What a place may hold: the numbers it is compared with and their
+// neighbours, zero, and the ends of its type, in order.
+fun candidates(p: Int, ends: WholeNumbers, lines: List<Linear>): List<Exact> {
+    var all = [exact(0), ends.lo, ends.hi]
+    for l in lines {
+        for k in 0..<l.places.count {
+            if l.places[k] == p {
+                let c = l.coeffs[k]
+                let n = if c < 0 then l.k.over(-c) else l.k.negated().over(c)
+                all.addAll([n.plus(exact(-1)), n, n.plus(exact(1))])
+            }
+        }
+    }
+    var out: List<Exact> = []
+    for n in all.sortedWith({ a, b -> if a == b then 0 else if a.atMost(b) then -1 else 1 }) {
+        if ends.lo.atMost(n) and n.atMost(ends.hi) and (out.isEmpty or out[out.count - 1] != n) {
+            out.add(n)
+        }
+    }
+    return out
+}

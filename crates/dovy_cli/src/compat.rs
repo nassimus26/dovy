@@ -680,7 +680,7 @@ pub fn report(changes: &[Change], tag: &str, last: Option<&dovy_pkg::version::Ve
     if count(Verdict::NotDecided) > 0 {
         out += "what is not decided counts as breaking, unless `dovy release` is given `--compatible NAME`\n";
     }
-    out + "compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n"
+    out + "compared: signatures, annotations, contracts, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n"
 }
 
 /// `dovy check --compatibility TAG`.

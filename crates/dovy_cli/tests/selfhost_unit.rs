@@ -2118,6 +2118,13 @@ pub class Box(pub var n: Int) {
     pub get double: Int = n * 2
 }
 
+pub fun part(of: Int, by: Int): Int
+    requires by != 0
+    ensures result >= 0
+{
+    return 1
+}
+
 pub trait Sized {
     fun size(): Int
 }
@@ -2137,7 +2144,7 @@ extend List<Int> {
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "one"]);
     git(&["tag", "shop/v1.4.0"]);
-    let same = "no breaking change since shop/v1.4.0\ncompared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n";
+    let same = "no breaking change since shop/v1.4.0\ncompared: signatures, annotations, contracts, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n";
     assert_eq!(both(&["check", "--compatibility", "1.4.0"]), (Some(0), same.to_string()));
     let unknown = both(&["check", "--compatibility", "v9"]);
     assert_eq!(unknown, (Some(1), "error: the repository has no tag `v9`; `git tag` lists those it has\n".to_string()));
@@ -2158,6 +2165,7 @@ extend List<Int> {
         .replace("in 1..12", ">= 1 and it < 13")
         .replace("in 1..99", "in 10..99")
         .replace("fun second()", "fun third()")
+        .replace("requires by != 0\n    ensures result >= 0", "requires by > 0\n    ensures result in 0..9")
         .replace("extend Box: Sized", "extend<T> List<T>: Sized")
         .replace("fun size(): Int = n", "fun size(): Int = 1");
     write(&pkg, "src/shop.dovy", &v2);
@@ -2176,6 +2184,8 @@ breaking     Stock: its lock is now taken while that of `Ledger` is held: Ledger
              a caller that takes them the other way round now has a cycle
 breaking     note: now takes the lock of `Stock`: note → Stock.take
              a caller's own locks can now form a cycle with it
+breaking     part: what it requires changed from `by != 0` to `by > 0`
+             a call with `by` = -9223372036854775808 was accepted and is now refused
 breaking     price: is no longer `@NoSuspend`
              a caller marked `@NoSuspend` stops compiling
 breaking     sell: may now park: sell → `sleep`
@@ -2199,10 +2209,12 @@ compatible   Dozen: the condition changed from `it in 1..12` to `it >= 1 and it 
 compatible   Ledger.move: added
 compatible   List<Int>.third: added
 compatible   List<T>: now implements `Sized`
+compatible   part: what it ensures changed from `result >= 0` to `result in 0..9`
+             everything it promised still holds
 compatible   price: is now `@NoFail`
              it promises that it never fails
-10 breaking changes: the next version is 2.0.0
-compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute
+11 breaking changes: the next version is 2.0.0
+compared: signatures, annotations, contracts, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute
 ";
     // The prelude's lines move as it is edited.
     let (before, after) = told.split_once("(<prelude>:").expect("a place in the prelude");

@@ -385,6 +385,40 @@ fun told(old: String, new: String): List<String> {
     return changes.sortedWith({ a, b -> a.compare(b) }).map { "${it.word()} ${it.name}: ${it.what}" }
 }
 
+// `tests/facts/contracts.txt`, which the compiler written in Rust reads too.
+test "a changed contract names the call that shows it" {
+    let text = fs.readText("../tests/facts/contracts.txt").ok() ?? fail("no cases")
+    var count = 0
+    for case in text.trimEnd().split("\n\n") {
+        var old = ""
+        var new = ""
+        var want: List<String> = []
+        for line in case.split("\n") {
+            let rest = line.drop(2)
+            if line.startsWith("  ") or line.startsWith("- ") {
+                old += "$rest\n"
+            }
+            if line.startsWith("  ") or line.startsWith("+ ") {
+                new += "$rest\n"
+            }
+            if line.startsWith("= ") {
+                want.add(rest)
+            }
+        }
+        var got: List<String> = []
+        let changes = signatureChanges(apiSurface([("json/lib.dovy", old)]), apiSurface([("json/lib.dovy", new)]))
+        for c in changes.sortedWith({ a, b -> a.compare(b) }) {
+            got.add("${c.word()} ${c.name}: ${c.what}")
+            if c.effect != "" {
+                got.add("    ${c.effect}")
+            }
+        }
+        assert got == want
+        count += want.count
+    }
+    assert count > 40
+}
+
 test "an implementation that is gone breaks" {
     let point = "pub class Point(pub let x: Int)\npub trait Show {\n    fun show(): String\n}\npub trait Area {}\n"
     let ext: (String) -> String = { head -> "${point}extend$head {\n    fun show(): String = \"\"\n}\n" }

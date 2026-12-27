@@ -63,7 +63,7 @@ pub fun comparedSums(op: Comparing, a: Linear, b: Linear): Form? = match op {
 fun apart(a: Linear, b: Linear): Form? =
     Form.Any([a.atMost(b, -1) ?? return null, b.atMost(a, -1) ?? return null])
 
-fun clauseForm(said: ClauseSaid): Form? = match said {
+internal fun clauseForm(said: ClauseSaid): Form? = match said {
     ClauseSaid.All(a, b)         -> Form.All([clauseForm(a) ?? return null, clauseForm(b) ?? return null])
     ClauseSaid.Any(a, b)         -> Form.Any([clauseForm(a) ?? return null, clauseForm(b) ?? return null])
     ClauseSaid.Not(a)            -> contraryOf(clauseForm(a) ?? return null)
@@ -77,7 +77,7 @@ fun zeroSum(): Linear = constantSum(exact(0))
 
 // Reads the clauses of a function with these parameters. `list` is the
 // type of lists, and `adtOf` gives the declaration of a type.
-class ClauseReader(
+internal class ClauseReader(
     tree: Tree,
     params: List<Param>,
     list: Int,
@@ -88,8 +88,8 @@ class ClauseReader(
     pub var why = ""
     pub var help = ""
     // The type of the result, in an `ensures`.
-    var result: Type? = null
-    var named: List<ClauseName> = []
+    internal var result: Type? = null
+    internal var named: List<ClauseName> = []
     let numbers: CondReader = CondReader(tree)
 
     // The clause `node`. `ret` is the function's result type, when it is
@@ -157,7 +157,7 @@ class ClauseReader(
         return if parts.count > 1 and tree.kinds[parts[1]] == Kind.NAME_REF then tree.textOf(parts[1]) else ""
     }
 
-    fun condition(node: Int): ClauseSaid? {
+    internal fun condition(node: Int): ClauseSaid? {
         let kind = tree.kinds[node]
         let parts = tree.nodes(node)
         let ops = tokensOf(node)
