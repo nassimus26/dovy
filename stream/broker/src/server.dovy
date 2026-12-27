@@ -98,6 +98,8 @@ internal shared class LinkCell() {
 
     internal fun get(): Replication? = link
 
+    // It may wait for the tasks of a link it replaces.
+    @ParksLocked
     internal fun set(r: Replication) {
         link = r
     }

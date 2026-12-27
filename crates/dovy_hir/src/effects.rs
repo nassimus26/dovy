@@ -83,8 +83,11 @@ pub(crate) struct Facts {
     parks: Option<Why>,
     /// `waitUntil` on the object whose method this is.
     self_wait: bool,
-    /// Calls: the possible callees, the receiver, where.
+    /// Calls: the possible callees, the receiver.
     calls: Vec<(Vec<FuncId>, Recv)>,
+    /// Which of `calls` are of a trait's method on a type parameter, with
+    /// that method: see [`Pass::bound`].
+    bound: BTreeMap<usize, FuncId>,
     /// Lambdas that run as part of this node.
     inline: Vec<Node>,
     /// Calls through function values that are not parameters, by the
@@ -417,13 +420,26 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
             });
         }
     }
-    Parking { facts: pass.facts, any: pass.any.into_keys().collect() }
+    Parking { facts: pass.facts, any: pass.any.into_keys().collect(), wide: std::cell::OnceCell::new() }
 }
 
 /// The call graph's parking facts, after the pass.
 pub(crate) struct Parking {
     facts: BTreeMap<Node, Facts>,
     any: std::collections::HashSet<Node>,
+    /// `any`, where a call on a type parameter may reach every type's
+    /// method.
+    wide: std::cell::OnceCell<std::collections::HashSet<Node>>,
+}
+
+impl Facts {
+    /// The calls, each with the callees whose parking counts here.
+    fn parking_calls(&self) -> impl Iterator<Item = (&[FuncId], &Recv)> {
+        self.calls.iter().enumerate().map(|(i, (to, recv))| match self.bound.get(&i) {
+            Some(f) => (std::slice::from_ref(f), recv),
+            None => (to.as_slice(), recv),
+        })
+    }
 }
 
 impl Parking {
@@ -434,6 +450,26 @@ impl Parking {
     pub(crate) fn parks_outside(&self, f: FuncId, allowed: &std::collections::HashSet<FuncId>) -> bool {
         let mut seen = std::collections::HashSet::new();
         self.reaches(Node::Func(f), allowed, &mut seen)
+    }
+
+    fn wide(&self) -> &std::collections::HashSet<Node> {
+        self.wide.get_or_init(|| {
+            let mut out = self.any.clone();
+            loop {
+                let before = out.len();
+                for (n, f) in &self.facts {
+                    if !out.contains(n)
+                        && (f.calls.iter().flat_map(|(to, _)| to).any(|c| out.contains(&Node::Func(*c)))
+                            || f.inline.iter().any(|l| out.contains(l)))
+                    {
+                        out.insert(*n);
+                    }
+                }
+                if out.len() == before {
+                    return out;
+                }
+            }
+        })
     }
 
     fn reaches(
@@ -447,7 +483,7 @@ impl Parking {
         {
             return false;
         }
-        if !self.any.contains(&n) || !seen.insert(n) {
+        if !self.wide().contains(&n) || !seen.insert(n) {
             return false;
         }
         let Some(facts) = self.facts.get(&n) else { return true };
@@ -480,8 +516,10 @@ struct Listed {
     name: String,
     /// `@NoSuspend @NoAlloc`.
     marks: String,
-    /// Before those two, and after them.
+    /// Before those two; `after` them.
     before: Vec<String>,
+    /// How it parks in a call that is not written, for the summaries.
+    parks: Option<String>,
     lowered: Vec<String>,
     after: Vec<String>,
     body: bool,
@@ -499,7 +537,7 @@ pub fn request_report(name: &str) {
 pub const SUMMARIES: &str = "=";
 
 /// Adds to the report what the lowered program says of allocating and
-/// failing: `says` is given the functions with a body and answers for each,
+/// failing, and of parking in calls that are not written: `says` is given the functions with a body and answers for each,
 /// with the paths unless the report is for the whole project, or `None`
 /// for one the program holds no code of.
 pub fn complete_report(says: impl Fn(&[u32], bool) -> Vec<Option<Vec<String>>>) {
@@ -509,7 +547,17 @@ pub fn complete_report(says: impl Fn(&[u32], bool) -> Vec<Option<Vec<String>>>) 
     let (project, summed) = (report.project, report.summaries.is_some());
     for (l, lines) in report.of.iter_mut().filter(|l| l.body).zip(says(&asked, !project)) {
         l.lowered = match lines {
-            Some(lines) => lines,
+            Some(mut lines) => {
+                if lines.first().is_some_and(|line| line.starts_with("may park")) {
+                    let parks = lines.remove(0);
+                    match l.before.last_mut() {
+                        Some(line) if !line.starts_with("may park") => *line = parks,
+                        None => l.parks = parks.strip_prefix("may park: ").map(String::from),
+                        _ => {}
+                    }
+                }
+                lines
+            }
             None if project || summed => Vec::new(),
             None => vec!["allocating and failing are known once the program calls it".into()],
         };
@@ -534,6 +582,7 @@ pub fn take_report() -> Option<String> {
     if let Some(mut text) = report.summaries {
         for l in &report.of {
             text += &format!("{}\n", l.name);
+            l.parks.iter().for_each(|path| text += &format!("parks\t{path}\n"));
             l.lowered.iter().chain(&l.after).for_each(|line| text += &format!("does\t{line}\n"));
         }
         return Some(text);
@@ -591,6 +640,7 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> Report {
             name: full.clone(),
             marks: text(f),
             before: lock.into_iter().chain([marks.line(f)]).collect(),
+            parks: None,
             lowered: Vec::new(),
             after: takes
                 .map(|a| format!("takes the lock of `{}`: {}", hir.adts[a.0 as usize].name, pass.take_path(n, *a)))
@@ -644,6 +694,7 @@ fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> 
             name,
             marks: String::new(),
             before: Vec::new(),
+            parks: None,
             lowered: Vec::new(),
             after: Vec::new(),
             body: true,
@@ -708,6 +759,7 @@ fn report_all(hir: &Hir, pass: &Pass<'_>, own: &dyn Fn(usize) -> bool) -> Report
             name: def.name.clone(),
             marks: mine,
             before: short.into_iter().collect(),
+            parks: None,
             lowered: Vec::new(),
             after: Vec::new(),
             body: def.body.is_some(),
@@ -735,9 +787,9 @@ fn replaced(hir: &Hir) -> HashMap<FuncId, Vec<FuncId>> {
 /// The class whose lock a method holds for its whole call: a method or
 /// property of a `shared class` with a `var` field.
 /// The functions of the prelude that park by themselves.
-pub(crate) const PARKS: [&str; 5] = ["sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"];
+pub const PARKS: [&str; 5] = ["sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"];
 
-pub(crate) fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
+pub fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
     match hir.funcs[f.0 as usize].kind {
         FuncKind::Method { adt, .. } if locks(hir, adt) && !hir.unlocked.contains(&f) => Some(adt),
         _ => None,
@@ -789,6 +841,16 @@ impl Pass<'_> {
                 out
             }
         }
+    }
+
+    /// Whether a call of `f` is of a trait's method on a type parameter
+    /// (`T : Ord`). Which method runs depends on the type `T` stands for in
+    /// each use of the function, which the lowered program knows: whether
+    /// that one parks is proved there, not from every type of the program.
+    pub(crate) fn bound(&self, f: FuncId, receiver: Option<Ty>, direct: bool) -> bool {
+        !direct
+            && matches!(receiver, Some(Ty::Param(_)))
+            && matches!(self.hir.funcs[f.0 as usize].kind, FuncKind::Trait { .. })
     }
 
     /// The receiver `e` of a call in `func`. One that holds no lock calls
@@ -901,6 +963,9 @@ impl Pass<'_> {
                 for (k, v) in self.places.given(self.hir, body, *receiver, args) {
                     facts.hands.push((to.clone(), k, v));
                 }
+                if self.bound(*f, receiver.map(|r| body.expr(r).ty), direct) {
+                    facts.bound.insert(facts.calls.len(), *f);
+                }
                 facts.calls.push((to, recv));
                 for i in defaults {
                     if let Some(d) = self.hir.funcs[f.0 as usize].params.get(*i).and_then(|p| p.default) {
@@ -943,7 +1008,7 @@ impl Pass<'_> {
                 let f = &self.facts[&n];
                 if !self.strict.contains_key(&n) {
                     let mut why = f.parks.clone();
-                    for (callees, recv) in &f.calls {
+                    for (callees, recv) in f.parking_calls() {
                         for c in callees {
                             let table = if *recv == Recv::SelfObj { &self.strict } else { &self.any };
                             if why.is_none() && table.contains_key(&Node::Func(*c)) {
@@ -1075,6 +1140,22 @@ impl Pass<'_> {
         }
         out.dedup();
         out.join(" → ")
+    }
+
+    /// Whether `n` comes to take the lock of `adt` through a function that
+    /// is not the prelude's.
+    fn takes_outside(&self, n: Node, adt: AdtId) -> bool {
+        let mut cur = n;
+        for _ in 0..64 {
+            if self.hir.funcs[node_func(cur).0 as usize].span.file != self.hir.prelude_file {
+                return true;
+            }
+            match self.takes.get(&cur).and_then(|t| t.get(&adt)) {
+                Some(Why::Via(next)) => cur = *next,
+                _ => break,
+            }
+        }
+        false
     }
 }
 
@@ -1224,7 +1305,9 @@ impl Walk<'_, '_> {
                     return;
                 }
                 let direct = self.body.direct.contains(&e);
-                let to = self.pass.targets(f, receiver.map(|r| self.body.expr(r).ty), direct);
+                let on = receiver.map(|r| self.body.expr(r).ty);
+                let to = self.pass.targets(f, on, direct);
+                let bound = self.pass.bound(f, on, direct);
                 for g in to.iter().copied() {
                     let gname = self.hir().funcs[g.0 as usize].name.clone();
                     if let Some(adt) = lock_of(self.hir(), g)
@@ -1233,7 +1316,14 @@ impl Walk<'_, '_> {
                         self.edge(held, adt, span, format!("calls {gname}"));
                     }
                     if let Some(t) = self.pass.takes.get(&Node::Func(g)) {
+                        // The prelude's own objects never run a program's
+                        // code under their lock: a `hash` it reaches here is
+                        // that of another map.
+                        let prelude = self.hir().funcs[self.func.0 as usize].span.file == self.hir().prelude_file;
                         for adt in t.keys() {
+                            if prelude && self.pass.takes_outside(Node::Func(g), *adt) {
+                                continue;
+                            }
                             let path = self.pass.take_path(Node::Func(g), *adt);
                             self.edge(held, *adt, span, format!("calls {path}"));
                         }
@@ -1245,7 +1335,7 @@ impl Walk<'_, '_> {
                     // `sleep` is reported as itself below, not through the
                     // test clock it consults.
                     let leaf = gname == "sleep" && self.hir().funcs[g.0 as usize].span.file == self.hir().prelude_file;
-                    if table.contains_key(&Node::Func(g)) && !leaf {
+                    if table.contains_key(&Node::Func(g)) && !leaf && (!bound || g == f) {
                         let path = self.pass.park_path(Node::Func(g), only_reentered);
                         self.park(held, span, format!("`{gname}`"), Some(path));
                     }
