@@ -177,7 +177,7 @@ impl BodyCk<'_> {
             if optional {
                 return self.met_or_null(value, c, range);
             }
-            self.hold(value, c);
+            self.hold_written(value, c);
             return value;
         }
         if from == Ty::Error || to == Ty::Error {

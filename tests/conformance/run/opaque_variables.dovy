@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A variable whose type calls a predicate (32.2, 32.7): each value given to
+// it was tested, so it is a fact at every moment.
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+type Sorted = List<Int> where isOrdered(it)
+
+fun first(xs: List<Int>): Int requires isOrdered(xs) = if xs.isEmpty then 0 else xs[0]
+
+// Whoever passes a `Sorted` finds one after the call.
+fun insertLast(xs: inout Sorted, n: Int) {
+    var more: List<Int> = xs
+    more.add(n)
+    if more is Sorted {
+        xs = more
+    }
+}
+
+fun main() {
+    let raw = [3, 5, 8]
+    var xs: Sorted = Sorted(raw)
+    print(first(xs))
+    insertLast(&xs, 9)
+    insertLast(&xs, 1)
+    print("$xs ${first(xs)}")
+    for n in [2, 1] {
+        print(first(xs))
+        xs = Sorted([n, n + 1])
+    }
+    print("$xs ${first(xs)}")
+}

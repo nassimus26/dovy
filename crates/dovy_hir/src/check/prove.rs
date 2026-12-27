@@ -12,6 +12,8 @@ use std::rc::Rc;
 
 use smallvec::SmallVec;
 
+use super::opaque::CALLED;
+
 /// The limits of a query (32.9, 9).
 pub(crate) const MOST_PLACES: usize = 12;
 pub(crate) const MOST_CASES: usize = 8;
@@ -485,7 +487,8 @@ pub(crate) struct Facts {
 }
 
 /// Facts, and those that name each place, so that a query reads those
-/// alone. It is flat, since every branch copies it.
+/// alone. It is flat, since every branch copies it. A call of a predicate,
+/// numbered from [`CALLED`], has no entry: what looks for one reads all.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FactList {
     all: Vec<Rc<Fact>>,
@@ -532,7 +535,7 @@ impl<'a> IntoIterator for &'a FactList {
 
 impl FactList {
     fn push(&mut self, f: Rc<Fact>) {
-        for p in f.places() {
+        for p in f.places().into_iter().filter(|&p| p < CALLED) {
             if self.last.len() <= p {
                 self.last.resize(p + 1, 0);
             }
@@ -577,7 +580,7 @@ impl FactList {
     /// The position of the first fact that `is` accepts, which names the
     /// places that `g` does.
     fn first(&self, g: &Form, is: impl Fn(&Form) -> bool) -> Option<usize> {
-        match g.a_place() {
+        match g.a_place().filter(|&p| p < CALLED) {
             Some(p) => self.of(p).filter(|&k| is(&self.all[k].form)).min(),
             None => self.all.iter().position(|f| is(&f.form)),
         }
@@ -741,6 +744,24 @@ mod tests {
     /// c1*p1 + ... <= k.
     fn le(terms: &[(usize, i64)], k: i128) -> Form {
         Form::One(Ineq { terms: Terms::from_slice(terms), k: Exact::new(k) })
+    }
+
+    /// The calls of predicates are too many to have entries of their own,
+    /// and are found all the same.
+    #[test]
+    fn calls_of_predicates_have_no_entry() {
+        let mut facts = Facts::default();
+        let (called, mixed) = (at_least(CALLED + 1, 1), Form::Any(vec![at_least(CALLED, 1), at_least(2, 5)]));
+        for f in [&called, &mixed, &called, &mixed] {
+            facts.add(f);
+        }
+        assert_eq!(facts.list.len(), 2);
+        assert!(facts.list.last.len() <= 3);
+        assert!(facts.states(&called) && facts.states(&mixed));
+        assert!(!facts.states(&at_least(CALLED + 2, 1)));
+        facts.change(2, None);
+        assert_eq!(facts.list.len(), 1);
+        assert!(facts.states(&called));
     }
 
     fn at_least(p: usize, n: i128) -> Form {

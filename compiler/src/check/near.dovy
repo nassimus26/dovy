@@ -111,7 +111,9 @@ extend BodyCk {
                     }
                 }
             } else if k == E_CALL {
-                if hasClause(x.a, true) {
+                // What a predicate says is of whole values, followed wherever
+                // they go (32.7).
+                if hasClause(x.a, true) or program.predicates.contains(x.a) {
                     return null
                 }
                 self.calledNear(x, near)

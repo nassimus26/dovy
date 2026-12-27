@@ -13,9 +13,11 @@ pub mod compat;
 use std::collections::{BTreeMap, HashSet};
 
 use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::ast::{AstNode, CallExpr};
 use dovy_syntax::{SyntaxNode, TextRange};
 
 use crate::check::known::{Linear, compared};
+use crate::check::opaque::{CALLED, said_true};
 use crate::check::prove::{Form, MOST_PLACES};
 use crate::collect::{Cx, Source};
 use crate::conds::{at_least, at_most, float, number, one_line, rank, turned};
@@ -29,8 +31,11 @@ const HELP: &str = "for now a clause compares sums of the function's integers, o
                     `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)";
 
 /// What a comparison of a float that is not a bound is told (32.1).
-const NOT_BOUNDS: &str = "a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and \
+pub(crate) const NOT_BOUNDS: &str = "a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and \
                           `or`: each is false for NaN, so NaN never meets it (32.1)";
+
+const CALL_HELP: &str = "a predicate is a function that returns a `Bool`, called on parameters, `result` and integers: \
+                         `isOrdered(xs)` (32.7)";
 
 /// What a clause names: a parameter, by its index, or the result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +55,27 @@ pub(crate) struct Named {
     pub name: String,
 }
 
+/// What a predicate is called with in a clause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Given {
+    /// A parameter, by its index.
+    Param(usize),
+    Result,
+    Number(i128),
+}
+
+/// A predicate a clause calls (32.7), `isOrdered(xs)`.
+#[derive(Debug, Clone)]
+pub(crate) struct Called {
+    /// Its name as written, `isOrdered` or `lists.isOrdered`, and where.
+    pub name: String,
+    pub file: usize,
+    pub range: TextRange,
+    pub args: Vec<Given>,
+    /// The function, once every declaration is known.
+    pub func: Option<FuncId>,
+}
+
 /// A clause as written, over the places of its `Clause`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Said {
@@ -57,6 +83,8 @@ pub(crate) enum Said {
     Any(Vec<Said>),
     Not(Box<Said>),
     Compare(BinOp, Linear, Linear),
+    /// One of the calls of its `Clause`.
+    Call(usize),
     /// A float and a constant.
     Bound(BinOp, usize, f64),
 }
@@ -68,6 +96,8 @@ pub(crate) struct Clause {
     pub text: String,
     pub range: TextRange,
     pub named: Vec<Named>,
+    /// Where there is one, the clause is opaque.
+    pub calls: Vec<Called>,
     pub said: Said,
     /// Its places are those of `named`; then, in the same order, the rank
     /// from below of each that is a float (32.9).
@@ -92,11 +122,12 @@ struct Reader<'a> {
     /// An `inout` parameter is what it held on entry, with no `old`.
     entry: bool,
     named: Vec<Named>,
+    calls: Vec<Called>,
 }
 
 impl<'a> Reader<'a> {
     fn new(hir: &'a Hir, counted: &'a [Option<AdtId>], params: &'a [Param], result: Option<Ty>, ensures: bool) -> Self {
-        Reader { hir, counted, params, result, ensures, old: false, entry: false, named: Vec::new() }
+        Reader { hir, counted, params, result, ensures, old: false, entry: false, named: Vec::new(), calls: Vec::new() }
     }
 }
 
@@ -124,8 +155,20 @@ pub(crate) fn read(
         (true, ret) => ret,
         (false, _) => None,
     };
+    read_condition(hir, counted, &cond, params, result, ensures)
+}
+
+/// The condition `cond` over these parameters, as a clause.
+pub(crate) fn read_condition(
+    hir: &Hir,
+    counted: &[Option<AdtId>],
+    cond: &SyntaxNode,
+    params: &[Param],
+    result: Option<Ty>,
+    ensures: bool,
+) -> Result<Clause, Refused> {
     let mut r = Reader::new(hir, counted, params, result, ensures);
-    let said = r.condition(&cond)?;
+    let said = r.condition(cond)?;
     // A float counts for two.
     let floats = r.named.iter().filter(|n| n.float.is_some()).count();
     if r.named.len() + floats > MOST_PLACES {
@@ -134,7 +177,7 @@ pub(crate) fn read(
     let form = form_of(&said, r.named.len())
         .ok_or_else(|| (cond.text_range(), "a number of this clause is too large".to_string(), HELP.to_string()))?;
     let text = one_line(&cond.text().to_string());
-    Ok(Clause { ensures, text, range: cond.text_range(), named: r.named, said, form })
+    Ok(Clause { ensures, text, range: cond.text_range(), named: r.named, calls: r.calls, said, form })
 }
 
 /// What `said`, which names this many places, says of them.
@@ -151,6 +194,7 @@ fn form_of(said: &Said, named: usize) -> Option<Form> {
             BinOp::Gt => at_least(named + at, rank(*x) + 1),
             _ => at_least(named + at, rank(*x)),
         },
+        Said::Call(k) => said_true(CALLED + k),
     })
 }
 
@@ -165,7 +209,7 @@ impl Said {
         match self {
             Said::All(parts) | Said::Any(parts) => parts.iter().any(Said::has_bound),
             Said::Not(a) => a.has_bound(),
-            Said::Compare(..) => false,
+            Said::Compare(..) | Said::Call(_) => false,
             Said::Bound(..) => true,
         }
     }
@@ -237,8 +281,69 @@ impl Reader<'_> {
                     _ => refuse(format!("`{}` is not a condition", one_line(&node.text().to_string()))),
                 }
             }
+            CALL_EXPR => self.call(node),
             _ => refuse(format!("`{}` is not a condition a clause can state", one_line(&node.text().to_string()))),
         }
+    }
+
+    /// `isOrdered(xs)`: a function called on the function's parameters, on
+    /// `result` and on integers.
+    fn call(&mut self, node: &SyntaxNode) -> Result<Said, Refused> {
+        let refuse = |at: &SyntaxNode, what: String| Err((at.text_range(), what, CALL_HELP.to_string()));
+        let call = CallExpr::cast(node.clone());
+        let Some((callee, args)) = call.as_ref().and_then(|c| Some((c.callee()?, c.arg_list()?))) else {
+            return refuse(
+                node,
+                format!("`{}` is not a condition a clause can state", one_line(&node.text().to_string())),
+            );
+        };
+        let name = callee.text().to_string();
+        let words: Vec<&str> = name.split('.').collect();
+        let plain = words.len() <= 2 && words.iter().all(|w| w.chars().all(|c| c.is_alphanumeric() || c == '_'));
+        if !plain || call.is_some_and(|c| c.trailing_lambda().is_some()) {
+            return refuse(
+                node,
+                format!("`{}` is not a call of a function by its name", one_line(&node.text().to_string())),
+            );
+        }
+        if words.len() == 2 && (words[0] == "result" || self.params.iter().any(|p| p.name == words[0])) {
+            return refuse(node, format!("`{name}` is a member of a value, and a clause calls a function"));
+        }
+        let mut given = Vec::new();
+        for a in args.args() {
+            let Some(e) = a.expr().filter(|_| a.name().is_none() && !a.is_spread()) else {
+                return refuse(a.syntax(), "a clause gives a predicate its arguments by position".into());
+            };
+            if let Some(n) = number(&e) {
+                given.push(Given::Number(n));
+                continue;
+            }
+            let word = e.text().to_string();
+            given.push(match self.params.iter().position(|p| p.name == word) {
+                Some(i) if self.params[i].lazy => {
+                    return refuse(&e, format!("`{word}` is `lazy`: a clause that names it would evaluate it"));
+                }
+                Some(i) if self.params[i].inout => {
+                    let what =
+                        format!("a clause does not call a predicate on an `inout` parameter yet, and `{word}` is one");
+                    return refuse(&e, what);
+                }
+                Some(i) => Given::Param(i),
+                None if word == "result" && self.result.is_some() => Given::Result,
+                None if word == "result" => {
+                    return refuse(&e, "`result` is what the function gives, which a `requires` cannot name".into());
+                }
+                None => {
+                    let what = format!(
+                        "a clause calls a predicate on the function's parameters, and `{}` is not one",
+                        one_line(&word)
+                    );
+                    return refuse(&e, what);
+                }
+            });
+        }
+        self.calls.push(Called { name, file: 0, range: node.text_range(), args: given, func: None });
+        Ok(Said::Call(self.calls.len() - 1))
     }
 
     /// The float the parameter or the result `node` is.
@@ -602,7 +707,8 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
     }
     let same = |a: &Clause, b: &Clause| {
         let places = |c: &Clause| c.named.iter().map(|n| (n.param, n.count, n.old, n.part)).collect::<Vec<_>>();
-        a.said == b.said && places(a) == places(b)
+        let calls = |c: &Clause| c.calls.iter().map(|c| (c.func, c.args.clone())).collect::<Vec<_>>();
+        a.said == b.said && places(a) == places(b) && calls(a) == calls(b)
     };
     for g in &of[1..] {
         let others = clauses(cx, *g, false);
