@@ -94,6 +94,9 @@ tracing = ["metrics/tracing"]
 lto = true
 debug = false
 
+[lints]
+unproved-condition = "warn"                                    # or "allow", "deny"; 32.8
+
 [tasks]                                                        # `dovy task dev`; 18.1
 dev = "run --watch"
 seed = ["run", "tools/seed.dovy", "--", "the first shop"]

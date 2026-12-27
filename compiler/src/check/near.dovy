@@ -88,7 +88,7 @@ extend BodyCk {
         for m in met {
             near.say([m.local], false)
         }
-        for x in body.exprs {
+        for (at, x) in body.exprs.indexed() {
             let k = x.kind
             if k == E_BLOCK {
                 for s in x.stmts {
@@ -138,6 +138,11 @@ extend BodyCk {
                 near.say([x.c], false)
                 self.sayOf(x.a, [x.c], near)
                 self.sayOf(x.b, [x.c], near)
+            } else if k == E_FIELD and program.fieldConds {
+                // The type of a field can have a condition.
+                if self.assignedCond(at) >= 0 and self.rootOfField(at) >= 0 {
+                    near.say([self.rootOfField(at)], false)
+                }
             } else if k == E_MATCH {
                 self.matchedNear(x, near)
             }

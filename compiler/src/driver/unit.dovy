@@ -54,6 +54,9 @@ pub fun unitLayout(unit: BuildUnit): String {
     if unit.runtime != "" {
         out.append("runtime ${unit.runtime}\n")
     }
+    if unit.unproved != "allow" {
+        out.append("unproved ${unit.unproved}\n")
+    }
     for line in embedLines(unit) {
         out.append("embed $line\n")
     }

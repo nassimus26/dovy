@@ -182,6 +182,7 @@ impl BodyCk<'_> {
                 let value = self.place(src, path, self.range(*target));
                 let want = self.ty(*target);
                 self.coerce(value, want);
+                self.hold_assigned(*target, value);
                 out.push(Stmt::Assign { target: *target, value });
             }
             Target::Tuple(range, parts) => {

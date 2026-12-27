@@ -40,8 +40,8 @@ impl Flow<'_, '_> {
         (!x.is_nan()).then(|| Linear::constant(rank(x)))
     }
 
-    /// The float `key` is.
-    pub(super) fn float_place(&mut self, key: Key, t: FloatTy) -> Linear {
+    /// The float `key` is; `cond` is the condition of the type of a field.
+    pub(super) fn float_place(&mut self, key: Key, t: FloatTy, cond: Option<u32>) -> Linear {
         if !matches!(key, Key::Value(_) | Key::Old(..))
             && let Some(at) = self.places.iter().position(|p| p.key == key)
         {
@@ -51,9 +51,9 @@ impl Flow<'_, '_> {
             Some((l, path)) => Key::Low(l, path.to_vec()),
             None => key.clone(),
         };
-        let above = self.add_place(key, Some(t), |_| Vec::new());
+        let above = self.add_place(key, Some(t), cond, |_| Vec::new());
         // Equal for a number; below every rank and above every one for NaN.
-        self.add_place(low, Some(t), |below| below.at_most(&Linear::place(above), 0).into_iter().collect());
+        self.add_place(low, Some(t), cond, |below| below.at_most(&Linear::place(above), 0).into_iter().collect());
         Linear::place(above)
     }
 

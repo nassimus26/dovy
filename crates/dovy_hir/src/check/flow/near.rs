@@ -72,7 +72,7 @@ impl Near {
         for m in &ck.met {
             near.say(&[m.0], false, 1);
         }
-        for x in &ck.body.exprs {
+        for (at, x) in ck.body.exprs.iter().enumerate() {
             match &x.kind {
                 ExprKind::Block { stmts, .. } => stmts.iter().for_each(|s| near.stmt(ck, s)),
                 ExprKind::Call { func, .. } if ck.has_clause(*func, true) => return None,
@@ -127,6 +127,15 @@ impl Near {
                     near.say(&[*var], false, 1);
                     near.say_of(ck, *start, vec![*var]);
                     near.say_of(ck, *end, vec![*var]);
+                }
+                // The type of a field can have a condition.
+                ExprKind::Field { .. } if ck.cx.hir.field_conds => {
+                    let e = ExprId(at as u32);
+                    if ck.assigned_cond(e).is_some()
+                        && let Some((l, _)) = field_of(ck, e)
+                    {
+                        near.say(&[l], false, 1);
+                    }
                 }
                 ExprKind::Match { scrutinee, arms } => near.matched(ck, *scrutinee, arms),
                 _ => {}

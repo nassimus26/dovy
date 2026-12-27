@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A field of a type whose condition calls a predicate takes only what the
+// program tested, and is not changed in place (32.2, 32.7).
+
+fun isOrdered(xs: List<Int>): Bool = true
+
+fun isEven(xs: List<Int>): Bool = xs.count % 2 == 0
+
+type Sorted = List<Int> where isOrdered(it)
+
+type Paired = List<Int> where isEven(it)
+
+value Table(rows: Sorted, name: String)
+
+class Store(pub var rows: Sorted) {
+    pub let own: Sorted = [1]
+}
+
+fun first(xs: Sorted): Int = xs.count
+
+fun pairs(xs: Paired): Int = xs.count / 2
+
+fun changed(t: Table, s: Store, xs: List<Int>): Int {
+    var u = t
+    u.rows = xs
+    s.rows = xs
+    u.rows.add(1)
+    s.rows.add(1)
+    s.rows = t.rows
+    return first(u.rows) + pairs(t.rows)
+}
+
+fun main() {
+    let raw = [2, 1]
+    let t = Table(raw, "a")
+    print(changed(t, Store([1]), raw))
+    print(first(t.copy(rows = [3, 1]).rows))
+}
