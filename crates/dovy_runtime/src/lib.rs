@@ -2500,6 +2500,12 @@ mod trace {
         backends & !1 | usize::from(tables().all(|t| t.u32_at(28) & 16 != 0))
     }
 
+    /// What `[profile] flight-recorder` says (`dovy_codegen::recorder`),
+    /// the same in every object; 0 for the usual settings.
+    pub fn recorder() -> usize {
+        tables().map(|t| t.u32_at(28) >> 8).fold(0, |all, s| all | s)
+    }
+
     /// The addresses Dovy code lies between, as [`find_code`] left them.
     static CODE: [core::sync::atomic::AtomicUsize; 2] = [const { core::sync::atomic::AtomicUsize::new(0) }; 2];
 

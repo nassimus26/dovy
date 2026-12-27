@@ -84,6 +84,11 @@ pub struct Manifest {
     /// `[profile] runtime` (chapter 23.8): what the program runs on, one
     /// of [`RUNTIMES`]; not given, the target says.
     pub runtime: Option<String>,
+    /// `[profile] flight-recorder` (chapter 20.9), as every object of the
+    /// program carries it: bit 0 when it is off, then in 7 bits the looks a
+    /// second, then in 3 bits the size, 1 for 1 MB, 2 for 2 MB, 3 for 4 MB
+    /// up to 7 for 64 MB; 0 for what is not given.
+    pub recorder: u32,
     /// `[package] runtime = ["embedded", "hosted"]` (chapter 23.8): what
     /// the package can run on; not given, it says nothing.
     pub runtimes: Option<Vec<String>>,
@@ -230,6 +235,39 @@ fn runtime_named(ctx: &str, v: &toml::Value) -> Result<String, String> {
             "{ctx} = {v}: write \"hosted\", for programs on an operating system, \"embedded\", for microcontrollers, or \"freestanding\", for those with no heap and no tasks"
         )),
     }
+}
+
+/// `[profile] flight-recorder`: `false`, or a table with `rate` and `size`;
+/// packed as [`Manifest::recorder`] says.
+fn recorder_of(v: &toml::Value) -> Result<u32, String> {
+    let t = match v {
+        toml::Value::Boolean(on) => return Ok(u32::from(!on)),
+        toml::Value::Table(t) => t,
+        _ => return Err(format!("[profile] flight-recorder = {v}: write false, or a table with `rate` and `size`")),
+    };
+    if let Some(k) = t.keys().find(|k| *k != "rate" && *k != "size") {
+        return Err(format!(
+            "[profile.flight-recorder]: unknown key `{k}`; [profile.flight-recorder] takes `rate` and `size`"
+        ));
+    }
+    let mut packed = 0;
+    if let Some(v) = t.get("rate") {
+        let rate = v.as_integer().filter(|n| (1..=100).contains(n));
+        let rate = rate.ok_or_else(|| {
+            format!("[profile.flight-recorder] rate = {v}: write how many times a second it looks at the stacks, from 1 to 100")
+        })?;
+        packed |= (rate as u32) << 1;
+    }
+    if let Some(v) = t.get("size") {
+        let size = v.as_str().and_then(parse_size).filter(|n| n.is_power_of_two() && (1 << 20..=64 << 20).contains(n));
+        let size = size.ok_or_else(|| {
+            format!(
+                "[profile.flight-recorder] size = {v}: write \"1 MB\", \"2 MB\", \"4 MB\" and so on up to \"64 MB\""
+            )
+        })?;
+        packed |= (size.trailing_zeros() - 19) << 8;
+    }
+    Ok(packed)
 }
 
 /// `stack`, `task-stack` and `heap` of `[target.NAME]`: a multiple of `step`
@@ -1155,6 +1193,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
     };
     let mut runtime = None;
     let mut size_budget = None;
+    let mut recorder = 0;
     let release_deps = match table.get("profile") {
         None => false,
         Some(t) => {
@@ -1162,7 +1201,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             if let Some(v) = t.get("runtime") {
                 runtime = Some(runtime_named("[profile] runtime", v)?);
             }
-            if let Some(k) = t.keys().find(|k| *k != "dev" && *k != "release" && *k != "runtime") {
+            if let Some(v) = t.get("flight-recorder") {
+                recorder = recorder_of(v)?;
+            }
+            let known = ["dev", "release", "runtime", "flight-recorder"];
+            if let Some(k) = t.keys().find(|k| !known.contains(&k.as_str())) {
                 return Err(format!("[profile.{k}]: unknown profile; the profiles are `dev` and `release`"));
             }
             if let Some(r) = t.get("release") {
@@ -1232,6 +1275,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         runners,
         boards,
         runtime,
+        recorder,
         runtimes,
         tasks: tasks_of(&table)?,
     })
@@ -1730,6 +1774,25 @@ mod tests {
         }
         assert!(m("[target.linux-arm64]\nlinker = \"ld\"").unwrap_err().contains("unknown key `linker`"));
         assert!(m("[target]\nlinux-arm64 = 1").unwrap_err().contains("[target] linux-arm64 must be a table"));
+    }
+
+    #[test]
+    fn the_flight_recorder_has_settings() {
+        let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p")).map(|m| m.recorder);
+        assert_eq!(m(""), Ok(0));
+        assert_eq!(m("[profile]\nflight-recorder = true"), Ok(0));
+        assert_eq!(m("[profile]\nflight-recorder = false"), Ok(1));
+        assert_eq!(m("[profile.flight-recorder]\nrate = 50"), Ok(50 << 1));
+        assert_eq!(m("[profile]\nflight-recorder = { rate = 5, size = \"8 MB\" }"), Ok(5 << 1 | 4 << 8));
+        for (bad, says) in [
+            ("[profile]\nflight-recorder = 3", "write false, or a table"),
+            ("[profile.flight-recorder]\nrate = 101", "rate = 101: write how many times"),
+            ("[profile.flight-recorder]\nsize = \"3 MB\"", "size = \"3 MB\": write \"1 MB\""),
+            ("[profile.flight-recorder]\nspeed = 3", "unknown key `speed`"),
+        ] {
+            let e = m(bad).unwrap_err();
+            assert!(e.contains(says), "{bad}: {e}");
+        }
     }
 
     #[test]
