@@ -113,17 +113,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(hir: &'a Hir, list: Option<AdtId>, params: &'a [Param], result: Option<Ty>, ensures: bool) -> Self {
-        Reader {
-            hir,
-            list,
-            params,
-            result,
-            ensures,
-            old: false,
-            entry: false,
-            named: Vec::new(),
-            calls: Vec::new(),
-        }
+        Reader { hir, list, params, result, ensures, old: false, entry: false, named: Vec::new(), calls: Vec::new() }
     }
 }
 
@@ -292,7 +282,8 @@ impl Reader<'_> {
                     return refuse(&e, format!("`{word}` is `lazy`: a clause that names it would evaluate it"));
                 }
                 Some(i) if self.params[i].inout => {
-                    let what = format!("a clause does not call a predicate on an `inout` parameter yet, and `{word}` is one");
+                    let what =
+                        format!("a clause does not call a predicate on an `inout` parameter yet, and `{word}` is one");
                     return refuse(&e, what);
                 }
                 Some(i) => Given::Param(i),

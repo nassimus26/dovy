@@ -26,7 +26,7 @@ use super::prove::{Exact, Fact, Facts, Form, Ineq};
 use super::typetest::a;
 use crate::collect::{Cx, Item, RetState};
 use crate::contracts::{Called, Clause, Given, Said};
-use crate::{AdtKind, Diagnostic, ExprId, ExprKind, FuncId, Hir, Lit, LocalId, Ty};
+use crate::{AdtId, AdtKind, Diagnostic, ExprId, ExprKind, FuncId, Hir, Lit, LocalId, Ty};
 
 /// The first number of the places that stand for a call of a predicate.
 pub(crate) const CALLED: usize = 1 << 32;
@@ -200,7 +200,9 @@ impl Flow<'_, '_> {
 
     fn lasts(&mut self, e: ExprId) -> bool {
         let ty = self.ck.ty(e);
-        lasting(&mut self.ck.cx.hir, ty)
+        let hir = &mut self.ck.cx.hir;
+        let plain: Vec<AdtId> = [hir.list, hir.map, hir.set, hir.array].into_iter().flatten().collect();
+        lasting(hir, &plain, ty)
     }
 
     /// The places of the calls of `c`, where `value` gives what a
@@ -423,7 +425,9 @@ impl BodyCk<'_> {
             _ => None,
         };
         let help = match own {
-            Some(x) => format!("test it: `if {x} is {name} {{ ... }}`, or `{name}({x})`, which fails where it is not one"),
+            Some(x) => {
+                format!("test it: `if {x} is {name} {{ ... }}`, or `{name}({x})`, which fails where it is not one")
+            }
             None => format!("test it: `{name}(...)` runs the test, and fails where it is not one"),
         };
         let what = format!("this is not known to be {a} `{name}`, which meets `{}`", cond.text);
@@ -460,8 +464,8 @@ impl BodyCk<'_> {
 /// Whether what a predicate said of a value of the type `ty` stays true:
 /// it is made, at every depth, of numbers, strings, enums, plain
 /// collections, value types and classes that are not `open` and have only
-/// `let` fields (32.5).
-pub(crate) fn lasting(hir: &mut Hir, ty: Ty) -> bool {
+/// `let` fields (32.5). `plain` are the prelude's collections.
+pub(crate) fn lasting(hir: &mut Hir, plain: &[AdtId], ty: Ty) -> bool {
     let (mut seen, mut todo) = (Vec::new(), vec![ty]);
     while let Some(ty) = todo.pop() {
         if seen.contains(&ty) {
@@ -489,8 +493,7 @@ pub(crate) fn lasting(hir: &mut Hir, ty: Ty) -> bool {
         let args = args.to_vec();
         let def = hir.adt(adt);
         // The storage of a plain collection is its own.
-        let plain = ["List", "Map", "Set", "Array"].contains(&def.name.as_str());
-        if plain && hir.funcs.get(def.ctor.0 as usize).is_some_and(|f| f.span.file == hir.prelude_file) {
+        if plain.contains(&adt) {
             todo.extend(args);
             continue;
         }
@@ -600,6 +603,13 @@ fn predicate_of(cx: &mut Cx, whole: &Named, call: &Called) -> Option<FuncId> {
         let shown = cx.show(def.ret);
         return refuse(cx, format!("`{name}` returns `{shown}`, and a predicate returns a `Bool`"), PURE);
     }
+    let plain: Vec<AdtId> = ["List", "Map", "Set", "Array"]
+        .iter()
+        .filter_map(|name| match cx.prelude_item(name) {
+            Some(Item::Adt(id)) => Some(id),
+            _ => None,
+        })
+        .collect();
     let mut inf = Infer::new(&def.generics);
     for (p, given) in def.params.iter().zip(&call.args) {
         let (ty, word) = match *given {
@@ -620,7 +630,7 @@ fn predicate_of(cx: &mut Cx, whole: &Named, call: &Called) -> Option<FuncId> {
             let (want, ty) = (cx.show(want), cx.show(ty));
             return refuse(cx, format!("`{name}` takes {} `{want}`, and {word} is {} `{ty}`", a(&want), a(&ty)), PURE);
         }
-        if !lasting(&mut cx.hir, ty) {
+        if !lasting(&mut cx.hir, &plain, ty) {
             let shown = cx.show(ty);
             let what = format!(
                 "{word} is {} `{shown}`, whose content can change, so what `{name}` says of it is not kept",
@@ -652,6 +662,9 @@ pub(crate) fn check_pure(hir: &Hir, diags: &mut Vec<Diagnostic>) {
                 diags.push(Diagnostic { file: call.file, range: call.range, message, help: Some(PURE.into()) });
             };
             let ret = hir.funcs[func.0 as usize].ret;
+            if ret == Ty::Error {
+                continue;
+            }
             if ret != Ty::Bool {
                 error(format!("`{}` returns `{}`, and a predicate returns a `Bool`", call.name, hir.show(ret)));
             } else if let Some(what) = impurity(hir, func) {

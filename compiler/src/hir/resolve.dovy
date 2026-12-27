@@ -159,6 +159,11 @@ extend Collector {
         if expr < 0 {
             return inherited
         }
+        for n in expr..<a.tree.afters[expr] {
+            if a.tree.kinds[n] == Kind.CALL_EXPR {
+                return opaqueCond(a, expr, t, inherited)
+            }
+        }
         let reader = CondReader(a.tree)
         let read = reader.read(expr)
         var set = read.set
@@ -181,8 +186,10 @@ extend Collector {
             return inherited
         }
         var text = oneLine(a.tree.textOf(expr))
+        var opaque: List<Clause> = []
         if inherited >= 0 {
             let first = program.conds[inherited]
+            opaque = first.opaque
             if first.count == count {
                 set = set.intersect(first.set)
                 form = Form.All([first.form, form])
@@ -194,7 +201,39 @@ extend Collector {
         if set.intersect(reach).isEmpty() {
             problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
         }
-        program.conds.add(TypeCond(a.name, text, count, set, form))
+        program.conds.add(TypeCond(a.name, text, count, set, form, t, opaque))
+        return program.conds.count - 1
+    }
+
+    // The condition `expr` of the alias `a` of the type `t`, which calls a
+    // predicate (32.7).
+    fun opaqueCond(a: AliasDecl, expr: Int, t: Type, inherited: Int): Int {
+        if t.kind == TypeKind.Error {
+            return inherited
+        }
+        let types = program.types
+        let it = Param("it", t, -1, false, false, false)
+        let reader = ClauseReader(a.tree, [it], preludeAdt("List"), { u: Type -> types.adtOf(u) })
+        let clause = reader.readCondition(expr) ?? {
+            problem(a.file, a.tree, reader.at, "this part of the condition of `${a.name}` is not read yet", UNREAD)
+            return inherited
+        }
+        for c in clause.calls {
+            c.file = a.file
+        }
+        var text = clause.text
+        var set = allNumbers()
+        var form = Form.All([])
+        var opaque: List<Clause> = []
+        if inherited >= 0 {
+            let first = program.conds[inherited]
+            text = "${first.text} and $text"
+            set = first.set
+            form = first.form
+            opaque = first.opaque
+        }
+        opaque.add(clause)
+        program.conds.add(TypeCond(a.name, text, t.kind != TypeKind.Int, set, form, t, opaque))
         return program.conds.count - 1
     }
 

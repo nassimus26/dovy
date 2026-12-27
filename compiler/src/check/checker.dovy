@@ -4017,6 +4017,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 position += 1
             }
+            for c in self.clausesOf(item.id, false) {
+                if not c.calls.isEmpty {
+                    error(start, "`$name` requires `${c.text}`, which only the program tests, so `$name` is not used as a value", end, "call it in a lambda, where the test is known: `{ ... -> $name(...) }`")
+                    return errorExpr(start, end)
+                }
+            }
             let cb = self.cCallback(item.id, expect, start, end)
             if cb != -2 {
                 if self.hasClause(item.id, false) {
@@ -6653,7 +6659,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 made = expr(node, want(t))
             }
             if ty(made) == t {
-                self.hold(made, c)
+                self.hold(made, c, true)
             }
             return made
         }

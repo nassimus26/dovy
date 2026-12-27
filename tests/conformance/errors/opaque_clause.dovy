@@ -28,6 +28,8 @@ fun big(s: any Shape): Int requires isBig(s) = 1
 
 fun find<T: Ord>(xs: List<T>): Int requires isSorted(xs) = 1
 
+fun richest(all: List<Account>): Int requires isSorted(all) = 1
+
 fun number(n: Int): Int requires size(n) = 1
 
 fun unknown(n: Int): Int requires isGood(n) = 1

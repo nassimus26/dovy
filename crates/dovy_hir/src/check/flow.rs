@@ -1648,8 +1648,7 @@ impl Flow<'_, '_> {
         // The end of a body that no path reaches keeps every word.
         let reached = self.st.live || tmp.is_some();
         let given = self.opaque.given.get(&e).copied();
-        let unproved =
-            if reached { self.unproved(what.as_ref(), given, self.ck.end_range(e)) } else { Vec::new() };
+        let unproved = if reached { self.unproved(what.as_ref(), given, self.ck.end_range(e)) } else { Vec::new() };
         if self.trying == 0 && !unproved.is_empty() {
             self.ck.check_ensured(e, tmp, &unproved);
         }

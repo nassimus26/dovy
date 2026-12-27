@@ -111,10 +111,26 @@ class ClauseTexts(params: List<Param>, result: Type?, ensures: Bool = false) {
     pub fun readAll(texts: List<String>): List<ClauseSaid>? {
         var out: List<ClauseSaid> = []
         for t in texts {
+            if callsPredicate(t) {
+                continue
+            }
             out.add(read(t) ?? return null)
         }
         return out
     }
+}
+
+// Whether the clause calls a predicate (32.7): only the same text says the
+// same of it.
+fun callsPredicate(text: String): Bool {
+    let tree = parse("fun f() requires $text\n{}\n")
+    let reader = ClauseReader(tree, [], 0, { _ -> -1 })
+    for n in 0..<tree.kinds.count {
+        if tree.kinds[n] == Kind.CALL_EXPR and reader.oldOf(n) < 0 {
+            return true
+        }
+    }
+    return false
 }
 
 fun formsOf(all: List<ClauseSaid>): List<Form>? {
@@ -143,6 +159,7 @@ fun differences(said: ClauseSaid, out: inout List<Linear>) {
                 out.add(d)
             }
         }
+        ClauseSaid.Call(_)          -> {}
     }
 }
 
@@ -170,6 +187,18 @@ fun atMostNumber(p: Int, n: Exact): Form = Form.One(Ineq([p], [1], n))
 pub fun implied(q: Question, back: Bool): Answer = askImplied(q, back) ?? Answer.NotDecided
 
 fun askImplied(q: Question, back: Bool): Answer? {
+    let before = if back then q.new else q.old
+    for t in if back then q.old else q.new {
+        if callsPredicate(t) and not before.contains(t) and not q.assumed.contains(t) {
+            return null
+        }
+    }
+    // Where a predicate is part of what is assumed, numbers alone show
+    // nothing to the contrary.
+    var shows = not before.any(callsPredicate) and not q.assumed.any(callsPredicate)
+    for w in q.params {
+        shows = shows and not w.conds.any(callsPredicate)
+    }
     // A parameter of another type is left out: a clause that names it is
     // one that cannot be read.
     var known: List<Whole> = []
@@ -180,6 +209,9 @@ fun askImplied(q: Question, back: Bool): Answer? {
         params.add(Param(w.name, ty, -1, w.isInout, false, false))
     }
     let result = q.result
+    if result != null {
+        shows = shows and not result.conds.any(callsPredicate)
+    }
     let texts =
         ClauseTexts(params, if result != null then typeNamed(result.base) else null, q.ensures)
     // The places are numbered in this order, whichever way is asked.
@@ -203,6 +235,9 @@ fun askImplied(q: Question, back: Bool): Answer? {
     for i in 0..known.count {
         let w = if i < known.count then known[i] else result ?? continue
         for text in w.conds {
+            if callsPredicate(text) {
+                continue
+            }
             let it = Param("it", typeNamed(w.base) ?? return null, -1, false, false, false)
             let own = ClauseTexts([it], null)
             let said = own.read(text) ?? return null
@@ -245,6 +280,9 @@ fun askImplied(q: Question, back: Bool): Answer? {
     }
     if to.all({ facts.prove(it).proved }) {
         return Answer.Implied
+    }
+    if not shows {
+        return null
     }
     // A quotient is not a number to choose.
     if named.any({ it.by > 0 }) {

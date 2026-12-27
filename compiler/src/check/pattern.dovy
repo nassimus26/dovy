@@ -625,7 +625,7 @@ extend BodyCk {
     fun conditionPattern(alias: Int, t: Type, node: Int, at: Int, atEnd: Int): Int {
         let c = ck.cx.aliasCond(alias)
         let to = ck.cx.aliasType(alias)
-        if to.kind != TypeKind.Int {
+        if to.kind != TypeKind.Int or not program.conds[c].opaque.isEmpty {
             return -1
         }
         if not self.conditionFits(t, to, c, at, atEnd) {
@@ -833,7 +833,7 @@ extend BodyCk {
             if optional {
                 return self.metOrNull(checked, conditionOf, start, end)
             }
-            self.hold(checked, conditionOf)
+            self.hold(checked, conditionOf, true)
             return checked
         }
         if from.kind == TypeKind.Error or to.kind == TypeKind.Error {
