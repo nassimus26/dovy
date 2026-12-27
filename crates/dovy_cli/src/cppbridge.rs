@@ -2986,8 +2986,8 @@ mod tests {
         assert!(ty_of("std::map<Rect, int>", &idx, true).is_err());
         assert_eq!(Index { ns: "geo::".into(), ..idx.clone() }.class("Rect"), Some("Rect".into()));
         assert_eq!(namespace_of("geo::inner::Box<a::B>"), "geo::inner::");
-        assert_eq!(op_method("+", 2), Ok(("add", Some("Add"))));
-        assert_eq!(op_method("-", 1), Ok(("neg", Some("Neg"))));
+        assert_eq!(op_method("+", 2), Ok("add"));
+        assert_eq!(op_method("-", 1), Ok("neg"));
         assert!(op_method("+=", 2).is_err() && op_method("bool", 1).is_err());
         assert_eq!(instance_name("Box", &["int".into()]), "BoxInt");
         assert_eq!(instance_name("Pair", &["std::string".into(), "double".into()]), "PairStringDouble");
