@@ -334,7 +334,18 @@ fn check_value(kind: &Kind, v: &Value, p: Option<&Prop>, out: &mut Vec<Problem>)
                 ));
             }
         }
-        Kind::Enum(names) => {
+        Kind::Enum(_, holding) if v.kind == VKind::Table && !holding.is_empty() => {}
+        Kind::Enum(_, holding)
+            if matches!(v.kind, VKind::Str | VKind::Plain) && holding.iter().any(|n| norm(n) == norm(&v.text)) =>
+        {
+            out.push(problem(
+                v.range,
+                format!("`{}` holds values: it is written as a table of one key, `{}`", v.text, v.text),
+                None,
+                Severity::Error,
+            ));
+        }
+        Kind::Enum(names, _) => {
             let ok = matches!(v.kind, VKind::Str | VKind::Plain) && names.iter().any(|n| norm(n) == norm(&v.text));
             if !ok {
                 let what =
@@ -436,6 +447,7 @@ pub fn check(meta: &Meta, text: &str, format: Format, other_keys: &Known) -> Vec
             let n = norm_path(&e.path);
             if let Some((_, first)) = seen.iter().find(|(p, _)| *p == n)
                 && format != Format::Toml
+                && !meta.above(&e.path).is_some_and(|p| holds_items(&p.kind))
             {
                 let _ = first;
                 out.push(problem(
@@ -521,6 +533,105 @@ pub fn all_switches(root: &Path) -> Result<Vec<dovy_hir::switches::Switch>, Stri
     Ok(out)
 }
 
+/// Whether a file may write the setting as several tables: the items of a
+/// list, whose keys are then written once for each.
+fn holds_items(kind: &Kind) -> bool {
+    match kind {
+        Kind::List(_) | Kind::Other => true,
+        Kind::Map(k) => holds_items(k),
+        Kind::Enum(_, holding) => !holding.is_empty(),
+        _ => false,
+    }
+}
+
+/// An entry of the map `p`, a key of the items of the list `p` or of its
+/// variant that holds values.
+fn check_inside(p: &Prop, e: &Entry, out: &mut Vec<Problem>) {
+    let mut kind = &p.kind;
+    let mut rest = &e.path[p.path.len()..];
+    loop {
+        match kind {
+            Kind::List(k) => kind = k,
+            Kind::Map(k) => {
+                rest = &rest[1..];
+                if rest.is_empty() {
+                    if e.value.kind != VKind::Table {
+                        check_value(k, &e.value, None, out);
+                    }
+                    break;
+                }
+                if !matches!(**k, Kind::List(_) | Kind::Map(_) | Kind::Enum(..)) {
+                    break;
+                }
+                kind = k;
+            }
+            Kind::Enum(_, holding) if !holding.is_empty() => {
+                if !holding.iter().any(|n| norm(n) == norm(&rest[0])) {
+                    if rest.len() == 1 {
+                        let known = holding.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ");
+                        out.push(problem(
+                            e.key_range,
+                            format!("`{}` has no variant `{}` that holds values: {known}", p.kebab(), rest[0]),
+                            None,
+                            Severity::Error,
+                        ));
+                    }
+                    return;
+                }
+                break;
+            }
+            Kind::Other => break,
+            _ => {
+                out.push(problem(
+                    e.key_range,
+                    format!(
+                        "`{}` is {}, so it has no key `{}`",
+                        p.kebab(),
+                        p.kind.describe(),
+                        e.path[p.path.len()..].join(".")
+                    ),
+                    None,
+                    Severity::Error,
+                ));
+                return;
+            }
+        }
+    }
+    warn_plain(p, e, out);
+}
+
+/// A secret written in plain text: the setting `p`, or a part of it.
+fn warn_plain(p: &Prop, e: &Entry, out: &mut Vec<Problem>) {
+    if !p.hides(&e.path) {
+        return;
+    }
+    let inside = &e.path[p.path.len()..];
+    let name = std::iter::once(p.kebab()).chain(inside.iter().cloned()).collect::<Vec<_>>().join(".");
+    let env = std::iter::once(p.env.clone())
+        .chain(inside.iter().map(|k| meta::rename(k, "ScreamingSnake").replace(['-', '.'], "_")))
+        .collect::<Vec<_>>()
+        .join("_");
+    let values = match &e.value.kind {
+        VKind::Array(items) => &items[..],
+        _ => std::slice::from_ref(&e.value),
+    };
+    for v in values {
+        if !matches!(v.kind, VKind::Str | VKind::Plain) || v.text.is_empty() || v.text.contains("${") {
+            continue;
+        }
+        let pr = problem(
+            v.range,
+            format!("`{name}` is a secret (`@Hidden`), written here in plain text"),
+            Some(format!(
+                "read it from the environment or a file: \"${{env:{env}}}\" or \"${{file:/run/secrets/{name}}}\""
+            )),
+            Severity::Warning,
+        );
+        let text = quoted_like(v, &format!("${{env:{env}}}"));
+        out.push(with_fix(pr, format!("Read it from `{env}`"), v.range, text));
+    }
+}
+
 fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out: &mut Vec<Problem>) {
     if ignored(&e.path) {
         return;
@@ -531,7 +642,12 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
         return;
     }
     if let Some(p) = meta.prop(&e.path) {
-        if e.value.kind == VKind::Table && !matches!(p.kind, Kind::Map(_) | Kind::Other) {
+        let holds = match &p.kind {
+            Kind::Map(_) | Kind::Other => true,
+            Kind::Enum(_, holding) => !holding.is_empty(),
+            _ => false,
+        };
+        if e.value.kind == VKind::Table && !holds {
             let is_list_header = matches!(p.kind, Kind::List(_));
             if !is_list_header {
                 out.push(problem(
@@ -552,24 +668,7 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
             };
             out.push(problem(e.key_range, msg, None, Severity::Warning));
         }
-        if p.hidden
-            && matches!(e.value.kind, VKind::Str | VKind::Plain)
-            && !e.value.text.is_empty()
-            && !e.value.text.contains("${")
-        {
-            let pr = problem(
-                e.value.range,
-                format!("`{}` is a secret (`@Hidden`), written here in plain text", p.kebab()),
-                Some(format!(
-                    "read it from the environment or a file: \"${{env:{}}}\" or \"${{file:/run/secrets/{}}}\"",
-                    p.env,
-                    p.kebab()
-                )),
-                Severity::Warning,
-            );
-            let text = quoted_like(&e.value, &format!("${{env:{}}}", p.env));
-            out.push(with_fix(pr, format!("Read it from `{}`", p.env), e.value.range, text));
-        }
+        warn_plain(p, e, out);
         return;
     }
     if let Some(p) = meta.renamed(&e.path) {
@@ -603,27 +702,8 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
         }
         return;
     }
-    if let Some(m) = meta.map_holding(&e.path) {
-        if e.path.len() == m.path.len() + 1
-            && let Kind::Map(elem) = &m.kind
-            && e.value.kind != VKind::Table
-        {
-            check_value(elem, &e.value, None, out);
-        }
-        return;
-    }
-    if let Some(p) = meta.scalar_above(&e.path) {
-        out.push(problem(
-            e.key_range,
-            format!(
-                "`{}` is {}, so it has no key `{}`",
-                p.kebab(),
-                p.kind.describe(),
-                e.path[p.path.len()..].join(".")
-            ),
-            None,
-            Severity::Error,
-        ));
+    if let Some(p) = meta.above(&e.path) {
+        check_inside(p, e, out);
         return;
     }
     // A table on the way to known keys (`a` of `a.b.c`).
@@ -920,8 +1000,8 @@ pub fn complete(meta: &Meta, text: &str, offset: usize, format: Format) -> Vec<I
             _ => s.to_string(),
         };
         match &p.kind {
-            Kind::Enum(vs) => {
-                for v in vs {
+            Kind::Enum(vs, holding) => {
+                for v in vs.iter().filter(|v| !holding.contains(v)) {
                     out.push(Item { label: v.clone(), insert: quote(v), detail: p.ty.clone(), doc: None, kind: 20 });
                 }
             }
@@ -955,7 +1035,7 @@ pub fn complete(meta: &Meta, text: &str, offset: usize, format: Format) -> Vec<I
             _ => {}
         }
         if let Some(d) = &p.default
-            && !matches!(p.kind, Kind::Enum(_) | Kind::Bool)
+            && !matches!(p.kind, Kind::Enum(..) | Kind::Bool)
         {
             out.push(Item {
                 label: d.to_string(),
@@ -1462,6 +1542,7 @@ mod tests {
             default: None,
             doc: None,
             hidden: false,
+            hidden_in: Vec::new(),
             required: false,
             min: Some(1),
             max: Some(500),
@@ -1482,7 +1563,7 @@ mod tests {
         m.props.push(prop("port", Kind::Int));
         m.props.push(prop("pool.maxSize", Kind::Int));
         m.props.push(prop("pool.minIdle", Kind::Int));
-        m.props.push(prop("mode", Kind::Enum(vec!["Normal".into(), "ReadOnly".into()])));
+        m.props.push(prop("mode", Kind::Enum(vec!["Normal".into(), "ReadOnly".into()], vec![])));
         m.props.push(prop("labels", Kind::Map(Box::new(Kind::Str))));
         m.groups.push(Group {
             path: vec!["pool".into()],

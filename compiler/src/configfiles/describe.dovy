@@ -184,7 +184,27 @@ fun kindSchema(k: SettingKind): Fields {
             s.set("type", JsonValue.Str("string"))
             s.set("format", JsonValue.Str("uri"))
         }
-        KindTag.Enum     -> s.set("enum", texts(k.names))
+        KindTag.Enum     -> {
+            if k.holding.isEmpty {
+                s.set("enum", texts(k.names))
+            } else {
+                let plain = Fields()
+                plain.set("enum", texts(k.names.filter { not k.holding.contains(it) }))
+                let held = Fields()
+                held.set("type", JsonValue.Str("object"))
+                let inside = held.table("properties")
+                for n in k.holding {
+                    let v = Fields()
+                    v.set("type", JsonValue.Str("object"))
+                    inside.set(n, v.build())
+                }
+                held.set("additionalProperties", JsonValue.Bool(false))
+                held.set("minProperties", JsonValue.Integer(1))
+                held.set("maxProperties", JsonValue.Integer(1))
+                s.set("anyOf", JsonValue.Array([plain.build(), held.build()]))
+            }
+        }
+        KindTag.Other    -> {}
         KindTag.List     -> {
             s.set("type", JsonValue.Str("array"))
             let e = k.elem
