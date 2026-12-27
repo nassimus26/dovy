@@ -1103,6 +1103,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     // `@NoAlloc` and `@NoFail` (chapter 11.6), and `@NoCount` (chapter
     // 10.15), proved on the lowered program.
     if stop {
+        // Named only for a proof or a report that reads what is left.
         if l.namesKept {
             moveReferences(l.program)
         }

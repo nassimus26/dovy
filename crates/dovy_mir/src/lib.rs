@@ -14,6 +14,7 @@
 //! place is a local, or memory reached through a pointer held in a local,
 //! plus a byte offset.
 
+pub mod counts;
 pub mod effects;
 pub mod lower;
 pub mod moved;

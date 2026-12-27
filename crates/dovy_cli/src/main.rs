@@ -188,6 +188,10 @@ enum Command {
         /// With `--costs`, the functions it calls as well.
         #[arg(long, requires = "costs")]
         deep: bool,
+        /// With `--costs`, the reference counts and the copies of large
+        /// values this compiler leaves.
+        #[arg(long, requires = "costs")]
+        counts: bool,
         /// Print the names of Python modules the program uses through `dyn`,
         /// and where their types would come from (chapter 15.3).
         #[arg(long)]
@@ -762,14 +766,14 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
-        Command::Check { path, group, package, jobs, member, watch, effects, costs, deep, python_types, json } => {
+        Command::Check { path, group, package, jobs, member, watch, effects, costs, deep, counts, python_types, json } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
             check(
                 path.as_deref(),
                 chosen,
                 watch,
                 effects.as_deref(),
-                costs.as_deref().map(|c| (c, deep)),
+                costs.as_deref().map(|c| (c, deep, counts)),
                 python_types,
                 json,
             )
@@ -1916,7 +1920,7 @@ fn check(
     (group, package, jobs, member): (Option<&str>, Option<&str>, Option<usize>, Option<&Path>),
     watching: bool,
     effects: Option<&str>,
-    costs: Option<(&str, bool)>,
+    costs: Option<(&str, bool, bool)>,
     python_types: bool,
     json: bool,
 ) -> Result<ExitCode, Failure> {
@@ -1930,8 +1934,8 @@ fn check(
         if let Some(name) = effects {
             dovy_hir::effects::request_report(name);
         }
-        if let Some((name, deep)) = costs {
-            dovy_hir::costs_report::request_report(name, deep);
+        if let Some((name, deep, counts)) = costs {
+            dovy_hir::costs_report::request_report(name, deep, counts);
         }
         if python_types {
             dovy_hir::request_python_used();
@@ -1948,10 +1952,15 @@ fn check(
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");
         }
-        let (unit, _) = checked?;
-        if let Some(text) =
-            dovy_hir::costs_report::take_report(|f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()))
-        {
+        let (unit, program) = checked?;
+        let source = |file: usize, line: usize| {
+            let text = unit.files.get(file).map_or(dovy_hir::PRELUDE, |f| f.text.as_str());
+            dovy_hir::costs_report::cut(text.lines().nth(line.wrapping_sub(1)).unwrap_or("").trim())
+        };
+        if let Some(text) = dovy_hir::costs_report::take_report(
+            |f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()),
+            |name, file, line| dovy_mir::counts::report(&program, name, file, line, |l| source(file, l)),
+        ) {
             print!("{text}");
         }
         if let Some(used) = dovy_hir::take_python_used() {

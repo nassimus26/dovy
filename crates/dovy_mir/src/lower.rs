@@ -107,7 +107,8 @@ pub fn lower_for(
         managed_tys: HashMap::new(),
         closed_fns: HashMap::new(),
         changes: HashMap::new(),
-        names_kept: hir.annotations.iter().any(|u| hir.builtin_name_of(u.ann) == Some("NoCount")),
+        names_kept: dovy_hir::costs_report::counts_asked()
+            || hir.annotations.iter().any(|u| hir.builtin_name_of(u.ann) == Some("NoCount")),
         drops: HashMap::new(),
         closers: HashMap::new(),
         eq_fns: HashMap::new(),
