@@ -187,21 +187,29 @@ pub(crate) fn at_type_args(p: &Parser<'_>) -> bool {
 }
 
 /// The lookahead index just after the `>` matching the `<` at the current
-/// position, if the tokens between can form type arguments.
+/// position, if the tokens between can form type arguments. A bracket that
+/// closes one opened before the `<` ends the search, and so does a `>`
+/// inside a bracket opened after it.
 pub(crate) fn matching_angle(p: &Parser<'_>) -> Option<usize> {
-    let mut depth = 0i32;
+    let mut open = Vec::new();
     let mut pos = p.pos();
     loop {
         match p.raw_kind(pos) {
-            LT => depth += 1,
-            GT => {
-                depth -= 1;
-                if depth == 0 {
+            k @ (LT | L_PAREN | L_BRACK) => open.push(k),
+            k @ (GT | R_PAREN | R_BRACK) => {
+                let start = match k {
+                    GT => LT,
+                    R_PAREN => L_PAREN,
+                    _ => L_BRACK,
+                };
+                if open.pop() != Some(start) {
+                    return None;
+                }
+                if open.is_empty() {
                     return Some(pos + 1);
                 }
             }
-            IDENT | COMMA | DOT | QUESTION | L_PAREN | R_PAREN | ARROW | INT_NUMBER | L_BRACK | R_BRACK
-            | SELF_TYPE_KW | MINUS | COLON | STR_OPEN | STR_TEXT | STR_CLOSE => {}
+            IDENT | COMMA | DOT | QUESTION | ARROW | INT_NUMBER | SELF_TYPE_KW | MINUS | COLON | STR_OPEN | STR_TEXT | STR_CLOSE => {}
             AT => {
                 pos = after_annotation(p, pos)?;
                 continue;
