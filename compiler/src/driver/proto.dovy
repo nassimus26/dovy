@@ -1063,7 +1063,7 @@ internal fun rustLines(text: String): List<String> {
     }
     if start < text.byteCount {
         var end = text.byteCount
-        if end > start and text.__byte(end - 1) == 13 {
+        if text.__byte(end - 1) == 13 {
             end -= 1
         }
         out.add(text.__slice(start, end))

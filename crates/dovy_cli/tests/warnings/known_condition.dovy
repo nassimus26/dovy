@@ -228,6 +228,31 @@ fun fields(line: Line, b: Box) {
     if b.free > 1 and b.free > 0 { print("free") }
 }
 
+type Share = f64 where it >= 0.0 and it <= 1.0
+
+type Name = String where it.byteCount > 0
+
+value Part(share: f64, name: String)
+
+fun measured(s: Share, x: f64, name: Name, other: String, p: Part) {
+    if s >= 0.0 { print("share") } // warned
+    if s > 0.5 { print("half") }
+    if x > 1.0 {
+        if x > 0.5 { print("more") } // warned
+        if x < 0.0 { print("less") } // warned
+    } else if x <= 1.0 {
+        print("a number, not NaN")
+    }
+    if name.isEmpty { print("no name") } // warned
+    if other.isEmpty then return
+    if other.byteCount > 0 { print("other") } // warned
+    if p.share > 2.0 and p.share > 1.0 { print("large") } // warned
+    match other {
+        "a"  -> print("a")
+        else -> print("else")
+    }
+}
+
 class Server(@Range(1..65535) port: Int, let name: String) {
     fun low(): Bool = port < 1024
     pub fun check() {
@@ -249,6 +274,7 @@ fun main() {
     kept(80)
     stated(4, [1], ["Ada": 36])
     told(3)
+    measured(0.5, 2.0, "a", "b", Part(3.0, "x"))
     fields(Line(Point(1, 2, u8(3)), [4]), Box(2, 3))
     Server(8080, "a").check()
 }

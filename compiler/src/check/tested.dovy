@@ -125,7 +125,9 @@ extend FactFlow {
         let outerNeeded = tests.needed
         tests.needed = false
         let t = split(e)
-        let exact = not tests.vague and t.fails != null
+        // Of a float that may be NaN, only what holds is concluded.
+        let isFloatTest = x.kind == E_BINARY and body.exprs[x.a].ty.kind == TypeKind.Float
+        let exact = not tests.vague and (t.fails != null or isFloatTest)
         tests.wholeStart = outerStart
         tests.wholeEnd = outerEnd
         tests.vague = outerVague
@@ -223,7 +225,7 @@ extend FactFlow {
     internal fun mayBeNumber(e: Int): Bool {
         let x = body.exprs[e]
         let k = x.kind
-        return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or (k == E_BUILTIN and x.a == BI_CONVERT) or (
+        return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or (k == E_BUILTIN and (x.a == BI_CONVERT or x.a == BI_BYTE_COUNT)) or (
             k == E_BLOCK and x.stmts.isEmpty
         ) or (k == E_CALL and ck.isTelling(x.a))
     }

@@ -9,8 +9,8 @@
 // far more than this look, and most bodies have no such group. The Rust
 // compiler does the same (crates/dovy_hir/src/check/flow/near.rs).
 
-import hir.{FuncKind, AdtKind}
-import types.{Type, TypeKind, BOOL, intBits, intSigned}
+import hir.{AdtKind, FuncKind, OF_FLOAT}
+import types.{Type, TypeKind, BOOL, STR, intBits, intSigned}
 
 internal class Near(count: Int) {
     // The groups: a local leads to another one of its group, or is itself.
@@ -143,6 +143,13 @@ extend BodyCk {
         return if near.whole then null else near
     }
 
+    // Whether facts are kept of floats: without a condition on one, what is
+    // known of floats serves nothing else.
+    internal fun keepsFloats(): Bool =
+        program.conds.any({ c -> c.subject == OF_FLOAT }) or program.contracts.values.any({ all ->
+            all.any { c -> c.named.any { n -> n.float >= 0 } }
+        })
+
     // Says something, which is no test, of `with` and the locals of `e`.
     fun sayOf(e: Int, with: List<Int>, near: Near) {
         var of = with
@@ -177,9 +184,14 @@ extend BodyCk {
         }
     }
 
+    fun isCall(e: Int): Bool {
+        let x = body.exprs[e]
+        return x.kind == E_CALL or (x.kind == E_BUILTIN and x.a == BI_BYTE_COUNT)
+    }
+
     fun comparedNear(x: Expr, near: Near) {
         let t = body.exprs[x.a].ty
-        if t.kind != TypeKind.Int {
+        if t.kind != TypeKind.Int and (t.kind != TypeKind.Float or not self.keepsFloats()) {
             return
         }
         var of: List<Int> = []
@@ -187,9 +199,9 @@ extend BodyCk {
             return
         }
         // What the type says can be enough: `u >= 0`, `xs.count < 0`.
-        let narrow = intBits(t.id) != 64 or not intSigned(t.id)
-        let low = (x.c == B_LT or x.c == B_GE) and body.exprs[x.a].kind == E_CALL
-        let high = (x.c == B_GT or x.c == B_LE) and body.exprs[x.b].kind == E_CALL
+        let narrow = t.kind == TypeKind.Int and (intBits(t.id) != 64 or not intSigned(t.id))
+        let low = (x.c == B_LT or x.c == B_GE) and self.isCall(x.a)
+        let high = (x.c == B_GT or x.c == B_LE) and self.isCall(x.b)
         let told = self.tells(x.a) or self.tells(x.b)
         near.test(of, told, narrow or low or high)
     }
@@ -201,7 +213,7 @@ extend BodyCk {
             near.say(of, false)
             return
         }
-        if x.b < 0 or not self.isCountedType(body.exprs[x.b].ty) {
+        if x.b < 0 or not self.hasCountType(body.exprs[x.b].ty) {
             return
         }
         if not self.readsLocals(x.b, &of) {
@@ -212,9 +224,13 @@ extend BodyCk {
         let member = parts[parts.count - 1]
         if member == "isEmpty" {
             near.test(of, self.tells(x.b), false)
-        } else if (member == "get" or member == "set") and not x.items.isEmpty and self.isListOf(body.exprs[x.b].ty) {
+        } else if (
+            member == "get" or member == "set"
+        ) and not x.items.isEmpty and self.isListOf(body.exprs[x.b].ty) {
             self.sayOf(x.items[0], of, near)
-        } else if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and self.isCollectionOf(def.owner) {
+        } else if (
+            def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+        ) and self.isCollectionOf(def.owner) {
             let how = countedAfter(member, def.owner == preludeAdt("List")) ?? return
             match how {
                 By(n) -> {
@@ -272,10 +288,18 @@ extend BodyCk {
         }
     }
 
+    // Whether what is known of a value of this type is its count.
+    fun hasCountType(t: Type): Bool = t == STR or self.isCountedType(t)
+
+    fun isMeasuredType(t: Type): Bool =
+        t.kind == TypeKind.Int or t.kind == TypeKind.Float or self.hasCountType(t)
+
     fun isCountedType(t: Type): Bool = self.isCollectionOf(types.adtOf(t))
 
     fun isCollectionOf(adt: Int): Bool =
-        adt >= 0 and (adt == preludeAdt("List") or adt == preludeAdt("Map") or adt == preludeAdt("Set"))
+        adt >= 0 and (
+            adt == preludeAdt("List") or adt == preludeAdt("Map") or adt == preludeAdt("Set")
+        )
 
     fun matchedNear(x: Expr, near: Near) {
         for arm in x.arms {
@@ -284,7 +308,7 @@ extend BodyCk {
             }
         }
         var of: List<Int> = []
-        if x.a < 0 or not self.readsLocals(x.a, &of) {
+        if x.a < 0 or body.exprs[x.a].ty == STR or not self.readsLocals(x.a, &of) {
             return
         }
         for arm in x.arms {
@@ -317,7 +341,9 @@ extend BodyCk {
             at = x.a
         }
         let l = body.exprs[at].a
-        return if body.exprs[at].kind != E_LOCAL or (not body.locals[l].mutable and body.locals[l].name == "<temp>") then -1 else l
+        return if body.exprs[at].kind != E_LOCAL or (
+            not body.locals[l].mutable and body.locals[l].name == "<temp>"
+        ) then -1 else l
     }
 
     // Whether `e` is a sum the facts can name; its locals are added.
@@ -325,13 +351,13 @@ extend BodyCk {
         let x = body.exprs[e]
         let k = x.kind
         if k == E_LOCAL {
-            if x.ty.kind != TypeKind.Int and not self.isCountedType(x.ty) {
+            if not self.isMeasuredType(x.ty) {
                 return false
             }
             out.add(x.a)
             return true
         }
-        if k == E_FIELD and (x.ty.kind == TypeKind.Int or self.isCountedType(x.ty)) {
+        if k == E_FIELD and self.isMeasuredType(x.ty) {
             let l = self.rootOfField(e)
             if l >= 0 {
                 out.add(l)
@@ -339,7 +365,8 @@ extend BodyCk {
             return l >= 0
         }
         if k == E_LIT {
-            return x.lit.kind == L_INT and x.ty.kind == TypeKind.Int
+            let isNumber = x.lit.kind == L_INT or x.lit.kind == L_FLOAT
+            return (isNumber or x.lit.kind == L_STR) and self.isMeasuredType(x.ty)
         }
         if k == E_NON_NULL {
             if body.exprs[x.a].kind == E_LOCAL {
@@ -352,13 +379,18 @@ extend BodyCk {
             return x.b == U_NEG and self.readsLocals(x.a, &out)
         }
         if k == E_BINARY {
-            return x.ty.kind == TypeKind.Int and self.readsLocals(x.a, &out) and self.readsLocals(x.b, &out)
+            return x.ty.kind == TypeKind.Int and self.readsLocals(
+                x.a,
+                &out,
+            ) and self.readsLocals(x.b, &out)
         }
         if k == E_CALL and self.isBound(x.a) {
             self.readsCall(x, &out)
             return x.ty.kind == TypeKind.Int
         }
-        if k == E_CALL and (x.ty.kind == TypeKind.Int or self.isCountedType(x.ty)) and ck.infersWord(x.a) {
+        if k == E_CALL and (
+            x.ty.kind == TypeKind.Int or self.isCountedType(x.ty)
+        ) and ck.infersWord(x.a) {
             self.readsCall(x, &out)
             return true
         }
@@ -370,6 +402,9 @@ extend BodyCk {
         }
         if k == E_LIST_LIT {
             return self.isListOf(x.ty)
+        }
+        if k == E_BUILTIN and x.a == BI_BYTE_COUNT {
+            return not x.items.isEmpty and body.exprs[x.items[0]].ty == STR and self.readsLocals(x.items[0], &out)
         }
         if k == E_BUILTIN {
             return x.a == BI_CONVERT and x.items.count == 1 and self.readsLocals(x.items[0], &out)

@@ -9,6 +9,7 @@ use dovy_syntax::SyntaxKind::{ANNOTATION, FUN_DECL, OPEN_KW, OVERRIDE_KW};
 
 use super::{BY_TYPE, Facts, Flow, Form, Key, Linear, Unnamed};
 use crate::check::contract::has_clause;
+use crate::check::known::said_with;
 use crate::check::{BodyCk, ensure_body};
 use crate::collect::{Cx, Progress, Source, Vis, modifiers, vis_of};
 use crate::{ExprId, FuncId, FuncKind, Ty};
@@ -138,7 +139,7 @@ impl Flow<'_, '_> {
             let named = f.form.places();
             if out.list.len() < MOST_SAID && named.iter().all(|p| each[*p].is_some()) {
                 let all: Vec<Linear> = each.iter().map(|e| e.clone().unwrap_or_default()).collect();
-                if let Some(f) = super::said_with(&f.form, &all) {
+                if let Some(f) = said_with(&f.form, &all) {
                     out.add(&f);
                 }
             }
@@ -189,7 +190,7 @@ impl Flow<'_, '_> {
                 }
             });
         }
-        if let Some(f) = super::said_with(&form, &each) {
+        if let Some(f) = said_with(&form, &each) {
             self.st.facts.add(&f);
         }
         Some(result)

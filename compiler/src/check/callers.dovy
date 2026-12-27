@@ -17,8 +17,9 @@ import hir.{Known, Form, Linear, constantSum, exact, placesIn, saidWith}
 const MOST_ASKED: Int = 16
 
 // The check `check` of `func`, which is left out where every call proves
-// `goal`, in which the place `i` is the parameter `i`. It stands at `listed`
-// in the listing of the conditions, or -1.
+// `goal`, in which the place `i` is the parameter `i`, and for the rank from
+// below of a float (measured.dovy) as many more as there are parameters. It
+// stands at `listed` in the listing of the conditions, or -1.
 internal value OpenCheck(func: Int, check: Int, goal: Form, listed: Int)
 
 // What is known at the call at `start..end` of the function `from`, once its
@@ -169,10 +170,13 @@ extend Checker {
 // Whether what is known at the call `c` proves `goal`, said of the
 // parameters.
 fun proves(c: KnownCall, goal: Form): Bool {
-    if not placesIn(goal).all({ p -> p < c.args.count and c.args[p] != null }) {
+    let n = c.args.count
+    if not placesIn(goal).all({ p -> p < 2 * n and c.args[p % n] != null }) {
         return false
     }
-    let asked = saidWith(goal, c.args.map { a -> a ?? constantSum(exact(0)) }) ?? return false
+    var each = c.args.map { a -> a ?? constantSum(exact(0)) }
+    each.addAll(each.map(lowOf))
+    let asked = saidWith(goal, each) ?? return false
     return c.facts.prove(asked).proved
 }
 

@@ -1,0 +1,23 @@
+0: 0, a number, small 0, 0, false, 0
+-0: -0, a number, small -0, -0, false, 0
+0.3: 0.3, a number, small 0.3, 0.3, false, 1.6
+0.5: 0.5, a number, probability 0.5, 0.5, false, 2
+1: 1, a number, probability 1, 1, false, 0
+1.5: -1, a number, none, null, true, 0
+-2: -1, a number, none, null, true, 0
+NaN: -1, not a number, none, null, false, 0
+inf: -1, a number, none, null, true, 0
+0.5 -1
+1 -1
+-1 2
+guarded: this is not a `Probability`, which meets `0.0 <= it and it <= 1.0`: it is NaN
+other: this is not an `Outside`, which meets `it < -1.0 or 1 < it`: it is NaN
+above: this is not a `Positive`, which meets `it > 0`: it is -0
+Positive(4): 0.25
+as Small: this is not a `Small`, which meets `0.0 <= it and it <= 1.0 and it < 0.5`: it is 0.5
+half: 0.75
+half of NaN: this is not an `AtLeastZero`, which meets `it >= 0.0`: it is NaN
+tenth: 0
+more than a tenth: this is not a `Tenth`, which meets `it <= 0.1`: it is 0.11
+-1.25
+0.25

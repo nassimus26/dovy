@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A condition on a float or on the length of a string in a private function
+// needs no check where every call proves it (32.6), and NaN is no proof.
+
+type Share = f64 where it >= 0.0 and it <= 1.0
+type Name = String where it.byteCount in 1..4
+
+fun taken(s: Share, n: Name): String = "$n $s"
+
+// Every call proves both.
+fun known(x: f64, s: String): String = taken(x, s)
+
+// The second call says nothing of NaN: `x` is checked.
+fun open(x: f64): Share = x
+
+fun attempt(body: () -> String) {
+    match catchFailure(body) {
+        Ok(x)    -> print(x)
+        Err(why) -> print(why.message)
+    }
+}
+
+fun main() {
+    let zero = f64("".byteCount)
+    for x in [0.0, 0.5, 1.0, 1.5, -0.0, -0.5, zero / zero] {
+        let s = "\u{E9}"
+        if x >= 0.0 and x < 1.0 {
+            print(known(x, s))
+        }
+        if x > 0.25 and x <= 0.75 {
+            print(known(x, s + "ab"))
+            print(open(x))
+        }
+        if not (x < 0.0) and not (x > 1.0) {
+            attempt { "${open(x)}" }
+        }
+    }
+}

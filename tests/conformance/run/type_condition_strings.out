@@ -1,0 +1,17 @@
+: nobody, null, false, 
+a: hello a, a, false, 
+ab: hello ab, ab, true, 10 hello ab! 10
+é: hello é, é, true, 10 hello é! 10
+éé: hello éé, éé, false, 
+héllo: long, from 104, null, false, 
+€€: long, from 226, null, false, 
+counted: hello éa
+three bytes each: this is not a `Name`, which meets `it.byteCount in 1..5`: its byteCount is 6
+empty: this is not a `Name`, which meets `it.byteCount in 1..5`: its byteCount is 0
+Code: this is not a `Code`, which meets `it.byteCount in 1..5 and it.byteCount == 2`: its byteCount is 3
+as Text: this is not a `Text`, which meets `not it.isEmpty`: its byteCount is 0
+hello é€
+hello Adahello é€
+hello éa!hello éa
+éabc
+2

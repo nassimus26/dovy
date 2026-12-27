@@ -11,7 +11,7 @@
 
 use super::inferred::infers;
 use super::stated::{Counted, counted_after, is_bound, is_counted};
-use super::{BodyCk, field_of, is_list};
+use super::{BodyCk, field_of, is_list, keeps_floats};
 use crate::effects::children;
 use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
 
@@ -76,7 +76,7 @@ impl Near {
             match &x.kind {
                 ExprKind::Block { stmts, .. } => stmts.iter().for_each(|s| near.stmt(ck, s)),
                 ExprKind::Call { func, .. } if ck.has_clause(*func, true) => return None,
-                ExprKind::Call { func, receiver: Some(r), args, .. } if is_counted(ck, ck.ty(*r)) => {
+                ExprKind::Call { func, receiver: Some(r), args, .. } if has_count(ck, ck.ty(*r)) => {
                     let mut of = Vec::new();
                     if !reads(ck, *r, &mut of) {
                         continue;
@@ -186,14 +186,18 @@ impl Near {
     }
 
     fn compared(&mut self, ck: &BodyCk, op: BinOp, a: ExprId, b: ExprId) {
-        let Ty::Int(t) = ck.ty(a) else { return };
+        let least = match ck.ty(a) {
+            Ty::Int(t) => t.min(),
+            Ty::Float(_) if keeps_floats(ck) => i64::MIN.into(),
+            _ => return,
+        };
         let mut of = Vec::new();
         if !reads(ck, a, &mut of) || !reads(ck, b, &mut of) {
             return;
         }
         // What the type says can be enough: `u >= 0`, `xs.count < 0`.
-        let call = |e: ExprId| matches!(ck.kind(e), ExprKind::Call { .. });
-        let enough = t.min() != i128::from(i64::MIN)
+        let call = |e: ExprId| matches!(ck.kind(e), ExprKind::Call { .. } | ExprKind::Builtin(Builtin::ByteCount, _));
+        let enough = least != i128::from(i64::MIN)
             || (matches!(op, BinOp::Lt | BinOp::Ge) && call(a))
             || (matches!(op, BinOp::Gt | BinOp::Le) && call(b));
         self.test(&of, tells(ck, a) || tells(ck, b), enough);
@@ -211,7 +215,7 @@ impl Near {
             self.flag(ck, g);
         }
         let mut of = Vec::new();
-        let Some(s) = subject.filter(|s| reads(ck, *s, &mut of)) else { return };
+        let Some(s) = subject.filter(|s| ck.ty(*s) != Ty::Str && reads(ck, *s, &mut of)) else { return };
         of.extend(arms.iter().filter_map(|a| match ck.body.pat(a.pat?).kind {
             PatKind::Bind(l) => Some(l),
             _ => None,
@@ -273,23 +277,29 @@ fn reads_call(ck: &BodyCk, call: &ExprKind, out: &mut Vec<LocalId>) {
     }
 }
 
+/// Whether what is known of a value of this type is its count.
+fn has_count(ck: &BodyCk, ty: Ty) -> bool {
+    ty == Ty::Str || is_counted(ck, ty)
+}
+
 /// Whether `e` is a sum the facts can name; its locals are added.
 fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
     let ty = ck.ty(e);
     let int = matches!(ty, Ty::Int(_));
+    let measured = int || has_count(ck, ty) || matches!(ty, Ty::Float(_));
     match ck.kind(e) {
-        ExprKind::Local(l) if int || is_counted(ck, ty) => {
+        ExprKind::Local(l) if measured => {
             out.push(*l);
             true
         }
-        ExprKind::Field { .. } if int || is_counted(ck, ty) => match field_of(ck, e) {
+        ExprKind::Field { .. } if measured => match field_of(ck, e) {
             Some((l, _)) => {
                 out.push(l);
                 true
             }
             None => false,
         },
-        ExprKind::Lit(Lit::Int(_)) => int,
+        ExprKind::Lit(Lit::Int(_) | Lit::Float(_) | Lit::Str(_)) => measured,
         ExprKind::NonNull(x) => match *ck.kind(*x) {
             ExprKind::Local(l) => {
                 out.push(l);
@@ -314,6 +324,9 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
                 && reads(ck, *r, out)
         }
         ExprKind::ListLit(_) => is_list(ck, ty),
+        ExprKind::Builtin(Builtin::ByteCount, args) => {
+            args.first().is_some_and(|a| ck.ty(*a) == Ty::Str && reads(ck, *a, out))
+        }
         ExprKind::Builtin(Builtin::Convert, args) => args.len() == 1 && reads(ck, args[0], out),
         ExprKind::Block { tail: Some(tail), .. } => reads(ck, *tail, out),
         _ => false,

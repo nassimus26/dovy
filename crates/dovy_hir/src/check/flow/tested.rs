@@ -109,7 +109,8 @@ impl Flow<'_, '_> {
         }
         // What the test says is read where its values were computed.
         let holds = t.holds.as_ref().filter(|f| t.yes.agrees(&before, f));
-        let exact = !vague && t.fails.is_some();
+        // Of a float that may be NaN, only what holds is concluded.
+        let exact = !vague && (t.fails.is_some() || self.is_float_test(e));
         match self.note(range, self.tests.kind, before, holds, exact) {
             Verdict::Always => t.no.idle = true,
             Verdict::Never => t.yes.idle = true,
@@ -187,7 +188,7 @@ impl Flow<'_, '_> {
             | ExprKind::Unary(..)
             | ExprKind::Binary(..)
             | ExprKind::ListLit(_)
-            | ExprKind::Builtin(Builtin::Convert, _) => true,
+            | ExprKind::Builtin(Builtin::Convert | Builtin::ByteCount, _) => true,
             _ => false,
         }
     }
