@@ -512,7 +512,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
 
     // Which parameters of `f` take the reference of their argument
     // (chapter 10.15): in a constructor, and where a `Map` or a `Set`
-    // stores an entry, those that are one reference. Empty when none is.
+    // stores an entry, those that hold references, whatever their value is.
+    // Empty when none does.
     internal fun givenTo(f: Int, targs: List<Type>): List<Bool> {
         let def = hir.funcs[f]
         let method = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
@@ -535,12 +536,12 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         for p in body.params {
             let x = body.locals[p]
             let t = tys.subst(x.ty, subst)
-            var one = false
+            var owns = false
             if not x.isSelf and not x.isInout and not x.boxed and managed(t) {
                 let refs = refsOf(t)
-                one = refs.count == 1 and refs[0].guards.isEmpty and (refs[0].kind == RcKind.Strong or refs[0].kind == RcKind.Str)
+                owns = not refs.isEmpty and refs.all { r -> r.guards.isEmpty and r.kind != RcKind.Weak }
             }
-            out.add(one)
+            out.add(owns)
         }
         return if out.contains(true) then out else []
     }

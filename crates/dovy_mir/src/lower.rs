@@ -525,7 +525,8 @@ impl<'a> Lower<'a> {
 
     /// Which parameters of `f` take the reference of their argument
     /// (chapter 10.15): in a constructor, and where a `Map` or a `Set`
-    /// stores an entry, those that are one reference. Empty when none is.
+    /// stores an entry, those that hold references, whatever their value
+    /// is. Empty when none does.
     fn given(&mut self, f: hir::FuncId, targs: &[Ty]) -> Vec<bool> {
         let hir = self.hir;
         let def = hir.func(f);
@@ -545,15 +546,11 @@ impl<'a> Lower<'a> {
         for p in &body.params {
             let l = body.local(*p);
             let ty = self.tys.subst(l.ty, &subst);
-            let one = !l.is_self
-                && !l.inout
-                && !l.boxed
-                && self.managed(ty)
-                && {
-                    let refs = self.refs_of(ty);
-                    matches!(refs.as_slice(), [r] if r.guards.is_empty() && matches!(r.kind, crate::RcKind::Strong | crate::RcKind::Str))
-                };
-            out.push(one);
+            let owns = !l.is_self && !l.inout && !l.boxed && self.managed(ty) && {
+                let refs = self.refs_of(ty);
+                !refs.is_empty() && refs.iter().all(|r| r.guards.is_empty() && r.kind != crate::RcKind::Weak)
+            };
+            out.push(owns);
         }
         if out.contains(&true) { out } else { Vec::new() }
     }

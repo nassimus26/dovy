@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The last use of a variable moves its reference (spec chapter 10.15;
+// The last use of a variable moves its references (spec chapter 10.15;
 // crates/dovy_mir/src/moved.rs).
 //
 // `moves` cancels a retain with the release that follows it in the same
@@ -10,12 +10,15 @@
 // block: where nothing reads the variable after its value was copied to a
 // new owner, on any path, the copy takes the reference with it. The
 // variable is emptied instead of its reference being counted again, so
-// whatever path releases it later releases nothing.
+// whatever path releases it later releases nothing. A variable that holds
+// several references, such as a `Map`, moves them together.
 
 const RETAIN_ONE = "dovy_rt_retain"
 const RETAIN_TEXT = "dovy_rt_retain_str"
+const RETAIN_TRAIT = "dovy_rt_retain_dyn"
 const RELEASE_ONE = "dovy_rt_release"
 const RELEASE_TEXT = "dovy_rt_release_str"
+const RELEASE_TRAIT = "dovy_rt_release_dyn"
 
 pub fun lastUses(program: Program, f: Function) {
     let counts = f.blocks.any { b -> b.stmts.any { retainedBy(it.kind) != null } }
@@ -43,11 +46,18 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
     let block = f.blocks[b]
     let place = retainedBy(block.stmts[i].kind) ?? return false
     let l = place.local
-    if place.deref or not seen.owns.contains(place) or seen.addressed.contains(l) or (f.params.contains(l) and not f.given.contains(l)) or f.retLocal == l or f.exn == l or not holdsOne(program, f, place) {
+    if place.deref or seen.addressed.contains(l) or (
+        f.params.contains(l) and not f.given.contains(l)
+    ) or f.retLocal == l or f.exn == l {
         return false
     }
-    let k = copiedAt(block, i, place)
-    if k < 0 or isReadAgain(f, seen, b, k + 1, place) {
+    let held = heldBy(program, f, l)
+    let owned = held.all { p -> seen.owns.contains(p) }
+    if not owned or not countsAll(block, i, held) {
+        return false
+    }
+    let k = copiedAt(block, i + held.count - 1, place)
+    if k < 0 or isReadAgain(f, seen, b, k + 1, l, held) {
         return false
     }
     for a in aliasesOf(f, l, b, k) {
@@ -55,35 +65,65 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
             return false
         }
     }
-    let empty = Stmt.Assign(place, Rvalue.Use(Operand.Const(Const.Int(0, MTy.Ptr))))
-    block.stmts.insert(k + 1, Statement(empty, block.stmts[k].loc, null))
-    block.stmts.removeAt(i)
+    let loc = block.stmts[k].loc
+    var emptied: List<Place> = []
+    for (j, p) in held.indexed() {
+        emptied.add(p)
+        // A trait value with no table holds nothing.
+        let table = tableOf(block.stmts[i + j].kind)
+        if table != null {
+            emptied.add(table)
+        }
+    }
+    for (j, p) in emptied.indexed() {
+        block.stmts.insert(
+            k + 1 + j,
+            Statement(Stmt.Assign(p, Rvalue.Use(Operand.Const(Const.Int(0, MTy.Ptr)))), loc, null),
+        )
+    }
+    for _ in held {
+        block.stmts.removeAt(i)
+    }
     return true
 }
 
-// Whether what `place` names is read again from there on, noting where
+// Whether `l`, which holds the references at `held`, is read again from there on, noting where
 // for the error of `@NoCount`.
-fun isReadAgain(f: Function, seen: SeenLocals, b: Int, i: Int, place: Place): Bool {
-    let read = readAfter(f, seen, b, i, place.local, place)
-    let kept = f.kept[place.local]
+fun isReadAgain(f: Function, seen: SeenLocals, b: Int, i: Int, l: Int, held: List<Place>): Bool {
+    let read = readAfter(f, seen, b, i, l, held)
+    let kept = f.kept[l]
     if kept != null {
-        f.kept[place.local] = Kept(kept.text, read)
+        f.kept[l] = Kept(kept.text, read)
     }
     return read != null
 }
 
 // The place a statement retains.
-fun retainedBy(s: Stmt): Place? = countedBy(s, RETAIN_ONE, RETAIN_TEXT)
+fun retainedBy(s: Stmt): Place? = countedBy(s, RETAIN_ONE, RETAIN_TEXT, RETAIN_TRAIT)
 
 // The place a statement releases.
-fun releasedBy(s: Stmt): Place? = countedBy(s, RELEASE_ONE, RELEASE_TEXT)
+fun releasedBy(s: Stmt): Place? = countedBy(s, RELEASE_ONE, RELEASE_TEXT, RELEASE_TRAIT)
 
-fun countedBy(s: Stmt, one: String, text: String): Place? = match s {
+fun countedBy(s: Stmt, one: String, text: String, dynamic: String): Place? = match s {
     Stmt.Call(dest, Callee.Runtime(symbol), args) if dest == null and args.count == 1 and (symbol == one or symbol == text) -> match args[0] {
         Operand.Copy(p) -> p
         else            -> null
     }
-    else -> null
+    // The data of a trait value, whose table is beside it.
+    Stmt.Call(dest, Callee.Runtime(symbol), args) if dest == null and args.count == 2 and symbol == dynamic                 -> match args[0] {
+        Operand.Copy(p) -> p
+        else            -> null
+    }
+    else                                                                                                                    -> null
+}
+
+// The method table of the trait value a statement retains.
+fun tableOf(s: Stmt): Place? = match s {
+    Stmt.Call(_, Callee.Runtime(symbol), args) if args.count == 2 and symbol == RETAIN_TRAIT -> match args[1] {
+        Operand.Copy(p) -> p
+        else            -> null
+    }
+    else                                                                                     -> null
 }
 
 // What is known of the locals of a function as a whole.
@@ -223,14 +263,29 @@ internal fun setBy(s: Stmt): Place? = match s {
     Stmt.Call(dest, _, _) -> dest
 }
 
-// Whether the reference at `place` is the only one its local holds.
-fun holdsOne(program: Program, f: Function, place: Place): Bool = match f.locals[place.local] {
-    MTy.Ptr         -> place.offset == 0
+// The places of the references the local `l` holds; none when one of them is
+// there only for some values, as in a variant of an enum.
+fun heldBy(program: Program, f: Function, l: Int): List<Place> = match f.locals[l] {
+    MTy.Ptr         -> [localPlace(l, MTy.Ptr)]
     MTy.Agg(layout) -> {
         let refs = program.layouts[layout].refs
-        refs.count == 1 and refs[0].offset == place.offset and refs[0].guards.isEmpty
+        let always = refs.all { r -> r.guards.isEmpty }
+        if always then refs.map { r -> Place(false, l, r.offset, MTy.Ptr) } else []
     }
-    else            -> false
+    else            -> []
+}
+
+// Whether the statements from `i` on retain `held`, one after the other.
+fun countsAll(block: Block, i: Int, held: List<Place>): Bool {
+    if held.isEmpty or i + held.count > block.stmts.count {
+        return false
+    }
+    for (j, p) in held.indexed() {
+        if retainedBy(block.stmts[i + j].kind) != p {
+            return false
+        }
+    }
+    return true
 }
 
 // The statement of the block that copies what the local of `place` holds,
@@ -340,7 +395,7 @@ fun countedFor(before: Stmt, read: Place?): Bool {
 // is set again. With `own`, letting go of what is there does not count, nor
 // does moving it to a local that only does that: both do nothing once it
 // is empty.
-fun readAfter(f: Function, seen: SeenLocals, from: Int, at: Int, l: Int, own: Place?): Loc? {
+fun readAfter(f: Function, seen: SeenLocals, from: Int, at: Int, l: Int, own: List<Place>?): Loc? {
     let whole = f.locals[l]
     var queue = [(from, at)]
     var entered: Set<Int> = Set()
@@ -402,8 +457,9 @@ fun readAfter(f: Function, seen: SeenLocals, from: Int, at: Int, l: Int, own: Pl
 
 // Whether a statement only lets go of `own`, held by `l`, or moves it to a
 // local that only does that.
-fun letsGo(s: Stmt, seen: SeenLocals, l: Int, own: Place): Bool {
-    if releasedBy(s) == own {
+fun letsGo(s: Stmt, seen: SeenLocals, l: Int, own: List<Place>): Bool {
+    let gone = releasedBy(s)
+    if gone != null and own.contains(gone) {
         return true
     }
     return match s {

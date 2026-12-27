@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The last use of a variable moves its reference (spec chapter 10.15).
+//! The last use of a variable moves its references (spec chapter 10.15).
 //!
 //! [`crate::opt::moves`] cancels a retain with the release that follows it
 //! in the same block. Here the two may be in different blocks, as when a
@@ -9,7 +9,8 @@
 //! of its block: where nothing reads the variable after its value was
 //! copied to a new owner, on any path, the copy takes the reference with
 //! it. The variable is emptied instead of its reference being counted
-//! again, so whatever path releases it later releases nothing.
+//! again, so whatever path releases it later releases nothing. A variable
+//! that holds several references, such as a `Map`, moves them together.
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,20 +30,29 @@ pub fn last_uses(program: &Program, func: &mut Function) {
         while i < func.blocks[b].stmts.len() {
             if let Some(place) = retained(&func.blocks[b].stmts[i].kind)
                 && let Base::Local(l) = place.base
-                && seen.owns.contains(&place)
                 && !seen.addressed.contains(&l)
                 && (!func.params.contains(&l) || func.given.contains(&l))
                 && func.ret_local != Some(l)
                 && func.exn != Some(l)
-                && alone(program, func, l, place)
-                && let Some(k) = copied(&func.blocks[b], i, l, place)
-                && !again(func, &seen, (b, k + 1), l, place)
+                && let held = held(program, func, l)
+                && counts_all(&func.blocks[b].stmts[i..], &held)
+                && held.iter().all(|p| seen.owns.contains(p))
+                && let Some(k) = copied(&func.blocks[b], i + held.len() - 1, l, place)
+                && !again(func, &seen, (b, k + 1), l, &held)
                 && !aliases(func, l, (b, k)).into_iter().any(|a| read_after(func, &seen, (b, k + 1), a, None).is_some())
             {
                 let loc = func.blocks[b].stmts[k].loc;
-                let empty = Stmt::Assign(place, Rvalue::Use(Operand::Const(Const::Int(0, MTy::Ptr))));
-                func.blocks[b].stmts.insert(k + 1, Statement { kind: empty, loc, unwind: None });
-                func.blocks[b].stmts.remove(i);
+                let empty = |p| Stmt::Assign(p, Rvalue::Use(Operand::Const(Const::Int(0, MTy::Ptr))));
+                let mut emptied = Vec::new();
+                for (p, s) in held.iter().zip(&func.blocks[b].stmts[i..]) {
+                    emptied.push(Statement { kind: empty(*p), loc, unwind: None });
+                    // A trait value with no table holds nothing.
+                    if let Some(table) = table(&s.kind) {
+                        emptied.push(Statement { kind: empty(table), loc, unwind: None });
+                    }
+                }
+                func.blocks[b].stmts.splice(k + 1..k + 1, emptied);
+                func.blocks[b].stmts.drain(i..i + held.len());
                 continue;
             }
             i += 1;
@@ -52,8 +62,8 @@ pub fn last_uses(program: &Program, func: &mut Function) {
 
 /// Whether `l` is read again after `at`, noting where for the error of
 /// `@NoCount`.
-fn again(func: &mut Function, seen: &Seen, at: (usize, usize), l: LocalId, place: Place) -> bool {
-    let read = read_after(func, seen, at, l, Some(place));
+fn again(func: &mut Function, seen: &Seen, at: (usize, usize), l: LocalId, held: &[Place]) -> bool {
+    let read = read_after(func, seen, at, l, Some(held));
     if let Some(kept) = func.marks.kept.get_mut(&l) {
         kept.again = read;
     }
@@ -69,6 +79,26 @@ fn retained(s: &Stmt) -> Option<Place> {
                 _ => None,
             }
         }
+        Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::RetainDyn), args } => data(args),
+        _ => None,
+    }
+}
+
+/// The data of the trait value whose two words `args` are.
+fn data(args: &[Operand]) -> Option<Place> {
+    match args {
+        [Operand::Copy(p), Operand::Copy(_)] => Some(*p),
+        _ => None,
+    }
+}
+
+/// The method table of the trait value a statement retains.
+fn table(s: &Stmt) -> Option<Place> {
+    match s {
+        Stmt::Call { callee: Callee::Runtime(RuntimeFn::RetainDyn), args, .. } => match args.as_slice() {
+            [_, Operand::Copy(t)] => Some(*t),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -82,6 +112,7 @@ fn released(s: &Stmt) -> Option<Place> {
                 _ => None,
             }
         }
+        Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ReleaseDyn), args } => data(args),
         _ => None,
     }
 }
@@ -180,15 +211,25 @@ fn reads(s: &Stmt, f: &mut impl FnMut(LocalId)) {
     }
 }
 
-/// Whether the reference at `place` is the only one its local `l` holds.
-fn alone(program: &Program, func: &Function, l: LocalId, place: Place) -> bool {
+/// The places of the references the local `l` holds; none when one of them
+/// is there only for some values, as in a variant of an enum.
+fn held(program: &Program, func: &Function, l: LocalId) -> Vec<Place> {
     match func.locals[l.0 as usize] {
-        MTy::Ptr => place.offset == 0,
+        MTy::Ptr => vec![Place::local(l, MTy::Ptr)],
         MTy::Agg(layout) => {
-            matches!(program.layout(layout).refs.as_slice(), [r] if r.offset == place.offset && r.guards.is_empty())
+            let refs = &program.layout(layout).refs;
+            if refs.iter().any(|r| !r.guards.is_empty()) {
+                return Vec::new();
+            }
+            refs.iter().map(|r| Place { base: Base::Local(l), offset: r.offset, ty: MTy::Ptr }).collect()
         }
-        _ => false,
+        _ => Vec::new(),
     }
+}
+
+/// Whether the first statements retain `held`, one after the other.
+fn counts_all(stmts: &[Statement], held: &[Place]) -> bool {
+    !held.is_empty() && held.len() <= stmts.len() && held.iter().zip(stmts).all(|(p, s)| retained(&s.kind) == Some(*p))
 }
 
 /// The statement of the block that copies what `l` holds, retained at `i`,
@@ -265,7 +306,7 @@ fn aliases(func: &Function, l: LocalId, but: (usize, usize)) -> HashSet<LocalId>
 /// Where `l` may be read from statement `at` on before it is set again.
 /// With `own`, letting go of what is there does not count, nor does moving
 /// it to a local that only does that: both do nothing once it is empty.
-fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own: Option<Place>) -> Option<Loc> {
+fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own: Option<&[Place]>) -> Option<Loc> {
     let whole = func.locals[l.0 as usize];
     let mut queue = vec![at];
     let mut entered: HashSet<usize> = HashSet::new();
@@ -279,8 +320,8 @@ fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own:
     'paths: while let Some((b, from)) = queue.pop() {
         let block = &func.blocks[b];
         for s in &block.stmts[from..] {
-            let empty = own.is_some_and(|p| {
-                released(&s.kind) == Some(p)
+            let empty = own.is_some_and(|held| {
+                released(&s.kind).is_some_and(|p| held.contains(&p))
                     || match &s.kind {
                         Stmt::Assign(Place { base: Base::Local(t), .. }, Rvalue::Use(Operand::Copy(src)))
                         | Stmt::Copy { dst: Place { base: Base::Local(t), .. }, src } => {
