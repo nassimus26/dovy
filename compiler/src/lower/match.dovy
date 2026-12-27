@@ -114,6 +114,10 @@ extend FnLower {
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.FmtHex)), [Operand.Addr(out), n]))
             return own(Val.Mem(out), STR)
         }
+        // A check of the compiler's own that every call proves.
+        if b == BI_REQUIRE and body.proved.contains(e) {
+            return Val.None
+        }
         if b == BI_REQUIRE or b == BI_ASSERT {
             let cv = expr(args[0])
             let c = op(cv, MTy.I8)

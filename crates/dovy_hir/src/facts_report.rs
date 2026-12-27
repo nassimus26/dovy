@@ -65,11 +65,28 @@ pub(crate) fn asked() -> bool {
     REPORT.lock().unwrap().is_some()
 }
 
-pub(crate) fn record(entry: Entry) {
+/// Adds a condition to the listing, and gives where it stands there.
+pub(crate) fn record(entry: Entry) -> Option<usize> {
     if let Some((name, found)) = &mut *REPORT.lock().unwrap()
         && (name.is_empty() || entry.func == *name || entry.func.ends_with(&format!(".{name}")))
     {
         found.push(entry);
+        return Some(found.len() - 1);
+    }
+    None
+}
+
+/// The condition that stands at `at` in the listing is proved by the calls
+/// of its function, each in a file and at a place of it.
+pub(crate) fn proved_by_calls(at: usize, calls: impl Iterator<Item = (usize, u32)>) {
+    if let Some((_, found)) = &mut *REPORT.lock().unwrap()
+        && let Some(e) = found.get_mut(at)
+    {
+        e.proved = true;
+        let mut from: Vec<u32> = calls.filter(|c| c.0 == e.file).map(|c| c.1).collect();
+        from.sort_unstable();
+        from.dedup();
+        e.facts = from.into_iter().map(|at| ("the call".into(), at)).collect();
     }
 }
 
@@ -93,7 +110,7 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
             )
         });
     }
-    let line = |e: &Entry, at: usize| files[e.file].1[..at].matches('\n').count() + 1;
+    let line = |e: &Entry, at: usize| files[e.file].1.get(..at).unwrap_or("").matches('\n').count() + 1;
     let short = |text: &str| {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let short: String = text.chars().take(30).collect();

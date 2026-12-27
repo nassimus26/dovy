@@ -1,0 +1,200 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The checks of a private function that every call of it proves (chapter
+// 32.6): a condition that names only parameters, unchanged since entry, is
+// asked of what is known at each call once every body is checked, and needs
+// no check where all of them prove it. It follows
+// crates/dovy_hir/src/check/flow/callers.rs of the compiler written in Rust.
+//
+// What is known at a call may rest on a check that is left out this way:
+// that check is of a call made earlier, which proved it.
+
+import hir.{Known, Form, Linear, constantSum, exact, placesIn, saidWith}
+
+// The checks of one function that its calls are asked to prove at most, in
+// the order of the body.
+const MOST_ASKED: Int = 16
+
+// The check `check` of `func`, which is left out where every call proves
+// `goal`, in which the place `i` is the parameter `i`. It stands at `listed`
+// in the listing of the conditions, or -1.
+internal value OpenCheck(func: Int, check: Int, goal: Form, listed: Int)
+
+// What is known at the call at `start..end` of the function `from`, once its
+// arguments are computed: `args` holds, by parameter, those that are given
+// and known.
+internal value KnownCall(from: Int, file: Int, start: Int, end: Int, facts: Known, args: List<Linear?>)
+
+// What a check still needs, or null when that is not said by the parameters
+// alone, and where it is listed.
+internal value WaitingCheck(left: List<Form>?, listed: Int)
+
+extend Checker {
+    // Whether the calls of `f` can prove its checks.
+    internal fun asksCallers(f: Int): Bool {
+        if (cx.onlyChecked and cx.factsOf == null) or incr != null or not self.isPrivateFun(f) {
+            return false
+        }
+        let clauses = program.contracts[f] ?? return true
+        return clauses.all { c -> c.ensures }
+    }
+
+    // The call of `f` at `start..end` of a body, with what is known there.
+    internal fun knownCall(
+        f: Int,
+        from: Int,
+        file: Int,
+        start: Int,
+        end: Int,
+        facts: Known,
+        args: List<Linear?>,
+    ) {
+        var calls = knownCalls[f] ?? []
+        calls.add(KnownCall(from, file, start, end, facts, args))
+        knownCalls[f] = calls
+    }
+
+    // Leaves the checks of `f` that only wait for its calls to them.
+    internal fun leaveOpen(f: Int, waiting: Map<Int, WaitingCheck>) {
+        var n = 0
+        for check in waiting.keys.sorted() {
+            let w = waiting[check] ?? continue
+            let left = w.left ?? continue
+            if n < MOST_ASKED {
+                openChecks.add(OpenCheck(f, check, Form.All(left), w.listed))
+            }
+            n += 1
+        }
+    }
+
+    // The functions that run other than by a call written in a body: what
+    // implements a trait, a remote method and the functions of an
+    // annotation.
+    fun calledOtherwise(): Set<Int> {
+        var out: Set<Int> = Set()
+        for a in program.adts {
+            for i in a.impls {
+                for f in i.funcs {
+                    out.add(f)
+                }
+            }
+        }
+        for b in program.builtinImpls {
+            for f in b.imp.funcs {
+                out.add(f)
+            }
+        }
+        for c in program.remoteClasses {
+            for f in c.funcs {
+                out.add(f)
+            }
+        }
+        for a in program.annotationDefs {
+            for f in [a.include, a.message, a.field, a.apply] {
+                out.add(f)
+            }
+            for r in a.rules {
+                out.add(r.isValid)
+            }
+            let codec = a.codec ?? continue
+            for f in [codec.encode, codec.decode, codec.shape] {
+                out.add(f)
+            }
+        }
+        return out
+    }
+
+    // Leaves out the checks that every call proves, once every body is
+    // checked.
+    internal fun settleCallers() {
+        let open = openChecks
+        let calls = knownCalls
+        openChecks = []
+        knownCalls = [:]
+        if open.isEmpty {
+            return
+        }
+        var kept = self.calledOtherwise()
+        var written: Map<Int, Int> = [:]
+        for o in open {
+            written[o.func] = 0
+        }
+        for f in 0..<program.funcs.count {
+            let b = bodies[f] ?? continue
+            for e in b.exprs {
+                if e.kind == E_CALL {
+                    let n = written[e.a]
+                    if n != null {
+                        written[e.a] = n + 1
+                    }
+                } else if e.kind == E_CCALLBACK {
+                    kept.add(e.a)
+                }
+            }
+        }
+        // A call that was not read, such as one no path reaches, says
+        // nothing.
+        for (f, n) in written {
+            var read: Set<(Int, Int, Int)> = Set()
+            for c in calls[f] ?? [] {
+                read.add((c.from, c.start, c.end))
+            }
+            if n == 0 or read.count != n {
+                kept.add(f)
+            }
+        }
+        for o in open {
+            let all = calls[o.func] ?? continue
+            if kept.contains(o.func) or not all.all({ c -> proves(c, o.goal) }) {
+                continue
+            }
+            let body = bodies[o.func] ?? continue
+            body.proved.add(o.check)
+            if o.listed >= 0 {
+                let e = factsListed[o.listed]
+                var at: Set<Int> = Set()
+                for c in all {
+                    if c.file == e.file {
+                        at.add(c.start)
+                    }
+                }
+                let facts = at.toList().sorted().map { a -> ("the call", a) }
+                factsListed[o.listed] = e.copy(proved = true, facts = facts)
+            }
+        }
+    }
+}
+
+// Whether what is known at the call `c` proves `goal`, said of the
+// parameters.
+fun proves(c: KnownCall, goal: Form): Bool {
+    if not placesIn(goal).all({ p -> p < c.args.count and c.args[p] != null }) {
+        return false
+    }
+    let asked = saidWith(goal, c.args.map { a -> a ?? constantSum(exact(0)) }) ?? return false
+    return c.facts.prove(asked).proved
+}
+
+// What is not proved of `goal` where `known` holds, said of the parameters:
+// `each` holds the parameter each place is, and null for any other. Null
+// when it names one of those.
+internal fun leftToCallers(known: Known, goal: Form?, each: List<Linear?>): List<Form>? {
+    let whole = goal ?? return null
+    let all = each.map { e -> e ?? constantSum(exact(0)) }
+    var out: List<Form> = []
+    let parts = match whole {
+        Form.All(parts) -> parts
+        else            -> [whole]
+    }
+    for p in parts {
+        if known.prove(p).proved {
+            continue
+        }
+        if not placesIn(p).all({ n -> each[n] != null }) {
+            return null
+        }
+        out.add(saidWith(p, all) ?? return null)
+    }
+    return out
+}

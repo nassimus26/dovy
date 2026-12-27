@@ -8,6 +8,7 @@
 //! meet keep what both prove. Each value that must meet a type's condition
 //! is settled on the way (`known.rs`).
 
+pub(crate) mod callers;
 pub(super) mod inferred;
 mod stated;
 
@@ -169,6 +170,12 @@ struct Flow<'c, 'a> {
     /// The calls of a list's own operations that change a variable whose
     /// type has a condition, each to be proved to keep it.
     turns: HashMap<ExprId, u32>,
+    /// Whether the calls of the function may prove its checks, and the
+    /// checks that wait for that.
+    asks_callers: bool,
+    waiting: callers::Waiting,
+    /// Where the last clause stands in the listing.
+    listed: Option<usize>,
 }
 
 /// Settles every value of the body that must meet a condition.
@@ -189,6 +196,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     changed_by(ck, root, &mut temps);
     temps.retain(|&l| is_temp(ck, l));
     shared.append(&mut temps);
+    let asks_callers = callers::asks_callers(ck.cx, ck.func);
     let mut flow = Flow {
         ck,
         st: State { live: true, ..State::default() },
@@ -204,6 +212,9 @@ pub(super) fn settle(ck: &mut BodyCk) {
         trying: 0,
         proofs: HashMap::new(),
         turns,
+        asks_callers,
+        waiting: callers::Waiting::new(),
+        listed: None,
     };
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
@@ -218,6 +229,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     flow.on_entry();
     flow.value(root);
     flow.keep_word();
+    flow.ask_callers();
     let mut proved: Vec<ExprId> = flow.proofs.iter().filter(|i| *i.1).map(|i| *i.0).collect();
     proved.sort_unstable_by_key(|e| e.0);
     let mut unread: Vec<(ExprId, u32)> = flow.turns.into_iter().collect();
@@ -425,11 +437,13 @@ fn changed_by(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
 }
 
 /// Whether the body has an operation that a proof can keep from being
-/// checked: an element of a list, arithmetic, a conversion.
+/// checked: an element of a list, arithmetic, a conversion. So can what is
+/// known at the call of a private function.
 fn can_fail(ck: &BodyCk) -> bool {
     ck.body.exprs.iter().any(|e| match e.kind {
-        ExprKind::Call { func, receiver: Some(_), .. } => {
-            matches!(ck.cx.hir.funcs[func.0 as usize].name.as_str(), "List.get" | "List.set")
+        ExprKind::Call { func, receiver, .. } => {
+            receiver.is_some() && matches!(ck.cx.hir.funcs[func.0 as usize].name.as_str(), "List.get" | "List.set")
+                || callers::asks_callers(ck.cx, func)
         }
         ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, ..)
         | ExprKind::Unary(UnOp::Neg, _)
@@ -927,6 +941,7 @@ impl Flow<'_, '_> {
                 if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
                     self.index(e, v[0].clone(), v[1].clone());
                 }
+                self.called(e, func, &args, &v[parts.len() - args.len()..]);
                 let ensures = self.ck.has_clause(func, true);
                 let olds =
                     if ensures { self.before(func, &args, &mut v, parts.len() - args.len()) } else { Vec::new() };
@@ -1211,7 +1226,11 @@ impl Flow<'_, '_> {
                 }
                 Some(f) => self.shown(f),
             };
-            facts_report::record(self.ck.entry(self.ck.range(e), "", needs, proved, facts));
+            self.listed = facts_report::record(self.ck.entry(self.ck.range(e), "", needs, proved, facts));
+        }
+        if !proved {
+            let left = self.left_to_callers(goal.as_ref());
+            self.wait(e, left, self.listed);
         }
     }
 
@@ -1517,7 +1536,7 @@ impl Flow<'_, '_> {
         let goal = self.asked(ask.cond, &what);
         let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
         if self.trying == 0 && facts_report::asked() {
-            self.list(ask, goal.as_ref());
+            self.listed = self.list(ask, goal.as_ref());
         }
         let never = !proved && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g));
         if self.trying == 0 {
@@ -1525,7 +1544,10 @@ impl Flow<'_, '_> {
                 let why = self.known_of(ty, &what, ask.cond);
                 self.ck.never_meets(ask.value, ask.cond, &why);
             } else if !proved {
+                let left = self.left_to_callers(goal.as_ref());
+                let from = self.ck.body.exprs.len();
                 self.ck.check_here(ask);
+                self.wait_all(from, vec![(left, self.listed)]);
             }
         }
         // Checked once, it holds from here on.
@@ -1721,7 +1743,7 @@ impl Flow<'_, '_> {
     /// The statement `at`, before a call whose arguments are computed: the
     /// clauses the callee requires are proved, refused or checked here.
     fn pledged(&mut self, at: ExprId, pledge: &Pledge) {
-        let mut unproved = Vec::new();
+        let (mut unproved, mut left) = (Vec::new(), Vec::new());
         for c in self.ck.clauses(pledge.func, false) {
             let mut each = Vec::new();
             for n in &c.named {
@@ -1746,12 +1768,16 @@ impl Flow<'_, '_> {
             }
             let each = self.parted(pledge.func, &c, each);
             let goal = each.as_ref().and_then(|each| said_with(&c.form, each));
+            let open = self.left_to_callers(goal.as_ref());
             if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, "") {
                 unproved.push(c);
+                left.push((open, self.listed));
             }
         }
         if self.trying == 0 && !unproved.is_empty() {
+            let from = self.ck.body.exprs.len();
             self.ck.check_pledge(at, &unproved, pledge);
+            self.wait_all(from, left);
         }
         if self.trying == 0 {
             self.ck.pledges.remove(&at);
@@ -1821,7 +1847,7 @@ impl Flow<'_, '_> {
             let (proved, facts) = self.reasons(goal.as_ref());
             let mut entry = self.ck.entry(range, "", c.text.clone(), proved, facts);
             entry.label = label.to_string();
-            facts_report::record(entry);
+            self.listed = facts_report::record(entry);
         }
         if proved {
             return true;
@@ -1907,11 +1933,11 @@ impl Flow<'_, '_> {
     // ------------------------------------------------------------- listing
 
     /// The entry of `ask` in `dovy check --facts` (32.12).
-    fn list(&self, ask: Ask, goal: Option<&Form>) {
+    fn list(&self, ask: Ask, goal: Option<&Form>) -> Option<usize> {
         let (proved, facts) = self.reasons(goal);
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
         let entry = self.ck.entry(self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
-        facts_report::record(entry);
+        facts_report::record(entry)
     }
 
     /// Whether `goal` is proved, with the facts of the proof, or those

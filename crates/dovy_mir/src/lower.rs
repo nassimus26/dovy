@@ -4119,6 +4119,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.term(Terminator::Fail { message: Operand::Addr(s), site });
                 Val::None
             }
+            // A check of the compiler's own that every call proves.
+            hir::Builtin::Require if self.proved(e) => Val::None,
             hir::Builtin::Require | hir::Builtin::Assert => {
                 let c = self.expr(args[0]);
                 let c = self.op(c, MTy::I8);
