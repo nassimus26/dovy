@@ -72,7 +72,7 @@ fun main() {
     print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--opened", "yesterday"])))
     print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--home", "ftp://files"])))
     print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--primary", "db"])))
-    match config.load<Store>(Sources(dir = dir, env = [:], args = ["--logs=/data/logs", "--skip", "^/v\\d+/"])) {
+    match config.load<Store>(Sources(dir = dir, env = [:], args = ["--logs=/data/logs", "--skip", "^/v\\d+/.*"])) {
         Ok(s)  -> print("${s.logs / "app.log"} ${s.skip?.matches("/v2/items")} ${s.skip?.matches("/items")}")
         Err(e) -> print(e)
     }

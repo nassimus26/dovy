@@ -636,7 +636,9 @@ test "datasource.migrate applies the pending migrations before the pool is given
     let count = "select count(*) from dovy_migrations"
     // Not asked for: nothing is applied.
     match wire<Shelf>(with = [DataSourceConfig(url, migrations = dir)]) {
-        Ok(s)  -> assert s.rows("select title from books").any { it.startsWith("error") }
+        Ok(s)  -> {
+            assert s.rows("select title from books").join(" ").startsWith("error")
+        }
         Err(e) -> fail("$e")
     }
     // Asked for, twice: applied once.
@@ -653,7 +655,9 @@ test "datasource.migrate applies the pending migrations before the pool is given
     _ = fs.writeText("$dir/0002_broken.sql", "alter table nowhere add column x text;\n")
     match wire<Shelf>(with = [DataSourceConfig(url, migrate = true, migrations = dir)]) {
         Ok(_)  -> fail("the broken migration was taken")
-        Err(e) -> assert "$e".contains("nowhere")
+        Err(e) -> {
+            assert "$e".contains("nowhere")
+        }
     }
     server.close()
     db.close()
