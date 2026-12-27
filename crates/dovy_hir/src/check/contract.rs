@@ -223,10 +223,15 @@ impl BodyCk<'_> {
         }
         let test = self.said_test(&c.said, &reads, range);
         let word = if c.ensures { "ensures" } else { "requires" };
-        let mut parts = vec![InterpPart::Text(format!("`{}` {word} `{}`", self.short_name(func), c.text))];
+        let mut parts = Vec::new();
+        let mut before = format!("`{}` {word} `{}`", self.short_name(func), c.text);
         for (k, n) in c.named.iter().enumerate() {
-            parts.push(InterpPart::Text(format!("{} {} is ", if k == 0 { ":" } else { "," }, n.name)));
+            before += &format!("{} {} is ", if k == 0 { ":" } else { "," }, n.name);
+            parts.push(InterpPart::Text(std::mem::take(&mut before)));
             parts.push(InterpPart::Expr(self.read_named(reads[k], range)));
+        }
+        if !before.is_empty() {
+            parts.push(InterpPart::Text(before));
         }
         let message = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
         Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range)))

@@ -138,7 +138,7 @@ facts along a body, the tests of a value and `dovy check --facts`
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). Not built:
 the removal of proved checks (32.10), the lint `unproved-condition`, `--facts --json`,
 the messages of 32.13, conditions on fields, `var`s and `inout` parameters. Of the third stage, `requires` and
-`ensures` of top-level functions are built (`run/contract_*`, `errors/contract_*`,
+`ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
