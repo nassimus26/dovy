@@ -5510,6 +5510,9 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   A loop over a program that connects uses up the Mac's 16,384 ports (30 s
   each): `connect` then fails, and a program that waits for a client hangs.
 - The runtime was read to its end. Not built on a Windows machine: CI does.
+- A connection is never closed on bytes unread: it is reset, and Windows drops
+  what the other side had not read yet. The HTTP server reads on for 2 seconds
+  at most (`Connection.drain`); a test's own server must read the request too.
   `fs.rs` and `process.rs` were read, Windows included: a new way to start a program
   there goes through `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
   Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`
