@@ -8571,9 +8571,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         let loads = if callee == f then self.repositoryLoads(f, written.items, written.places) else null
-        if callee == f {
-            self.holdArguments(f, written.items, written.places)
-        }
+        self.holdArguments(f, written.items, written.places)
         let e = alloc(E_CALL, t, start, end)
         e.a = callee
         e.b = receiver

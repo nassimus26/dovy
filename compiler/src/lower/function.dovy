@@ -1190,7 +1190,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         while i < exprs.count {
             let e = exprs[i]
             let kept = if call == 1 then self.keptElement(e, exprs) else -1
-            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0]) else expr(e)
+            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], body.proved.contains(e)) else expr(e)
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             var laterWrites = false
@@ -1806,7 +1806,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         let fixed = self.fixedElement(e)
         if fixed >= 0 {
-            return self.lendElement(fixed, x.items[0])
+            return self.lendElement(fixed, x.items[0], body.proved.contains(e))
         }
         if self.rowElement(e) {
             return self.getInRow(e)
@@ -1822,7 +1822,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return fusedValue
         }
         let direct = body.direct.contains(e)
-        return callWith(x.a, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
+        let callee = if body.proved.contains(e) then l.withoutCheck(x.a) else x.a
+        return callWith(callee, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
     }
 
     internal fun callWith(func0: Int, targs0: List<Type>, receiver: Int, args: List<Int>, params: List<Int>, defaults: List<Int>, retTy0: Type, direct: Bool): Val {

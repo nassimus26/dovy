@@ -127,12 +127,20 @@ struct Flow<'c, 'a> {
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     trying: usize,
+    /// The indexes of lists that were read, and whether each is proved.
+    indexes: HashMap<ExprId, bool>,
 }
 
 /// Settles every value of the body that must meet a condition.
 pub(super) fn settle(ck: &mut BodyCk) {
     let asks = std::mem::take(&mut ck.asks);
-    let Some(root) = ck.body.root.filter(|_| !asks.is_empty() || facts_report::asked()) else { return };
+    let Some(root) = ck
+        .body
+        .root
+        .filter(|_| !asks.is_empty() || facts_report::asked() || (facts_report::of_indexes() && reads_a_list(ck)))
+    else {
+        return;
+    };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
     changed_by_lambdas(ck, root, &mut shared);
     let mut temps = Vec::new();
@@ -150,6 +158,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         lambda: 0,
         loops: Vec::new(),
         trying: 0,
+        indexes: HashMap::new(),
     };
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
@@ -161,6 +170,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
         flow.declare(p, None);
     }
     flow.value(root);
+    let mut proved: Vec<ExprId> = flow.indexes.iter().filter(|i| *i.1).map(|i| *i.0).collect();
+    proved.sort_unstable_by_key(|e| e.0);
     // Code kept beside the body, which was not read, is checked as it runs.
     let mut left = flow.asks;
     for value in order {
@@ -172,6 +183,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
             ck.check_here(a);
         }
     }
+    ck.body.proved = proved;
 }
 
 /// Whether `b` is `a` the other way round: together they say `==`.
@@ -227,6 +239,17 @@ fn changed_by(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
     }
     out.sort_by_key(|l| l.0);
     out.dedup();
+}
+
+/// Whether the body reads or writes an element of a list, `xs[i]`.
+fn reads_a_list(ck: &BodyCk) -> bool {
+    ck.body.exprs.iter().any(|e| match e.kind {
+        ExprKind::Call { func, receiver: Some(r), .. } => {
+            matches!(ck.cx.hir.funcs[func.0 as usize].name.as_str(), "List.get" | "List.set")
+                && ck.body.expr(r).ty != Ty::Error
+        }
+        _ => false,
+    })
 }
 
 /// Whether `l` is a temporary of the compiler.
@@ -817,8 +840,13 @@ impl Flow<'_, '_> {
         let within = count
             .zip(at)
             .and_then(|(n, i)| Some(Form::All(vec![Linear::default().at_most(&i, 0)?, i.at_most(&n, -1)?])));
+        let proved = self.trying == 0 && within.as_ref().is_some_and(|w| self.st.facts.prove(w).proved);
+        if self.trying == 0 {
+            // Read more than once, it is proved where every reading is.
+            *self.indexes.entry(e).or_insert(true) &= proved;
+        }
         if self.trying == 0 && facts_report::asked() {
-            let (proved, facts) = self.reasons(within.as_ref());
+            let (_, facts) = self.reasons(within.as_ref());
             let needs = within.as_ref().map_or("an index of the list".into(), |f| self.shown(f));
             facts_report::record(self.ck.entry(self.ck.range(e), "", needs, proved, facts));
         }

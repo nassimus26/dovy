@@ -8858,6 +8858,7 @@ impl<'a> BodyCk<'a> {
         // A reflective function: its expansion for these types.
         } else if let Some(found) = self.expand(func, &targs, range) {
             let Some(x) = found else { return self.error_expr(range) };
+            self.hold_arguments(func, &written);
             return self.alloc(
                 ExprKind::Call { func: x, receiver, args: written, defaults, targs: Vec::new() },
                 ty,

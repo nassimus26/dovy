@@ -95,6 +95,7 @@ pub fn lower_for(
         funcs: HashMap::new(),
         boxed_funcs: HashMap::new(),
         self_returning: HashMap::new(),
+        unchecked: None,
         queue: VecDeque::new(),
         locate,
         dyn_layout: None,
@@ -379,6 +380,9 @@ struct Lower<'a> {
     boxed_funcs: HashMap<(hir::FuncId, Vec<Ty>, Shim), FuncId>,
     /// What [`Lower::returns_self`] found, by method.
     self_returning: HashMap<hir::FuncId, bool>,
+    /// `List.getUnchecked` and `List.__setUnchecked`, once a proved index
+    /// has asked for them.
+    unchecked: Option<[hir::FuncId; 2]>,
     /// Functions given an id and not made yet, in the order of their ids.
     queue: VecDeque<Work>,
     next_func: u32,
@@ -2244,7 +2248,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         for (i, &e) in exprs.iter().enumerate() {
             let kept = if call == Some(false) { self.kept_element(e, exprs) } else { None };
             let v = match kept {
-                Some((r, index)) => self.lend_element(r, index).expect("elements take space"),
+                Some((r, index)) => self.lend_element(r, index, self.proved(e)).expect("elements take space"),
                 None => self.expr(e),
             };
             // A `let` or a parameter nothing can reassign keeps its value
@@ -2417,7 +2421,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 };
                 let index = self.expr(idx);
                 let index = self.op(index, MTy::I64);
-                self.check_index_against(n, index);
+                if !self.proved(e) {
+                    self.check_index_against(n, index);
+                }
                 let elem = self.l.list_elem(self.ty(r)).expect("a list");
                 match self.elem_place(list, index, elem) {
                     Some(place) => self.take(at(place), elem),
@@ -2437,7 +2443,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
                 // `super.m()` runs exactly the member it names.
                 let direct = self.body.direct.contains(&e);
-                self.call_with(*func, targs, *receiver, args, defaults, ty, direct)
+                let func = if self.proved(e) { self.without_check(*func) } else { *func };
+                self.call_with(func, targs, *receiver, args, defaults, ty, direct)
             }
             ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),
             ExprKind::Variant { adt, variant, fields } => self.variant(e, *adt, ty, *variant, fields),
@@ -2892,7 +2899,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let i = self.expr(index);
         let p = self.op(list, MTy::Ptr);
         let i = self.op(i, MTy::I64);
-        self.check_index(p, i);
+        if !self.proved(e) {
+            self.check_index(p, i);
+        }
         self.elem_place(p, i, elem)
     }
 
@@ -4631,6 +4640,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     _ => None,
                 };
                 match root {
+                    _ if self.proved(*e) => {}
                     Some(n) => self.check_index_against(n, index),
                     None => self.check_index(list, index),
                 }

@@ -2008,6 +2008,7 @@ fn check(
                 Err(e) => Err(Failure::from(e)),
             };
         }
+        dovy_hir::facts_report::only_check();
         let checked = frontend(path, &std::env::temp_dir());
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");

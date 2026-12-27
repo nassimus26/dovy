@@ -6,6 +6,7 @@
 //! that decide it.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dovy_syntax::TextRange;
 
@@ -36,6 +37,21 @@ pub fn request_report(name: &str) {
 /// Stands for the text of the program at `range`, until the report is made.
 pub(crate) fn text_at(range: TextRange) -> String {
     format!("\u{1}{}-{}\u{1}", u32::from(range.start()), u32::from(range.end()))
+}
+
+/// Whether the bodies are only checked: which indexes of lists are proved
+/// then matters to the listing alone.
+static ONLY_CHECKED: AtomicBool = AtomicBool::new(false);
+
+/// Says that nothing is built from the next check, which then leaves the
+/// proofs of indexes out.
+pub fn only_check() {
+    ONLY_CHECKED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the indexes of lists are to be proved.
+pub(crate) fn of_indexes() -> bool {
+    asked() || !ONLY_CHECKED.load(Ordering::Relaxed)
 }
 
 pub(crate) fn asked() -> bool {

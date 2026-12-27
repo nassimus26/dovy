@@ -150,6 +150,9 @@ pub class Layout {
     // `dovy check --facts [NAME]` (chapter 32.12): the functions whose
     // conditions are listed, "" for all of them, or null.
     pub var factsOf: String? = null
+    // Whether nothing is lowered: which indexes of lists are proved then
+    // matters to that listing alone.
+    pub var onlyChecked: Bool = false
     // Whether with the reference counts and large copies that are left.
     pub var costsCounts: Bool = false
     // The bytes of `Simd<T, auto>` (27.5): 16 unless `--cpu` names a

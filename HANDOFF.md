@@ -136,7 +136,8 @@ The first stage of chapter 32 is on `main` in both compilers, and of the second 
 facts along a body, the tests of a value and `dovy check --facts`
 (`run/type_condition*`, `errors/type_condition*`, `tests/facts`). The proofs are in
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). Not built:
-the removal of proved checks (32.10), the lint `unproved-condition`, `--facts --json`,
+the removal of proved conversion, division and overflow checks (32.10; that of list
+indexes is: `Body.proved`), the lint `unproved-condition`, `--facts --json`,
 the messages of 32.13, conditions on fields, `var`s and `inout` parameters, and stage 3.
 
 Recorded runs, where things are: the format and the replay in

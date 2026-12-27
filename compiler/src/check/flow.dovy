@@ -169,7 +169,7 @@ fun spanOfFact(f: Form, place: Int): NumSet? {
 extend BodyCk {
     // Settles every value of the body that must meet a condition.
     internal fun settleAsks() {
-        if body.root < 0 or (asks.isEmpty and not isListed()) {
+        if body.root < 0 or (asks.isEmpty and not isListed() and not provesIndexes()) {
             return
         }
         let flow = FactFlow(self)
@@ -186,6 +186,11 @@ extend BodyCk {
             flow.declare(p, null)
         }
         flow.valueOf(body.root)
+        for (e, proved) in flow.indexes {
+            if proved {
+                body.proved.add(e)
+            }
+        }
         // Code kept beside the body, which was not read, is checked as it
         // runs.
         for a in asks {
@@ -209,6 +214,23 @@ extend BodyCk {
         }
         let n = of.tree.child(of.node, Kind.NAME)
         return of.tree.starts[if n >= 0 then n else of.node]
+    }
+
+    // Whether the body reads or writes an element of a list and is to be
+    // lowered: a proved index then needs no check (32.10).
+    fun provesIndexes(): Bool {
+        if ck.cx.onlyChecked {
+            return false
+        }
+        for x in body.exprs {
+            if x.kind == E_CALL and x.b >= 0 {
+                let name = program.funcs[x.a].name
+                if name == "List.get" or name == "List.set" {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     // Whether `dovy check --facts` lists this function.
@@ -255,6 +277,8 @@ class FactFlow(ck: BodyCk) {
     // How many loops are being read for their candidates only, when
     // nothing is reported or changed.
     var trying = 0
+    // The indexes of lists that were read, and whether each is proved.
+    pub var indexes: Map<Int, Bool> = [:]
 
     // ------------------------------------------------------------ changes
 
@@ -827,7 +851,7 @@ class FactFlow(ck: BodyCk) {
         let v = values(parts)
         let onList = x.b >= 0 and isListType(body.exprs[x.b].ty)
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
-            indexed(x, v[0], v[1])
+            indexed(e, x, v[0], v[1])
         }
         afterCall(e)
         return if onList and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null
@@ -972,7 +996,7 @@ class FactFlow(ck: BodyCk) {
     }
 
     // `xs[i]`, read or written: once it ran, `i` is an index of the list.
-    fun indexed(x: Expr, count: Linear?, at: Linear?) {
+    fun indexed(e: Int, x: Expr, count: Linear?, at: Linear?) {
         here(x.start)
         var within: Form? = null
         if count != null and at != null {
@@ -981,6 +1005,12 @@ class FactFlow(ck: BodyCk) {
             if low != null and high != null {
                 within = Form.All([low, high])
             }
+        }
+        if trying == 0 {
+            // Read more than once, it is proved where every reading is.
+            let needed = within
+            let proved = needed != null and st.facts.prove(needed).proved
+            indexes[e] = proved and (indexes[e] ?? true)
         }
         if trying == 0 and ck.isListed() {
             let (proved, facts) = reasons(within)
