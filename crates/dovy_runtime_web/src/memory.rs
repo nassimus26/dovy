@@ -46,24 +46,6 @@ unsafe fn copy(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
     to
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn memcpy(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
-    // SAFETY: the caller's.
-    unsafe { copy(to, from, n) }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn memmove(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
-    // SAFETY: the caller's.
-    unsafe { copy(to, from, n) }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn memset(to: *mut u8, byte: i32, n: usize) -> *mut u8 {
-    // SAFETY: the caller's.
-    unsafe { fill(to, byte, n) }
-}
-
 /// Write `byte` `n` times.
 #[inline(never)]
 unsafe fn fill(to: *mut u8, byte: i32, n: usize) -> *mut u8 {
@@ -85,13 +67,7 @@ unsafe fn fill(to: *mut u8, byte: i32, n: usize) -> *mut u8 {
     to
 }
 
-/// The names Arm's compilers call these by. The numbers say how the
-/// addresses are aligned.
-#[cfg(target_arch = "arm")]
-mod arm {
-    macro_rules! copies {
-        ($($name:ident)*) => {$(
-            #[unsafe(no_mangle)]
+#[unsafe(no_mangle)]
 unsafe extern "C" fn memcpy(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void {
     // SAFETY: the caller's.
     unsafe { copy(to.cast(), from.cast(), n).cast() }
