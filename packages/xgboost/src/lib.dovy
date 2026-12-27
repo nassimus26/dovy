@@ -234,21 +234,26 @@ pub value Params(
     pub evalMetric: String = "",
     pub extra: Map<String, String> = [:],
 ) {
-    // The parameters by their XGBoost names, in a fixed order.
+    // The parameters by their XGBoost names, in a fixed order: `num_class`
+    // first, since XGBoost 3.5 refuses a `multi:` objective before it.
     pub fun toList(): List<(String, String)> {
-        var out: List<(String, String)> = [
+        var out: List<(String, String)> = []
+        let classes = extra["num_class"] ?? if numClass > 0 { "$numClass" } else { "" }
+        if not classes.isEmpty {
+            out.add(("num_class", classes))
+        }
+        out.addAll([
             ("objective", objective), ("max_depth", "$maxDepth"), ("eta", "$eta"), ("subsample", "$subsample"),
             ("colsample_bytree", "$colsampleByTree"), ("min_child_weight", "$minChildWeight"), ("lambda", "$lambda"),
             ("alpha", "$alpha"), ("tree_method", treeMethod), ("seed", "$seed"), ("verbosity", "0"),
-        ]
-        if numClass > 0 {
-            out.add(("num_class", "$numClass"))
-        }
+        ])
         if not evalMetric.isEmpty {
             out.add(("eval_metric", evalMetric))
         }
         for (k, v) in extra.entries {
-            out.add((k, v))
+            if k != "num_class" {
+                out.add((k, v))
+            }
         }
         return out
     }
