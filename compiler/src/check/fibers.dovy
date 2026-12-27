@@ -2,7 +2,7 @@
 // capture (`async_expr` of check.rs, `shareable` of lib.rs).
 
 import syntax.{Kind}
-import types.{Type, TypeKind, Bind, BOOL, UNIT, NEVER, ERROR}
+import types.{Type, TypeKind, Bind, BOOL, UNIT, NEVER, ERROR, SHARED}
 import hir.{AdtKind}
 
 extend BodyCk {
@@ -347,7 +347,7 @@ extend BodyCk {
             // its counts change atomically, as those of any lambda given to
             // a `shared` parameter (chapter 11.5). Typed so only here: its
             // captures were checked above, with messages of their own.
-            fx.ty = self.types.withShared(fx.ty, true)
+            fx.ty = self.types.withMarks(fx.ty, self.types.marksOf(fx.ty) | SHARED)
         }
         let name = if fallible then "__trySeqBlock" else "__seqBlock"
         let make = self.preludeFunc(name)

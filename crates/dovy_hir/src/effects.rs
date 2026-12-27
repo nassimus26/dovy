@@ -94,12 +94,14 @@ pub(crate) struct Facts {
     takes: Vec<AdtId>,
 }
 
-struct Pass<'a> {
-    hir: &'a Hir,
+pub(crate) struct Pass<'a> {
+    pub(crate) hir: &'a Hir,
+    /// What replaces each `open` method, in every subclass.
+    replaced: HashMap<FuncId, Vec<FuncId>>,
     facts: BTreeMap<Node, Facts>,
     /// Every lambda, with its function type, for calls through function
     /// values.
-    lambdas: Vec<(Node, Ty)>,
+    pub(crate) lambdas: Vec<(Node, Ty)>,
     /// `strict`: may park other than by `waitUntil` on its own object;
     /// `any`: may park at all.
     strict: HashMap<Node, Why>,
@@ -155,10 +157,11 @@ pub(crate) struct Solved {
 /// Run both proofs, adding their errors to `diags`.
 /// Gives what it found about parking, for the stages of distributed
 /// collections (chapter 29.10).
-pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> Parking {
+pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, diags: &mut Vec<Diagnostic>) -> Parking {
     let locked_fn = hir.funcs.iter().position(|f| f.name == "locked" && f.span.file == hir.prelude_file);
     let mut pass = Pass {
         hir,
+        replaced: replaced(hir),
         facts: BTreeMap::new(),
         lambdas: Vec::new(),
         strict: HashMap::new(),
@@ -175,7 +178,9 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
         &hir.adts.iter().flat_map(|a| a.impls.iter().map(|i| (i.trait_ref.trait_, &i.funcs))).collect::<Vec<_>>(),
     );
     let open: Vec<bool> = hir.adts.iter().map(|a| a.open).collect();
-    let key = incremental::hash(&(impls, open, pass.locked_fn));
+    let mut replaced: Vec<(FuncId, FuncId)> = hir.overrides.iter().map(|(a, b)| (*a, *b)).collect();
+    replaced.sort();
+    let key = incremental::hash(&(impls, open, replaced, pass.locked_fn));
     let mut collected: HashMap<FuncId, Collected> = HashMap::new();
     for (i, f) in hir.funcs.iter().enumerate() {
         let Some(body) = &f.body else { continue };
@@ -337,26 +342,12 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
     }
     let asked = REPORT.lock().unwrap().0.clone();
     if let Some(name) = asked {
-        let text = report(hir, &pass, &name);
+        let text = if name.is_empty() { report_all(hir, &pass, own) } else { report(hir, &pass, &name) };
         REPORT.lock().unwrap().1 = Some(text);
     }
-    // `@NoSuspend` (chapter 11.6): the function never parks, through any
+    // `@NoSuspend` (chapter 34): what carries it never parks, through any
     // call it may make.
-    for f in no_suspend(hir) {
-        if pass.any.contains_key(&Node::Func(f)) {
-            let def = &hir.funcs[f.0 as usize];
-            diags.push(Diagnostic {
-                file: def.span.file,
-                range: def.span.range,
-                message: format!(
-                    "`{}` is `@NoSuspend`, but may park: {}",
-                    def.name,
-                    pass.park_path(Node::Func(f), false)
-                ),
-                help: Some("move the call that parks out of it, or remove `@NoSuspend`".into()),
-            });
-        }
-    }
+    crate::marks::check(&pass, diags);
     // A `freestanding` program (23.8) has no other task to give way to.
     let main = hir.entry.filter(|_| crate::facts::bare_main());
     if let Some(f) = main.filter(|f| pass.any.contains_key(&Node::Func(*f))) {
@@ -440,11 +431,13 @@ impl Parking {
     }
 }
 
-/// `dovy check --effects NAME`: the name asked for, then the report.
+/// `dovy check --effects NAME`: the name asked for, `""` for the whole
+/// project, then the report.
 static REPORT: std::sync::Mutex<(Option<String>, Option<String>)> = std::sync::Mutex::new((None, None));
 
 /// Asks the next check for what the functions called `name` (`f`,
-/// `Type.f` or the end of a qualified name) may do.
+/// `Type.f` or the end of a qualified name) may do; with no name, for a
+/// line on each function of the project that has a mark or takes a function.
 pub fn request_report(name: &str) {
     *REPORT.lock().unwrap() = (Some(name.to_string()), None);
 }
@@ -459,7 +452,10 @@ pub fn take_report() -> Option<String> {
 /// own object's lock.
 fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> String {
     let mut out = String::new();
-    let marked = no_suspend(hir);
+    let marks = crate::marks::Marks::of(pass, |f| {
+        let full = &hir.funcs[f.0 as usize].name;
+        full == name || full.ends_with(&format!(".{name}"))
+    });
     for (i, def) in hir.funcs.iter().enumerate() {
         let full = &def.name;
         let hit = full == name || full.ends_with(&format!(".{name}"));
@@ -469,16 +465,13 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> String {
         let f = FuncId(i as u32);
         let n = Node::Func(f);
         out += &format!("{full}\n");
-        if marked.contains(&f) {
+        if marks.marked(f) {
             out += "  @NoSuspend\n";
         }
         if let Some(adt) = lock_of(hir, f) {
             out += &format!("  holds the lock of `{}`\n", hir.adts[adt.0 as usize].name);
         }
-        match pass.any.contains_key(&n) {
-            true => out += &format!("  may park: {}\n", pass.park_path(n, false)),
-            false => out += "  never parks\n",
-        }
+        out += &format!("  {}\n", marks.line(f));
         if let Some(t) = pass.takes.get(&n) {
             for adt in t.keys() {
                 if lock_of(hir, f) == Some(*adt) {
@@ -495,19 +488,52 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> String {
     out
 }
 
-/// The functions marked `@NoSuspend`.
-fn no_suspend(hir: &Hir) -> Vec<FuncId> {
-    let mut out: Vec<FuncId> = hir
-        .annotations
-        .iter()
-        .filter(|u| hir.annotation_defs[u.ann.0 as usize].name == "NoSuspend")
-        .filter_map(|u| match u.owner {
-            crate::Annotated::Func(f) => Some(f),
-            _ => None,
-        })
-        .collect();
-    out.sort_by_key(|f| f.0);
-    out.dedup();
+/// One line for each function of the project that has a mark or takes a
+/// function (34.6).
+fn report_all(hir: &Hir, pass: &Pass<'_>, own: &dyn Fn(usize) -> bool) -> String {
+    let written = |f: FuncId| {
+        let def = &hir.funcs[f.0 as usize];
+        // Not what the compiler writes: expansions, hidden classes and
+        // constructors.
+        own(def.span.file)
+            && !def.name.contains(['<', '$'])
+            && !def.name.contains("__")
+            && !matches!(def.kind, FuncKind::Ctor { .. })
+    };
+    let marks = crate::marks::Marks::of(pass, written);
+    let mut out = String::new();
+    for (i, def) in hir.funcs.iter().enumerate() {
+        let f = FuncId(i as u32);
+        let marked = marks.marked(f);
+        let takes = def.params.iter().any(|p| hir.fn_of(hir.inner(p.ty).unwrap_or(p.ty)).is_some());
+        if !written(f) || !marked && (!takes || def.body.is_none()) {
+            continue;
+        }
+        let mark = if marked { "@NoSuspend" } else { "" };
+        // A trait's method without a body: a duty of what implements it.
+        let does = if def.body.is_some() { marks.line(f) } else { String::new() };
+        let sep = if mark.is_empty() || does.is_empty() { "" } else { ", " };
+        out += &format!("{}: {mark}{sep}{does}\n", def.name);
+    }
+    if out.is_empty() {
+        out += "no function of this project has a mark or takes a function\n";
+    }
+    out
+}
+
+/// What replaces each `open` method, in its subclasses and theirs.
+fn replaced(hir: &Hir) -> HashMap<FuncId, Vec<FuncId>> {
+    let mut out: HashMap<FuncId, Vec<FuncId>> = HashMap::new();
+    for f in hir.overrides.keys() {
+        let mut at = f;
+        while let Some(up) = hir.overrides.get(at) {
+            out.entry(*up).or_default().push(*f);
+            at = up;
+        }
+    }
+    for v in out.values_mut() {
+        v.sort_by_key(|f| f.0);
+    }
     out
 }
 
@@ -535,7 +561,12 @@ fn locked_class(hir: &Hir, ty: Ty) -> Option<AdtId> {
 impl Pass<'_> {
     /// The functions a call may run: a trait member runs some
     /// implementation of it, that of the receiver's type when it is known.
-    fn targets(&self, f: FuncId, receiver: Option<Ty>) -> Vec<FuncId> {
+    /// An `open` method runs what a subclass puts in its place too, unless
+    /// the call is `direct`, through `super`.
+    pub(crate) fn targets(&self, f: FuncId, receiver: Option<Ty>, direct: bool) -> Vec<FuncId> {
+        if direct {
+            return vec![f];
+        }
         match self.hir.funcs[f.0 as usize].kind {
             FuncKind::Trait { trait_, index } => {
                 if let Some((a, _)) = receiver.and_then(|t| self.hir.adt_of(t)) {
@@ -551,11 +582,17 @@ impl Pass<'_> {
                         out.extend(imp.funcs.get(index).copied());
                     }
                 }
+                let below: Vec<FuncId> = out.iter().filter_map(|g| self.replaced.get(g)).flatten().copied().collect();
+                out.extend(below);
                 out.sort_by_key(|f| f.0);
                 out.dedup();
                 out
             }
-            _ => vec![f],
+            _ => {
+                let mut out = vec![f];
+                out.extend(self.replaced.get(&f).into_iter().flatten().copied());
+                out
+            }
         }
     }
 
@@ -651,7 +688,8 @@ impl Pass<'_> {
                     self.insts.push((*p, *t));
                 }
                 let recv = self.recv(body, *receiver);
-                facts.calls.push((self.targets(*f, receiver.map(|r| body.expr(r).ty)), recv));
+                let direct = body.direct.contains(&e);
+                facts.calls.push((self.targets(*f, receiver.map(|r| body.expr(r).ty), direct), recv));
                 for i in defaults {
                     if let Some(d) = self.hir.funcs[f.0 as usize].params.get(*i).and_then(|p| p.default) {
                         facts.calls.push((vec![d], Recv::None));
@@ -660,7 +698,8 @@ impl Pass<'_> {
             }
             ExprKind::CallValue { callee, .. } => {
                 let param = matches!(body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
-                if !param {
+                // A value of a type marked `@NoSuspend` never parks (34.1).
+                if !param && !self.hir.fn_marks(body.expr(*callee).ty).no_suspend {
                     facts.value_calls.push(body.expr(*callee).ty);
                 }
             }
@@ -770,7 +809,7 @@ impl Pass<'_> {
         }
     }
 
-    fn name(&self, n: Node) -> String {
+    pub(crate) fn name(&self, n: Node) -> String {
         match n {
             Node::Func(f) => self.hir.funcs[f.0 as usize].name.clone(),
             Node::Lambda(f, _) => format!("a lambda in {}", self.hir.funcs[f.0 as usize].name),
@@ -945,7 +984,8 @@ impl Walk<'_, '_> {
                     self.locked(f, args, span, held);
                     return;
                 }
-                for g in self.pass.targets(f, receiver.map(|r| self.body.expr(r).ty)) {
+                let direct = self.body.direct.contains(&e);
+                for g in self.pass.targets(f, receiver.map(|r| self.body.expr(r).ty), direct) {
                     let gname = self.hir().funcs[g.0 as usize].name.clone();
                     if let Some(adt) = lock_of(self.hir(), g)
                         && !held_here
@@ -971,7 +1011,7 @@ impl Walk<'_, '_> {
                     }
                 }
                 let prelude = self.hir().funcs[f.0 as usize].span.file == self.hir().prelude_file;
-                if prelude && matches!(name.as_str(), "sleep" | "__sleepFor" | "__clockSettle" | "readLine" | "__fs") {
+                if prelude && PARKS.contains(&name.as_str()) {
                     self.park(held, span, format!("`{name}`"), None);
                 }
                 // A lambda given to a method that holds a lock runs under it.
@@ -998,6 +1038,7 @@ impl Walk<'_, '_> {
                 let param = matches!(self.body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
                 let called = self.body.expr(*callee).ty;
                 if !param
+                    && !self.hir().fn_marks(called).no_suspend
                     && let Some((n, _)) = self.pass.lambdas.iter().find(|(n, t)| {
                         self.pass.shapes.may_be(self.hir(), called, *t, 0) && self.pass.any.contains_key(n)
                     })

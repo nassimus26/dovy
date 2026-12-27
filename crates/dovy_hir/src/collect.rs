@@ -1168,10 +1168,16 @@ impl Cx {
                     return Ty::Error;
                 }
                 let shared = node.children_with_tokens().any(|t| t.kind() == SHARED_KW);
-                let f = self.hir.fn_shared(params, ret, shared);
-                match node.children().find(|n| n.kind() == ANNOTATION) {
-                    Some(a) => self.convention(file, &a, f),
-                    None => f,
+                let written: Vec<SyntaxNode> = node.children().filter(|n| n.kind() == ANNOTATION).collect();
+                if let [a] = &written[..]
+                    && crate::marks::mark_of(a).is_none()
+                {
+                    let f = self.hir.fn_shared(params, ret, shared);
+                    return self.convention(file, a, f);
+                }
+                match crate::marks::written(self, file, &written) {
+                    Some(marks) => self.hir.fn_marked(params, ret, crate::FnMarks { shared, ..marks }),
+                    None => Ty::Error,
                 }
             }
             _ => {
@@ -1188,8 +1194,8 @@ impl Cx {
             self.error(
                 file,
                 annotation.text_range(),
-                "the annotation of a function type is `@Convention(C)`",
-                Some("it makes the type a C function pointer (chapter 15.2)".into()),
+                "the annotations of a function type are `@NoSuspend`, `@NoAlloc`, `@NoFail` and `@Convention(C)`",
+                Some("the first three say what its functions never do (chapter 34); the last makes it a C function pointer (chapter 15.2)".into()),
             );
             return Ty::Error;
         }

@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -198,7 +199,10 @@
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li>Type arguments of a generic call are solved from the arguments and the expected result type together. When a solution is not unique, or a parameter is not constrained at all, the call needs explicit type arguments.</li>
-<li>Inference never chooses <code>dyn</code> and never inserts a conversion. It reads nothing of another function but its signature: a body is checked against the written or already inferred signatures of what it calls, never against their bodies.</li>
+<li>Inference never chooses <code>dyn</code> and never inserts a conversion.<details class="more"><summary>Read more</summary>
+<p>It reads nothing of another function but its signature: a body is checked against the written or already inferred signatures of what it calls, never against their bodies.</p>
+<p>The proofs that run after type checking may read an inferred summary of a callee; which ones exist is listed in <a href="21-implementation.html#inferred-summaries">21.3</a>.</p>
+</details></li>
 <li><strong>Inferred signatures.</strong> A non-public function without a written result type gets the type its expression body has.<details class="more"><summary>Read more</summary>
 <p>If finding that type needs the inferred signature of a function that needs this one's (directly or through others), the cycle is an error, <code>inference-cycle</code>, which names the functions and asks for a result type on one of them; recursion therefore always needs one.</p>
 <p>A block body (<code>{ ... }</code>) without a result type returns <code>Unit</code>, public or not, so it needs no annotation.</p>

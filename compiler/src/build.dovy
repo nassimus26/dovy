@@ -1624,9 +1624,13 @@ internal fun checkCommand(args: List<String>): Int {
             var name = ""
             if a.contains("=") {
                 name = a.__slice(if costs then 8 else 10, a.byteCount)
-            } else if i + 1 < args.count {
+            } else if i + 1 < args.count and not args[i + 1].startsWith("-") {
                 i += 1
                 name = args[i]
+            }
+            // Every function of the project, with no name.
+            if name == "" and not costs {
+                name = "*"
             }
             if name == "" {
                 printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep]]")

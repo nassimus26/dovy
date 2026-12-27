@@ -1,0 +1,25 @@
+error: expected `@NoSuspend () -> Unit`, found `() -> Unit`
+  --> function_effect_types.dovy:15:39
+   |
+15 |     let back: @NoSuspend () -> Unit = plain
+   |                                       ^^^^^
+   |
+help: a function value gets a mark such as `@NoSuspend` where a lambda or the name of a function is given to a type that has it
+error: `@NoSuspend` is written twice
+  --> function_effect_types.dovy:16:27
+   |
+16 |     let twice: @NoSuspend @NoSuspend () -> Unit = quiet
+   |                           ^^^^^^^^^^
+error: the annotations of a function type are `@NoSuspend`, `@NoAlloc`, `@NoFail` and `@Convention(C)`
+  --> function_effect_types.dovy:17:16
+   |
+17 |     let other: @Inline () -> Unit = quiet
+   |                ^^^^^^^
+   |
+help: the first three say what its functions never do (chapter 34); the last makes it a C function pointer (chapter 15.2)
+error: expected `List<() -> Unit>`, found `List<@NoSuspend () -> Unit>`
+  --> function_effect_types.dovy:19:35
+   |
+19 |     let wider: List<() -> Unit> = list
+   |                                   ^^^^
+error: could not compile `function_effect_types`: 4 errors

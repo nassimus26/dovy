@@ -1,0 +1,43 @@
+error: `apply` is `@NoSuspend`, but may park: apply → a call through `f`, whose type is not `@NoSuspend`
+  --> function_effects.dovy:10:5
+   |
+10 | fun apply(f: () -> Unit) {
+   |     ^^^^^
+   |
+help: write `@NoSuspend` before the function type of `f`, or remove it from `apply`
+error: `viaField` is `@NoSuspend`, but may park: viaField → `each` calls `h`, whose type is not `@NoSuspend`
+  --> function_effects.dovy:21:5
+   |
+21 | fun viaField(x: Holder) {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `viaList` is `@NoSuspend`, but may park: viaList → a call through `h`, whose type is not `@NoSuspend`
+  --> function_effects.dovy:26:5
+   |
+26 | fun viaList(xs: List<() -> Unit>) {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Slow.put` is `@NoSuspend` as `Sink.put` is, but may park: Slow.put → `sleep`
+  --> function_effects.dovy:36:9
+   |
+36 |     fun put(x: Int) {
+   |         ^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend` from `Sink.put`
+error: `viaOpen` is `@NoSuspend`, but may park: viaOpen → Sub.go → `sleep`
+  --> function_effects.dovy:54:5
+   |
+54 | fun viaOpen(b: Base) {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Remote.read` is `@NoSuspend` as `Meter.read` is, but may park: Remote.read → `sleep`
+  --> function_effects.dovy:64:22
+   |
+64 |     pub override fun read(): Int {
+   |                      ^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend` from `Meter.read`
+error: could not compile `function_effects`: 6 errors

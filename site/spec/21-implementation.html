@@ -112,6 +112,7 @@
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
+<li><a href="34-effects.html">34. Effects in function types</a></li>
 </ul>
 <p class="side-group">Design</p>
 <ul>
@@ -210,6 +211,7 @@
 <tr><td><code>inferredReturn(fn)</code></td><td><code>check(fn)</code></td><td>Only for non-<code>pub</code> expression-bodied functions (<a href="02-types.html#217-type-inference">2.17</a>)</td></tr>
 <tr><td><code>check(fn)</code></td><td>The body; <code>signature</code> and <code>inferredReturn</code> of what it calls; <code>layout</code> of what it builds</td><td>Any of those changes</td></tr>
 <tr><td><code>effects(fn)</code></td><td><code>check(fn)</code>; <code>effects</code> of its callees</td><td>Whether it may park, for 11.6, changes</td></tr>
+<tr><td><code>marks(program)</code></td><td><code>check</code> of the marked functions and of what they reach; the implementations and overrides of the methods they call</td><td>What one of them calls, or gives to a call, changes (<a href="34-effects.html#341-the-rule">34.1</a>)</td></tr>
 <tr><td><code>lockOrder(program)</code></td><td><code>effects</code> and the calls made under each object lock</td><td>An edge appears or disappears</td></tr>
 <tr><td><code>layout(type)</code></td><td>The type's fields; <code>layout</code> of their types</td><td>A field changes</td></tr>
 <tr><td><code>mir(instance)</code></td><td><code>check(fn)</code>; <code>layout</code> of the type arguments</td><td>Either changes</td></tr>
@@ -224,6 +226,26 @@
 <li><strong>Determinism.</strong> Every query is a pure function of its inputs: no clock, environment or iteration order of a hash map leaks into a result. This is what makes builds reproducible (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>) and cache entries shareable between machines.</li>
 </ul>
 </details>
+<h3 id="inferred-summaries">Inferred summaries</h3>
+<p>A signature says what a function takes and gives, and type checking reads nothing else of it (<a href="02-types.html#217-type-inference">2.17</a>). Some proofs need more than that. What they need is inferred from the body and called a <strong>summary</strong>. One rule holds for all of them:</p>
+<ul>
+<li><strong>A summary never changes a type</strong>, a choice of overload or what a program computes.<details class="more"><summary>Read more</summary>
+<p>It only answers a proof: one the program asked for with a mark or a condition, or one that every program gets, such as the lock proofs of 11.6.</p>
+<p>So a change inside a body can make such a proof fail at a caller, and the error names the path to the cause; it never makes a caller mean something else.</p>
+</details></li>
+<li><strong>A summary is a query</strong>, with early cut-off: a body edit that leaves it unchanged re-checks nothing else.</li>
+<li><strong>At a package boundary</strong> the summary is computed into the package's metadata, never written by hand. A change of one in a <code>pub</code> function is reported when two versions are compared (<a href="33-costs-states-compatibility.html#335-compatibility-checked-by-the-compiler">33.5</a>). An author who promises it writes the mark, which is part of the signature.</li>
+</ul>
+<div class="table"><table>
+<tr><th>Summary</th><th>Used by</th></tr>
+<tr><td>May park, and which parameters it may call</td><td>Object locks (<a href="11-concurrency.html#116-shared-class">11.6</a>), <code>@NoSuspend</code> (<a href="34-effects.html">34</a>), stages of a distributed pipeline that may run again (<a href="29-distributed-execution.html">29.10</a>)</td></tr>
+<tr><td>Locks taken</td><td>Lock order (<a href="11-concurrency.html#116-shared-class">11.6</a>)</td></tr>
+<tr><td>May allocate, may fail</td><td><code>@NoAlloc</code>, <code>@NoFail</code> (<a href="34-effects.html">34</a>)</td></tr>
+<tr><td>Costs</td><td><code>dovy check --costs</code>, <code>@NoCopy</code> (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>)</td></tr>
+<tr><td>What a private function ensures</td><td>Facts about its result (<a href="32-facts.html#326-across-functions-requires-and-ensures">32.6</a>)</td></tr>
+<tr><td>Whether a constraint's <code>isValid</code> is pure</td><td>Constraints checked at compile time (<a href="24-conveniences.html">24.1</a>)</td></tr>
+<tr><td>Ambient values it reads</td><td>Views (<a href="30-user-interfaces.html">30.2</a>)</td></tr>
+</table></div>
 <h2 id="214-middle-end">21.4 Middle end</h2>
 <p>In the middle of the compiler, each reference has a known owner. This is where most of the reference counting is removed (<a href="10-memory.html">chapter 10</a>).</p>
 <details class="deep"><summary>Read more</summary>

@@ -671,7 +671,29 @@ The same inference answers for any function. Mark one `@NoSuspend` and the compi
 error: `bad` is `@NoSuspend`, but may park: bad → middle → slow → `sleep`
 ```
 
-`dovy check --effects NAME` prints what the functions called `NAME` may do, each effect with the call that brings it: whether it parks, the lock it holds, and the locks of other classes it may take.
+`dovy check --effects NAME` prints what the functions called `NAME` may do, each effect with the call that brings it: whether it parks, the lock it holds, and the locks of other classes it may take. Without a name, it prints a line for each function of your project that has such a mark or takes a function.
+
+A function you store or take as a parameter can be held to the same promise: write the mark before its type. Every lambda or function given there is then checked, and the code that calls it can be marked too:
+
+```kotlin dovy
+class Player(let mix: @NoSuspend (f32) -> f32) {
+    @NoSuspend
+    pub fun next(x: f32): f32 = self.mix(x)
+}
+
+fun main() {
+    let p = Player({ it * 0.5 })
+    print(p.next(4.0))
+}
+```
+
+Given a lambda that waits, the error is at the lambda:
+
+```text
+error: this function is given as `@NoSuspend (f32) -> f32`, but may park: `sleep`
+```
+
+You need no mark for a function that only calls what it is given, like `map` or your own `twice`: the compiler looks at the lambda of each call. On a trait's method, the mark binds every type that implements it.
 
 `@NoAlloc` and `@NoFail` make the same promise for memory and failure: the function never allocates on Dovy's heap, or never fails, through every call it makes. They are for interrupt handlers, audio callbacks and real-time loops. The compiler proves them on the lowered program, so what it proved away does not count (a loop's counter, an index it proved in range), and the error names the path and the line. A lambda you pass to a function counts for what it does, and one that captures a variable allocates:
 

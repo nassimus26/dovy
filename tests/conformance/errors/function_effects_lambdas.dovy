@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A lambda or a named function given to a `@NoSuspend` type is held to the
+// mark (34.2), through a trait a lambda implements too (34.4).
+
+fun slow() {
+    sleep(1ms)
+}
+
+trait Sink {
+    @NoSuspend
+    fun put(x: Int)
+}
+
+fun feed(s: any Sink) {
+    s.put(1)
+}
+
+class Keep(pub var f: @NoSuspend () -> Unit)
+
+fun main() {
+    let a: @NoSuspend () -> Unit = slow
+    let b: @NoSuspend () -> Unit = {
+        slow()
+    }
+    feed { sleep(1ms) }
+    let k = Keep(slow)
+    k.f = { slow() }
+}
