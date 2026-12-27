@@ -143,7 +143,7 @@ static mut CURRENT: *mut Fiber = null_mut();
 static mut SLEEPERS: Vec<*mut Fiber> = Vec::new();
 static mut TIMERS: Vec<(*mut Fiber, u64, u64)> = Vec::new();
 static mut NEXT_TIMER: u64 = 1;
-static mut SPARE: Vec<usize> = Vec::new();
+static mut SPARE: [usize; SPARES] = [0; SPARES];
 
 fn me() -> *mut Fiber {
     // SAFETY: one thread.
@@ -487,8 +487,8 @@ fn alarm() {
 fn stack(size: usize) -> usize {
     // SAFETY: one thread.
     let spare = unsafe { &mut *(&raw mut SPARE) };
-    let s = match spare.iter().position(|&s| heap::room(s) == size) {
-        Some(i) => spare.swap_remove(i),
+    let s = match spare.iter_mut().find(|s| **s != 0 && heap::room(**s) == size) {
+        Some(s) => core::mem::take(s),
         None => heap::alloc(size),
     };
     if s == 0 {
@@ -600,12 +600,29 @@ unsafe fn finish(f: *mut Fiber) {
     }
 }
 
+/// Give the heap the stacks kept for the next tasks, since the memory is
+/// full: whether there was one.
+pub fn free_spares() -> bool {
+    let mut any = false;
+    // SAFETY: one thread; a spare stack is in use by no fiber.
+    for s in unsafe { &mut *(&raw mut SPARE) } {
+        if *s != 0 {
+            heap::free(core::mem::take(s));
+            any = true;
+        }
+    }
+    any
+}
+
 unsafe fn free(f: *mut Fiber) {
     // SAFETY: guaranteed by the caller: made by `Box`, and done.
     unsafe {
         if (*f).stack != 0 {
             let spare = &mut *(&raw mut SPARE);
-            if spare.len() < SPARES { spare.push((*f).stack) } else { heap::free((*f).stack) }
+            match spare.iter_mut().find(|s| **s == 0) {
+                Some(s) => *s = (*f).stack,
+                None => heap::free((*f).stack),
+            }
         }
         drop(Box::from_raw(f));
     }

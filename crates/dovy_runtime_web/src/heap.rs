@@ -174,7 +174,12 @@ pub fn alloc_class(class: usize) -> usize {
     // SAFETY: one thread; the free lists hold free blocks.
     unsafe {
         if FREE[class] == 0 && !fill(class) {
-            return 0;
+            // The memory is full: a larger block does too, and the page
+            // says what it is when it comes back.
+            let Some(larger) = (class + 1..CLASSES).find(|&c| FREE[c] != 0) else {
+                return if crate::fiber::free_spares() { alloc_class(class) } else { 0 };
+            };
+            return alloc_class(larger);
         }
         let b = FREE[class];
         FREE[class] = *(b as *const usize);
@@ -190,7 +195,10 @@ pub fn alloc(size: usize) -> usize {
     let n = size.div_ceil(PAGE);
     // SAFETY: one thread; fresh pages.
     unsafe {
-        let i = take_pages(n);
+        let mut i = take_pages(n);
+        if i == 0 && crate::fiber::free_spares() {
+            i = take_pages(n);
+        }
         if i != 0 {
             *entry(i) = (n as u32) << 8 | RUN;
             for k in 1..n {
