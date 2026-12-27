@@ -106,6 +106,7 @@ runtime = "embedded"
 chip = "stm32f405"
 stack = "8 KB"        # of `main`
 task-stack = "4 KB"   # of each task, a multiple of 2 KB
+heap = "32 KB"        # what the program may allocate, all the memory left otherwise
 ```
 
 `dovy run --target thumbv7em-none` starts the program, and `dovy test --target thumbv7em-none` runs the project's tests on the chip. A real chip needs a debug probe and `probe-rs`, or the program you name as `runner` in the same table. With the chip `mps2-an386`, a board QEMU emulates, you need no hardware.

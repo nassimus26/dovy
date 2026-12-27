@@ -277,6 +277,17 @@ fn a_project_describes_its_microcontroller() {
         assert!(status == Some(ends), "{stack}: {status:?}\n{got}{err}");
         assert!(if ends == 0 { got == "1198\n" } else { err.contains("stack overflow") }, "{stack}: {got}{err}");
     }
+    // The heap has the size the project says: `deep` needs 64 KB for the
+    // stack of its task.
+    for (heap, ends) in [("48 KB", 70), ("80 KB", 0)] {
+        let o = make(&format!("task-stack = \"64 KB\"\nheap = \"{heap}\"\n"));
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let (got, err, status) = emulate(&dir.join("deep"));
+        assert!(status == Some(ends), "{heap}: {status:?}\n{got}{err}");
+        assert!(if ends == 0 { got == "1198\n" } else { err.contains("out of memory") }, "{heap}: {got}{err}");
+    }
+    let o = make("heap = \"4 MB\"\n");
+    assert!(text(&o.stderr).contains("a `heap` of 4096 KB does not fit in the 4096 KB"), "{}", text(&o.stderr));
     let lib = dir.join("files");
     std::fs::create_dir_all(lib.join("src")).unwrap();
     std::fs::write(lib.join("src/lib.dovy"), "pub fun one(): Int = 1\n").unwrap();

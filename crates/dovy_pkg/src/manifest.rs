@@ -206,12 +206,13 @@ fn parse_provides(value: Option<&toml::Value>) -> Result<Vec<Provided>, String> 
 }
 
 /// The chip a program for a microcontroller is linked for, and the bytes of
-/// the stacks of `main` and of each task (chapter 23.8).
+/// the stacks of `main` and of each task, and of the heap (chapter 23.8).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Board {
     pub chip: Option<String>,
     pub stack: Option<u32>,
     pub task_stack: Option<u32>,
+    pub heap: Option<u32>,
 }
 
 /// What a program may run on: an operating system, or a microcontroller,
@@ -227,7 +228,7 @@ fn runtime_named(ctx: &str, v: &toml::Value) -> Result<String, String> {
     }
 }
 
-/// `stack` and `task-stack` of `[target.NAME]`: a multiple of `step`
+/// `stack`, `task-stack` and `heap` of `[target.NAME]`: a multiple of `step`
 /// between it and `most`.
 fn stack_size(name: &str, key: &str, t: &toml::Table, step: u32, most: u32) -> Result<Option<u32>, String> {
     let Some(v) = t.get(key) else { return Ok(None) };
@@ -1030,10 +1031,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             let t = v.as_table().ok_or_else(|| {
                 format!("[target] {name} must be a table, like `[target.{name}]` then `runner = \"...\"`")
             })?;
-            if let Some(k) = t.keys().find(|k| !["runner", "chip", "stack", "task-stack"].contains(&k.as_str())) {
+            if let Some(k) = t.keys().find(|k| !["runner", "chip", "stack", "task-stack", "heap"].contains(&k.as_str()))
+            {
                 return Err(format!(
                     "[target.{name}]: unknown key `{k}`; [target.{name}] takes `runner`, and for a microcontroller \
-                     `chip`, `stack` and `task-stack`"
+                     `chip`, `stack`, `task-stack` and `heap`"
                 ));
             }
             let chip = match t.get("chip") {
@@ -1047,6 +1049,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                 chip,
                 stack: stack_size(name, "stack", t, 1 << 10, 1 << 20)?,
                 task_stack: stack_size(name, "task-stack", t, 2 << 10, 64 << 10)?,
+                heap: stack_size(name, "heap", t, 1 << 10, 16 << 20)?,
             };
             if board != Board::default() {
                 boards.push((name.clone(), board));
@@ -1670,11 +1673,12 @@ mod tests {
     fn a_microcontroller_program_is_described() {
         let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p"));
         let all = "runtime = [\"embedded\", \"hosted\"]\n[profile]\nruntime = \"embedded\"\n[target.thumbv7em-none]\n\
-                   chip = \"stm32f405\"\nstack = \"4 KB\"\ntask-stack = \"2 KB\"";
+                   chip = \"stm32f405\"\nstack = \"4 KB\"\ntask-stack = \"2 KB\"\nheap = \"32 KB\"";
         let got = m(all).unwrap();
         assert_eq!(got.runtime.as_deref(), Some("embedded"));
         assert_eq!(got.runtimes, Some(vec!["embedded".to_string(), "hosted".to_string()]));
-        let board = Board { chip: Some("stm32f405".into()), stack: Some(4096), task_stack: Some(2048) };
+        let board =
+            Board { chip: Some("stm32f405".into()), stack: Some(4096), task_stack: Some(2048), heap: Some(32768) };
         assert_eq!(got.boards, vec![("thumbv7em-none".to_string(), board)]);
         assert!(got.runners.is_empty());
         let plain = m("").unwrap();
@@ -1686,6 +1690,7 @@ mod tests {
             ("[target.thumbv7em-none]\nchip = 4", "write the chip's name"),
             ("[target.thumbv7em-none]\nstack = \"100 B\"", "a multiple of 1 KB up to 1024 KB"),
             ("[target.thumbv7em-none]\ntask-stack = \"3 KB\"", "a multiple of 2 KB up to 64 KB"),
+            ("[target.thumbv7em-none]\nheap = \"0 KB\"", "a multiple of 1 KB up to 16384 KB"),
             ("[target.thumbv7em-none]\ntask-stack = 4096", "a multiple of 2 KB up to 64 KB"),
         ] {
             let e = m(bad).unwrap_err();

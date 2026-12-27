@@ -51,12 +51,13 @@ const fn chip(name: &'static str, target: &'static str, flash: (u32, u32), ram: 
     Chip { name, target, flash: (flash.0, flash.1 * K), ram: (ram.0, ram.1 * K), hertz }
 }
 
-/// The chip to link for, and the bytes of the stacks of `main` and of each
-/// task.
+/// The chip to link for, the bytes of the stacks of `main` and of each task,
+/// and those of the heap, or nothing for all the memory that is left.
 struct Chosen {
     chip: &'static Chip,
     stack: u32,
     task_stack: u32,
+    heap: Option<u32>,
 }
 
 static CHOSEN: OnceLock<Chosen> = OnceLock::new();
@@ -142,7 +143,8 @@ pub fn select(triple: &str, chip: Option<&str>, board: &Board) -> Result<(), Str
                 32..64 => 4 * K,
                 _ => 8 * K,
             };
-            let _ = CHOSEN.set(Chosen { chip, stack, task_stack: board.task_stack.unwrap_or(task) });
+            let task_stack = board.task_stack.unwrap_or(task);
+            let _ = CHOSEN.set(Chosen { chip, stack, task_stack, heap: board.heap });
             Ok(())
         }
     }
@@ -169,10 +171,20 @@ pub fn runner() -> Option<Vec<String>> {
     Some(words.into_iter().map(String::from).collect())
 }
 
+/// What the linker says when the `heap` of `dovy.toml` has no room.
+const HEAP_TOO_LARGE: &str = "the heap does not fit";
+
 /// The linker's script. The stack is at the start of the memory, so that
 /// one that overflows leaves it and faults.
 fn script(chosen: &Chosen) -> String {
-    let Chosen { chip, stack, task_stack } = chosen;
+    let Chosen { chip, stack, task_stack, heap } = chosen;
+    // Checked by the linker, which alone knows what the data takes.
+    let end = match heap {
+        Some(n) => {
+            format!("__heap_base + {n};\n  ASSERT(__heap_end <= ORIGIN(RAM) + LENGTH(RAM), \"{HEAP_TOO_LARGE}\")")
+        }
+        None => "ORIGIN(RAM) + LENGTH(RAM);".into(),
+    };
     format!(
         "ENTRY(dovy_board_reset)
 EXTERN(dovy_board_reset)
@@ -195,7 +207,7 @@ SECTIONS {{
   __data_load = LOADADDR(.data);
   .bss (NOLOAD) : ALIGN(8) {{ __bss_start = .; *(.sbss .sbss.* .bss .bss.* COMMON) . = ALIGN(8); __bss_end = .; }} > RAM
   __heap_base = .;
-  __heap_end = ORIGIN(RAM) + LENGTH(RAM);
+  __heap_end = {end}
   /DISCARD/ : {{ *(.ARM.exidx .ARM.exidx.* .ARM.extab .ARM.extab.* .eh_frame) }}
 }}
 ",
@@ -250,6 +262,17 @@ pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Resu
     let shown = format!("{cmd:?}");
     let out = cmd.output().map_err(|e| format!("cannot run the linker: {e}"))?;
     if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        if let (Some(heap), true) = (chosen.heap, said.contains(HEAP_TOO_LARGE)) {
+            return Err(format!(
+                "a `heap` of {} KB does not fit in the {} KB of memory of `{}`, after the {} KB of the stack and the \
+                 program's data",
+                heap / K,
+                chosen.chip.ram.1 / K,
+                chosen.chip.name,
+                chosen.stack / K
+            ));
+        }
         return Err(format!("linking failed\n  command: {shown}\n{}", String::from_utf8_lossy(&out.stderr)));
     }
     Ok(())
@@ -277,11 +300,14 @@ mod tests {
         assert!(select("thumbv7em-none-eabi", Some("z80"), &none).unwrap_err().contains("unknown chip"));
         let other = select("thumbv6m-none-eabi", Some("stm32f405"), &none).unwrap_err();
         assert!(other.contains("--target thumbv7em-none"), "{other}");
-        let large = Board { chip: Some("stm32f401".into()), stack: Some(48 * K), task_stack: None };
+        let large = Board { chip: Some("stm32f401".into()), stack: Some(48 * K), ..Board::default() };
         assert!(select("thumbv7em-none-eabi", None, &large).unwrap_err().contains("more than half of the 64 KB"));
         let chip = CHIPS.iter().find(|c| c.name == "stm32f405").unwrap();
-        let chosen = Chosen { chip, stack: 16 * K, task_stack: 4 * K };
+        let chosen = Chosen { chip, stack: 16 * K, task_stack: 4 * K, heap: Some(32 * K) };
         assert!(script(&chosen).contains("__task_stack = 4096;"));
+        assert!(script(&chosen).contains("__heap_end = __heap_base + 32768;"));
+        assert!(script(&Chosen { heap: None, ..chosen }).contains("__heap_end = ORIGIN(RAM) + LENGTH(RAM);"));
+        let chosen = Chosen { chip, stack: 16 * K, task_stack: 4 * K, heap: None };
         assert!(script(&chosen).contains("ORIGIN = 0x20004000, LENGTH = 0x1c000"));
     }
 }

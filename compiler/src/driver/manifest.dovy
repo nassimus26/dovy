@@ -514,7 +514,7 @@ fun runtimeNamed(ctx: String, v: JsonValue): Result<String, String> {
     return Err("$ctx = ${shown(v)}: write \"hosted\", for programs on an operating system, \"embedded\", for microcontrollers, or \"freestanding\", for those with no heap and no tasks")
 }
 
-// `stack` and `task-stack` of `[target.NAME]`: a multiple of `step`
+// `stack`, `task-stack` and `heap` of `[target.NAME]`: a multiple of `step`
 // between it and `most`.
 fun stackSize(name: String, key: String, t: List<JsonMember>, step: Int, most: Int): Result<Unit, String> {
     let v = memberOf(t, key) ?? return Ok(Unit)
@@ -976,11 +976,11 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         for each in sortedMembers(all) {
             let name = each.key
             let t = tableOf(each.value) ?? return Err("[target] $name must be a table, like `[target.$name]` then `runner = \"...\"`")
-            // The chip and the stacks are read by the compiler that builds for
+            // The chip, the stacks and the heap are read by the compiler that builds for
             // a microcontroller (23.8), and checked here.
             for k in sortedMembers(t) {
-                if not ["runner", "chip", "stack", "task-stack"].contains(k.key) {
-                    return Err("[target.$name]: unknown key `${k.key}`; [target.$name] takes `runner`, and for a microcontroller `chip`, `stack` and `task-stack`")
+                if not ["runner", "chip", "stack", "task-stack", "heap"].contains(k.key) {
+                    return Err("[target.$name]: unknown key `${k.key}`; [target.$name] takes `runner`, and for a microcontroller `chip`, `stack`, `task-stack` and `heap`")
                 }
             }
             let chip = memberOf(t, "chip")
@@ -989,6 +989,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             }
             stackSize(name, "stack", t, 1024, 1024 * 1024)?
             stackSize(name, "task-stack", t, 2048, 64 * 1024)?
+            stackSize(name, "heap", t, 1024, 16 * 1024 * 1024)?
             let runner = memberOf(t, "runner") ?? continue
             var words: List<String> = []
             var good = true
