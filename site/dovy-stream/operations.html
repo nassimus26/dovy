@@ -122,6 +122,10 @@
 <tr><td><code>--partitions N</code></td><td>1</td><td>Partitions of a topic made on first use</td></tr>
 <tr><td><code>--no-auto-create</code></td><td>Refuse topics no one created</td></tr>
 <tr><td><code>--no-sync</code></td><td>Acknowledge before the log is synced to disk.<details class="more"><summary>Read more</summary><ul><li>In a cluster, each partition's Raft log is then synced only when its term changes (votes), not for every entry: an acknowledged record is in the memory of a majority of replicas, as with Kafka's default, so it survives the loss of any minority of nodes, but a power cut of the whole cluster may lose the last records acknowledged</li></ul></details></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
 <tr><td><code>--tier-dir DIR</code>, <code>--tier-s3 s3://BUCKET/PREFIX</code></td><td>The store of <a href="retention-and-tiered-storage.html">tiered storage</a></td></tr>
 <tr><td><code>--node-id N</code>, <code>--cluster HOST:PORT</code>, <code>--seeds HOST:PORT,...</code>, <code>--nodes K</code></td><td>A cluster node: its id, where it talks to the others, the nodes to join through, how many nodes the cluster starts with</td></tr>
 <tr><td><code>--join</code></td><td>Join a running cluster as a new node, taking replicas from the busiest nodes</td></tr>
@@ -136,7 +140,6 @@
 <tr><td><code>--drain-timeout SECS</code></td><td>30</td><td>On <code>SIGTERM</code> or Ctrl-C, how long the node hands its leadership to the others before it stops (<a href="#rolling-upgrades-works-today">Rolling upgrades</a>)</td></tr>
 </table></div>
 <p>Topic settings are Kafka's and are changed with Kafka's tools (<code>kafka-configs.sh</code>, <code>kafka-topics.sh --alter</code>) or the <code>kafka</code> package's <code>Admin</code>: <code>AlterConfigs</code> and <code>IncrementalAlterConfigs</code> (set, delete, append, subtract) check names and values as Kafka does, and in a cluster go through the metadata group.</p>
-<details class="more"><summary>Read more</summary>
 <p>Dynamic broker settings and group settings are kept in memory on the node that took them. <em>Planned:</em> a configuration file and the environment, through Dovy's configuration support, in that order of precedence below the command line; zones for placement.</p>
 </details>
 <h2 id="security-works-today">Security (works today)</h2>
@@ -151,8 +154,11 @@
 <tr><td><code>SCRAM-SHA-256</code>, <code>SCRAM-SHA-512</code> (RFC 5802, 7677)</td><td>The user's SCRAM credentials, kept by <code>AlterUserScramCredentials</code></td><td>The password never crosses the network; the server proves it knows the credential too</td></tr>
 <tr><td><code>PLAIN</code> (RFC 4616)</td><td>The same SCRAM credentials: the password is salted and hashed as the credential was, and compared in constant time</td><td>The password crosses the network: use it over TLS only (the node warns at start when it is offered without TLS)</td></tr>
 </table></div>
-<p>Both <code>SaslHandshake</code> versions are answered: version 1 with the messages in <code>SaslAuthenticate</code> requests, as current clients do, and version 0 with bare frames, as older ones do. A refused authentication is answered with <code>SASL_AUTHENTICATION_FAILED</code> and the connection closed; refusals are counted in the metrics.</p>
-<p>The first administrator comes from the command line, since nothing can authenticate before a credential exists: <code>--scram-user admin:/etc/dovy-stream/admin.password --super-users User:admin</code> gives <code>admin</code> credentials if it has none (in a cluster, through the metadata group, so every node knows them) and makes it a super user. More users are then added with Kafka's own tool, authenticated as the administrator:</p>
+<details class="deep"><summary>Read more</summary>
+<p>Both <code>SaslHandshake</code> versions are answered: version 1 with the messages in <code>SaslAuthenticate</code> requests, as current clients do, and version 0 with bare frames, as older ones do.</p>
+<p>A refused authentication is answered with <code>SASL_AUTHENTICATION_FAILED</code> and the connection closed; refusals are counted in the metrics.</p>
+<p>The first administrator comes from the command line, since nothing can authenticate before a credential exists: <code>--scram-user admin:/etc/dovy-stream/admin.password --super-users User:admin</code> gives <code>admin</code> credentials if it has none (in a cluster, through the metadata group, so every node knows them) and makes it a super user.</p>
+<p>More users are then added with Kafka's own tool, authenticated as the administrator:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">kafka-configs.sh --bootstrap-server node1:9092 --command-config admin.properties \
   --alter --entity-type users --entity-name alice \
   --add-config 'SCRAM-SHA-512=[iterations=8192,password=alice-secret]'</code></pre></div>
@@ -182,7 +188,9 @@
 <tr><td><code>DescribeCluster</code>, <code>DescribeAcls</code>, <code>DescribeUserScramCredentials</code></td><td>DESCRIBE on the cluster</td></tr>
 <tr><td><code>CreateAcls</code>, <code>DeleteAcls</code>, <code>AlterUserScramCredentials</code>, <code>ElectLeaders</code></td><td>ALTER on the cluster</td></tr>
 </table></div>
-<p><strong>Between the nodes.</strong> The cluster port (<code>--cluster</code>) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach. <em>Planned:</em> TLS and a shared cluster secret on the cluster port, in Dovy's cluster runtime, for Dovy-DB, Dovy-Cache and Dovy-Stream at once; OAUTHBEARER; client certificates as principals.</p>
+<p><strong>Between the nodes.</strong> The cluster port (<code>--cluster</code>) carries Raft and membership traffic without encryption or authentication: keep it on a private network or a VPN between the nodes, never on an interface clients or the internet reach.</p>
+<p><em>Planned:</em> TLS and a shared cluster secret on the cluster port, in Dovy's cluster runtime, for Dovy-DB, Dovy-Cache and Dovy-Stream at once; OAUTHBEARER; client certificates as principals.</p>
+</details>
 <h2 id="monitoring-works-today">Monitoring (works today)</h2>
 <p><code>--metrics HOST:PORT</code> serves the node's metrics at <code>/metrics</code> in the Prometheus text format, which Prometheus, Grafana Agent, the OpenTelemetry Collector and VictoriaMetrics scrape as they are. <code>StreamServer.metricsText()</code> gives the same text to a program that embeds the broker.</p>
 <div class="table"><table>
@@ -193,12 +201,25 @@
 <tr><td><code>dovystream_sasl_authentication_failures_total</code></td><td>counter</td><td>Authentications refused: a rise is a misconfigured client or someone guessing passwords</td></tr>
 <tr><td><code>dovystream_topics</code>, <code>dovystream_partitions</code></td><td>gauge</td><td>What the cluster holds</td></tr>
 <tr><td><code>dovystream_partitions_led</code></td><td>gauge</td><td>Partitions this node leads: summed over the nodes, every partition once; uneven across nodes until leadership moves</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Metric</th><th>Type</th><th>What</th></tr>
 <tr><td><code>dovystream_partitions_offline</code></td><td>gauge</td><td>Partitions with no known leader: anything above 0 for more than an election (a second or two) needs attention</td></tr>
 <tr><td><code>dovystream_raft_log_bytes</code></td><td>gauge</td><td>Raft log entries the node's partitions hold until their next snapshot, against <code>raftLogBudget</code> (256 MiB)</td></tr>
 <tr><td><code>dovystream_metadata_leader</code></td><td>gauge</td><td>1 on the node that leads the metadata and coordinates groups and transactions</td></tr>
 <tr><td><code>dovystream_consumer_group_lag{group,topic,partition}</code></td><td>gauge</td><td>On the coordinator: records between a group's committed offset and the end of the partition</td></tr>
 </table></div>
-<p>Alerts worth having: <code>dovystream_partitions_offline &gt; 0</code> for a minute; the sum of <code>dovystream_metadata_leader</code> over the nodes not 1; consumer lag growing for ten minutes; the 99th percentile of <code>Produce</code> latency above what producers' <code>request.timeout.ms</code> allows; <code>up == 0</code> for a node. <em>Planned:</em> traces in OpenTelemetry through Dovy's <code>otel</code> package, and per-topic byte rates.</p>
+<p>Alerts worth having:</p>
+<ul>
+<li><code>dovystream_partitions_offline &gt; 0</code> for a minute;</li>
+<li>the sum of <code>dovystream_metadata_leader</code> over the nodes not 1;</li>
+<li>consumer lag growing for ten minutes;</li>
+<li>the 99th percentile of <code>Produce</code> latency above what producers' <code>request.timeout.ms</code> allows;</li>
+<li><code>up == 0</code> for a node.</li>
+</ul>
+<p><em>Planned:</em> traces in OpenTelemetry through Dovy's <code>otel</code> package, and per-topic byte rates.</p>
+</details>
 <h2 id="rolling-upgrades-works-today">Rolling upgrades (works today)</h2>
 <p>Upgrade, restart or move a node one at a time:</p>
 <ol>

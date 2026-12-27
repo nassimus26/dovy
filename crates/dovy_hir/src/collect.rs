@@ -2531,11 +2531,12 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
 
 fn not_shareable(cx: &mut Cx, file: usize, range: TextRange, class: &str, ty: Ty) {
     let shown = cx.hir.show(ty);
+    let help = crate::gohandles::help(&cx.hir, ty);
     cx.error(
         file,
         range,
         format!("a field of the `shared class` `{class}` must be safe to share, and `{shown}` is not"),
-        Some("use a `shared class`, a value, or a collection of them".into()),
+        Some(help.unwrap_or("use a `shared class`, a value, or a collection of them").into()),
     );
 }
 
@@ -2672,6 +2673,7 @@ fn builtin_result(cx: &mut Cx) {
         impls: Vec::new(),
         shared: false,
         trusted: false,
+        confined: false,
         open: false,
         parent: None,
         inherited: 0,
@@ -3154,6 +3156,7 @@ fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: St
             && kind == AdtKind::Class
             && cx.pkgs.pkg_of(file) == cx.pkgs.prelude
             && !HANDS_ITEMS.contains(&name.as_str()),
+        confined: crate::gohandles::confined(cx.pkgs.name_of(file), &name) == Some(true),
         open: false,
         parent: None,
         inherited: 0,
@@ -5210,6 +5213,7 @@ fn trait_header(
         impls: Vec::new(),
         shared: false,
         trusted: false,
+        confined: false,
         open: false,
         parent: None,
         inherited: 0,

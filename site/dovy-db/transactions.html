@@ -134,6 +134,7 @@
 <tr><td><code>RepeatableRead</code></td><td>One snapshot for the whole transaction</td><td>When a later commit wrote a key it wrote (snapshot isolation; write skew is possible)</td></tr>
 <tr><td><code>ReadCommitted</code></td><td>Each read sees what is committed, and durable, when it runs</td><td>Never</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <p>Under <code>Serializable</code> and <code>RepeatableRead</code>, writing a row that another transaction changed after the snapshot fails at once with <code>40001</code>, as PostgreSQL does.</p>
 <p>A refused transaction should be run again. <code>db.transact</code> does that, up to <code>attempts</code> times:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let total = db.transact { t -&gt;
@@ -142,6 +143,7 @@
     Ok(n)
 }?</code></pre></div>
 <p>The isolation levels are checked by a history checker in the tests (<code>history_test.dovy</code>), which builds the dependency graph of many concurrent transactions and looks for the cycles each level forbids.</p>
+</details>
 <h2 id="locks">Locks</h2>
 <p>Locks follow PostgreSQL's modes and conflict tables, so code written for it behaves the same:</p>
 <ul>

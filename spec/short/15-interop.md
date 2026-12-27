@@ -101,7 +101,7 @@ A project with `[lib] type = "java"` gives a jar that Java and Kotlin use like a
 
 {example}
 
-`import cpp` binds the classes, methods and functions of a C++ header, with `std::string`, `std::vector` and the smart pointers. A C++ object is freed when you close it, or when nothing uses it any more.
+`import cpp` binds the classes, methods and functions of a C++ header, with `std::string`, `std::vector` and the smart pointers. A C++ operator is a named method: `a.add(b)` for `a + b`. A C++ object is freed when you close it, or when nothing uses it any more.
 
 ## 15.7
 
@@ -168,4 +168,4 @@ All the Go packages of a program go into one library, linked into your executabl
 
 - A Go panic becomes a failure of the fiber that made the call.
 - Fibers that call Go run at the same time.
-- **Keep a Go object in the fiber that created it.** The compiler does not check this yet.
+- **A Go object stays in the fiber that has it.** The compiler refuses to share it, unless `[go] concurrent` in `dovy.toml` names its type as safe for concurrent use.

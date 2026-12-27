@@ -137,8 +137,9 @@
 </header>
 <details class="deep"><summary>Read more</summary>
 <p>Everything in this chapter is <strong>Locked</strong>, including the names of the reflection API in 13.5.</p>
+<p>What other languages do at run time with reflection, annotation processors, decorators and metaclasses, Dovy does in the compiler, in ordinary Dovy code. The result is checked at compile time, costs nothing at run time and is visible to the debugger.</p>
+<p>Runtime reflection exists only for types that opt in with <code>@Derive(Reflect)</code> (<a href="#135-reflection">13.5</a>).</p>
 </details>
-<p>What other languages do at run time with reflection, annotation processors, decorators and metaclasses, Dovy does in the compiler, in ordinary Dovy code. The result is checked at compile time, costs nothing at run time and is visible to the debugger. Runtime reflection exists only for types that opt in with <code>@Derive(Reflect)</code> (<a href="#135-reflection">13.5</a>).</p>
 <h2 id="131-using-annotations">13.1 Using annotations</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Json, Ord)
 @Table("customers")

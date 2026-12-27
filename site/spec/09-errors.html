@@ -181,6 +181,26 @@
 <tr><td><code>results.allOk()</code> on a <code>List&lt;Result&lt;T, E&gt;&gt;</code></td><td><code>Ok</code> of every value, or <code>Err(Errors&lt;E&gt;)</code> with every error and its index</td></tr>
 <tr><td><code>results.oks()</code> / <code>results.errs()</code></td><td>The values, or the errors, in order, dropping the others (partial results)</td></tr>
 </table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum AgeError : Error {
+    NotANumber
+
+    get message = "not a number"
+}
+
+fun age(text: String): Result&lt;Int, AgeError&gt; {
+    let n = text.toInt() ?? return Err(NotANumber)
+    Ok(n)
+}
+
+fun main() {
+    match age("36") {
+        Ok(n)  -&gt; print("age $n")
+        Err(e) -&gt; print(e.message)
+    }
+    print(age("abc").ok() ?? 18)      // a value to use instead
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+age 36
+18</div></div>
 <details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match parsePort(input) {
     Ok(port)            -&gt; listen(port)
@@ -205,11 +225,27 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 </details>
 <h2 id="94-postfix">9.4 Postfix <code>?</code></h2>
 <p><code>?</code> after an expression leaves the function early when the value is missing or the operation failed.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun loadUser(id: Int): Result&lt;User&gt; {
-    let row = db.queryOne("select * from users where id = ?", id)?
-    let user = User.fromRow(row)?
-    Ok(user)
-}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum InputError : Error {
+    NotANumber(text: String)
+
+    get message = match self { NotANumber(text) -&gt; "not a number: $text" }
+}
+
+fun number(text: String): Result&lt;Int, InputError&gt; {
+    let n = text.toInt() ?? return Err(NotANumber(text))
+    Ok(n)
+}
+
+fun add(a: String, b: String): Result&lt;Int, InputError&gt; {
+    Ok(number(a)? + number(b)?)       // each `?` leaves here on an error
+}
+
+fun main() {
+    print(add("2", "3"))
+    print(add("2", "x"))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(5)
+Err(NotANumber(text=x))</div></div>
 <ul>
 <li>In a function that returns a <code>Result</code>, <code>?</code> passes the <code>Err</code> on.</li>
 <li>In a function that returns a <code>T?</code>, <code>?</code> passes the null on.</li>
@@ -222,6 +258,11 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 <tr><td><code>T?</code></td><td><code>U?</code></td><td>Returns null if the value is null</td></tr>
 <tr><td><code>Result&lt;T, E&gt;</code></td><td><code>Result&lt;U, F&gt;</code></td><td>Returns the <code>Err</code>, converted to <code>F</code></td></tr>
 </table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun loadUser(id: Int): Result&lt;User&gt; {
+    let row = db.queryOne("select * from users where id = ?", id)?
+    let user = User.fromRow(row)?
+    Ok(user)
+}</code></pre></div>
 <ul>
 <li>The error is converted with <code>From</code>: if <code>F</code> implements <code>From&lt;E&gt;</code>, or <code>F</code> is <code>any Error</code>, the conversion is automatic.<details class="more"><summary>Read more</summary>
 <p><code>From&lt;T&gt;</code> is a prelude trait with <code>static fun from(value: T): Self</code>. Not yet: a type implementing <code>From</code> for several types, which needs a trait implemented twice with different arguments.</p>
@@ -266,6 +307,24 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 </details>
 <h2 id="95-error-types">9.5 Error types</h2>
 <p>An error is any type that implements <code>Error</code>, most often an enum:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum ConfigError : Error {
+    Missing(key: String)
+    TooBig(key: String, max: Int)
+
+    get message = match self {
+        Missing(key)     -&gt; "missing setting: $key"
+        TooBig(key, max) -&gt; "$key must be at most $max"
+    }
+}
+
+fun main() {
+    let errors: List&lt;any Error&gt; = [ConfigError.Missing("port"), ConfigError.TooBig("workers", 64)]
+    for e in errors { print(e.message) }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+missing setting: port
+workers must be at most 64</div></div>
+<p><code>any Error</code> holds any of them. Add a message on the way with <code>r.context("...")</code>, and read the first cause with <code>e.cause</code>.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Error {
     get message: String
     get cause: any Error? = null
@@ -284,8 +343,6 @@ enum ConfigError : Error {
         OutOfRange(value)   -&gt; "$value is out of range"
     }
 }</code></pre></div>
-<p><code>any Error</code> holds any of them. Add a message on the way with <code>r.context("...")</code>, and read the first cause with <code>e.cause</code>.</p>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li>An error is any type that implements <code>Error</code>. Enums are the usual choice, since <code>match</code> can then handle each case.</li>
 <li><code>any Error</code> holds any error; <code>any Error?</code> means <code>(any Error)?</code>, as for every <code>any</code> type. Where it came from is its error return trace, recorded the same way in every build mode (<a href="#error-return-traces">above</a>); no stack trace is taken when an error is converted.</li>
@@ -337,6 +394,31 @@ enum ConfigError : Error {
 <p>On Windows the system finds the overflow at the stack's guard pages, on the first thread and on fibers, and the program ends with the same message and status.</p>
 </details>
 <h2 id="97-deterministic-cleanup">9.7 Deterministic cleanup</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Door(name: String) : Closeable {
+    pub fun enter() { print("in $name") }
+    fun close() { print("$name closed") }
+}
+
+fun visit() {
+    use front = Door("front")
+    use back = Door("back")
+    front.enter()
+}                              // both close here, the last one first
+
+fun main() {
+    visit()
+    print("done")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+in front
+back closed
+front closed
+done</div></div>
+<ul>
+<li><code>use</code> closes a file, a socket or a transaction at the end of the block, whatever happens: <code>return</code>, <code>?</code>, a failure or a cancellation.</li>
+<li>Several <code>use</code> close in reverse order.</li>
+<li><code>close()</code> runs once at most, even if you also call it yourself.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Closeable {
     fun close()                        // release: cannot fail
 }
@@ -351,12 +433,6 @@ fun copy(from: Path, to: Path): Result&lt;Unit&gt; {
     output.write(input.readAll()?)?
     Ok(Unit)
 }           // success: output is finished, then input closed. Any error: output is abandoned</code></pre></div>
-<ul>
-<li><code>use</code> closes a file, a socket or a transaction at the end of the block, whatever happens: <code>return</code>, <code>?</code>, a failure or a cancellation.</li>
-<li>Several <code>use</code> close in reverse order.</li>
-<li><code>close()</code> runs once at most, even if you also call it yourself.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>use</code> binds a <code>Closeable</code> and calls <code>close()</code> when the block ends: on normal exit, on <code>return</code>, on <code>?</code>, on <code>break</code>, on a failure and on cancellation. One runtime is the exception: in a <code>freestanding</code> program a failure ends the program at once and runs no <code>close()</code> (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>); every other exit closes as here.</li>
 <li>Several <code>use</code> bindings close in reverse order.</li>

@@ -351,7 +351,7 @@ fn both_compilers_call_go() {
     for want in [
         "pub fun Sum(xs: List<f64>): Result<f64, golang.GoError> = unsafe {",
         "pub fun NewPoint(x: Int, y: Int): Point? = unsafe {",
-        "pub shared class Point(handle: Int) : GoValue(handle) {",
+        "pub shared class Point(handle: golang.GoHandle) : GoValue(handle) {",
         "    pub fun Dist2(q: Point): Int = unsafe {",
         "    pub fun setName(value: String): Unit = unsafe {",
         "    pub static fun zero(): Point = unsafe {",
@@ -755,7 +755,7 @@ fn both_compilers_pass_closures_channels_and_buffers() {
             &[
                 (
                     "dovy.toml",
-                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go-dependencies]\n\"example.com/cb\" = { path = \"go/cb\" }\n",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go]\nconcurrent = [\"example.com/cb.Point\", \"example.com/cb.Adder\"]\n\n[go-dependencies]\n\"example.com/cb\" = { path = \"go/cb\" }\n",
                 ),
                 ("go/cb/go.mod", "module example.com/cb\n\ngo 1.22\n"),
                 ("go/cb/cb.go", CB_GO),
@@ -777,7 +777,7 @@ fn both_compilers_pass_closures_channels_and_buffers() {
     for want in [
         "pub fun Apply(xs: List<Int>, f: (shared (Int) -> Int)?): List<Int> = unsafe {",
         "pub fun Adder(n: Int): shared (Int) -> Int = unsafe {",
-        "pub fun Checker(): shared (Int) -> Result<String, golang.GoError> = unsafe {",
+        "pub fun Checker(): (Int) -> Result<String, golang.GoError> = unsafe {",
         "pub fun Walk(names: List<String>, v: (shared (String, Int) -> Result<Unit, golang.GoError>)?): Result<Int, golang.GoError> = unsafe {",
         "pub fun Pair(f: (shared (String) -> (String, Int))?): String = unsafe {",
         "pub fun Count(n: Int): Channel<Int> = unsafe {",
@@ -788,13 +788,162 @@ fn both_compilers_pass_closures_channels_and_buffers() {
         "pub fun Checksum(b: Bytes): Int = unsafe {",
         "pub fun Gather(f: (shared (String, List<Int>) -> String)?): String = unsafe {",
         "pub fun Tally(words: List<String>, f: (shared (List<String>) -> Map<String, Int>)?): Int = unsafe {",
-        "pub fun Adds(): shared (List<Int>) -> Int = unsafe {",
+        "pub fun Adds(): (List<Int>) -> Int = unsafe {",
         "pub fun Points(n: Int): Channel<Point> = unsafe {",
         "pub fun Total(in_: Channel<Point>): Int = unsafe {",
         "pub fun Squares(n: Int, out: Channel<Int>): Unit = unsafe {",
-        "pub shared class Point(handle: Int) : GoValue(handle) {",
+        "pub shared class Point(handle: golang.GoHandle) : SharedGoValue(handle) {",
     ] {
         assert!(b.contains(want), "the bindings lack `{want}`:\n{b}");
+    }
+}
+
+/// Each way a Go value, or a Go func, would reach a second fiber.
+const CONFINED_MAIN: &str = r#"import go "example.com/cb"
+import golang
+
+value Held(p: cb.Point, n: Int)
+
+shared class Keeper(p: cb.Point)
+
+lazy let origin: cb.Point = cb.Point.zero()
+
+fun main() {
+    let p = cb.Point.zero()
+    print(await async { p.X() })
+    let list = [p]
+    print(await async { list.count })
+    let held = Held(p, 1)
+    print(await async { held.n })
+    let points = Channel<cb.Point>(capacity = 1)
+    print(await async { points.tryReceive()?.X() })
+    let base: golang.GoValue = p
+    print(await async { base.show() })
+    let some: any Closeable = p
+    await async { some.close() }
+    let check = cb.Checker()
+    print(await async { check(1).isOk() })
+    let err = golang.error("no")
+    print(await async { err.text })
+    print(cb.Apply([1], { it + p.X() }))
+    print(cb.Point(golang.GoHandle(1)))
+    print(p.handle)
+    print(golang.showOf(1))
+}
+"#;
+
+/// Generic code that hands what it is given to other fibers.
+const CONFINED_GENERIC_MAIN: &str = r#"import go "example.com/cb"
+
+fun later<T>(x: T, f: shared (T) -> Int): Int = await async { f(x) }
+
+fun main() {
+    let p = cb.Point.zero()
+    print(later(p, { it.X() }))
+    print([p].parMap { it.X() })
+}
+"#;
+
+/// A type named in `[go] concurrent`, and a task that gives its Go value to
+/// the fiber awaiting it.
+const DECLARED_MAIN: &str = r#"import go "example.com/cb"
+
+shared class Keeper(pub p: cb.Point)
+
+fun main() {
+    let p = cb.Point.zero()
+    p.setX(4)
+    let keeper = Keeper(p)
+    print(await async { keeper.p.X() })
+    print([p, p].parMap { it.X() })
+}
+"#;
+
+const MOVED_MAIN: &str = r#"import go "example.com/cb"
+
+fun main() {
+    let p = await async {
+        let q = cb.Point.zero()
+        q.setX(5)
+        q
+    }
+    print(p.X())
+}
+"#;
+
+/// A Go value stays on the fiber that has it, unless `[go] concurrent`
+/// names its type (15.11).
+#[test]
+fn both_compilers_keep_a_go_value_on_its_fiber() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let manifest = |concurrent: &str| {
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go]\nconcurrent = [{concurrent}]\n\n[go-dependencies]\n\"example.com/cb\" = {{ path = \"go/cb\" }}\n"
+        )
+    };
+    let mut said = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(&app, &[("go/cb/go.mod", "module example.com/cb\n\ngo 1.22\n"), ("go/cb/cb.go", CB_GO)]);
+        let exe = base.join(format!("app-{side}"));
+        let build = |concurrent: &str, main: &str| {
+            write_tree(&app, &[("dovy.toml", &manifest(concurrent)), ("src/main.dovy", main)]);
+            compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()])
+        };
+        let run = |o: Output| {
+            assert!(o.status.success(), "{side}: {}", stderr(&o));
+            stdout(&Command::new(&exe).output().unwrap())
+        };
+        let refused = build("", CONFINED_MAIN);
+        assert!(!refused.status.success(), "{side}");
+        let mut all = stderr(&refused);
+        let refused = build("", CONFINED_GENERIC_MAIN);
+        assert!(!refused.status.success(), "{side}");
+        all += &stderr(&refused);
+        assert_eq!(run(build("", MOVED_MAIN)), "5\n", "{side}");
+        // The manifest alone changes: the bindings follow it.
+        assert!(!build("", DECLARED_MAIN).status.success(), "{side}");
+        assert_eq!(run(build("\"example.com/cb.Point\"", DECLARED_MAIN)), "4\n[4, 4]\n", "{side}");
+        for (entry, why) in [
+            ("example.com/cb.Pont", "\"example.com/cb\" has no exported Pont"),
+            ("example.com/other.T", "of a package imported with `import go`"),
+            ("example.com/cb.Sum", "it returns no func"),
+        ] {
+            let o = build(&format!("\"{entry}\""), MOVED_MAIN);
+            assert!(!o.status.success(), "{side}: {entry}");
+            assert!(stderr(&o).contains(why), "{side}: {entry}: {}", stderr(&o));
+            all += &stderr(&o);
+        }
+        said.push(all);
+    }
+    assert_eq!(said[0], said[1], "the errors of dovy, then dovyc");
+    let shared = "can use only what is safe to share between fibers, and";
+    for want in [
+        "a field of the `shared class` `Keeper` must be safe to share, and `Point` is not".to_string(),
+        "`origin` is read from any fiber, so its type must be safe to share, and `Point` is not".to_string(),
+        format!("{shared} `p` is a `Point`"),
+        format!("{shared} `list` is a `List<Point>`"),
+        format!("{shared} `held` is a `Held`"),
+        format!("{shared} `points` is a `Channel<Point>`"),
+        format!("{shared} `base` is a `GoValue`"),
+        format!("{shared} `some` is a `any Closeable`"),
+        format!("{shared} `check` is a `(Int) -> Result<String, GoError>`"),
+        format!("{shared} `err` is a `GoError`"),
+        "`later` hands its `T` to other fibers".to_string(),
+        "`List.parMap` hands its `T` to other fibers".to_string(),
+        "`GoHandle` is `pub(read)`".to_string(),
+        "`handle` is protected in `GoValue`".to_string(),
+        "`showOf` is `unsafe`".to_string(),
+        "name the type in `[go] concurrent` of dovy.toml".to_string(),
+    ] {
+        assert!(said[0].contains(&want), "no `{want}` in:\n{}", said[0]);
     }
 }
 
@@ -890,7 +1039,7 @@ fn both_compilers_bind_go_generics() {
     }
     assert_eq!(bindings[0], bindings[1], "the bindings of dovy, then dovyc");
     for want in [
-        "pub shared class Pair_string_int(handle: Int) : GoValue(handle) {",
+        "pub shared class Pair_string_int(handle: golang.GoHandle) : GoValue(handle) {",
         "    pub fun Set(v: Int): Unit = unsafe {",
         "pub fun NewPair_string_int(k: String, v: Int): Pair_string_int? = unsafe {",
         "pub fun Sum_float64s(xs: List<f64>): f64 = unsafe {",

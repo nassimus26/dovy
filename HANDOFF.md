@@ -106,7 +106,7 @@ runs, compatibility checking) is a design frozen the same way on 27 Dec;
 conditions and contracts (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
 `dovy check --summaries` prints), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
-and recorded runs, in part (33.4 says how far), are built, and its 24 review
+and recorded runs (33.4, but for `--record-key`, `--secrets` and `@Secret`) are built, and its 24 review
 cases are the conformance programs to write as the rest is.
 Chapter 34 (effects in function types) is built for parking in both
 compilers: `crates/dovy_hir/src/marks.rs` and
@@ -139,6 +139,18 @@ covered in full. By case number:
 
 Stage-1 code for both compilers is on
 `claude/lang-facts-stage1`, not yet run on its conformance programs.
+
+Recorded runs, where things are: the format and the replay in
+`crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`
+and `compiler/src/replay.dovy`; what a program built for recording does
+otherwise under `recorded_build()` (Rust) and `Program.recorded` (Dovy,
+`lower/seen.dovy`). The tests are `tests/recorded_*.rs` and
+`selfhost_recorded.rs`; built with `DOVY_RECORDER=/path/to/dovyc` in the
+environment (with `DOVY_RUNTIME_DIR`, `DOVY_STD` and `DOVY_PRELUDE`), the first
+run on the compiler written in Dovy. A new operation that takes something from
+outside goes through `record::` as an input, or marks the recording. The cost in
+33.4 is processor time, the least of five runs on a busy Mac; the elapsed time is
+still to be measured on a quiet machine.
 
 ## Where progress is recorded
 
@@ -3616,10 +3628,10 @@ that compares their dumps.
    "dovy-cppbridge 5" / "dovyc-cppbridge 5"), both compilers, same text.
    Operators (`op_method` / `cppOpMethod`): member, friend (FriendDecl) and
    free operators whose first operand is a bound class become methods
-   (`add`..`shr`, `neg`, `bitNot`, `__less`, `equals`, `get`, `call`), safe
-   (`pub fun`, what C++ throws fails the call); the class implements the
-   trait of the first of each (`Add<P, R>` only when the param type is
-   exact; `<` gives `Ord` with a generated `compare`). Ownership: every
+   (`add`..`shr`, `neg`, `bitNot`, `lessThan`, `equals`, `get`, `call`),
+   `unsafe` and giving a `Result` like the others; the class implements no
+   operator trait (27 Dec, cache keys 6), and a C++ `show` is `show2`, since
+   `print` calls `show()` from safe code. Ownership: every
    object Dovy makes is held through `dovy_cpp_own` (a shared_ptr whose
    deleter `dovy_cpp_owner` can be released); a `unique_ptr` param (value or
    `&&`) is `dovy_cpp_take<T>(h)`, which refuses with std::logic_error when
@@ -5290,8 +5302,15 @@ review, and two of its findings were withdrawn). State:
   `detached`), chapters 2 to 10, 22, 27 and 28, and chapter 24 from 24.3 to
   its end, which the review had not read (thread "project-thread-t1514u").
   One row of `spec/decisions.md` sums the rules these state.
-- **Waiting for the owner**, six choices between two rules: tensors on a
-  device (14.7, 27.6 against 27.7), Go handles (15.11), C++ operators (15.6),
+- **Built, both compilers (27 Dec):** Go handles stay on one fiber
+  (`golang.GoValue` is a `shared class` for its atomic count, which
+  `gohandles.rs` / `hir/gohandles.dovy` treat as not shareable;
+  `golang.SharedGoValue`, for the types of `[go] concurrent`, is), and C++
+  operators are named `unsafe` methods. Tests: `selfhost_go`
+  `both_compilers_keep_a_go_value_on_its_fiber`, `errors/cpp_operators`,
+  `errors/unsafe_show`.
+- **Waiting for the owner**, four choices between two rules: tensors on a
+  device (14.7, 27.6 against 27.7),
   password hashing (17.8, 24.12, 31.11), `@Id` (24.2, 24.6), and the `5s`
   against `200.ms` literals (also `90.days` in 24.6).
 - **With the threads that own them:** chapters 19, 32 and 33, 29.11, the
@@ -5349,6 +5368,19 @@ review, and two of its findings were withdrawn). State:
   page (`benchmarks.html`) shows every benchmark, these included.
 - Site pages under `site/docs/` are generated from `docs/` with
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
+- **Short first, "Read more" for the rest** (owner, 27 Dec: "all docs must be
+  fixed"). Every documentation page shows a short, plain version, and folds
+  the detail. The short versions are hand-written in `spec/short/`,
+  `docs/short/` and `<product>/docs/short/`, one file per page: `## Intro` for
+  the opening, then `## 33.4` or the exact title of an unnumbered heading;
+  `{example}` and `{table}` stand for the section's next code block and
+  table. A section without one shows its opening, cut by the generator
+  (`past_the_opening`), except in the tutorials and the installation pages,
+  whose steps all show. When you add or change a section, update its short
+  version; the render fails on a key whose heading no longer exists. Never
+  shorten the rules in `spec/*.md` themselves for the site's sake.
+- Give each code block its language: `code_class` in the generator chooses
+  the colours (`site/common.js`) from it, and guesses for a block without one.
 
 ## Releases and packages
 

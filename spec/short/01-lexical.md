@@ -20,4 +20,20 @@ There are no semicolons: a statement ends at the end of its line. It continues o
 - the next line starts with `.` or `?.`;
 - you are inside `()` or `[]`.
 
-{example}
+```kotlin dovy
+fun main() {
+    let names = ["Ada", "Alan", "Grace"]
+        .filter { it.charCount() > 3 }
+        .map { it.upper() }
+    print(names)
+
+    let total = 40 +
+        2
+    print(total)
+}
+```
+
+```text
+[ALAN, GRACE]
+42
+```

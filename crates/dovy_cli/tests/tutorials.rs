@@ -676,12 +676,14 @@ fn past_the_opening(body: &mut Vec<Block>) -> Vec<Block> {
 }
 
 /// A page, lighter by default: an implementation status folds under
-/// "Implementation status", and in the specification each long section
+/// "Implementation status", and outside the pages of steps each long section
 /// shows its opening, or its short version (see `shorts`), and folds the
 /// rest under "Read more", so a reader sees the idea first and opens the
 /// detail when they want it.
 fn render_page(blocks: &[Block], dir: &str, file: &str) -> String {
-    let deep = dir.starts_with("spec");
+    // A page of steps to follow in order shows them all.
+    let steps = dir.contains("tutorials") || file.contains("getting-started") || file.contains("tools-and-plugins");
+    let deep = !steps;
     let shorts = shorts(dir, file);
     for (key, _) in &shorts {
         assert!(
@@ -1449,23 +1451,28 @@ fn pages(dir: &str) -> Vec<Page> {
             // index, which the site's own navigation replaces.
             let mut rest: Vec<Block> =
                 blocks.iter().filter(|b| !matches!(b, Block::Para(t) if back_link(t))).cloned().collect();
-            if let Some(at) = rest.iter().position(|b| matches!(b, Block::Para(_))) {
+            let at = rest.iter().position(|b| matches!(b, Block::Para(_)));
+            if let Some(at) = at {
                 rest.remove(at);
             }
-            let mut body = render_page(&rest, dir, &file);
             // The short opening (`## Intro` of the short versions), over the
-            // chapter's own.
-            if let Some((_, short)) = shorts(dir, &file).into_iter().find(|(key, _)| key == "intro")
+            // chapter's own and the paragraphs that go on from it.
+            let short = shorts(dir, &file).into_iter().find(|(key, _)| key == "intro");
+            let mut opening = String::new();
+            if let (Some((_, short)), Some(at)) = (&short, at)
                 && let [Block::Para(text), more @ ..] = &short[..]
             {
-                let own = std::mem::replace(&mut lead, text.clone());
-                let own = if tidy(&own).is_empty() {
-                    String::new()
-                } else {
-                    fold("deep", "Read more", &[Block::Para(own)], dir)
-                };
-                body = format!("{}{own}{body}", render(more, dir));
+                let mut own = vec![Block::Para(std::mem::replace(&mut lead, text.clone()))];
+                while matches!(rest.get(at), Some(Block::Para(t)) if !t.ends_with(':')) {
+                    own.push(rest.remove(at));
+                }
+                own.retain(|b| !matches!(b, Block::Para(t) if tidy(t).is_empty()));
+                opening = render(more, dir);
+                if !own.is_empty() {
+                    opening.push_str(&fold("deep", "Read more", &own, dir));
+                }
             }
+            let body = opening + &render_page(&rest, dir, &file);
             Page { file, title: title(&blocks), lead, body }
         })
         .collect()

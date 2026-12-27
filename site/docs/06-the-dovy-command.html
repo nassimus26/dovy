@@ -137,6 +137,10 @@
 <tr><td><code>dovy task [name]</code></td><td>Runs a command the project named under <code>[tasks]</code>; without a name, lists them</td></tr>
 <tr><td><code>dovy build [file]</code></td><td>Builds an executable: <code>target/dev/&lt;name&gt;</code>, or <code>target/release/&lt;name&gt;</code> with <code>--release</code></td></tr>
 <tr><td><code>dovy check [file]</code></td><td>Checks for errors without generating code: the fastest feedback (<code>--json</code> for tools; <code>--group</code>, <code>-p</code> for the members of a workspace, several at once: <code>--jobs N</code>)</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy fix [file]</code></td><td>Applies the fixes that keep what the program does, and lists the others</td></tr>
 <tr><td><code>dovy targets</code></td><td>Lists the targets and whether this <code>dovy</code> can build for each</td></tr>
 <tr><td><code>dovy toolchain list</code></td><td>Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit <code>[package] dovy</code>; <code>--all</code> adds pre-releases and nightly builds</td></tr>
@@ -157,6 +161,7 @@
 <tr><td><code>--features a,b</code> / <code>--no-default-features</code></td><td>Chooses the project's features (those of a dependency are chosen in <code>dovy.toml</code>)</td></tr>
 <tr><td><code>--offline</code></td><td>Uses only the cache and <code>vendor/</code>, never the network</td></tr>
 </table></div>
+</details>
 <h3 id="working-on-a-service-run-watch-and-tasks">Working on a service: <code>run --watch</code> and tasks</h3>
 <p><code>dovy run --watch</code> is the loop of working on a program that keeps running. It builds and starts the program, then watches its sources, <code>dovy.toml</code>, <code>config/</code> and <code>migrations/</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy run --watch
@@ -175,6 +180,7 @@ error: cannot find `ordr`
 <li>What follows <code>--</code> goes to the program at each start: <code>dovy run --watch -- --port 9000</code>.</li>
 <li>Ctrl-C ends both.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <p>Name the commands a project runs often under <code>[tasks]</code>, so that nobody has to remember them:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[tasks]
 dev = "run --watch"
@@ -188,8 +194,10 @@ dev     dovy run --watch
 seed    dovy run tools/seed.dovy -- the first shop
 $ dovy task dev
 [shop] started</code></pre></div>
-<p>A task is a <code>dovy</code> command, not a shell line, so it does the same on Windows, macOS and Linux; a step that needs another program is a Dovy script the task runs. It runs in the directory of the <code>dovy.toml</code> that declares it, from anywhere in the project, and a member of a workspace has the workspace's tasks too.</p>
+<p>A task is a <code>dovy</code> command, not a shell line, so it does the same on Windows, macOS and Linux; a step that needs another program is a Dovy script the task runs.</p>
+<p>It runs in the directory of the <code>dovy.toml</code> that declares it, from anywhere in the project, and a member of a workspace has the workspace's tasks too.</p>
 <p>A build whose inputs did not change is skipped: <code>dovy build</code> and <code>dovy run</code> keep a fingerprint of every source file, embedded file, C header and library, option and <code>DOVY_*</code> variable, and of the <code>dovy</code> executable itself, and reuse the executable when they all match.</p>
+</details>
 <h3 id="scripts">Scripts</h3>
 <p>A <code>.dovy</code> file outside any project runs by itself, and without a <code>main</code> its statements run from top to bottom, with <code>args</code> in scope:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">#!/usr/bin/env dovy
@@ -234,12 +242,17 @@ hello, Dana</code></pre></div>
 <tr><td><code>dovy update [names]</code></td><td>Moves to the newest versions the requirements allow</td></tr>
 <tr><td><code>dovy outdated</code></td><td>Shows newer versions, including those the requirements exclude</td></tr>
 <tr><td><code>dovy tree</code></td><td>Shows the dependency graph (<code>--json</code> for tools); an optional dependency is marked, with <code>left out</code> when no feature asked enables it</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy why &lt;name&gt;</code></td><td>Shows which packages pull a package in</td></tr>
 <tr><td><code>dovy fetch</code></td><td>Downloads every locked dependency into the cache</td></tr>
 <tr><td><code>dovy vendor</code></td><td>Copies every dependency's source into <code>vendor/</code></td></tr>
 <tr><td><code>dovy cache</code></td><td>Manages the dependency cache</td></tr>
 </table></div>
 <p>The <a href="../tutorials/10-dependencies.html">dependencies tutorial</a> walks through them.</p>
+</details>
 <h3 id="the-registry">The registry</h3>
 <p>The default registry's index is <a href="https://github.com/nassimus26/dovy-index">github.com/nassimus26/dovy-index</a>, with a <a href="https://nassimus26.github.io/dovy-index/">search page</a>. It holds no code: each entry points to a package's repository, tag, commit and checksum, so a registry package locks exactly as a Git one does.</p>
 <details class="more"><summary>Read more</summary>
@@ -311,13 +324,18 @@ dev = "run --watch"</code></pre></div>
 <tr><td><code>[features]</code></td><td>Optional parts of the package and what each enables</td></tr>
 <tr><td><code>[patch]</code></td><td>Replaces a package everywhere in the graph, for example with a local checkout</td></tr>
 <tr><td><code>[profile.release]</code></td><td>Release build settings</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Section</th><th>What it holds</th></tr>
 <tr><td><code>[profile] flight-recorder</code></td><td><code>false</code> turns the flight recorder off in this program; <code>{ rate = 50, size = "8 MB" }</code> sets how many times a second it looks at the stacks (1 to 100, usually 20) and how much it keeps (1 MB to 64 MB, usually 2 MB).<details class="more"><summary>Read more</summary><ul><li>A program that never waits and starts no task has no recorder</li></ul></details></td></tr>
 <tr><td><code>[workspace]</code></td><td>Several projects built together, with one <code>dovy.lock</code> at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; <code>[workspace.groups]</code> names sets of members</td></tr>
 <tr><td><code>[c-dependencies]</code></td><td>C and C++ libraries from vcpkg, Conan, Git or the system</td></tr>
 <tr><td><code>[python-dependencies]</code>, <code>[python]</code></td><td>PyPI packages, and the pinned Python they run on</td></tr>
 <tr><td><code>[java-dependencies]</code></td><td>Maven packages</td></tr>
 </table></div>
-<p>Code reads the features of the build at compile time, with <code>Feature.enabled(name)</code>, and the target with <code>Target.os()</code> and <code>Target.arch()</code>: in a constant, in <code>@Component(when = ...)</code>, or in the condition of a <code>comptime if</code>, which compiles only the branch the build takes. <code>dovy build --features search</code> turns a feature on; <code>--no-default-features</code> leaves out the <code>default</code> list.</p>
+<p>Code reads the features of the build at compile time, with <code>Feature.enabled(name)</code>, and the target with <code>Target.os()</code> and <code>Target.arch()</code>: in a constant, in <code>@Component(when = ...)</code>, or in the condition of a <code>comptime if</code>, which compiles only the branch the build takes.</p>
+<p><code>dovy build --features search</code> turns a feature on; <code>--no-default-features</code> leaves out the <code>default</code> list.</p>
 <p>A package's features are its own, and a dependency gets its features from the packages that use it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 postgres = { version = "0.9", features = ["tls"] }         # its defaults, and `tls`
@@ -325,8 +343,10 @@ json     = { version = "1.4", default-features = false }   # only what is asked 
 
 [features]
 fast = ["json/simd"]     # `--features fast` also enables `simd` of `json`</code></pre></div>
-<p>A dependency is compiled once, with every feature any of its users asks for, so a feature should only add to a package. Asking for a feature the dependency does not declare is an error that lists the ones it has. <code>dovy add postgres --features tls</code> writes the entry for you.</p>
-<p>A dependency marked <code>optional = true</code> (<code>dovy add redis --optional</code>) is left out of the build until a feature asks for it. Its key is a feature of your package: <code>--features redis</code>, or a feature that lists <code>redis</code> or <code>redis/cluster</code>, brings it in, and the code that uses it sits under <code>@When(feature = "redis")</code>. The lock file pins it either way.</p>
+<p>A dependency is compiled once, with every feature any of its users asks for, so a feature should only add to a package. Asking for a feature the dependency does not declare is an error that lists the ones it has.</p>
+<p><code>dovy add postgres --features tls</code> writes the entry for you.</p>
+<p>A dependency marked <code>optional = true</code> (<code>dovy add redis --optional</code>) is left out of the build until a feature asks for it.</p>
+<p>Its key is a feature of your package: <code>--features redis</code>, or a feature that lists <code>redis</code> or <code>redis/cluster</code>, brings it in, and the code that uses it sits under <code>@When(feature = "redis")</code>. The lock file pins it either way.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const SEARCH: Bool = Feature.enabled("search")
 
 fun storage(): String {
@@ -343,6 +363,7 @@ fun main() {
 }</code></pre></div>
 <p>Version requirements follow semver: <code>1.4</code> means any <code>1.x</code> from <code>1.4.0</code>, <code>=1.4.3</code> exactly that one, <code>&gt;=2.0</code> anything from <code>2.0.0</code>.</p>
 <p>The full rules are in <a href="../spec/12-modules-and-packages.html">chapter 12 of the specification</a>.</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

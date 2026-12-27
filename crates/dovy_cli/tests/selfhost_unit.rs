@@ -5257,7 +5257,10 @@ fn dovyc_binds_a_cpp_header_as_dovy_does() {
     }
     let package = std::fs::read_to_string(base.join("cpp_more-dovy/cpp_more.dovy")).unwrap();
     for wanted in [
-        ": Add<Vec, Vec>, Neg<Vec>, Mul<f64, Vec>, Ord,",
+        "pub unsafe fun add(o: Vec): Result<Vec, cppbridge.CppError>",
+        "pub unsafe fun neg(): Result<Vec, cppbridge.CppError>",
+        "pub unsafe fun lessThan(o: Vec): Result<Bool, cppbridge.CppError>",
+        "pub unsafe fun show2(): String",
         "pub unsafe fun put(s: Shape): Result<Unit, cppbridge.CppError>",
         "pub unsafe fun counts(words: List<String>): Result<Map<String, Int>, cppbridge.CppError>",
         "// namespace geo::detail: Point2 as Point, area2 as area",

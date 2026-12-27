@@ -585,6 +585,8 @@ fn projects(dir: &Path, out: &mut Vec<PathBuf>) {
             }
         } else if name == "dovy.toml"
             && std::fs::read_to_string(&path).is_ok_and(|t| t.lines().any(|l| l.trim() == "[package]"))
+            // A project another test puts together has no sources here.
+            && dir.join("src").is_dir()
         {
             out.push(dir.to_path_buf());
         }
@@ -826,35 +828,33 @@ fn the_dovy_compiler_warns_as_the_rust_compiler_does() {
     }
     assert!(warned > 20, "only {warned} warnings in the files");
     let found = whole_projects(dir.path());
-    let mut unused = 0;
-    for (i, project) in found.iter().enumerate() {
+    let one = |i: usize, project: &Path| {
         let out = dir.path().join(format!("unit{i}"));
-        let unit =
-            Command::new(env!("CARGO_BIN_EXE_dovy")).arg("unit").arg(project).arg(&out).output().expect("runs dovy");
-        assert!(
-            unit.status.success(),
-            "dovy unit {}:
-{}",
-            project.display(),
-            String::from_utf8_lossy(&unit.stderr)
-        );
-        let got = Command::new(&exe)
-            .arg("unit-warnings")
-            .arg(root().join("crates/dovy_hir/src"))
-            .arg(&out)
-            .output()
-            .expect("runs dovyc");
-        assert!(
-            got.status.success(),
-            "dovyc failed on {}:
-{}",
-            project.display(),
-            String::from_utf8_lossy(&got.stderr)
-        );
+        let run = |c: &mut Command| {
+            let done = c.output().expect("runs");
+            assert!(done.status.success(), "{c:?}:\n{}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8(done.stdout).unwrap()
+        };
+        run(Command::new(env!("CARGO_BIN_EXE_dovy")).arg("unit").arg(project).arg(&out));
+        let got = run(Command::new(&exe).arg("unit-warnings").arg(root().join("crates/dovy_hir/src")).arg(&out));
         let want = std::fs::read_to_string(out.join("warnings.txt")).unwrap();
-        assert_eq!(String::from_utf8(got.stdout).unwrap(), want, "{}: the warnings differ", project.display());
-        unused += want.lines().filter(|l| l.contains("is imported but never used")).count();
-    }
+        assert_eq!(got, want, "{}: the warnings differ", project.display());
+        want.lines().filter(|l| l.contains("is imported but never used")).count()
+    };
+    // Several at once: each is two processes that wait for nothing.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut unused = 0;
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(project) = found.get(i) else { return unused };
+            unused += one(i, project);
+        }
+    };
+    let unused: usize = std::thread::scope(|s| {
+        let all: Vec<_> = (0..4).map(|_| s.spawn(work)).collect();
+        all.into_iter().map(|t| t.join().unwrap()).sum()
+    });
     assert!(unused > 0, "no project has an unused import to compare");
 }
 

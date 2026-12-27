@@ -24,7 +24,24 @@ Two objects that point at each other would never be freed by counting alone.
 - Cycles you did not mark are found by a small collector, one per fiber, that never stops the others.
 - Between instances of `shared class`, the compiler refuses a cycle with no `weak` link.
 
-{example}
+```kotlin dovy
+class Node(pub name: String) {
+    pub weak var parent: Node? = null
+    pub var children: List<Node> = []
+}
+
+fun main() {
+    let root = Node("root")
+    let leaf = Node("leaf")
+    root.children.add(leaf)
+    leaf.parent = root                 // weak: it does not keep `root` alive
+    print(leaf.parent?.name ?? "gone")
+}
+```
+
+```text
+root
+```
 
 ## 10.8
 

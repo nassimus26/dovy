@@ -201,6 +201,30 @@ let p = Point.polar(1, PI / 2)</code></pre></div>
 </ol>
 <p>Until step 3 is finished, the object cannot be passed anywhere and no overridable method can be called on it. The compiler enforces this, which removes the classic bug where an overridden method runs on a half-built object.</p>
 <h2 id="43-methods">4.3 Methods</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Account(id: Int, pub var balance: Int) {
+    pub fun deposit(amount: Int) {
+        balance += amount
+    }
+}
+
+value Vec(x: f64, y: f64) {
+    pub fun dot(other: Vec): f64 = x * other.x + y * other.y
+}
+
+fun main() {
+    let a = Account(1, 100)
+    a.deposit(50)
+    print(a.balance)
+    print(Vec(1, 2).dot(Vec(3, 4)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+150
+11</div></div>
+<ul>
+<li>Use the members by name. <code>self.x</code> is needed only when a local has the same name.</li>
+<li>In a <code>value</code>, a method that changes it is written <code>mut fun</code>, and works only on a <code>var</code>.</li>
+<li>In a <code>class</code>, any method can change the <code>var</code> fields.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Account(id: Int, var balance: Money) {
     pub fun deposit(amount: Money) {
         balance += amount                  // fields are in scope; self.balance also works
@@ -216,12 +240,6 @@ value Vec(x: f64, y: f64) {
         y /= len
     }
 }</code></pre></div>
-<ul>
-<li>Use the members by name. <code>self.x</code> is needed only when a local has the same name.</li>
-<li>In a <code>value</code>, a method that changes it is written <code>mut fun</code>, and works only on a <code>var</code>.</li>
-<li>In a <code>class</code>, any method can change the <code>var</code> fields.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>self</code> is implicit. Members are used by name; write <code>self.x</code> only to disambiguate from a local.</li>
 <li>A method of a value that changes it is declared <code>mut fun</code>, and can be called only on a <code>var</code>. The call site needs no marker: <code>v.normalize()</code>.</li>
@@ -306,13 +324,35 @@ Color.hex("#ff8800")</code></pre></div>
 </details>
 <h2 id="46-nested-types">4.6 Nested types</h2>
 <p>A type can be declared inside another: <code>Parser.Position</code>. Inside the outer type, use its short name. It is private unless marked <code>pub</code>, and holds no hidden link to an outer object.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Robot {
+    pub enum Move { Left, Right, Forward(steps: Int) }
+
+    var x = 0
+
+    pub fun go(move: Move): Int {
+        x += match move {
+            Left       -&gt; -1
+            Right      -&gt; 1
+            Forward(n) -&gt; n
+        }
+        return x
+    }
+}
+
+fun main() {
+    let robot = Robot()
+    print(robot.go(Robot.Move.Right))
+    print(robot.go(Robot.Move.Forward(5)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+1
+6</div></div>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Parser(source: String) {
     pub enum Token { Number(Int), Plus, Minus, End }
     value Position(line: Int, column: Int)        // private to Parser
 }
 
 let t: Parser.Token = Plus</code></pre></div>
-<details class="deep"><summary>Read more</summary>
 <p>A type declared inside another is namespaced by it. It has no hidden reference to an instance of the outer type; if it needs one, it takes it as a field.</p>
 <ul>
 <li>Inside the outer type (its members and the other types nested in it), a nested type is named by its short name: <code>Token.Plus</code>, <code>Position(1, 1)</code>.<details class="more"><summary>Read more</summary>
@@ -328,6 +368,16 @@ let t: Parser.Token = Plus</code></pre></div>
 </details>
 <h2 id="47-extending-a-type">4.7 Extending a type</h2>
 <p><code>extend</code> adds methods, properties or a trait to an existing type, even a built-in one. It cannot add fields or see private members.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">extend List&lt;Int&gt; {
+    fun mean(): f64 = if isEmpty then 0.0 else f64(sum()) / f64(count)
+}
+
+fun main() {
+    print([1, 2, 6].mean())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+3</div></div>
+<p>You can implement a trait for a type only in the package of one of the two, so that two libraries never disagree.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">extend Point : Show {
     fun show() = "($x, $y)"
 }
@@ -335,8 +385,6 @@ let t: Parser.Token = Plus</code></pre></div>
 extend List&lt;Int&gt; {
     fun mean() = if isEmpty then 0.0 else f64(sum()) / f64(count)
 }</code></pre></div>
-<p>You can implement a trait for a type only in the package of one of the two, so that two libraries never disagree.</p>
-<details class="deep"><summary>Read more</summary>
 <p><code>extend</code> adds methods, properties, static members and trait implementations to an existing type, including types from other packages and built-in types. It cannot add fields and cannot see private members.</p>
 <p>To keep behaviour predictable, a trait can be implemented for a type only in the package that declares the trait, the package that declares the type, or a package that declares one of the trait's type arguments.</p>
 <p>The last case is what lets a matrix library write <code>extend f64 : Mul&lt;Matrix, Matrix&gt;</code>, so that <code>2.0 * m</code> works.</p>
@@ -390,12 +438,16 @@ extend List&lt;Int&gt; {
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Data
 class Customer(id: Int, var name: String, @Hidden var password: String)
 
-let a = Customer(1, "Ada", "s3cret")
-let b = a.copy(name = "Grace")     // a new object
-a == Customer(1, "Ada", "s3cret")  // true: compared by content
-a === b                            // false: identity still exists
-print(a)                           // Customer(id=1, name=Ada)
-let Customer(id, name, _) = a</code></pre></div>
+fun main() {
+    let a = Customer(1, "Ada", "s3cret")
+    let b = a.copy(name = "Grace")
+    print(a)                                   // the password is not printed
+    print(b)
+    print(a == Customer(1, "Ada", "s3cret"))   // the same content
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Customer(id=1, name=Ada)
+Customer(id=1, name=Grace)
+true</div></div>
 <ul>
 <li>Only the fields of the header count.</li>
 <li>On a <code>value</code> it is not needed: values have all this already.</li>
@@ -403,6 +455,15 @@ let Customer(id, name, _) = a</code></pre></div>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <p>A class keeps its identity and can be shared and mutated in place, but often it should still compare, hash and print by content. <code>@Data</code> gives a class everything a value type gets for free:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Data
+class Customer(id: Int, var name: String, @Hidden var password: String)
+
+let a = Customer(1, "Ada", "s3cret")
+let b = a.copy(name = "Grace")     // a new object
+a == Customer(1, "Ada", "s3cret")  // true: compared by content
+a === b                            // false: identity still exists
+print(a)                           // Customer(id=1, name=Ada)
+let Customer(id, name, _) = a</code></pre></div>
 <ul>
 <li><code>@Data</code> generates <code>Eq</code>, <code>Hash</code>, <code>Show</code>, <code>copy</code> and destructuring from the header fields. Body fields are not included.</li>
 <li><code>copy</code> takes the fields to change by name, <code>a.copy(name = "Grace")</code>, and calls the constructor with the other header fields read from the instance. Values have it as well.</li>
@@ -414,6 +475,20 @@ let Customer(id, name, _) = a</code></pre></div>
 <h3 id="equality-and-hashing-for-identity-classes">Equality and hashing for identity classes</h3>
 <p>A customer stays the same customer when their address changes. Mark with <code>@Key</code> the fields that say who it is:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Eq, Hash)
+class Customer(@Key id: Int, pub var city: String)
+
+fun main() {
+    let before = Customer(7, "Paris")
+    let after = Customer(7, "Rome")
+    print(before == after)       // the same customer
+    print(before === after)      // two objects
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+false</div></div>
+<p><code>==</code> and <code>hash()</code> then use those fields only. A <code>@Key</code> field should not change. <code>===</code> still tells whether it is the same object.</p>
+<details class="deep"><summary>Read more</summary>
+<p>An entity, such as a customer or an order, has an identity that outlives changes to its other fields. Two objects are the same entity when their keys match. <code>@Key</code> says which fields those are:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Eq, Hash)
 class Order(@Key id: OrderId, var status: Status, var lines: List&lt;Line&gt;)
 
 let a = Order(OrderId(7), Pending, [])
@@ -421,9 +496,6 @@ let b = Order(OrderId(7), Shipped, lines)
 a == b              // true: same key
 a === b             // false: two objects
 let seen: Set&lt;Order&gt; = [a, b]   // one element</code></pre></div>
-<p><code>==</code> and <code>hash()</code> then use those fields only. A <code>@Key</code> field should not change. <code>===</code> still tells whether it is the same object.</p>
-<details class="deep"><summary>Read more</summary>
-<p>An entity, such as a customer or an order, has an identity that outlives changes to its other fields. Two objects are the same entity when their keys match. <code>@Key</code> says which fields those are:</p>
 <ul>
 <li><code>@Derive(Eq, Hash)</code> on a class compares and hashes the header fields. When any field is marked <code>@Key</code>, only the <code>@Key</code> fields count. Several fields may be marked, forming a composite key.</li>
 <li><code>Eq</code> and <code>Hash</code> always use the same fields, so equal objects always have equal hashes. Deriving <code>Eq</code> derives <code>Hash</code> with it, and writing <code>==</code> by hand without writing <code>hash()</code> is a compile error.</li>
@@ -448,6 +520,18 @@ let seen: Set&lt;Order&gt; = [a, b]   // one element</code></pre></div>
 <h3 id="builders-builder">Builders: <code>@Builder</code></h3>
 <p>Most objects are built in one call, with named and default arguments. When you need several steps, <code>@Builder</code> writes a builder:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Builder
+value Message(to: String, subject: String = "(none)", urgent: Bool = false)
+
+fun main() {
+    print(Message.builder().to("Ada").urgent(true).build())
+    print(Message.builder().subject("Hi").build())      // `to` is missing
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(Message(to=Ada, subject=(none), urgent=true))
+Err(MissingField(name=to))</div></div>
+<p><code>build()</code> returns a <code>Result</code>: an error if a field with no default was never set. A partly filled builder can be kept and used again.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Named and default arguments cover most construction in one call. When an instance is assembled over several steps, <code>@Builder</code> generates a builder:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Builder
 pub value HttpRequest(
     url: String,
     method: Method = Get,
@@ -458,9 +542,6 @@ pub value HttpRequest(
 var b = HttpRequest.builder().url("https://example.com/api")
 if slow then b = b.timeout(2min)
 let request = b.build()?            // Err(MissingField("url")) if url was never set</code></pre></div>
-<p><code>build()</code> returns a <code>Result</code>: an error if a field with no default was never set. A partly filled builder can be kept and used again.</p>
-<details class="deep"><summary>Read more</summary>
-<p>Named and default arguments cover most construction in one call. When an instance is assembled over several steps, <code>@Builder</code> generates a builder:</p>
 <ul>
 <li>The builder is a value type, <code>HttpRequest.Builder</code>, with one method per header field. Each returns an updated builder, so a partly filled builder can be kept and reused as a template.</li>
 <li><code>build()</code> returns <code>Result&lt;T, BuildError&gt;</code>. It reports header fields that have no default and were never set, then calls the constructor, so <code>init</code> blocks and field guards still run.</li>
@@ -473,6 +554,23 @@ let request = b.build()?            // Err(MissingField("url")) if url was never
 </details>
 <h3 id="columns-soa">Columns: <code>@Soa</code></h3>
 <p><code>@Soa</code> stores a list of values as one list per field. A loop that reads one field then runs faster, because it does not load the others.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Soa
+value Particle(x: f64, speed: f64)
+
+fun main() {
+    var ps = ParticleSoa()
+    ps.add(Particle(0, 2))
+    ps.add(Particle(10, 3))
+    for i in 0..&lt;ps.count {
+        ps.x[i] += ps.speed[i]
+    }
+    print(ps.x)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[2, 13]</div></div>
+<p>You use it like a normal list: <code>ps[i]</code>, <code>ps.add(p)</code>, <code>for p in ps</code>. Each column is also a list of its own, <code>ps.x</code>.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A list of values stores each value whole, one after another. A loop that reads one field of every element then loads the other fields too, and cannot use vector instructions on the field it wants.</p>
+<p><code>@Soa</code> on a value type declares a companion list that keeps one list per field, a <em>structure of arrays</em>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Soa
 value Particle(x: f64, y: f64, vx: f64, vy: f64)
 
@@ -488,10 +586,6 @@ fun main() {
     step(&amp;ps, 0.5)
     print(ps[0])                        // Particle(x=0.5, y=0, vx=1, vy=2)
 }</code></pre></div>
-<p>You use it like a normal list: <code>ps[i]</code>, <code>ps.add(p)</code>, <code>for p in ps</code>. Each column is also a list of its own, <code>ps.x</code>.</p>
-<details class="deep"><summary>Read more</summary>
-<p>A list of values stores each value whole, one after another. A loop that reads one field of every element then loads the other fields too, and cannot use vector instructions on the field it wants.</p>
-<p><code>@Soa</code> on a value type declares a companion list that keeps one list per field, a <em>structure of arrays</em>:</p>
 <ul>
 <li><code>@Soa value P(...)</code> declares <code>PSoa</code>, a value type with one public <code>List</code> per header field, named as the field: <code>ps.x</code> is a <code>List&lt;f64&gt;</code>.</li>
 <li><code>PSoa</code> implements <code>Growable&lt;P&gt;</code>: <code>ps[i]</code> makes a <code>P</code> from the columns, <code>ps[i] = p</code> writes each field to its column, and <code>add</code>, <code>removeLast</code>, <code>insert</code>, <code>removeAt</code>, <code>clear</code>, <code>count</code>, <code>first</code>, <code>last</code> and <code>for p in ps</code> work as on a <code>List&lt;P&gt;</code>. <code>PSoa.of(list)</code> and <code>ps.toList()</code> convert, and <code>show()</code> prints the elements as a list does.</li>
@@ -507,6 +601,15 @@ fun main() {
 <p>Status: the companion is named <code>PSoa</code> until nested types can be named from outside (then <code>P.Soa</code>).</p>
 </details>
 <h3 id="ordering-deriveord">Ordering: <code>@Derive(Ord)</code></h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Ord)
+value Version(major: Int, minor: Int)
+
+fun main() {
+    print(Version(1, 9) &lt; Version(2, 0))
+    print([Version(2, 1), Version(1, 9), Version(2, 0)].sorted())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+[Version(major=1, minor=9), Version(major=2, minor=0), Version(major=2, minor=1)]</div></div>
 <p><code>@Derive(Ord)</code> gives a type <code>&lt;</code>, <code>&gt;</code> and sorting. Fields are compared in the order they are declared, the first difference decides, and <code>null</code> comes first. An enum is ordered by its variants.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>

@@ -148,7 +148,7 @@ Dovy calls C and C++ directly: `import c "sqlite3.h"` and `import cpp "shapes.hp
 |---|---|
 | C, C++ | Nothing inside the call; the call site is `unsafe` |
 | Rust | Memory safety, through the generated bridge. The crate's own `unsafe` code is trusted as it is in a Rust program |
-| Go | Memory safety, through the generated bridge: Go values stay in Go behind handles, and a Go panic is caught at the boundary |
+| Go | Memory safety, through the generated bridge: Go values stay in Go behind handles, each on one fiber unless the project declares its type safe for concurrent use, and a Go panic is caught at the boundary |
 | Python, Java | Memory safety; types are checked at run time unless stubs or signatures are known |
 
 So a team can write new code in Dovy and keep the C or C++ it already has as a library behind `import c` or `import cpp`, moving one module at a time. The memory-unsafe part of the program is then the list of its `unsafe` blocks and the libraries they call.

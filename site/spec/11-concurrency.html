@@ -224,12 +224,21 @@
 </ul>
 </details>
 <h2 id="112-async-and-await">11.2 <code>async</code> and <code>await</code></h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun dashboard(id: Int): Dashboard {
-    let user   = async { fetchUser(id) }
-    let orders = async { fetchOrders(id) }
-    let ads    = async { fetchAds(id) }
-    Dashboard(await user, await orders, await ads)
-}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun load(name: String, wait: Duration): String {
+    sleep(wait)
+    return "$name loaded"
+}
+
+fun main() {
+    let user = async { load("user", 30ms) }
+    let orders = async { load("orders", 10ms) }
+    print("both have started")
+    print(await user)
+    print(await orders)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+both have started
+user loaded
+orders loaded</div></div>
 <ul>
 <li><code>async { ... }</code> starts a task and gives a <code>Task&lt;T&gt;</code> at once.</li>
 <li><code>await task</code> waits for its result.</li>
@@ -237,6 +246,12 @@
 <p>A function that calls one of these stays an ordinary function.</p>
 <details class="deep"><summary>Read more</summary>
 <p><code>async</code> here is an expression that starts a task, not a kind of function. A function never becomes <code>async</code> by calling one, so libraries are never split into blocking and non-blocking versions.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun dashboard(id: Int): Dashboard {
+    let user   = async { fetchUser(id) }
+    let orders = async { fetchOrders(id) }
+    let ads    = async { fetchAds(id) }
+    Dashboard(await user, await orders, await ads)
+}</code></pre></div>
 <ul>
 <li><code>async { ... }</code> starts a child fiber and returns a <code>Task&lt;T&gt;</code> at once.</li>
 <li><code>await task</code> waits for the result. If the task failed, the failure continues in the awaiting fiber; if a sibling's failure cancelled it, that sibling's failure does.</li>
@@ -257,6 +272,19 @@ let page  = raceOk([{ fetchFrom(primary) }, { fetchFrom(mirror) }])   // first O
 </details>
 <h2 id="113-structured-concurrency">11.3 Structured concurrency</h2>
 <p>A task never outlives the block that started it. When the block ends, its tasks have ended too: nothing is left running behind.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun work() {
+    async {
+        sleep(20ms)
+        print("the task ends")
+    }
+}                                     // waits here for its task
+
+fun main() {
+    work()
+    print("after work()")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+the task ends
+after work()</div></div>
 <details class="deep"><summary>Read more</summary>
 <p>A task belongs to the call that started it, and lives inside the block that holds it.</p>
 <p>No task outlives the block, so concurrency stays visible in the code's shape, as Java's <code>StructuredTaskScope</code> (JDK 28) and Python's <code>TaskGroup</code> make it, but with no scope object to open and no rule checked only at run time.</p>
@@ -298,13 +326,26 @@ let page  = raceOk([{ fetchFrom(primary) }, { fetchFrom(mirror) }])   // first O
 </details>
 <h3 id="loops">Loops</h3>
 <p><code>await</code> in a loop does one thing after the other:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun load(page: Int): String {
+    sleep(10ms)
+    return "page $page"
+}
+
+fun main() {
+    for n in 1..3 { print(load(n)) }                   // one after the other
+    print([4, 5, 6].parMap(limit = 3) { load(it) })     // all at once
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+page 1
+page 2
+page 3
+[page 4, page 5, page 6]</div></div>
+<p>To run the turns at once, use <code>parMap</code> with a limit on how many run together.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">for url in urls {
     let page = await async { fetch(url) }     // one at a time: same as `fetch(url)`
     save(page)
 }
 report()                                      // runs once every iteration has finished</code></pre></div>
-<p>To run the turns at once, use <code>parMap</code> with a limit on how many run together.</p>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>await</code> inside a loop is sequential, and so is a plain blocking call: neither colours the function, both park only the fiber (<a href="#111-fibers">11.1</a>). Code after the loop runs once every iteration has finished.</li>
 <li>A task started as a statement of a loop's body is awaited at the end of that turn, because the body is its block. The loop stays sequential, and the compiler warns of it and points to <code>parEach</code> and <code>parMap</code>.</li>
@@ -414,7 +455,16 @@ urls.parEach(limit = 8) { warm(it) }              // for the effect only</code><
 <p>Not yet: a failure of a task kept only in a collection is raised at the owner's next cancellation point rather than at the collection's end (<a href="25-semantics.html">25.10</a>).</p>
 </details>
 <h2 id="114-cancellation-and-timeouts">11.4 Cancellation and timeouts</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the timeout stopped the operation</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun slow(): String {
+    sleep(5s)
+    return "the answer"
+}
+
+fun main() {
+    let answer = timeout(50ms) { slow() } ?? "too late"
+    print(answer)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+too late</div></div>
 <ul>
 <li><code>timeout(2s) { ... }</code> stops the work after a delay, and <code>task.cancel()</code> stops one task.</li>
 <li>A task stops at its next wait, not in the middle of a computation, and its <code>use</code> blocks close.</li>
@@ -422,6 +472,7 @@ urls.parEach(limit = 8) { warm(it) }              // for the effect only</code><
 <li>A loop that never waits cannot be stopped: the compiler warns, and <code>checkCancelled()</code> in it is the fix.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the timeout stopped the operation</code></pre></div>
 <ul>
 <li>Cancellation is cooperative.<details class="more"><summary>Read more</summary>
 <p>It takes effect at the next cancellation point: a park the fiber can leave (<code>sleep</code>, <code>await</code>, <code>waitUntil</code>, and the channel operations and <code>select</code>), and <code>checkCancelled()</code>.</p>
@@ -501,6 +552,27 @@ urls.parEach(limit = 8) { warm(it) }              // for the effect only</code><
 <h2 id="116-shared-class">11.6 <code>shared class</code></h2>
 <p>A <code>shared class</code> is an object that several fibers can use. Each method that touches a <code>var</code> field takes the object's lock for you.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Counter {
+    var count = 0
+
+    pub fun increment() {
+        count += 1
+    }
+
+    pub get value: Int = count
+}
+
+fun main() {
+    let counter = Counter()
+    (1..100).toList().parMap(limit = 8) { counter.increment() }
+    print(counter.value)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+100</div></div>
+<ul>
+<li>Fields that never change are read without a lock.</li>
+<li><code>counter.n += 1</code> from outside is one step, under the lock.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Counter {
     var count = 0                        // private
 
     pub fun increment() {
@@ -515,11 +587,6 @@ urls.parMap { url -&gt;
     hits.increment()
     fetch(url)
 }</code></pre></div>
-<ul>
-<li>Fields that never change are read without a lock.</li>
-<li><code>counter.n += 1</code> from outside is one step, under the lock.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li>A <code>shared class</code> may be used from any number of fibers.</li>
 <li>Its fields must be of shareable types. A field may have a type parameter's type: an instance is then shareable only when its fields are with the types it is given.<details class="more"><summary>Read more</summary>
@@ -623,6 +690,29 @@ urls.parMap { url -&gt;
 </details>
 <h2 id="117-channels">11.7 Channels</h2>
 <p>A channel passes values from one fiber to another.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let jobs = Channel&lt;Int&gt;(capacity = 2)
+
+    async {
+        for n in 1..4 { jobs.send(n) }
+        jobs.close()
+    }
+
+    for n in jobs { print("job $n") }        // ends when the channel is closed and empty
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+job 1
+job 2
+job 3
+job 4</div></div>
+<div class="table"><table>
+<tr><th>Operation</th><th>Behaviour</th></tr>
+<tr><td><code>send(x)</code></td><td>Parks while the channel is full</td></tr>
+<tr><td><code>receive()</code></td><td><code>T?</code>; parks while empty; null once closed and empty</td></tr>
+<tr><td><code>trySend(x)</code> / <code>tryReceive()</code></td><td>Never park</td></tr>
+<tr><td><code>close()</code></td><td>No more sends; pending items can still be received</td></tr>
+<tr><td><code>capacity</code></td><td>How many items it holds before <code>send</code> parks; 0 for a rendezvous</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let jobs = Channel&lt;Job&gt;(capacity = 100)
 
 async {
@@ -633,15 +723,6 @@ async {
 for job in jobs {              // ends when the channel is closed and empty
     run(job)
 }</code></pre></div>
-<div class="table"><table>
-<tr><th>Operation</th><th>Behaviour</th></tr>
-<tr><td><code>send(x)</code></td><td>Parks while the channel is full</td></tr>
-<tr><td><code>receive()</code></td><td><code>T?</code>; parks while empty; null once closed and empty</td></tr>
-<tr><td><code>trySend(x)</code> / <code>tryReceive()</code></td><td>Never park</td></tr>
-<tr><td><code>close()</code></td><td>No more sends; pending items can still be received</td></tr>
-<tr><td><code>capacity</code></td><td>How many items it holds before <code>send</code> parks; 0 for a rendezvous</td></tr>
-</table></div>
-<details class="deep"><summary>Read more</summary>
 <p>The producer is started as a statement, so the block around these lines holds it (<a href="#113-structured-concurrency">11.3</a>): it fills the channel while the loop below empties it, and is awaited where that block ends.</p>
 <p><code>Channel&lt;T&gt;(capacity = 0)</code> is a rendezvous: each <code>send</code> waits for a <code>receive</code>.</p>
 <p>Waiting on several channels at once:</p>
@@ -759,6 +840,25 @@ audio.join()</code></pre></div>
 </ul>
 <h2 id="119-context-values">11.9 Context values</h2>
 <p>A context value is seen by the code inside a <code>with</code> block and by the tasks it starts, without passing it through every call. Use it for a request id, a deadline or a transaction.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">lazy let requestId = ContextKey&lt;String&gt;()
+
+fun log(text: String) {
+    print("[${requestId.get() ?? "none"}] $text")
+}
+
+fun main() {
+    requestId.with("req-42") {
+        log("start")
+        let task = async { log("in a task") }
+        await task
+    }
+    log("outside")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[req-42] start
+[req-42] in a task
+[none] outside</div></div>
+<p>It ends with the block, so it never leaks into the next request.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">lazy let requestId = ContextKey&lt;String&gt;()      // a key has identity, so it is a `lazy let`, not a `const`
 
 requestId.with("req-42") {
@@ -766,8 +866,6 @@ requestId.with("req-42") {
 }
 
 log("request ${requestId.get() ?? "none"}")</code></pre></div>
-<p>It ends with the block, so it never leaks into the next request.</p>
-<details class="deep"><summary>Read more</summary>
 <p>A context value is visible to the code inside <code>with</code> and to every task started there. It replaces thread-local variables, and is how deadlines, request identifiers and transactions travel without being passed through every call.</p>
 <p>A context value is Dovy's answer to Java's <code>ScopedValue</code> (JEP 506), the replacement for <code>ThreadLocal</code> designed for virtual threads, and it has the same three properties:</p>
 <ul>

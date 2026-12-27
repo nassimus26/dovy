@@ -137,8 +137,8 @@
 </header>
 <details class="deep"><summary>Read more</summary>
 <p>This grammar is <strong>Locked</strong> and <strong>normative</strong> for syntax (<a href="25-semantics.html#251-normative-sources">chapter 25</a>). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.</p>
-</details>
 <p>Notation: <code>[ x ]</code> optional, <code>{ x }</code> zero or more, <code>( a | b )</code> choice, <code>"x"</code> a token. <code>Sep</code> is a line break or a comma, as the context allows.</p>
+</details>
 <h2 id="221-files">22.1 Files</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">File          = { Import } { TopDecl } ;
 Script        = [ Shebang ] { Import } { TopDecl | Statement } ;     (* only the file given to `dovy run`; 18.7 *)

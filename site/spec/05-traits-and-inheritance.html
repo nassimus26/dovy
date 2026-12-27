@@ -223,6 +223,22 @@ value Circle(radius: f64) : Shape {
 </details>
 <h2 id="53-traits-with-state">5.3 Traits with state</h2>
 <p>A trait can hold fields, like an abstract class in other languages.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Entity(pub id: Int) {
+    fun table(): String
+    fun describe() = "${table()} number $id"
+}
+
+class Customer(id: Int, pub name: String) : Entity(id) {
+    fun table() = "customer"
+}
+
+fun main() {
+    print(Customer(7, "Ada").describe())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+customer number 7</div></div>
+<p>The type passes the trait's arguments after its name. The fields become part of the type, so reading them costs nothing more. A value can implement such a trait too.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A trait may declare fields in a header, exactly like a class. This is what other languages call an abstract class.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Entity(id: Int, var version: Int = 0) {
     fun table(): String                               // required
 
@@ -242,9 +258,6 @@ class Customer(id: Int, var name: String) : Entity(id), Auditable {
 value Sku(id: Int, code: String) : Entity(id) {
     fun table() = "skus"
 }</code></pre></div>
-<p>The type passes the trait's arguments after its name. The fields become part of the type, so reading them costs nothing more. A value can implement such a trait too.</p>
-<details class="deep"><summary>Read more</summary>
-<p>A trait may declare fields in a header, exactly like a class. This is what other languages call an abstract class.</p>
 <ul>
 <li>The implementing type passes the trait's header arguments after the trait name.</li>
 <li>The trait's fields become part of the implementing type's own layout, placed first. Access is as fast as for the type's own fields.</li>
@@ -306,8 +319,13 @@ trait Walker {
 }
 
 class Duck : Swimmer, Walker {
-    override fun move() = "${super&lt;Walker&gt;.move()}, then ${super&lt;Swimmer&gt;.move()}"   // required: both supply move()
-}</code></pre></div>
+    override fun move() = super&lt;Swimmer&gt;.move() + " and " + super&lt;Walker&gt;.move()
+}
+
+fun main() {
+    print("The duck ${Duck().move()}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+The duck swims and walks</div></div>
 <p>The order in which you list the parents never matters.</p>
 <details class="deep"><summary>Read more</summary>
 <p>A type can receive an implementation of a member from several places: a superclass, the defaults of its traits, and its delegates (5.5). The rules are the same for every combination, and none of them depends on the order in which parents are listed:</p>
@@ -317,6 +335,17 @@ class Duck : Swimmer, Walker {
 <li><strong>Otherwise, two implementations are a conflict, and the type must override the member.</strong> The compiler names both sources. Inside the override, <code>super&lt;Greeter&gt;.greet()</code> calls one trait's default, <code>super.greet()</code> calls the superclass, and a delegate is called through its field.</li>
 <li><strong>Two members with the same name and different signatures</strong> cannot both be implemented, because one name means one function (<a href="03-bindings-and-functions.html#35-overloading">3.5</a>). The type implements one trait itself and offers the other through a small adapter: <code>fun asPlayer(): any Player = PlayerView(self)</code>.</li>
 </ol>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Swimmer {
+    fun move() = "swims"
+}
+
+trait Walker {
+    fun move() = "walks"
+}
+
+class Duck : Swimmer, Walker {
+    override fun move() = "${super&lt;Walker&gt;.move()}, then ${super&lt;Swimmer&gt;.move()}"   // required: both supply move()
+}</code></pre></div>
 </details>
 <h2 id="55-delegation">5.5 Delegation</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Repo {
@@ -382,6 +411,32 @@ print(car.status())             // moving at 20 km/h, radio on</code></pre></div
 <p>Not yet: forwarding a member with type parameters of its own, or with an <code>inout</code>, <code>lazy</code>, variadic or default parameter; a part whose type does not implement the trait is reported at the type's name as the member the part lacks.</p>
 </details>
 <h2 id="56-class-inheritance">5.6 Class inheritance</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">open class Account(pub var balance: Int) {
+    open fun fee(): Int = 2
+
+    pub fun withdraw(amount: Int) {
+        balance -= amount + fee()
+    }
+}
+
+class PremiumAccount(balance: Int) : Account(balance) {
+    override fun fee(): Int = 0
+}
+
+fun main() {
+    for account in [Account(100), PremiumAccount(100)] {
+        account.withdraw(10)
+        print(account.balance)
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+88
+90</div></div>
+<ul>
+<li>A class can be extended only if it is <code>open</code>, and a method replaced only if it is <code>open</code> too.</li>
+<li>A class has one superclass at most, and any number of traits.</li>
+<li>Values and enums cannot be extended.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">open class Account(id: Int, var balance: Money) {
     open fun fee(): Money = Money(0)
 
@@ -397,12 +452,6 @@ class PremiumAccount(id: Int, balance: Money, limit: Money) : Account(id, balanc
 class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
     override fun fee() = Money(1)
 }</code></pre></div>
-<ul>
-<li>A class can be extended only if it is <code>open</code>, and a method replaced only if it is <code>open</code> too.</li>
-<li>A class has one superclass at most, and any number of traits.</li>
-<li>Values and enums cannot be extended.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Single inheritance.</strong> A class has at most one superclass, and any number of traits.</li>
 <li><strong>Closed by default.</strong> A class can be extended only if it is <code>open</code>. A method or property of a class can be overridden only if it is <code>open</code>. Everything else is final, which lets the compiler call it directly and inline it.</li>

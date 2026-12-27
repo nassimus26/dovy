@@ -212,6 +212,18 @@ let size = {
 </table></div>
 <p>Details are in <a href="09-errors.html">chapter 9</a>.</p>
 <h2 id="78-ranges">7.8 Ranges</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    print((1..5).toList())           // 5 included
+    print((0..&lt;5).toList())          // 5 not included
+    print((0..&lt;20).step(5).toList())
+    print(7 in 1..10)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[1, 2, 3, 4, 5]
+[0, 1, 2, 3, 4]
+[0, 5, 10, 15]
+true</div></div>
+<p><code>1..5</code> includes 5 and <code>0..&lt;n</code> stops before <code>n</code>. Leave a side out for an open range: <code>2..</code>, <code>..&lt;0</code>. Ranges work in loops, slices and patterns.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">1..10          // 1 to 10 inclusive
 0..&lt;n          // 0 to n-1
 (0..&lt;100).step(10)
@@ -220,8 +232,6 @@ x in 1..10
 2..            // from 2, no upper bound
 ..&lt;5           // up to 4, no lower bound
 ..             // everything; used as an index</code></pre></div>
-<p><code>1..5</code> includes 5 and <code>0..&lt;n</code> stops before <code>n</code>. Leave a side out for an open range: <code>2..</code>, <code>..&lt;0</code>. Ranges work in loops, slices and patterns.</p>
-<details class="deep"><summary>Read more</summary>
 <p>A range is a value of type <code>Range&lt;T&gt;</code>. It is iterable when <code>T</code> is an integer or a <code>Char</code> and it has a lower bound. Open-ended ranges are used for slicing and in patterns, where the arms <code>..&lt;0</code>, <code>0</code> and <code>1..</code> cover every <code>Int</code>.</p>
 <p>In a pattern, each bound is a literal or the name of a <code>const</code> (<a href="08-control-flow.html#82-match">8.2</a>).</p>
 <p><code>Range&lt;T&gt;</code> is a prelude <code>value</code> with <code>lower: T?</code>, <code>upper: T?</code> and <code>inclusive: Bool</code>, a bound left out being null; it shows as written (<code>1..5</code>, <code>0..&lt;n</code>, <code>2..</code>, <code>..</code>).</p>
@@ -264,6 +274,22 @@ user?.address?.city               // safe chain</code></pre></div>
 <h2 id="712-type-tests-and-casts">7.12 Type tests and casts</h2>
 <p><code>x is T</code>, <code>x is not T</code>, <code>x as T</code>, <code>x as? T</code>; see <a href="02-types.html#216-type-tests-and-casts">chapter 2</a>. <code>is</code> also takes a pattern: <code>if result is Ok(v) { use(v) }</code>.</p>
 <h2 id="713-assignment">7.13 Assignment</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    var (a, b) = (1, 2)
+    (a, b) = (b, a)                          // swap
+    print("$a $b")
+
+    var counts: Map&lt;String, Int&gt; = [:]
+    for word in ["red", "blue", "red"] {
+        counts[word] = (counts[word] ?? 0) + 1
+    }
+    print(counts)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+2 1
+[red: 2, blue: 1]</div></div>
+<p>An assignment gives no value: <code>a = b = c</code> does not compile. To count words in a map, say what a missing word counts as: <code>counts[word] = (counts[word] ?? 0) + 1</code>.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Assignment is a statement. <code>a = b = c</code> and <code>if (x = y)</code> do not compile.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">x = 1
 x += 1                      // and -= *= /= %= **= @= &amp;= |= ^= &lt;&lt;= &gt;&gt;=
 name ??= "anonymous"
@@ -272,9 +298,6 @@ list[i] = v
 list[i] += v                // list[i] = list[i] + v, the index computed once
 point.x = 3
 points[i].x = 3             // the element is taken out, changed and stored again</code></pre></div>
-<p>An assignment gives no value: <code>a = b = c</code> does not compile. To count words in a map, say what a missing word counts as: <code>counts[word] = (counts[word] ?? 0) + 1</code>.</p>
-<details class="deep"><summary>Read more</summary>
-<p>Assignment is a statement. <code>a = b = c</code> and <code>if (x = y)</code> do not compile.</p>
 <p><code>c[i] op= v</code> reads the element with <code>get</code> and stores the result with <code>set</code>, so it works on any type that has both; on a <code>Map</code>, whose <code>get</code> gives <code>V?</code>, there is nothing to add to when the key is absent, so <code>counts[word] += 1</code> is refused with that advice: the program says what an absent key counts as, <code>counts[word] = (counts[word] ?? 0) + 1</code>, which finds the entry once (<a href="27-performance.html">27.4</a>).</p>
 <p>An index that is more than names, literals and operators is computed once, before the element is read.</p>
 <p>A field of an element that is a value (<code>points[i].x = 3</code>, <code>lines[i].to.y += 1</code>) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.</p>

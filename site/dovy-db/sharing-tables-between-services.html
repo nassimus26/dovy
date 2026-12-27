@@ -159,6 +159,7 @@ password = "${file:/run/secrets/shipping-sync}"</code></pre></div>
 @Published("customers", version = 1, to = ["billing", "shipping"])
 @Table("customers")
 value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p><strong>③ The consumer's annotation names the source and where it keeps the copy.</strong> <code>from</code> is the owner, <code>@Table</code> is the consumer's own table name, chosen freely. The fields are the columns it keeps, and <code>filter</code> the rows.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// billing
 @Table("customers")
@@ -170,6 +171,7 @@ value BillingCustomer(@Id id: Int, name: String, @Computed("lower(email)") email
 @Replicated(from = "accounts", publication = "customers", version = 1, filter = "city is not null")
 value Recipient(@Id id: Int, name: String, city: String?)</code></pre></div>
 <p>That is all. The owner never learns where billing stores its copy, and billing never sees the owner's tables: only the publication's columns.</p>
+</details>
 <h2 id="side-by-side">Side by side</h2>
 <div class="table"><table>
 <tr><th></th><th>Owner (accounts)</th><th>Consumer (billing)</th></tr>

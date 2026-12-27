@@ -137,8 +137,9 @@
 </header>
 <details class="deep"><summary>Read more</summary>
 <p>A guide that compares this model with ownership and borrowing, pattern by pattern, is in <a href="../docs/02-memory-model.html">Memory without a garbage collector</a>.</p>
-</details>
 <p>The principle is <strong>Locked</strong>: flat, inline value types, and memory managed by optimized reference counting with no tracing garbage collector and no borrow checker. This is decision F8 in <a href="design-foundations.html">design foundations</a>, where the alternatives are compared.</p>
+<p></p>
+</details>
 <h2 id="101-summary">10.1 Summary</h2>
 <div class="table"><table>
 <tr><th>Kind</th><th>Storage</th><th>Reclaimed by</th></tr>
@@ -221,6 +222,19 @@
 <li>Cycles you did not mark are found by a small collector, one per fiber, that never stops the others.</li>
 <li>Between instances of <code>shared class</code>, the compiler refuses a cycle with no <code>weak</code> link.</li>
 </ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Node(pub name: String) {
+    pub weak var parent: Node? = null
+    pub var children: List&lt;Node&gt; = []
+}
+
+fun main() {
+    let root = Node("root")
+    let leaf = Node("leaf")
+    root.children.add(leaf)
+    leaf.parent = root                 // weak: it does not keep `root` alive
+    print(leaf.parent?.name ?? "gone")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+root</div></div>
 <details class="deep"><summary>Read more</summary>
 <p>Reference counting alone leaks cycles.</p>
 <ul>
@@ -262,7 +276,7 @@
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>unsafe</code> blocks may use raw pointers (<code>Ptr&lt;T&gt;</code>), call C functions directly, and reinterpret memory.</li>
-<li>A function that requires the caller to uphold a condition is declared <code>unsafe fun</code> and can be called only inside an <code>unsafe</code> block.</li>
+<li>A function that requires the caller to uphold a condition is declared <code>unsafe fun</code> and can be called only inside an <code>unsafe</code> block. A type's <code>show()</code> cannot be one, since <code>print</code> and string templates call it from safe code.</li>
 <li><code>unsafe</code> is meant for bindings and for the lowest layer of the standard library. A lint reports it in application packages.</li>
 <li>Reads with no checks: <code>list.getUnchecked(i)</code> and <code>Simd.loadUnchecked(list, start)</code> are <code>unsafe fun</code>s that read as <code>list[i]</code> and <code>Simd.load</code> do, with no bounds check, for inner loops whose indices the code proves in range once before the loop, as <code>std/tensor</code>'s matrix-product kernels do with a <code>require</code>.<details class="more"><summary>Read more</summary>
 <p>Their offsets step with <code>wrappingAdd</code>, which is never checked either. Outside the range they read whatever memory is there.</p>

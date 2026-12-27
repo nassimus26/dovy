@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Testing · Dovy documentation</title>
-<meta name="description" content="Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.">
+<meta name="description" content="Write a test block next to the code it checks, then run dovy test. There is nothing to install.">
 <link rel="canonical" href="https://dovy.cc/docs/14-testing.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/14-testing.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Testing · Dovy documentation">
-<meta property="og:description" content="Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.">
+<meta property="og:description" content="Write a test block next to the code it checks, then run dovy test. There is nothing to install.">
 <meta property="og:url" content="https://dovy.cc/docs/14-testing.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Testing",
-  "description": "Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.",
+  "description": "Write a test block next to the code it checks, then run dovy test. There is nothing to install.",
   "url": "https://dovy.cc/docs/14-testing.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,9 +126,15 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Testing</h1>
-<p class="hero-lead">Tests are part of the language: a <code>test</code> block sits next to the code it checks, and <code>dovy test</code> finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.</p>
+<p class="hero-lead">Write a <code>test</code> block next to the code it checks, then run <code>dovy test</code>. There is nothing to install.</p>
 </header>
-<p>This guide walks through a small project with its tests, then covers assertions, the test runner, line coverage, time you control, concurrent code, services and clusters, and the habits that keep a test suite fast and trustworthy. The project and its commands below are part of the compiler's test suite: each <code>dovy</code> command prints what is shown.</p>
+<p>This guide starts with a small project, then shows how to test time, tasks, services and databases.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Tests are part of the language: a <code>test</code> block sits next to the code it checks, and <code>dovy test</code> finds, builds and runs every test in parallel.</p>
+<p>Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.</p>
+<p>This guide walks through a small project with its tests, then covers assertions, the test runner, line coverage, time you control, concurrent code, services and clusters, and the habits that keep a test suite fast and trustworthy.</p>
+<p>The project and its commands below are part of the compiler's test suite: each <code>dovy</code> command prints what is shown.</p>
+</details>
 <h2 id="tests-next-to-the-code">Tests next to the code</h2>
 <p>A project's tests live in three places, and none of them is part of a normal build:</p>
 <ul>
@@ -218,6 +224,7 @@ fun main() {
 <div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run</span>
 Ok(6)
 Err(Short(sku=pen, missing=3))</div></div>
+<details class="deep"><summary>Read more</summary>
 <p>What the tests show:</p>
 <ul>
 <li><strong><code>assert</code> takes any condition.</strong> When it fails, the report shows the expression and, for <code>==</code>, both sides.</li>
@@ -225,6 +232,7 @@ Err(Short(sku=pen, missing=3))</div></div>
 <li><strong>Table tests are loops.</strong> The cases are data, a tuple per case, and the failure report says which assertion failed with which values.</li>
 <li><strong>Concurrent tests count, they do not watch.</strong> The last test does not try to observe an interleaving; it checks the invariant that must hold under every interleaving: 100 pens, never more reserved.</li>
 </ul>
+</details>
 <h2 id="time-you-control">Time you control</h2>
 <p>Code that reads the clock or sleeps is hard to test against a real clock: the test is slow, and it fails when the machine is busy.</p>
 <p>Inside <code>TestClock().run { }</code>, <code>sleep</code>, <code>timeout</code>, <code>Instant.now()</code>, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test calls <code>clock.advance(d)</code>.</p>
@@ -269,6 +277,7 @@ test "a wrong expectation, to see the report" {
     at test "a wrong expectation, to see the report"  src/stock/holds.dovy:31
 
 test result: FAILED. 5 passed, 1 failed; 0.01 s</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p>The expectation was wrong (4 below a minimum of 5 needs 6 to reach twice the minimum), so the test goes, and the run is green:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/stock/holds.dovy</em></div><pre><code class="dovy">// A hold keeps stock aside for a customer, and lapses after 15 minutes.
 import time.{Instant}
@@ -309,7 +318,8 @@ test result: ok. 5 passed, 0 failed</div></div>
     // ... hold stock, then:
     clock.advance(16min)
 }</code></pre></div>
-<p><code>test.env</code> changes the environment the test sees: <code>set</code>, <code>remove</code> and <code>clear</code> hide the process's variables from <code>os.env</code>, configuration sources and the programs the test starts, for this test alone. <code>test.random(seed = 42)</code> makes the test's randomness repeat: <code>math.Random()</code> without a seed, <code>Uuid.v4()</code> and <code>Uuid.v7()</code> draw from one sequence started by the seed (and <code>crypto.random</code> too with <code>crypto = true</code>), so a test that fails fails the same way next time:</p>
+<p><code>test.env</code> changes the environment the test sees: <code>set</code>, <code>remove</code> and <code>clear</code> hide the process's variables from <code>os.env</code>, configuration sources and the programs the test starts, for this test alone.</p>
+<p><code>test.random(seed = 42)</code> makes the test's randomness repeat: <code>math.Random()</code> without a seed, <code>Uuid.v4()</code> and <code>Uuid.v7()</code> draw from one sequence started by the seed (and <code>crypto.random</code> too with <code>crypto = true</code>), so a test that fails fails the same way next time:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">test "the port comes from the environment" {
     test.env.set("PORT", "9090")
     test.random(seed = 42)
@@ -324,6 +334,7 @@ test result: ok. 5 passed, 0 failed</div></div>
     assert currentRate()? == 1.1
     assert test.http.requests.count == 1
 }</code></pre></div>
+</details>
 <h2 id="running-a-subset">Running a subset</h2>
 <p>A name on the command line runs the tests whose names contain it, which is how an editor runs the test under the cursor:</p>
 <div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test lapses</span>
@@ -336,6 +347,10 @@ test result: ok. 1 passed, 0 failed, 4 filtered out</div></div>
 <tr><td><code>dovy test --jobs 2</code></td><td>Runs at most two tests at once</td></tr>
 <tr><td><code>dovy test --tag slow</code> / <code>--skip-tag slow</code></td><td>Only, or all but, the tests with a tag</td></tr>
 <tr><td><code>dovy test --watch</code></td><td>The tests again at every change, until stopped</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy test --changed</code></td><td>Only the tests affected by uncommitted changes</td></tr>
 <tr><td><code>dovy test --doc</code></td><td>Only the examples in documentation comments</td></tr>
 <tr><td><code>dovy test --release</code></td><td>Runs the tests against the optimized build</td></tr>
@@ -363,11 +378,13 @@ test "rebuilds the shared index" { ... }
 test "VAT on books" {
     assert false
 }</code></pre></div>
-<p>A test past its limit is asked to stop, and has failed even if it then ends well. One that never looks up, such as <code>while true { }</code>, cannot be asked: after 10 more seconds <code>dovy test</code> prints the stack of every fiber, ends the process and runs the tests that were interrupted beside it again in a new one. Both times can be set for the project:</p>
+<p>A test past its limit is asked to stop, and has failed even if it then ends well.</p>
+<p>One that never looks up, such as <code>while true { }</code>, cannot be asked: after 10 more seconds <code>dovy test</code> prints the stack of every fiber, ends the process and runs the tests that were interrupted beside it again in a new one. Both times can be set for the project:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[test]
 timeout = "30s"      # for a test with no @Timeout
 grace = "5s"         # what a test past its limit has to stop in</code></pre></div>
-<p><code>--changed</code> asks Git which files have uncommitted changes, new files included, and runs the tests of the packages that can see them: a test runs when a changed file is in its package, or in a package its package imports, directly or through others. A change to anything else in the project, such as <code>dovy.toml</code> or a data file, runs every test; Markdown files and <code>target/</code> are left out. It needs the project to be in a Git repository.</p>
+<p><code>--changed</code> asks Git which files have uncommitted changes, new files included, and runs the tests of the packages that can see them: a test runs when a changed file is in its package, or in a package its package imports, directly or through others.</p>
+<p>A change to anything else in the project, such as <code>dovy.toml</code> or a data file, runs every test; Markdown files and <code>target/</code> are left out. It needs the project to be in a Git repository.</p>
 <p><code>--watch</code> keeps the tests beside the work. It runs them, waits, and runs them again whenever a source file, <code>dovy.toml</code> or a file under <code>config/</code> or <code>migrations/</code> changes, with the options it was given:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy test --watch pricing
 
@@ -375,6 +392,7 @@ test result: ok. 12 passed, 0 failed; 0.03 s
 [tests] passed; waiting for a change
 [tests] change seen, running</code></pre></div>
 <p>Code that does not compile yet is a run that failed, with its errors, and the next change runs again. Ctrl-C ends it.</p>
+</details>
 <h2 id="snapshots">Snapshots</h2>
 <p>For a long output, such as a page, a report or generated code, compare with a file instead of writing the text in the test:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "the invoice page" {
@@ -460,9 +478,13 @@ softly {
 <p>The count is exact and the same in every build, and the check goes on with what the block gave.</p>
 </details></li>
 <li>A project gives every such comparison of its tests the same start in <code>dovy.toml</code>, under <code>[test.recursive-comparison]</code>: <code>ignore-fields</code>, <code>ignore-types</code>, <code>ignore-fields-matching</code>, <code>ignore-collection-order</code>, <code>strict-types</code>, <code>tolerance</code> and <code>time-tolerance = "1s"</code>. A check adds its own options to them.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><code>softly { }</code> reports every failed check of its block at once, and <code>@Softly</code> on a test does so for the whole test; a message starts with the expression you check, <code>[order.total] expected ...</code>, and <code>.describedAs("the invoice of $id")</code> puts a name of yours there. Your own checks can do the same with a parameter <code>@ArgumentText expression: String = ""</code>.</li>
 <li>A project adds its own checks as extensions: <code>extend Subject&lt;Invoice&gt; { pub fun isPaid(): Subject&lt;Invoice&gt; { if not actual.paid { failWith("expected $actual to be paid") }; return self } }</code>.</li>
 </ul>
+</details>
 <h2 id="turning-an-annotation-off-in-a-test">Turning an annotation off in a test</h2>
 <p>A test sometimes needs the plain function under <code>@Cached</code>, <code>@Retry</code> or a wrapping annotation of yours. <code>disabling</code> runs a block without it, and <code>replacing</code> puts another annotation in its place (<a href="../spec/13-annotations-and-comptime.html#changing-what-an-annotation-does">spec 13.6</a>):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import cache.{Cached}
@@ -535,6 +557,7 @@ bench "making lists" {
                 runs   median     mean  ± spread      p99  allocations/run  bytes/run
   100 squares    200   585 ns   597 ns     28 ns   710 ns               10       3712
   1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26120</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>dovy bench making</code> runs the benchmarks whose name contains <code>making</code>; <code>--dev</code> builds without optimizing, to check them quickly.</li>
 <li><code>consume(x)</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does.</li>
@@ -550,7 +573,9 @@ dovy bench --check              # fails when something got worse</code></pre></d
                               before    after   change
   making lists: 100 squares   585 ns   702 ns   +20.0%  slower
   making lists: 1000 squares  1.34 µs  1.33 µs   -0.7%  same</code></pre></div>
-<p>A measurement is slower when its median rose by more than 5% (<code>--regress 10</code> for another limit) and the two means are further apart than noise explains (twice their standard error). <code>--check</code> also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.</p>
+<p>A measurement is slower when its median rose by more than 5% (<code>--regress 10</code> for another limit) and the two means are further apart than noise explains (twice their standard error).</p>
+<p><code>--check</code> also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.</p>
+</details>
 <h2 id="habits-that-keep-a-suite-fast-and-trustworthy">Habits that keep a suite fast and trustworthy</h2>
 <ol>
 <li><strong>One behaviour per test, named as a sentence.</strong> "reserving more than the level fails and changes nothing" says what broke when it fails.</li>

@@ -188,6 +188,10 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td><code>state(v)</code></td><td>A value kept at this place in the tree across runs, read and written through <code>.value</code>; <code>.peek()</code> reads it without depending on it</td></tr>
 <tr><td><code>derived { ... }</code></td><td>A value computed from other state, computed again only when they change</td></tr>
 <tr><td><code>onAppear { }</code>, <code>onChange(of = x) { }</code>, <code>onDispose { }</code></td><td>Work when a component appears, when a value changes, or when it leaves</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Tool</th><th>Does</th></tr>
 <tr><td><code>task { }</code></td><td>Work tied to the component, run between frames and dropped if the component leaves first</td></tr>
 <tr><td><code>provide(value) { }</code>, <code>ambient&lt;T&gt;()</code></td><td>A value for everything inside, such as the theme, read where it is needed</td></tr>
 </table></div>
@@ -230,6 +234,7 @@ internal fun SignUpForm(accounts: Accounts, onDone: () -&gt; Unit) {
         }
     }
 }</code></pre></div>
+</details>
 <h2 id="layout-on-every-device">Layout on every device</h2>
 <p><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code> (named areas, fractions, <code>auto</code> tracks), <code>Flow</code> (wrapping), <code>Scroll</code> and <code>Split</code> lay components out, much as flexbox and CSS grid do. Lengths are in <code>dp</code>, independent of the screen's density.</p>
 <p><code>Adaptive</code> chooses a layout by the width class of the space a component is given: <code>Compact</code> (under 600 dp), <code>Medium</code> (600 to 840) or <code>Expanded</code> (840 and over). Because it reads its own space, not the screen, the same component works on a phone, in a side panel or in a split view:</p>
@@ -290,7 +295,10 @@ internal fun Mail(messages: State&lt;List&lt;Message&gt;&gt;) {
         }
     }
 }</code></pre></div>
-<p><code>LazyColumn</code>, <code>LazyRow</code> and <code>LazyGrid</code> build only the items on screen, keyed by an identity you give, so a list of a million rows scrolls as fast as one of ten; with <code>label</code>, tests and screen readers find an item that is not built yet. <code>NavigationRail</code> shows icons over their names, or beside them when <code>expanded</code>, as a sidebar.</p>
+<details class="deep"><summary>Read more</summary>
+<p><code>LazyColumn</code>, <code>LazyRow</code> and <code>LazyGrid</code> build only the items on screen, keyed by an identity you give, so a list of a million rows scrolls as fast as one of ten; with <code>label</code>, tests and screen readers find an item that is not built yet.</p>
+<p><code>NavigationRail</code> shows icons over their names, or beside them when <code>expanded</code>, as a sidebar.</p>
+</details>
 <h2 id="loading-data">Loading data</h2>
 <p>Components run on the window's fiber. Work that loads or saves data runs in a <code>task</code>, and writes state when it is done; until then the component shows that it is waiting:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>mail/src/loading.dovy</em></div><pre><code class="dovy">import ui.*

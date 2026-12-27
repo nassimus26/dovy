@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Replicating between databases · Dovy-DB documentation</title>
-<meta name="description" content="A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and ea…">
+<meta name="description" content="One service often needs data that another service owns. A replication keeps a table in its database always equal to a query over yours, with no change lost or repeated.">
 <link rel="canonical" href="https://dovy.cc/dovy-db/cross-database-replication.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/cross-database-replication.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Replicating between databases · Dovy-DB documentation">
-<meta property="og:description" content="A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and ea…">
+<meta property="og:description" content="One service often needs data that another service owns. A replication keeps a table in its database always equal to a query over yours, with no change lost or repeated.">
 <meta property="og:url" content="https://dovy.cc/dovy-db/cross-database-replication.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Replicating between databases",
-  "description": "A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and ea…",
+  "description": "One service often needs data that another service owns. A replication keeps a table in its database always equal to a query over yours, with no change lost or repeated.",
   "url": "https://dovy.cc/dovy-db/cross-database-replication.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -124,15 +124,22 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Replicating between databases</h1>
-<p class="hero-lead">A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a <strong>replication</strong> keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.</p>
+<p class="hero-lead">One service often needs data that another service owns. A <strong>replication</strong> keeps a table in its database always equal to a query over yours, with no change lost or repeated.</p>
 </header>
+<p>It works today, to another Dovy-DB database or to PostgreSQL.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service.</p>
+<p>With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy.</p>
+<p>Dovy-DB does this once, inside the database: a <strong>replication</strong> keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.</p>
+<p>This is not the <a href="replication.html">replication between nodes</a> of one database, which keeps identical copies of the same data for safety.</p>
+<p>Here the databases are separate, belong to different services, and the copy is usually not identical: it can be the whole table, a few of its columns, columns computed from others, rows that pass a filter, or a combination of several tables joined together, like a view kept in another database.</p>
+</details>
 <div class="note"><p><strong>What works today.</strong> <code>create replication</code> copies whole tables, columns, computed columns, filters, joins and groups to another Dovy-DB database or a PostgreSQL server, exactly once through crashes of either side.</p>
 <details class="more"><summary>Read more</summary>
 <p>Publications speak PostgreSQL's logical replication protocol, so <strong>PostgreSQL's own <code>CREATE SUBSCRIPTION</code></strong> and <strong>Debezium</strong> can follow a Dovy-DB publication. A replication can also feed a Dovy-Stream or Kafka topic.</p>
 <p><code>@Replicated</code> and <code>@Published</code> declare both sides on types, checked against each other at compile time. <a href="status.html">Status</a> keeps the full list.</p>
 </details>
 </div>
-<p>This is not the <a href="replication.html">replication between nodes</a> of one database, which keeps identical copies of the same data for safety. Here the databases are separate, belong to different services, and the copy is usually not identical: it can be the whole table, a few of its columns, columns computed from others, rows that pass a filter, or a combination of several tables joined together, like a view kept in another database.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create replication customers_for_billing
   to 'postgresql://sync@billing-db:5432/billing'
   into customers (key id)
@@ -157,11 +164,16 @@
 <p>Every kind is the same mechanism with a different query, so a replication can start as a plain copy and become a transformation with <code>alter replication ... as select ...</code>.</p>
 <p><strong>A whole table.</strong> <code>as select * from products</code>, with the key the table's primary key. <code>create replication r to '...' into products</code> without <code>as</code> means exactly this.</p>
 <p><strong>Some columns.</strong> <code>as select id, name, price from products</code>: the other columns never leave the source, which is also how a service shares a table without its private columns.</p>
-<p><strong>Computed columns.</strong> Any expression the SQL dialect knows: <code>price * (1 + vat) as price_with_tax</code>, <code>lower(email) as email</code>, <code>case when stock &gt; 0 then 'yes' else 'no' end as in_stock</code>, <code>first_name || ' ' || last_name as full_name</code>. Expressions are computed on the source, at the source commit the row belongs to.</p>
+<details class="deep"><summary>Read more</summary>
+<p><strong>Computed columns.</strong> Any expression the SQL dialect knows: <code>price * (1 + vat) as price_with_tax</code>, <code>lower(email) as email</code>, <code>case when stock &gt; 0 then 'yes' else 'no' end as in_stock</code>, <code>first_name || ' ' || last_name as full_name</code>.</p>
+<p>Expressions are computed on the source, at the source commit the row belongs to.</p>
 <p><strong>Some rows.</strong> <code>where country = 'FR' and not deleted</code>: a row that stops matching leaves the copy, one that starts matching comes in.</p>
-<p><strong>Combinations of tables.</strong> <code>from orders o join customers c on c.id = o.customer_id left join addresses a on a.id = c.address_id</code>: a denormalized table, such as a read model for one screen. A change of any of the joined tables reaches every row of the copy it takes part in: renaming a customer updates each of their orders in the copy.</p>
+<p><strong>Combinations of tables.</strong> <code>from orders o join customers c on c.id = o.customer_id left join addresses a on a.id = c.address_id</code>: a denormalized table, such as a read model for one screen.</p>
+<p>A change of any of the joined tables reaches every row of the copy it takes part in: renaming a customer updates each of their orders in the copy.</p>
 <p><strong>Groups.</strong> <code>select customer_id, count(*) as orders, sum(total) as spent from orders group by customer_id</code>, with the group columns as the key: a summary kept in another database, updated when any order of a group changes.</p>
-<p><strong>Dovy code.</strong> A program that embeds the replication can add a function that maps each row of the result to the row written, or drops it (<code>transform = { row -&gt; ... }</code>). It must give the same output for the same row, since it can be called again for a row after a restart.</p>
+<p><strong>Dovy code.</strong> A program that embeds the replication can add a function that maps each row of the result to the row written, or drops it (<code>transform = { row -&gt; ... }</code>).</p>
+<p>It must give the same output for the same row, since it can be called again for a row after a restart.</p>
+</details>
 <h2 id="how-it-stays-correct">How it stays correct</h2>
 <h3 id="changes-recomputed-not-shipped">Changes recomputed, not shipped</h3>
 <p>A replication does not send the source's changes to the target as they are, since one changed customer can change a hundred rows of a joined copy, and a column that is not copied changes nothing at all. For each source commit (or batch of them), it finds the <strong>keys of the result that the commit can change</strong>, computes the result's rows for those keys at that commit, and writes them to the target:</p>
@@ -171,8 +183,11 @@
 <li>The query restricted to those keys, at the commit, gives their new rows. A key the query no longer gives is deleted from the target.</li>
 <li>The rows, the deletions and the source commit token are written to the target in one transaction.</li>
 </ol>
-<p>Reading the source as it was before the commit and at the commit is a snapshot read at a past commit token; the source keeps those versions for as long as a replication needs them (see <a href="#retention-on-the-source">retention</a>). Changes to tables the query does not read are skipped at step 1, and changes to columns it does not use give rows equal to those already written, so the target writes nothing for them.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Reading the source as it was before the commit and at the commit is a snapshot read at a past commit token; the source keeps those versions for as long as a replication needs them (see <a href="#retention-on-the-source">retention</a>).</p>
+<p>Changes to tables the query does not read are skipped at step 1, and changes to columns it does not use give rows equal to those already written, so the target writes nothing for them.</p>
 <p>Because the target receives the result's rows and never increments or deltas, writing them twice gives the same table. That is what makes recovery simple: whatever was or was not done before a crash, redoing a commit is harmless.</p>
+</details>
 <h3 id="exactly-once-in-order">Exactly once, in order</h3>
 <p>The target stores, in a table of its own (<code>dovy_replication</code>), each replication's name and the source commit token it has applied, and that row is written <strong>in the same transaction</strong> as the data.</p>
 <details class="more"><summary>Read more</summary>
@@ -207,9 +222,9 @@
 </details></li>
 <li><strong>The query no longer runs</strong> (a column or table it reads was dropped or renamed): the replication stops with state <code>failed</code> and the error; its slot keeps the commits after it. <code>alter replication r as select ...</code> with a query that runs again resyncs the target and goes on from there.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <p>Changing a replication's query (<code>alter replication ... as select ...</code>) is handled the same way, at the commit that changes it: same columns, a resync; other columns, the target evolves or is created again.</p>
 <p>The target table is the replication's: when the replication creates it (<code>create_target = true</code>, the default when it does not exist), its columns are those of the query's result and its primary key the replication's key.</p>
-<details class="more"><summary>Read more</summary>
 <p>When it already exists, its columns must have the result's names and compatible types, and the key columns must be its primary key or a unique constraint, which the replication checks at creation and after each schema change.</p>
 </details>
 <h2 id="when-things-fail">When things fail</h2>
@@ -219,6 +234,10 @@
 <tr><td><strong>The program running the replication crashes</strong> (or the source's server, or the target's)</td><td>Nothing is half applied: each batch and its token commit together on the target. At restart the replication reads the target's token and goes on from the next source commit; the source's slot kept them</td><td>Nothing</td></tr>
 <tr><td><strong>The target is down or unreachable</strong> (a network partition, a restart, a full disk)</td><td>State <code>retrying</code>, with the error; tried again with exponential backoff, from 100 ms up to <code>retry_max</code> (1 minute). The source keeps the commits after the target's token in the slot, and <code>lag_ms</code> and <code>retained_bytes</code> grow</td><td>Nothing, if it comes back. Alert on <code>lag_ms</code> or <code>retained_bytes</code></td></tr>
 <tr><td><strong>The target stays down past the retention limits</strong> (<code>max_retention</code>, 7 days, or <code>max_retained_size</code>)</td><td>The source releases the slot so that it does not fill its disk; state <code>lost</code>. The target keeps its last consistent state, at its token, read-only for the replication</td><td><code>refresh replication r</code> once the target is back: a new backfill, then streaming</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>What fails</th><th>What happens</th><th>What to do</th></tr>
 <tr><td><strong>The source is down</strong></td><td>The target keeps its rows, at its token. The replication waits for the source (it runs where the source is, and a subscriber tries again with backoff)</td><td>Nothing</td></tr>
 <tr><td><strong>A partition between subscriber and source</strong></td><td>The subscriber shows <code>retrying</code> and its lag; when the link comes back it asks for the batches after its token. A batch the source sent but the subscriber did not commit is sent again and written once, since the token moves with the rows</td><td>Nothing</td></tr>
 <tr><td><strong>A row the target refuses</strong> (a constraint of the target, a value too long, a type it cannot hold) or <strong>a row the query or transform cannot compute</strong> (a division by zero, a failed conversion, a transform that fails) or <strong>a key given twice</strong></td><td>With <code>on_row_error = 'stop'</code> (the default): the whole batch is undone and the replication stops at that commit with state <code>failed</code>, naming the key, the commit and the error.<details class="more"><summary>Read more</summary><ul><li>With <code>on_row_error = 'quarantine'</code>: the batch is applied without the rows that failed, and each one is written, in the same target transaction, to the table <code>dovy_replication_rejects</code> (replication, key, source token, the row as computed when it could be, the error, when); the other keys go on.</li><li>A later change of a quarantined key tries it again, and a success removes its reject row</li></ul></details></td><td><code>stop</code>: fix the cause (the target's constraint, the query with <code>alter replication ... as</code>, the source's data), then <code>alter replication r resume</code>.<details class="more"><summary>Read more</summary><ul><li><code>quarantine</code>: read <code>dovy_replication_rejects</code>, fix, then <code>alter replication r retry rejects</code> recomputes those keys at the current commit</li></ul></details></td></tr>
@@ -242,6 +261,7 @@
 <tr><td><code>lost</code></td><td>The source released the slot (retention limits)</td><td><code>refresh</code></td></tr>
 </table></div>
 <p>Every change of state, and every row quarantined, is also an event on the source's log stream and in the program's metrics (<code>dovy_replication_state</code>, <code>dovy_replication_lag_ms</code>, <code>dovy_replication_rejects</code>), so an alert can follow it without polling the view.</p>
+</details>
 <h2 id="watching-lag">Watching lag</h2>
 <p>Every replication of a source is a row of the view <code>dovy_replications</code>:</p>
 <div class="table"><table>
@@ -252,13 +272,19 @@
 <tr><td><code>source_token</code></td><td>The source's newest commit token</td></tr>
 <tr><td><code>behind_commits</code></td><td>Source commits after <code>applied_token</code></td></tr>
 <tr><td><code>lag_ms</code></td><td>How long ago, in milliseconds, the oldest source commit not yet applied was made (0 when none is waiting)</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Column</th><th>Is</th></tr>
 <tr><td><code>rows_written</code>, <code>batches</code></td><td>Rows written to the target and target transactions, since the replication was created</td></tr>
 <tr><td><code>retained_bytes</code></td><td>The log and versions its slot holds back on the source</td></tr>
 <tr><td><code>last_error</code>, <code>last_error_at</code></td><td>The last error, kept after a retry succeeds</td></tr>
 <tr><td><code>rejects</code></td><td>Rows held in the target's <code>dovy_replication_rejects</code> (<code>on_row_error = 'quarantine'</code>)</td></tr>
 </table></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">select name, state, lag_ms, behind_commits from dovy_replications where lag_ms &gt; 5000;</code></pre></div>
-<p>The same figures come from <code>Replications.status()</code> in a program, and a replication's <code>lag_ms</code> and <code>behind_commits</code> are exported as metrics where the server exports metrics (<a href="operations.html">Operations</a>). The target's own <code>dovy_replication</code> table holds each replication's token and the source wall-clock time of that commit, so the target's side can tell how fresh its copy is without asking the source.</p>
+<p>The same figures come from <code>Replications.status()</code> in a program, and a replication's <code>lag_ms</code> and <code>behind_commits</code> are exported as metrics where the server exports metrics (<a href="operations.html">Operations</a>).</p>
+<p>The target's own <code>dovy_replication</code> table holds each replication's token and the source wall-clock time of that commit, so the target's side can tell how fresh its copy is without asking the source.</p>
+</details>
 <h2 id="sql">SQL</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create replication [if not exists] name
   to 'url' | local database_name
@@ -290,6 +316,7 @@ drop subscription name
 select * from dovy_subscriptions</code></pre></div>
 <p><code>to</code> names the target: a URL as PostgreSQL's drivers take it (<code>postgresql://user@host:port/database?sslmode=require</code>) for a Dovy-DB server or a PostgreSQL server, or <code>local name</code> for a Dovy-DB database the same program opened. Passwords are never stored in the catalog: the URL names a user, and the password comes from <code>password_from</code> (<code>env:NAME</code> or <code>file:PATH</code>, read by the program running the replication).</p>
 <p><code>drop replication</code> releases the slot and leaves the target table and its rows in place; its row in the target's <code>dovy_replication</code> is removed if the target can be reached.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Option</th><th>Default</th><th>Means</th></tr>
 <tr><td><code>create_target</code></td><td><code>true</code></td><td>Create the target table when it does not exist</td></tr>
@@ -306,7 +333,6 @@ select * from dovy_subscriptions</code></pre></div>
 <tr><td><code>password_from</code></td><td>none</td><td>Where the target's password comes from</td></tr>
 </table></div>
 <p>What the query may hold: one or more tables of the source (row or column storage), each with a primary key; inner and left joins on equalities; any expression; a filter; <code>group by</code> with <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code>; <code>distinct</code>.</p>
-<details class="more"><summary>Read more</summary>
 <p>It may not use <code>order by</code>, <code>limit</code>, <code>offset</code>, locking clauses or table functions (a vector search's result is not a set of rows a change can be traced to).</p>
 <p>The key must be columns of the result, and the query must give each key once; a query that gives a key twice stops the replication at that commit.</p>
 </details>
@@ -321,16 +347,13 @@ create or replace publication customers version 1 (key id) to billing, shipping 
   select c.id, c.name, c.email, a.city, a.country, c.active
   from customers c left join addresses a on a.id = c.address_id;</code></pre></div>
 <p><code>to</code> names the databases that may subscribe to this version: each connects as that role and must prove it (the server authenticates it by SCRAM-SHA-256; one that authenticates nobody serves only what is granted to <code>public</code>).</p>
-<details class="more"><summary>Read more</summary>
+<details class="deep"><summary>Read more</summary>
 <p><code>create or replace</code> runs at every start of the owner: it creates the version, takes a new query behind the same columns, and sets exactly the roles of <code>to</code>, revoking the others.</p>
 <p><code>grant subscribe on publication customers [version 1] to billing</code> and <code>revoke ... from billing</code> change the roles one at a time.</p>
-</details>
 <p>Its columns, their types and its key are the contract.</p>
-<details class="more"><summary>Read more</summary>
 <p>The query behind it is the owner's business: when the accounts team splits <code>customers</code> into two tables, it changes the publication's query (<code>alter publication customers version 1 as select ...</code>), and as long as the columns and types stay the same, no subscriber notices; a changed query whose columns differ is refused for that version.</p>
 <p>A change of the contract is a new version (<code>create publication customers version 2 ...</code>), published beside the old one until no subscriber uses it (<code>dovy_publications</code> shows each version's subscribers).</p>
 <p>Only the publications a role was granted are visible to it: a subscriber never reads the owner's tables. A role removed from a version is cut off before its next batch (within a second when nothing changes), and its slot is dropped.</p>
-</details>
 <p><strong>The consumer discovers and subscribes.</strong> A subscriber needs only the source's address and the publication's name. The source lists what it offers to a role:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">-- over a connection to the accounts database, as billing
 select name, version, key, columns from dovy_publications;
@@ -345,11 +368,9 @@ create subscription billing_customers
      from customers where active
   with (password_from = 'env:ACCOUNTS_SYNC_PASSWORD');</code></pre></div>
 <p>The <code>select</code> names only the publication and its columns.</p>
-<details class="more"><summary>Read more</summary>
 <p>The consumer's database asks the source to run it: the source composes the subscription's query with the publications' queries into one query over its own tables, and runs it as a replication like those above, with its slot, its recomputation by key and its guarantees.</p>
 <p>The rows travel to the subscriber over the wire protocol in batches, each with its source commit token, and the subscriber writes each batch and the token in one transaction of its own database, so the token that says how far it got is kept by the side that owns the copy.</p>
 <p>After a crash of either side, the subscriber asks for the batches after its token. <code>dovy_subscriptions</code> on the consumer's side shows each subscription's state and lag, as <code>dovy_replications</code> does on the source's.</p>
-</details>
 <p><strong>Joining publications.</strong> A subscription may list several publications of the same source and join them in its <code>select</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">create subscription billing_contracts
   from 'postgresql://billing@accounts-db:5432/accounts'
@@ -359,11 +380,13 @@ create subscription billing_customers
      from customers c join contracts k on k.customer_id = c.id
      where c.active;</code></pre></div>
 <p>Each publication is followed on its own into a hidden table of the subscriber's database (<code>dovy_sub_&lt;subscription&gt;_&lt;publication&gt;</code>), with its own slot, token and guarantees, and the join is kept by a replication inside the subscriber, from those tables to the target.</p>
-<details class="more"><summary>Read more</summary>
 <p>A change on either side reaches the target by key, as for a join in <code>create replication</code>; the <code>select</code> may read only the publications it lists, and needs a key. The hidden tables cost the space of the publications' rows; they are dropped with the subscription.</p>
+<p><strong>Changing a subscription.</strong></p>
+<p><code>create or replace subscription</code> with the same definition does nothing; with another <code>select</code> or options it replaces the subscription: a change of the <code>select</code> alone refills the target from the publication, a change of publication or target rebuilds it.</p>
+<p><code>alter subscription s as select ...</code> does the same for the <code>select</code> only. That is how a consumer's program keeps its subscription equal to its code (below).</p>
+<p><code>create replication</code> stays for what one team owns on both sides (a read model in another database of the same service, a copy into PostgreSQL for a reporting tool): it reads the source's tables directly.</p>
+<p>Publications and subscriptions are for everything that crosses between services.</p>
 </details>
-<p><strong>Changing a subscription.</strong> <code>create or replace subscription</code> with the same definition does nothing; with another <code>select</code> or options it replaces the subscription: a change of the <code>select</code> alone refills the target from the publication, a change of publication or target rebuilds it. <code>alter subscription s as select ...</code> does the same for the <code>select</code> only. That is how a consumer's program keeps its subscription equal to its code (below).</p>
-<p><code>create replication</code> stays for what one team owns on both sides (a read model in another database of the same service, a copy into PostgreSQL for a reporting tool): it reads the source's tables directly. Publications and subscriptions are for everything that crosses between services.</p>
 <h2 id="on-the-wire">On the wire</h2>
 <p>Subscriptions travel over <strong>PostgreSQL's logical replication protocol</strong>, on the PostgreSQL wire protocol Dovy-DB already serves: a connection opened with <code>replication=database</code>, <code>START_REPLICATION SLOT name LOGICAL token (proto_version '4', publication_names 'customers_v1')</code>, and the <code>pgoutput</code> messages in CopyData (<code>Begin</code>, <code>Relation</code>, <code>Insert</code>, <code>Update</code>, <code>Delete</code>, <code>Commit</code>), with the subscriber's standby status updates telling the source which token it has flushed.</p>
 <p>One protocol, already spoken by many tools, so:</p>
@@ -372,6 +395,7 @@ create subscription billing_customers
 <li><strong>Debezium's PostgreSQL connector</strong> captures a Dovy-DB publication as it captures a PostgreSQL table, and so carries it to Kafka, search indexes and data warehouses without code of ours (below).</li>
 <li><strong>A Dovy-DB subscriber</strong> uses the same protocol, with one option more, <code>dovy_query</code>, which carries its own <code>select</code> over the publication so the source sends only the rows and columns it keeps.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <p>Each publication version is seen as a relation of schema <code>public</code> named like the PostgreSQL publication, <code>customers_v1</code>, so it never takes the name of one of the owner's tables; its key is the replica identity.</p>
 <p><strong>PostgreSQL as a subscriber.</strong> The PostgreSQL side creates the table <code>customers_v1</code> with the publication's columns, and subscribes:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">-- in a PostgreSQL 16 database
@@ -380,10 +404,8 @@ create subscription customers_from_accounts
   connection 'host=accounts-db port=5432 user=billing password=... dbname=accounts'
   publication customers_v1;</code></pre></div>
 <p>PostgreSQL creates the slot on the Dovy-DB server, copies the publication's rows (its table synchronisation worker, with <code>COPY ... TO STDOUT</code> read at the slot's snapshot), then applies each batch with its own apply worker; <code>alter subscription ... disable</code> and <code>enable</code> stop and resume it from its replication origin, with no change lost.</p>
-<details class="more"><summary>Read more</summary>
 <p>To answer PostgreSQL's questions, the Dovy-DB server answers the catalog queries a subscriber sends on its replication connection (<code>pg_publication</code>, <code>pg_get_publication_tables</code>, <code>pg_class</code>, <code>pg_attribute</code>, the row filter and column list) from the publications the role may read.</p>
 <p><code>dovydb_stress pgsub --pg-port 5432</code> runs thousands of random inserts, updates and deletes on a publication with a filter and a computed column while a real PostgreSQL subscribes, and checks that PostgreSQL's copy ends equal to the publication.</p>
-</details>
 <p><strong>Debezium.</strong> Debezium's PostgreSQL connector (3.7, <code>plugin.name = pgoutput</code>) connects to the Dovy-DB server as the subscribing role, with the publication it may read and a slot of its own:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>properties</em></div><pre><code class="conf">connector.class=io.debezium.connector.postgresql.PostgresConnector
 database.hostname=accounts-db
@@ -403,12 +425,11 @@ table.include.list=public.customers_v1</code></pre></div>
 <li>It reads the publication's rows at that snapshot.</li>
 <li>It streams each change as a create, update or delete event (with a tombstone after each delete), and confirms its offset so the slot moves on. Restarted, it goes on from that offset.</li>
 </ol>
-<p>The server answers the catalog questions the connector asks from the publications the role may read; no other table is shown. As with PostgreSQL, a connector stopped before it finished its snapshot takes a new one, so a consumer keeping a copy should start over from the new snapshot (<code>"snapshot": "first"</code>).</p>
+<p>The server answers the catalog questions the connector asks from the publications the role may read; no other table is shown.</p>
+<p>As with PostgreSQL, a connector stopped before it finished its snapshot takes a new one, so a consumer keeping a copy should start over from the new snapshot (<code>"snapshot": "first"</code>).</p>
 <p>How Dovy-DB's model maps onto it: a publication version is a PostgreSQL publication named <code>&lt;name&gt;_v&lt;version&gt;</code>, its key the replica identity; a commit token is the LSN (the token itself, as a 64-bit position, so it only grows); a batch is one <code>Begin</code> ...</p>
-<details class="more"><summary>Read more</summary>
 <p><code>Commit</code>, holding the rows the recomputation found, sent as <code>Insert</code> for a new key, <code>Update</code> for a changed row and <code>Delete</code> for a key that left; a slot is a PostgreSQL logical replication slot (<code>pg_create_logical_replication_slot</code>, <code>pg_replication_slots</code> list them).</p>
 <p>A Dovy-DB source sends results, so a subscriber never sees a source table's own rows, only the publication's.</p>
-</details>
 <p>For one source and many consumers, or consumers that want to replay from the start, the target can be <strong>a Dovy-Stream topic</strong> or any Kafka topic: <code>to 'dovy-stream://broker:9092' into topic customers_v1 as select ...</code> (or <code>kafka://</code>).</p>
 <ul>
 <li>Each key of the result is one record: the key's columns as JSON for the key, the row as a JSON object for the value, and a tombstone when a key leaves the result.</li>
@@ -420,13 +441,16 @@ table.include.list=public.customers_v1</code></pre></div>
 import dovydb_replicate_stream.{streamTargets}
 
 let running = Replications.start(db, kinds = streamTargets())?</code></pre></div>
+</details>
 <h2 id="declared-in-dovy-replicated-and-published">Declared in Dovy: <code>@Replicated</code> and <code>@Published</code></h2>
 <p>Both sides can declare their part in their own code instead of in SQL, on the types they read and write, and the compiler checks one against the other.</p>
 <p>The <strong>owner</strong> declares each publication version on the type that describes it: its fields are the publication's columns, <code>@Id</code> its key, and its rows those of <code>query</code>, or of the type's <code>@Table</code> when there is no query (then checked against the owner's migrations, when it has some):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Published("customers", version = 1, to = ["billing", "shipping"])
 @Table("accounts")
 value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)</code></pre></div>
-<p>A publication can be any query, not only a table: joins, filters, computed columns and totals, kept in sync as a live view in each subscriber's database. A long query is written over several lines with a <code>"""</code> string (dedented as anywhere else), or held in a constant of the package, <code>+</code> of constants included:</p>
+<details class="deep"><summary>Read more</summary>
+<p>A publication can be any query, not only a table: joins, filters, computed columns and totals, kept in sync as a live view in each subscriber's database.</p>
+<p>A long query is written over several lines with a <code>"""</code> string (dedented as anywhere else), or held in a constant of the package, <code>+</code> of constants included:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Published("customer_totals", version = 1, to = ["billing"], query = """
     select c.id, c.name, sum(o.total) as spent
     from customers c join orders o on o.customer_id = c.id
@@ -435,12 +459,10 @@ value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active
     """)
 value CustomerTotalsV1(@Id id: Int, name: String, spent: Int)</code></pre></div>
 <p><code>to</code> names the databases that may copy it; each is listed in the owner's configuration, <code>[subscribers.billing]</code> with the password it authenticates with, and the build fails on a name that is not (<a href="sharing-tables-between-services.html">Sharing a table between services</a> walks through the three steps).</p>
-<p>The owner ships these types as a package of its own, its <strong>contracts</strong> (<code>accounts-contracts</code>), versioned like any package. A consumer depends on a version of it, as a typed API client depends on an API's description: the compiler needs the publication's contract, never the source's schema.</p>
-<p>When the owner ships no such package, the consumer pulls one from a running source…</p>
-<details class="more"><summary>Read more</summary>
-<p>…<code>dovy db contracts pull accounts --url postgresql://billing@accounts-db:5432/accounts --password-env ACCOUNTS_SYNC_PASSWORD</code> asks the source which publications the role may subscribe to (<code>dovy_publications</code>, over the PostgreSQL protocol) and writes <code>contracts/accounts</code>, a package <code>accounts_contracts</code> with one <code>@Published</code> type per publication version (<code>CustomersV1</code>, <code>CustomersV2</code>...), its columns and key as the source states them.</p>
+<p>The owner ships these types as a package of its own, its <strong>contracts</strong> (<code>accounts-contracts</code>), versioned like any package.</p>
+<p>A consumer depends on a version of it, as a typed API client depends on an API's description: the compiler needs the publication's contract, never the source's schema.</p>
+<p>When the owner ships no such package, the consumer pulls one from a running source: <code>dovy db contracts pull accounts --url postgresql://billing@accounts-db:5432/accounts --password-env ACCOUNTS_SYNC_PASSWORD</code> asks the source which publications the role may subscribe to (<code>dovy_publications</code>, over the PostgreSQL protocol) and writes <code>contracts/accounts</code>, a package <code>accounts_contracts</code> with one <code>@Published</code> type per publication version (<code>CustomersV1</code>, <code>CustomersV2</code>...), its columns and key as the source states them.</p>
 <p>Pull again to update it; <code>dovy db contracts check accounts</code> fails when the source no longer offers a version the package holds, which suits a CI step.</p>
-</details>
 <p>The <strong>consumer</strong> declares its copy on the row type it reads: its fields are the columns kept, <code>@Id</code> is the key, and a field computed from the publication's columns says how with <code>@Computed</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import accounts_contracts.{CustomerV1}
 
@@ -477,6 +499,7 @@ trait BillingCustomers : sql.Repository&lt;BillingCustomer, Int&gt; {
     Ok(_) -&gt; {}
     Err(e) -&gt; printError("customers copy: ${e.message}")
 }</code></pre></div>
+</details>
 <h2 id="two-examples-end-to-end">Two examples, end to end</h2>
 <h3 id="a-simple-table-products-for-the-shop">A simple table: products for the shop</h3>
 <p>The catalogue service owns <code>products</code>. The shop service shows them and must never write them.</p>
@@ -493,6 +516,7 @@ create or replace publication products version 1 (key id) to shop as
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Published("products", version = 1, to = ["shop"])
 @Table("products")
 value ProductV1(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p>In the <strong>shop</strong> service, the consumer depends on the catalogue's contracts package (where <code>ProductV1</code> is), then subscribes, keeping every column:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">-- shop database (consumer)
 create subscription products_from_catalogue
@@ -510,7 +534,6 @@ trait Products : sql.Repository&lt;Product, Int&gt; {
     fun findBySku(sku: String): Result&lt;Product?&gt;
 }</code></pre></div>
 <p>What happens: the subscription backfills <code>products</code> in the shop database, then each commit of the catalogue that changes a product reaches it, in order, once.</p>
-<details class="more"><summary>Read more</summary>
 <p><code>update products set stock = 0 where id = 7</code> on the catalogue becomes one <code>Update</code> of row 7 in the shop; a change of <code>supplier_cost_cents</code> sends nothing, since no published column changed.</p>
 <p>A repository of <code>Product</code> that extends <code>sql.Crud</code> does not compile: those rows belong to the subscription.</p>
 </details>
@@ -546,6 +569,7 @@ create subscription to_ship
      from shippable_orders
      where status = 'paid' and country is not null
   with (password_from = 'env:ORDERS_SYNC_PASSWORD', on_row_error = 'quarantine');</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p>or, in the shipping service's Dovy code:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Table("parcels")
 @Replicated(
@@ -575,6 +599,7 @@ value Parcel(
 <tr><td>An order with a 300-character street meets a <code>varchar(200)</code> column in <code>parcels</code></td><td>With <code>quarantine</code>, that order goes to <code>dovy_replication_rejects</code> with the error, and every other order goes on</td></tr>
 </table></div>
 <p>The compiler checks, in the shipping service, that <code>shippable_orders</code> version 1 has <code>first_name</code>, <code>weight_grams</code> and every other column named, that <code>weight_grams / 1000.0</code> fits an <code>f64</code> and <code>items</code> an <code>Int</code>, that <code>phone</code> may be null (so the field is <code>String?</code>), and that <code>order_id</code> is the publication's key.</p>
+</details>
 <h2 id="in-a-program">In a program</h2>
 <p>A program that embeds Dovy-DB runs the replications of its databases with <code>Replications</code>, which reads their definitions from the catalog, runs each on a fiber of its own and keeps going until it is closed:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.*

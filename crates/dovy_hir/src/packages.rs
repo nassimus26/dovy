@@ -187,6 +187,11 @@ impl Packages {
         self.file_scope.get(file).and_then(|s| self.scopes.get(*s)).is_some_and(|s| s.migrated)
     }
 
+    /// The full name of the package of `file`: `std.golang`.
+    pub fn name_of(&self, file: usize) -> &str {
+        self.names.get(self.pkg_of(file)).map_or("", |n| n)
+    }
+
     pub fn pkg_of(&self, file: usize) -> usize {
         self.file_pkg[file]
     }

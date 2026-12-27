@@ -163,16 +163,37 @@ if score &gt; 90 { label = "A" } else { label = "B" }</code></pre></div>
 </details>
 <h2 id="32-constants-and-top-level-bindings">3.2 Constants and top-level bindings</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const MAX_RETRIES = 3
-const DEFAULT_TIMEOUT = 30s
 const PRIMES = [2, 3, 5, 7, 11]
 
-lazy let config = loadConfig()   // top-level: computed once, on first use</code></pre></div>
+lazy let greeting = makeGreeting()
+
+fun makeGreeting(): String {
+    print("computed once")
+    return "hello"
+}
+
+fun main() {
+    print(MAX_RETRIES)
+    print(PRIMES.sum())
+    print(greeting)
+    print(greeting)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+3
+28
+computed once
+hello
+hello</div></div>
 <ul>
 <li><code>const</code> is computed when the program is compiled.</li>
 <li><code>lazy let</code> is computed once, the first time it is used, safely from any fiber.</li>
 <li>There is no global <code>var</code>. Put state that changes in a <code>shared class</code> or an <code>Atomic</code>.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const MAX_RETRIES = 3
+const DEFAULT_TIMEOUT = 30s
+const PRIMES = [2, 3, 5, 7, 11]
+
+lazy let config = loadConfig()   // top-level: computed once, on first use</code></pre></div>
 <ul>
 <li><code>const</code> is evaluated by the compiler. Its initializer may call any function that can run at compile time (<a href="13-annotations-and-comptime.html">chapter 13</a>).</li>
 <li>A top-level binding computed at run time is written <code>lazy let</code>. It is initialized on first use, exactly once, safely from any fiber. Its type must be shareable between fibers: a value type or a <code>shared class</code>. A plain top-level <code>let</code> is an error whose fix-it offers <code>const</code> or <code>lazy let</code>.</li>
@@ -275,6 +296,18 @@ sum(...list)            // spread a list</code></pre></div>
 <p>Status: implemented.</p>
 </details>
 <h3 id="inout-parameters"><code>inout</code> parameters</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun addBonus(score: inout Int, bonus: Int) {
+    score += bonus
+}
+
+fun main() {
+    var score = 10
+    addBonus(&amp;score, 5)
+    print(score)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+15</div></div>
+<p><code>inout</code> lets a function change the caller's variable. The call shows it with <code>&amp;</code>, so you always see where a change can happen. While the function runs, nothing else can touch that variable: <code>swap(&amp;a, &amp;a)</code> is refused.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun normalize(p: inout Point) {
     let len = p.length
     p.x /= len
@@ -283,8 +316,6 @@ sum(...list)            // spread a list</code></pre></div>
 
 var v = Point(3, 4)
 normalize(&amp;v)</code></pre></div>
-<p><code>inout</code> lets a function change the caller's variable. The call shows it with <code>&amp;</code>, so you always see where a change can happen. While the function runs, nothing else can touch that variable: <code>swap(&amp;a, &amp;a)</code> is refused.</p>
-<details class="deep"><summary>Read more</summary>
 <p>An <code>inout</code> parameter lets a function mutate the caller's value. The call site marks it with <code>&amp;</code>, so mutation is always visible where it happens.</p>
 <p>The argument must be a <code>var</code>, a <code>var</code> field reached through one, an element of a collection held in one, or a <code>var</code> field of a class.</p>
 <p><strong>Exclusive access.</strong> For the whole duration of the call, the <code>inout</code> argument is reachable only through the parameter. Nothing else may read or write the same storage until the call returns:</p>
@@ -304,13 +335,28 @@ normalize(&amp;v)</code></pre></div>
 <p>This is what lets the compiler pass an <code>inout</code> argument as a plain pointer, keep it in a register and reorder its loads and stores, and it is why an <code>inout</code> parameter can never observe a change it did not make.</p>
 </details>
 <h3 id="lazy-parameters">Lazy parameters</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun debug(on: Bool, message: lazy String) {
+    if on then print(message)
+}
+
+fun slow(): String {
+    print("building the message")
+    return "details"
+}
+
+fun main() {
+    debug(false, slow())      // slow() never runs
+    debug(true, slow())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+building the message
+details</div></div>
+<p>A <code>lazy</code> argument is computed only if the function reads it, and at most once. Logging and <code>require</code> use it to avoid building a message nobody reads.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun debug(message: lazy String) {
     if level &lt;= Debug then write(message)
 }
 
 debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug logging is on</code></pre></div>
-<p>A <code>lazy</code> argument is computed only if the function reads it, and at most once. Logging and <code>require</code> use it to avoid building a message nobody reads.</p>
-<details class="deep"><summary>Read more</summary>
 <p>A <code>lazy</code> parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call.</p>
 <p>This is how <code>require</code>, <code>assert</code> messages, <code>??</code>-like helpers and the logging functions avoid work that is not needed. A <code>lazy</code> parameter cannot be <code>inout</code> or variadic.</p>
 <p>This is the one place where a call does not show how an argument is treated, while <code>inout</code> shows itself with <code>&amp;</code>. The difference is deliberate. An <code>inout</code> argument lets the callee change the caller's variable, so the caller must see it.</p>
@@ -332,18 +378,32 @@ let page = retry(3) { fetch(url) }</code></pre></div>
 <p>Two functions in the same scope cannot share a name (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q13">Q13</a>). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.</p>
 <p>The same method name on different types, and the same extension function name on different receiver types, are not overloads and are allowed.</p>
 <h2 id="36-lambdas">3.6 Lambdas</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let double = { x: Int -&gt; x * 2 }
-let add: (Int, Int) -&gt; Int = { a, b -&gt; a + b }
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let double = { x: Int -&gt; x * 2 }
+    let add: (Int, Int) -&gt; Int = { a, b -&gt; a + b }
+    print(double(21))
+    print(add(1, 2))
 
-users.filter { it.active }                       // `it` is the single implicit parameter
-users.sortedBy { u -&gt; u.name }
-orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
+    let numbers = [5, 2, 8, 1]
+    print(numbers.filter { it &gt; 2 })
+    print(numbers.fold(0) { total, n -&gt; total + n })
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+42
+3
+[5, 8]
+16</div></div>
 <ul>
 <li><code>{ x -&gt; x + 1 }</code> is a lambda. With one parameter, you may leave it out and use <code>it</code>.</li>
 <li>A parameter can be taken apart: <code>map.forEach { (key, value) -&gt; ... }</code>.</li>
 <li><code>{ -&gt; ... }</code> is a lambda without parameters.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let double = { x: Int -&gt; x * 2 }
+let add: (Int, Int) -&gt; Int = { a, b -&gt; a + b }
+
+users.filter { it.active }                       // `it` is the single implicit parameter
+users.sortedBy { u -&gt; u.name }
+orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
 <ul>
 <li>A lambda is <code>{ parameters -&gt; body }</code>. Parameter types are inferred when the expected type is known.</li>
 <li>A lambda with one parameter may omit it and use <code>it</code>.</li>
@@ -361,6 +421,21 @@ orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
 <h2 id="37-closures">3.7 Closures</h2>
 <p>A lambda or a local function can use the variables around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun report(prices: List&lt;Int&gt;, tax: Int) {
+    fun withTax(p: Int): Int = p + p * tax / 100      // sees `tax`
+
+    print("first: ${withTax(prices[0])}")
+    print(prices.map(withTax))
+}
+
+fun main() {
+    report([100, 250], tax = 20)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+first: 120
+[120, 300]</div></div>
+<p>A local function is declared with <code>fun</code> inside another one. If it must call itself, declare it at the top level of the file.</p>
+<details class="deep"><summary>Read more</summary>
+<p>A lambda or local function may use bindings from the enclosing scope.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun report(prices: List&lt;Int&gt;, tax: Int) {
     fun withTax(p: Int): Int = p + p * tax / 100
     fun line(label: String, p: Int) {
         print("$label: ${withTax(p)}")
@@ -368,9 +443,6 @@ orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
     line("first", prices[0])
     print(prices.map(withTax))
 }</code></pre></div>
-<p>A local function is declared with <code>fun</code> inside another one. If it must call itself, declare it at the top level of the file.</p>
-<details class="deep"><summary>Read more</summary>
-<p>A lambda or local function may use bindings from the enclosing scope.</p>
 <ul>
 <li>A local function is declared with <code>fun</code> inside a body.<details class="more"><summary>Read more</summary>
 <p>It is a <code>let</code> of a lambda with the written parameter and return types: it is in scope from the next statement to the end of the block, it captures like a lambda, and its name alone is its function value.</p>
@@ -389,11 +461,20 @@ orders.fold(0) { total, o -&gt; total + o.price }</code></pre></div>
 <h2 id="38-extension-functions">3.8 Extension functions</h2>
 <p>An extension adds a method to a type you did not write.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun String.shout() = upper() + "!"
+fun Int.isEven() = self % 2 == 0
+
+fun main() {
+    print("hello".shout())
+    print(10.isEven())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+HELLO!
+true</div></div>
+<p>Inside, <code>self</code> is the value it is called on. It sees only the public members of the type, and it never replaces a method the type already has.</p>
+<details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun String.shout() = upper() + "!"
 fun List&lt;T&gt;.second&lt;T&gt;(): T? = self?[1]
 
 "hello".shout()</code></pre></div>
-<p>Inside, <code>self</code> is the value it is called on. It sees only the public members of the type, and it never replaces a method the type already has.</p>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li>Type parameters follow the function's name, as on every generic function, and may be used in the receiver type before it: <code>fun List&lt;T&gt;.second&lt;T&gt;()</code>.</li>
 <li>An extension function adds a method to an existing type without modifying it. Inside, <code>self</code> is the receiver and its visible members are in scope.</li>

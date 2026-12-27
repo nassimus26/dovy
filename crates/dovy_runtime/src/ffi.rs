@@ -27,8 +27,58 @@ const FFI_STACK: usize = 8 * 1024 * 1024;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_ffi_call(thunk: extern "C" fn(*mut u8), data: *mut u8) {
     if crate::record::on() {
-        crate::record::outside(b"a foreign call (recorded from stage 4, when declared to write no Dovy memory)");
+        crate::record::outside(
+            b"a foreign call (recorded when it is declared `@Foreign(writes = false)`: \
+              it writes no Dovy memory and calls nothing back)",
+        );
     }
+    // SAFETY: guaranteed by the caller.
+    unsafe { call(thunk, data) };
+}
+
+/// The same for a C function declared `writes = false`, in a program built
+/// for a recorded run (33.4): its result is an input, and a replay does not
+/// call it. `shape` has three bits for each of the `count` slots of
+/// arguments and for the result's slot after them: 0 for one left out (an
+/// address, which is another in a replay), else 1 more than the logarithm
+/// of its size.
+///
+/// # Safety
+/// As `dovy_rt_ffi_call`, and `shape` describes the slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_ffi_recorded(thunk: extern "C" fn(*mut u8), data: *mut u8, shape: i64, count: i64) {
+    let slot = |i: usize| -> &mut [u8] {
+        let size = match (shape >> (3 * i)) & 7 {
+            0 => 0,
+            n => 1 << (n - 1),
+        };
+        // SAFETY: a slot has 8 bytes, and `size` of them hold its value.
+        unsafe { core::slice::from_raw_parts_mut(data.add(8 * i), size) }
+    };
+    let count = count as usize;
+    if crate::record::on() {
+        let digest = crate::record::foreign_digest(shape, &mut (0..count).map(|i| &*slot(i)));
+        if let Some(result) = crate::record::foreign_replayed(digest) {
+            let into = slot(count);
+            if result.len() == into.len() {
+                into.copy_from_slice(result);
+            }
+            return;
+        }
+        // SAFETY: guaranteed by the caller.
+        unsafe { call(thunk, data) };
+        crate::record::foreign_recorded(digest, slot(count));
+        return;
+    }
+    // SAFETY: as above.
+    unsafe { call(thunk, data) };
+}
+
+/// Run `thunk(data)` on the carrier's stack for C calls.
+///
+/// # Safety
+/// As `dovy_rt_ffi_call`.
+unsafe fn call(thunk: extern "C" fn(*mut u8), data: *mut u8) {
     match fiber::ffi_enter(FFI_STACK) {
         // SAFETY: `top` is the top of a stack no one else uses now.
         Some(top) => unsafe { arch::call_on_stack(thunk, data, top) },

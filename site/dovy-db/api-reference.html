@@ -135,6 +135,10 @@
 <tr><td><code>db.transact(isolation, attempts = 50) { t -&gt; ... }</code></td><td>Runs a body in a transaction and runs it again on a conflict (<code>40001</code>) or a deadlock (<code>40P01</code>)</td></tr>
 <tr><td><code>Isolation.Serializable</code>, <code>RepeatableRead</code>, <code>ReadCommitted</code></td><td>The three isolation levels</td></tr>
 <tr><td><code>t.get(key)</code>, <code>t.scan(low, high)</code>, <code>t.put(key, value)</code>, <code>t.delete(key)</code></td><td>Reads and writes of the ordered key space, as <code>Bytes</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
 <tr><td><code>t.lockRow(table, key, mode)</code>, <code>t.lockTable(table, mode)</code>, <code>t.lockAdvisory(key, shared)</code></td><td>PostgreSQL's row, table and advisory locks; each takes <code>wait</code> (<code>LockWait.Block</code>, <code>NoWait</code>, <code>SkipLocked</code>) and a <code>limit</code></td></tr>
 <tr><td><code>t.savepoint()</code>, <code>t.rollbackTo(mark)</code></td><td>Savepoints</td></tr>
 <tr><td><code>t.commit()</code>, <code>t.rollback()</code></td><td>Ends the transaction; <code>commit</code> returns the commit token</td></tr>
@@ -151,6 +155,7 @@
 <tr><td><code>Counters</code>, <code>Store.counters</code></td><td>Counters that many clients raise at once (<a href="queues-expiry-counters.html#counters">guide</a>)</td></tr>
 <tr><td><code>DbError(kind, detail, code)</code></td><td>Every error, with its PostgreSQL SQLSTATE in <code>code</code></td></tr>
 </table></div>
+</details>
 <h2 id="dovydbsql-dbsql-sql">dovydb_sql (db/sql): SQL</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
@@ -190,10 +195,15 @@
 <tr><td><code>db/search</code></td><td><code>createSearchIndex(catalog, kv, name, SearchConfig)</code>, <code>searchIndex</code><details class="more"><summary>Read more</summary><ul><li><code>SearchIndex</code> with <code>put</code>, <code>putAll</code>, <code>remove</code>, <code>get</code>, <code>search</code>, <code>searchText</code>, <code>count</code>, <code>highlight</code>, <code>facets</code>, <code>stats</code>, <code>fold</code>, <code>live</code>; <code>matchAll</code>, <code>matchAny</code>, <code>phrase</code>, <code>prefix</code>, <code>fuzzy</code>, <code>parseQuery</code>; <code>addLanguage</code>; <code>TextSearch()</code> for SQL</li></ul></details></td><td><a href="full-text-search.html">Full-text search</a></td></tr>
 <tr><td><code>db/hybrid</code></td><td><code>hybridSearch</code>, <code>fused</code>; <code>Hybrid()</code> for SQL</td><td><a href="full-text-search.html#with-vectors">Full-text search</a></td></tr>
 <tr><td><code>db/geo</code></td><td>Points by distance, box, polygon and nearest; shapes in an R-tree; <code>GeoIndex.live</code>; <code>Geometry</code> with <code>parseGeometry</code>, <code>toWkt</code>, <code>toWkb</code>, <code>toGeoJson</code>, <code>relation</code>, measures, <code>transformed</code>, <code>addSystem</code>; <code>Gis()</code> for SQL</td><td><a href="geospatial.html">Geospatial data</a></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Package</th><th>Entry points</th><th>Page</th></tr>
 <tr><td><code>db/graph</code></td><td><code>createGraph</code>, <code>graph</code>; nodes, typed edges, traversals, shortest paths, <code>parsePattern</code>; <code>declareNode</code>, <code>declareEdge</code>, <code>renameLabel</code>, <code>renameEdgeType</code></td><td><a href="data-models.html">Data models</a></td></tr>
 <tr><td><code>db/timeseries</code></td><td><code>createTimeSeries</code>, <code>timeSeries</code>; buckets, downsampling, retention, <code>Rollup</code>, <code>maintain</code>, <code>TimeSeries.live</code></td><td><a href="data-models.html">Data models</a></td></tr>
 <tr><td><code>db/migrate</code></td><td><code>Embedded(db)</code> with <code>schema</code>, <code>check</code>, <code>diff</code>, <code>writeDiff</code>, <code>versions</code>, <code>command</code>; <code>Models().add&lt;T&gt;()</code>; <code>@Indexed</code>, <code>@KeySpace</code>, <code>@Vector</code>, <code>@GeoIndexed</code>, <code>@Node</code>, <code>@Edge</code>, <code>@Series</code>; <code>models(db)</code> in a code migration</td><td><a href="data-models.html#changing-a-schema">Changing a schema</a></td></tr>
 </table></div>
+</details>
 <h2 id="replication-and-clusters">Replication and clusters</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th><th>Page</th></tr>

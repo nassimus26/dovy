@@ -214,6 +214,25 @@
 </details>
 <h2 id="24-value-types-locked">2.4 Value types</h2>
 <p>A <code>value</code> is plain data: it is copied when you assign it, and changing the copy never changes the original.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(x: f64, y: f64)
+
+fun main() {
+    let p = Point(1, 2)
+    var q = p                  // a copy
+    q.x = 10
+    print("p is $p")
+    print("q is $q")
+    print(p == Point(1, 2))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+p is Point(x=1, y=2)
+q is Point(x=10, y=2)
+true</div></div>
+<ul>
+<li>It is stored in place, with no allocation: a <code>List&lt;Point&gt;</code> is one block of memory.</li>
+<li><code>==</code>, <code>hash</code>, printing and <code>copy</code> are written for you: <code>p.copy(x = 5)</code>.</li>
+<li>Its fields can change only when the variable that holds it is a <code>var</code>.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(x: f64, y: f64) {
     pub get length: f64 = sqrt(x * x + y * y)
 
@@ -228,12 +247,6 @@
 var p = Point(1, 2)
 var q = p          // copy
 q.x = 10           // p is unchanged</code></pre></div>
-<ul>
-<li>It is stored in place, with no allocation: a <code>List&lt;Point&gt;</code> is one block of memory.</li>
-<li><code>==</code>, <code>hash</code>, printing and <code>copy</code> are written for you: <code>p.copy(x = 5)</code>.</li>
-<li>Its fields can change only when the variable that holds it is a <code>var</code>.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li>A value has no identity. <code>===</code> on a value is a compile error.</li>
 <li>A value is always stored inline: in locals, in fields of other types and in arrays. <code>List&lt;Point&gt;</code> is one contiguous block. This is guaranteed, not an optimization.</li>
@@ -254,6 +267,27 @@ value Email(raw: String)</code></pre></div>
 </details>
 <h2 id="25-classes-locked">2.5 Classes</h2>
 <p>A <code>class</code> is an object with an identity. Assigning it copies the reference, so everyone sees the same object.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Account(id: Int, pub var balance: Int) {
+    pub fun deposit(amount: Int) {
+        balance += amount
+    }
+}
+
+fun main() {
+    let a = Account(1, 100)
+    let b = a                  // the same object
+    b.deposit(50)
+    print(a.balance)
+    print(a === b)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+150
+true</div></div>
+<ul>
+<li>Fields cannot change unless they are declared <code>var</code>.</li>
+<li><code>===</code> tells whether two names hold the same object. <code>==</code> needs the class to define equality.</li>
+<li>To use an object from several fibers, declare it <code>shared class</code> (<a href="11-concurrency.html">chapter 11</a>).</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Account(id: Int, var balance: Money) {
     pub fun deposit(amount: Money) {
         balance += amount
@@ -264,12 +298,6 @@ let a = Account(1, Money(100))
 let b = a          // same object
 b.deposit(Money(50))   // a sees it
 a === b            // true</code></pre></div>
-<ul>
-<li>Fields cannot change unless they are declared <code>var</code>.</li>
-<li><code>===</code> tells whether two names hold the same object. <code>==</code> needs the class to define equality.</li>
-<li>To use an object from several fibers, declare it <code>shared class</code> (<a href="11-concurrency.html">chapter 11</a>).</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
 <ul>
 <li>A class has identity and reference semantics, and lives on the heap.</li>
 <li>Fields are immutable unless declared <code>var</code>.</li>
@@ -327,11 +355,20 @@ Level.parse("Info")   // Level?</code></pre></div>
 </ul>
 </details>
 <h2 id="27-tuples">2.7 Tuples</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let pair: (Int, String) = (1, "one")
+    print(pair.1)
+
+    let (n, name) = pair
+    print("$n is $name")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+one
+1 is one</div></div>
+<p>A tuple groups two to eight values without naming a type. Read the elements with <code>t.0</code> and <code>t.1</code>, or take it apart: <code>let (a, b) = t</code>. For more than three elements, a named <code>value</code> is easier to read.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let pair: (Int, String) = (1, "one")
 let (n, name) = pair
 pair.0                // 1</code></pre></div>
-<p>A tuple groups two to eight values without naming a type. Read the elements with <code>t.0</code> and <code>t.1</code>, or take it apart: <code>let (a, b) = t</code>. For more than three elements, a named <code>value</code> is easier to read.</p>
-<details class="deep"><summary>Read more</summary>
 <p>A tuple is an anonymous value type. Tuples of more than three elements draw a lint that suggests a named <code>value</code>.</p>
 <ul>
 <li>A tuple has two to eight elements. <code>()</code> is <code>Unit</code>, and <code>(x)</code> is <code>x</code> in parentheses.</li>
@@ -347,6 +384,15 @@ pair.0                // 1</code></pre></div>
 </details>
 <h2 id="28-arrays">2.8 Arrays</h2>
 <p><code>Array&lt;T, N&gt;</code> has a fixed size, known when the program is compiled. Use it for numeric code and to talk to C. For everything else, use <code>List&lt;T&gt;</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let rgb: Array&lt;Int, 3&gt; = [255, 128, 0]
+    var sum = 0
+    for c in rgb { sum += c }
+    print("${rgb.count} colours, sum $sum")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+3 colours, sum 383</div></div>
+<details class="deep"><summary>Read more</summary>
+<p><code>Array&lt;T, N&gt;</code> is a fixed-size value type stored inline, with <code>N</code> a compile-time integer: <code>let m: Array&lt;f64, 16&gt;</code>. It is meant for numeric code and for C interop. <code>List&lt;T&gt;</code> is the general-purpose sequence.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun total&lt;N: Int&gt;(xs: Array&lt;Int, N&gt;): Int {
     var sum = 0
     for x in xs {
@@ -364,8 +410,6 @@ fun main() {
     let (r, g, b) = Pixel([255, 128, 0], 9).rgb
     print("${total(a)} ${zeros.count} $r")
 }</code></pre></div>
-<details class="deep"><summary>Read more</summary>
-<p><code>Array&lt;T, N&gt;</code> is a fixed-size value type stored inline, with <code>N</code> a compile-time integer: <code>let m: Array&lt;f64, 16&gt;</code>. It is meant for numeric code and for C interop. <code>List&lt;T&gt;</code> is the general-purpose sequence.</p>
 <ul>
 <li>A list literal makes an array where one is expected, and must have exactly <code>N</code> elements. <code>Array.filled(x)</code> makes one of any length; an array has no other constructor, so an element is never left unset.</li>
 <li><code>a[i]</code> reads and <code>a[i] = x</code> sets an element, failing when <code>i</code> is out of range, as for a list. <code>for x in a</code> goes over a copy taken when the loop starts. A tuple pattern <code>(r, g, b)</code> takes an array apart, in <code>let</code> and in <code>match</code>.</li>
@@ -382,9 +426,19 @@ fun main() {
 <h2 id="29-nullable-types-locked">2.9 Nullable types</h2>
 <p>A <code>T</code> is never null. Write <code>T?</code> when a value may be absent.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun greet(name: String?) {
-    if name == null then return
-    print("Hello $name, ${name.charCount()} chars")     // name is String here
-}</code></pre></div>
+    if name == null {
+        print("Hello, whoever you are")
+        return
+    }
+    print("Hello $name, ${name.charCount()} letters")     // name is a String here
+}
+
+fun main() {
+    greet("Ada")
+    greet(null)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Hello Ada, 3 letters
+Hello, whoever you are</div></div>
 <ul>
 <li>After <code>if x != null</code>, the compiler knows <code>x</code> is present. There is no <code>!!</code>.</li>
 <li>This works on a <code>let</code> and on a parameter. Copy a <code>var</code> or a field to a <code>let</code> first.</li>
@@ -405,6 +459,10 @@ fun main() {
 <ul>
 <li><code>==</code> between a <code>T??</code> and <code>null</code> therefore tests the outer level only. A lint warns when <code>T??</code> is written out in a signature, since a small enum usually says it better.</li>
 </ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun greet(name: String?) {
+    if name == null then return
+    print("Hello $name, ${name.charCount()} chars")     // name is String here
+}</code></pre></div>
 </details>
 <h2 id="210-function-types">2.10 Function types</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let add: (Int, Int) -&gt; Int = { a, b -&gt; a + b }
@@ -416,10 +474,21 @@ fun retry&lt;T&gt;(times: Int, action: () -&gt; T): T { ... }</code></pre></div>
 <li><code>Never</code> is the type of an expression that does not complete: <code>return</code>, <code>break</code>, <code>continue</code>, <code>fail(...)</code>, and a <code>while true</code> loop with no <code>break</code>. It converts to every type, which is what makes <code>a ?? return</code> type-check.</li>
 </ul>
 <h2 id="212-type-aliases">2.12 Type aliases</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Handler = (Request) -&gt; Response
-type Headers = Map&lt;String, List&lt;String&gt;&gt;</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Scores = Map&lt;String, List&lt;Int&gt;&gt;
+
+fun best(scores: Scores, name: String): Int = scores[name]?.max() ?? 0
+
+fun main() {
+    let scores: Scores = ["Ada": [12, 19], "Alan": [15]]
+    print(best(scores, "Ada"))
+    print(best(scores, "Grace"))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+19
+0</div></div>
 <p>An alias is another name for the same type, and may take parameters: <code>type Pair&lt;T&gt; = (T, T)</code>. To make a distinct type, use a <code>value</code> with one field.</p>
 <details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Handler = (Request) -&gt; Response
+type Headers = Map&lt;String, List&lt;String&gt;&gt;</code></pre></div>
 <p>An alias is another name for the same type. For a distinct type, use a one-field <code>value</code>. An alias may add a condition its values satisfy, <code>type Port = Int where 1 &lt;= it and it &lt;= 65535</code> (<a href="32-facts.html#322-types-with-a-condition">32.2</a>, a design, not built yet).</p>
 <ul>
 <li>An alias may take type parameters, <code>type Pair&lt;T&gt; = (T, T)</code>, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an <code>enum</code> or a <code>class</code>).</li>
@@ -431,18 +500,30 @@ type Headers = Map&lt;String, List&lt;String&gt;&gt;</code></pre></div>
 <p>Status: implemented.</p>
 </details>
 <h2 id="213-generics">2.13 Generics</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Pair&lt;A, B&gt;(first: A, second: B)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Pair&lt;A, B&gt;(pub first: A, pub second: B)
 
-fun max&lt;T: Ord&gt;(a: T, b: T): T = if a &gt; b then a else b
+fun larger&lt;T: Ord&gt;(a: T, b: T): T = if a &gt; b then a else b
 
-fun index&lt;K, V&gt;(items: List&lt;V&gt;, key: (V) -&gt; K): Map&lt;K, V&gt;
-    where K: Hash + Eq { ... }</code></pre></div>
+fun main() {
+    print(larger(3, 8))
+    print(larger("pear", "apple"))
+    print(Pair("Ada", 36))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+8
+pear
+Pair(first=Ada, second=36)</div></div>
 <ul>
 <li>A bound such as <code>T: Ord</code> says what the type must be able to do. Join several with <code>+</code>.</li>
 <li>The type is usually found from the arguments. Write it when needed: <code>parse&lt;Int&gt;(text)</code>.</li>
 <li>Each type gets its own compiled copy, so generic code is as fast as code written by hand.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Pair&lt;A, B&gt;(first: A, second: B)
+
+fun max&lt;T: Ord&gt;(a: T, b: T): T = if a &gt; b then a else b
+
+fun index&lt;K, V&gt;(items: List&lt;V&gt;, key: (V) -&gt; K): Map&lt;K, V&gt;
+    where K: Hash + Eq { ... }</code></pre></div>
 <ul>
 <li>Type parameters may have trait bounds, joined with <code>+</code>, either inline or in a <code>where</code> clause.</li>
 <li>Type arguments are inferred at call sites. They can be given explicitly: <code>parse&lt;Int&gt;(text)</code>.<details class="more"><summary>Read more</summary>
@@ -571,12 +652,22 @@ fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concret
 </details>
 <h2 id="215-the-dyn-type-locked-as-a-feature">2.15 The <code>dyn</code> type</h2>
 <p><code>dyn</code> holds any value, and its operations are checked while the program runs.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let x: dyn = loadConfig()
-let port = x["server"]["port"] as Int       // fails at run time if it is not an Int
-if x is String then print(x.upper())        // narrowed to String</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let x: dyn = "hello"
+    if x is String then print(x.upper())      // a String here
+
+    let y: dyn = 42
+    let n = y as Int                          // fails if it is not an Int
+    print(n + 1)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+HELLO
+43</div></div>
 <p>Use it for JSON, or for code brought from Python or PHP. To go back to a typed value, use <code>is</code> or <code>as</code>. Elsewhere, prefer a real type: the compiler then finds the mistakes.</p>
 <details class="deep"><summary>Read more</summary>
 <p><code>dyn</code> holds any value and checks operations at run time.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let x: dyn = loadConfig()
+let port = x["server"]["port"] as Int       // fails at run time if it is not an Int
+if x is String then print(x.upper())        // narrowed to String</code></pre></div>
 <ul>
 <li>Any static value converts to <code>dyn</code> implicitly. Going back needs <code>is</code> or <code>as</code>.</li>
 <li>Member access, calls, indexing and operators on a <code>dyn</code> are resolved at run time and fail if the operation does not exist.</li>

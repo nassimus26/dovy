@@ -164,21 +164,21 @@
 <a class="card" href="21-implementation.html"><strong>21. Implementation architecture</strong><span>How the compiler works inside.</span></a>
 <a class="card" href="22-grammar.html"><strong>22. Grammar</strong><span>The exact syntax of the language, for those who write tools for Dovy.</span></a>
 <a class="card" href="23-targets-and-execution.html"><strong>23. Targets and execution model</strong><span>Dovy compiles to one executable for each system, with nothing else to install.</span></a>
-<a class="card" href="24-conveniences.html"><strong>24. Built-in conveniences</strong><span>Everything in this chapter is Locked.</span></a>
-<a class="card" href="25-semantics.html"><strong>25. Semantic rules and conformance</strong><span>Everything in this chapter is Locked.</span></a>
-<a class="card" href="26-evolution.html"><strong>26. Versions, evolution and governance</strong><span>Everything in this chapter is Locked.</span></a>
-<a class="card" href="27-performance.html"><strong>27. Performance goals and benchmark gates</strong><span>Everything in this chapter is Locked and normative.</span></a>
-<a class="card" href="28-collections-and-streams.html"><strong>28. Collections and streams</strong><span>Everything in this chapter is Locked.</span></a>
-<a class="card" href="29-distributed-execution.html"><strong>29. Distributed execution</strong><span>Running one program across many machines, with the fibers, channels, structured concurrency and supervision of chapter 11 working the same way across them, is Locked.</span></a>
-<a class="card" href="30-user-interfaces.html"><strong>30. User interfaces: Dovy-UI</strong><span>Dovy-UI is the ui package: one declarative toolkit that draws the same interface, pixel for pixel, on macOS, Windows, Linux, iOS, Android and the web, and adapts its layout to every screen size, from </span></a>
-<a class="card" href="31-scripting.html"><strong>31. Scripts in a running program</strong><span>A Dovy program can load Dovy source while it runs and run it without being rebuilt or restarted.</span></a>
-<a class="card" href="32-facts.html"><strong>32. Facts about values</strong><span>A fact is something the compiler knows to hold for a value at a point of the program: that a name is not null, that it is a Circle, that an index is below a count, that a port lies between 1 and 65535</span></a>
+<a class="card" href="24-conveniences.html"><strong>24. Built-in conveniences</strong><span>What you usually add a framework for comes with Dovy: checking input, reading JSON, configuration, HTTP, databases, caching and security.</span></a>
+<a class="card" href="25-semantics.html"><strong>25. Semantic rules and conformance</strong><span>The exact rules of the language, for those who write a compiler or a tool, or who need a precise answer.</span></a>
+<a class="card" href="26-evolution.html"><strong>26. Versions, evolution and governance</strong><span>How Dovy changes over time without breaking your programs.</span></a>
+<a class="card" href="27-performance.html"><strong>27. Performance goals and benchmark gates</strong><span>How Dovy makes simple code fast, how fast it must be, and how to use vectors and the GPU.</span></a>
+<a class="card" href="28-collections-and-streams.html"><strong>28. Collections and streams</strong><span>Which collection to choose, what each operation costs, and how to process data as it arrives.</span></a>
+<a class="card" href="29-distributed-execution.html"><strong>29. Distributed execution</strong><span>Run one program on many machines.</span></a>
+<a class="card" href="30-user-interfaces.html"><strong>30. User interfaces: Dovy-UI</strong><span>Dovy-UI is the package for applications with windows.</span></a>
+<a class="card" href="31-scripting.html"><strong>31. Scripts in a running program</strong><span>Your program can run Dovy files while it is running, without being rebuilt.</span></a>
+<a class="card" href="32-facts.html"><strong>32. Facts about values</strong><span>After if name != null, the compiler knows that name is not null.</span></a>
 <a class="card" href="33-costs-states-compatibility.html"><strong>33. Costs, finished objects, recorded runs and compatibility</strong><span>Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody.</span></a>
-<a class="card" href="34-effects.html"><strong>34. Effects in function types</strong><span>An effect is something a call may do besides giving its result.</span></a>
+<a class="card" href="34-effects.html"><strong>34. Effects in function types</strong><span>Three marks forbid something to a function: @NoSuspend forbids waiting, @NoAlloc forbids allocating memory, and @NoFail forbids failing.</span></a>
 </div>
 <h2 id="design">Design</h2>
 <div class="cards">
-<a class="card" href="design-foundations.html"><strong>Design foundations</strong><span>These are the decisions that shape everything else.</span></a>
+<a class="card" href="design-foundations.html"><strong>Design foundations</strong><span>The main choices behind Dovy, and the reason for each one.</span></a>
 </div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

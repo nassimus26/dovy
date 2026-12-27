@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Memory safety: what Dovy guarantees, and where it stops · Dovy documentation</title>
-<meta name="description" content="Most serious security bugs in C and C++ programs are memory bugs: a write past the end of a buffer, a pointer used after its memory was freed, two threads changing one value at once. Dovy is a memory-safe language: in code without unsafe, these bugs either do not compile or stop the computation b…">
+<meta name="description" content="Most serious security bugs in C and C++ are memory bugs. In Dovy, code without unsafe cannot have them: the bug does not compile, or the program stops before any harm.">
 <link rel="canonical" href="https://dovy.cc/docs/29-memory-safety.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/29-memory-safety.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Memory safety: what Dovy guarantees, and where it stops · Dovy documentation">
-<meta property="og:description" content="Most serious security bugs in C and C++ programs are memory bugs: a write past the end of a buffer, a pointer used after its memory was freed, two threads changing one value at once. Dovy is a memory-safe language: in code without unsafe, these bugs either do not compile or stop the computation b…">
+<meta property="og:description" content="Most serious security bugs in C and C++ are memory bugs. In Dovy, code without unsafe cannot have them: the bug does not compile, or the program stops before any harm.">
 <meta property="og:url" content="https://dovy.cc/docs/29-memory-safety.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Memory safety: what Dovy guarantees, and where it stops",
-  "description": "Most serious security bugs in C and C++ programs are memory bugs: a write past the end of a buffer, a pointer used after its memory was freed, two threads changing one value at once. Dovy is a memory-safe language: in code without unsafe, these bugs either do not compile or stop the computation b…",
+  "description": "Most serious security bugs in C and C++ are memory bugs. In Dovy, code without unsafe cannot have them: the bug does not compile, or the program stops before any harm.",
   "url": "https://dovy.cc/docs/29-memory-safety.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,10 +126,17 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Memory safety: what Dovy guarantees, and where it stops</h1>
-<p class="hero-lead">Most serious security bugs in C and C++ programs are memory bugs: a write past the end of a buffer, a pointer used after its memory was freed, two threads changing one value at once. Dovy is a memory-safe language: in code without <code>unsafe</code>, these bugs either do not compile or stop the computation before any memory is misused. It gets there without a garbage collector and without a borrow checker, and its <a href="https://dovy.cc/benchmarks.html">benchmarks</a> are run against C.</p>
+<p class="hero-lead">Most serious security bugs in C and C++ are memory bugs. In Dovy, code without <code>unsafe</code> cannot have them: the bug does not compile, or the program stops before any harm.</p>
 </header>
-<p>This page says exactly what is guaranteed, which rule of the specification and which test back each guarantee, what is outside the guarantees, how C and C++ code is kept behind a boundary, and, first, how this maps to the guidance of the U.S. government on memory-safe languages. A shorter version is on <a href="https://dovy.cc/safety.html">dovy.cc/safety.html</a>. For passwords, encryption, TLS, input validation and signed builds, see <a href="17-security.html">Security and cryptography</a>.</p>
-<p>Dovy is younger than the languages it is compared with here, and it is at 0.x. The guarantees below are the specification's, each with a test that fails when it breaks; they have not been audited by a third party, and version 0.5.0 closed holes in one of them (<a href="#the-record-so-far">below</a>).</p>
+<p>This page lists each guarantee, and says honestly where they stop. They are tested, but have not been audited by a third party.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Most serious security bugs in C and C++ programs are memory bugs: a write past the end of a buffer, a pointer used after its memory was freed, two threads changing one value at once.</p>
+<p>Dovy is a memory-safe language: in code without <code>unsafe</code>, these bugs either do not compile or stop the computation before any memory is misused. It gets there without a garbage collector and without a borrow checker, and its <a href="https://dovy.cc/benchmarks.html">benchmarks</a> are run against C.</p>
+<p>This page says exactly what is guaranteed, which rule of the specification and which test back each guarantee, what is outside the guarantees, how C and C++ code is kept behind a boundary, and, first, how this maps to the guidance of the U.S. government on memory-safe languages.</p>
+<p>A shorter version is on <a href="https://dovy.cc/safety.html">dovy.cc/safety.html</a>. For passwords, encryption, TLS, input validation and signed builds, see <a href="17-security.html">Security and cryptography</a>.</p>
+<p>Dovy is younger than the languages it is compared with here, and it is at 0.x.</p>
+<p>The guarantees below are the specification's, each with a test that fails when it breaks; they have not been audited by a third party, and version 0.5.0 closed holes in one of them (<a href="#the-record-so-far">below</a>).</p>
+</details>
 <h2 id="what-the-us-government-asks">What the U.S. government asks</h2>
 <p>Several U.S. agencies now ask software makers to move to memory-safe languages. For a team that has to answer a customer or a procurement questionnaire, this section says where Dovy stands against those documents; the rest of the page backs each answer. The documents are linked so you can read them; they recommend properties and practices and do not approve or certify any language.</p>
 <ul>
@@ -140,6 +147,9 @@
 <li><strong>The White House, February 2024.</strong> <a href="https://bidenwhitehouse.archives.gov/wp-content/uploads/2024/02/Final-ONCD-Technical-Report.pdf">Back to the Building Blocks</a> names C and C++ as languages that "lack traits associated with memory safety" and says…<details class="more"><summary>Read more</summary>
 <p>…"For new products, choosing to build in a memory safe programming language is an early architecture decision that can deliver significant security benefits." It also says that such a language "cannot eliminate every cybersecurity risk".</p>
 </details></li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>CISA and the FBI, January 2025.</strong> <a href="https://www.cisa.gov/resources-tools/resources/product-security-bad-practices">Product Security Bad Practices</a> (version 2) calls developing "new product lines for use in service of critical infrastructure" in "a memory-unsafe language (e.g., C or C++)"…<details class="more"><summary>Read more</summary>
 <p>…where a memory-safe one could be used, "dangerous", and asks makers of existing products in such languages to publish a memory safety roadmap by the end of 2025. The guidance is not binding.</p>
 </details></li>
@@ -164,6 +174,7 @@
 <li>The June 2025 document warns that a language with "only a niche market" or without a strong community "can bring significant challenges, even if that language has certain technical advantages". Dovy is a young language at 0.x, has one implementation and a small community. <a href="https://dovy.cc/roadmap.html">Where it stands</a> is public.</li>
 <li>Memory safety is one measure among others. The documents ask for it together with secure development practices; <a href="17-security.html">Security and cryptography</a> covers Dovy's side of those.</li>
 </ul>
+</details>
 <h2 id="one-example">One example</h2>
 <p>This C program compiles without a warning. It writes outside its array: what happens next depends on what was stored there.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>c</em></div><pre><code class="code">int seats[4] = {1, 2, 3, 4};
@@ -190,6 +201,10 @@ refused: index out of range
 <tr><td>Out-of-bounds read or write</td><td>An index outside a list, an array, a string or a slice is a failure. The compiler removes a check only where it proves the index in range</td><td>Run time</td><td><a href="../spec/10-memory.html#107-safety-guarantees">10.7</a>, <a href="../spec/27-performance.html">27.4</a></td><td><code>run/memory_safety</code>, <code>run/index_out_of_range</code>, <code>run/string_slice_boundary</code>, <code>run/loop_index_proven</code></td></tr>
 <tr><td>Use after free, double free, dangling reference</td><td>Cannot be written. Every reference that is stored holds a count, an object is freed when its count reaches zero, and there is no <code>free</code> to call. A <code>weak</code> reference reads <code>null</code> once its object is gone</td><td>By construction</td><td><a href="../spec/10-memory.html#1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11</a></td><td><code>run/memory_safety</code>, <code>run/destruction</code>, <code>run/dying_retain</code>, <code>run/cycles</code>, <code>run/element_kept</code></td></tr>
 <tr><td>A pointer into a collection that is then resized</td><td>Cannot be written: indexing gives a copy of a value or a counted reference, and a loop reads the list it started with</td><td>By construction</td><td><a href="../spec/10-memory.html#1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11</a></td><td><code>run/memory_safety</code>, <code>errors/inout</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Bug class</th><th>In Dovy</th><th>When</th><th>Rule</th><th>Tests</th></tr>
 <tr><td>Null dereference</td><td><code>T</code> is never null. A <code>T?</code> must be checked (<code>if x != null</code>, <code>?.</code>, <code>??</code>) before it is used</td><td>Compile time</td><td><a href="../spec/09-errors.html#92-null-operators-locked">9.2</a></td><td><code>errors/memory_safety</code>, <code>errors/nullable</code></td></tr>
 <tr><td>Uninitialized memory</td><td>A local is assigned on every path before it is read, and every field has a value before the object can be used</td><td>Compile time</td><td><a href="../spec/10-memory.html#107-safety-guarantees">10.7</a></td><td><code>errors/memory_safety</code>, <code>errors/deferred_let</code>, <code>errors/declaration_mistakes</code></td></tr>
 <tr><td>Data race</td><td>A plain object belongs to one fiber. A task may capture only what is safe to share: values, which are copied, and instances of a <code>shared class</code>, whose state is behind its lock. A <code>var</code> cannot be captured by a task</td><td>Compile time</td><td><a href="../spec/11-concurrency.html#115-what-may-cross-fibers">11.5</a>, <a href="../spec/11-concurrency.html#116-shared-class">11.6</a></td><td><code>errors/memory_safety</code>, <code>errors/shared</code>, <code>errors/shared_inferred</code>, <code>errors/shared_handed</code>, <code>errors/shared_channel</code>, <code>errors/locks</code></td></tr>
@@ -219,6 +234,7 @@ help: check it first (`if x != null`), or use `?.` or `??`
 error: `total` is read before it is assigned
 error: an `async` block can use only what is safe to share between fibers, and `account` is a `Account`
 help: make the class a `shared class`, or give the task a value with what it needs</code></pre></div>
+</details>
 <h3 id="what-a-failure-is">What a failure is</h3>
 <p>A run-time check that fails raises a <em>failure</em>: the computation stops there, cleanups run, and the failure goes up to the nearest <code>catchFailure</code>, to the task's owner, or ends the program with a trace and status 70. A web server answers 500 for that request. A failure can make a service unavailable for the caller; it cannot be used to read or write memory. A stack overflow is the one failure that always ends the whole program.</p>
 <h2 id="injection-and-bugs-beyond-memory">Injection, and bugs beyond memory</h2>
@@ -228,9 +244,14 @@ help: make the class a `shared class`, or give the task a value with what it nee
 <tr><td>SQL injection</td><td>Repositories and typed queries generate SQL with parameters, and <code>db.query(sql, params)</code> sends parameters apart from the text (<a href="12-data-and-repositories.html">data guide</a>)</td><td><code>db.query</code> takes a string: nothing stops a program from building that string out of input. Use parameters</td></tr>
 <tr><td>Command injection</td><td><code>os.run(program, args)</code> starts the program with its arguments as they are. No shell reads them, so spaces, quotes and <code>;</code> are plain characters (<a href="../spec/17-standard-library.html#1712-running-programs">17.12</a>)</td><td>A program that starts <code>sh -c</code> itself</td></tr>
 <tr><td>A route left open</td><td>With the <code>security</code> package, a route without a rule does not compile, so a new endpoint is never public by accident (<a href="../spec/24-conveniences.html#2412-security">24.12</a>)</td><td>What the rule itself allows</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Bug class</th><th>In Dovy</th><th>What is not covered</th></tr>
 <tr><td>Secrets in logs</td><td>A field marked <code>@Hidden</code> is left out of <code>print</code>, logs, error messages and validation errors</td><td>A secret copied into a plain <code>String</code></td></tr>
 <tr><td>Untrusted scripts</td><td>A script loaded into a running program gets only the capabilities its host grants: no files, network, processes or <code>unsafe</code> by default, with limits on time, memory and depth (<a href="../spec/31-scripting.html#315-the-sandbox">31.5</a>)</td><td>Scripts the host does not trust at all should run in the confined worker process, as the section says</td></tr>
 </table></div>
+</details>
 <h2 id="what-is-outside-the-guarantees">What is outside the guarantees</h2>
 <ul>
 <li><strong><code>unsafe</code>.</strong> Inside an <code>unsafe</code> block a program may use raw pointers (<code>Ptr&lt;T&gt;</code>), skip a bounds check (<code>getUnchecked</code>) and call C.<details class="more"><summary>Read more</summary>
@@ -249,6 +270,9 @@ help: make the class a `shared class`, or give the task a value with what it nee
 <ul>
 <li><strong>Every C or C++ function is <code>unsafe</code>.</strong> Calling one outside an <code>unsafe</code> block does not compile (<code>errors/memory_safety</code>, <code>errors/c_calls</code>, <code>errors/cpp_import</code>). A binding package wraps the calls once in a safe API, and the rest of the program has no <code>unsafe</code> at all.</li>
 <li><strong>Pointers may be null, and say so.</strong> A C pointer is <code>Ptr&lt;T&gt;?</code> unless the header says it is never null, so it is checked before use.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Memory is not shared by accident.</strong> Dovy passes C a pointer that is valid for the call only. A collection passed to foreign code is a read-only view or a copy, and a Dovy collection is never backed by memory that foreign code can still write (<a href="../spec/15-interop.html#159-safety-at-the-boundary">15.9</a>).</li>
 <li><strong>Failures and exceptions stop at the boundary.</strong> What C++ throws becomes a <code>Result</code>. A Dovy failure never unwinds through C frames.</li>
 <li><strong>A sandboxed script can never reach it.</strong> <code>import c</code>, <code>import cpp</code> and <code>unsafe</code> are refused when a script is loaded.</li>
@@ -257,10 +281,11 @@ help: make the class a `shared class`, or give the task a value with what it nee
 <tr><th>Called from Dovy</th><th>What the compiler still guarantees</th></tr>
 <tr><td>C, C++</td><td>Nothing inside the call; the call site is <code>unsafe</code></td></tr>
 <tr><td>Rust</td><td>Memory safety, through the generated bridge. The crate's own <code>unsafe</code> code is trusted as it is in a Rust program</td></tr>
-<tr><td>Go</td><td>Memory safety, through the generated bridge: Go values stay in Go behind handles, and a Go panic is caught at the boundary</td></tr>
+<tr><td>Go</td><td>Memory safety, through the generated bridge: Go values stay in Go behind handles, each on one fiber unless the project declares its type safe for concurrent use, and a Go panic is caught at the boundary</td></tr>
 <tr><td>Python, Java</td><td>Memory safety; types are checked at run time unless stubs or signatures are known</td></tr>
 </table></div>
 <p>So a team can write new code in Dovy and keep the C or C++ it already has as a library behind <code>import c</code> or <code>import cpp</code>, moving one module at a time. The memory-unsafe part of the program is then the list of its <code>unsafe</code> blocks and the libraries they call.</p>
+</details>
 <h2 id="compared-with-other-languages">Compared with other languages</h2>
 <p>Dovy is not the only memory-safe language, and it does not claim to be safer than every other. What it offers is a combination: memory safety and data-race freedom checked by the compiler, <a href="https://dovy.cc/benchmarks.html">speed measured against C</a>, and code that reads like Python or Kotlin. The table says what each language's own rules prevent in ordinary code, and what the protection costs.</p>
 <div class="table"><table>
@@ -268,6 +293,10 @@ help: make the class a `shared class`, or give the task a value with what it nee
 <tr><td>C, C++</td><td>Not prevented</td><td>Not prevented</td><td>Not prevented</td><td>Not prevented</td><td>Signed overflow is undefined</td><td>Nothing at run time; the checking is left to the programmer and to tools</td></tr>
 <tr><td>Rust</td><td>Checked at run time</td><td>Prevented at compile time</td><td>No null: <code>Option</code></td><td>Prevented at compile time</td><td>Checked in debug builds; wraps in release builds unless asked</td><td>Ownership, borrowing and lifetimes to learn; no garbage collector, no counts</td></tr>
 <tr><td>Swift</td><td>Checked at run time</td><td>Reference counting</td><td>No null: optionals</td><td>Checked at compile time in the Swift 6 language mode</td><td>Stops the program</td><td>Reference counting; cycles leak unless a link is <code>weak</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th></th><th>Out of bounds</th><th>Use after free</th><th>Null dereference</th><th>Data races</th><th>Integer overflow</th><th>What it costs</th></tr>
 <tr><td>Go</td><td>Checked at run time</td><td>Garbage collector</td><td><code>nil</code> stops the program at run time</td><td>Not prevented; a race detector finds some in testing</td><td>Wraps silently</td><td>A garbage collector</td></tr>
 <tr><td>Java, C#</td><td>Checked at run time</td><td>Garbage collector</td><td>An exception at run time</td><td>Not prevented, though a race cannot corrupt the heap</td><td>Wraps silently unless asked (<code>checked</code> in C#)</td><td>A garbage collector and a virtual machine</td></tr>
 <tr><td>Python</td><td>Checked at run time</td><td>Garbage collector</td><td>An exception at run time</td><td>Not prevented</td><td>Integers grow as needed</td><td>An interpreter</td></tr>
@@ -283,6 +312,7 @@ help: make the class a `shared class`, or give the task a value with what it nee
 <li><strong>Every language here</strong> has an escape hatch like <code>unsafe</code>, and a runtime or a standard library that the guarantees rest on.</li>
 </ul>
 <p>Against C and C++, the difference is the whole table: the mistakes of the first rows compile and run in C, and in Dovy they do not compile or stop cleanly.</p>
+</details>
 <h2 id="the-record-so-far">The record so far</h2>
 <p>A guarantee is worth what its history shows, so here it is.</p>
 <ul>
