@@ -22,7 +22,7 @@ use dovy_syntax::{Parse, TextRange};
 
 use crate::effects::children;
 use crate::{
-    AdtId, AdtKind, Annotated, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, Lit, LocalId, Logic,
+    AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, Lit, LocalId, Logic,
     Stmt, Ty,
 };
 
@@ -90,10 +90,10 @@ pub(crate) fn check(hir: &Hir, files: &[Parse], file_scope: &[usize]) -> Vec<Dia
         if std_files.contains(&file) || file >= files.len() || file_scope.get(file).is_some_and(|s| *s != 0) {
             continue;
         }
-        if !suppressed(hir, here, CHECK) {
+        if !hir.lint_suppressed(here, CHECK) {
             check_then_act(&mut reads, files, here, body, root, &mut out);
         }
-        if !suppressed(hir, here, UNRESPONSIVE) {
+        if !hir.lint_suppressed(here, UNRESPONSIVE) {
             let place = tests.contains(&here).then_some(Place::Test);
             unbounded_loops(hir, here, body, root, place, &mut loops);
         }
@@ -103,15 +103,6 @@ pub(crate) fn check(hir: &Hir, files: &[Parse], file_scope: &[usize]) -> Vec<Dia
     // An expanded body can be checked more than once at one place.
     out.dedup_by(|a, b| a.file == b.file && a.range == b.range && a.message == b.message);
     out
-}
-
-/// Whether `@Suppress(lint)` is on the function or its type.
-fn suppressed(hir: &Hir, f: FuncId, lint: &str) -> bool {
-    let on = |owner: Annotated| {
-        hir.annotations_on(owner)
-            .any(|u| hir.builtin_name(u.ann) == Some("Suppress") && hir.annotation_str(u, 0).as_deref() == Some(lint))
-    };
-    on(Annotated::Func(f)) || hir.func_adt(f).is_some_and(|a| on(Annotated::Adt(a)))
 }
 
 /// The expression under the wrappers the checker puts around a value.
