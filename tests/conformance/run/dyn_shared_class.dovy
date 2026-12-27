@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `shared class` used through `dyn` (2.15): each method takes the lock,
+// and the conversion of arguments and results is outside it (11.6).
+
+shared class Box {
+    var n: Int = 0
+
+    pub fun find(k: Int): Int? = if k == n then n else null
+
+    pub fun keep(k: Int) {
+        n = k
+    }
+}
+
+fun main() {
+    let b = Box()
+    let d: dyn = b
+    d.keep(3)
+    print(d.find(3))
+}

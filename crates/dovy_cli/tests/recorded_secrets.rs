@@ -135,3 +135,64 @@ fn a_recording_holds_no_hidden_setting() {
     assert!(text(&absent.stderr).contains("`--secrets absent`: no such file"), "{}", text(&absent.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const PARTS: &str = r#"import config
+
+@Derive(Config)
+@ConfigRoot("server")
+value Server(port: Int = 80)
+
+value Login(user: String, password: String)
+
+value Wrapped(@Hidden text: String)
+
+@Derive(Config)
+@ConfigRoot("db")
+value Database(@Hidden password: String, @Hidden login: Login, @Hidden keys: Map<String, String>, wrapped: Wrapped)
+
+@Derive(Config)
+value Pin(@Hidden pin: Int)
+
+fun main() {
+    print(config.load<Server>())
+    print(config.load<Database>().ok() != null)
+    print(config.explain<Database>().ok() ?? "refused")
+    print(config.load<Pin>())
+}
+"#;
+
+/// A type with no hidden setting reads the same sources first; a hidden
+/// group, map or wrapped value hides what is in it; an error shows no
+/// hidden value.
+#[test]
+fn a_hidden_setting_is_hidden_whatever_holds_it() {
+    let dir = std::env::temp_dir().join(format!("dovy-secret-parts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(dir.join("t.dovy"), PARTS).unwrap();
+    std::fs::write(
+        dir.join("config/app.toml"),
+        "[db]\nwrapped = \"${env:FOUR}\"\n[db.login]\nuser = \"ana\"\npassword = \"${env:TWO}\"\n[db.keys]\na = \"${env:THREE}\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join(".env"), "APP_DB_PASSWORD=secret-one\n").unwrap();
+    let env = [
+        ("DOVY_PROFILE", "dev"),
+        ("TWO", "secret-two"),
+        ("THREE", "secret-three"),
+        ("FOUR", "secret-four"),
+        ("APP_PIN", "secret-five"),
+    ];
+    let run = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"], &env);
+    let (out, err) = (text(&run.stdout), text(&run.stderr));
+    assert!(run.status.success(), "{err}");
+    assert!(out.contains("Ok(Server(port=80))\ntrue\n"), "{out}");
+    assert!(out.contains("db.login.password = ****") && out.contains("db.wrapped = ****"), "{out}");
+    assert!(out.contains("Err(env APP_PIN: the value is not a whole number)"), "{out}");
+    let bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
+    for s in ["secret-one", "secret-two", "secret-three", "secret-four", "secret-five"] {
+        assert!(!out.contains(s), "the program shows `{s}`: {out}");
+        assert!(!bytes.windows(s.len()).any(|w| w == s.as_bytes()), "the recording holds `{s}`");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -130,6 +130,7 @@ pub(crate) fn dyn_calls(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
             "pub fun __dynCall(name: String, args: List<dyn>): dyn? = match name {{\n{arms}        else -> null\n    }}\n"
         );
         let Some(f) = add_method(cx, id, file, at, "__dynCall", &text) else { continue };
+        cx.hir.unlocked.insert(f);
         cx.hir.adts[id.0 as usize]
             .impls
             .push(crate::Impl { trait_ref: crate::TraitRef { trait_: tr, args: Vec::new() }, funcs: vec![f] });

@@ -1,0 +1,22 @@
+b: goodbye
+b: closed
+a: goodbye
+a: closed
+timed out: true
+inner: goodbye
+inner: closed
+outer: goodbye
+outer: closed
+outer timed out: true
+task: goodbye
+task: closed
+task: cancelled
+late: goodbye
+late: closed
+late: failed by itself
+deaf: gave up true
+deaf timed out: true
+broken timed out: true
+whole: goodbye
+whole: closed
+7

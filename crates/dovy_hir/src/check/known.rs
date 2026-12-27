@@ -320,6 +320,10 @@ impl BodyCk<'_> {
             return;
         }
         match *self.kind(e) {
+            // A function that gives nothing keeps its word where it ends.
+            _ if self.ty(e) == Ty::Unit => {
+                self.ends.insert(e, None);
+            }
             ExprKind::If { then, els: Some(els), .. } => {
                 self.hold_result(then);
                 self.hold_result(els);
@@ -332,7 +336,7 @@ impl BodyCk<'_> {
                 let ty = self.ty(e);
                 if ensures && !matches!(ty, Ty::Error | Ty::Never) {
                     let tmp = self.temp(ty);
-                    self.ends.insert(e, tmp);
+                    self.ends.insert(e, Some(tmp));
                 }
             }
         }

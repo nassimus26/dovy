@@ -286,6 +286,10 @@ pub class Program {
     pub var builtinImpls: List<BuiltinImpl> = []
     // For a method that replaces one of its superclass: that one.
     pub var overrides: Map<Int, Int> = [:]
+    // Methods made by the compiler that only call the object's own methods
+    // (`__dynCall`, chapter 2.15): each of those takes the lock, so these
+    // hold none, while they convert the arguments and the result.
+    pub var unlocked: Set<Int> = Set()
     // The methods a subclass may replace, or that replace one.
     pub var virtuals: Map<Int, Bool> = [:]
     // The fields of enum variants stored in a `__Indirect` box because
