@@ -341,7 +341,7 @@ enum Recorded {
 
 fn recorded(op: i64) -> Recorded {
     match op {
-        ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL => {
+        ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED => {
             Recorded::Input(true)
         }
         HUGE_PAGES => Recorded::Input(false),

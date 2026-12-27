@@ -4120,7 +4120,16 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
     let me = current();
     // SAFETY: the running fiber; only it writes these two.
     if !me.is_null() && unsafe { (*me).failing == i64::from((*me).shield) + 1 } {
+        // An ordered operation of a recorded run, as in
+        // `dovy_rt_task_cancel`.
+        let recorded = crate::record::on();
+        // SAFETY: `f` is not freed yet.
+        let named = unsafe { (*f).number };
+        let want = if recorded { crate::record::turn(crate::record::CANCEL, named) } else { 0 };
         lock();
+        if recorded {
+            crate::record::result(crate::record::CANCEL, named, 0, want);
+        }
         cancel_locked(f, CANCELLED);
         unlock();
     }
