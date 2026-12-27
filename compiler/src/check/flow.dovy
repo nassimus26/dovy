@@ -1676,7 +1676,26 @@ internal class FactFlow(internal ck: BodyCk) {
             1,
         ) else shownLine(i, "<=", 0)
         Form.All(parts) -> parts.map({ p -> shown(p) }).join(" and ")
-        Form.Any(parts) -> parts.map({ p -> shown(p) }).join(" or ")
+        Form.Any(parts) -> shownOtherThan(parts) ?? parts.map({ p -> shown(p) }).join(" or ")
+    }
+
+    // `x != 3` for `x <= 2 or 4 <= x`: every number but one.
+    fun shownOtherThan(parts: List<Form>): String? {
+        if parts.count != 2 {
+            return null
+        }
+        let i = match parts[0] {
+            Form.One(x) -> x
+            else        -> return null
+        }
+        let j = match parts[1] {
+            Form.One(x) -> x
+            else        -> return null
+        }
+        if i.k.plus(j.k) != exact(-2) or i.places != j.places or i.coeffs.map({ c -> 0 - c }) != j.coeffs {
+            return null
+        }
+        return shownLine(if not i.coeffs.isEmpty and i.coeffs[0] > 0 then i else j, "!=", 1)
     }
 
     // `i` as it would be written: what is added on the left, what is taken
@@ -1690,7 +1709,7 @@ internal class FactFlow(internal ck: BodyCk) {
         let onLeft = left.isConstant() or (k.isNegative() and not right.isConstant())
         let a = shownSum(left.places, left.coeffs, if onLeft then k.negated() else zero)
         let b = shownSum(right.places, right.coeffs, if onLeft then zero else k)
-        return if left.isConstant() and op == "==" then "$b $op $a" else "$a $op $b"
+        return if left.isConstant() and op != "<" and op != "<=" then "$b $op $a" else "$a $op $b"
     }
 
     // The places of `i` whose coefficients have the sign `sign`.

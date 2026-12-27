@@ -1404,7 +1404,12 @@ impl Flow<'_, '_> {
             }
             Form::One(i) => self.shown_line(i, "<=", 0),
             Form::All(parts) => all(parts, " and "),
-            Form::Any(parts) => all(parts, " or "),
+            Form::Any(parts) => match parts.as_slice() {
+                [Form::One(i), Form::One(j)] if leaves_one(i, j) => {
+                    self.shown_line(if i.terms.first().is_some_and(|t| t.1 > 0) { i } else { j }, "!=", 1)
+                }
+                _ => all(parts, " or "),
+            },
         }
     }
 
@@ -1422,7 +1427,7 @@ impl Flow<'_, '_> {
         } else {
             right.1 = k;
         }
-        if left.0.is_empty() && op == "==" {
+        if left.0.is_empty() && op != "<" && op != "<=" {
             std::mem::swap(&mut left, &mut right);
         }
         format!("{} {op} {}", self.shown_sum(&left.0, left.1), self.shown_sum(&right.0, right.1))
@@ -1500,4 +1505,11 @@ impl Flow<'_, '_> {
         let spans: Vec<String> = known.0.iter().map(|&(lo, hi)| span_text(lo, hi)).collect();
         format!("{name} is {}", spans.join(" or "))
     }
+}
+
+/// Whether `i` or `j` is every number but one: `x <= 2 or 4 <= x`.
+fn leaves_one(i: &Ineq, j: &Ineq) -> bool {
+    i.k.number().zip(j.k.number()).is_some_and(|(a, b)| a.checked_add(b) == Some(-2))
+        && i.terms.len() == j.terms.len()
+        && i.terms.iter().zip(&j.terms).all(|(a, b)| a.0 == b.0 && a.1.checked_neg() == Some(b.1))
 }

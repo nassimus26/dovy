@@ -119,6 +119,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 - `let x: T` without a value must be assigned once on every path before it is read (not from a lambda, not again in a loop turn); a `var` always needs a starting value.
 - Patterns take apart values (`Point(x, _)`), enum variants and classes (by the fields in the class header: `User(name, _)`), lists (`[first, ...rest]`) and tuples.
 - `if x != null` narrows a `let`, not a `var`: copy a `var` into a `let` first, or use `??`.
+- A test whose answer is already known (`port > 0` when `port` is a `Port`, a second `x != null`) gives the warning `known-condition`: remove the test.
 - `map[key]` gives `V?`. `list[i]` out of range is a failure, not `null`: check `i < list.count` first.
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
 - `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`. An `Err` that ends `main` or a `test` prints its error return trace: where the `Err` was made, then each `?` that passed it on (only `?` adds a line, not `return r`).

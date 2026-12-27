@@ -431,6 +431,34 @@ note: this is an error because `unproved-condition` is denied in dovy.toml
 - The value of a `@Hidden` field ([24.3](24-conveniences.md)) is never printed: the message gives the condition and the field's name.
 - A check that fails at run time prints the condition, the values and the call: `` `slice` requires `to <= xs.count`: to is 12, xs.count is 9 (main.dovy:40) ``.
 
+### A test whose answer is known
+
+The same facts show when a test is of no use. The compiler and the editors warn about it with the lint `known-condition`:
+
+```kotlin dovy
+type Port = Int where it in 1..65535
+
+fun listen(port: Port, names: List<String>) {
+    if port > 0 {                       // always true: `port` is a Port
+        print("listening on $port")
+    }
+    if names.isEmpty then return
+    if names.count > 0 {                // always true: line 7 returned otherwise
+        print(names[0])
+    }
+}
+```
+
+```text
+warning: known-condition: this test is always true: `1 <= port` is known from line 3
+```
+
+- It covers the conditions of `if`, `while`, `and`, `or` and `not`, a `require`, and an arm of a `match` that is never taken when a later arm takes the rest. An `assert` is never reported: it states a step on purpose.
+- Every fact of this chapter counts: the condition of a type, an earlier test, an assignment, a loop, and the `requires` and `ensures` of functions. So do two facts used for this only: whether a local is null, and what a `Bool` local holds.
+- Nothing is said when the answer rests on a `const`, which another build may change; when code made for several types gets different answers; when the test is what lets the code after it read a `T?` as a `T`; or inside code that an earlier warning already calls unreachable.
+- When the answer comes from a value written in a `let`, such as `let debug = false`, only the editor shows it, as information.
+- `@Suppress("known-condition")` on the function keeps the test without a warning.
+
 ## 32.14 A sort, stated completely
 
 A contract that says only "the result is ordered and as long as the input" is met by a function that returns a list of zeros. The contract of a sort has three parts, and the third is the one that is easy to forget:
@@ -541,6 +569,7 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | Facts along a body (32.3 to 32.5, 32.9) | Facts about integers and counts from conditions, arithmetic, assignments, `match`, loops, `require` and `assert`; the fixed proof procedure and its limits | Built, for the conditions of the row above (`check/flow.rs`, `check/prove.rs`): variables that change, sums, quotients and remainders by a constant, and facts that relate several names | The same (`check/flow.dovy`, `hir/prove.dovy`, `hir/linear.dovy`). `tests/facts/prove.txt` holds queries that both answer alike |
 | Tests of a type with a condition (32.2) | `x is Port`, `x as Port`, `x as? Port`, `Port(x)`, and `Port ->` as an arm | Built (`check/typetest.rs`, `check/pattern.rs`). An arm names a condition on an integer, not one on a count, and `x as? Port` gives an `Int?` with no fact | The same (`check/pattern.dovy`, `check/known.dovy`) |
 | `dovy check --facts` (32.12) | Every condition of a program | Built for the conditions of types, for the clauses of functions and for the indexes of lists (`check/flow.rs`, `facts_report.rs`), without `--json`. An index it proves keeps its check until the removal of 32.10 is built | The same (`check/flow.dovy`, `check/factsreport.dovy`) |
+| Tests whose answer is known (32.13) | The lint `known-condition`, in builds and in editors | Built (`tested.rs`, `check/flow/tested.rs`) for facts about integers and counts, null and `Bool` locals, and the clauses of functions. Fields, floats and texts give no fact yet, so nothing is said of them | The same (`check/tested.dovy`) |
 | `requires` and `ensures` (32.6) | Clauses after a signature, proved or checked at each call and at each `return`, and facts on the other side | Built (`contracts.rs`, `check/contract.rs`, `check/flow.rs`) for functions, methods, static functions, extensions and the members of traits, with no annotation on them; an implementation and an override take the clauses stated above them, and may add an `ensures`. A clause compares sums of the integer parameters, of the counts of lists and of `result`, with `+`, `-` and a constant factor, joined by `and`, `or`, `not` and `in`. Not built: `old(...)`, `inout` parameters and fields in a clause, `/` and `%`, a member that is a field or that the compiler writes, the checked entry of a function used as a value (an error names the lambda to write), what is inferred for private functions, and the clauses of the standard library | The same (`hir/contracts.dovy`, `check/contract.dovy`, `check/flow.dovy`) |
 | The rest of this chapter: the other conditions of 32.1, facts about fields and strings, opaque conditions, the removal of proved checks, `unproved-condition` | This chapter | Not built | Not built |
 
