@@ -2230,11 +2230,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 }
             }
             if def.kind == AdtKind.Class and (o == B_EQ or o == B_NE) {
-                // A class that derives `Eq` compares by its `__eq`.
-                if l.eqMethods(adt) == null {
-                    return unported("`==` on a class")
-                }
-                structural = true
+                // A class that derives `Eq` compares by its `__eq`. Any other
+                // is compared by identity, as a map does with its keys.
+                structural = l.eqMethods(adt) != null
             }
         }
         if structural and (o == B_EQ or o == B_NE) {
