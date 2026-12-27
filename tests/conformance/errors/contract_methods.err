@@ -1,0 +1,76 @@
+error: `Twice.by` takes the `requires` of `Scale.by`, and cannot write one
+  --> contract_methods.dovy:15:18
+   |
+15 |         requires n > 1
+   |                  ^^^^^
+   |
+help: remove it: the `requires` of `Scale.by` holds here
+error: `Loose.by` takes the `requires` of `Free.by`, and cannot write one
+  --> contract_methods.dovy:21:18
+   |
+21 |         requires n > 1
+   |                  ^^^^^
+   |
+help: write it on `Free.by`, so that every caller meets it
+error: `Both.by` stands for both `Scale.by` and `Free.by`, which do not have the same `requires`
+  --> contract_methods.dovy:26:9
+   |
+26 |     fun by(n: Int): Int = n
+   |         ^^
+   |
+help: write the same clauses on both
+error: `by` ensures `result >= 0`, which never holds here: what is known here rules it out
+  --> contract_methods.dovy:30:27
+   |
+30 |     fun by(n: Int): Int = -n
+   |                           ^^
+   |
+help: give a result that meets the clause, or change the clause
+error: `Next.step` takes the `requires` of `Base.step`, and cannot write one
+  --> contract_methods.dovy:38:49
+   |
+38 |     pub override fun step(n: Int): Int requires n >= 0 = n + 1
+   |                                                 ^^^^^^
+   |
+help: remove it: the `requires` of `Base.step` holds here
+error: `by` requires `n > 0`, which never holds here: `n` is 0
+  --> contract_methods.dovy:45:32
+   |
+45 | fun apply(s: any Scale): Int = s.by(0)
+   |                                ^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `by` requires `n > 0`, which never holds here: `n` is 0
+  --> contract_methods.dovy:48:11
+   |
+48 |     print(Below(1).by(0))
+   |           ^^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `step` requires `n >= 1`, which never holds here: `n` is 0
+  --> contract_methods.dovy:49:11
+   |
+49 |     print(Next().step(0))
+   |           ^^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `add` requires `n != 0`, which never holds here: `n` is 0
+  --> contract_methods.dovy:50:11
+   |
+50 |     print(Sum(1).add(0))
+   |           ^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `add` is a function
+  --> contract_methods.dovy:51:20
+   |
+51 |     let f = Sum(1).add
+   |                    ^^^
+   |
+help: call it: `add(...)`
+error: `add` belongs to each `Sum`, not to the type
+  --> contract_methods.dovy:52:17
+   |
+52 |     let g = Sum.add
+   |                 ^^^
+error: could not compile `contract_methods`: 11 errors

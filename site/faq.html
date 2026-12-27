@@ -354,7 +354,7 @@ extend Int : Describe {
         <li><strong>Frameworks</strong><span>Dependency injection, configuration, validation, REST, gRPC, GraphQL and repositories in the style of Spring Boot and JPA are part of Dovy and resolved at compile time, so a mistake fails the build instead of the start-up.</span></li>
         <li><strong>Concurrency</strong><span>Virtual threads are not owned by anyone unless you open a <code>StructuredTaskScope</code>, whose rules are checked at run time. Dovy tasks are always structured, the compiler checks it, and <code>shared class</code> replaces <code>synchronized</code> with locks proved free of deadlock.</span></li>
         <li><strong>Safety</strong><span>No <code>NullPointerException</code>: <code>T?</code> is checked by the compiler. Errors are <code>Result</code> values instead of checked exceptions.</span></li>
-        <li><strong>Your code</strong><span><code>dovy migrate</code> will translate a Java project (Spring Boot and JPA first) and keep only what passes the project's own tests (planned, Phase 6). Java libraries will be callable from Dovy and Dovy libraries from Java (planned).</span></li>
+        <li><strong>Your code</strong><span><code>dovy migrate</code> will translate a Java project (Spring Boot and JPA first) and keep only what passes the project's own tests (planned). Java libraries will be callable from Dovy and Dovy libraries from Java (planned).</span></li>
       </ul>
       </details>
     </div>

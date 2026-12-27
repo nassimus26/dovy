@@ -38,8 +38,11 @@ impl BodyCk<'_> {
                 return self.error_expr(range);
             }
         };
-        if matches!(self.kind(call), ExprKind::Call { .. }) {
-            self.body.direct.push(call);
+        // The call itself, inside the block that computes what it needs first
+        // when it has an `inout` element or a `requires`.
+        let on_self = |e: &crate::Expr| matches!(e.kind, ExprKind::Call { receiver: Some(r), .. } if r == recv);
+        if let Some(at) = self.body.exprs.iter().rposition(on_self) {
+            self.body.direct.push(ExprId(at as u32));
         }
         call
     }
