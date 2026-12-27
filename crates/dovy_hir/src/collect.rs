@@ -903,32 +903,33 @@ impl Cx {
     /// The condition of the alias `id` of the type `t`: what it writes
     /// after `where`, with the condition of the alias it names.
     fn alias_cond(&mut self, id: usize, t: Ty, inherited: Option<u32>) -> Option<u32> {
-        use crate::conds::{Cond, Subject, UNREAD, one_line, read};
+        use crate::conds::{Base, Bounds, Cond, NOT_BOUNDS, Read, Subject, UNREAD, base_of, one_line, read};
         let (file, node, name) = (self.aliases[id].file, self.aliases[id].node.clone(), self.aliases[id].name.clone());
         let Some(clause) = child(&node, WHERE_CLAUSE) else { return inherited };
         let Some(expr) = clause.children().next() else { return inherited };
-        let (subject, set, form) = match read(&expr) {
+        if t == Ty::Error {
+            return inherited;
+        }
+        let is_counted = self.hir.adt_of(t).is_some_and(|(a, _)| self.counted().contains(&Some(a)));
+        let base = base_of(t, is_counted);
+        let Read { subject, set, form, bounds } = match read(&expr, base) {
             Ok(found) => found,
             Err(range) => {
-                self.error(
-                    file,
-                    range,
-                    format!("this part of the condition of `{name}` is not read yet"),
-                    Some(UNREAD.into()),
-                );
+                let (what, help) = match base {
+                    Base::Float(_) => ("is not a bound on a float", NOT_BOUNDS),
+                    _ => ("is not read yet", UNREAD),
+                };
+                let what = format!("this part of the condition of `{name}` {what}");
+                self.error(file, range, what, Some(help.into()));
                 return inherited;
             }
         };
-        let fits = match subject {
-            _ if t == Ty::Error => return inherited,
-            Subject::It => matches!(t, Ty::Int(_)),
-            Subject::Count => self.hir.adt_of(t).is_some_and(|(a, _)| self.counted().contains(&Some(a))),
+        let (fits, what, needs) = match subject {
+            Subject::It | Subject::Float => (matches!(t, Ty::Int(_) | Ty::Float(_)), "`it`", "a number"),
+            Subject::Count => (is_counted, "`it.count`", "a `List`, a `Map` or a `Set`"),
+            Subject::Bytes => (t == Ty::Str, "`it.byteCount`", "a `String`"),
         };
         if !fits {
-            let (what, needs) = match subject {
-                Subject::It => ("`it`", "an integer type"),
-                Subject::Count => ("`it.count`", "a `List`, a `Map` or a `Set`"),
-            };
             let shown = self.show(t);
             self.error(
                 file,
@@ -938,18 +939,20 @@ impl Cx {
             );
             return inherited;
         }
-        let mut cond = Cond { name, text: one_line(&expr.text().to_string()), subject, set, form };
+        let mut cond = Cond { name, text: one_line(&expr.text().to_string()), subject, set, form, bounds };
         if let Some(i) = inherited {
             let first = self.hir.conds[i as usize].clone();
             if first.subject == subject {
                 cond.set = cond.set.intersect(&first.set);
                 cond.form = crate::check::prove::Form::All(vec![first.form, cond.form]);
+                cond.bounds = first.bounds.zip(cond.bounds).map(|(a, b)| Bounds::All(vec![a, b]));
                 cond.text = format!("{} and {}", first.text, cond.text);
             }
         }
         // What the base type can hold: `i8 where it > 200` has no value either.
         let reach = match (subject, t) {
             (Subject::It, Ty::Int(int)) => crate::conds::Set::between(int.min(), int.max()),
+            (Subject::Float, _) => crate::conds::ranks(),
             _ => crate::conds::Set::between(0, crate::conds::MOST),
         };
         if cond.set.intersect(&reach).is_empty() {

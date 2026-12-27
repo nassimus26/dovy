@@ -43,6 +43,10 @@ class LetGoBody {
     internal var given: Map<Int, List<Given>> = [:]
     // The locals whose object the fiber was given to hold.
     internal var held: Set<Int> = Set()
+    // The locals null is written to, as a `T?` made from `null`, and those
+    // whose address is given away: something else may write to them.
+    internal var emptied: Set<Int> = Set()
+    internal var shown: Set<Int> = Set()
     // The parameters whose references the caller keeps.
     internal var lent: Set<Int> = Set()
 
@@ -53,6 +57,20 @@ class LetGoBody {
         var all = given[to.local] ?? []
         all.add(Given(to.offset, whole, kind, slot))
         given[to.local] = all
+    }
+
+    // Notes the locals whose address is among `all`.
+    internal fun showAll(all: List<Operand>) {
+        for o in all {
+            match o {
+                Operand.Addr(p) -> {
+                    if not p.deref {
+                        shown.add(p.local)
+                    }
+                }
+                else            -> {}
+            }
+        }
     }
 
     // The local `l` is a copy of, or `l`.
@@ -227,7 +245,8 @@ internal class LetGo(program: Program) {
                 }
             }
         }
-        return any
+        // Nothing but null was ever written there.
+        return any or (body.emptied.contains(l) and not body.shown.contains(l))
     }
 }
 
@@ -280,12 +299,20 @@ fun letGoBody(f: Function, keeps: List<Bool>): LetGoBody {
             match s.kind {
                 Stmt.Assign(to, rv)           -> match rv {
                     // Null holds nothing.
-                    Rvalue.Use(Operand.Const(Const.Int(0, _))) -> {}
+                    Rvalue.Use(Operand.Const(Const.Int(0, _))) -> {
+                        if not to.deref {
+                            out.emptied.add(to.local)
+                        }
+                    }
                     Rvalue.Use(Operand.Copy(from))             -> out.put(to, true, GIVEN_PLACE, slotAt(from))
-                    else                                       -> out.put(to, true, GIVEN_NEW, 0)
+                    else                                       -> {
+                        out.put(to, true, GIVEN_NEW, 0)
+                        out.showAll(operandsOf(rv))
+                    }
                 }
                 Stmt.Copy(dst, src)           -> out.put(dst, false, GIVEN_PLACE, slotAt(src))
                 Stmt.Call(dest, callee, args) -> {
+                    out.showAll(args)
                     let first = if args.isEmpty then null else copiedPlace(args[0])
                     var kind = GIVEN_NEW
                     var slot = 0
@@ -403,7 +430,7 @@ fun cameFrom(f: Function, failing: List<Bool>): List<List<Int>> {
 // Whether `slot` holds null at statement `at` of the block `block`: on
 // every path there it was written null, or its reference was moved.
 fun isEmptyAt(f: Function, from: List<List<Int>>, block: Int, at: Int, slot: Int): Bool {
-    var seen: Set<Int> = Set()
+    var seen: Set<(Int, Int)> = Set()
     // Each a block, the statements of it that come first, and the slot.
     var todo = [(block, at, slot)]
     while true {
@@ -430,7 +457,7 @@ fun isEmptyAt(f: Function, from: List<List<Int>>, block: Int, at: Int, slot: Int
             return false
         }
         for p in from[b] {
-            if seen.add(want * f.blocks.count + p) {
+            if seen.add((want, p)) {
                 todo.add((p, f.blocks[p].stmts.count, want))
             }
         }

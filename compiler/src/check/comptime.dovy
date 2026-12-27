@@ -18,7 +18,7 @@
 
 import types.{Type, TypeKind, TypeTable, Bind, paramType, adtType, intBits, intSigned, ERROR, UNIT, BOOL, CHAR, STR, I64, U8, U64, F32, F64, F16}
 import syntax.Kind
-import hir.{Program, FuncDef, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_GENERATED, ITEM_ADT, ITEM_TRAIT, MEMBER_METHOD}
+import hir.{Program, FuncDef, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_GENERATED, ITEM_ADT, ITEM_TRAIT, MEMBER_METHOD, roundTo}
 
 // How many expressions one evaluation may run.
 const STEP_LIMIT: Int = 100000000
@@ -293,37 +293,9 @@ fun mulOverflows(x: Int, y: Int): Bool {
     return if y > 0 then x < MIN_INT / y else y < MAX_INT / x
 }
 
-// `x` rounded to the float type `t`.
-fun roundTo(x: Float, t: Int): Float {
-    if x != x or t == F64 {
-        return x
-    }
-    let a = if x < 0.0 then -x else x
-    let inf = 1.0 / 0.0
-    if a > 1.7976931348623157e308 {
-        return x
-    }
-    if t == F32 {
-        if a >= 3.4028235677973366e38 {
-            return if x < 0.0 then -inf else inf
-        }
-        return Float(f32(x))
-    }
-    if t == F16 {
-        if a >= 65520.0 {
-            return if x < 0.0 then -inf else inf
-        }
-        return Float(f16(x))
-    }
-    if a >= 3.3961775292304e38 {
-        return if x < 0.0 then -inf else inf
-    }
-    return Float(bf16(x))
-}
-
 // A float as Rust's `Display` shows it: no exponent, no `.0` on a whole
 // number.
-fun showFloat(x: Float, t: Int): String {
+internal fun showFloat(x: Float, t: Int): String {
     if x != x {
         return "NaN"
     }
