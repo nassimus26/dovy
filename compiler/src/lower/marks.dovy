@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the proof of `@NoAlloc` and `@NoFail` needs from lowering (chapter
+// 34), as crates/dovy_mir/src/lower/marks.rs gives it: the marks a function
+// is held to, and, for the calls through function values and method tables,
+// what their types say.
+
+import check.{E_LOCAL, E_FIELD}
+import types.{Type, TypeKind, NO_ALLOC, NO_FAIL}
+import mir.{Function, Known, Place, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
+import mir.Held as HeldMark
+
+extend Lower {
+    fun heldBy(f: Int, by: Int?): HeldMark? {
+        if by == null {
+            return null
+        }
+        return if by == f then HeldMark.Own else HeldMark.As(hir.funcs[by].name)
+    }
+
+    // The marks of the function `f`.
+    internal fun markFunc(func: Function, f: Int) {
+        func.noAlloc = heldBy(f, noAlloc[f])
+        func.noFail = heldBy(f, noFail[f])
+        func.of = f
+    }
+
+    // The marks of a lambda of type `t`.
+    internal fun markLambda(func: Function, t: Type) {
+        let marks = tys.marksOf(t)
+        if (marks & NO_ALLOC) != 0 {
+            func.noAlloc = HeldMark.Type(show(t))
+        }
+        if (marks & NO_FAIL) != 0 {
+            func.noFail = HeldMark.Type(show(t))
+        }
+    }
+
+    // `f` and the methods that replace it.
+    internal fun replacedBy(f: Int): List<Int> {
+        var out = [f]
+        for g in hir.overrides.keys {
+            var at = hir.overrides[g] ?? -1
+            while at >= 0 {
+                if at == f {
+                    out.add(g)
+                    break
+                }
+                at = hir.overrides[at] ?? -1
+            }
+        }
+        return out
+    }
+}
+
+extend FnLower {
+    // The method `f` is called through `at`, a slot of the method table of
+    // the trait type `key`.
+    internal fun knowTrait(at: Place, f: Int, key: Int) {
+        func.known.add(Known(at.deref, at.local, at.offset, f >= 0 and l.noAlloc[f] != null, f >= 0 and l.noFail[f] != null, KNOWN_TRAIT, "", key, []))
+    }
+
+    // The method `f` is called through `at`, a slot of a class's table.
+    internal fun knowClass(at: Place, f: Int) {
+        func.known.add(Known(at.deref, at.local, at.offset, l.noAlloc[f] != null, l.noFail[f] != null, KNOWN_CLASS, "", -1, l.replacedBy(f)))
+    }
+
+    // The value at `at` has this type: worth knowing for a function type
+    // with a mark.
+    internal fun knowValue(at: Place, t: Type) {
+        let marks = l.tys.marksOf(l.tys.inner(t) ?? t)
+        if (marks & (NO_ALLOC | NO_FAIL)) == 0 {
+            return
+        }
+        let known = func.known.any { it.deref == at.deref and it.local == at.local and it.offset == at.offset }
+        if not known {
+            func.known.add(Known(at.deref, at.local, at.offset, (marks & NO_ALLOC) != 0, (marks & NO_FAIL) != 0, KNOWN_VALUE, "", -1, []))
+        }
+    }
+
+    // The function value `callee`, held at `at`, is called.
+    internal fun knowCallee(at: Place, callee: Int) {
+        let x = body.exprs[callee]
+        var name = ""
+        if x.kind == E_LOCAL {
+            let n = body.locals[x.a].name
+            if not n.startsWith("<") and not n.startsWith("_") {
+                name = n
+            }
+        } else if x.kind == E_FIELD {
+            let adt = l.adtOf(ty(x.a))
+            if adt >= 0 and x.b >= 0 and x.b < l.hir.adts[adt].fields.count {
+                name = l.hir.adts[adt].fields[x.b].name
+            }
+        }
+        let marks = l.tys.marksOf(ty(callee))
+        func.known = func.known.filter { it.deref != at.deref or it.local != at.local or it.offset != at.offset }
+        func.known.add(Known(at.deref, at.local, at.offset, (marks & NO_ALLOC) != 0, (marks & NO_FAIL) != 0, KNOWN_VALUE, name, -1, []))
+    }
+
+    // The variables of a function type: those with a mark, and those that
+    // may be assigned again.
+    internal fun knowLocals() {
+        var i = 0
+        while i < locals.count {
+            let t = localTys[i]
+            if locals[i] >= 0 and not cells[i] and (l.tys.inner(t) ?? t).kind == TypeKind.Fn {
+                knowValue(localPlace(locals[i], MTy.Ptr), t)
+                if body.locals[i].mutable {
+                    func.loose.add(locals[i])
+                }
+            }
+            i += 1
+        }
+    }
+}

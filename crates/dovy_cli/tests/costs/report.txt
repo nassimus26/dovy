@@ -115,3 +115,35 @@ keyed (report.dovy:139)
   total: 2 allocations always, 2 allocations if; nothing in a loop
 $ dovy check report.dovy --costs nope
 no function with a body is called `nope`
+$ dovy check report.dovy --costs append --counts
+append (report.dovy:41)
+  42  var data = loadRecords()  see loadRecords
+  43  let backup = data         no copy: the buffer is now shared
+  44  data.add(record)          copy of the buffer always: `backup` holds it (line 43), grows with data.count
+                                allocation always: the copy
+  45  save(data, backup)        see save
+  total: 1 allocation always, 1 buffer copy always; nothing in a loop
+  counts and large copies left by this compiler:
+  41  fun append(record: Record) {  lets go of 2 references as it ends
+  43  let backup = data             counts `data`
+  44  data.add(record)              counts `record`
+$ dovy check report.dovy --costs trims --counts
+trims (report.dovy:97)
+   98  var data = [1, 2, 3]  allocation always: a list
+   99  let backup = data     no copy: the buffer is now shared
+  100  _ = data.removeAt(0)  copy of the buffer if it writes: `backup` holds it (line 99), grows with data.count
+                             allocation if it is copied
+  101  data.add(3)           copy of the buffer if shared: an earlier change may have left it shared, grows with data.count
+                             allocation if it is copied or the buffer is full
+  total: 1 allocation always, 2 allocations if, 2 buffer copies if; nothing in a loop
+  counts and large copies left by this compiler:
+   97  fun trims() {      lets go of 2 references as it ends
+   99  let backup = data  counts `data`
+  102  print(backup)      lets go of 1 reference
+$ dovy check report.dovy --costs List.map --counts
+List.map (<prelude>:419)
+  421  out.reserve(count)     allocation if the buffer is full, grows with out.count
+  423  out.add(transform(e))  dynamic call always: the function value `transform`, unknown here
+                              allocation if the buffer is full, grows with out.count
+  total: 1 allocation if; in the loop of line 422: 1 allocation if, 1 dynamic call always
+  counts and large copies left by this compiler: none

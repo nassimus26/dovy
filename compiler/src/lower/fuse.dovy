@@ -785,6 +785,7 @@ extend FnLower {
         }
         let rm = l.mty(ret)
         let dest = if rm != null then temp(rm) else null
+        self.knowValue(fat, fty)
         push(Stmt.Call(dest, Callee.Indirect(fat.field(0, MTy.Ptr)), operands))
         own(resultOf(dest), ret)
         closeTemps()

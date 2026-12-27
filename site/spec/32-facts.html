@@ -223,7 +223,7 @@
 </details>
 <h2 id="322-types-with-a-condition">32.2 Types with a condition</h2>
 <p>Give a name to a type with a condition:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">type Port = Int where 1 &lt;= it and it &lt;= 65535
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Port = Int where 1 &lt;= it and it &lt;= 65535
 type Percent = Int where it in 0..100
 type Probability = f64 where 0.0 &lt;= it and it &lt;= 1.0
 type NonEmpty&lt;T&gt; = List&lt;T&gt; where it.count &gt; 0
@@ -277,7 +277,7 @@ type Name = String where it.byteCount in 1..200</code></pre></div>
 <p>So reading a field with <code>@NotEmpty</code> says nothing about its count; a field of type <code>NonEmpty&lt;Int&gt;</code> does. A rule a program relies on is a type.</p>
 </details></li></ul></details></li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">var port: Port = 8080
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">var port: Port = 8080
 port = next                      // proved, or checked before the write
 reset(&amp;port)                     // error when `reset` takes an `inout Int`: it could store 0
 
@@ -307,7 +307,7 @@ if rest.count &gt; 0 { solo = rest }</code></pre></div>
 </details>
 <h2 id="323-where-facts-come-from">32.3 Where facts come from</h2>
 <p>A fact can come from a type, from a constant, or from a test in your code:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun average(xs: NonEmpty&lt;f64&gt;): f64 = xs.sum() / f64(xs.count)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun average(xs: NonEmpty&lt;f64&gt;): f64 = xs.sum() / f64(xs.count)
 
 fun report(xs: List&lt;f64&gt;) {
     if xs.count &gt; 0 {
@@ -338,7 +338,7 @@ fun report(xs: List&lt;f64&gt;) {
 </details>
 <h2 id="324-loops">32.4 Loops</h2>
 <p>In a loop, the compiler keeps what stays true at every turn:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun indexOf(xs: List&lt;Int&gt;, target: Int): Int? {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun indexOf(xs: List&lt;Int&gt;, target: Int): Int? {
     var lo = 0
     var hi = xs.count
     while lo &lt; hi {
@@ -599,7 +599,7 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 </details>
 <h2 id="3210-using-proofs">32.10 Using proofs</h2>
 <p>A proved condition makes the program faster and safer: no check of the index, of the division by zero, or of the size of a number.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun listen(port: Port) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun listen(port: Port) {
     let wire = u16(port)         // proved: 1..65535 fits a u16
     let low = u8(port)           // checked at run time: a port can be up to 65535
     ...

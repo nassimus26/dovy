@@ -643,15 +643,16 @@ extend FnLower {
     }
 
     // Whether `e` reads a list parameter (or a borrowed local) that the
-    // function never reassigns, so that its block outlives the function.
+    // function never reassigns, or a field that is kept alive as long, so
+    // that its block outlives the function.
     internal fun stableList(e: Int): Bool {
         let x = body.exprs[e]
         if x.kind != E_LOCAL {
-            return false
+            return x.kind == E_FIELD and self.lentPath(e)
         }
         let rd = body.locals[x.a]
         let stable = not rd.mutable and not rd.boxed and not rd.isInout and not cells[x.a]
-        return stable and (isParam(x.a) or borrowed.contains(x.a))
+        return stable and (isParam(x.a) or self.borrows(x.a))
     }
 
     // -------------------------------------------------------------- counts
@@ -969,11 +970,18 @@ extend FnLower {
             return false
         }
         let rx = body.exprs[receiver]
-        if rx.kind != E_LOCAL {
-            return false
-        }
-        let rd = body.locals[rx.a]
-        if rd.boxed or rd.isInout or cells[rx.a] {
+        if rx.kind == E_LOCAL {
+            if body.locals[rx.a].boxed or cells[rx.a] {
+                return false
+            }
+        } else if rx.kind == E_FIELD and self.stays(rx.a) {
+            // A field of what nothing reassigns: the same storage once the
+            // value is made.
+            let adt = l.adtOf(ty(rx.a))
+            if adt < 0 or l.hir.adts[adt].shared or rx.b >= l.hir.adts[adt].fields.count or l.hir.adts[adt].fields[rx.b].isWeak {
+                return false
+            }
+        } else {
             return false
         }
         let lt = ty(receiver)
@@ -981,22 +989,19 @@ extend FnLower {
         if not l.managed(elem) {
             return false
         }
-        let slot = varPlace(rx.a) ?? return false
-        if slot.deref or slot.ty != MTy.Ptr {
-            return false
-        }
         // The value first, in a temporary that owns it: making room may
         // move the list's block.
         let v0 = expr(args[0])
         let v = pin(v0, elem)
+        let slot = place(receiver) ?? fail("lowering: a list takes space")
         reserve(Operand.Addr(slot), lt, 1)
         let block = ptrLocal(Operand.Copy(slot))
         let len = Place(true, block, LIST_LEN, MTy.I64)
         let n = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
-        let place = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), n, elem)
-        if place != null {
+        let room = elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), n, elem)
+        if room != null {
             let value = take(v, elem)
-            store(place, value)
+            store(room, value)
         }
         bumpLen(len, n, 1)
         return true
@@ -1031,7 +1036,7 @@ extend FnLower {
     // Whether `let local = e` can borrow an element of a list instead of
     // counting it: `e` is `xs[i]` (the list's own `get`), `xs` a list the
     // function borrows and never reassigns, and `local` a `let`.
-    internal fun borrowsElement(local: Int, e: Int): Bool {
+    internal fun elementLent(local: Int, e: Int): Bool {
         let def = body.locals[local]
         if def.mutable or def.boxed or cells[local] or not l.managed(def.ty) {
             return false
@@ -1043,9 +1048,8 @@ extend FnLower {
         return stableList(r)
     }
 
-    // `let local = xs[i]` of `borrowsElement`.
+    // `let local = xs[i]` of `elementLent`.
     internal fun borrowElement(local: Int, e: Int) {
-        borrowed.add(local)
         let x = body.exprs[e]
         let r = x.b
         let lv = expr(r)

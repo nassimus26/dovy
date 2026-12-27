@@ -96,6 +96,6 @@ Passing it on or returning it hands the duty to the next owner.
 
 ## 10.15
 
-`@NoCount` on a function asks the compiler to prove that it never changes a reference count, for the hottest loops. The error names the line that would.
+`@NoCount` on a function asks the compiler to prove that nothing in it, or in what it calls, raises a reference count. Reading objects needs none, and an object you just made moves to where you put it. The error names the reference that needs a count.
 
 {example}

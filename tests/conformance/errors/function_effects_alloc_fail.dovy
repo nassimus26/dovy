@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoAlloc` and `@NoFail` by the rule of 34.1: in function types, on a
+// trait's and an `open` method, whose implementations they hold, through
+// functions that take functions, and through what a lambda captures.
+
+class Player(pub let mix: @NoAlloc @NoFail (Int) -> Int, pub let plain: (Int) -> Int) {
+    @NoAlloc
+    pub fun run(x: Int): Int = plain(x)
+}
+
+trait Sink {
+    @NoFail
+    fun put(x: Int): Int
+
+    fun other(x: Int): Int
+}
+
+class Adds : Sink {
+    fun put(x: Int): Int = x + 1
+
+    fun other(x: Int): Int = x + 1
+}
+
+// The trait's mark is a promise: only `Adds.put` is wrong here.
+@NoFail
+fun through(s: any Sink): Int = s.put(1)
+
+@NoFail
+fun throughOther(s: any Sink): Int = s.other(1)
+
+open class Shape(pub let n: Int) {
+    @NoFail
+    pub open fun area(): Int = 1
+
+    pub open fun sides(): Int = 0
+}
+
+class Square(n: Int) : Shape(n) {
+    pub override fun area(): Int = n * n
+
+    pub override fun sides(): Int = 4 / n
+}
+
+@NoFail
+fun shape(s: Shape): Int = s.area().wrappingAdd(s.sides())
+
+fun gain(x: Int): Int = x * 2
+
+fun each(n: Int, f: (Int) -> Int): Int = f(n)
+
+fun twice(n: Int, f: (Int) -> Int): Int = each(n) { f(it) }
+
+@NoFail
+fun nested(): Int = twice(1) { it + 1 }
+
+@NoFail
+fun forwards(f: (Int) -> Int): Int = twice(1, f)
+
+// What a lambda calls that is given to it is not known.
+fun hands(f: ((Int) -> Int) -> Int): Int = f { it }
+
+@NoFail
+fun handed(): Int = hands { g -> g(1) }
+
+fun use(f: @NoFail (Int) -> Int): Int = f(1)
+
+fun feed(s: any Quiet): Int = s.put(1)
+
+trait Quiet {
+    @NoAlloc
+    fun put(x: Int): Int
+}
+
+fun main() {
+    let text: @NoAlloc (Int) -> Int = { "$it".byteCount }
+    print(text(1) + use(gain) + use { it + 1 } + feed { [it].count })
+    let p = Player({ [it].count }, { it })
+    print(p.run(1) + p.mix(2) + through(Adds()) + throughOther(Adds()) + shape(Square(3)))
+    print(nested() + forwards { it } + handed())
+}

@@ -18,35 +18,48 @@ use crate::{AdtKind, BinOp, Body, Builtin, ExprId, ExprKind, FuncId, FuncKind, H
 struct Asked {
     name: String,
     deep: bool,
+    counts: bool,
+}
+
+/// What was found for one function of the name: its file, its name and
+/// line, and the text, where a file is its number between two `\u{1}`.
+struct Part {
+    file: usize,
+    name: String,
+    line: usize,
+    text: String,
 }
 
 /// What was asked for, and the text made for each function of the name
 /// with its file.
-static REPORT: Mutex<(Option<Asked>, Option<Vec<(usize, String)>>)> = Mutex::new((None, None));
+static REPORT: Mutex<(Option<Asked>, Option<Vec<Part>>)> = Mutex::new((None, None));
 
 /// Asks the next check for the costs of the functions called `name` (`f`,
 /// `Type.f` or the end of a qualified name), with those of what they call
-/// when `deep`.
-pub fn request_report(name: &str, deep: bool) {
-    *REPORT.lock().unwrap() = (Some(Asked { name: name.to_string(), deep }), None);
+/// when `deep`, and what the compiler leaves of reference counts and large
+/// copies when `counts`.
+pub fn request_report(name: &str, deep: bool, counts: bool) {
+    *REPORT.lock().unwrap() = (Some(Asked { name: name.to_string(), deep, counts }), None);
 }
 
 /// The report the last check made for [`request_report`]. `file` gives the
 /// name to show for a file of the program: a function of the program is
-/// what is meant, before one of the standard library.
-pub fn take_report(file: impl Fn(usize) -> String) -> Option<String> {
+/// what is meant, before one of the standard library. `counted` gives what
+/// `--counts` adds for a function, by its name, file and line.
+pub fn take_report(file: impl Fn(usize) -> String, counted: impl Fn(&str, usize, usize) -> String) -> Option<String> {
     let (asked, parts) = std::mem::take(&mut *REPORT.lock().unwrap());
     let mut parts = parts?;
-    let own = |n: &usize| !file(*n).starts_with('<');
-    if parts.iter().any(|(n, _)| own(n)) {
-        parts.retain(|(n, _)| own(n));
+    let asked = asked?;
+    let own = |p: &Part| !file(p.file).starts_with('<');
+    if parts.iter().any(own) {
+        parts.retain(own);
     }
     if parts.is_empty() {
-        return Some(format!("no function with a body is called `{}`\n", asked?.name));
+        return Some(format!("no function with a body is called `{}`\n", asked.name));
     }
     let mut out = String::new();
-    for (_, text) in &parts {
-        let mut rest = text.as_str();
+    for p in &parts {
+        let mut rest = p.text.as_str();
         while let Some((before, after)) = rest.split_once('\u{1}') {
             let (n, after) = after.split_once('\u{1}')?;
             out += before;
@@ -54,8 +67,17 @@ pub fn take_report(file: impl Fn(usize) -> String) -> Option<String> {
             rest = after;
         }
         out += rest;
+        if asked.counts {
+            out += &counted(&p.name, p.file, p.line);
+        }
     }
     Some(out)
+}
+
+/// Whether `--counts` was asked for: the compiler then names what it
+/// counts.
+pub fn counts_asked() -> bool {
+    REPORT.lock().unwrap().0.as_ref().is_some_and(|a| a.counts)
 }
 
 pub fn asked() -> bool {
@@ -102,7 +124,7 @@ struct Item {
     calls: Vec<FuncId>,
 }
 
-fn report(hir: &Hir, files: &Files, asked: &Asked) -> Vec<(usize, String)> {
+fn report(hir: &Hir, files: &Files, asked: &Asked) -> Vec<Part> {
     let mut hits: Vec<FuncId> = Vec::new();
     for (i, def) in hir.funcs.iter().enumerate() {
         let f = FuncId(i as u32);
@@ -128,9 +150,18 @@ fn report(hir: &Hir, files: &Files, asked: &Asked) -> Vec<(usize, String)> {
             let mut done = HashSet::from([f]);
             r.deep(f, &mut vec![f], &mut done, 1, &mut out);
         }
-        parts.push((hir.funcs[f.0 as usize].span.file, out));
+        let def = &hir.funcs[f.0 as usize];
+        parts.push(Part { file: def.span.file, name: def.name.clone(), line: files.line(def.span), text: out });
     }
     parts
+}
+
+/// A line of the source as the report shows it.
+pub fn cut(text: &str) -> String {
+    match text.chars().count() > WIDTH {
+        true => text.chars().take(WIDTH - 1).chain(['…']).collect(),
+        false => text.to_string(),
+    }
 }
 
 fn of_prelude(hir: &Hir, f: FuncId) -> bool {
@@ -205,13 +236,7 @@ impl Report<'_> {
             *out += "  no cost\n";
             return;
         }
-        let source = |line: &usize| {
-            let text = self.c.files.text(def.span.file, *line);
-            match text.chars().count() > WIDTH {
-                true => text.chars().take(WIDTH - 1).chain(['…']).collect::<String>(),
-                false => text.to_string(),
-            }
-        };
+        let source = |line: &usize| cut(self.c.files.text(def.span.file, *line));
         let number = lines.keys().map(|l| l.to_string().len()).max().unwrap_or(0);
         let width = lines.keys().map(|l| source(l).chars().count()).max().unwrap_or(0);
         for (line, items) in &lines {

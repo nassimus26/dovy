@@ -83,8 +83,8 @@ fun noPoint(): Point = Point(false, Known(), [], 0)
 
 // A condition that was evaluated: the state where it holds and the one
 // where it does not, and what it says itself, where it says something.
-value Tested(yes: Point, no: Point, holds: Form?, fails: Form?) {
-    pub fun turned(): Tested = Tested(no, yes, fails, holds)
+value TestSplit(yes: Point, no: Point, holds: Form?, fails: Form?) {
+    pub fun turned(): TestSplit = TestSplit(no, yes, fails, holds)
 }
 
 // A state, and what is said there.
@@ -641,11 +641,11 @@ class FactFlow(ck: BodyCk) {
     }
 
     // Evaluates the condition `e`.
-    fun test(e: Int): Tested {
+    fun test(e: Int): TestSplit {
         let x = body.exprs[e]
         if x.kind == E_LIT and x.lit.kind == L_BOOL {
             let at = leave()
-            return if x.lit.int != 0 then Tested(at, at.dead(), null, null) else Tested(at.dead(), at, null, null)
+            return if x.lit.int != 0 then TestSplit(at, at.dead(), null, null) else TestSplit(at.dead(), at, null, null)
         }
         if x.kind == E_UNARY and x.b == U_NOT {
             return test(x.a).turned()
@@ -666,17 +666,17 @@ class FactFlow(ck: BodyCk) {
             let form = says.form
             let other = if form != null and says.whole then contraryOf(form) else null
             let at = leave()
-            return Tested(at.knowing(form), at.knowing(other), form, other)
+            return TestSplit(at.knowing(form), at.knowing(other), form, other)
         }
         let holds = comparison(e)
         here(x.start)
         let fails = if holds == null then null else contraryOf(holds)
         let at = leave()
-        return Tested(at.knowing(holds), at.knowing(fails), holds, fails)
+        return TestSplit(at.knowing(holds), at.knowing(fails), holds, fails)
     }
 
     // `a or b` is `not (not a and not b)`.
-    fun logic(x: Expr): Tested {
+    fun logic(x: Expr): TestSplit {
         let isOr = x.c == 1
         let a = test(x.a)
         let first = if isOr then a.turned() else a
@@ -690,7 +690,7 @@ class FactFlow(ck: BodyCk) {
             holds = if g == null then f else Form.All([f, g])
         }
         let other = either(Said(first.no, first.fails), Said(second.no, second.fails))
-        let both = Tested(second.yes, other.at, holds, other.form)
+        let both = TestSplit(second.yes, other.at, holds, other.form)
         return if isOr then both.turned() else both
     }
 

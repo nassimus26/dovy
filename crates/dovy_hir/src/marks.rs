@@ -48,17 +48,8 @@ pub(crate) fn written(cx: &mut Cx, file: usize, annotations: &[SyntaxNode]) -> O
         };
         let on = match mark {
             "@NoSuspend" => &mut out.no_suspend,
-            // Proved on the lowered program, which does not know them yet:
-            // accepted unchecked, they would promise what nobody proved.
-            _ => {
-                cx.error(
-                    file,
-                    a.text_range(),
-                    format!("`{mark}` in a function type is not checked here yet"),
-                    Some(format!("write `{mark}` on the functions instead")),
-                );
-                return None;
-            }
+            "@NoAlloc" => &mut out.no_alloc,
+            _ => &mut out.no_fail,
         };
         if std::mem::replace(on, true) {
             cx.error(file, a.text_range(), format!("`{mark}` is written twice"), None);
@@ -115,7 +106,7 @@ pub(crate) struct Marks<'a> {
 pub(crate) fn check(pass: &Pass<'_>, diags: &mut Vec<Diagnostic>) {
     let lambdas: Vec<(Node, Ty)> =
         pass.lambdas.iter().filter(|(_, t)| pass.hir.fn_marks(*t).no_suspend).copied().collect();
-    let marked = marked(pass.hir);
+    let marked = marked(pass.hir, "NoSuspend");
     if marked.is_empty() && lambdas.is_empty() {
         return;
     }
@@ -161,14 +152,14 @@ pub(crate) fn check(pass: &Pass<'_>, diags: &mut Vec<Diagnostic>) {
     }
 }
 
-/// The functions held to `@NoSuspend`, each with where the mark is written:
-/// its own first, then that of the trait's method it implements or of the
-/// method it replaces.
-fn marked(hir: &Hir) -> BTreeMap<FuncId, FuncId> {
+/// The functions held to the annotation `mark`, each with where it is
+/// written: its own first, then that of the trait's method it implements
+/// or of the method it replaces.
+pub fn marked(hir: &Hir, mark: &str) -> BTreeMap<FuncId, FuncId> {
     let mut out: BTreeMap<FuncId, FuncId> = hir
         .annotations
         .iter()
-        .filter(|u| hir.annotation_defs[u.ann.0 as usize].name == "NoSuspend")
+        .filter(|u| hir.annotation_defs[u.ann.0 as usize].name == mark)
         .filter_map(|u| match u.owner {
             Annotated::Func(f) => Some((f, f)),
             _ => None,
@@ -209,15 +200,10 @@ impl<'a> Marks<'a> {
 
     /// What the functions `asked` picks may do, for `dovy check --effects`.
     pub(crate) fn of(pass: &'a Pass<'a>, asked: impl Fn(FuncId) -> bool) -> Marks<'a> {
-        let mut out = Marks::new(pass, marked(pass.hir));
+        let mut out = Marks::new(pass, marked(pass.hir, "NoSuspend"));
         let roots = (0..pass.hir.funcs.len() as u32).map(FuncId).filter(|f| asked(*f)).map(Node::Func).collect();
         out.solve(roots);
         out
-    }
-
-    /// Whether `f` is held to the mark.
-    pub(crate) fn marked(&self, f: FuncId) -> bool {
-        self.marked.contains_key(&f)
     }
 
     /// What the report says of parking for `f`.
@@ -233,6 +219,17 @@ impl<'a> Marks<'a> {
             }
             _ => "never parks".into(),
         }
+    }
+
+    /// How `f` may park by itself, if it may, or the parameters it parks
+    /// as.
+    pub(crate) fn summary(&self, f: FuncId) -> (Option<String>, Vec<String>) {
+        let n = Node::Func(f);
+        if self.why.contains_key(&n) {
+            return (Some(self.breach(n).unwrap_or_default()), Vec::new());
+        }
+        let opens = self.opens.get(&n).into_iter().flat_map(|o| o.keys());
+        (None, opens.map(|k| self.param(f, *k)).collect())
     }
 
     /// `f → g → what`: how `n` may have the effect, or `None`. A lambda

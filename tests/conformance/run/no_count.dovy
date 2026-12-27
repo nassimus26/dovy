@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoCount` (10.15): references that are lent or moved are never counted,
+// in the function or in what it calls.
+
+class Tree(pub let value: Int, pub let left: Tree?, pub let right: Tree?)
+class Link(pub let value: Int, pub var next: Link?)
+class Shelf(pub let names: List<String>, pub let trees: List<Tree>)
+
+@NoCount
+fun sum(t: Tree?): Int {
+    if t == null { return 0 }
+    return t.value + sum(t.left) + sum(t.right)
+}
+
+@NoCount
+fun build(depth: Int): Tree? =
+    if depth == 0 then null else Tree(depth, build(depth - 1), build(depth - 1))
+
+// A `var` that walks a tree borrows each step.
+@NoCount
+fun leftmost(t: Tree): Int {
+    var at = t
+    while true {
+        at = at.left ?? break
+    }
+    return at.value
+}
+
+// `next` is a `var` field that nothing here assigns.
+@NoCount
+fun total(first: Link?): Int {
+    var s = 0
+    var at = first
+    while true {
+        let a = at ?? break
+        s += a.value
+        at = a.next
+    }
+    return s
+}
+
+// A list made here takes what is made here, from inside an `if` too.
+@NoCount
+fun odd(n: Int): List<Tree> {
+    var out: List<Tree> = []
+    for i in 0..<n {
+        let t = Tree(i, null, null)
+        if i % 2 == 1 { out.add(t) }
+    }
+    return out
+}
+
+@NoCount
+fun either(first: Bool): Link {
+    let a = Link(1, null)
+    if first { return a }
+    let b = Link(2, a)
+    return b
+}
+
+@NoCount
+fun count(shelf: Shelf): Int {
+    var n = 0
+    for name in shelf.names { n += name.byteCount }
+    for t in shelf.trees { n += sum(t) }
+    if shelf.trees.count > 0 { n += sum(shelf.trees[0]) }
+    return n
+}
+
+@NoCount
+fun titles(): List<String> = ["tree", "link"]
+
+@NoCount
+fun largest<T: Ord>(xs: List<T>): Int {
+    var at = 0
+    for i in 1..<xs.count {
+        if xs[i] > xs[at] { at = i }
+    }
+    return at
+}
+
+// `@NoCopy` proves that `trees` is held once, so nothing copies it.
+@NoCopy @NoCount
+fun grow(trees: inout List<Tree>) {
+    trees.add(Tree(9, null, null))
+}
+
+@NoCopy @NoCount
+fun grown(): Int {
+    var trees: List<Tree> = []
+    grow(&trees)
+    grow(&trees)
+    return trees.count
+}
+
+fun main() {
+    print(grown())
+    let t = build(4) ?? return
+    print(sum(t))
+    print(leftmost(t))
+    print(total(Link(1, Link(2, Link(3, null)))))
+    print(odd(5).map { it.value })
+    print(either(true).value)
+    print(either(false).next?.value)
+    print(count(Shelf(titles(), odd(4))))
+    print(largest([3, 9, 4]))
+    print(largest(["b", "a", "c"]))
+    print(sum(t))
+}

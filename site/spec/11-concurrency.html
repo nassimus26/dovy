@@ -469,6 +469,7 @@ too late</div></div>
 <li><code>timeout(2s) { ... }</code> stops the work after a delay, and <code>task.cancel()</code> stops one task.</li>
 <li>A task stops at its next wait, not in the middle of a computation, and its <code>use</code> blocks close.</li>
 <li>Cancelling a task cancels those it started, and waits for them.</li>
+<li>A loop that never waits cannot be stopped: the compiler warns, and <code>checkCancelled()</code> in it is the fix.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the timeout stopped the operation</code></pre></div>
@@ -502,11 +503,10 @@ too late</div></div>
 <p>Leaving a <code>timeout</code> settles only the request that this <code>timeout</code> made: one it made and nothing saw is dropped there and does not reach the code after it, while a cancellation that came from an enclosing <code>timeout</code>, a scope or <code>task.cancel()</code> stays pending until its own boundary, so an inner <code>timeout</code> that gives a value late does not hide an outer one that has run out.</p>
 <p>A failure inside it that is not its own cancellation goes on unchanged.</p>
 </details></li>
-<li>The lint <code>unresponsive-cancellation</code> *(a design)* warns where this is likely a mistake: a loop with no bound that the compiler can see, inside a <code>timeout</code>, a task or a test, with a path from one turn to the next that meets no cancellation point.<details class="more"><summary>Read more</summary>
-<p>A path that leaves the loop (<code>break</code>, <code>return</code>, a failure) does not count.</p>
-<p>For a call it uses a summary the compiler keeps for each function, <em>may return without meeting a cancellation point</em>, which differs from <em>may park</em> (11.6): a function that parks on one branch only may return without one, and one that only calls <code>checkCancelled()</code> never does.</p>
-<p>A call whose body the compiler cannot see is taken to meet one, so the lint is silent rather than wrong. It suggests <code>checkCancelled()</code>, says nothing about ordinary bounded loops, adds no annotation, and is silenced like any lint.</p>
-</details></li>
+<li>The lint <code>unresponsive-cancellation</code> warns where this is likely a mistake: a loop with no bound that the compiler can see, written inside a <code>timeout</code>, a task (<code>async</code>) or a test, with a path from one turn to the next that meets no cancellation point.<details class="more"><summary>Read more</summary>
+<ul><li><em>No visible bound.</em> A <code>for</code> has one. A <code>while</code> has one when its condition reads something other than a <code>Bool</code> that the loop changes: <code>while i &lt; n</code> with <code>i += 1</code> in the body. <code>while true</code>, and a loop that waits for a flag, have none.</li><li><em>A path to the next turn.</em> One that leaves the loop (<code>break</code>, <code>return</code>, a failure) does not count, and a <code>continue</code> before the check does.</li><li><em>A call</em> is a cancellation point when the function called always meets one before it returns, which is not the same as <em>may park</em> (11.6): a function that parks on one branch only may return without one, and one that only calls <code>checkCancelled()</code> never does.<details class="more"><summary>Read more</summary>
+<p>A call through a trait meets one unless some implementation may not. A call whose body the compiler cannot see is taken to meet one, so the lint is silent rather than wrong.</p>
+</details></li><li>It suggests <code>checkCancelled()</code>, and <code>@Suppress("unresponsive-cancellation")</code> on the function silences it.</li></ul></details></li>
 <li><code>Deadline</code> values propagate to child tasks through the context (<a href="#119-context-values">11.9</a>); a nested <code>timeout</code> takes the earlier of its own limit and its caller's.</li>
 </ul>
 </details>
@@ -634,7 +634,7 @@ urls.parMap { url -&gt;
 <p><strong>1. No parking while holding a lock.</strong></p>
 <p>The compiler infers, for every function, whether it may park: whether it can reach I/O, <code>sleep</code>, <code>await</code>, the end of a block that started a task, a channel, a <code>waitUntil</code> made while another object's lock is held, or a foreign call marked as blocking.</p>
 <p>Taking another object's lock is not parking in this sense: the wait is short, and the second proof below is what covers it.</p>
-<p>Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through <code>any Trait</code> may park if any implementation may; a call through a function value may park if a lambda of a type it may hold may, where a type parameter of a generic body stands for each type the program gives it).</p>
+<p>Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through <code>any Trait</code> may park if any implementation may; a call through a function value, made here or by a function the value is given to, may park if a lambda of a type it may hold may, where a type parameter of a generic body stands for each type the program gives it).</p>
 <p>A method or a property of a <code>shared class</code> that holds the object's lock and may park is a compile error, with the call path that parks:</p>
 <p>The fix is to keep the slow work outside the lock, which a <code>shared class</code> makes natural: an unlocked method that reads, works and then calls a short locked method to store.</p>
 <p>A method that must wait while holding the lock, for a reason the author has weighed, says so with <code>@ParksLocked</code>, which also appears in its documentation. <code>waitUntil</code> is not parking in this sense, since it releases the lock.</p>
@@ -675,7 +675,10 @@ urls.parMap { url -&gt;
 <li>An allocation is a new string, instance, closure or block, a list growing, or a new task.</li>
 <li>A failure is <code>fail</code>, <code>require</code>, <code>assert</code>, a checked operation that can fail (overflow, division by zero, a lossy conversion, an index not proved in range), or a failure from a call.</li>
 <li>A loop counter's step after its test, a division by a constant other than 0 and -1, and wrapping arithmetic do not count.</li>
-<li>A call of a function a parameter gives counts for what is given: <code>change { it + 1 }</code> does what that lambda does. A lambda that captures is a new block. Any other call through a function value, or through a method table, counts for both. A C function counts for neither.</li>
+<li>A call of a function a parameter gives counts for what is given: <code>change { it + 1 }</code> does what that lambda does. A lambda that captures is a new block.<details class="more"><summary>Read more</summary>
+<p>A call through a method table counts for what each method the program has there does, unless the trait's or the <code>open</code> method is marked. Any other call through a function value counts for both, unless its type has the mark (<a href="34-effects.html">chapter 34</a>).</p>
+<p>A C function counts for neither.</p>
+</details></li>
 <li>The error names the path: <code></code> <code>mix</code> is <code>@NoFail</code>, but may fail: mix → scale → an integer overflow (main.dovy:12) <code></code>.</li>
 </ul>
 <p>Interrupt handlers and hard real-time loops (<a href="23-targets-and-execution.html">23.8</a>) are the first users.</p>
@@ -684,7 +687,7 @@ urls.parMap { url -&gt;
 <p>For those, the runtime keeps the graph of which fiber waits for which; a fiber whose wait would close a cycle fails with a <code>deadlock</code> failure that lists the fibers, what each waits for and their stacks, and a program whose every fiber waits fails the same way.</p>
 <p>The check runs only on the slow path of a wait.</p>
 <p><strong>Check, then act</strong> remains a lint, because it is about intent, not safety: each call is atomic, a sequence of calls is not. <code>if counter.value &lt; 10 { counter.increment() }</code> can exceed 10 when two fibers run it.</p>
-<p>The lint reports two calls on the same <code>shared class</code> instance where the result of the first decides the second, and suggests one method that does both under the lock.</p>
+<p>The lint <code>check-then-act</code> reports two calls on the same <code>shared class</code> instance where the result of the first decides the second, and suggests one method that does both under the lock (<a href="33-costs-states-compatibility.html#333-a-test-and-an-action-in-two-steps">33.3</a>).</p>
 <p>This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use.</p>
 <p>Deadlock in general remains possible through channels and explicit locks (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q4">Q4</a>).</p>
 </details>

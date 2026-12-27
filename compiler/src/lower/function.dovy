@@ -299,7 +299,15 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var localTys: List<Type> = []
     pub var retTy: Type = UNIT
     pub var cells: List<Bool> = []
-    pub var borrowed: List<Int> = []
+    // Whether each local borrows what it holds (`findBorrowers`).
+    pub var borrowed: List<Bool> = []
+    // The `var` fields this function, or one it calls, may assign, once
+    // asked for (`keepsField`).
+    internal var written: Written? = null
+    // Temporaries that hold a string literal, which is never counted.
+    internal var literals: Set<Int> = Set()
+    // The expression each place was the value of, with `namesKept`.
+    internal var origins: List<(Place, Int)> = []
     pub var lent: List<Int> = []
     pub var reading: Bool = false
     pub var handlers: Map<String, Int> = [:]
@@ -565,6 +573,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     internal fun retain(v: Val, t: Type) {
+        self.nameKept(v)
         emitRc(v, t, false)
     }
 
@@ -604,7 +613,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 i += 1
             }
         }
-        retain(v, t)
+        if not self.literal(v) {
+            retain(v, t)
+        }
         return v
     }
 
@@ -612,6 +623,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // it is one already.
     internal fun pin(v: Val, t: Type): Val {
         let p = placeOf(v) ?? return v
+        if self.literal(v) {
+            return v
+        }
         for o in owned {
             if samePlace(o.place, p) {
                 return v
@@ -954,6 +968,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // Zero the variables that will own references, and take a reference
     // to each `var` parameter, which the body may replace.
     internal fun startOwnership() {
+        self.findBorrowers()
         var i = 0
         while i < body.locals.count {
             let local = locals[i]
@@ -1194,9 +1209,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 // keep alive until this function returns: lending it on
                 // needs no reference of its own.
                 let x = body.exprs[e]
-                let isLent = (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.fixedElement(e) >= 0 or kept >= 0
+                let isLent = (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.lentPath(e) or self.fixedElement(e) >= 0 or kept >= 0
                 let pinned = call > 0 and not isLent and (call == 2 or (inHeap and not closed))
-                if pinned or laterWrites {
+                if laterWrites and self.lentPath(e) {
+                    v = snapshot(v)
+                } else if pinned or laterWrites {
                     v = pin(v, t)
                 }
             } else if laterWrites {
@@ -1238,12 +1255,17 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let outer = loc
         loc = locOf(e)
         let v = exprInner(e)
+        match v {
+            Val.Mem(p) -> self.knowValue(p, ty(e))
+            else       -> {}
+        }
         if ty(e).kind == TypeKind.Never {
             term(Terminator.Unreachable)
             loc = outer
             return Val.None
         }
         loc = outer
+        self.noteOrigin(v, e)
         return v
     }
 
@@ -1491,6 +1513,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         assign(t.field(0, MTy.Ptr), Rvalue.Use(ptr))
         assign(t.field(pb, MTy.Ptr), Rvalue.Use(intOp(s.byteCount, MTy.Ptr)))
+        literals.add(t.local)
         return t
     }
 
@@ -1933,8 +1956,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 let fat = mem(vals[0], m)
                 let table = temp(MTy.Ptr)
                 assign(table, Rvalue.Use(Operand.Copy(fat.field(p, MTy.Ptr))))
-                indirect = Place(true, table.local, p * (VTABLE_HEADER_WORDS + dynSlot), MTy.Ptr)
+                let slot = Place(true, table.local, p * (VTABLE_HEADER_WORDS + dynSlot), MTy.Ptr)
+                indirect = slot
                 if ty(receiver).kind == TypeKind.Dyn {
+                    self.knowTrait(slot, f, ty(receiver).id)
                     func.vcalls.add(LocalNumber(table.local, ty(receiver).id))
                 }
                 operands.add(Operand.Copy(fat.field(0, MTy.Ptr)))
@@ -1943,7 +1968,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 assign(objp, Rvalue.Use(op(vals[0], MTy.Ptr)))
                 let info = temp(MTy.Ptr)
                 assign(info, Rvalue.Use(Operand.Copy(Place(true, objp.local, 8, MTy.Ptr))))
-                indirect = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + classSlot), MTy.Ptr)
+                let slot = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + classSlot), MTy.Ptr)
+                indirect = slot
+                self.knowClass(slot, f)
                 operands.add(Operand.Copy(objp))
             } else if m != null {
                 operands.add(arg(vals[0], m))
@@ -1992,9 +2019,18 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             given[d] = true
         }
         if receiver < 0 and not given.contains(false) {
-            let adt = l.plainCtor(f)
-            if adt >= 0 {
-                return self.newObject(retTy0, byParam)
+            let plain = l.plainCtor(f, retTy0)
+            if plain != null {
+                var vals: List<Val> = []
+                for (i, fill) in plain.fills.indexed() {
+                    let fty = l.fieldTy(retTy0, i)
+                    if fill.param >= 0 {
+                        vals.add(byParam[fill.param])
+                    } else {
+                        vals.add(self.filledWith(f, fill.lit, fty))
+                    }
+                }
+                return if l.hir.adts[plain.adt].kind == AdtKind.Class then self.newObject(retTy0, vals) else self.newValue(retTy0, vals)
             }
         }
         i = 0
@@ -2497,58 +2533,25 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         loc = outer
     }
 
-    // Whether `let local = e` can borrow its value rather than count a
-    // reference of its own: `e` reads `let` fields of class instances,
-    // starting from a parameter or from another such borrowing `let`.
-    fun borrowsField(local: Int, init: Int): Bool {
-        let def = body.locals[local]
-        if def.mutable or def.boxed or cells[local] or not l.managed(def.ty) {
-            return false
-        }
-        var e = init
-        var fields = 0
-        while true {
-            let x = body.exprs[e]
-            if x.kind == E_FIELD {
-                let bty = ty(x.a)
-                if not l.isClass(bty) {
-                    return false
-                }
-                let adt = l.hir.adts[l.adtOf(bty)]
-                if x.b >= adt.fields.count or adt.fields[x.b].mutable or adt.fields[x.b].isWeak {
-                    return false
-                }
-                fields += 1
-                e = x.a
-            } else if x.kind == E_LOCAL {
-                let r = body.locals[x.a]
-                let stable = not r.mutable and not r.boxed and not r.isInout and not cells[x.a]
-                return fields > 0 and stable and (isParam(x.a) or borrowed.contains(x.a))
-            } else {
-                return false
-            }
-        }
-        return false
-    }
-
     fun stmtInner(s: HStmt) {
         if s.kind == S_LET {
-            if s.b >= 0 and borrowsField(s.a, s.b) {
-                // It borrows: no count of its own, nothing to release.
-                borrowed.add(s.a)
-                let v = expr(s.b)
-                let local = locals[s.a]
-                if local >= 0 {
-                    store(localPlace(local, func.locals[local]), v)
-                }
-                return
-            }
-            if s.b >= 0 and self.borrowsElement(s.a, s.b) {
+            if s.b >= 0 and self.elementLent(s.a, s.b) {
                 // An element of a list the function borrows: the list's
                 // block is shared, so nothing changes it in place while
                 // the function runs, and the element needs no count of
                 // its own.
                 self.borrowElement(s.a, s.b)
+                return
+            }
+            if self.borrows(s.a) {
+                // It borrows: no count of its own, nothing to release.
+                if s.b >= 0 {
+                    let v = self.borrowValue(s.b)
+                    let local = locals[s.a]
+                    if local >= 0 {
+                        store(localPlace(local, func.locals[local]), v)
+                    }
+                }
                 return
             }
             if self.letKept(s.a, s.b) {
@@ -2599,6 +2602,14 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
             expr(s.a)
             dropped = -1
+            return
+        }
+        if s.kind == S_ASSIGN and body.exprs[s.a].kind == E_LOCAL and self.borrows(body.exprs[s.a].a) {
+            let v = self.borrowValue(s.b)
+            let p = place(s.a)
+            if p != null {
+                store(p, v)
+            }
             return
         }
         if s.kind == S_ASSIGN {

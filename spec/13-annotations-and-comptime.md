@@ -58,8 +58,9 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Kernel` | Functions | Compile for GPUs; [chapter 27](27-performance.md#277-gpu-programming) |
 | `@Hot` | Functions | Report every remaining check, count and allocation in its loops; [chapter 27](27-performance.md#274-checks-that-cost-nothing-in-hot-loops) |
 | `@AsWritten` | Functions | Compile the function as written, never as an algorithm the compiler recognises in it; [27.5](27-performance.md) |
-| `@NoSuspend`, `@NoAlloc`, `@NoFail` | Functions | Prove that the function never parks, never allocates, never fails, through every call it may make; [chapter 11](11-concurrency.md#116-shared-class). `@NoSuspend` can also be written before a function type; [chapter 34](34-effects.md) |
+| `@NoSuspend`, `@NoAlloc`, `@NoFail` | Functions | Prove that the function never parks, never allocates, never fails, through every call it may make; [chapter 11](11-concurrency.md#116-shared-class). They can also be written before a function type; [chapter 34](34-effects.md) |
 | `@NoCopy` | Functions | Refuse a copy of a buffer that the program did not write as `copy()`, through every call the function makes; [chapter 33](33-costs-states-compatibility.md#331-costs-made-visible) |
+| `@NoCount` | Functions | Refuse to raise a reference count, through every call the function makes; [chapter 10](10-memory.md#1015-nocount-no-reference-counting-proved) |
 | `@Interrupt(line)` | Functions | The function a microcontroller runs when the interrupt line asks; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
 | `@PanicHandler` | Functions | The function a microcontroller runs when its program stops by a failure; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
 | `@Allocate`, `@Deallocate` | Functions | The functions a microcontroller's program gives its own memory with, in place of the heap; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |

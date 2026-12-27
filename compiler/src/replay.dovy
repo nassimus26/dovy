@@ -17,7 +17,7 @@ import fs
 const MAGIC = "DOVYTRACE\n"
 // The format and the stage this compiler reads, as the runtime writes them.
 const FORMAT = 2
-const STAGE = 4
+const STAGE = 5
 
 // An encrypted recording (`--record-key`): what it starts with, its
 // format, the size of what comes before its parts, and the largest part.
@@ -398,7 +398,8 @@ fun programName(exe: String): String {
     return if name.endsWith(".exe") then name.dropLast(4) else name
 }
 
-// `dovyc replay FILE [--until N] [--record-key FILE] [OPTIONS]`: build what the recording
+// `dovyc replay FILE [--until N] [--secrets FILE] [--record-key FILE]
+// [OPTIONS]`: build what the recording
 // names, refuse another build, and run it on the recording.
 internal fun replayCommand(args: List<String>): Int {
     var build = ["build"]
@@ -406,6 +407,7 @@ internal fun replayCommand(args: List<String>): Int {
     var named = false
     var until: Int? = null
     var sealedWith: String? = null
+    var secrets = ""
     var i = 1
     while i < args.count {
         let a = args[i]
@@ -425,6 +427,15 @@ internal fun replayCommand(args: List<String>): Int {
             i += if a == "--record-key" then 2 else 1
             continue
         }
+        if a == "--secrets" or a.startsWith("--secrets=") {
+            secrets = if a == "--secrets" then value else a.drop(10)
+            if not fs.exists(secrets) or fs.isDirectory(secrets) {
+                printError("error: `--secrets $secrets`: no such file")
+                return 1
+            }
+            i += if a == "--secrets" then 2 else 1
+            continue
+        }
         if not a.startsWith("-") and file == "" {
             file = a
             i += 1
@@ -440,7 +451,7 @@ internal fun replayCommand(args: List<String>): Int {
         i += 1
     }
     if file == "" {
-        printError("usage: dovyc replay FILE [--until N] [--record-key FILE] [PATH] [--release]")
+        printError("usage: dovyc replay FILE [--until N] [--secrets FILE] [--record-key FILE] [PATH] [--release]")
         return 2
     }
     if until == 0 {
@@ -488,12 +499,12 @@ internal fun replayCommand(args: List<String>): Int {
         return wrong
     }
     let scratch = runScratch()
-    let status = replayed(request, scratch, file, recording, until, sealedWith)
+    let status = replayed(request, scratch, file, recording, until, sealedWith, secrets)
     removeAll(scratch)
     return status
 }
 
-fun replayed(request: BuildRequest, scratch: String, file: String, recording: Recording, until: Int?, sealedWith: String?): Int {
+fun replayed(request: BuildRequest, scratch: String, file: String, recording: Recording, until: Int?, sealedWith: String?, secrets: String): Int {
     // Built as the recorded program was.
     let exe = builtRecorded(request, scratch) ?? return 1
     if request.identity != recording.identity {
@@ -506,6 +517,9 @@ fun replayed(request: BuildRequest, scratch: String, file: String, recording: Re
     }
     if sealedWith != null {
         env["DOVY_RECORD_KEY"] = absolutePath(sealedWith)
+    }
+    if secrets != "" {
+        env["DOVY_REPLAY_SECRETS"] = absolutePath(secrets)
     }
     let status = started(exe, [], env) ?? return 1
     if until != null and status == REACHED {

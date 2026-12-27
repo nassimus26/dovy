@@ -43,12 +43,14 @@ pub mod fused;
 mod gohandles;
 mod graphql;
 pub mod half;
+mod handed;
 pub mod incremental;
 mod inherit;
 mod init_cycles;
 pub mod inject;
 pub mod kernel;
 pub mod libm;
+mod lints;
 pub mod live;
 pub mod manifest;
 mod mapper;
@@ -88,6 +90,7 @@ pub use annotations::EXPERIMENTAL;
 pub use constraints::is_constraint;
 pub use dovy_syntax::{TextRange, TextSize};
 pub use effects::children as expr_children;
+pub use marks::marked;
 pub use ty::{AdtId, FloatTy, IntTy, ParamId, Ty, TyDisplay, TyId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -2539,6 +2542,8 @@ fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+        let found = lints::check(&cx.hir, all, layout.file_scope);
+        cx.hir.warnings.extend(found);
     }
     cx.hir.warnings
 }
@@ -2815,6 +2820,8 @@ pub(crate) fn check_parses(
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+        let found = lints::check(&cx.hir, all, layout.file_scope);
+        cx.hir.warnings.extend(found);
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)
