@@ -1,0 +1,9 @@
+// 34.2: a mark stands before a function type. Before the function type a
+// function gives, it does not parse. With `(@NoFail (Int) -> Int)` it does.
+fun double(x: Int): Int = x.wrappingAdd(x)
+
+fun pick(): @NoFail (Int) -> Int = double
+
+fun main() {
+    print(pick()(2))
+}

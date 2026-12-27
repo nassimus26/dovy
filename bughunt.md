@@ -28,13 +28,14 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 | 13 | The error of a hidden setting shows its value | Medium | configuration (24.3) |
 | 14 | The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point | Medium | cancellation (11.4) |
 | 15 | `@NoAlloc` refuses a function that must check a condition | Medium | facts and effects (32.1, 11.6) |
-| 16 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
-| 17 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
-| 18 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
-| 19 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
-| 20 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
-| 21 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
-| 22 | The two compilers print different `--costs` for a value that is shown | Low | costs (33.1) |
+| 16 | A mark before the function type that a function gives does not parse | Medium | effects in function types (34.2) |
+| 17 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
+| 18 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
+| 19 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
+| 20 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
+| 21 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
+| 22 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
+| 23 | The two compilers print different `--costs` for a value that is shown | Low | costs (33.1) |
 
 ## 1. In a loop, a call with a `requires` and an `ensures` proves a false fact
 
@@ -633,7 +634,33 @@ fun main() {
 
 **Real:** ``` `send` is `@NoAlloc`, but may allocate: send → a new string ```: the text of the failure. The same for a call of a function with `requires n > 0`.
 
-## 16. A program with a `compare` or a `hash` that parks does not compile
+## 16. A mark before the function type that a function gives does not parse
+
+**How serious:** Medium. A valid program is refused, with five messages that name something else. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
+
+[bughunt/mark_on_result.dovy](bughunt/mark_on_result.dovy):
+
+```kotlin
+// 34.2: a mark stands before a function type. Before the function type a
+// function gives, it does not parse. With `(@NoFail (Int) -> Int)` it does.
+fun double(x: Int): Int = x.wrappingAdd(x)
+
+fun pick(): @NoFail (Int) -> Int = double
+
+fun main() {
+    print(pick()(2))
+}
+```
+
+**Command:** `dovy run bughunt/mark_on_result.dovy`
+
+**Expected:** `4`. 34.2: "One or more marks stand before a function type". It is accepted for a parameter, a field, a `let`, a type argument, an alias and a property.
+
+**Real:** ``the function `pick` has no body``, ``` `@NoFail` is not used on a field ```, `expected a type`, and two more. With the type in parentheses, `(@NoFail (Int) -> Int)`, or through an alias, it runs.
+
+**Where:** an annotation after the `:` of a result is read as a constraint of the result (24.1).
+
+## 17. A program with a `compare` or a `hash` that parks does not compile
 
 **How serious:** Medium. A valid program is refused, with an error in a file the user does not have. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -679,7 +706,7 @@ fun main() {
 
 **Where:** a call of a bound's method counts every implementation in the program, also in the prelude's own shared classes, whose type arguments are known.
 
-## 17. `f(a < b)` does not parse when the next statement has a `>` before a `(`
+## 18. `f(a < b)` does not parse when the next statement has a `>` before a `(`
 
 **How serious:** Medium. Found while testing facts; not new in 0.6. A valid program is refused, with a message that names something else. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -704,7 +731,7 @@ fun main() {
 
 **Where:** the search for the matching `>` goes past the closing `)` and the end of the statement.
 
-## 18. A condition in code that cannot run is refused as "never", with an empty reason
+## 19. A condition in code that cannot run is refused as "never", with an empty reason
 
 **How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -740,7 +767,7 @@ fun main() {
 
 **Where:** the goal has 4 cases and the pattern 3, which passes the limit of 8 cases, so the goal is "not proved"; then its contrary, asked in two parts, is proved from the same contradiction. The contradiction should be looked for before a value is called impossible.
 
-## 19. `@NoCount` refuses `xs[i] = v` of an object made there
+## 20. `@NoCount` refuses `xs[i] = v` of an object made there
 
 **How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -770,7 +797,7 @@ fun main() {
 
 **Real:** ``` `put` is `@NoCount`, but must count a reference: put → List.set<Node> → it keeps a reference that something else still holds (<prelude>:170) ```. `dovy check --costs put --counts` lists no count for `put`.
 
-## 20. `@NoCount` refuses `?` on a `Result` that a call gave
+## 21. `@NoCount` refuses `?` on a `Result` that a call gave
 
 **How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -806,7 +833,7 @@ fun main() {
 
 **Real:** ``` `read` is `@NoCount`, but must count a reference: it keeps `this value`, which something else still holds ```. Nothing else holds it, and the name is not one of the program.
 
-## 21. `@NoCount` refuses to read through an element of a map
+## 22. `@NoCount` refuses to read through an element of a map
 
 **How serious:** Low. Refused although only a list's element would be accepted, and not among the cases the chapter lists as refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -835,7 +862,7 @@ fun main() {
 
 **Real:** ``` `ofMap` is `@NoCount`, but must count a reference: ofMap → Map.get<Int, Node> → it keeps `this value`, which something else still holds (<prelude>:2573) ```. `ofList` is accepted.
 
-## 22. The two compilers print different `--costs` for a value that is shown
+## 23. The two compilers print different `--costs` for a value that is shown
 
 **How serious:** Low. A report of a tool; no program is accepted or refused on it. **Commit:** `5daf64ca2`. **Compilers:** both, dev and release.
 
@@ -867,3 +894,16 @@ fun main() {
 **Expected:** the same report from both, with `see Point.show` on lines 12, 13, 14 and 17: "a line that calls a function says `see NAME`, when something it does [...] is a cost", and the text of a `Point` is a new string.
 
 **Real:** `dovyc` prints these four; `dovy` prints none of them, and leaves lines 12 and 14 out. For a class with its own `show`, lines 15 and 16, both say `see Named.show`.
+
+## Seen on the way, outside the 0.6 features
+
+- `debugAssert`, in the tables of 9.6 and 12 and in 32.3, does not exist in either compiler: ``cannot find `debugAssert` ``.
+- A parameter `f: ((Int) -> Int)?` that `if f == null { return 0 }` has narrowed cannot be called: `` `f` is not a function ``. `let g = f ?? return 0` works.
+
+## Tried, with no bug found
+
+- Facts: 700 programs of 14 random functions each (loops, labels, `match`, divisions, `inout`, lambdas, lists, contracts outside loops), where each value of a type with a condition was tested again at run time. No false proof besides the ones above; `dovy` and `dovyc` gave the same listing and the same output for those compared.
+- `@NoFail`: 90 functions that can fail, each in another way. All refused.
+- Marks on function types: every way to store, pass or give back a function that breaks the mark was refused.
+- Recordings: programs with eight fibers over the thread-safe collections, `select`, timeouts, `race`, file and process operations, in dev and release. Each replay gave the same lines and the same status.
+- Transactions: a timeout with a swallowed cancellation, in a joined call, inside another timeout, around a task; and 1,200 transactions of 8 fibers on an embedded Dovy-DB, with phantoms, write skews and lost updates. No level was weaker than asked.
