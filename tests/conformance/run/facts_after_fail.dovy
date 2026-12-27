@@ -1,0 +1,43 @@
+// Code after a call that never returns is not reached, so no condition is
+// judged there: neither a type's, nor what a function requires or ensures
+// (32.6, 32.10).
+type Tiny = List<Int> where it.count <= 1
+
+fun small(xs: List<Int>): Int
+    requires xs.count <= 1
+{
+    return xs.count
+}
+
+fun big(xs: List<Int>): List<Int>
+    requires xs.count >= 3
+    ensures result.count <= 1
+{
+    fail("big stops")
+    return xs
+}
+
+fun stop(why: String): Never = fail(why)
+
+fun word(): Tiny {
+    stop("word stops")
+    let t: Tiny = [1, 2]
+    print(small([1, 2]))
+    return t
+}
+
+// One path goes on: its own condition is judged as before.
+fun half(n: Int): Tiny {
+    let xs = [1, 2]
+    if n > 0 {
+        fail("half stops at $n")
+        let t: Tiny = xs
+        return t
+    }
+    return [n]
+}
+
+fun main() {
+    print(half(0))
+    print(big([1, 2, 3]))
+}
