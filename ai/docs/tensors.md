@@ -1,6 +1,6 @@
 # Tensors
 
-`Tensor<T>` is an n-dimensional array of `f32`, `f64`, `f16`, `bf16` or `Int`, in the `tensor` package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (`--cpu`, read through `Target.cpuHas`). They read transposed and strided views (`.t`, attention heads split out of features) through their steps, without copying them first; `exp`, `tanh`, GELU and `softmax` of `f32` tensors run on vector polynomials.
+`Tensor<T>` is an n-dimensional array of `f32`, `f64`, `f16`, `bf16` or `Int`, in the `tensor` package. It is written in Dovy and runs on the CPU, with its inner loops on Dovy's SIMD lanes; the [`gpu` package](gpu.md) puts tensors on a GPU. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (`--cpu`, read through `Target.cpuHas`). They read transposed and strided views (`.t`, attention heads split out of features) through their steps, without copying them first; `exp`, `tanh`, GELU and `softmax` of `f32` tensors run on vector polynomials.
 
 ## Making tensors
 

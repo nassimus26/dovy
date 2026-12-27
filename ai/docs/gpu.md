@@ -2,26 +2,26 @@
 
 Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.
 
-> **Planned.** The `gpu` package and `@Kernel` are specified (chapters 14.9 and 27.7 of the specification) and not built yet. Dovy-AI trains on the CPU today. The examples below show the design.
+> **Where it stands.** The `gpu` package and `@Kernel` are built, in both compilers. Kernels run on Apple GPUs through Metal today, and a multimodal model trains there: see the [GENTA benchmark](https://dovy.cc/genta.html) against PyTorch. For CUDA the kernels compile to PTX and pass NVIDIA's assembler, but they have not been run on NVIDIA hardware yet. ROCm, Vulkan and WebGPU come after.
 
 ## A kernel
 
 ```kotlin dovy preview
-import gpu.*
+import gpu.{Device, GpuSlice, Thread}
 
 @Kernel
-fun saxpy(a: f32, x: GpuSlice<f32>, y: inout GpuSlice<f32>) {
+fun saxpy(thread: Thread, a: f32, x: GpuSlice<f32>, y: GpuSlice<f32>) {
     let i = thread.global.x
     if i < x.count { y[i] = a * x[i] + y[i] }
 }
 
 fun main(): Result<Unit> {
-    let dev = Device.best()?                         // CUDA, ROCm, Metal, Vulkan or WebGPU
+    let dev = Device.best()?                         // a GPU when there is one, else the CPU
     let x = dev.upload(xs)?
-    var y = dev.upload(ys)?
-    saxpy.launch(on = dev, threads = xs.count)(2.0, x, &y)?
+    let y = dev.upload(ys)?
+    launchSaxpy(2.0, x.slice, y.slice, on = dev, threads = xs.count, block = 256)?
     print(y.download()?.take(4))
-    Ok(())
+    return Ok(())
 }
 ```
 
@@ -215,9 +215,9 @@ reference twiceHopper
 
 ## Order of work
 
-1. The MLIR backend for tensors, with fusion and CPU kernels.
-2. `@Kernel` for CUDA and Metal; matrix-product, attention and normalization kernels.
-3. The reference models trained on CUDA and Metal and benchmarked against PyTorch.
+1. The MLIR backend for tensors, with fusion and CPU kernels: in progress.
+2. `@Kernel` for CUDA and Metal; matrix-product, attention and normalization kernels: done.
+3. The reference models trained on CUDA and Metal and benchmarked against PyTorch: measured on Metal; CUDA waits for NVIDIA hardware.
 
 
 ---
