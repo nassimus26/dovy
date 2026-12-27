@@ -16,7 +16,8 @@
 //! ```text
 //! header   u32 function count, u32 file count,
 //!          u32 files offset, u32 rows offset, u32 names offset,
-//!          u32 handlers offset, u32 inlined frames offset, u32 0
+//!          u32 handlers offset, u32 inlined frames offset, u32 how the
+//!          object was built (`dovy_codegen::built`)
 //!                                                              (32 bytes)
 //! function u64 address, u32 code size, u32 name offset, u32 name length,
 //!          u32 first row, u32 row count, u32 first handler,
@@ -55,6 +56,7 @@ const HANDLER: usize = 12;
 /// Define this object's table as `symbol`; `compiled` has `None` for the
 /// functions another object of a mixed build holds. With `tables`, also
 /// define the list of every object's table the runtime reads.
+#[allow(clippy::too_many_arguments)]
 pub fn define_table(
     module: &mut cranelift_object::ObjectModule,
     program: &Program,
@@ -63,6 +65,7 @@ pub fn define_table(
     symbol: &str,
     tables: Option<&[String]>,
     spare: usize,
+    built: usize,
 ) -> Result<(), Error> {
     let mut names: Vec<u8> = Vec::new();
     let mut name = |s: &str| {
@@ -70,9 +73,13 @@ pub fn define_table(
         names.extend_from_slice(s.as_bytes());
         (off, s.len() as u32)
     };
-    // Glue the runtime calls has no name, so traces leave it out.
-    let func_names: Vec<(u32, u32)> =
-        program.functions.iter().map(|f| if f.abi == dovy_mir::Abi::C { (0, 0) } else { name(&f.name) }).collect();
+    // Glue the runtime calls has no name, so traces leave it out; a drop
+    // function's tells the runtime which type it is of.
+    let func_names: Vec<(u32, u32)> = program
+        .functions
+        .iter()
+        .map(|f| if f.abi == dovy_mir::Abi::C && !f.name.starts_with("drop ") { (0, 0) } else { name(&f.name) })
+        .collect();
     let file_names: Vec<(u32, u32)> = program.files.iter().map(|f| name(&f.display)).collect();
 
     let n = program.functions.len();
@@ -86,7 +93,7 @@ pub fn define_table(
     let mut bytes = Vec::with_capacity(names_off + names.len());
     let u32 = |bytes: &mut Vec<u8>, v: usize| bytes.extend_from_slice(&(v as u32).to_le_bytes());
     let inlines_off = names_off;
-    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, 0] {
+    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, built] {
         u32(&mut bytes, v);
     }
     let (mut first_row, mut first_handler) = (0, 0);

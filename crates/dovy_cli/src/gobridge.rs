@@ -560,6 +560,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     let stamp = dir.join("stamp");
     let fresh = std::fs::read_to_string(&stamp).is_ok_and(|s| s == stamp_text)
         && archive.is_file()
+        && dir.join(MODULES).is_file()
         && wanted.iter().all(|(_, p)| dir.join(format!("{p}.dovy")).is_file());
     if !fresh {
         let _ = std::fs::remove_file(&stamp);
@@ -594,6 +595,10 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             "`go build -buildmode=c-archive`",
         )
         .map_err(wrap)?;
+        // What the bill of materials lists (18.12).
+        let linked =
+            run(&mut go_cmd(&["list", "-deps", "-f", MODULE_LINE, "."], &bridge, true), "`go list`").map_err(wrap)?;
+        write_if_changed(&dir.join(MODULES), &linked_modules(&linked))?;
         // The checksums Go recorded, kept in the lock file.
         if let (Some(r), Ok(now)) = (&root, std::fs::read_to_string(bridge.join("go.sum")))
             && !now.is_empty()
@@ -635,6 +640,36 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         unit.c_libs.link.push(l);
     }
     Ok(())
+}
+
+/// The modules the program holds, for its bill of materials: `path version
+/// source` by tabs, one a line.
+const MODULES: &str = "modules.txt";
+
+/// What `go list` writes of each package the bridge links: its module, but
+/// for the standard library and the bridge itself.
+const MODULE_LINE: &str =
+    "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{if .Replace}}path{{else}}go{{end}}{{end}}{{end}}";
+
+/// The modules of those lines, each once, sorted.
+fn linked_modules(lines: &str) -> String {
+    let all: std::collections::BTreeSet<&str> = lines.lines().filter(|l| !l.is_empty()).collect();
+    all.into_iter().map(|l| format!("{l}\n")).collect()
+}
+
+/// The Go modules the program of `unit` holds: path, version and source
+/// (`go`, or `path` for a local one); none when it imports none.
+pub fn modules(unit: &Unit) -> Vec<(String, String, String)> {
+    if !unit.files.iter().any(|f| f.display.starts_with("<go \"")) {
+        return Vec::new();
+    }
+    let text = std::fs::read_to_string(unit.out_dir.join("go").join(MODULES)).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let mut parts = l.split('\t').map(str::to_string);
+            Some((parts.next()?, parts.next()?, parts.next()?))
+        })
+        .collect()
 }
 
 /// The bridge generator, built for this machine into `dir` when its

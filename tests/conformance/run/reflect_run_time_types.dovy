@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What run-time reflection tells of a type (chapter 13.5): its fields,
+// constructor, methods and variants, those its author chose with `include`,
+// and those of generic and unmarked types.
+
+@Runtime
+annotation Column(name: String, width: Int = 10) on Field, Type, Function
+annotation Quiet on Field
+
+@Derive(Reflect)
+pub value Point(pub x: Int, pub y: Float, pub label: String? = null)
+
+@Derive(Reflect(include = Internal))
+@Column("accounts")
+pub class Account(@Column("n", width = 3) @Quiet pub number: String, internal var owner: String = "nobody", var secret: Int = 7) {
+    pub(read) var used: Int = 0
+    lazy let big: Int = 40 + 2
+    pub get double: Int = used * 2
+    @Column("touch")
+    pub fun touch(by: Int, note: String?): Int {
+        used += by
+        return used
+    }
+    internal fun hush(): String = "hush $owner"
+    fun hidden(): Int = secret
+    pub fun pick<K>(k: K): K = k
+    pub fun fill(out: inout Int) { out = 3 }
+    pub static fun make(n: Int): Account = Account("$n")
+    pub fun nothing() {}
+    pub fun each(f: (Int) -> Int): Int = f(2)
+    pub fun total(xs: List<Int>, by: Map<String, Int>): Int = xs.sum() + by.count
+}
+
+@Derive(Reflect(include = All))
+class Vault(var code: Int, pub(read) var opened: Int) {
+    init { require(code > 0, "a code is above zero") }
+    fun open(c: Int): Bool = c == code
+}
+
+@Derive(Reflect)
+pub enum Shape {
+    Circle(radius: Float)
+    Box(w: Float, h: Float)
+    Empty
+}
+
+@Derive(Reflect)
+pub value Page<T>(pub items: List<T>, pub next: Int?)
+
+@Derive(Reflect)
+open class Animal(pub name: String) {
+    pub open fun sound(): String = "..."
+}
+class Dog(name: String, pub age: Int) : Animal(name) {
+    pub override fun sound(): String = "woof"
+}
+@Derive(Reflect)
+class Cat(name: String, pub lives: Int) : Animal(name) {
+    pub override fun sound(): String = "miaow"
+    pub fun climb(): Int = lives
+}
+
+fun describe(t: TypeInfo) {
+    print("$t ${t.kind} ${t.traits} fields ${t.fields.map { "${it.name}: ${it.type} ${it.visibility} ${it.isVar} ${it.hasDefault}" }}")
+    print("  new(${t.constructor.map { "${it.name}: ${it.type}" }.join(", ")})")
+    for m in t.methods { print("  ${m.name}(${m.parameters.map { "${it.name}: ${it.type}" }.join(", ")}): ${m.returnType} ${m.visibility} static ${m.isStatic} mut ${m.isMut}") }
+    for v in t.variants { print("  variant ${v.name} ${v.fields.map { it.name }}") }
+}
+
+fun main() {
+    for t in TypeInfo.all() { describe(t) }
+    describe(TypeInfo.of<Page<Point>>())
+    describe(TypeInfo.of<Map<String, Int?>>())
+    print(TypeInfo.find("Nobody") == null)
+}

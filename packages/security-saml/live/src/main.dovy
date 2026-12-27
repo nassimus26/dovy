@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// security_saml against an identity provider that signs and encrypts with
+// xmlsec1; `run.sh` starts it. This program plays the browser too.
+
+import crypto.x509.{Certificate}
+import crypto.{SignatureAlgorithm, SigningKey}
+import fs
+import http.{Client, Headers, Request, Response, percentEncode}
+import os
+import security.{memorySessions}
+import security_saml.{SamlLogin, SamlProvider}
+
+fun setting(name: String): String = os.env(name) ?? fail("$name is not set")
+
+fun file(name: String): Bytes = fs.readBytes("${setting("SAML_KEYS")}/$name").orFail("a key")
+
+// The browser goes to the provider, and gives what it posts back.
+fun visit(sent: Response, how: String, change: (String) -> String): Request {
+    use client = Client()
+    let there = sent.header("Location") ?? ""
+    let answer = client.send(
+        "GET",
+        there,
+        Bytes.empty(),
+        Headers().with("X-Answer", how),
+    ).orFail("the provider")
+    let body = answer.bodyText().orFail("its answer")
+    if answer.status != 200 {
+        fail(body)
+    }
+    let xml = Bytes.fromBase64(body)?.decodeUtf8() ?? fail("not base64")
+    let ticket = (sent.header("Set-Cookie") ?? "").split(";")[0]
+    return Request(
+        "POST",
+        "/signed-in",
+        headers = Headers().with("Cookie", ticket),
+        body = "SAMLResponse=${percentEncode(change(xml).bytes().base64())}".bytes(),
+    )
+}
+
+fun main() {
+    let base = "http://127.0.0.1:${setting("SAML_PORT")}"
+    let cert = { name: String -> Certificate.parse(file(name)).orFail("a certificate") }
+    let login = { provider: SamlProvider ->
+        SamlLogin(
+            provider,
+            "https://shop.example.com",
+            "https://shop.example.com/signed-in",
+            memorySessions(),
+            key = file("sp.der"),
+            signer = SigningKey.fromDer(
+                SignatureAlgorithm.RsaPkcs1Sha256,
+                file("sp.der"),
+            ).orFail("the key"),
+        )
+    }
+    // The program and the provider learn of each other.
+    use client = Client()
+    let first = login(SamlProvider("$base/idp", "$base/sso", [cert("idp.pem")]))
+    let registered = client.send(
+        "POST",
+        "$base/metadata",
+        first.metadata(cert("sp.pem"), cert("sp.pem")).bytes(),
+        Headers(),
+    ).orFail("the provider")
+    print("${registered.status} ${registered.bodyText().orFail("text")}")
+    let metadata = client.send(
+        "GET",
+        "$base/metadata",
+        Bytes.empty(),
+        Headers(),
+    ).orFail("the provider").bodyText().orFail("text")
+    let provider = SamlProvider.fromMetadata(metadata).orFail("its metadata")
+    print(
+        "${provider.entityId == "$base/idp"} ${provider.signIn == "$base/sso"} ${provider.signers.count} ${provider.origin == base}",
+    )
+    let shop = login(provider)
+
+    for how in ["assertion", "response", "both", "sha512", "encrypted", "unsigned", "sha1", "encrypted-cbc", "transient"] {
+        let sent = shop.begin(Request("GET", "/sign-in", query = "to=/basket"))
+        match shop.finish(visit(sent, how, { it })) {
+            Ok(back) -> print("$how: ${back.id == "$base/idp|ana-1"} ${back.returnTo} ${back.attributes.keys.sorted()} ${back.attributes.values.map { it.show() }.sorted()}")
+            Err(e)   -> print("$how: ${e.reason}")
+        }
+    }
+
+    print("-- changed on the way")
+    let changes: List<(String, String, (String) -> String)> = [
+        ("another name", "assertion", { x -> x.replace("ana-1", "root") }),
+        ("another role", "both", { x -> x.replace("staff", "owner") }),
+        ("a comment in the name", "assertion", { x -> x.replace("ana-1", "ana<!-- -->-1") }),
+        ("a document type", "assertion", { x -> x.replace("<ns0:Response", "<!DOCTYPE x><ns0:Response") }),
+        ("without its signature", "assertion", { x -> cut(x, "Signature") }),
+    ]
+    for (what, how, change) in changes {
+        let sent = shop.begin(Request("GET", "/sign-in"))
+        print("$what: ${shop.finish(visit(sent, how, change)).err()?.reason ?? "signed in"}")
+    }
+
+    print("-- another key, another browser, twice")
+    let stranger = login(SamlProvider(provider.entityId, provider.signIn, [cert("other.pem")]))
+    print(stranger.finish(visit(stranger.begin(Request("GET", "/")), "assertion", { it })).err()?.reason)
+    let mine = visit(shop.begin(Request("GET", "/")), "assertion", { it })
+    let other = visit(shop.begin(Request("GET", "/")), "assertion", { it })
+    print(shop.finish(Request("POST", "/signed-in", headers = other.headers, body = mine.body)).err()?.reason)
+    print(shop.finish(mine).ok() != null)
+    print(shop.finish(mine).err()?.reason)
+}
+
+// `xml` without the elements of that name, whatever their prefix.
+fun cut(xml: String, name: String): String {
+    var out = xml
+    for prefix in ["ns0", "ns1", "ns2", "ns3", "ns4"] {
+        let from = out.indexOf("<$prefix:$name ") ?? out.indexOf("<$prefix:$name>") ?? continue
+        let end = "</$prefix:$name>"
+        let to = out.indexOf(end) ?? continue
+        out = "${out.slice(StrIndex(0), from)}${out.slice(to).drop(end.byteCount)}"
+    }
+    return out
+}

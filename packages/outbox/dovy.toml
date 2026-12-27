@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The transactional outbox (chapter 24.7): messages for other systems saved in
+# the transaction that changes the data, then sent by a relay.
+[package]
+name = "outbox"
+version = "0.1.0"
+description = "The transactional outbox: messages saved with a database change, then sent at least once, in order for each key"
+keywords = ["outbox", "events", "messages", "transactions", "kafka"]
+license = "MIT OR Apache-2.0"

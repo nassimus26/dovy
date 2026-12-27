@@ -31,6 +31,9 @@ fun produced(): Int {
     return sum
 }
 
+const OS: String = Target.os()
+const ARCH: String = Target.arch()
+
 fun main(args: List<String>): Int {
     print("${args}")
     print("${os.env("GREETING")} ${os.env("NOT_SET")}")
@@ -40,6 +43,6 @@ fun main(args: List<String>): Int {
     sleep(30ms)
     print(__wallNanos() - start >= 30_000_000)
     print("${fs.readText("/not/opened/here").isErr()} ${fs.exists("input.txt")}")
-    print("${Target.os()} ${Target.arch()} ${os.currentDir()}")
+    print("$OS $ARCH ${os.currentDir()}")
     return 3
 }

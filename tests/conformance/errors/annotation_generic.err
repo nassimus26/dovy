@@ -1,0 +1,11 @@
+error: `other` of a box may be missing
+  --> annotation_generic.dovy:22:31
+   |
+22 | value Box<T>(pub item: T, pub other: T?)
+   |                               ^^^^^
+error: no `secret` in a described type
+  --> annotation_generic.dovy:29:41
+   |
+29 |     pub value Shelf(pub width: Int, pub secret: String)
+   |                                         ^^^^^^
+error: could not compile `annotation_generic`: 2 errors

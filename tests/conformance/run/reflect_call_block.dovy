@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reflection on methods whose arguments come from a block, on the types of
+// results and superclasses, and on the arguments of annotations
+// (chapter 13.5).
+
+@Runtime
+annotation Doc(text: String, since: Int = 1) on Type, Function
+annotation Internals on Function
+
+@Doc("a till")
+open class Till(pub var total: Int) {
+    @Doc("adds", since = 2)
+    @Internals
+    pub fun add(amount: Int, times: Int = 1): Int {
+        total += amount * times
+        return total
+    }
+    pub fun label(prefix: String): String = "$prefix$total"
+    internal fun reset() { total = 0 }
+    pub fun same<K>(k: K): K = k
+}
+
+@Derive(Reflect)
+class Shop(pub name: String) : Till(5)
+
+fun sample<T>(index: Int): T {
+    comptime if T.name == "Int" {
+        return index + 2
+    } else {
+        comptime if T.name == "String" {
+            return "s$index"
+        } else {
+            compileError("no sample of `${T.name}`")
+        }
+    }
+}
+
+fun calls<T>(x: T) {
+    comptime for m in T.methods {
+        print("${m.name} ${m.visibility} ${m.isGeneric}")
+        comptime if not m.isGeneric {
+            comptime if m.returnType.name == "Int" {
+                let r: m.returnType = x.call(m) { p -> sample<p.type>(p.index) }
+                print("  ${r + 1}")
+            } else {
+                x.call(m) { p -> sample<p.type>(p.index) }
+            }
+        }
+        comptime for a in m.annotations {
+            print("  ${a.name} ${a.isRuntime} ${a.arguments}")
+        }
+    }
+}
+
+fun above<T>(x: T): String {
+    let up: T.supertype = x
+    return "${T.supertype.name} ${up.total} ${T.isReflected} ${T.supertype.isReflected}"
+}
+
+fun main() {
+    let t = Till(1)
+    calls(t)
+    print(t.total)
+    print(above(Shop("corner")))
+}

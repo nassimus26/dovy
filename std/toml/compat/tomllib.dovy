@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `tomllib` over `toml` (chapter 15.10): what
+// `import py "tomllib"` binds, and `import py "tomli"`. What `tomllib`
+// raises is the `Err` of a `Result`. Dates and times are strings, as
+// `toml` reads them.
+
+import json.{DecodeError, JsonValue}
+import toml
+
+pub fun loads(s: String): Result<JsonValue, DecodeError> = toml.parse(s)

@@ -121,6 +121,7 @@ internal class Metal(table: Ptr<u8>) {
     internal var rowsWhy: String? = null
     internal var windowsWhy: String? = null
     internal var coreWindowsWhy: String? = null
+    internal var lowWindowsWhy: String? = null
     // The buffers, in the order of their addresses.
     internal var starts: List<Int> = []
     internal var sizes: List<Int> = []

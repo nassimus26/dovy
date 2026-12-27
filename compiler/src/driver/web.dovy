@@ -150,7 +150,8 @@ fun webTypes(program: Program): String {
         let p = program.prototypes[i]
         var params: List<String> = []
         for q in p.params {
-            params.add("${textOf(q.name)}_: ${tsType(textOf(q.ty))}")
+            // A prototype has the type first (`cDeclare`).
+            params.add("${textOf(q.ty)}_: ${tsType(textOf(q.name))}")
         }
         functions = "$functions  ${names[i]}(${params.join(", ")}): ${tsType(textOf(p.ret))};\n"
     }
@@ -173,7 +174,7 @@ internal fun tsType(ty: String): String = match ty {
 // of `output`.
 pub fun prerenderPage(build: List<String>, size: String, scratch: String, output: String): Result<Unit, String> {
     let sides = size.split("x").map { it.toInt() ?? 0 }
-    if sides.count != 2 or sides.any { it < 1 or it > 65535 } {
+    if sides.count != 2 or sides.any({ it < 1 or it > 65535 }) {
         return Err("`--prerender=$size`: write the window's size as 1280x800")
     }
     let dir = absolute(joinPath(scratch, "prerender"))

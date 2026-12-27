@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `board` package (chapter 23.8) compiles on every target, and fails
+// where there is no microcontroller. `tests/board/` holds what it does on
+// one.
+
+import board.{Interrupt, Volatile}
+
+fun main() {
+    print(Volatile<u16>(0x4000_0000).address)
+    let read = catchFailure { unsafe { Volatile<u8>(0x4000_0000).read() } }
+    print(read.err()?.message ?? "read")
+    let written = catchFailure { unsafe { Volatile<u32>(0x4000_0000).modify { it + 1 } } }
+    print(written.ok() == null)
+    print(catchFailure { Interrupt(3).wait() }.ok() == null)
+}

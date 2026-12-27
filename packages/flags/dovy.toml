@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Feature flags (chapter 24.3): the variants of an enum, switched by the
+# program's configuration, for everyone, some users or a share of them.
+[package]
+name = "flags"
+version = "0.1.0"
+description = "Feature flags as the variants of an enum, read from the configuration and switched live, for a share or a list of users"
+keywords = ["feature", "flags", "toggles", "rollout", "configuration"]
+license = "MIT OR Apache-2.0"

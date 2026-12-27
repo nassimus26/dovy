@@ -4,19 +4,30 @@
 // Streamed bodies (chapter 17.5): a route whose handler reads the request
 // body as it arrives and writes its response piece by piece, on an HTTP/2
 // stream, and a client that does the same on its side. gRPC's streaming
-// calls (24.5) run on them. Over HTTP/1.1 a streamed route is answered
-// whole: its handler reads the body at once, and its response is sent
-// when it returns.
+// calls (24.5) run on them. Over HTTP/1.1 a streamed route does the same on
+// its connection: its response goes out in chunks, or as it is when the
+// handler gives its `Content-Length`.
 
 // One request and its response, both streamed. It belongs to the fiber
 // that runs the route's handler.
-pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, internal out: Channel<H2Done>, internal stream: Int, internal state: ExchangeState = ExchangeState(), internal extra: Headers = Headers()) {
+pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, internal out: Channel<H2Done>, internal stream: Int, internal state: ExchangeState = ExchangeState(), internal extra: Headers = Headers(), internal direct: Direct? = null,
+    // The server's `maxBody`. A streamed body is not held to it: a handler
+    // that gathers one, or a part of it, applies it itself.
+    pub let maxBody: Int = 16777216,
+) {
     var headSent = false
     var ended = false
 
     // The next piece of the request body as it arrives, or null once the
     // body has ended (or the client reset the stream).
-    pub fun receive(): Bytes? = inbox.receive()
+    pub fun receive(): Bytes? {
+        let d = direct ?? return inbox.receive()
+        let piece = d.receive()
+        if d.isLost {
+            state.cancel()
+        }
+        return piece
+    }
 
     // The status and headers of the response, sent before any of its body.
     // Calling it is optional: the first `send` sends 200 with no headers.
@@ -25,7 +36,7 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
             fail("the response's status and headers were already sent")
         }
         headSent = true
-        out.send(H2Done(stream, request.method, Response(status, withExtra(headers, extra)), PART_HEAD))
+        give(H2Done(stream, request.method, Response(status, withExtra(headers, extra)), PART_HEAD))
     }
 
     // Whether the status and headers have been sent.
@@ -40,7 +51,7 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
             respond()
         }
         if not data.isEmpty {
-            out.send(H2Done(stream, request.method, Response(body = data), PART_DATA))
+            give(H2Done(stream, request.method, Response(body = data), PART_DATA))
         }
     }
 
@@ -54,7 +65,33 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
             respond()
         }
         ended = true
-        out.send(H2Done(stream, request.method, Response(trailers = trailers), PART_END))
+        give(H2Done(stream, request.method, Response(trailers = trailers), PART_END))
+    }
+
+    // End the response short, so that the client does not take what it has
+    // for the whole: the connection, or its HTTP/2 stream, is broken off.
+    pub fun abort() {
+        if ended {
+            return
+        }
+        ended = true
+        give(H2Done(stream, request.method, Response(500), PART_BROKEN))
+    }
+
+    // The connection was taken over (`tunnel`): there is nothing to end.
+    internal fun taken() {
+        headSent = true
+        ended = true
+        direct?.take()
+    }
+
+    fun give(part: H2Done) {
+        let d = direct
+        if d == null {
+            out.send(part)
+        } else if not d.give(part) {
+            state.cancel()
+        }
     }
 
     // Whether the response has ended.
@@ -82,6 +119,147 @@ internal const PART_WHOLE: Int = 0
 internal const PART_HEAD: Int = 1
 internal const PART_DATA: Int = 2
 internal const PART_END: Int = 3
+internal const PART_BROKEN: Int = 4
+
+// One request and its response on an HTTP/1.1 connection, for the fiber
+// that serves it.
+internal class Direct(internal conn: Connection, internal wire: Wire, request: Request, body: BodyReader) {
+    var awaited = (request.header("Expect") ?? "").lower() == "100-continue"
+    var keeps = if request.version == "HTTP/1.0" { false } else { not (request.header("Connection") ?? "").lower().contains("close") }
+    var lost = false
+    var framed = 0
+    // How the response is framed: chunks, its length, or neither.
+    var chunks = false
+    var length = -1
+
+    internal get isLost: Bool = lost
+
+    internal fun receive(): Bytes? {
+        if lost {
+            return null
+        }
+        if awaited and not body.isEnded {
+            // The client waits to be told that its body is wanted.
+            awaited = false
+            if not wrote("HTTP/1.1 100 Continue\r\n\r\n".bytes()) {
+                return null
+            }
+        }
+        return match body.next() {
+            Ok(piece) -> piece
+            Err(_) -> {
+                lose()
+                null
+            }
+        }
+    }
+
+    // Send a part of the response; false once the client has gone.
+    internal fun give(d: H2Done): Bool {
+        if lost {
+            return false
+        }
+        if d.part == PART_HEAD {
+            return begin(d.response)
+        }
+        if d.part == PART_BROKEN {
+            lose()
+            return true
+        }
+        let silent = request.method == "HEAD" or (not chunks and length == 0)
+        let out = ByteBuffer()
+        if d.part == PART_DATA {
+            framed += d.response.body.count
+            if silent {
+                return true
+            }
+            if length >= 0 and framed > length {
+                // More than was announced would be read as another response.
+                lose()
+                return false
+            }
+            if chunks {
+                out.addText("${hexCount(d.response.body.count)}\r\n")
+            }
+            out.addBytes(d.response.body)
+            if chunks {
+                out.addText("\r\n")
+            }
+        } else {
+            if request.method != "HEAD" and length > framed {
+                lose()
+                return false
+            }
+            if chunks and not silent {
+                out.addText("0\r\n")
+                for h in d.response.trailers.entries {
+                    out.addText("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
+                }
+                out.addText("\r\n")
+            }
+        }
+        return out.count == 0 or wrote(out.toBytes())
+    }
+
+    fun begin(r: Response): Bool {
+        let out = ByteBuffer()
+        out.addText("HTTP/1.1 ${r.status} ${reason(r.status)}\r\n")
+        for h in r.headers.entries {
+            if not isFraming(h.name) {
+                out.addText("${oneLine(h.name)}: ${oneLine(h.value)}\r\n")
+            }
+        }
+        let known = (r.headers.get("Content-Length") ?? "").toInt() ?? -1
+        if r.status == 204 or r.status == 304 or r.status < 200 {
+            length = 0
+        } else if known >= 0 {
+            length = known
+            out.addText("Content-Length: $known\r\n")
+        } else if request.version != "HTTP/1.0" {
+            chunks = true
+            out.addText("Transfer-Encoding: chunked\r\n")
+        } else {
+            keeps = false
+        }
+        // The rest of a body the handler does not want is read only when
+        // the client has sent it already.
+        if awaited {
+            keeps = false
+        }
+        out.addText(if keeps { "\r\n" } else { "Connection: close\r\n\r\n" })
+        return wrote(out.toBytes())
+    }
+
+    fun wrote(data: Bytes): Bool {
+        if conn.write(data) is Err {
+            lose()
+        }
+        return not lost
+    }
+
+    fun lose() {
+        lost = true
+        keeps = false
+    }
+
+    internal fun take() {
+        keeps = false
+    }
+
+    // Whether another request can follow: what the handler left of the body
+    // is read past, unless it is long.
+    internal fun isReusable(): Bool {
+        var left = 1048576
+        while keeps and not body.isEnded {
+            let piece = receive() ?? break
+            left -= piece.count
+            if left < 0 {
+                return false
+            }
+        }
+        return keeps
+    }
+}
 
 // A handler's `headers` and those the middleware added: a header the
 // handler gave stays as it is, and `Set-Cookie` and `Vary` add up.
@@ -106,7 +284,7 @@ internal fun runAdmitted(router: Router, route: Route, params: Map<String, Strin
         exchange.finish()
         return
     }
-    let through = Exchange(admitted, exchange.inbox, exchange.out, exchange.stream, exchange.state, admission.answer.headers)
+    let through = Exchange(admitted, exchange.inbox, exchange.out, exchange.stream, exchange.state, admission.answer.headers, exchange.direct, exchange.maxBody)
     admission.context.run { runExchange(handler, through) }
 }
 
@@ -153,6 +331,9 @@ internal fun answeredWhole(request: Request, handler: shared (Exchange) -> Unit)
             headers = d.response.headers
         } else if d.part == PART_DATA {
             body.addBytes(d.response.body)
+        } else if d.part == PART_BROKEN {
+            scope.close()
+            return Response.text("the response was broken off", 502)
         } else if d.part == PART_END {
             trailers = d.response.trailers
             break

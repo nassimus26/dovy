@@ -12,9 +12,13 @@
 //! [`W`] here, whose value is an address of the module's memory, or for a
 //! string's first word the bytes of a short text.
 //!
-//! There is one thread. In a page, files, sockets, processes and the
-//! environment do not exist: `fs` answers that they are not supported. The
-//! same runtime built for `wasm32-wasi` has files, arguments, the
+//! The same runtime serves a microcontroller with no operating system
+//! (`thumbv7em-none`, chapter 23.8), whose addresses have 32 bits too: what
+//! it asks of the board is in `board.rs`, in place of `host.rs`.
+//!
+//! There is one thread. In a page or on a board, files, sockets, processes
+//! and the environment do not exist: `fs` answers that they are not
+//! supported. Built for `wasm32-wasi`, it has files, arguments, the
 //! environment and the standard input from WASI (`wasi.rs`).
 
 #![no_std]
@@ -29,6 +33,7 @@ mod fiber;
 #[path = "../../dovy_runtime/src/half.rs"]
 mod half;
 mod heap;
+#[cfg_attr(any(target_arch = "arm", target_arch = "riscv32"), path = "board.rs")]
 mod host;
 mod rc;
 #[path = "../../dovy_runtime/src/search.rs"]
@@ -71,7 +76,12 @@ pub extern "C" fn dovy_rt_main_closed(argc: i32, argv: W, entry: W) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_init() {
     let mut bytes = [0u8; 32];
+    #[cfg(target_arch = "wasm32")]
     host::random(&mut bytes);
+    // A microcontroller has nothing random that every one of them shares:
+    // its hashes are the same each time.
+    #[cfg(not(target_arch = "wasm32"))]
+    bytes.iter_mut().zip(1u8..).for_each(|(b, i)| *b = i.wrapping_mul(0x9d) ^ 0x5a);
     for (i, b) in bytes.chunks_exact(8).enumerate() {
         // Odd, so that no key multiplies a hash to zero.
         // SAFETY: one thread.
@@ -295,12 +305,25 @@ pub extern "C" fn dovy_rt_concat4(out: W, a: W, b: W, c: W, d: W) {
 /// has room, else gives a new block with room for as much again.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_concat_grow(out: W, a: W, b: W) {
-    let (s, more) = (Str::at(a), Str::at(b).bytes());
-    let (at, len) = (s.len as usize, s.len as usize + more.len());
+    grown(out, &[a, b])
+}
+
+/// `s += "$x,$y"`: as `dovy_rt_concat_grow`, with three texts to add, any
+/// of them empty.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_concat_grow4(out: W, a: W, b: W, c: W, d: W) {
+    grown(out, &[a, b, c, d])
+}
+
+/// The first of `parts` with the others added to it.
+fn grown(out: W, parts: &[W]) {
+    let s = Str::at(parts[0]);
+    let mut at = s.len as usize;
+    let len = parts.iter().map(|&p| Str::at(p).len as usize).sum::<usize>();
     if len <= INLINE {
-        return joined(out, &[a, b]);
+        return joined(out, parts);
     }
-    let own = at > 0 && !s.inline() && !more.is_empty();
+    let own = at > 0 && !s.inline() && len > at;
     let alone = own && {
         let h = rc::head(s.word - 16);
         h.count & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 && h.info == 0
@@ -310,12 +333,18 @@ pub extern "C" fn dovy_rt_concat_grow(out: W, a: W, b: W) {
         s.word
     } else {
         let p = str_block(len + len.max(16));
-        // SAFETY: a fresh block with room for both texts.
+        // SAFETY: a fresh block with room for all the texts.
         unsafe { copy_short(p as usize as *mut u8, s.bytes().as_ptr(), at) };
         p
     };
-    // SAFETY: the block has room after the first text.
-    unsafe { copy_short((p as usize + at) as *mut u8, more.as_ptr(), more.len()) };
+    for &part in &parts[1..] {
+        let more = Str::at(part);
+        let more = more.bytes();
+        // SAFETY: the block has room for all the texts. One that is a part
+        // of the same block is read before `at`, where nothing is written.
+        unsafe { copy_short((p as usize + at) as *mut u8, more.as_ptr(), more.len()) };
+        at += more.len();
+    }
     put(out, p, len);
 }
 
@@ -335,6 +364,21 @@ pub extern "C" fn dovy_rt_print(s: W) {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_print_error(s: W) {
     console(2, s)
+}
+
+/// A text of at most 64 bytes; writing more to it fails.
+struct Short {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl core::fmt::Write for Short {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let room = self.buf.get_mut(self.len..self.len + s.len()).ok_or(core::fmt::Error)?;
+        room.copy_from_slice(s.as_bytes());
+        self.len += s.len();
+        Ok(())
+    }
 }
 
 struct Counter(usize);
@@ -362,6 +406,13 @@ type StrOut = W;
 /// Write `value`'s text to the string at `out`.
 fn format(out: StrOut, value: &dyn core::fmt::Display) {
     use core::fmt::Write;
+    // The digits of a float take longer to find than to copy: they are
+    // found once, in a buffer that holds all but the longest texts.
+    let mut short = Short { buf: [0; 64], len: 0 };
+    if write!(short, "{value}").is_ok() {
+        let text = &short.buf[..short.len];
+        return new_str(out, text.len(), |buf| buf.copy_from_slice(text));
+    }
     let mut c = Counter(0);
     let _ = write!(c, "{value}");
     new_str(out, c.0, |buf| {
@@ -686,6 +737,22 @@ pub extern "C" fn dovy_rt_read_bytes(block: W, at: i64, size: i64) -> i64 {
     }
 }
 
+/// The low `|size|` bytes of `v` added at the end, little-endian, or
+/// big-endian when `size` is negative.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_add_bytes(out: W, v: i64, size: i64) {
+    let n = size.unsigned_abs() as usize;
+    if n == 0 || out == 0 {
+        return;
+    }
+    let l = list(out);
+    let word = if size > 0 { v.to_le_bytes() } else { v.to_be_bytes() };
+    let from = if size > 0 { 0 } else { 8 - n };
+    // SAFETY: compiled code has reserved room for the bytes.
+    unsafe { copy_short((out as usize + LIST_HEAD + l.len as usize) as *mut u8, word[from..].as_ptr(), n) };
+    l.len += n as u64;
+}
+
 fn append(out: W, src: W, at: i64, count: i64, size: u64) {
     if count <= 0 || out == 0 || src == 0 {
         return;
@@ -818,7 +885,7 @@ pub extern "C" fn dovy_rt_word_ref(w: i64) -> W {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_word_release(w: i64) {
-    rc::dovy_rt_release(w as W)
+    rc::dovy_rt_release(w.unsigned_abs() as W)
 }
 
 /// No other operation is in the middle of reading the word: a fiber gives
@@ -1040,12 +1107,14 @@ pub extern "C" fn dovy_rt_err_trace(out: W) {
 // --------------------------------------------------------- files and the rest
 
 /// The operations of `dovy_runtime`'s `fs.rs` a page has an answer to.
+const WRITE_FD: i64 = 13;
 #[cfg(not(target_os = "wasi"))]
 const ENV: i64 = 21;
 #[cfg(not(target_os = "wasi"))]
 const TERMINAL: i64 = 27;
 const TARGET: i64 = 29;
 const CPU_COUNT: i64 = 30;
+#[cfg(target_arch = "wasm32")]
 const ENTROPY: i64 = 56;
 #[cfg(not(target_os = "wasi"))]
 const NOT_FOUND: i64 = 1;
@@ -1057,9 +1126,19 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
     let f = fiber::current();
     f.fs_status = 0;
     let text: &[u8] = match op % 1000 {
-        TARGET if cfg!(target_os = "wasi") => b"wasm32-wasip1",
+        #[cfg(target_os = "wasi")]
+        TARGET => b"wasm32-wasip1",
+        #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
         TARGET => b"wasm32-unknown-unknown",
+        #[cfg(not(target_arch = "wasm32"))]
+        TARGET => env!("DOVY_TARGET").as_bytes(),
         CPU_COUNT => b"1",
+        // The two outputs, by their numbers: what `log` writes to.
+        WRITE_FD if matches!(Str::at(a).bytes(), b"1" | b"2") => {
+            host::write(if Str::at(a).bytes() == b"1" { 1 } else { 2 }, Str::at(b).bytes());
+            b""
+        }
+        #[cfg(target_arch = "wasm32")]
         ENTROPY => {
             let mut bytes = [0u8; 8];
             host::random(&mut bytes);
@@ -1091,5 +1170,8 @@ pub extern "C" fn dovy_rt_fs_status() -> i64 {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     host::write(2, b"fatal error in the Dovy runtime\n");
-    core::arch::wasm32::unreachable()
+    #[cfg(target_arch = "wasm32")]
+    core::arch::wasm32::unreachable();
+    #[cfg(not(target_arch = "wasm32"))]
+    host::exit(FAILURE_STATUS)
 }

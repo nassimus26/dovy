@@ -34,7 +34,9 @@ internal fun loadRef<T>(words: List<Int>, i: Int): T {
 
 // Swaps the object word `i` refers to for `object` if it is still
 // `expected` (by identity), and says whether it did; the replaced object
-// is released once no reader can hold it.
+// is released once no reader can hold it. An object that could not be
+// published is given up as a negative word, by which the runtime counts
+// the retry (`runtime.stats().locks.atomicRetries`).
 internal fun casRef<T>(words: List<Int>, i: Int, expected: T, object: T): Bool {
     let at = __address(words)
     let old = __address(expected)
@@ -43,7 +45,7 @@ internal fun casRef<T>(words: List<Int>, i: Int, expected: T, object: T): Bool {
         __wordRetire(old)
         return true
     }
-    __wordRelease(w)
+    __wordRelease(-w)
     return false
 }
 

@@ -3,8 +3,8 @@
 
 //! The first piece of the in-process engine of `std/script` (chapter
 //! 31.10, stage 2): the functions of a checked script whose MIR holds only
-//! integer and `Bool` scalars (arithmetic, comparisons, branches, calls of
-//! other such functions) become a flat register code that the host runs in
+//! integer, `Bool` and `f64` scalars (arithmetic, comparisons, conversions
+//! between `Int` and `f64`, branches, calls of other such functions) become a flat register code that the host runs in
 //! its own process (`std/script/fast.dovy`), with no round trip to the
 //! worker. Everything else stays with the worker's interpreter.
 //!
@@ -18,6 +18,10 @@
 //!   failing on overflow and division by zero, as the reference
 //!   interpreter does), and `AND`, `OR`, `XOR` on `Int` and `Bool`
 //! - `NEG d a line`
+//! - `FADD..FGE d a b line`, the arithmetic and comparisons of `f64` (IEEE
+//!   754, which cannot fail), a register holding the number's bits
+//! - `FNEG d a line`, `ITOF d a line`, and `FTOI d a line`, which fails
+//!   when the number has a fraction or does not fit an `Int`
 //! - `JMP t`, `BR c t e` (to `t` when `c` is not zero), `RET`
 //! - `CALL f d n a1..an line`, `d` being -1 for no result
 //! - `TRAP kind line`, a failed check of the source
@@ -50,6 +54,20 @@ const BR: i64 = 20;
 const RET: i64 = 21;
 const CALL: i64 = 22;
 const TRAP: i64 = 23;
+const FADD: i64 = 24;
+const FSUB: i64 = 25;
+const FMUL: i64 = 26;
+const FDIV: i64 = 27;
+const FREM: i64 = 28;
+const FEQ: i64 = 29;
+const FNE: i64 = 30;
+const FLT: i64 = 31;
+const FLE: i64 = 32;
+const FGT: i64 = 33;
+const FGE: i64 = 34;
+const FNEG: i64 = 35;
+const ITOF: i64 = 36;
+const FTOI: i64 = 37;
 
 /// The trap kinds the host names: the reference interpreter's messages.
 fn trap_code(k: TrapKind) -> i64 {
@@ -71,10 +89,15 @@ fn is_int(t: MTy) -> bool {
     matches!(t, MTy::I8 | MTy::I16 | MTy::I32 | MTy::I64)
 }
 
+/// What a register holds: an integer, or the bits of an `f64`.
+fn is_scalar(t: MTy) -> bool {
+    is_int(t) || t == MTy::F64
+}
+
 impl Code {
     fn reg(&mut self, p: &Place) -> Option<i64> {
         match p.base {
-            dovy_mir::Base::Local(l) if p.offset == 0 && is_int(p.ty) => Some(l.0 as i64),
+            dovy_mir::Base::Local(l) if p.offset == 0 && is_scalar(p.ty) => Some(l.0 as i64),
             _ => None,
         }
     }
@@ -82,25 +105,29 @@ impl Code {
     fn operand(&mut self, o: &Operand) -> Option<i64> {
         match o {
             Operand::Copy(p) => self.reg(p),
-            Operand::Const(Const::Int(v, t)) if is_int(*t) => {
-                let at = match self.consts.iter().position(|c| c == v) {
-                    Some(i) => i,
-                    None => {
-                        self.consts.push(*v);
-                        self.consts.len() - 1
-                    }
-                };
-                Some((self.nlocals + at) as i64)
-            }
+            Operand::Const(Const::Int(v, t)) if is_int(*t) => Some(self.constant(*v)),
+            Operand::Const(Const::F64(x)) => Some(self.constant(x.to_bits() as i64)),
             _ => None,
         }
+    }
+
+    /// The register that holds the constant `v`.
+    fn constant(&mut self, v: i64) -> i64 {
+        let at = match self.consts.iter().position(|c| *c == v) {
+            Some(i) => i,
+            None => {
+                self.consts.push(v);
+                self.consts.len() - 1
+            }
+        };
+        (self.nlocals + at) as i64
     }
 }
 
 /// The code of `f`, or None when it holds anything the host's interpreter
 /// does not run.
 fn translate(f: &Function, program: &Program) -> Option<Code> {
-    if f.locals.iter().any(|t| !is_int(*t)) || f.ret.is_some_and(|t| !is_int(t)) {
+    if f.locals.iter().any(|t| !is_scalar(*t)) || f.ret.is_some_and(|t| !is_scalar(t)) {
         return None;
     }
     let mut c = Code {
@@ -152,6 +179,46 @@ fn translate(f: &Function, program: &Program) -> Option<Code> {
                         Rvalue::Un(UnOp::Neg, Num::Int { bits: 64, signed: true }, a, _) => {
                             let a = c.operand(a)?;
                             c.code.extend([NEG, d, a, line]);
+                        }
+                        Rvalue::Bin(op, Num::Float { bits: 64 }, a, b, _) => {
+                            let code = match op {
+                                BinOp::Add => FADD,
+                                BinOp::Sub => FSUB,
+                                BinOp::Mul => FMUL,
+                                BinOp::Div => FDIV,
+                                BinOp::Rem => FREM,
+                                BinOp::Eq => FEQ,
+                                BinOp::Ne => FNE,
+                                BinOp::Lt => FLT,
+                                BinOp::Le => FLE,
+                                BinOp::Gt => FGT,
+                                BinOp::Ge => FGE,
+                                _ => return None,
+                            };
+                            let (a, b) = (c.operand(a)?, c.operand(b)?);
+                            c.code.extend([code, d, a, b, line]);
+                        }
+                        Rvalue::Un(UnOp::Neg, Num::Float { bits: 64 }, a, _) => {
+                            let a = c.operand(a)?;
+                            c.code.extend([FNEG, d, a, line]);
+                        }
+                        Rvalue::Cast {
+                            from: Num::Int { bits: 64, signed: true },
+                            to: Num::Float { bits: 64 },
+                            value,
+                            ..
+                        } => {
+                            let a = c.operand(value)?;
+                            c.code.extend([ITOF, d, a, line]);
+                        }
+                        Rvalue::Cast {
+                            from: Num::Float { bits: 64 },
+                            to: Num::Int { bits: 64, signed: true },
+                            value,
+                            ..
+                        } => {
+                            let a = c.operand(value)?;
+                            c.code.extend([FTOI, d, a, line]);
                         }
                         _ => return None,
                     }
@@ -245,8 +312,8 @@ pub fn fast_code(program: &Program, entries: &[(String, u32)]) -> Value {
                 let op = code[pc];
                 let width = match op {
                     MOV => 3,
-                    ADD..=GE => 5,
-                    NEG => 4,
+                    ADD..=GE | FADD..=FGE => 5,
+                    NEG | FNEG..=FTOI => 4,
                     JMP => 2,
                     BR => 4,
                     RET => 1,

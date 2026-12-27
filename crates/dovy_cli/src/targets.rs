@@ -25,6 +25,11 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("linux-arm64-musl", "aarch64-unknown-linux-musl"),
     ("wasm32-wasi", "wasm32-wasip2"),
     ("wasm32-web", "wasm32-unknown-unknown"),
+    ("thumbv6m-none", "thumbv6m-none-eabi"),
+    ("thumbv7m-none", "thumbv7m-none-eabi"),
+    ("thumbv7em-none", "thumbv7em-none-eabi"),
+    ("thumbv8m-none", "thumbv8m.main-none-eabi"),
+    ("riscv32imac-none", "riscv32imac-unknown-none-elf"),
 ];
 
 /// The runtime library built for each target this `dovy` carries: the
@@ -100,6 +105,18 @@ pub fn wasi(triple: &str) -> bool {
 /// Whether `triple` is one of WebAssembly's.
 pub fn wasm(triple: &str) -> bool {
     triple.starts_with("wasm32")
+}
+
+/// Whether `triple` is a microcontroller's, with no operating system
+/// (chapter 23.8).
+pub fn board(triple: &str) -> bool {
+    triple.contains("-none-eabi") || triple.starts_with("riscv32") && triple.ends_with("-none-elf")
+}
+
+/// Whether `triple` has 32-bit addresses: LLVM alone writes its code, and
+/// its runtime is `dovy_runtime_web`.
+pub fn small(triple: &str) -> bool {
+    wasm(triple) || board(triple)
 }
 
 /// The runtime library for `triple`, if this `dovy` carries one.

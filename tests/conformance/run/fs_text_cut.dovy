@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A text read ends with a whole character, and reads no more than that
+// asks for, whatever the file holds (chapter 17.10).
+import fs
+
+const PATH: String = "target/conformance-fs-text-cut.txt"
+
+fun read(what: Bytes, max: Int): String {
+    if fs.writeBytes(PATH, what).err() != null {
+        return "not written"
+    }
+    let file = match fs.File.open(PATH) {
+        Ok(f)  -> f
+        Err(e) -> return e.message
+    }
+    let first = file.read(max)
+    // The error of the first read leaves the rest of the file to the next.
+    let second = file.read(max)
+    file.close()
+    return "${first.ok() ?? "no text"}, ${second.ok() ?? "no text"}"
+}
+
+fun reserved(offset: Int, length: Int): String {
+    let file = match fs.File.create(PATH) {
+        Ok(f)  -> f
+        Err(e) -> return e.message
+    }
+    let done = file.allocate(offset, length)
+    file.close()
+    return if done.err() != null then "refused" else "reserved"
+}
+
+fun main() {
+    print(read("abcdé€fg".bytes(), 5))
+    print(read("abcd€fg".bytes(), 5))
+    print(read("abc😀fg".bytes(), 4))
+    // Each of these bytes starts a character of four.
+    var many: List<u8> = []
+    for _ in 0..<100000 {
+        many.add(u8(0xF0))
+    }
+    let starts = Bytes.of(many)
+    print(read(starts, 60))
+    _ = fs.remove(PATH)
+    // A range whose end no file has is refused.
+    print(reserved(9223372036854775000, 1000))
+}

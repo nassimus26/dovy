@@ -181,7 +181,7 @@ internal value Program(
     internal files: List<ImportDecl> = [],
 )
 
-const KEYWORDS: List<String> = [
+internal const KEYWORDS: List<String> = [
     "fun",
     "let",
     "var",

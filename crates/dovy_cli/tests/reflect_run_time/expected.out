@@ -1,0 +1,18 @@
+Sub [held: String, k: Int, twice: Int] [swap, again]
+Holder [by: any Priced, f: (Int) -> Int, any: dyn, pair: (Int, String), next: Holder?, bits: u8] []
+items.Item [sku: String, stock: Int] [take]
+items.Tally [n: Int] [add]
+items.Counter [label: String] [next]
+null 2 error: `Item` has no member `note` that reflection reaches
+null Tally(n=5)
+1 2
+Sub s x 6
+6
+[by: any Priced, f: (Int) -> Int, any: dyn, pair: (Int, String), next: Holder?, bits: u8]
+set 9 error: `by` takes `any Priced`, and was given 3
+set z set (2, b)
+error: `bits` takes `u8`, and was given 7 1
+set 20
+[sku, stock]
+<any Named> x
+Boxed<Int>

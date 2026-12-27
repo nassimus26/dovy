@@ -626,8 +626,14 @@ impl Server {
         let analysis = Analysis::new(files, hir, diags);
         p.dirty = false;
         if !p.single {
-            let srcs: Vec<crate::config::meta::Source> =
-                analysis.files.iter().map(|f| crate::config::meta::Source { root: f.parse.syntax() }).collect();
+            let srcs: Vec<crate::config::meta::Source> = analysis
+                .files
+                .iter()
+                .map(|f| crate::config::meta::Source {
+                    root: f.parse.syntax(),
+                    library: f.display.starts_with("<std>/"),
+                })
+                .collect();
             let meta = crate::config::meta::collect(&analysis.hir, &srcs);
             // A program with errors keeps the settings it had.
             if !meta.is_empty() || analysis.diags.is_empty() {
@@ -987,6 +993,13 @@ impl Server {
         if let Some(d) = docs {
             value.push_str("\n\n");
             value.push_str(&d);
+        }
+        if let Some(Target::Func(f)) = a.occ_at(fi, offset).map(|o| o.target) {
+            let wraps = a.wrappers(f);
+            if !wraps.is_empty() {
+                let shown: Vec<String> = wraps.iter().map(|w| format!("- `{w}`")).collect();
+                value.push_str(&format!("\n\nWrapped by, outermost first:\n\n{}", shown.join("\n")));
+            }
         }
         if let Some(Target::Field(adt, index)) = a.occ_at(fi, offset).map(|o| o.target) {
             let meta = &self.projects[pi].meta;

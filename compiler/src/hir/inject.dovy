@@ -41,7 +41,9 @@ fun mayHold(holder: Int, held: Int): Bool =
 internal value Spot(file: Int, tree: Tree, node: Int)
 
 // A `@Component` type.
-internal value Comp(adt: Int, life: Int, primary: Bool, order: Int)
+// `setting` is its `whenConfig`: the setting that must be `true`, when the
+// program is wired, for it to exist (24.3); empty for none.
+internal value Comp(adt: Int, life: Int, primary: Bool, order: Int, setting: String = "")
 
 // A `@Provides` function, the type it provides and whether it returns a
 // `Result`.
@@ -131,6 +133,9 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
     internal var forward: Map<String, String> = [:]
     internal var lazyMarks: List<Int> = []
     internal var decls: List<String> = []
+    // The components under `whenConfig` being built inside the test of
+    // their setting.
+    internal var conditional: List<Int> = []
     // The first error, which ends the wiring.
     internal var failed: String? = null
 
@@ -413,7 +418,148 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         if isLazy(inner) {
             return bound(c.program.types.argsOf(inner)[0])
         }
-        return components(inner).count > 0 or providersOf(inner).count > 0
+        return components(inner).count > 0 or providersOf(inner).count > 0 or isConfig(inner) or liveConfig(inner) != null
+    }
+
+    // A component in a `List<any T>` or a `Map<String, any T>` cannot be
+    // under `whenConfig` yet.
+    fun unconditional(comp: Comp): String =
+        fail("`${adtName(comp.adt)}` exists only when the setting `${comp.setting}` is `true`, and a list or a map of components cannot hold such a one yet${chain()}")
+
+    // The component that gives `want`, when it is under `whenConfig`.
+    fun whenSetting(want: Type): Comp? {
+        if made[typeKey(want)] != null {
+            return null
+        }
+        let comp = kindOf(want) ?? return null
+        return if comp.setting != "" then comp else null
+    }
+
+    // `T?` for a component under `whenConfig`: the component when its
+    // setting is `true` as the program is wired, else null. What it needs is
+    // built either way, so that it is shared with the rest of the graph.
+    fun resolveConditional(want: Type, inner: Type, comp: Comp): String {
+        let have = made[typeKey(want)]
+        if have != null {
+            return have
+        }
+        let def = c.program.adts[comp.adt]
+        if comp.life != LIFE_SHARED or outer.count > 0 {
+            return fail("`${def.name}` is under `whenConfig` and has scope `${lifeName(comp.life)}`: only a component built once for the graph can depend on a setting yet${chain()}")
+        }
+        let config = c.packageBind(file, "config")
+        if config == "" {
+            return fail("import `config`, whose `enabled` reads the setting `${comp.setting}` of `${def.name}`${chain()}")
+        }
+        making.add(def.name)
+        let _ = argsFor(def.ctor)
+        making.removeLast()
+        if failed != null {
+            return ""
+        }
+        let name = fresh()
+        let shown = show(want)
+        let outerLines = lines
+        let outerMade = made
+        let mark = closers.count
+        lines = []
+        conditional.add(comp.adt)
+        let v = resolve(inner)
+        conditional.removeLast()
+        let built = lines
+        lines = outerLines
+        made = outerMade
+        if failed != null {
+            return ""
+        }
+        // What closes it reads the variable that is null when it is absent.
+        var kept: List<String> = []
+        var k = 0
+        while k < closers.count {
+            let closer = closers[k]
+            if k < mark {
+                kept.add(closer)
+            } else if closer.startsWith("{ $v.") {
+                kept.add("{ $name?." + closer.__slice("{ $v.".byteCount, closer.byteCount))
+            } else {
+                return fail("`${def.name}` is under `whenConfig` and is `Closeable`, which is not supported yet: give it a `@Destroy` method${chain()}")
+            }
+            k += 1
+        }
+        closers = kept
+        lines.add("    var $name: $shown = null")
+        lines.add("    if $config.enabled(\"${comp.setting}\")? {")
+        for l in built {
+            lines.add("    $l")
+        }
+        lines.add("        $name = $v")
+        lines.add("    }")
+        fallible = true
+        made[typeKey(want)] = name
+        return name
+    }
+
+    // Whether `ty` is a configuration type (`@Derive(Config)`, 24.3): with
+    // no binding of its own, `config.load` provides it.
+    fun isConfig(ty: Type): Bool {
+        let adt = c.program.types.adtOf(ty)
+        return adt >= 0 and c.program.types.argsOf(ty).count == 0 and c.derivesNamed(adt, "Config")
+    }
+
+    // The configuration type `T` of a `config.Live<T>`, which
+    // `config.watch` provides.
+    fun liveConfig(ty: Type): Type? {
+        let adt = c.program.types.adtOf(ty)
+        let args = c.program.types.argsOf(ty)
+        if adt < 0 or args.count != 1 or not isConfig(args[0]) {
+            return null
+        }
+        let name = adtName(adt)
+        if name != "Live" and not name.endsWith(".Live") {
+            return null
+        }
+        for s in c.syntax {
+            if s.id == adt {
+                let pkg = c.pkgs.names[c.pkgs.pkgOf(s.file)]
+                return if pkg == "config" or pkg == "std.config" then args[0] else null
+            }
+        }
+        return null
+    }
+
+    // `config.load<T>()?` or `config.watch<T>()?`, for a configuration
+    // type nothing else provides: the wiring fails with its problems.
+    fun resolveConfig(want: Type, of: Type, call: String): String {
+        let config = c.packageBind(file, "config")
+        if config == "" {
+            return fail("import `config`, whose `$call` gives `${show(want)}`${chain()}")
+        }
+        // A configuration type of another package (`sql.DataSourceConfig`)
+        // is written under the name this file imports the package by.
+        var shown = show(of)
+        let adt = c.program.types.adtOf(of)
+        var home = c.files.count - 1
+        for s in c.syntax {
+            if s.id == adt {
+                home = s.file
+            }
+        }
+        let pkg = c.pkgs.pkgOf(home)
+        if adt >= 0 and pkg != c.pkgs.pkgOf(file) {
+            var alias = ""
+            for imp in c.pkgs.imports {
+                if imp.file == file and imp.kind == IMPORT_PACKAGE and imp.pkg == pkg {
+                    let _ = c.pkgs.alias(file, imp.bind)
+                    alias = imp.bind
+                }
+            }
+            if alias == "" {
+                return fail("`$shown` is in a package this file does not import; import it to wire it here${chain()}")
+            }
+            shown = "$alias.${lastPart(shown)}"
+        }
+        fallible = true
+        return bind(want, "$config.$call<$shown>()?", false)
     }
 
     // An expression of the generated code giving a `want`.
@@ -423,6 +569,10 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         }
         if want.kind == TypeKind.Nullable {
             let inner = unwrapped(want)
+            let comp = whenSetting(inner)
+            if comp != null {
+                return resolveConditional(want, inner, comp)
+            }
             return if bound(inner) then resolve(inner) else "null"
         }
         let have = made[typeKey(want)]
@@ -450,6 +600,9 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         if isList(want) and c.program.types.dynOf(c.program.types.argsOf(want)[0]) != null {
             var items: List<String> = []
             for comp in components(c.program.types.argsOf(want)[0]) {
+                if comp.setting != "" {
+                    return unconditional(comp)
+                }
                 items.add(resolve(own(comp.adt)))
                 if failed != null {
                     return ""
@@ -462,6 +615,9 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         if isNamedMap(want) {
             var items: List<String> = []
             for comp in components(c.program.types.argsOf(want)[1]) {
+                if comp.setting != "" {
+                    return unconditional(comp)
+                }
                 let v = resolve(own(comp.adt))
                 if failed != null {
                     return ""
@@ -493,6 +649,17 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
                     names.add("`${c.program.funcs[p.func].name}()`")
                 }
                 return fail("${names.join(" and ")} provide `$shown`${chain()}; mark one `@Primary`, or give each its own one-field `value` type")
+            }
+        }
+        // A configuration type nothing provides is loaded, and a `Live` of
+        // one is watched (24.3, Injection).
+        if comps.count == 0 and provs.count == 0 {
+            if isConfig(want) {
+                return resolveConfig(want, want, "load")
+            }
+            let watched = liveConfig(want)
+            if watched != null {
+                return resolveConfig(want, watched, "watch")
             }
         }
         if provs.count > 0 {
@@ -532,6 +699,9 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         let adt = comp.adt
         let life = comp.life
         let def = c.program.adts[adt]
+        if comp.setting != "" and not conditional.contains(adt) {
+            return fail("`${def.name}` exists only when the setting `${comp.setting}` is `true`, which is known when the program runs${chain()}; take it as `$shown?` to accept its absence")
+        }
         if def.kind == AdtKind.Enum or def.generics.count > 0 {
             return fail("`${def.name}` cannot be a component: it needs a constructor without type parameters")
         }
@@ -1030,7 +1200,7 @@ extend Collector {
                     }
                 }
                 if inProfile(argStr(u, 1) ?? "", current) and holds(u, graph, a) {
-                    found.add(Comp(a, life, primary, order))
+                    found.add(Comp(a, life, primary, order, argStr(u, 3) ?? ""))
                 }
             } else if hasBuiltin(ON_ADT, a, 0, "Controller") {
                 // A controller is a shared component, so `wire` builds it

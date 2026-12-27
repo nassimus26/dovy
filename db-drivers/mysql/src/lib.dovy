@@ -21,6 +21,7 @@ import crypto.legacy
 import crypto.x509
 import net.{TcpStream}
 import net.tls.{TlsConfig}
+import sql
 import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
 
 // When to use TLS.
@@ -779,6 +780,23 @@ shared class Lines() {
     internal fun get(n: Int): Channel<Job> = lines[n]
 
     internal fun all(): List<Channel<Job>> = lines
+}
+
+// The pool the `[datasource]` table of the configuration describes
+// (24.3): what `wire` gives a component that takes a `Pool`, when the
+// program provides none. The table's `user` and `password` replace those
+// of the URL.
+@Provides
+pub fun pool(source: sql.DataSourceConfig): Result<Pool, DbError> {
+    let c = Config.url(source.url)?
+    let user = if source.user == "" { c.user } else { source.user }
+    let password = if source.password == "" { c.password } else { source.password }
+    return Ok(
+        Pool(
+            Config(c.host, c.port, user, password, c.database, c.tls, fetchPublicKey = c.fetchPublicKey),
+            source.pool,
+        ),
+    )
 }
 
 // A pool of up to `size` connections, shared by every fiber, each on a

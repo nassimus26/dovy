@@ -165,6 +165,25 @@ fun kindSchema(k: SettingKind): Fields {
                 JsonValue.Str("^\\s*(\\d+(\\.\\d+)?\\s*(ns|us|µs|ms|s|min|h|d))+\\s*\$"),
             )
         }
+        KindTag.ByteSize -> {
+            s.set("type", texts(["string", "integer"]))
+            s.set(
+                "pattern",
+                JsonValue.Str("^\\s*[0-9_]+(\\.[0-9]+)?\\s*([kKmMgGtTpP][iI]?)?[bB]?\\s*\$"),
+            )
+        }
+        KindTag.Date     -> {
+            s.set("type", JsonValue.Str("string"))
+            s.set("format", JsonValue.Str("date"))
+        }
+        KindTag.Instant  -> {
+            s.set("type", JsonValue.Str("string"))
+            s.set("format", JsonValue.Str("date-time"))
+        }
+        KindTag.Url      -> {
+            s.set("type", JsonValue.Str("string"))
+            s.set("format", JsonValue.Str("uri"))
+        }
         KindTag.Enum     -> s.set("enum", texts(k.names))
         KindTag.List     -> {
             s.set("type", JsonValue.Str("array"))

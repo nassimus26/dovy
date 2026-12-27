@@ -374,7 +374,7 @@ pub fun applyPatch<T>(x: T, p: Partial<T>): Result<T, DecodeError> {
 fun kept<T>(v: JsonValue, shown: JsonValue, whole: JsonValue): JsonValue {
     comptime if T.kind == Nullable {
         return if v.isNull { v } else { kept<T.inner>(v, shown, whole) }
-    } else if T.asText {
+    } else if T.hasCodec(Format.Json) or T.asText {
         return v
     } else if T.name == "List" or T.name == "Set" or T.name == "Array" {
         match v {
@@ -424,6 +424,9 @@ fun kept<T>(v: JsonValue, shown: JsonValue, whole: JsonValue): JsonValue {
                 let key = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
                 comptime if f.skips(Format.Json, Direction.Decode) {
                     out = withField(out, key, whole.get(key))
+                } else if f.hasCodec(Format.Json) {
+                    // Only the codec knows its parts.
+                    out = keptMember<JsonValue>(out, key, shown, whole, comptime if f.skips(Format.Json, Direction.Encode) { whole.get(key) } else { null })
                 } else if f.skips(Format.Json, Direction.Encode) {
                     out = keptMember<f.type>(out, key, shown, whole, whole.get(key))
                 } else {

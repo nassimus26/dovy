@@ -138,8 +138,12 @@ pub fn lower_for(
         // `ml` for one layer does not compile the others, nor every
         // kernel behind them. The program's own packages and its
         // dependencies are lowered whole: something may find their
-        // functions by name (a script's host, a test runner).
-        let library = hir.file_packages.get(def.span.file).is_some_and(|p| p.starts_with("std."));
+        // functions by name (a script's host, a test runner). The packages
+        // `import rust` makes hold a whole crate, and nothing finds their
+        // functions but the program's code (chapter 15.4).
+        let library = hir.file_packages.get(def.span.file).is_some_and(|p| {
+            p.starts_with("std.") || p.rsplit('.').next().is_some_and(|name| name.starts_with("__rust_"))
+        });
         let lazy = library && hir.entry != Some(hir::FuncId(i as u32));
         if def.generics.is_empty() && !hir.foreign.contains(&hir::FuncId(i as u32)) && !raw_ctor && !prelude && !lazy {
             l.func_id(hir::FuncId(i as u32), Vec::new());
@@ -411,6 +415,7 @@ struct Lower<'a> {
 impl<'a> Lower<'a> {
     /// The function for `f` with these type arguments, lowered later if new.
     fn func_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
+        let (f, targs) = self.expanded(f, targs);
         if let Some(id) = self.funcs.get(&(f, targs.clone())) {
             return *id;
         }
@@ -435,9 +440,23 @@ impl<'a> Lower<'a> {
         id
     }
 
+    /// What runs for the instance of `f` with `targs`: for a reflective
+    /// member found by the type of a value, its expansion (chapter 13.5).
+    fn expanded(&self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
+        if self.hir.late.is_empty() {
+            return (f, targs);
+        }
+        let key = (f, targs);
+        match self.hir.late.get(&key) {
+            Some(x) => (*x, Vec::new()),
+            None => key,
+        }
+    }
+
     /// The version of the method `f` that returns null in place of
     /// `self` (see [`Shim::quiet`]).
     fn quiet_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
+        let (f, targs) = self.expanded(f, targs);
         let shim = Shim { quiet: true, ..Shim::default() };
         let key = (f, targs, shim);
         if let Some(id) = self.boxed_funcs.get(&key) {
@@ -549,7 +568,8 @@ impl<'a> Lower<'a> {
     }
 
     fn closed_in(&mut self, f: hir::FuncId, targs: Vec<Ty>, depth: u32) -> bool {
-        let (f, targs) = self.resolve(f, targs);
+        let (member, targs) = self.resolve(f, targs);
+        let (f, targs) = self.expanded(member, targs);
         let key = (f, targs.clone());
         if let Some(c) = self.closed_fns.get(&key) {
             return *c;
@@ -570,7 +590,7 @@ impl<'a> Lower<'a> {
             self.closed_fns.insert(key, primitive);
             return primitive;
         };
-        if hir.dispatch.keys().any(|(_, g)| *g == f) {
+        if hir.dispatch.keys().any(|(_, g)| *g == member) {
             return false;
         }
         let takes_fn = def.params.iter().any(|p| matches!(p.ty, Ty::Fn(_) | Ty::Dyn(_)));
@@ -631,6 +651,10 @@ impl<'a> Lower<'a> {
     /// for the concrete `Self` (static dispatch).
     fn resolve(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
         let FuncKind::Trait { trait_, index } = self.hir.func(f).kind else { return (f, targs) };
+        // The expansion of a trait's default is for one type already.
+        if targs.is_empty() {
+            return (f, targs);
+        }
         let g = self.hir.trait_def(trait_).generics.len();
         // A trait implemented for a built-in type in an `extend` block: the
         // block's function, or the trait's default for this `Self`.
@@ -860,6 +884,7 @@ impl<'a> Lower<'a> {
             };
             let ret = (declared != actual && self.tys.dyn_of(declared).is_some() && self.tys.dyn_of(actual).is_none())
                 .then_some(declared);
+            let (f, t) = self.expanded(f, t);
             let shim = Shim { recv: scalar, ret, quiet: false };
             if shim != Shim::default() {
                 let key = (f, t, shim);
@@ -1532,6 +1557,9 @@ struct FnLower<'l, 'a> {
     growing: Option<ExprId>,
     /// Set for the one concatenation that `growing` names.
     grow: bool,
+    /// The text of an integer that the call being lowered only copies, so
+    /// that it may stay in this function\'s memory.
+    framed: Option<ExprId>,
 }
 
 impl<'a> Lower<'a> {
@@ -1561,8 +1589,11 @@ impl Lower<'_> {
                     return false;
                 }
                 let at = def.generics.iter().position(|p| *p == t.self_param);
-                at.and_then(|i| targs.get(i))
-                    .and_then(|ty| self.tys.adt_of(*ty))
+                // The expansion of a default takes the type it is for.
+                let own = def.body.as_ref().and_then(|b| b.params.first().map(|p| b.local(*p)));
+                at.and_then(|i| targs.get(i).copied())
+                    .or_else(|| own.filter(|l| at.is_none() && l.is_self).map(|l| l.ty))
+                    .and_then(|ty| self.tys.adt_of(ty))
                     .is_some_and(|(a, _)| self.hir.adt(a).kind.is_value())
             }
             _ => false,
@@ -1683,6 +1714,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             dropped: None,
             growing: None,
             grow: false,
+            framed: None,
         };
         f.loc = f.func.loc;
         if def.span.file == f.l.hir.prelude_file && def.name.rsplit('.').next() == Some("dotAccumulate") {
@@ -2451,21 +2483,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // Every part's text first, then the parts joined up to
                 // four at a time: one new string for most interpolations,
                 // not one per part.
-                let mut texts: Vec<Place> = Vec::new();
-                for part in parts {
-                    texts.push(match part {
-                        hir::InterpPart::Text(t) => self.str_lit(t),
-                        hir::InterpPart::Expr(x) => {
-                            let v = self.expr(*x);
-                            match self.ty(*x) {
-                                // Joined below and not kept: its text
-                                // needs no block of its own.
-                                Ty::Int(_) if parts.len() > 1 => self.show_in_frame(v, self.ty(*x)),
-                                ty => self.show(v, ty),
-                            }
-                        }
-                    });
-                }
+                let mut texts = self.texts_of(e, parts);
                 while texts.len() > 1 {
                     let group: Vec<Place> = texts.drain(..texts.len().min(4)).collect();
                     let joined = self.concat_all(&group);
@@ -2475,6 +2493,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::Error => unreachable!("lowering a program with errors"),
         }
+    }
+
+    /// The text of each part of the interpolation `e`.
+    fn texts_of(&mut self, e: ExprId, parts: &[hir::InterpPart]) -> Vec<Place> {
+        let mut texts: Vec<Place> = Vec::new();
+        for part in parts {
+            texts.push(match part {
+                hir::InterpPart::Text(t) => self.str_lit(t),
+                hir::InterpPart::Expr(x) => {
+                    let v = self.expr(*x);
+                    match self.ty(*x) {
+                        // Joined by the caller and not kept: its text
+                        // needs no block of its own.
+                        Ty::Int(_) if parts.len() > 1 || self.framed == Some(e) => self.show_in_frame(v, self.ty(*x)),
+                        ty => self.show(v, ty),
+                    }
+                }
+            });
+        }
+        texts
     }
 
     /// A preemption poll (chapter 11.1): at the entry of every function
@@ -2639,12 +2677,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             Ty::Never => return self.temp(MTy::Agg(STRING)),
             // `Ok(())` shows as `Ok(())`.
             Ty::Unit => return self.str_lit("()"),
-            // An error shows its message.
+            // An error shows its message, and a value held as a trait that
+            // extends `Show` its own text.
             Ty::Dyn(_)
                 if let Some(tr) = self.l.tys.dyn_of(ty)
-                    && self.l.hir.trait_def(tr.trait_).name == "Error"
-                    && let Some(index) =
-                        self.l.hir.trait_def(tr.trait_).members.iter().position(|m| m.name == "message") =>
+                    && let Some(index) = self.l.hir.text_slot(tr) =>
             {
                 let p = self.l.program.ptr_bytes;
                 let mty = self.l.mty(ty).unwrap();
@@ -2824,6 +2861,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
         ret_ty: Ty,
         direct: bool,
     ) -> Val {
+        // `sb.append("$n")` copies the digits into its own buffer.
+        if let [(_, text)] = args
+            && let ExprKind::Interp(parts) = &self.body.expr(*text).kind
+            && parts.len() == 1
+            && matches!(self.l.hir.func(func).name.as_str(), "StringBuilder.append" | "ByteBuffer.addText")
+        {
+            self.framed = Some(*text);
+        }
         // Whether this is the call a statement is made of.
         let dropped = receiver.is_some() && self.dropped == receiver;
         if dropped {
@@ -3172,7 +3217,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn new_instance(&mut self, adt: hir::AdtId, ty: Ty, fields: &[ExprId]) -> Val {
         if Some(adt) == self.l.hir.list {
             // `List<T>()`: empty.
-            return Val::Op(self.int(0, MTy::Ptr));
+            return self.list_lit(&[], ty);
         }
         let layout = self.l.layout(ty);
         match self.l.hir.adt(adt).kind {
@@ -4501,6 +4546,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let Some(p) = self.place(*target) else { return };
                 let current = if p.ty.is_agg() { Val::Mem(p) } else { Val::Op(Operand::Copy(p)) };
                 let current = if self.may_write(*value) { self.snapshot(current) } else { current };
+                // `s += "$x,$y"`: each part goes into the room of `s`, with
+                // no string made of them first.
+                if *op == hir::BinOp::Add
+                    && self.grows(*target)
+                    && let ExprKind::Interp(parts) = &self.body.expr(*value).kind
+                    && matches!(parts.len(), 2 | 3)
+                {
+                    let current = self.mem(current, MTy::Agg(STRING));
+                    let mut texts = self.texts_of(*value, parts);
+                    if texts.len() == 2 {
+                        texts.push(self.str_lit(""));
+                    }
+                    let out = self.temp(MTy::Agg(STRING));
+                    let mut args = vec![Operand::Addr(out), Operand::Addr(current)];
+                    args.extend(texts.into_iter().map(Operand::Addr));
+                    self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ConcatGrow4), args });
+                    self.own(Val::Mem(out), Ty::Str);
+                    self.replace(p, Val::Mem(out), Ty::Str);
+                    return;
+                }
                 let v = self.expr(*value);
                 let site = self.site(*value);
                 self.grow = *op == hir::BinOp::Add && self.grows(*target);

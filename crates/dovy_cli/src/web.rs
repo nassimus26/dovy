@@ -67,13 +67,7 @@ const WASI_STACK: u32 = 8 << 20;
 /// The program for `wasm32-wasi`: `_start` runs it, and the functions it
 /// exports can be called after that. What it declares with `@Foreign` and
 /// the runtime does not have is an error here.
-pub fn link_wasi(
-    object: &Path,
-    runtime: &Path,
-    output: &Path,
-    program: &Program,
-    release: bool,
-) -> Result<(), String> {
+pub fn link_wasi(object: &Path, runtime: &Path, output: &Path, program: &Program, release: bool) -> Result<(), String> {
     let mut cmd = crate::toolchain::wasm_ld()?;
     cmd.args(["--gc-sections", "--fatal-warnings", "--stack-first", "--export=_start"]);
     cmd.arg("-z").arg(format!("stack-size={WASI_STACK}"));
@@ -160,11 +154,13 @@ pub fn prerender(path: Option<&Path>, size: &str, scratch: &Path, output: &Path)
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let written = std::fs::read_to_string(&frame).ok();
-    let Some((title, inner)) = written.as_deref().filter(|_| ended.is_none_or(|s| s.success())).and_then(|t| t.split_once('\n'))
+    let Some((title, inner)) =
+        written.as_deref().filter(|_| ended.is_none_or(|s| s.success())).and_then(|t| t.split_once('\n'))
     else {
         return Err(match ended {
             Some(s) if !s.success() => format!("`--prerender`: the program failed on this machine ({s})"),
-            _ => "`--prerender`: the program did not call `uiweb.run` on this machine, which writes the first frame".into(),
+            _ => "`--prerender`: the program did not call `uiweb.run` on this machine, which writes the first frame"
+                .into(),
         });
     };
     let html = output.with_extension("html");
@@ -176,8 +172,11 @@ pub fn prerender(path: Option<&Path>, size: &str, scratch: &Path, output: &Path)
 fn with_first_frame(page: &str, title: &str, inner: &str) -> String {
     let (before, rest) = page.split_once("<title>").unwrap_or((page, ""));
     let rest = rest.split_once("</title>").map_or(rest, |(_, r)| r);
-    format!("{before}<title>{title}</title>{rest}")
-        .replacen("<div id=\"dovy-ui\"></div>", &format!("<div id=\"dovy-ui\">{inner}</div>"), 1)
+    format!("{before}<title>{title}</title>{rest}").replacen(
+        "<div id=\"dovy-ui\"></div>",
+        &format!("<div id=\"dovy-ui\">{inner}</div>"),
+        1,
+    )
 }
 
 /// TypeScript declarations of the loader and of the program's `@Export`

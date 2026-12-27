@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 15.10
+// The names of Python's `re` over `Regex`: the positions and texts here
+// are what Python 3 gives. Nothing here needs Python.
+
+import py "re"
+
+const TEXT: String = "Été 2024: 12 café, naïve_x  end\n"
+
+fun spans(pattern: String, flags: Int = 0) {
+    print("$pattern | " + re.finditer(pattern, TEXT, flags).map { "${it.start()}-${it.end()}" }.join(" "))
+}
+
+fun main() {
+    spans("\\w+")
+    spans("\\w+", re.A)
+    spans("\\bn\\w*")
+    spans("\\d{,3}")
+    spans("end\$")
+    spans("end\\Z")
+    spans("^.", re.M)
+    spans("[^\\W\\d]+")
+    spans("[\\Wé]+")
+    spans("[]0-9]+")
+    spans("été", re.I)
+    spans("(?m)\$")
+    spans("[^\\s:]+")
+    spans("\\S+")
+    spans("\\D+")
+    spans("\\B.")
+    spans("\\u00e9")
+    spans("(?<=caf)é")
+    spans("[[a]")
+
+    let date = re.compile("(?P<year>\\d{4})-(?P<month>\\d\\d)(-\\d\\d)?")
+    let m = date.search("on 2026-12, or 2027-01-02") ?? fail("no match")
+    print("${m.group()} ${m.group(1)} ${m.group("month")} ${m.span()} ${m.groups()} ${m.groupdict()}")
+    print(date.sub("\\g<month>/\\1", "2026-12, 2027-01-02"))
+    print(re.subn("a", "b", "banana", 2))
+    print(re.subWith("[a-z]+", "ab 12 cd") { it.group().upper() })
+    print(re.compile("(\\d+) [ ]  # a (number)\n (\\w+)", re.X).search(TEXT)?.groups() ?? [])
+    print(re.split("(,)\\s*", "a, b,c", 1))
+    print(re.split("x*", "axbc"))
+    print(re.findall("(\\w)=\\d", "a=1 b=2 c=x"))
+    print(re.match_("b", "abc") == null)
+    print(re.fullmatch("a|ab", "ab")?.group() ?? "none")
+    print(re.escape("a.b-c d_é/~"))
+    print(m)
+}

@@ -8,6 +8,7 @@ Each model's calls take the transaction as their first argument (`any Kv`: a `Tr
 |---|---|---|---|
 | Tables, row or column storage | `dovydb` (db/core) | `Tables()` | `catalog.createTable`, `catalog.table` |
 | Buckets (plain key-value) | `dovydb` | `Buckets()` | `createBucket`, `bucket` |
+| Key spaces (JSON values, indexes, time to live) | `dovydb_keyspaces` | `KeySpaces()` | `createKeySpace`, `keySpace` |
 | Documents | `dovydb_documents` | `Documents()` | `createCollection`, `collection` |
 | Vectors | `dovydb_vectors` | `Vectors()` | `createVectorIndex`, `vectorIndex` |
 | Places (points) | `dovydb_geo` | `Places()` | `createGeoIndex`, `geoIndex` |
@@ -48,9 +49,21 @@ In SQL a collection is a relation with two columns, `id` and `doc`. `doc->'a'` r
 select id, doc->>'name' from people where (doc->>'age')::int > 40 order by id
 ```
 
+## Key spaces
+
+A key space holds JSON values under string keys. `createKeySpace(catalog, t, "sessions", ttl = 30min)` gives its values a time to live; without one they stay.
+
+- `get`, `put(t, key, value, ttl)`, `putIfAbsent`, `compareAndSet(t, key, expected, value)`, `expire(t, key, ttl)`, `delete`, `scan(t, prefix, limit)`, `count`.
+- `createIndex(t, "user", unique = true)` keeps a secondary index on a path, and `find(t, "user", value)` reads through it. `find` on a path without an index fails with `42704`, so a slow scan is never a surprise.
+- Index entries expire with their value.
+
+A bucket (`Bucket`) is the plainer form: bytes under keys, without indexes. A key space cannot be encrypted by itself yet; encrypt the database's files.
+
 ## Vectors
 
 `createVectorIndex(catalog, t, "products_v", VectorConfig(dims = 3, metric = Metric.Cosine))` makes an HNSW index (`m`, `efConstruction` tunable). `add(t, id, vector, payload)`, `search(t, query, k, ef, filter)` for approximate nearest neighbours, `exact(...)` for a full scan. Metrics: `L2` (squared Euclidean), `Cosine`, `Dot`.
+
+`rebuildVectors(catalog, t, name, config)` makes the graph again with other settings, and `reembedVectors(catalog, t, name, config) { id, payload, old -> ... }` with other vectors, for another dimension or model. A cosine index keeps its vectors normalized, so it can only go to another metric by `reembedVectors`.
 
 ## Full text
 
@@ -60,6 +73,8 @@ select id, doc->>'name' from people where (doc->>'age')::int > 40 order by id
 
 A place index keeps points (`GeoPoint(lat, lng)`) under Z-order cell ids: `within(t, center, meters)`, `inBox`, `inPolygon`, `nearest(t, center, k)`. Distances are in metres on a sphere.
 
+`rebuildGeoIndex(catalog, t, name, encrypted = true, precision = 10)` seals an index that was plain, or opens one that was sealed.
+
 A shape index is an R-tree of points, lines, polygons and boxes: `intersecting(t, shape)`, `within(t, area)`, `containing(t, point)`, and `stats` for the tree's height and size.
 
 Geometries of every kind, PostGIS's column types and `ST_` functions in SQL, reference systems and a `gist` index are in [Geospatial data](geospatial.md).
@@ -68,9 +83,25 @@ Geometries of every kind, PostGIS's column types and `ST_` functions in SQL, ref
 
 Nodes have labels and JSON properties; edges have a type, a direction and properties. `neighbours`, `edges`, `withLabel`, `reachable(t, start, depth)`, `shortestPath(t, from, to)`, and `follow(t, start, steps)` for patterns of typed steps (each `Step` names a type, a direction, labels and an optional test).
 
+A graph can declare types, which are checked against what it holds and then on every write:
+
+```kotlin dovy
+var g = createGraph(catalog, t, "social")?
+g = g.declareNode(catalog, t, NodeType("Person", required = ["name"]))?
+g = g.declareEdge(catalog, t, EdgeType("KNOWS", from = "Person", to = "Person", unique = true))?
+```
+
+A missing property fails with `23502`, a node of the wrong label at an edge's end with `23514`, and a second edge of a unique type between two nodes with `23505`. Labels and edge types that are not declared stay free. A `Graph` checks the types it knew when it was opened: open it again after they change.
+
 ## Time series
 
 `append` or `appendAll` points `(ts, value)` to a named series. Points are kept in a head, then sealed into compressed chunks of 1,024 points. `range(t, series, from, to)` returns `[from, to)`. `aggregate(..., bucket, Aggregate.Avg)` (also `Min Max Sum Count First Last`), `downsample` into another series, and `dropBefore(t, ts)` for retention.
+
+A store can keep this policy itself: `createTimeSeries(catalog, t, "metrics", retention = 90d, rollups = [Rollup(1h, Aggregate.Avg, keep = 365d)])`. `maintain(t, now)` then makes each rollup, a series of its own such as `cpu@1h.avg`, from the buckets that are over, and drops the points past their time. Nothing calls it for you: run it from a [scheduled job](jobs.md). A point that comes late is counted while its whole bucket is still kept.
+
+## Changing a schema
+
+The `dovydb_migrate` package versions every model with the SQL tables, in one history: step files, rollback, checks at startup, and migrations written from your annotated types. See [Dovy-DB's documents and other models](../../docs/12-data-and-repositories.md#dovy-dbs-documents-and-other-models).
 
 ## Mixing models in SQL
 

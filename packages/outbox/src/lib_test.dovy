@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The outbox on an in-memory database: messages exist only if their
+// transaction commits, keep their order for each key, are tried again, given
+// up and revived, and are sent by one relay at a time.
+
+import json
+import sql
+import sql.{Database}
+
+@Derive(Json)
+value Placed(pub order: Int)
+
+value Down(pub what: String) : Error {
+    pub get message: String = "$what is down"
+}
+
+fun need<T, E: Error>(r: Result<T, E>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun fresh(): Database {
+    let db = sql.memory()
+    need(prepare(db))
+    return db
+}
+
+test "a message exists only if its transaction commits" {
+    let db = fresh()
+    need(db.transaction { add(db, "orders", Placed(1), key = "a") })
+    let undone: Result<Unit> = db.transaction {
+        add(db, "orders", Placed(2))?
+        Err(Down("the shop"))
+    }
+    assert undone.ok() == null
+    assert need(waiting(db)) == 1
+    var got: List<Message> = []
+    let relay = Relay(db, send = { m ->
+        got.add(m)
+        Ok(Unit)
+    })
+    assert need(relay.step()) == 1
+    assert got[0].topic == "orders" and got[0].key == "a" and json.decode<Placed>(got[0].payload).ok() == Placed(1) and got[0].attempt == 1
+    assert need(relay.step()) == 0 and need(waiting(db)) == 0
+}
+
+test "a message that fails holds back its key only, and is tried again" {
+    let db = fresh()
+    for i in 1..250 {
+        need(add(db, "t", Placed(i), key = if i % 2 == 0 { "even" } else { "odd" }))
+    }
+    var broken = true
+    var got: List<(String, Int)> = []
+    let relay = Relay(db, backoff = 0s, send = { m ->
+        if m.key == "odd" and broken {
+            Err(Down("odd"))
+        } else {
+            got.add((m.key, m.attempt))
+            Ok(Unit)
+        }
+    })
+    assert need(relay.step()) == 125
+    assert got.all { it.0 == "even" }
+    assert need(waiting(db)) == 125
+    broken = false
+    assert need(relay.step()) == 125
+    // The first was tried once before.
+    assert got[125] == ("odd", 2) and got[126] == ("odd", 1)
+}
+
+test "messages of a key keep their order" {
+    let db = fresh()
+    var ids: List<String> = []
+    for i in 1..20 {
+        ids.add(need(add(db, "t", Placed(i), key = "k")))
+    }
+    var got: List<String> = []
+    need(Relay(db, send = { m ->
+        got.add(m.id)
+        Ok(Unit)
+    }).step())
+    assert got == ids
+}
+
+test "a message is given up after its attempts, and can be revived" {
+    let db = fresh()
+    let id = need(add(db, "t", Placed(1), key = "k"))
+    need(add(db, "t", Placed(2), key = "k"))
+    var broken = true
+    let relay = Relay(db, attempts = 2, backoff = 0s, send = { m -> if broken and m.id == id { Err(Down("it")) } else { Ok(Unit) } })
+    assert need(relay.step()) == 0
+    // Given up now, so the next of its key goes.
+    assert need(relay.step()) == 1
+    let gone = need(dead(db))
+    assert gone.count == 1 and gone[0].error == "it is down" and gone[0].message.id == id
+    assert need(waiting(db)) == 0
+    broken = false
+    assert need(revive(db, id)) and not need(revive(db, id))
+    assert need(relay.step()) == 1
+    assert delayAfter(1, 1s) == 1000 and delayAfter(3, 1s) == 4000 and delayAfter(60, 1s) == 300000
+}
+
+test "one relay sends at a time" {
+    let db = fresh()
+    need(add(db, "t", Placed(1)))
+    let first = Relay(db, send = { _ -> Ok(Unit) })
+    assert need(first.step()) == 1
+    need(add(db, "t", Placed(2)))
+    let second = Relay(db, send = { _ -> Ok(Unit) })
+    assert need(second.step()) == 0
+    need(db.execute("update dovy_outbox_relay set lease_end = 0"))
+    assert need(second.step()) == 1
+    // `run` ends when asked, and lets the lease go.
+    need(add(db, "t", Placed(3)))
+    var stopIt: () -> Unit = {}
+    let last = Relay(db, send = { _ ->
+        stopIt()
+        Ok(Unit)
+    })
+    stopIt = { last.stop() }
+    need(db.execute("update dovy_outbox_relay set lease_end = 0"))
+    last.run()
+    assert need(waiting(db)) == 0
+    assert need(sql.number(db, "select count(*) from dovy_outbox_relay", [])) == 0
+}

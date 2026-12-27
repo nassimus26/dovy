@@ -211,6 +211,15 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
             collected.insert(id, c);
         }
     }
+    // A reflective member runs as one of its expansions (13.5).
+    let mut late: BTreeMap<FuncId, Vec<FuncId>> = BTreeMap::new();
+    for ((f, _), x) in &hir.late {
+        late.entry(*f).or_default().push(*x);
+    }
+    for (f, mut runs) in late {
+        runs.sort_by_key(|x| x.0);
+        pass.facts.insert(Node::Func(f), Facts { calls: vec![(runs, Recv::SelfObj)], ..Facts::default() });
+    }
     for a in &hir.adts {
         for f in &a.fields {
             pass.note_insts(f.ty);
@@ -345,6 +354,47 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
                     pass.park_path(Node::Func(f), false)
                 ),
                 help: Some("move the call that parks out of it, or remove `@NoSuspend`".into()),
+            });
+        }
+    }
+    // A `freestanding` program (23.8) has no other task to give way to.
+    let main = hir.entry.filter(|_| crate::facts::bare_main());
+    if let Some(f) = main.filter(|f| pass.any.contains_key(&Node::Func(*f))) {
+        let def = &hir.funcs[f.0 as usize];
+        diags.push(Diagnostic {
+            file: def.span.file,
+            range: def.span.range,
+            message: format!(
+                "a `freestanding` program has no tasks, but `{}` may park: {}",
+                def.name,
+                pass.park_path(Node::Func(f), false)
+            ),
+            help: Some(
+                "wait with `board.rest()`, or write `runtime = \"embedded\"` under `[profile]` to have tasks".into(),
+            ),
+        });
+    }
+    // An `@Interrupt` function (23.8) runs in the middle of any other code,
+    // which may hold the lock it asks for.
+    for f in hir.interrupts.values() {
+        let n = Node::Func(*f);
+        if pass.any.contains_key(&n) {
+            continue;
+        }
+        if let Some(adt) = pass.takes.get(&n).and_then(|t| t.keys().next()) {
+            let def = &hir.funcs[f.0 as usize];
+            diags.push(Diagnostic {
+                file: def.span.file,
+                range: def.span.range,
+                message: format!(
+                    "`{}` is `@Interrupt`, but may take the lock of `{}`: {}",
+                    def.name,
+                    hir.adts[adt.0 as usize].name,
+                    pass.take_path(n, *adt)
+                ),
+                help: Some(
+                    "the code it interrupts may hold that lock: share a `SharedInt` of `board`, or wake a task".into(),
+                ),
             });
         }
     }

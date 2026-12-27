@@ -622,6 +622,60 @@ fn the_ambient_values_a_function_needs() {
     c.finish();
 }
 
+const WRAPPED: &str = r#"annotation Quiet on Function, Type {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+annotation Loud(level: Int = 1) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+@Quiet
+class Shop(pub name: String) {
+    @Loud(2)
+    pub fun hello(): String = name
+}
+
+@Loud
+fun plain(): Int = 1
+
+fun main() {
+    print(Shop("a").hello())
+    print(plain())
+}
+"#;
+
+#[test]
+fn a_function_shows_the_annotations_that_wrap_it() {
+    let (_dir, root) = project(WRAPPED);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "wrapped");
+    c.initialize(&root, json!({}));
+    c.open(&doc, WRAPPED);
+    c.diagnostics("diagnostics of the wrapped program", &doc);
+    c.request(
+        "hover of a wrapped method",
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": doc }, "position": at(WRAPPED, "hello()", 0, 1) }),
+    );
+    c.request(
+        "inlay hints with wrappers",
+        "textDocument/inlayHint",
+        json!({ "textDocument": { "uri": doc }, "range": { "start": pos(0, 0), "end": pos(60, 0) } }),
+    );
+    c.request(
+        "references of a wrapped method",
+        "textDocument/references",
+        json!({ "textDocument": { "uri": doc }, "position": at(WRAPPED, "hello()", 0, 1), "context": { "includeDeclaration": true } }),
+    );
+    c.request(
+        "definition of a wrapped function",
+        "textDocument/definition",
+        json!({ "textDocument": { "uri": doc }, "position": at(WRAPPED, "plain()", 1, 1) }),
+    );
+    c.finish();
+}
+
 const HIERARCHY: &str = r#"trait Shape {
     fun area(): f64
 }

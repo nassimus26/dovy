@@ -10,7 +10,7 @@ This holds at two levels: when you build this repository, and when your own proj
 |---|---|---|---|
 | `core` | `crates/`, `std/` | The `dovy` tool: compiler, runtime, package manager, language server, and the standard library compiled into it | Cargo |
 | `db-drivers` | `db-drivers/` | The drivers of other vendors' databases: `db-drivers/postgres` (PostgreSQL), `db-drivers/mysql` (MySQL and MariaDB), `db-drivers/mongo` (MongoDB, with its document repositories in `mongo.docs`), `db-drivers/sqlite` (SQLite, through the system's library). The standard library keeps the vendor-neutral APIs they implement: `sql` and `data` | `dovy` |
-| `db` | `db/` | Dovy-DB ([design](first-projects/01-sharded-database.md), [docs](../db/docs/README.md)): `db/core` (storage engine, transactions, locks, catalog), `db/sql` (the relational model), `db/server` (the PostgreSQL server, with TLS and passwords), `db/documents` (the document model), `db/vectors` (vector search), `db/search` (full-text search), `db/hybrid` (text and vectors in one ranking), `db/geo` (geospatial data), `db/graph` (graphs), `db/timeseries` (time series), `db/s3` (backups in S3 and compatible object stores) | `dovy` |
+| `db` | `db/` | Dovy-DB ([design](first-projects/01-sharded-database.md), [docs](../db/docs/README.md)): `db/core` (storage engine, transactions, locks, catalog), `db/sql` (the relational model), `db/server` (the PostgreSQL server, with TLS and passwords), `db/documents` (the document model), `db/vectors` (vector search), `db/search` (full-text search), `db/hybrid` (text and vectors in one ranking), `db/geo` (geospatial data), `db/graph` (graphs), `db/timeseries` (time series), `db/keyspaces` (key-value with indexes), `db/migrate` (schema versioning), `db/s3` (backups in S3 and compatible object stores) | `dovy` |
 | `stream` | `stream/` | Dovy-Stream ([docs](../stream/docs/README.md)), Phase 5: `stream/broker` (the broker: Kafka's wire protocol over partitions stored in Dovy-DB), `stream/server` (the `dovy-stream` command) | `dovy` |
 | `ui` | `ui/` | Dovy-UI ([chapter 30](../spec/30-user-interfaces.md)), Phase 5 | `dovy` |
 | `ai` | `ai/` | Dovy-AI, Phase 5 | `dovy` |
@@ -98,6 +98,27 @@ Three things keep a program from paying for what it does not use, inside a modul
 - **Linking.** Only the code a program can reach is linked. `dovy build --size-report` shows what each package added to the executable.
 
 Where one package has optional parts that do not deserve packages of their own, it declares them as `[features]` ([chapter 12.7](../spec/12-modules-and-packages.md#127-features-and-conditional-compilation)) and the program enables the ones it wants, such as the Dovy-DB server's data models (`--features sql,documents`) or Dovy-UI's targets.
+
+## Modules that keep their distance
+
+As a program grows, say which of its own packages may import which, in `dovy.toml`:
+
+```toml
+[modules]
+orders = ["catalog"]
+billing = ["orders"]
+catalog = []
+```
+
+`billing` may now import `orders`, and the compiler refuses an import the other way:
+
+```text
+error: the module `orders` may not import `billing`
+ --> src/orders/orders.dovy:1:17
+help: if it should, say so in [modules] of dovy.toml: `orders = ["catalog", "billing"]`
+```
+
+A module sees the package of another, not the packages inside it: `billing` imports `orders`, never `orders.storage`. The root package, which puts the modules together, and tests import anything. When `billing` must act on something `orders` did, let it handle an [event](11-application-services.md#events) instead of being called.
 
 ---
 

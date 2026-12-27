@@ -11,6 +11,7 @@ import avro
 import csv
 import encoding.binary
 import json
+import proto
 import toml
 import validation
 import validation.{ValidationErrors, Violation}
@@ -102,6 +103,9 @@ pub fun formats<T>(): List<Format> {
     comptime if __writes<T, 6>() {
         out.add(Format.Avro)
     }
+    comptime if __writes<T, 7>() {
+        out.add(Format.Proto)
+    }
     return out
 }
 
@@ -154,6 +158,11 @@ pub fun encode<T>(x: T, format: Format): Result<Bytes, EncodingError> {
             return Ok(avro.encode(x))
         }
     }
+    comptime if __writes<T, 7>() {
+        if format == Format.Proto {
+            return Ok(proto.encode(x))
+        }
+    }
     return Err(underived(T.name, format))
 }
 
@@ -204,6 +213,11 @@ pub fun decodeChecked<T>(data: Bytes, format: Format, groups: List<Group> = []):
     comptime if __writes<T, 6>() {
         if format == Format.Avro {
             return checked(avro.decode<T>(data), groups)
+        }
+    }
+    comptime if __writes<T, 7>() {
+        if format == Format.Proto {
+            return checked(proto.decode<T>(data), groups)
         }
     }
     return Err(underived(T.name, format))

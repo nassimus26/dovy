@@ -3,8 +3,9 @@
 
 // The first piece of the in-process engine (31.10, stage 2): the worker
 // checks a script and lowers it to MIR as before, and turns each function
-// the host may call whose MIR holds only `Int` and `Bool` scalars
-// (arithmetic, comparisons, branches, calls of other such functions) into
+// the host may call whose MIR holds only `Int`, `Bool` and `f64` scalars
+// (arithmetic, comparisons, conversions between `Int` and `f64`,
+// branches, calls of other such functions) into
 // a flat register code, which this file runs in the host's process: a call
 // then costs no round trip to the worker. The other functions, and the
 // ones that print or call the host, stay with the worker. The code's
@@ -33,6 +34,21 @@ internal const F_BR: Int = 20
 internal const F_RET: Int = 21
 internal const F_CALL: Int = 22
 internal const F_TRAP: Int = 23
+// `f64`: a register holds the number's bits.
+internal const F_FADD: Int = 24
+internal const F_FSUB: Int = 25
+internal const F_FMUL: Int = 26
+internal const F_FDIV: Int = 27
+internal const F_FREM: Int = 28
+internal const F_FEQ: Int = 29
+internal const F_FNE: Int = 30
+internal const F_FLT: Int = 31
+internal const F_FLE: Int = 32
+internal const F_FGT: Int = 33
+internal const F_FGE: Int = 34
+internal const F_FNEG: Int = 35
+internal const F_ITOF: Int = 36
+internal const F_FTOI: Int = 37
 
 // The in-process code of a script, as flat lists of integers so that a
 // call copies nothing: every function's instructions one after another in
@@ -90,7 +106,7 @@ internal fun fastProgramOf(v: JsonValue?): FastProgram? {
         var pc = 0
         while pc < own.count {
             let op = own[pc]
-            let width = if op == F_MOV { 3 } else if op <= F_GE { 5 } else if op == F_NEG { 4 } else if op == F_JMP { 2 } else if op == F_BR { 4 } else if op == F_RET { 1 } else if op == F_CALL { 5 + own[pc + 3] } else { 3 }
+            let width = if op == F_MOV { 3 } else if op <= F_GE { 5 } else if op == F_NEG { 4 } else if op == F_JMP { 2 } else if op == F_BR { 4 } else if op == F_RET { 1 } else if op == F_CALL { 5 + own[pc + 3] } else if op >= F_FADD and op <= F_FGE { 5 } else if op >= F_FNEG { 4 } else { 3 }
             var k = 0
             while k < width {
                 var x = own[pc + k]
@@ -308,6 +324,49 @@ internal fun fastExec(p: FastProgram, run: FastRun, fi: Int, r: inout List<Int>,
         } else if op == F_NEG {
             r[base + p.code[pc + 1]] = (0).checkedSub(r[base + p.code[pc + 2]]) ?? return run.fail("integer overflow", p.names[fi], p.code[pc + 3])
             pc += 4
+        } else if op >= F_FADD and op <= F_FGE {
+            let a = __f64FromBits(r[base + p.code[pc + 2]])
+            let b = __f64FromBits(r[base + p.code[pc + 3]])
+            var v = 0
+            if op == F_FADD {
+                v = __f64Bits(a + b)
+            } else if op == F_FSUB {
+                v = __f64Bits(a - b)
+            } else if op == F_FMUL {
+                v = __f64Bits(a * b)
+            } else if op == F_FDIV {
+                v = __f64Bits(a / b)
+            } else if op == F_FREM {
+                v = __f64Bits(a % b)
+            } else if op == F_FEQ {
+                v = if a == b then 1 else 0
+            } else if op == F_FNE {
+                v = if a != b then 1 else 0
+            } else if op == F_FLT {
+                v = if a < b then 1 else 0
+            } else if op == F_FLE {
+                v = if a <= b then 1 else 0
+            } else if op == F_FGT {
+                v = if a > b then 1 else 0
+            } else {
+                v = if a >= b then 1 else 0
+            }
+            r[base + p.code[pc + 1]] = v
+            pc += 5
+        } else if op == F_FNEG {
+            r[base + p.code[pc + 1]] = __f64Bits(-__f64FromBits(r[base + p.code[pc + 2]]))
+            pc += 4
+        } else if op == F_ITOF {
+            r[base + p.code[pc + 1]] = __f64Bits(f64(r[base + p.code[pc + 2]]))
+            pc += 4
+        } else if op == F_FTOI {
+            let x = __f64FromBits(r[base + p.code[pc + 2]])
+            // A fraction, a NaN or a number outside `Int` has no `Int`.
+            if x != x or x.floor() != x or x < -9223372036854775808.0 or x >= 9223372036854775808.0 {
+                return run.fail(trapText(4), p.names[fi], p.code[pc + 3])
+            }
+            r[base + p.code[pc + 1]] = Int(x)
+            pc += 4
         } else {
             return run.fail(trapText(p.code[pc + 1]), p.names[fi], p.code[pc + 2])
         }
@@ -329,7 +388,7 @@ internal fun trapText(kind: Int): String = match kind {
 }
 
 // Calls `name` in the host's process when the in-process code has it and
-// the arguments are its `Int` and `Bool` values; null when it does not,
+// the arguments are its `Int`, `Bool` and `f64` values; null when it does not,
 // and the worker runs the call.
 internal fun fastCall(
     script: Script,
@@ -354,6 +413,12 @@ internal fun fastCall(
                 }
                 ints.add(n)
             }
+            Number(x) -> {
+                if t != "f64" {
+                    return null
+                }
+                ints.add(__f64Bits(x))
+            }
             Bool(b) -> {
                 if t != "Bool" {
                     return null
@@ -377,6 +442,15 @@ internal fun fastCall(
             else -> failed.text
         }
         return Err(ScriptFailure(failed.kind, text, run.trace))
+    }
+    if ff.result == "f64" {
+        // An infinity or a NaN is null, as the worker's answer gives it:
+        // JSON has no way to write one.
+        let x = __f64FromBits(v)
+        if x != x or x - x != 0.0 {
+            return Ok(ScriptValue.Null)
+        }
+        return Ok(ScriptValue.float(x))
     }
     return Ok(if ff.result == "Bool" then ScriptValue.bool(v != 0) else ScriptValue.int(v))
 }

@@ -291,6 +291,16 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         return Ok(e)
     }
 
+    // Replace what the model of `name` keeps as its definition (settings, a
+    // graph's types); the object's data stays as it is. Fails with 42P01
+    // when there is none.
+    pub fun redefine(kv: any Kv, name: String, definition: Bytes): Result<CatalogEntry, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("`$name` does not exist", "42P01"))
+        let next = CatalogEntry(e.name, e.model, e.physical, definition, e.encrypted)
+        kv.kvPut(entryKey(name), encodeEntry(next))?
+        return Ok(next)
+    }
+
     internal fun createKeys(kv: any Kv, m: any DataModel, physical: String): Result<Unit, DbError> {
         let prefixes = m.dataPrefixes(physical)
         if prefixes.isEmpty {

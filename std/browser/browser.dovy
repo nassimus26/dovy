@@ -9,8 +9,9 @@
 //
 //     import browser.{document, fetch}
 //
-//     let user = fetch("/api/users/7")?.text()?
-//     document().call("querySelector", ["#name"])?.set("textContent", user)
+//     let user = fetch("/api/users/7")?
+//     let place = document().call("querySelector", ["#name"])?
+//     place.set("textContent", user.text()?)
 //
 // Built for another target, the first use fails.
 
@@ -112,16 +113,16 @@ pub shared class Js(internal handle: Int) : Closeable, ToJs {
 
     /// Its property `name`; `undefined` when it has none. A getter that
     /// throws fails the caller.
-    pub fun get(name: String): Js = made(page(GET, handle, name.js().handle)).unwrap()
+    pub fun get(name: String): Js = made(page(GET, handle, name.js().handle)).orFail("JavaScript threw")
 
     /// Its element `index`.
-    pub fun at(index: Int): Js = made(page(GET, handle, index.js().handle)).unwrap()
+    pub fun at(index: Int): Js = made(page(GET, handle, index.js().handle)).orFail("JavaScript threw")
 
     /// Sets its property `name`.
     pub fun set(name: String, value: any ToJs) {
         let n = name.js()
         let v = value.js()
-        _ = made(page(SET, handle, n.handle, v.handle)).unwrap()
+        _ = made(page(SET, handle, n.handle, v.handle)).orFail("JavaScript threw")
     }
 
     /// Calls its method `name`.
@@ -159,7 +160,7 @@ pub shared class Js(internal handle: Int) : Closeable, ToJs {
             handler(args.at(0))
             null
         }
-        _ = self.call("addEventListener", [name, f]).unwrap()
+        _ = self.call("addEventListener", [name, f]).orFail("no events here")
         return f
     }
 
@@ -254,10 +255,10 @@ pub class FetchResponse(pub js: Js) {
     }
 
     /// The body as text.
-    pub fun text(): Result<String, JsError> = Ok(js.call("text")?.settled()?.text())
+    pub fun text(): Result<String, JsError> = js.call("text").andThen { it.settled() }.map { it.text() }
 
     /// The body's bytes.
-    pub fun bytes(): Result<Bytes, JsError> = Ok(js.call("arrayBuffer")?.settled()?.bytes())
+    pub fun bytes(): Result<Bytes, JsError> = js.call("arrayBuffer").andThen { it.settled() }.map { it.bytes() }
 }
 
 /// Requests `url` with the browser's `fetch`, and waits for the answer's
@@ -273,7 +274,7 @@ pub fun fetch(url: String, method: String = "GET", headers: Map<String, String> 
     if body != null {
         options.set("body", body)
     }
-    return Ok(FetchResponse(window().call("fetch", [url, options])?.settled()?))
+    return window().call("fetch", [url, options]).andThen { it.settled() }.map { FetchResponse(it) }
 }
 
 // A value the page gave, or below zero what it threw.
@@ -306,7 +307,7 @@ fun copied(handle: Int, count: Int): Bytes {
         return Bytes.empty()
     }
     unsafe {
-        let p = malloc(count) ?? fail("no memory for $count bytes")
+        let p = malloc(u64(count)) ?? fail("no memory for $count bytes")
         dovy_js_take(i32(handle), p)
         for i in 0..<count {
             out.add(p.offset(i).read())
@@ -336,13 +337,13 @@ shared class Waiting() {
     var next: Int = 0
     var channels: Map<Int, Channel<Int>> = [:]
 
-    fun add(c: Channel<Int>): Int {
+    internal fun add(c: Channel<Int>): Int {
         next += 1
         channels[next] = c
         return next
     }
 
-    fun take(id: Int): Channel<Int>? {
+    internal fun take(id: Int): Channel<Int>? {
         let c = channels[id]
         channels.remove(id)
         return c
@@ -352,12 +353,12 @@ shared class Waiting() {
 shared class Functions() {
     var bodies: List<shared (Js) -> Js?> = []
 
-    fun add(f: shared (Js) -> Js?): Int {
+    internal fun add(f: shared (Js) -> Js?): Int {
         bodies.add(f)
         return bodies.count - 1
     }
 
-    fun at(id: Int): shared (Js) -> Js? = bodies[id]
+    internal fun at(id: Int): shared (Js) -> Js? = bodies[id]
 }
 
 lazy let waiting: Waiting = Waiting()

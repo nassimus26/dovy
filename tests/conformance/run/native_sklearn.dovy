@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 15.10
+// scikit-learn's names over `learn`: nothing here needs Python.
+
+import py "sklearn" as sk
+import py "sklearn.linear_model"
+import py "sklearn.metrics" as metrics
+import tensor.{Tensor, tensor}
+
+fun shape(x: Tensor<f64>): List<Int> = x.shape
+
+fun main() {
+    let houses = tensor([50.0, 1.0, 60.0, 2.0, 70.0, 2.0, 80.0, 3.0, 95.0, 3.0, 110.0, 4.0], [6, 2])
+    let prices = tensor([221.0, 300.0, 329.0, 412.0, 456.0, 549.0], [6])
+
+    // A module of scikit-learn gives the same names as the whole.
+    let model = linear_model.LinearRegression()
+    model.fit(houses, prices)
+    print("linear ${metrics.r2_score(prices, model.predict(houses)) > 0.99} ${shape(model.coef_)}")
+    print("same ${metrics.r2Score(prices, prices)}")
+
+    let kinds = tensor([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], [6])
+    let pipeline = sk.make_pipeline([sk.StandardScaler()], sk.LogisticRegression(C = 10.0, maxIter = 200))
+    pipeline.fit(houses, kinds)
+    print("pipeline ${sk.accuracy_score(kinds, pipeline.predict(houses))}")
+
+    let forest = sk.RandomForestClassifier(nEstimators = 10, randomState = 1)
+    forest.fit(houses, kinds)
+    print("forest ${forest.score(houses, kinds) > 0.8} ${forest.classes_}")
+
+    let groups: sk.KMeans = sk.KMeans(nClusters = 2)
+    groups.fit(houses)
+    print("groups ${groups.labels_.count} ${shape(groups.clusterCenters_)}")
+
+    let scaled = sk.MinMaxScaler(featureRange = (0.0, 1.0)).fitTransform(houses)
+    print("scaled ${scaled.min().item()} ${scaled.max().item()}")
+}

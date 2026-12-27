@@ -33,10 +33,11 @@ internal fun restored(backup: String, name: String): Database {
 }
 
 // The target restored from a backup taken before the last changes; with
-// `margin` as restore_margin.
+// `margin` as restore_margin. The tests that call it run at the same time,
+// and may start on the same microsecond: the margin tells their files apart.
 internal fun targetRestored(margin: String) {
-    let src = openDb("tr-src")
-    let dst = openDb("tr-dst")
+    let src = openDb("tr-src-$margin")
+    let dst = openDb("tr-dst-$margin")
     let s = Session(src)
     ok(s, "create table items (id int primary key, name text, qty int)")
     ok(s, "insert into items values (1, 'a', 1), (2, 'b', 2), (3, 'c', 3)")
@@ -44,7 +45,7 @@ internal fun targetRestored(margin: String) {
     let wanted = "select id, name, qty * 10 from items order by id"
     var running = startAll(src, ["sink": dst])
     converges(s, wanted, Session(dst), "select * from items_copy order by id")
-    let backup = backupOf(dst, "target")
+    let backup = backupOf(dst, "target-$margin")
     // Changes the backup does not hold.
     ok(s, "insert into items values (4, 'd', 4)")
     ok(s, "update items set qty = 20 where id = 2")
@@ -63,7 +64,7 @@ internal fun targetRestored(margin: String) {
     // The source lets go of what no slot holds.
     _ = src.flush()
     _ = src.flush()
-    let back = restored(backup, "target")
+    let back = restored(backup, "target-$margin")
     let b = Session(back)
     assert q(b, "select id from items_copy order by id") == ["1", "2", "3"]
     running = startAll(src, ["sink": back])

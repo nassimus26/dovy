@@ -37,10 +37,11 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Hidden` | Fields | Leave the field out of the generated `show()` |
 | `@CallSite` | Parameters | An `Int` parameter with a default that a call leaving it out fills with the call's site: a number telling this call apart from every other call in the calling function, the same at every build. A call inside a loop has one site; user interfaces (30.2) mix it with keys and counts to give each call its identity |
 | `@FunctionName` | Parameters | A `String` parameter with a default that a call leaving it out fills with the qualified name of the function its previous argument names, as a wrapping annotation sees it in `target.qualifiedName` (13.6). That argument must name a top-level function, not a lambda or a variable: `cache.invalidate(exchangeRate)` finds the cache `@Cached` made for `exchangeRate` (24.7) |
+| `@ArgumentText` | Parameters | A `String` parameter with a default that a call leaving it out fills with what the call writes for its previous argument, on one line: `assertThat(order.lines)` names `order.lines` in its failures (19.3). It is empty when that argument is `it`, or starts with a number, a text, a list or a block, whose value already says it |
 | `@Key` | Fields | The only fields used by derived `Eq` and `Hash`; [chapter 4](04-type-members.md#equality-and-hashing-for-identity-classes) |
 | Validation, serialization, configuration, injection, HTTP, database, caching, scheduling, resilience, observability and event annotations | Various | [Chapter 24](24-conveniences.md) |
 | `@Deprecated("message")` | Any declaration | Warn at every use |
-| `@Experimental` | Any declaration | Use requires opting in |
+| `@Experimental("feature")` | Any declaration | Use requires opting in: `[experimental] features = ["feature"]` in `dovy.toml`, or the same mark on what uses it ([26.5](26-evolution.md#265-changing-the-language)) |
 | `@Suppress("lint-name")` | Any declaration | Silence a lint inside it |
 | `@Inline`, `@NoInline` | Functions | Guide inlining |
 | `@PluginInterface(version = n)`, `@Plugin` | Traits; classes and values | Declare a plugin interface and implement it in a plugin library; [chapter 23](23-targets-and-execution.md#plugins) |
@@ -58,6 +59,8 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Hot` | Functions | Report every remaining check, count and allocation in its loops; [chapter 27](27-performance.md#274-checks-that-cost-nothing-in-hot-loops) |
 | `@AsWritten` | Functions | Compile the function as written, never as an algorithm the compiler recognises in it; [27.5](27-performance.md) |
 | `@NoSuspend`, `@NoAlloc`, `@NoFail` | Functions | Prove that the function never parks, never allocates, never fails, through every call it may make; [chapter 11](11-concurrency.md#116-shared-class) |
+| `@Interrupt(line)` | Functions | The function a microcontroller runs when the interrupt line asks; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
+| `@PanicHandler` | Functions | The function a microcontroller runs when its program stops by a failure; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
 
 ## 13.3 Declaring an annotation
 
@@ -124,13 +127,15 @@ Inside a generic function, the properties of a type are available at compile tim
 | `T.asText`, `T.fromText(text)` | Whether it is `@EncodedAs(String)`, and its value read from that text, a `Result<T, String>` (24.2) |
 | `T.constructor` | The header's parameters, in order |
 | `T.variants` | The variants of an enum, each with its fields |
-| `T.methods` | Each method: `name`, `params`, `returnType`, `isMut`, `isStatic` and `annotations` |
+| `T.methods` | Each method: `name`, `params`, `returnType`, `visibility`, `isMut`, `isStatic`, `isGeneric` and `annotations` |
 | `T.traits`, `T.supertype` | The traits it implements, and its superclass if any |
 | `T.implementations` | For a trait type `any Trait`: the types without type parameters of their own that implement it, in the order they are declared; `x as? impl` tells which one a value is |
-| `T.implements<Show>()` | Whether a trait is implemented |
+| `T.implements<Show>()` | Whether a trait is implemented; a generic trait is named with its arguments, `T.implements<Source<Int>>()`, or without them, for any arguments |
 | `T.annotation<Table>()` | The annotation value, or null |
+| `T.annotations` | The annotations written on the type, in order, each with its `name`, `isRuntime` and `arguments`, a `Map<String, dyn>` |
+| `T.isReflected` | Whether run-time reflection tells its members: it is marked `@Derive(Reflect)` |
 | `x.get(field)` / `x.set(field, v)` | Typed access to a field of an instance |
-| `x.call(method, args...)` | A typed call of a method found by reflection |
+| `x.call(method, args...)` | A typed call of a method found by reflection; `x.call(method) { param -> value }` gives each parameter the value of the block |
 | `T.construct(args...)` | A typed call of the constructor, so `init` blocks and guards run |
 
 `comptime for` and `comptime if` are expanded by the compiler for each concrete type:
@@ -157,18 +162,22 @@ For `Customer`, this compiles to straight-line code that reads three fields. The
 - Expansion stops at 1,000 expansions of one function and 48 nested inside one another, so a function that calls itself with ever larger types (`f<List<T>>` inside `f<T>`) is an error, not a hang.
 - **Making a value.** `T.construct(args...)` calls the constructor with the arguments written. `T.construct { field -> value }` gives each parameter of the constructor the value of the block for its field: the block is unrolled like `comptime for`, so `?` and `return` in it leave the function, and each value is checked against its field's type. `field.skips(Format.Json, Direction.Encode)` tells whether the field's `@Skip` leaves it out there (24.2). `field.hasDefault` tells whether the header gives the field a default, and `field.default` computes it.
 - **Numbers as type arguments.** `f.index` of a field, and `p.index`, `p.place` and `p.position` of a place, may be given to a size parameter: `check<T, p.index, p.place>(v)` for `fun check<T, N: Int, P: Int>`.
-- **Naming the types reflection finds.** Inside an expansion, a type can be written `T.inner`, `f.type` for a field `f` of `comptime for`, or `a` for a type of `T.typeArgs`: `let inner: T.inner = decode(v)?`, `sample<f.type>()`.
-- **Annotations.** `x.annotation<A>()` is null when the declaration does not have `A`, so `!= null` asks whether it does; `x.annotation<A>()?.param` is the argument it was given, or its default, as a nullable. `T.fields.count` and `T.variants.count` are numbers known while compiling.
-- **Enums.** `T.variants` lists the variants, each with `name`, `hasFields`, `fields` (each with `name` and `type`) and, for a variant without fields, `value`. `x.isVariant(v)` tells whether the enum value `x` is the variant `v`; `x.get(field)` reads a field of that variant, and fails when `x` is another variant; `v.construct { field -> value }` builds the variant from a value per field, unrolled like `comptime for`. These work on recursive enums too (2.6).
+- **Naming the types reflection finds.** Inside an expansion, a type can be written `T.inner`, `f.type` for a field `f` of `comptime for`, `m.returnType` for a method, `T.supertype`, or `a` for a type of `T.typeArgs`: `let inner: T.inner = decode(v)?`, `sample<f.type>()`.
+- **Annotations.** `x.annotation<A>()` is null when the declaration does not have `A`, so `!= null` asks whether it does; `x.annotation<A>()?.param` is the argument it was given, or its default, as a nullable. `T.fields.count` and `T.variants.count` are numbers known while compiling. `x.annotations`, on a type, field, variant, method, parameter or trait, is the list of those written on it, in order: `comptime for a in f.annotations` gives each one's `name`, whether its declaration is `@Runtime` (`isRuntime`) and its `arguments` by name, and `f.annotations.count` how many there are.
+- **Enums.** `T.variants` lists the variants, each with `name`, `hasFields`, `fields` (each with `name` and `type`) and, for a variant without fields, `value`. `x.isVariant(v)` tells whether the enum value `x` is the variant `v`; `x.get(field)` reads a field of that variant, and fails when `x` is another variant; `v.construct { field -> value }` builds the variant from a value per field, unrolled like `comptime for`. A variant with fields has no `value`, since nothing says what its fields hold: reading it is an error that says to use `v.construct`. These work on recursive enums too (2.6).
+- **Visibility.** `f.visibility` is a value of the enum `Visibility`: `Pub`, `PubRead` (`pub(read)`), `Internal`, `Protected` or `Private`.
+- **`break` and `continue`.** In `comptime for` they do what they do in any loop, labels included: the turns not reached do not run. A turn that always leaves the loop ends the unrolling, so the later ones are not checked.
 - `compileError("...")` in a branch `comptime if` takes is an error there, reported at the call of the expansion.
-- **Methods, constructors, traits and superclasses.** `T.methods` lists the methods and static functions written in the type's body, in order, that are visible at the call (not those the compiler generates, such as `show`); each gives `name`, `params`, `returnType`, `isMut`, `isStatic` and `annotation<A>()`. `T.constructor` (also written `T.constructor.params`) lists the header's parameters, and `method.params` a method's; each gives `name`, `type`, `hasDefault`, `isInout`, `isLazy`, `isVariadic` and `annotation<A>()`. `T.traits` lists the traits the type implements, each with `name`; `T.hasSupertype` tells whether it extends a class, and `T.supertype` is that class, as a type to reflect on. `x.set(field, v)` assigns a field with the checks of `x.field = v`, and `x.call(method, args...)` calls a method with the checks of `x.method(args...)`, a `mut fun` only on what can be changed.
-- Status: everything above is implemented in both compilers, in free functions and in the methods and static functions of a type without type parameters of its own, which have their own: `T.name`, `T.qualifiedName`, `T.kind`, `T.fields`, `T.constructor`, `T.methods`, `T.variants`, `T.traits`, `T.supertype`, `T.typeArgs`, `T.implementations`, `T.inner`, `T.implements<Trait>()`, `T.construct`, `annotation<A>()` on a type, field, variant, method, parameter or trait, `x.get` and `x.set`, `x.call`, the fields of a variant with `x.isVariant`, `x.get` and `v.construct`, and `compileError`. Reflection in an extension or in a method of a generic type (on the type's own parameters), `field.visibility`, `field.annotations` as a list, and `break` inside `comptime for` are not compiled yet.
+- **Methods, constructors, traits and superclasses.** `T.methods` lists the methods and static functions written in the type's body, in order, that are visible at the call (not those the compiler generates, such as `show`); each gives `name`, `params`, `returnType`, `visibility`, `isMut`, `isStatic`, `isGeneric` (it has type parameters of its own) and `annotation<A>()`. `T.constructor` (also written `T.constructor.params`) lists the header's parameters, and `method.params` a method's; each gives `name`, `type`, `index`, `hasDefault`, `isInout`, `isLazy`, `isVariadic` and `annotation<A>()`. `T.traits` lists the traits the type implements, each with `name`; `T.hasSupertype` tells whether it extends a class, and `T.supertype` is that class, as a type to reflect on. `x.set(field, v)` assigns a field with the checks of `x.field = v`, and `x.call(method, args...)` calls a method with the checks of `x.method(args...)`, a `mut fun` only on what can be changed. `x.call(method) { p -> value }` calls it with the value of the block for each parameter, unrolled like `T.construct { ... }`; a method with type parameters of its own, or with an `inout`, `lazy` or variadic parameter, takes its arguments written out.
+- **Members of traits and of generic types.** A method of a generic type reflects on the type's parameters, and the default of a trait's member on `Self`, on the trait's parameters and on its own: `trait Named { fun names(): String { ... comptime for f in Self.fields { ... } } }`. A call that finds its method while the program runs, through a trait, a bound or an open class, runs the expansion of the value's own class: a `Dog` held as an `Animal` lists the fields of `Dog`. Such a member is expanded for every type the program uses it with, so an error in its body for one of them is reported there, with the type. Since the call does not say which method runs, it sees the members visible where the method is written, not where it is called.
+- A default argument may read earlier parameters of a function that reflects, as in any other (`y: T = x`); reflecting in the default itself (`n: String = T.name`) is an error: do it in the body.
+- Status: everything above is implemented in both compilers, in free functions, extensions, methods and static functions, those of generic types included, and the defaults of traits' members.
 
 **Reflection respects visibility.** `T.fields`, `T.methods` and `x.get(field)` list and reach only the members visible where the generic function is instantiated, as ordinary code there would. The one exception is code the type's author attached: an annotation on the type, `@Derive`, `@Data` and `@Builder` see every member, private ones included ([6.2](06-visibility.md#62-rules)), because the author asked for them. So a type opts in to having its private fields serialized, and no generic function elsewhere can read or write a private field by reflection. Test code follows [19.2](19-testing.md#192-test-access-every-member-whatever-its-visibility): it sees every member of the project.
 
 ### Runtime reflection: `@Derive(Reflect)`
 
-**Status.** Not implemented in Dovy 0.5.0: the compiler refuses the annotation with "`@Derive(Reflect)` is not compiled yet". This section is the design. Compile-time reflection, above, is implemented.
+**Status.** Implemented in both compilers, and in releases after 0.5.2.
 
 ```kotlin dovy
 @Derive(Reflect)
@@ -185,17 +194,19 @@ r.set("name", "Grace")?                               // checked at run time
 r.invoke("rename", ["Ada"])?
 let other = r.type.construct(["id": 2, "name": "Alan"])?   // runs init blocks and guards
 
-let t = TypeInfo.find("shop.Customer")                // every reflectable type in the program, by name
+let t = TypeInfo.find("shop.Customer")                // a marked type of the program by its qualified name, or null
 ```
 
-- **Opt-in, per type.** Only a type marked `@Derive(Reflect)` has a `TypeInfo`. For every other type nothing is generated and nothing is kept, so runtime reflection costs nothing to programs and types that do not use it. Annotations are kept at run time only when their declaration says so, `@Runtime annotation Column(name: String) on Field`, so the tables stay small.
-- **What a `TypeInfo` holds.** The type's name, kind, type arguments, fields, constructor parameters, enum variants, methods, implemented traits and runtime annotations, each described by name, `TypeInfo` and visibility. It is immutable and shareable between fibers.
-- **Dynamic access.** `reflect(x)` gives a `Reflected` handle. `get(name)` returns `Result<dyn, ReflectError>`, `set(name, v)` checks `v` against the field's type, `invoke(name, args)` checks the arguments and calls the method, and `type.construct(args)` builds an instance through the constructor. Every mismatch, unknown name, missing argument or assignment to a `let` field is an `Err(ReflectError)`, never undefined behaviour. Values cross as `dyn` ([2.15](02-types.md#215-the-dyn-type-locked-as-a-feature)).
-- **Values and classes.** For a class, the handle refers to the object, so `set` changes it. For a value, the handle holds its own copy, and `r.value()` returns the changed copy.
-- **Visibility is the author's choice.** By default a `TypeInfo` lists the `pub` members. `@Derive(Reflect(include = Internal))` adds `internal` members and `Reflect(include = All)` adds every member, for a type whose author wants a debugger, an inspector or a persistence layer to reach its private state. Code can never widen what the author chose. In test builds, `test.reflect(x)` sees every member, following 19.2.
-- **Generics.** A generic type marked `@Derive(Reflect)` gets one `TypeInfo` per instantiation the program uses, with its type arguments filled in: `Page<User>` and `Page<Order>` are distinct.
-- **How it is built.** The compiler generates, for each reflectable type, a static table and one small function per field accessor, method and constructor. `invoke` calls those functions; there is no code generation, interpreter or JIT at run time, so runtime reflection works the same on every native target and on WebAssembly. Members listed in a table are kept by dead-code elimination; the others are removed as usual.
-- **Plugins.** Types of a plugin loaded at run time ([23](23-targets-and-execution.md)) that derive `Reflect` join `TypeInfo.find` and `TypeInfo.all()` while the plugin is loaded, so a host can inspect and drive types it was not compiled with.
+- **Opt-in, per type.** Only a type marked `@Derive(Reflect)`, and the classes that extend it, tell their members. `reflect(x)` on any other type is a compile error that says to mark it. A class that extends a marked one without being marked itself is told as its nearest marked superclass, with the methods it replaces called as its own. For every other type nothing is generated and nothing is kept, so runtime reflection costs nothing to programs and types that do not use it. Annotations are kept at run time only when their declaration says so, `@Runtime annotation Column(name: String) on Field`, so the tables stay small.
+- **What a `TypeInfo` holds.** The type's name, kind, type arguments, fields, constructor parameters, enum variants, methods, implemented traits and runtime annotations, each described by name, `TypeInfo` and visibility. It is immutable and shareable between fibers. The type of a field or a parameter need not be marked: its `TypeInfo` gives its name, kind and type arguments, `inner` for `U?`, and no members (`isReflectable` tells). A method with type parameters of its own is listed by its name alone, since its types are known only at a call.
+- **Finding types.** `TypeInfo.all()` lists the marked types of the program that have no type parameters, in the order they are declared, and `TypeInfo.find(name)` finds one by its qualified name. `TypeInfo.of<T>()` describes a type written in the program, `Page<User>` included, and `r.type` the type of a value.
+- **Dynamic access.** `reflect(x)` gives a `Reflected` handle. `get(name)` returns `Result<dyn, ReflectError>`, `set(name, v)` checks `v` against the field's type, `invoke(name, args)` checks the arguments and calls the method, and `type.construct(args)` builds an instance through the constructor. Every mismatch, unknown name, missing argument or assignment to a `let` field is an `Err(ReflectError)`, never undefined behaviour. Values cross as `dyn` ([2.15](02-types.md#215-the-dyn-type-locked-as-a-feature)), with its conversions: a number is not turned into one of another size unless `dyn` would. `invoke` takes every argument, and `construct` may leave out a field that has a default. `Reflected.of(d)` gives the handle of what a `dyn` holds, or null when its type is not marked.
+- **What cannot be done by name.** `invoke` answers an `Err` for a method that has type parameters of its own, an `inout`, `lazy` or variadic parameter, or that is `unsafe`: call it as usual. `set` answers one for a `let` field of a class, for a `pub(read)` field unless the author chose `include = All`, and for a `var` field of a `shared class`, which changes under its lock, in its own methods. `construct` answers one for an enum, whose variants are built with `type.variant(name)?.construct(args)`, and for a `pub(read)` type unless the author chose `include = All`.
+- **Values and classes.** For a class, the handle refers to the object, so `set` changes it. For a value, the handle holds its own copy, and `r.value()` returns the changed copy. The copy is the handle's, so any field of it may be set, `let` ones too.
+- **Visibility is the author's choice.** By default a `TypeInfo` lists the `pub` members. `@Derive(Reflect(include = Internal))` adds `internal` members and `Reflect(include = All)` adds every member, for a type whose author wants a debugger, an inspector or a persistence layer to reach its private state. Code can never widen what the author chose. A member inherited from a superclass follows the choice of that class's author. In a test, `test.reflect(x)` sees every member of the types of the project under test, marked or not, following 19.2.
+- **Generics.** A generic type marked `@Derive(Reflect)` gets one `TypeInfo` per instantiation the program uses, with its type arguments filled in: `Page<User>` and `Page<Order>` are distinct. It is reached from a value, a field's type or `TypeInfo.of<Page<User>>()`.
+- **How it is built.** For each reflectable type the program reflects on, compile-time reflection writes the description and one small function per field accessor, method and constructor. `invoke` calls those functions; there is no code generation, interpreter or JIT at run time, so runtime reflection works the same on every native target and on WebAssembly. Members listed in a table are kept by dead-code elimination; the others are removed as usual.
+- **Plugins.** A plugin loaded at run time ([23](23-targets-and-execution.md)) is a program of its own: `TypeInfo.all()` lists the types of the program that calls it.
 
 Compile-time reflection is still the first choice: a serializer, a mapper or an injector written with it is checked and costs nothing. Runtime reflection is for the moment a program truly meets a type it does not know.
 
@@ -280,13 +291,13 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - `registry.add(entry)` collects entries at compile time, such as `@On`'s event subscriptions. `registry.all()` lists them in source order.
   - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
   - Errors point into the block and say for which types it failed.
-  - Not yet: static functions, methods of generic types, generic functions, `inout`, `lazy` and variadic parameters, `quote`, `implement` and facts.
+  - Not yet: static functions of generic types, `quote`, `implement` and facts.
 
 ### Aspects: wrapping a whole type, and composed annotations
 
 Spring AOP applies advice to methods chosen by a pointcut expression. Dovy keeps its rule that what a function does is visible from its declaration and its annotations. So instead of pointcuts, the same reach comes from three things: wrapping annotations written on a type, composed annotations, and an editor that shows every wrapper applied.
 
-**On a type.** A wrapping annotation declared `on Function` may also be written on a class, a value, an object, an `extend` block or a trait implementation. It then wraps each method declared in that body:
+**On a type.** A wrapping annotation declared `on Function` may also be written on a class, a value, or an `extend` block, one that implements a trait included. It then wraps each method declared in that body:
 
 ```kotlin dovy
 @Transactional
@@ -299,10 +310,10 @@ class OrderService(repo: OrderRepository, payments: Payments) {
 }
 ```
 
-- **Which methods:** the `pub` methods declared in the body; `members = Members.All` includes the others. Inherited methods, constructors and field guards are never wrapped from a type, since they are declared elsewhere.
+- **Which methods:** the `pub` methods declared in the body (every method, in an `extend` block that implements a trait); `members = Members.All` includes the others. Inherited methods, constructors and field guards are never wrapped from a type, since they are declared elsewhere.
 - **Choosing methods:** `only = ["find*", "save"]` and `except = [...]` take names or `*` patterns. `@Unwrapped(A, B)` on a method opts it out of those annotations.
 - **Precedence:** an annotation written on a method replaces the same annotation from its type, with the method's arguments. A type's annotations wrap outside the method's own, in the order written.
-- **What advice sees:** the `apply` block runs once per method, as for one written on the method. It can read `target.declaringType` (its name, annotations and fields through reflection, 13.5) and, inside the wrapper, `call.receiver`, the object the method was called on.
+- **What advice sees:** the `apply` block runs once per method, as for one written on the method. It can read `target.declaringType` (its name, annotations and fields through reflection, 13.5) and, inside the wrapper, `call.receiver`, the object the method was called on. For an extension they are the type it extends and the value it was called on; for a static function, `call.receiver` is `Unit`, and for a function of a package both are.
 
 **Composed annotations.** An annotation can stand for several others, the way Spring's `@Service` or `@RestController` carry other annotations:
 
@@ -316,7 +327,7 @@ class OrderService(...) { ... }
 - Writing `@Service` is the same as writing each annotation it lists, in that order, on the same declaration. Arguments can be forwarded: `annotation Repository(name: String) = [Component(name = name), Traced]`.
 - A team's conventions become one annotation: every class marked `@Service` gets its transactions, metrics and traces, as a pointcut over a service package would give them, while each class still says what it is.
 
-**Seeing what applies.** Hovering a function in the editor lists every wrapper that runs around it: from the function, its type and composed annotations, outermost first. The language server shows them as an inlay hint above the function, and the debugger steps into each (20.2, *Generated code*). `dovy explain wrappers <file>` prints the same list for every function of a file.
+**Seeing what applies.** Hovering a function in the editor lists every wrapper that runs around it: from the function, its type and composed annotations, outermost first. The language server shows those not written on the function itself as an inlay hint before its declaration, and the debugger steps into each (20.2, *Generated code*). `dovy explain wrappers <file>` prints the same list for every function of a file.
 
 **The wrapper's API.** In AOP terms:
 
@@ -332,7 +343,9 @@ class OrderService(...) { ... }
 | `@DeclareParents` (introductions) | Not by an aspect: a trait, implemented by the type or in an `extend` block |
 | Self-invocation bypassing the proxy | No proxies: a method calling another method of its own object goes through that method's wrappers |
 
-**Status:** wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence, and `dovy explain wrappers <file>`. Composed annotations are compiled when they list constraints (24.1). Wrapping from objects and `extend` blocks, composed annotations that list others, `call.receiver`, `call.proceedWith` and `target.declaringType`, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
+**What is wrapped, and how arguments are seen.** A wrapping annotation applies to a function of a package, a method, a static function, an extension, and to a generic one or a method of a generic type, whose wrapper is made for each set of types it is called with. In `call.args`, a `T...` parameter is the `List<T>` of its values, and a `lazy T` a function that computes it, so a wrapper that never calls it never computes it. An `inout` parameter is the value it had when the function was called: each `proceed()` starts from it, and what the last one left is what the caller gets. An annotation that keeps a value with `lazy let` (a cache, a rate limiter) keeps one for each function, so it is not written on a generic function.
+
+**Status:** done in both compilers: wrapping from a class, a value or an `extend` block, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence; every kind of function above; `call.receiver`, `call.proceedWith(args)` and `target.declaringType`; composed annotations that list wrapping annotations, those the program declares, constraints, serialization annotations, `@Component`, `@Controller`, `@Transactional`, `@Deprecated` and the ones about effects and inlining, with their arguments forwarded; `dovy explain wrappers <file>`, and the same list in the editor's hover and hints (`run/type_wraps.dovy`, `run/wrapping_everywhere.dovy`, `run/composed_annotations.dovy`). Not yet: composed annotations that list the other built-in annotations, which the compiler reads where they are written (`@Repository`, `@Get`, `@Derive`), or on a parameter one that is not a constraint; a static function of a generic type; the forms listed under *Not yet* above.
 
 ### Changing what an annotation does
 
@@ -356,19 +369,19 @@ annotation Cached(ttl: Duration = 5min) on Function { ... }
 ```
 
 ```toml
-# config/app-dev.toml
+# config/app.dev.toml
 [annotations]
 "cache.Cached" = false
 ```
 
-- **Shadowing is by import, per file.** An annotation of the program's own may have the name of a standard one. A file that imports it uses it; every other file, and every dependency, keeps the standard one. Using both in one file needs a qualified name. The compiler notes the shadowing once per file, and hovering the annotation shows which declaration it is.
-- **Only the author makes an annotation switchable.** `@Switchable` on an annotation's declaration lets the configuration of the program being built turn every use of it off or on, by profile ([24.3](24-conveniences.md#243-configuration)). The switch is read at compile time, so a use that is off costs nothing and is absent from the binary. A dependency's manifest cannot set it: only the root package's configuration is read.
-- **Annotations that check or protect are never switchable.** `@Switchable` is refused on an annotation that reports errors with `target.error`, and the standard library does not put it on validation constraints (24.1), `@Auth` and the other annotations of `security` (24.12), `@Skip`, `@Derive`, `@NoAlloc`, `@Deprecated` or the transfer checks of chapter 29. Turning a protection off takes an edit of the code it protects.
+- **Shadowing is by import, per file.** An annotation of the program's own may have the name of a standard one. A file that imports it uses it; every other file, and every dependency, keeps the standard one. Using both in one file needs a qualified name. A build says nothing about it, since the import is the choice; `dovy explain annotations` lists each one with the files that use it, and hovering the annotation shows which declaration it is.
+- **Only the author makes an annotation switchable.** `@Switchable` on an annotation's declaration lets the configuration of the program being built turn every use of it off or on, by profile ([24.3](24-conveniences.md#243-configuration)). The key is the annotation's package and name as an import writes them (`"cache.Cached"`, `"conventions.Timed"`, or with the project's name first). It is read from the base files of `config/`, then from those of each profile of the build, the last one winning; `dovy run`, `dovy test` and `dovy explain` are in `dev` unless a profile is chosen. A key that names no annotation, or one without `@Switchable`, is an error. The switch is read at compile time, so a use that is off costs nothing and is absent from the binary. A dependency's manifest cannot set it: only the root package's configuration is read.
+- **Annotations that check or protect are never switchable.** `@Switchable` is written on a wrapping annotation only, and refused on one that checks, generates or registers: what compiles does not depend on the configuration. The standard library does not put it on validation constraints (24.1), `@Auth` and the other annotations of `security` (24.12), `@Skip`, `@Derive`, `@NoAlloc`, `@Deprecated` or the transfer checks of chapter 29. Turning a protection off takes an edit of the code it protects.
 - **In tests, by scope.** `replacing(Cached, with = NoCache) { ... }` and `disabling(Timed) { ... }` (chapter 19) apply inside the block, in a `test` only, to wrapping annotations only. The code under test is built with both forms, so no rebuild is needed.
-- **Nothing is hidden.** `dovy explain annotations` lists every shadowed annotation with the files that import it, every switch with its value in each profile, and every exemption. `dovy explain wrappers <file>` and the editor's hover show a wrapper that is switched off as off, with the setting that did it.
+- **Nothing is hidden.** `dovy explain annotations [FILE]` lists, for the project of the file or of the current directory, every annotation that has the name of a standard one with the files that use it, every switch with its default and its value in each profile, and every method left out of an annotation of its type, by `@Unwrapped`, `only` or `except`. `dovy explain wrappers <file>` and the editor's hover show a wrapper that is switched off as off, with the setting that did it.
 - **Not offered:** disabling an annotation for a package or for the whole program from outside its declaration, changing the arguments of someone else's use, and a dependency changing an annotation for the code that depends on it.
 
-Status: `@Unwrapped`, `only` and `except` are implemented (above), and composed annotations that list constraints (24.1). Not yet: the note and hover for a shadowing annotation, `@Switchable` and `[annotations]`, `replacing` and `disabling` in tests, and `dovy explain annotations`.
+Status: `@Unwrapped`, `only`, `except` and composed annotations are implemented (above). `@Switchable` and `[annotations]` are, in both compilers, with what is off shown as off by `dovy explain wrappers` and the editor (`switches`, `errors/annotation_switchable`); the standard library puts it on `@Cached`. `dovy explain annotations` is there too. Not yet: the hover for a shadowing annotation, and `replacing` and `disabling` in tests.
 
 ## 13.7 `@Derive`
 
@@ -475,24 +488,30 @@ annotation Builder on Type {
 
 - **Generated code follows the rules of 13.6:** it is checked as written and where inserted, names are hygienic, and errors point at the quote with a note naming the annotation and its target.
 - **Never a hidden change:** an annotation cannot add fields, change a constructor or rewrite a body, so a type's layout and its constructor always read from its declaration. A hand-written member with the generated member's name replaces it ([4.8](04-type-members.md#48-generated-members)).
-- **Resources:** `emitResource(path, text)` writes into the build's output folder under the package's name; it is the one effect compile-time code has, it cannot read what it wrote, and the files are listed with the build's outputs.
+- **Resources:** `emitResource(path, text)` writes into the build's output folder under the package's name; it is the one effect compile-time code has, it cannot read what it wrote, and the files are listed with the build's outputs. They are in `<output>.resources/<package>/<path>`, beside the program or the library: `target/dev/shop.resources/shop/routes/index.txt`. The path is relative, with `/` and without `..`. A path emitted twice with the same text is written once; with two texts it is an error. A file that is no longer emitted is removed by the next build, which touches nothing else in that directory.
 
 ### Seeing every use: `finish`
 
 Some annotations need all their uses at once: a router checking that no two routes clash, an injector checking that every dependency has one provider, a generator writing one index file. An annotation may define `finish`, which the compiler runs once per program after every `apply` of that annotation, with every use:
 
-```kotlin dovy design
+```kotlin dovy
 annotation Route(method: String, path: String) on Function {
     comptime fun apply(target: FunctionDecl) { routes.add(RouteEntry(method, path, target.reference)) }
     comptime fun finish(uses: List<Use<Route, FunctionDecl>>) {
-        for (a, b) in uses.pairs() where a.args.path == b.args.path && a.args.method == b.args.method {
-            b.target.error("this route clashes with ${a.target.qualifiedName}")
+        for (a, b) in uses.pairs() {
+            if a.args.path == b.args.path and a.args.method == b.args.method {
+                b.target.error("this route clashes with ${a.target.qualifiedName}")
+            }
         }
+        emitResource("routes.txt", uses.map { u -> "${u.args.method} ${u.args.path}" }.join("\n"))
     }
 }
 ```
 
-- Order: an annotation runs after the annotations it names in `after = [Other]`, then in source order; `finish` runs after every `apply` of the program. A cycle in `after` is a compile error.
+- **A use** has `args`, the annotation's parameters by name with this use's arguments, and `target`, the declaration it is written on: `target.name`, `target.qualifiedName` (with its package and, for a member, its type) and, for a type, what `quote` reads of it (`fields`, `methods`, `constructor`, `kind`). `target.error(message)` and `target.warning(message)` report where the annotation is written.
+- **Its statements** are `let`, `for` over a list, `if` and `else`, the two reports and `emitResource`. Its expressions are those of a `quote`'s splices, with `<`, `<=`, `>`, `>=`, `any` and `all` on lists, `startsWith`, `endsWith` and `contains` on text, and `uses.pairs()`: each two uses once, the earlier first. Every loop goes over a list that is already there, so `finish` always ends.
+- `finish` runs after every `apply` of the program, and not at all when the annotation is not used. An annotation may have `finish` alone.
+- **No order between annotations is needed**: each sees declarations as they are written, never what another annotation generated, so there is nothing to run `after`.
 - In a project built by modules (chapter 3), `finish` runs where the program is linked, and its result is cached by the uses it saw.
 
 ### Testing an annotation
@@ -517,7 +536,7 @@ test "Builder generates build()" {
 ```
 
 - `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning` compile a snippet with the package's annotations in scope.
-- `assertExpands(source, snapshot)` compares the generated code with a stored snapshot (19.10).
+- `assertExpands(source, snapshot)` compares the code generated for the types of the snippet, as `dovy expand` prints it, with a stored snapshot ([19.10](19-testing.md#1910-snapshot-tests)). It fails when the snippet does not compile, or generates nothing.
 
 ### Seeing generated code
 
@@ -534,7 +553,7 @@ test "Builder generates build()" {
 | Element visitors (`ElementVisitor`), the Tree API for method bodies | `DeclVisitor`, and `SyntaxVisitor` over a body, read only |
 | Compile-testing (google/compile-testing) | `assertCompiles`, `assertCompileError`, `assertExpands` |
 
-**Checks on a type, as compiled today.** `comptime fun apply(target: TypeDecl)` on an annotation `on Type` runs for each class or value it is written on. `target` is the type itself as reflection sees it (13.5): `target.name`, `target.kind`, `target.fields`, `target.constructor`, `target.methods`, `target.traits`, `target.supertype`, and each field, parameter and method with its own members (`f.type.isNullable`, `f.annotation<Id>()`, `m.name`). Inside `apply`, `if` and `for` over what reflection gives are taken while compiling, as `comptime if` and `comptime for`, and the annotation's parameters hold the use's arguments. `error(message)` and `warning(message)`, called on the type, a field, a method or a parameter, report at that declaration's name, with text the compiler knows; an error stops the build, a warning does not.
+**Checks on a type, as compiled today.** `comptime fun apply(target: TypeDecl)` on an annotation `on Type` runs for each class or value it is written on. `target` is the type itself as reflection sees it (13.5): `target.name`, `target.kind`, `target.fields`, `target.constructor`, `target.methods`, `target.traits`, `target.supertype`, and each field, parameter and method with its own members (`f.type.isNullable`, `f.annotation<Id>()`, `m.name`). Inside `apply`, `if` and `for` over what reflection gives are taken while compiling, as `comptime if` and `comptime for`, and the annotation's parameters hold the use's arguments. `error(message)` and `warning(message)`, called on the type, a field, a method or a parameter, report at that declaration's name, with text the compiler knows; an error stops the build, a warning does not. A generic type is checked once, where it is declared, with its parameters standing for themselves: the type of `item: T` is `T`, and `other: T?` is nullable. A nested type is checked like any other, under its full name, `Shop.Shelf`.
 
 ```kotlin
 annotation Entity(table: String) on Type {
@@ -565,11 +584,25 @@ annotation Describe(prefix: String = "a") on Type {
 }
 ```
 
-**Testing and seeing it, as compiled today.** `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning(source, contains, at)` compile the snippet, a string the compiler knows, while the test is checked, with the declarations of the test's package in scope (its imports of other packages not yet). `dovy expand <file>` prints the file followed by the members its annotations generated with `quote`, one `extend` block per type and annotation, marked `// Generated by @Name`.
+**Generated types and declarations, as compiled today.** `target.addNestedType(quote { ... })` adds a class, a value or an enum inside the type, named `Point.Builder` outside it and `Builder` in its own members, and `target.addDeclaration(quote { ... })` adds declarations to the target's package: types, functions, constants. Both are made before any signature is read, so the program names them like declarations written by hand, and they are seen from the file of the type, with its imports. One of the same name written by hand in that file (inside the type, for a nested one) replaces the generated one. A composed annotation brings what its parts generate.
+
+```kotlin
+annotation Table(name: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.addDeclaration(quote {
+            pub value ${target.name}Row($(target.fields.map { f -> quote { pub ${f.name}: ${f.type} } })) {
+                pub fun table(): String = "$name"
+            }
+        })
+    }
+}
+```
+
+**Testing and seeing it, as compiled today.** `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning(source, contains, at)` compile the snippet, a string the compiler knows, while the test is checked, with the declarations of the test's package in scope (its imports of other packages not yet). `dovy expand <file>` prints the file followed by the types, declarations and members its annotations generated with `quote`, marked `// Generated by @Name`: nested types in an `extend` block each, members in one block per type and annotation. The functions of the file that annotations wrap follow in comments, each with its annotations, the outermost first: a wrapper has no text of its own.
 
 **Debugging generated methods, as compiled today.** The code of a method made with `quote` has the positions of the quote's own lines, in the file that declares the annotation: each statement is at the line of the quote it is written on, and what a splice puts in is at the splice. So a debugger shows the quote as the method's source: a breakpoint set on a line of the quote stops in the generated method of each type the annotation is written on, stepping goes through the quote's statements one line at a time and back to the caller, and the method's locals are shown with their values (20.2). A panic or a stack trace inside the method names that line too. The method itself is still declared at the annotation's use, where its errors are reported. The members the compiler writes itself for `@Data`, `@Builder`, `@Derive` and `@Soa` have a source too: a build writes their Dovy text in one file beside its output, `generated/NAME.generated.dovy`, and their code has its positions there (20.2). A breakpoint on the line of `@Builder` or `@Data` stops in each member written for it, in that file; stepping goes through its statements one line at a time, with its locals, and back to the caller in the program's own file. `==` and `hash` of `@Data` are made by the compiler without Dovy code: they stop at the annotation and are stepped over as one line. So are wrappers and what the standard annotations generate. Only the Rust compiler does this today; the one written in Dovy keeps these members at the line of the annotation's use.
 
-**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods and static methods, `assertCompiles`, `assertCompileError`, `assertCompileWarning` and `dovy expand` are done in both compilers. Checks on generic and nested types, `DeclVisitor` and `SyntaxVisitor` (which need object expressions), generated nested types and package declarations, `emitResource`, `finish` and `after`, `assertExpands`, wrappers and implemented methods in `dovy expand`, and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, *Your own annotations*.
+**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods, static methods, nested types and package declarations (`run/quote_methods`, `run/quote_types`), `finish` over every use (`run/annotation_finish`, `errors/annotation_finish`), `emitResource`, `assertCompiles`, `assertCompileError`, `assertCompileWarning`, `assertExpands` and `dovy expand` are done in both compilers. Checks on generic and nested types (`run/annotation_generic`, `errors/annotation_generic`) are done too. Checks on a type nested in a generic one, `DeclVisitor` and `SyntaxVisitor` (which need object expressions), and generated code in the editor (completion and navigation of generated members, the generated code opened read only, hovering an annotation) are planned: roadmap Phase 7, *Your own annotations*.
 
 ---
 

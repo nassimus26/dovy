@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tasks on a RISC-V chip with 16 KB of memory, SiFive's FE310 (chapter
+// 23.8): one waits for the serial port, which asks while it has room for
+// more, until it is told to stop.
+
+import board.{Interrupt, Volatile}
+
+const PORT: Int = 0x1001_3000
+
+fun main() {
+    let port = async {
+        var heard = 0
+        while heard < 3 {
+            unsafe { Volatile<u32>(PORT + 16).write(1) }
+            Interrupt(3).wait()
+            unsafe { Volatile<u32>(PORT + 16).write(0) }
+            heard += 1
+        }
+        heard
+    }
+    let late = async {
+        sleep(30ms)
+        "a task"
+    }
+    unsafe { Volatile<u32>(PORT + 8).write(0x1_0001) }
+    print(await port)
+    print(await late)
+    print(1.5 * 2.25)
+    var words: List<String> = []
+    for i in 0..<20 {
+        words.add("n$i")
+    }
+    print(words.join(" ").bytes().count)
+}

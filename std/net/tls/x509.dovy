@@ -291,8 +291,19 @@ internal fun daysFromCivil(year: Int, month: Int, day: Int): Int {
 // The certificates trusted as roots.
 pub value TrustStore(pub roots: List<Certificate>) {
     // The operating system's roots, read from its bundle of PEM
-    // certificates; empty when none is found.
+    // certificates, or from Windows' certificate store; empty when none
+    // is found.
     pub static fun system(): TrustStore {
+        if WINDOWS {
+            var out: List<Certificate> = []
+            for der in windowsRoots() {
+                match Certificate.parse(der) {
+                    Ok(c) -> out.add(c)
+                    Err(_) -> {}
+                }
+            }
+            return TrustStore(out)
+        }
         for path in ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"] {
             match fs.readText(path) {
                 Ok(text) -> {

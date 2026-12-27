@@ -179,14 +179,14 @@ const POINTER_WORDS: List<String> = ["sret", "byval", "align", "nonnull", "nound
 const RESULT_WORDS: List<String> = ["nonnull ", "noundef ", "zeroext ", "signext "]
 
 class WasmPass() {
-    let out: StringBuilder = StringBuilder()
+    internal let out: StringBuilder = StringBuilder()
     // The functions that release what a block holds, which the runtime
     // calls with the block, a list and a depth. Those with no use for the
     // depth leave it out, which a call may not do here.
-    var drops: Set<String> = []
+    internal var drops: Set<String> = []
     // The C functions the module declares and the ones it defines for the
     // host: their pointers are addresses.
-    var c: Set<String> = []
+    internal var c: Set<String> = []
     // The values of the function at hand that have their address at hand
     // too, under the same name with `.p`.
     var known: Set<String> = []
@@ -203,7 +203,7 @@ class WasmPass() {
         out.append("\n")
     }
 
-    fun raw(text: String) {
+    internal fun raw(text: String) {
         out.append(text)
         out.append("\n")
     }
@@ -326,7 +326,7 @@ class WasmPass() {
         line("${d}call ${wide(ret)} $target(${args.join(", ")})$attributes$tail")
     }
 
-    fun instruction(text: String) {
+    internal fun instruction(text: String) {
         let whole = text.trim()
         // The metadata at the end holds no value.
         let cut = whole.__find(", !", 0)
@@ -431,7 +431,7 @@ class WasmPass() {
 
     // The words of the addresses the host gave, at the start of the first
     // block.
-    fun parameters() {
+    internal fun parameters() {
         if pending.isEmpty {
             return
         }
@@ -443,7 +443,7 @@ class WasmPass() {
     }
 
     // A function's first line.
-    fun define(text: String) {
+    internal fun define(text: String) {
         known = []
         let (at, end) = symbolIn(text) ?? fail("a function has a name")
         let close = closingOf(text, end)
@@ -473,7 +473,7 @@ class WasmPass() {
         raw("${if host then head else wide(head).replace(" nonnull ", " ")}$name(${params.join(", ")}${tailFrom(text, close)}")
     }
 
-    fun declare(text: String) {
+    internal fun declare(text: String) {
         let (at, end) = symbolIn(text) ?? fail("a function has a name")
         let name = text.__slice(at, end)
         let close = closingOf(text, end)

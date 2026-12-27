@@ -1,0 +1,12 @@
+stream data: QUIC protocol violation: a frame of type 10 before the handshake is over, 0 streams
+end of the handshake: QUIC protocol violation: a frame of type 30 before the handshake is over, 0 streams
+acknowledgement: QUIC protocol violation: an acknowledgement of packets that were not sent, 0 streams
+endless ranges: QUIC protocol violation: an acknowledgement of packets that were not sent, 0 streams
+far handshake bytes: QUIC protocol violation: handshake bytes at 1152921504606846976, further than this side keeps, 0 streams
+handshake of no kind: QUIC handshake failed: TLS: a handshake message of 7760236 bytes, 0 streams
+an address not checked: answered true, three times at most true
+250 of 250 requests on one connection
+200000 bytes
+a body past the limit: refused
+other
+served

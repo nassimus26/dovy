@@ -1,0 +1,11 @@
+200 true hello A & B, me
+application/x-www-form-urlencoded a=1%202&b=%C3%A9
+application/json {"n":1}
+hello moved, nobody 1 true
+307
+Basic YWRhOnNlY3JldA==
+more than 30 redirects from /loop
+{"values":[1,2,3]}
+café
+false 404 Client Error: Not Found for url: /nowhere
+no answer from /slow within 0.2 s

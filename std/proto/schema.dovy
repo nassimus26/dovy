@@ -1,0 +1,299 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `.proto` text of a Dovy type: every message and enum that `encode`
+// writes for it, for `protoc` and the programs of other teams.
+
+import encoding.binary.{Id}
+import encoding.codec
+
+class Texts() {
+    // The name each type has in the text, by its own full name.
+    internal var names: Map<String, String> = [:]
+    internal var taken: Set<String> = Set()
+    internal var texts: List<String> = []
+    internal var imports: Set<String> = Set()
+
+    // The name for the type `full`: `wanted`, with a number when another
+    // type has it already.
+    internal fun name(full: String, wanted: String): String {
+        var out = wanted
+        var n = 2
+        while taken.contains(out) {
+            out = "$wanted$n"
+            n += 1
+        }
+        taken.add(out)
+        names[full] = out
+        return out
+    }
+}
+
+// The `.proto` file of `T`, in the package `name` when one is given.
+pub fun schemaOf<T>(name: String = ""): String {
+    let s = Texts()
+    comptime if message<T>() {
+        _ = typeOf<T>(s)
+    } else {
+        // Written as the field 1 of a message.
+        _ = holder<T>(s)
+    }
+    var out = "syntax = \"proto3\";\n"
+    if name != "" {
+        out += "\npackage $name;\n"
+    }
+    if s.imports.count > 0 {
+        out += "\n"
+        for i in s.imports.elements.sorted() {
+            out += "import \"google/protobuf/$i.proto\";\n"
+        }
+    }
+    for t in s.texts {
+        out += "\n$t"
+    }
+    return out
+}
+
+fun big(c: Char): Bool = c >= 'A' and c <= 'Z'
+
+// `customerId` as `customer_id`, and `HTTPServer` as `http_server`.
+fun snake(name: String): String {
+    var out = ""
+    let cs = name.chars().toList()
+    for i in 0..<cs.count {
+        let c = cs[i]
+        if big(c) and i > 0 and cs[i - 1] != '_' and (not big(cs[i - 1]) or i + 1 < cs.count and not big(cs[i + 1])) {
+            out += "_"
+        }
+        out += "$c".lower()
+    }
+    return out
+}
+
+fun full<T>(): String {
+    var out = T.qualifiedName
+    comptime for a in T.typeArgs {
+        out += "<${full<a.type>()}>"
+    }
+    return out
+}
+
+// A name for a type, for the message that holds one: `Int64List`.
+fun word<T>(): String {
+    comptime if T.kind == Nullable {
+        return "Optional${word<T.inner>()}"
+    } else if T.name == "List" or T.name == "Set" or T.name == "Array" {
+        return "${word<T.inner>()}List"
+    } else if T.name == "Map" {
+        return "${word<T.inner>()}Map"
+    } else {
+        var out = T.name
+        comptime for a in T.typeArgs {
+            out += word<a.type>()
+        }
+        return "${out.__slice(0, 1).upper()}${out.__slice(1, out.byteCount)}"
+    }
+}
+
+// The type of a field that holds one `T`, its message written first.
+fun typeOf<T>(s: Texts): String {
+    comptime if several<T>() {
+        return holder<T>(s)
+    } else if T.hasCodec(Format.Proto) {
+        return shapeItem(T.codecShape(Format.Proto), s)
+    } else if T.kind == Primitive {
+        comptime if T.name == "Bool" {
+            return "bool"
+        } else if T.name == "String" or T.name == "Char" {
+            return "string"
+        } else if T.name == "f64" {
+            return "double"
+        } else if T.name == "f32" {
+            return "float"
+        } else if T.name == "Int" or T.name == "i64" {
+            return "int64"
+        } else if T.name == "u64" {
+            return "uint64"
+        } else if T.name == "i32" or T.name == "i16" or T.name == "i8" {
+            return "int32"
+        } else if T.name == "u32" or T.name == "u16" or T.name == "u8" {
+            return "uint32"
+        } else {
+            compileError("Protocol Buffers has no type for a `${T.name}`")
+        }
+    } else if timed<T>() {
+        let known = if T.name == "Instant" { "Timestamp" } else { "Duration" }
+        s.imports.add(known.lower())
+        return "google.protobuf.$known"
+    } else if T.asText {
+        return "string"
+    } else if T.name == "Bytes" {
+        return "bytes"
+    } else if bare<T>() {
+        comptime for f in T.fields {
+            return typeOf<f.type>(s)
+        }
+        return ""
+    } else {
+        let known = s.names[full<T>()]
+        if known != null {
+            return known
+        }
+        let name = s.name(full<T>(), word<T>())
+        // Its place in the text is before the types it uses.
+        let at = s.texts.count
+        s.texts.add("")
+        s.texts[at] = body<T>(s, name)
+        return name
+    }
+}
+
+// The message of field 1 that holds a `T`.
+fun holder<T>(s: Texts): String {
+    let key = "holder ${word<T>()} ${full<T>()}"
+    let known = s.names[key]
+    if known != null {
+        return known
+    }
+    let name = s.name(key, word<T>())
+    let at = s.texts.count
+    s.texts.add("")
+    s.texts[at] = "message $name {\n  ${field<T>(s, "value", 1, false)}\n}\n"
+    return name
+}
+
+// The type of one value that a codec writes, its message written first.
+fun shapeItem(shape: codec.Shape, s: Texts): String {
+    match shape {
+        codec.Shape.Text -> return "string"
+        codec.Shape.Int -> return "int64"
+        codec.Shape.Float -> return "double"
+        codec.Shape.Bool -> return "bool"
+        codec.Shape.Bytes -> return "bytes"
+        codec.Shape.Record(wanted, fields) -> {
+            let known = s.names["codec $wanted"]
+            if known != null {
+                return known
+            }
+            let name = s.name("codec $wanted", wanted)
+            let at = s.texts.count
+            s.texts.add("")
+            var out = "message $name {\n"
+            for (k, f) in fields.indexed() {
+                out += "  ${shapeField(f.shape, s, snake(f.name), codec.__number(f, k))}\n"
+            }
+            s.texts[at] = "$out}\n"
+            return name
+        }
+        else -> {
+            let key = "codec ${shapeWord(shape)}"
+            let known = s.names[key]
+            if known != null {
+                return known
+            }
+            let name = s.name(key, shapeWord(shape))
+            let at = s.texts.count
+            s.texts.add("")
+            s.texts[at] = "message $name {\n  ${shapeField(shape, s, "value", 1)}\n}\n"
+            return name
+        }
+    }
+}
+
+fun shapeWord(shape: codec.Shape): String = match shape {
+    codec.Shape.Text -> "String"
+    codec.Shape.Int -> "Int"
+    codec.Shape.Float -> "F64"
+    codec.Shape.Bool -> "Bool"
+    codec.Shape.Bytes -> "Bytes"
+    codec.Shape.List(of) -> "${shapeWord(of)}List"
+    codec.Shape.Optional(of) -> "Optional${shapeWord(of)}"
+    codec.Shape.Record(name, _) -> name
+}
+
+// The field `name` of what a codec writes.
+fun shapeField(shape: codec.Shape, s: Texts, name: String, n: Int): String = match shape {
+    codec.Shape.List(of) -> "repeated ${shapeItem(of, s)} $name = $n${if numberWire(of) >= 0 { " [packed = false]" } else { "" }};"
+    codec.Shape.Optional(of) -> "optional ${shapeItem(of, s)} $name = $n;"
+    codec.Shape.Record(_, _) -> "${shapeItem(shape, s)} $name = $n;"
+    else -> "optional ${shapeItem(shape, s)} $name = $n;"
+}
+
+fun field<T>(s: Texts, name: String, n: Int, optional: Bool): String {
+    comptime if T.hasCodec(Format.Proto) {
+        return shapeField(T.codecShape(Format.Proto), s, name, n)
+    } else if T.kind == Nullable {
+        return "optional ${typeOf<T.inner>(s)} $name = $n;"
+    } else if T.name == "List" or T.name == "Set" or T.name == "Array" {
+        return "repeated ${typeOf<T.inner>(s)} $name = $n;"
+    } else if T.name == "Map" {
+        var key = ""
+        comptime for a in T.typeArgs {
+            if key == "" {
+                key = typeOf<a.type>(s)
+            }
+        }
+        return "map<$key, ${typeOf<T.inner>(s)}> $name = $n;"
+    } else if bare<T>() {
+        comptime for f in T.fields {
+            return field<f.type>(s, name, n, optional)
+        }
+        return ""
+    } else {
+        return "${if optional and not message<T>() { "optional " } else { "" }}${typeOf<T>(s)} $name = $n;"
+    }
+}
+
+fun body<T>(s: Texts, name: String): String {
+    comptime if plain<T>() {
+        var out = "enum $name {\n"
+        var n = 0
+        comptime for v in T.variants {
+            // Its names are shared by the whole file, so each has its enum's.
+            out += "  ${snake(name).upper()}_${snake(v.name).upper()} = $n;\n"
+            n += 1
+        }
+        return "$out}\n"
+    } else if T.kind == Enum {
+        var inner = ""
+        var out = "  oneof value {\n"
+        var n = 0
+        comptime for v in T.variants {
+            n += 1
+            comptime if v.fields.count == 1 {
+                comptime for f in v.fields {
+                    out += "    ${typeOf<f.type>(s)} ${snake(v.name)} = $n;\n"
+                }
+            } else {
+                out += "    ${v.name} ${snake(v.name)} = $n;\n"
+                var k = 0
+                var lines = ""
+                comptime for f in v.fields {
+                    k += 1
+                    lines += "    ${field<f.type>(s, snake(f.name), k, false)}\n"
+                }
+                inner += if lines == "" { "  message ${v.name} {}\n" } else { "  message ${v.name} {\n$lines  }\n" }
+            }
+        }
+        return "message $name {\n$inner$out  }\n}\n"
+    } else {
+        comptime if T.derives(Format.Proto) and T.fields.count > 0 and not numbered<T>() {
+            T.warning("the fields of `${T.name}` are numbered in the order they are declared: give each an `@Id`, so that a change of the type keeps their numbers for the programs that read its `.proto`")
+        }
+        var out = "message $name {\n"
+        var k = 0
+        comptime for f in T.fields {
+            k += 1
+            comptime if not f.skips(Format.Proto, Direction.Encode) {
+                let named = f.annotation<Name>()?.name ?? snake(f.name)
+                let number = f.annotation<Id>()?.value ?? k
+                comptime if f.hasCodec(Format.Proto) {
+                    out += "  ${shapeField(f.codecShape(Format.Proto), s, named, number)}\n"
+                } else {
+                    out += "  ${field<f.type>(s, named, number, f.hasDefault)}\n"
+                }
+            }
+        }
+        return "$out}\n"
+    }
+}

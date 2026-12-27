@@ -922,9 +922,9 @@ Without `[sql] schema`, the default depends on the profile: dev `Migrate`, test 
 
 The history is the `dovy_migrations` table: name, version, description, kind, checksum, installed_on, execution_ms and success. The lock is a PostgreSQL advisory lock, MySQL's `GET_LOCK`, or for other databases a row in `dovy_migrations_lock`, which another process takes over once it is stale.
 
-### Dovy-DB's documents
+### Dovy-DB's documents and other models
 
-Collections live in Dovy-DB's storage layer, which SQL does not reach, so an embedded Dovy-DB is versioned by the `dovydb_migrate` package (`db/migrate`). It runs the same migrator on the database, so its tables and its documents share one history, one order and one lock. A document step is a `.dovydb` file with one command a line:
+Collections live in Dovy-DB's storage layer, which SQL does not reach, so an embedded Dovy-DB is versioned by the `dovydb_migrate` package (`db/migrate`). It runs the same migrator on the database, so its tables and its other models share one history, one order and one lock. A document step is a `.dovydb` file with one command a line:
 
 ```text
 -- migrations/0003_posts.dovydb
@@ -944,23 +944,58 @@ Indexes are declared on the type, and checked, built or diffed from it:
 ```kotlin dovy no-run
 import dovydb
 import migrate.{Mode}
-import dovydb_migrate.{Embedded, Collections, Indexed}
+import dovydb_migrate.{Embedded, Models, Indexed}
 
 @Document("posts")
 value Post(@Id id: String, @Indexed(unique = true) slug: String, @Indexed author: String, text: String)
 
 fun main(): Result<Unit> {
     let embedded = Embedded(dovydb.Database.open("data")?)
-    let types = Collections().add<Post>()
+    let types = Models().add<Post>()
     // Writes the next .dovydb migration, with its down section, when the
     // database lacks what the types declare.
     _ = embedded.writeDiff(types, dir = "migrations", name = "posts")?
-    use session = embedded.schema(Mode.Migrate, collections = types)?
+    use session = embedded.schema(Mode.Migrate, models = types)?
     serve(embedded.database)
 }
 ```
 
-`Validate` and `Migrate` stop with the missing collections and indexes; `Create` and `CreateDrop` build them from the types. A `.dovy` code migration reshapes documents with `let docs = documents(db)?`, then `docs.reshape("posts") { doc -> ... }`. `embedded.versions()` gives each collection's version, that of the last step that changed it. A `.dovydb` step is refused on any other database, a `dovydb://` server included.
+`Validate` and `Migrate` stop with what is missing or differs; `Create` and `CreateDrop` build it from the types.
+
+Key spaces, vector and geo indexes, graphs and time series are declared, checked and diffed the same way:
+
+```kotlin dovy no-run
+import dovydb_geo.{GeoPoint}
+import dovydb_migrate.{Models, KeySpace, Indexed, Vector, GeoIndexed, Node, Edge, Series}
+import dovydb_timeseries.{Rollup, Aggregate}
+
+// Values that live for half an hour, found by user too.
+@KeySpace("sessions", ttl = 30min)
+value Login(@Id key: String, @Indexed user: String)
+
+// The vector index `shops_embedding` and the geo index `shops_at`.
+@Document("shops")
+value Shop(@Id id: String, @Vector(dims = 384) embedding: List<f64>, @GeoIndexed at: GeoPoint)
+
+// Every person has a name; two people know each other once.
+@Node("Person", graph = "social")
+value Person(@Id id: String, name: String, email: String?)
+
+@Edge("KNOWS", graph = "social", from = "Person", to = "Person", unique = true)
+value Knows(since: Int)
+
+// Points kept for 90 days, their hourly averages for a year.
+@Series("metrics", retention = 90d, rollups = [Rollup(1h, Aggregate.Avg, keep = 365d)])
+value Metric(name: String, at: Int, value: f64)
+
+fun types(): Models = Models().add<Login>().add<Shop>().add<Person>().add<Knows>().add<Metric>()
+```
+
+`writeDiff` writes the commands for them, such as `create unique edge type social.KNOWS from Person to Person (since)` or `set retention of metrics = 30d`. What no type declares any more is written as a comment, for you to decide.
+
+Some changes need your code. In a `.dovy` migration, `let m = models(db)?` gives the models of the step: `m.reshape("posts") { doc -> ... }` rewrites documents or a key space's values, and `m.reembed("shops_embedding", VectorConfig(768)) { id, payload -> ... }` fills a vector index again when its dimension or your embedding model changes. `writeDiff` tells you when that is needed. A rule the data breaks (a person without a name, two people who know each other twice) fails the migration, naming the culprit, and leaves everything as it was.
+
+`embedded.versions()` gives each object's version, that of the last step that changed it. A `.dovydb` step is refused on any other database, a `dovydb://` server included.
 
 In `std/sql`, `db.apply(migrations)` and `db.migrate(dir)` still apply a list of migrations, for one more release. Use the `migrate` package for new code.
 

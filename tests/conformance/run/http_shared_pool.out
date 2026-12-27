@@ -1,0 +1,22 @@
+plain plain
+count 5 - opened 1
+many 8 true
+no more true
+echo 200
+true true 100003
+known abcdef true
+broken true
+early 413
+late 200
+none Network
+after plain
+HTTP/1.1 200 OK|Transfer-Encoding: chunked||6|got 3;|5|all 3|0|X-Sum: 3||HTTP/1.1 200 OK|Content-Length: 6|Connection: close||abcdef
+HTTP/1.1 100 Continue||HTTP/1.1 200 OK|Transfer-Encoding: chunked|Connection: close||6|got 3;|5|all 3|0|X-Sum: 3||
+HTTP/1.1 200 OK|Content-Length: 6|Connection: close||abcdef
+HTTP/1.1 200 OK|Connection: close||all 0
+HTTP/1.1 200 OK|Transfer-Encoding: chunked|Connection: close||
+Text(echo one)
+big 200005
+ws closed 1000
+malformed HTTP: the server refused the upgrade: `HTTP/1.1 200 OK`
+done

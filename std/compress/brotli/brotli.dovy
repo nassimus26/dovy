@@ -13,11 +13,16 @@
 
 import compress.{CompressError, unzstd}
 
-// The data of a Brotli stream.
-pub fun decode(data: Bytes): Result<Bytes, CompressError> {
+// The limit when none is given.
+const UNLIMITED: Int = 0x7FFFFFFFFFFFFFFF
+
+// The data of a Brotli stream, `limit` bytes at most when given: give it
+// for data from outside, a few bytes of which may unpack to millions.
+pub fun decode(data: Bytes, limit: Int? = null): Result<Bytes, CompressError> {
     let r = In(data)
     let window = windowBits(r)?
     let st = State(window)
+    st.most = limit ?? UNLIMITED
     while true {
         let last = r.bit() == 1
         if last and r.bit() == 1 {
@@ -109,6 +114,7 @@ class State(internal windowBits: Int) {
     internal let out = ByteBuffer()
     internal var distances: List<Int> = [4, 11, 15, 16]
     internal let maxBackward = (1 << windowBits) - 16
+    internal var most = UNLIMITED
 }
 
 // A canonical prefix code, decoded a bit at a time: how many codes of
@@ -458,6 +464,9 @@ fun metaBlock(r: In, st: State, last: Bool): Result<Unit, CompressError> {
         return Ok(Unit)
     }
     let length = r.bits(4 * (nibbles + 4)) + 1
+    if length > st.most - st.out.count {
+        return Err(CompressError("the data unpacks to more than ${st.most} bytes"))
+    }
     if not last and r.bit() == 1 {
         r.align()?
         let at = r.pos >> 3

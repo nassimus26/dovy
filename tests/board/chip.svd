@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The devices of the board QEMU emulates that the tests use, written for them. -->
+<device schemaVersion="1.3">
+  <name>MPS2_TEST</name>
+  <size>32</size>
+  <access>read-write</access>
+  <peripherals>
+    <peripheral>
+      <name>TIMER0</name>
+      <description>A timer that counts
+        down &amp; asks at 0</description>
+      <baseAddress>0x40000000</baseAddress>
+      <interrupt><name>TIMER0</name><description>Timer 0</description><value>8</value></interrupt>
+      <registers>
+        <register>
+          <name>CTRL</name>
+          <description>Control</description>
+          <addressOffset>0x0</addressOffset>
+          <fields>
+            <field><name>ENABLE</name><description>Counts</description><bitRange>[0:0]</bitRange>
+              <enumeratedValues>
+                <enumeratedValue><name>Stopped</name><value>0</value></enumeratedValue>
+                <enumeratedValue><name>Running</name><description>Counts down</description><value>#1</value></enumeratedValue>
+                <enumeratedValue><name>Any</name><value>#x</value></enumeratedValue>
+              </enumeratedValues>
+            </field>
+            <field><name>EXT%s</name><dim>2</dim><dimIncrement>1</dimIncrement><dimIndex>EN,CLK</dimIndex><bitOffset>1</bitOffset></field>
+            <field><name>IRQ_EN</name><lsb>3</lsb><msb>3</msb></field>
+          </fields>
+        </register>
+        <register><name>VALUE</name><addressOffset>0x4</addressOffset></register>
+        <register><name>RELOAD</name><addressOffset>0x8</addressOffset>
+          <fields><field><name>LOW</name><bitOffset>0</bitOffset><bitWidth>16</bitWidth></field></fields>
+        </register>
+        <register><name>INTCLEAR</name><addressOffset>0xC</addressOffset><access>write-only</access>
+          <fields><field><name>CLEAR</name><bitOffset>0</bitOffset></field></fields>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="TIMER0">
+      <name>TIMER1</name>
+      <baseAddress>0x40001000</baseAddress>
+      <interrupt><name>TIMER1</name><value>9</value></interrupt>
+    </peripheral>
+    <peripheral>
+      <name>UART0</name>
+      <baseAddress>0x40004000</baseAddress>
+      <registers>
+        <register><name>DATA</name><addressOffset>0</addressOffset><size>8</size></register>
+        <register><name>STATE</name><addressOffset>4</addressOffset><access>read-only</access>
+          <fields><field><name>TXFULL</name><bitRange>[0:0]</bitRange></field></fields>
+        </register>
+        <register derivedFrom="STATE"><name>type</name><addressOffset>8</addressOffset></register>
+        <register><name>WIDE</name><addressOffset>16</addressOffset><size>64</size></register>
+        <register><name>ID%s</name><dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>4-5</dimIndex><addressOffset>0xFD0</addressOffset></register>
+        <register><name>PART[%s]</name><dim>4</dim><dimIncrement>4</dimIncrement><addressOffset>0xFE0</addressOffset><access>read-only</access></register>
+        <cluster><name>CH[%s]</name><description>A channel</description><dim>2</dim><dimIncrement>0x10</dimIncrement><addressOffset>0x100</addressOffset>
+          <register><name>COUNT</name><addressOffset>0x4</addressOffset><size>16</size></register>
+        </cluster>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

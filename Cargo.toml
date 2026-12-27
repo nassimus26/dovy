@@ -12,6 +12,7 @@ members = [
     "crates/dovy_codegen_llvm",
     "crates/dovy_codegen_gpu",
     "crates/dovy_interp",
+    "crates/dovy_worker",
     "crates/dovy_pkg",
     "crates/dovy_cli",
 ]

@@ -185,6 +185,12 @@ impl<'h> Interp<'h> {
     /// of each parameter, for `mut fun` and `inout`.
     fn call(&mut self, f: FuncId, args: Vec<V>, targs: Vec<Ty>, at: Span) -> R<(V, Vec<V>, FuncId)> {
         let (f, targs) = self.resolve(f, targs, args.first());
+        // A reflective member found by the type of a value (13.5).
+        let key = (f, targs);
+        let (f, targs) = match self.hir.late.get(&key) {
+            Some(x) => (*x, Vec::new()),
+            None => key,
+        };
         if (self.is_const)(f) {
             if let Some(v) = self.consts.get(&f) {
                 return Ok((v.clone(), Vec::new(), f));
@@ -465,6 +471,18 @@ impl<'h> Interp<'h> {
                     }
                     V::Int(v as u64 as i64 as i128, IntTy::I64)
                 }
+                "__addBytes" => {
+                    let v = arg1.as_ref().map_or(0, index);
+                    let size = arg2.as_ref().map_or(0, index);
+                    let V::List(list) = &mut args[0] else { return self.fail(at, "a list method on something else") };
+                    let l = Rc::make_mut(list);
+                    let n = size.unsigned_abs() as i128;
+                    for k in 0..n {
+                        let i = if size > 0 { k } else { n - 1 - k };
+                        l.push(V::Int((v >> (8 * i)) & 0xFF, IntTy::U8));
+                    }
+                    V::Unit
+                }
                 "__appendWords" => {
                     let at_ = args.get(2).map_or(0, index);
                     let count = args.get(3).map_or(0, index);
@@ -610,6 +628,7 @@ impl<'h> Interp<'h> {
                 },
                 ("Target", "os") => Some(V::Str(crate::facts::os().into())),
                 ("Target", "arch") => Some(V::Str(crate::facts::arch().into())),
+                ("Target", "runtime") => Some(V::Str(crate::facts::runtime().into())),
                 ("Target", "cpuHas") => match args.first() {
                     Some(V::Str(n)) => Some(V::Bool(crate::facts::cpu_has(n))),
                     _ => None,

@@ -1,0 +1,283 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Schema versioning of the models beside tables and documents: key
+// spaces, vector indexes, geo and shape indexes, graphs and time series.
+// For each, what the types declare is missing at first, written by
+// `writeDiff`, applied, then changed and undone; and the commands are read
+// or refused with a reason.
+
+import fs
+import crypto
+import json.{JsonValue}
+import sql
+import dovydb
+import dovydb.{Options, Encryption, MasterKey}
+import dovydb_geo.{GeoPoint, Shape, geoIndex}
+import dovydb_vectors.{VectorConfig, Metric}
+import dovydb_graph.{NodeType, EdgeType}
+import dovydb_timeseries.{Rollup, Aggregate}
+import migrate.{Mode}
+
+// The text of the only file of `dir` that starts with `number`.
+fun stepText(dir: String, number: String): String {
+    for f in need(fs.list(dir)) {
+        if f.startsWith(number) {
+            return need(fs.readText(fs.join(dir, f)))
+        }
+    }
+    fail("no migration $number in $dir")
+}
+
+// Write the next step for `types`, apply it, and see that nothing differs.
+fun follow(e: Embedded, types: Models, dir: String, name: String): String {
+    let path = need(e.writeDiff(types, dir = dir, name = name)) ?? fail("$name: nothing written")
+    use session = need(e.schema(Mode.Migrate, migrations = dir, models = types))
+    assert need(e.check(types)).isEmpty
+    return need(fs.readText(path))
+}
+
+fun inStep<T>(db: dovydb.Database, f: (ModelStep) -> T): T {
+    let t = db.begin()
+    let out = f(ModelStep(t))
+    _ = need(t.commit())
+    return out
+}
+
+@KeySpace("sessions", ttl = 30min)
+value Login(@Id key: String, @Indexed user: String, device: String)
+
+@KeySpace("sessions")
+value LoginLater(@Id key: String, @Indexed(unique = true) user: String, @Indexed device: String)
+
+test "key spaces: time to live and indexes, diffed, checked and undone" {
+    let (db, dir) = fresh("keyspace")
+    let e = Embedded(db)
+    let first = Models().add<Login>()
+    assert failure(e.schema(Mode.Validate, migrations = dir, models = first)).contains("key space `sessions` is missing")
+    assert follow(e, first, dir, "sessions") == "-- sessions\ncreate key space sessions (ttl = 30min)\ncreate index on sessions (user)\n-- down\ndrop index on sessions (user)\ndrop key space sessions\n"
+    inStep(db) { m ->
+        let s = need(m.keySpace("sessions"))
+        need(s.put(m.kv, "k1", doc("{\"user\": \"ada\", \"os\": \"mac\"}")))
+        need(s.put(m.kv, "k2", doc("{\"user\": \"bob\"}")))
+    }
+    let later = Models().add<LoginLater>()
+    let problems = need(e.check(later))
+    assert problems == [
+        "the values of key space `sessions` live for 30min, and the type says ever",
+        "index on `sessions.user` is not unique, and the type says unique",
+        "index on `sessions.device` is missing",
+    ], "$problems"
+    let text = follow(e, later, dir, "unique users")
+    assert text == "-- unique users\nset ttl of sessions = 0s\ndrop index on sessions (user)\ncreate unique index on sessions (user)\ncreate index on sessions (device)\n-- down\ndrop index on sessions (device)\ndrop index on sessions (user)\ncreate index on sessions (user)\nset ttl of sessions = 30min\n", text
+    // Its values are reshaped as documents are.
+    write(dir, "0003_device.dovydb", "rename field sessions.os to device\ndefault field sessions.device = \"unknown\"\n-- down\nrename field sessions.device to os\n")
+    need(e.migrator(dir = dir).migrate())
+    inStep(db) { m ->
+        let s = need(m.keySpace("sessions"))
+        assert need(s.get(m.kv, "k1")) == doc("{\"user\": \"ada\", \"device\": \"mac\"}")
+        assert need(s.find(m.kv, "device", JsonValue.Str("unknown"))).map({ it.0 }) == ["k2"]
+    }
+    assert need(e.versions(dir)) == ["sessions": "0003"]
+    assert need(e.migrator(dir = dir).undo(2)).count == 2
+    assert need(e.check(first)).isEmpty
+}
+
+@Table("places")
+value Place(@Id id: Int, name: String, @Vector(dims = 2, metric = Metric.Dot) embedding: List<f64>)
+
+@Table("places")
+value PlaceByAngle(@Id id: Int, name: String, @Vector(dims = 2, m = 8) embedding: List<f64>)
+
+@Table("places")
+value PlaceWide(@Id id: Int, name: String, @Vector(dims = 3, m = 8) embedding: List<f64>)
+
+fun embedWide(db: sql.Database): Result<Unit> {
+    let m = models(db)?
+    m.reembed("places_embedding", VectorConfig(3, Metric.Cosine, m = 8)) { id, payload -> Ok([1.0, 2.0, f64(payload.count)]) }?
+    return Ok(())
+}
+
+test "vectors: a metric rebuilt from the vectors, a dimension by embedding again" {
+    let (db, dir) = fresh("vectors")
+    let e = Embedded(db)
+    let first = Models().add<Place>()
+    assert follow(e, first, dir, "embeddings") == "-- embeddings\ncreate vector index places_embedding (dims = 2, metric = dot, m = 16, ef = 64)\n-- down\ndrop vector index places_embedding\n"
+    // An empty index changes to anything, and back.
+    let (wide, narrow) = (need(e.diff(Models().add<PlaceWide>())), need(e.diff(first)))
+    assert wide.up == ["rebuild vector index places_embedding (dims = 3, metric = cosine, m = 8, ef = 64)"]
+    assert narrow.up.isEmpty
+    inStep(db) { m ->
+        let v = need(m.vectorIndex("places_embedding"))
+        need(v.add(m.kv, "a", [3.0, 4.0], "A".bytes()))
+        need(v.add(m.kv, "b", [0.0, 2.0]))
+    }
+    let text = follow(e, Models().add<PlaceByAngle>(), dir, "by angle")
+    assert text == "-- by angle\n-- the vectors of places_embedding are normalized for the cosine: this cannot be undone\nrebuild vector index places_embedding (dims = 2, metric = cosine, m = 8, ef = 64)\n", text
+    assert failure(e.migrator(dir = dir).undo(1)).contains("has no `-- down` section")
+    // Back to the dot product, or to three dimensions: not from these.
+    let back = failure(e.writeDiff(first, dir = dir))
+    assert back.contains("its vectors are normalized") and back.contains("Metric.Dot"), back
+    let types = Models().add<PlaceWide>()
+    let refused = failure(e.writeDiff(types, dir = dir))
+    assert refused.contains("its vectors have 2 dimensions") and refused.contains("reembed(\"places_embedding\", VectorConfig(3, Metric.Cosine, m = 8, efConstruction = 64))"), refused
+    assert failure(e.schema(Mode.Validate, migrations = dir, models = types)).contains("vector index `places_embedding` is (dims = 2,")
+    write(dir, "0003_wide.dovy", "fun up(db: Database): Result<Unit> = Ok(())\n")
+    use session = need(e.schema(Mode.Migrate, migrations = dir, models = types, code = ["0003_wide.dovy": embedWide]))
+    inStep(db) { m ->
+        let v = need(m.vectorIndex("places_embedding"))
+        assert need(v.count(m.kv)) == 2
+        assert need(v.get(m.kv, "a"))?.1 == "A".bytes()
+    }
+}
+
+@Document("shops")
+value Shop(@Id id: String, name: String, @GeoIndexed at: GeoPoint, @GeoIndexed area: Shape?)
+
+@Document("shops")
+value ShopSealed(@Id id: String, name: String, @GeoIndexed(encrypted = true, precision = 8) at: GeoPoint, @GeoIndexed area: Shape?)
+
+test "geo and shape indexes: made, sealed and opened again" {
+    let (_, dir) = fresh("geo")
+    let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
+    let db = need(dovydb.Database.open("$dir-data", Options(encryption = Encryption([master], files = false))))
+    let e = Embedded(db)
+    let first = Models().add<Shop>()
+    assert follow(e, first, dir, "shops") == "-- shops\ncreate collection shops\ncreate geo index shops_at\ncreate shape index shops_area\n-- down\ndrop shape index shops_area\ndrop geo index shops_at\ndrop collection shops\n"
+    inStep(db) { m ->
+        need(need(geoIndex(catalog(), m.kv, "shops_at")).put(m.kv, "paris", GeoPoint(48.8566, 2.3522)))
+    }
+    let text = follow(e, Models().add<ShopSealed>(), dir, "sealed")
+    assert text == "-- sealed\nrebuild geo index shops_at (encrypted = true, precision = 8)\n-- down\nrebuild geo index shops_at\n", text
+    fun found(): List<String> = inStep(db) { m -> need(need(geoIndex(catalog(), m.kv, "shops_at")).within(m.kv, GeoPoint(48.85, 2.35), 5000.0)).map { it.id } }
+    assert found() == ["paris"]
+    assert need(e.check(first)) == ["geo index `shops_at` is encrypted, to 8 bits, and the type says not encrypted"]
+    need(e.migrator(dir = dir).undo(1))
+    assert need(e.check(first)).isEmpty
+    assert found() == ["paris"]
+}
+
+@Node("Person", graph = "social")
+value Person(@Id id: String, name: String, email: String?)
+
+@Edge("KNOWS", graph = "social", from = "Person", to = "Person")
+value Knows(since: Int)
+
+@Node("Person", graph = "social")
+value PersonLater(@Id id: String, name: String, email: String)
+
+@Edge("KNOWS", graph = "social", from = "Person", to = "Person", unique = true)
+value KnowsOnce(since: Int)
+
+test "graphs: node and edge types, checked against what is there" {
+    let (db, dir) = fresh("graph")
+    let e = Embedded(db)
+    let first = Models().add<Person>().add<Knows>()
+    assert follow(e, first, dir, "social") == "-- social\ncreate graph social\ncreate node type social.Person (name)\ncreate edge type social.KNOWS from Person to Person (since)\n-- down\ndrop edge type social.KNOWS\ndrop node type social.Person\ndrop graph social\n"
+    inStep(db) { m ->
+        let g = need(m.graph("social"))
+        need(g.addNode(m.kv, "ada", ["Person"], doc("{\"name\": \"Ada\"}")))
+        need(g.addNode(m.kv, "bob", ["Person"], doc("{\"name\": \"Bob\", \"email\": \"b@x\"}")))
+        assert failure(g.addNode(m.kv, "eve", ["Person"])).contains("has no `name`")
+        _ = need(g.addEdge(m.kv, "ada", "KNOWS", "bob", doc("{\"since\": 2020}"), id = "k1"))
+        _ = need(g.addEdge(m.kv, "ada", "KNOWS", "bob", doc("{\"since\": 2021}"), id = "k2"))
+    }
+    let types = Models().add<PersonLater>().add<KnowsOnce>()
+    let d = need(e.diff(types))
+    assert d.up == ["create node type social.Person (name, email)", "create unique edge type social.KNOWS from Person to Person (since)"], "${d.up}"
+    assert d.down == ["create edge type social.KNOWS from Person to Person (since)", "create node type social.Person (name)"], "${d.down}"
+    // The data must fit first; nothing of a failed step stays.
+    need(e.writeDiff(types, dir = dir, name = "stricter"))
+    let refused = failure(e.migrator(dir = dir).migrate())
+    assert refused.contains("node ada is a Person and has no `email`"), refused
+    inStep(db) { m ->
+        let g = need(m.graph("social"))
+        need(g.addNode(m.kv, "ada", ["Person"], doc("{\"name\": \"Ada\", \"email\": \"a@x\"}")))
+    }
+    assert failure(e.migrator(dir = dir).migrate()).contains("KNOWS joins two nodes once")
+    assert need(e.check(first)).isEmpty
+    inStep(db) { m -> assert need(need(m.graph("social")).removeEdge(m.kv, "k2")) }
+    use session = need(e.schema(Mode.Migrate, migrations = dir, models = types))
+    // A type only the database has is said, never dropped; renames carry
+    // the data.
+    write(dir, "0003_more.dovydb", "create node type social.Robot\nrename node type social.Person to Human\nrename edge type social.KNOWS to FOLLOWS\n-- down\nrename edge type social.FOLLOWS to KNOWS\nrename node type social.Human to Person\ndrop node type social.Robot\n")
+    need(e.migrator(dir = dir).migrate())
+    inStep(db) { m ->
+        let g = need(m.graph("social"))
+        assert need(g.withLabel(m.kv, "Human")) == ["ada", "bob"]
+        assert g.edgeTypes == [EdgeType("FOLLOWS", "Human", "Human", ["since"], true)]
+    }
+    let after = need(e.diff(types)).up
+    assert after.contains("-- no type declares the node type social.Robot: drop node type social.Robot"), "$after"
+    need(e.migrator(dir = dir).undo(1))
+    assert need(e.check(types)).isEmpty
+}
+
+@Series("metrics", retention = 90d, rollups = [Rollup(1h, Aggregate.Avg, 365d), Rollup(1d, Aggregate.Max)])
+value Metric2(name: String, at: Int, value: f64)
+
+@Series("metrics", retention = 30d, rollups = [Rollup(1h, Aggregate.Avg, 730d), Rollup(5min, Aggregate.Count)])
+value MetricLater(name: String, at: Int, value: f64)
+
+test "time series: retention and rollups" {
+    let (db, dir) = fresh("series")
+    let e = Embedded(db)
+    let first = Models().add<Metric2>()
+    let made = follow(e, first, dir, "metrics")
+    assert made == "-- metrics\ncreate series metrics (retention = 90d)\ncreate rollup on metrics (1h avg) keep 365d\ncreate rollup on metrics (1d max)\n-- down\ndrop rollup on metrics (1d max)\ndrop rollup on metrics (1h avg)\ndrop series metrics\n", made
+    inStep(db) { m ->
+        let s = need(m.series("metrics"))
+        need(s.append(m.kv, "cpu", 0, 1.0))
+        assert need(s.maintain(m.kv, (100d).nanos)).rolled == 2
+        assert need(s.range(m.kv, "cpu")).isEmpty
+    }
+    let later = Models().add<MetricLater>()
+    let problems = need(e.check(later))
+    assert problems == [
+        "series `metrics` keeps its points for 90d, and the type says 30d",
+        "rollup 1h.avg of `metrics` is kept for 365d, and the type says 730d",
+        "rollup 5min.count of `metrics` is missing",
+    ], "$problems"
+    let text = follow(e, later, dir, "shorter")
+    assert text == "-- shorter\nset retention of metrics = 30d\nkeep rollup on metrics (1h avg) for 730d\ncreate rollup on metrics (5min count)\n-- no type declares the rollup 1d.max of metrics: drop rollup on metrics (1d max)\n-- down\ndrop rollup on metrics (5min count)\nkeep rollup on metrics (1h avg) for 365d\nset retention of metrics = 90d\n", text
+    assert need(e.writeDiff(later, dir = dir)) == null
+    need(e.migrator(dir = dir).undo(1))
+    assert need(e.check(first)).isEmpty
+}
+
+test "CreateDrop builds every model from the types and drops them" {
+    let (db, dir) = fresh("all")
+    let e = Embedded(db)
+    let types = Models().add<Login>().add<Place>().add<Shop>().add<Person>().add<Knows>().add<Metric2>()
+    let session = need(e.schema(Mode.CreateDrop, migrations = dir, models = types))
+    assert session.objects.map({ it.1 }) == ["collection", "key space", "vector index", "geo index", "shape index", "graph", "time series"]
+    assert need(e.check(types)).isEmpty
+    session.close()
+    assert need(e.check(types)).filter({ it.contains("is missing") }).count == 12, "${need(e.check(types))}"
+}
+
+test "a command that is not one says why" {
+    for (line, why) in [
+        ("create vector index v", "needs its `dims`"),
+        ("create vector index v (dims = many)", "`dims` is a whole number, not `many`"),
+        ("create vector index v (dims = 3, metric = far)", "`far` is not a metric"),
+        ("create vector index v (size = 3)", "`size` is not an option here: dims, metric, m, ef"),
+        ("create geo index g (precision = 8)", "a plain one keeps it whole"),
+        ("create key space s (ttl = soon)", "`soon` is not a length of time"),
+        ("create edge type KNOWS", "expected `graph.TYPE`, not `KNOWS`"),
+        ("create rollup on m (1h middle)", "`middle` is not an aggregate"),
+        ("set retention of m = ", "expected a length of time"),
+        ("drop collection a b", "`b` is one word too many"),
+        ("create unique graph g", "not a command of a `.dovydb` step"),
+        ("default field a.b = {", "the value is not JSON"),
+    ] {
+        let said = failure(commands(line))
+        assert said.contains(why), "$line: $said"
+    }
+    // A default keeps the text of its value.
+    assert need(commands("default field a.b = \"x, (y) = z\"")) == [Command.DefaultField("a", "b", JsonValue.Str("x, (y) = z"))]
+    // One model's command on another's object.
+    let (db, dir) = fresh("mixed")
+    write(dir, "0001_a.dovydb", "create graph a\ndrop series a\n")
+    assert failure(Embedded(db).migrator(dir = dir).migrate()).contains("`a` is a graph, not a time series")
+}

@@ -142,6 +142,101 @@ fn parse_duration(t: &str) -> bool {
     any
 }
 
+/// A size in bytes as `memory.ByteSize.parse` reads it: `4096`, `512KB`,
+/// `10 MiB`, `1.5GB`.
+fn parse_byte_size(t: &str) -> bool {
+    let t = t.trim();
+    let digits = t.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '_')).unwrap_or(t.len());
+    if digits == 0 {
+        return false;
+    }
+    let number = t[..digits].replace('_', "");
+    let unit = t[digits..].trim().to_ascii_lowercase();
+    let scale: f64 = match unit.as_str() {
+        "" | "b" => 1.0,
+        "kb" => 1e3,
+        "mb" => 1e6,
+        "gb" => 1e9,
+        "tb" => 1e12,
+        "pb" => 1e15,
+        "kib" => 1024.0,
+        "mib" => 1024.0 * 1024.0,
+        "gib" => 1024.0 * 1024.0 * 1024.0,
+        "tib" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "pib" => 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return false,
+    };
+    if number.parse::<i64>().is_ok() {
+        return true;
+    }
+    // A fraction is a size when it is a whole number of bytes.
+    number.parse::<f64>().is_ok_and(|x| (x * scale).fract() == 0.0)
+}
+
+/// `2026-12-09`, a day that exists.
+fn parse_date(t: &str) -> bool {
+    let b = t.as_bytes();
+    if b.len() != 10 || !t.is_ascii() || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let num = |s: &str| s.bytes().all(|c| c.is_ascii_digit()).then(|| s.parse::<u32>().ok()).flatten();
+    let (Some(y), Some(m), Some(d)) = (num(&t[..4]), num(&t[5..7]), num(&t[8..])) else { return false };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    d >= 1 && d <= days
+}
+
+/// `2026-12-09T10:15:30Z`, `2026-12-09T11:15:30.5+01:00`.
+fn parse_instant(t: &str) -> bool {
+    let t = t.trim();
+    if !t.is_ascii() || t.len() < 20 {
+        return false;
+    }
+    let local = if t.ends_with(['Z', 'z']) {
+        &t[..t.len() - 1]
+    } else {
+        let (head, off) = t.split_at(t.len() - 6);
+        let o = off.as_bytes();
+        let two = |s: &str| s.parse::<u32>().ok().filter(|_| s.bytes().all(|c| c.is_ascii_digit()));
+        let ok = (o[0] == b'+' || o[0] == b'-')
+            && o[3] == b':'
+            && two(&off[1..3]).is_some_and(|h| h <= 23)
+            && two(&off[4..]).is_some_and(|m| m <= 59);
+        if !ok {
+            return false;
+        }
+        head
+    };
+    if local.len() < 16 || !parse_date(&local[..10]) || !matches!(local.as_bytes()[10], b'T' | b't' | b' ') {
+        return false;
+    }
+    let time = &local[11..];
+    let (clock, fraction) = time.split_once('.').map_or((time, None), |(c, f)| (c, Some(f)));
+    if fraction.is_some_and(|f| f.is_empty() || !f.bytes().all(|c| c.is_ascii_digit())) {
+        return false;
+    }
+    let parts: Vec<&str> = clock.split(':').collect();
+    if !(2..=3).contains(&parts.len()) || parts.iter().any(|p| p.len() != 2 || !p.bytes().all(|c| c.is_ascii_digit())) {
+        return false;
+    }
+    let n: Vec<u32> = parts.iter().map(|p| p.parse().unwrap_or(99)).collect();
+    n[0] <= 23 && n[1] <= 59 && n.get(2).is_none_or(|s| *s <= 59)
+}
+
+/// An `http` or `https` URL with a host, as `http.Url.parse` reads it.
+fn parse_url(t: &str) -> bool {
+    let Some((scheme, rest)) = t.split_once("://") else { return false };
+    let scheme = scheme.to_ascii_lowercase();
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (scheme == "http" || scheme == "https") && !host.is_empty()
+}
+
 /// Whether value `v` can be read as `kind`, or why not.
 fn check_value(kind: &Kind, v: &Value, p: Option<&Prop>, out: &mut Vec<Problem>) {
     if v.kind == VKind::Null {
@@ -217,8 +312,15 @@ fn check_value(kind: &Kind, v: &Value, p: Option<&Prop>, out: &mut Vec<Problem>)
                 wrong(out);
             }
         }
-        Kind::Duration => {
-            let ok = matches!(v.kind, VKind::Str | VKind::Plain | VKind::Int) && parse_duration(&v.text);
+        Kind::Duration | Kind::ByteSize | Kind::Date | Kind::Instant | Kind::Url => {
+            let text = matches!(v.kind, VKind::Str | VKind::Plain);
+            let ok = match kind {
+                Kind::Duration => (text || v.kind == VKind::Int) && parse_duration(&v.text),
+                Kind::ByteSize => (text || v.kind == VKind::Int) && parse_byte_size(&v.text),
+                Kind::Date => text && parse_date(&v.text),
+                Kind::Instant => text && parse_instant(&v.text),
+                _ => text && parse_url(&v.text),
+            };
             if !ok {
                 out.push(problem(
                     v.range,
@@ -381,8 +483,51 @@ fn check_reserved(e: &Entry, out: &mut Vec<Problem>) {
     }
 }
 
+/// The switches of the program's annotations (13.6) in `config/` of the
+/// project at `root`: `[annotations]` of the base files, then of the files
+/// of each profile of the build, the last one winning.
+pub fn switches(root: &Path) -> Result<Vec<dovy_hir::switches::Switch>, String> {
+    let all = all_switches(root)?;
+    let profile = dovy_hir::inject::profile().unwrap_or_default();
+    let layers = std::iter::once("").chain(profile.split(',').map(str::trim).filter(|p| !p.is_empty()));
+    Ok(layers.flat_map(|layer| all.iter().filter(move |s| s.profile == layer)).cloned().collect())
+}
+
+/// The same for every profile, the base files first.
+pub fn all_switches(root: &Path) -> Result<Vec<dovy_hir::switches::Switch>, String> {
+    let mut out = Vec::new();
+    for path in &project_files(root) {
+        let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        // `app.dev.toml` is of the profile `dev`.
+        let profile = stem.split_once('.').map_or("", |(_, p)| p);
+        let Some(format) = Format::of(path) else { continue };
+        // A file that cannot be read is reported when it is used.
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let file = format!("config/{}", path.file_name().unwrap_or_default().to_string_lossy());
+        for e in files::read(&text, format).entries {
+            if e.path.len() < 2 || e.path[0] != "annotations" || e.value.kind == VKind::Table {
+                continue;
+            }
+            let name = e.path[1..].join(".");
+            let on = match e.value.text.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(format!("{file}: `[annotations]` sets `{name}` to `true` or `false`")),
+            };
+            out.push(dovy_hir::switches::Switch { name, on, file: file.clone(), profile: profile.to_string() });
+        }
+    }
+    out.sort_by(|a, b| a.profile.cmp(&b.profile));
+    Ok(out)
+}
+
 fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out: &mut Vec<Problem>) {
     if ignored(&e.path) {
+        return;
+    }
+    // The switches of annotations are the compiler's (13.6), which checks
+    // their names, unless the program has a setting of that name.
+    if e.path.first().is_some_and(|k| k == "annotations") && meta.prop(&e.path[..1]).is_none() {
         return;
     }
     if let Some(p) = meta.prop(&e.path) {
@@ -796,6 +941,17 @@ pub fn complete(meta: &Meta, text: &str, offset: usize, format: Format) -> Vec<I
                     });
                 }
             }
+            Kind::ByteSize => {
+                for v in ["64KiB", "1MiB", "10MB", "1GiB"] {
+                    out.push(Item {
+                        label: v.into(),
+                        insert: quote(v),
+                        detail: "ByteSize".into(),
+                        doc: None,
+                        kind: 12,
+                    });
+                }
+            }
             _ => {}
         }
         if let Some(d) = &p.default
@@ -1046,16 +1202,21 @@ fn setting_line(p: &Prop, format: Format) -> Option<String> {
 /// The problems of each file of a project, in the order given: those of
 /// the file itself, and the required settings that neither the file nor
 /// its base file set (a warning, since an environment variable may give
-/// them).
+/// them). The settings of a type of the standard library count when a file
+/// has their table: a program that imports `sql` need not read
+/// `[datasource]`.
 pub fn project_problems(meta: &Meta, files: &[(PathBuf, String)]) -> Vec<Vec<Problem>> {
     let known = keys_of(files);
+    let table = |path: &[String]| path.first().map(|k| norm(k));
+    let counts = |p: &Prop| !p.library || known.iter().any(|k| table(k) == table(&p.path));
+    let checked = meta.props.iter().any(counts);
     let mut out = Vec::new();
     for (path, text) in files {
         let Some(format) = Format::of(path) else {
             out.push(Vec::new());
             continue;
         };
-        let mut problems = if meta.is_empty() { Vec::new() } else { check(meta, text, format, &known) };
+        let mut problems = if checked { check(meta, text, format, &known) } else { Vec::new() };
         let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let base_name = stem.split('.').next().unwrap_or("").to_string();
         let is_base = !stem.contains('.');
@@ -1072,7 +1233,7 @@ pub fn project_problems(meta: &Meta, files: &[(PathBuf, String)]) -> Vec<Vec<Pro
             {
                 have.extend(sets(bt, bf));
             }
-            for p in meta.props.iter().filter(|p| p.required) {
+            for p in meta.props.iter().filter(|p| p.required && counts(p)) {
                 let n = norm_path(&p.path);
                 if have.contains(&n) {
                     continue;
@@ -1201,7 +1362,14 @@ pub fn project_meta(path: Option<&Path>) -> Result<(Meta, PathBuf, Vec<String>),
     if !diags.is_empty() {
         return Err(format!("the program has {} error(s): `dovy check` shows them", diags.len()));
     }
-    let srcs: Vec<meta::Source> = parses.iter().map(|p| meta::Source { root: p.syntax() }).collect();
+    let srcs: Vec<meta::Source> = parses
+        .iter()
+        .enumerate()
+        .map(|(i, p)| meta::Source {
+            root: p.syntax(),
+            library: unit.files.get(i).is_some_and(|f| f.display.starts_with("<std>/")),
+        })
+        .collect();
     let names = unit.files.iter().map(|f| f.display.clone()).collect();
     Ok((meta::collect(&hir, &srcs), root, names))
 }
@@ -1305,6 +1473,7 @@ mod tests {
             def: None,
             field: None,
             follows_name: true,
+            library: false,
         }
     }
 
@@ -1362,6 +1531,35 @@ mod tests {
         assert_eq!(labels, ["\"Normal\"", "\"ReadOnly\""]);
         let items = complete(&meta(), "pool.m", 6, Format::Properties);
         assert_eq!(items.len(), 2);
+    }
+
+    /// `[datasource]` of `sql.DataSourceConfig`: a program that imports
+    /// `sql` has the type, whether it reads the table or not.
+    #[test]
+    fn library_settings_count_where_their_table_is() {
+        let mut url = prop("datasource.url", Kind::Str);
+        url.required = true;
+        url.library = true;
+        let mut pool = prop("datasource.pool", Kind::Int);
+        pool.library = true;
+        let library = Meta { props: vec![url, pool], groups: Vec::new() };
+        let messages = |m: &Meta, text: &str| -> Vec<String> {
+            let files = vec![(PathBuf::from("config/app.toml"), text.to_string())];
+            project_problems(m, &files).remove(0).into_iter().map(|p| p.message).collect()
+        };
+        assert!(messages(&library, "[subscribers.sync]\npassword = \"x\"\n").is_empty());
+        assert_eq!(
+            messages(&library, "[datasource]\npol = 3\n"),
+            [
+                "no setting `datasource.pol` in the program's configuration types",
+                "`datasource.url` is required, and no configuration file of this profile sets it"
+            ]
+        );
+        // Beside the program's own types.
+        let mut both = meta();
+        both.props.extend(library.props);
+        assert!(messages(&both, "port = 1\n").is_empty());
+        assert_eq!(messages(&both, "prot = 1\n"), ["no setting `prot` in the program's configuration types"]);
     }
 
     #[test]

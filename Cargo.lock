@@ -825,6 +825,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dovy_worker"
+version = "0.5.2"
+dependencies = [
+ "dovy_hir",
+ "dovy_interp",
+ "dovy_mir",
+ "dovy_syntax",
+ "libc",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

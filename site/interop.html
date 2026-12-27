@@ -24,7 +24,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261220docsr">
+<link rel="stylesheet" href="style.css?v=20261226tabs">
 <link rel="stylesheet" href="ecosystem.css?v=20261218d6">
 <link rel="stylesheet" href="interop.css?v=20261215e">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
@@ -63,7 +63,7 @@
       <p class="poc-chips">
         <a class="poc-chip" href="interop/c.html">C <span>works</span></a>
         <a class="poc-chip" href="interop/python.html">Python <span>works</span></a>
-        <a class="poc-chip" href="interop/rust.html">Rust <span>planned</span></a>
+        <a class="poc-chip" href="interop/rust.html">Rust</a>
         <a class="poc-chip" href="interop/go.html">Go, both ways <span>works</span></a>
         <a class="poc-chip" href="#native">Native first <span>planned</span></a>
         <a class="poc-chip" href="#export">Export to C, Rust, Go, Python <span>works</span></a>
@@ -144,12 +144,13 @@
           <li><span><code>numpy</code></span><span class="arrow">→</span><span><b>tensor</b></span></li>
           <li><span><code>scikit-learn</code></span><span class="arrow">→</span><span><b>learn</b></span></li>
           <li><span>psycopg, PyMySQL</span><span class="arrow">→</span><span><b>postgres</b>, <b>mysql</b> drivers</span></li>
-          <li><span><code>requests</code>, <code>reqwest</code></span><span class="arrow">→</span><span><b>http</b></span></li>
-          <li><span><code>re</code>, Rust's <code>regex</code></span><span class="arrow">→</span><span><b>regex</b></span></li>
+          <li><span><code>requests</code>, <code>httpx</code></span><span class="arrow">→</span><span><b>http</b></span></li>
+          <li><span><code>re</code>, <code>regex</code></span><span class="arrow">→</span><span><b>Regex</b></span></li>
+          <li><span><code>tomllib</code></span><span class="arrow">→</span><span><b>toml</b></span></li>
           <li><span>H2, SQLite</span><span class="arrow">→</span><span><b>Dovy-DB</b>, embedded</span></li>
         </ul>
       </div>
-      <p class="note"><strong>Status:</strong> the automatic switch and per-name fallback are planned for Phase 7. Several of the native libraries exist already: the PostgreSQL, MySQL, SQLite and MongoDB drivers, <code>http</code>, <code>json</code>, regular expressions and <a href="dovy-db.html">Dovy-DB</a>; <code>tensor</code> and <code>ml</code> are being built with <a href="dovy-ai.html">Dovy-AI</a>, and <code>learn</code> is planned.</p>
+      <p class="note"><strong>Status:</strong> <code>import py "sklearn"</code> runs on Dovy's own <code>learn</code> today, <code>requests</code> and <code>httpx</code> on <code>http</code>, <code>tomllib</code> on <code>toml</code> and <code>re</code> on Dovy's regular expressions, and only the names they lack come from Python; <code>dovy tree --native</code> lists them. The other libraries here you import by their own name: the PostgreSQL, MySQL, SQLite and MongoDB drivers, <code>http</code>, <code>json</code>, regular expressions and <a href="dovy-db.html">Dovy-DB</a>; <code>tensor</code> and <code>ml</code> come with <a href="dovy-ai.html">Dovy-AI</a>.</p>
     </div>
   </section>
 
@@ -246,6 +247,6 @@ Span wider = Textkit.widen(new Span(4, 9), 2);</code></pre>
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261224bench2" defer></script>
+<script src="common.js?v=20261226dove17" defer></script>
 </body>
 </html>

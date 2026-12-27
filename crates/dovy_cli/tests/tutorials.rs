@@ -1479,7 +1479,7 @@ const SECTION_PAGES: &[SectionPage] = &[
         source: "index.html",
         id: "status",
         title: "Dovy roadmap: where the language stands, phase by phase",
-        description: "Where Dovy stands on its way to 1.0: the core language, the tools, services, the compiler written in Dovy, the ecosystem products and what comes next, with the progress of each phase.",
+        description: "Where Dovy stands on its way to 0.6, the version ready for everyday use: the core language, the tools, services, the compiler written in Dovy, the ecosystem products and what comes next, with the progress of each phase.",
         product: None,
     },
     SectionPage {

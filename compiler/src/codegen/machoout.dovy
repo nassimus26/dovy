@@ -1,14 +1,23 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// A Mach-O relocatable object for Arm64 (MH_OBJECT), as the quick code
-// generator writes it on macOS: its code in __TEXT,__text, its read-only
+// A Mach-O relocatable object for Arm64 or x86-64 (MH_OBJECT), as the quick
+// code generators write it on macOS: its code in __TEXT,__text, its read-only
 // data in __TEXT,__const, the functions it defines and the relocations the
 // linker resolves against other objects. C symbols carry a leading
 // underscore; the data's own symbols, local to the object, do not.
 
 const MH_MAGIC_64: Int = 0xFEEDFACF
 const CPU_TYPE_ARM64: Int = 0x0100000C
+const CPU_TYPE_X86_64: Int = 0x01000007
+
+// The relocation kinds of Mach-O on x86-64: an address, the displacement
+// of a load or `lea`, that of a call, and that of a `mov` from the global
+// offset table.
+const X86_64_RELOC_UNSIGNED: Int = 0
+const X86_64_RELOC_SIGNED: Int = 1
+const X86_64_RELOC_BRANCH: Int = 2
+const X86_64_RELOC_GOT_LOAD: Int = 3
 const LC_SEGMENT_64: Int = 0x19
 const LC_SYMTAB: Int = 0x2
 const LC_DYSYMTAB: Int = 0xB
@@ -69,7 +78,7 @@ internal class MachSection(pub segment: String, pub name: String, pub bytes: Byt
 // `text` and `rodata`, with the relocations of the code, the functions it
 // defines and `dataSymbols`, local names of places in `rodata`, then the
 // sections of `extra`.
-internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>, dataSymbols: List<(String, Int)>, extra: List<MachSection> = []): Bytes {
+internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>, dataSymbols: List<(String, Int)>, extra: List<MachSection> = [], x64: Bool = false): Bytes {
     let headerSize = 32
     let nSections = 2 + extra.count
     let segmentSize = 72 + 80 * nSections
@@ -176,7 +185,8 @@ internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<Nativ
     var reloc = ByteBuffer()
     for r in relocs {
         let index = bySymbol[r.symbol] ?? 0
-        let pcrel = if r.kind == ARM64_RELOC_BRANCH26 or r.kind == ARM64_RELOC_PAGE21 or r.kind == ARM64_RELOC_GOT_LOAD_PAGE21 then 1 else 0
+        // An address is absolute on both machines, their kind 0.
+        let pcrel = if x64 then (if r.kind == X86_64_RELOC_UNSIGNED then 0 else 1) else if r.kind == ARM64_RELOC_BRANCH26 or r.kind == ARM64_RELOC_PAGE21 or r.kind == ARM64_RELOC_GOT_LOAD_PAGE21 then 1 else 0
         let length = if r.kind == ARM64_RELOC_UNSIGNED then 3 else 2
         reloc.addU32(r.offset)
         reloc.addU32(index | (pcrel << 24) | (length << 25) | (1 << 27) | (r.kind << 28))
@@ -208,8 +218,9 @@ internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<Nativ
     var out = ByteBuffer()
     // mach_header_64
     out.addU32(MH_MAGIC_64)
-    out.addU32(CPU_TYPE_ARM64)
-    out.addU32(0)
+    out.addU32(if x64 then CPU_TYPE_X86_64 else CPU_TYPE_ARM64)
+    // CPU_SUBTYPE_X86_64_ALL or CPU_SUBTYPE_ARM64_ALL.
+    out.addU32(if x64 then 3 else 0)
     out.addU32(1)
     out.addU32(4)
     out.addU32(commandsSize)
@@ -246,11 +257,11 @@ internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<Nativ
         out.addU32(0)
         k += 1
     }
-    // LC_BUILD_VERSION: macOS 11.0, the first on Arm64.
+    // LC_BUILD_VERSION: macOS 11.0, the first on Arm64, or 10.13.
     out.addU32(LC_BUILD_VERSION)
     out.addU32(24)
     out.addU32(1)
-    out.addU32(0x000B0000)
+    out.addU32(if x64 then 0x000A0D00 else 0x000B0000)
     out.addU32(0)
     out.addU32(0)
     // LC_SYMTAB
@@ -296,7 +307,7 @@ internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<Nativ
 
 // An object holding only the trace tables `data` (the symbols `defined`
 // in it, seen by everyone, and the addresses `refs` asks for).
-internal fun tablesMachO(data: ByteBuffer, defined: List<(String, Int)>, refs: List<(Int, String)>): Bytes {
+internal fun tablesMachO(data: ByteBuffer, defined: List<(String, Int)>, refs: List<(Int, String)>, x64: Bool = false): Bytes {
     var s = MachSection("__DATA", "__const", data, 3)
     for (name, offset) in defined {
         s.symbols.add((name, offset, 2))
@@ -304,25 +315,74 @@ internal fun tablesMachO(data: ByteBuffer, defined: List<(String, Int)>, refs: L
     for (offset, name) in refs {
         s.relocs.add((offset, name))
     }
-    return writeMachO(ByteBuffer(), ByteBuffer(), [], [], [], [s])
+    return writeMachO(ByteBuffer(), ByteBuffer(), [], [], [], [s], x64)
+}
+
+// Where the read-only data of an x86-64 object starts: a name of the
+// object's own, which its code reaches the data by.
+const RODATA_START: String = "dovy_rodata"
+
+// The object of the x86-64 code generator (native.dovy), which gives its
+// relocations and data sections as for ELF: each relocation in its Mach-O
+// kind, with the addend written in the bytes it patches, the data sections
+// under their Mach-O names, the debug information `debug` and the frames.
+internal fun machObjectX64(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>, data: List<ExtraSection>, debug: List<ExtraSection>): Bytes {
+    var code = text
+    var machRelocs: List<NativeReloc> = []
+    for r in relocs {
+        let target = if r.symbol == RODATA_SYMBOL then RODATA_START else r.symbol
+        let kind = if r.kind == R_X86_64_PLT32 then X86_64_RELOC_BRANCH else if r.kind == R_X86_64_GOTPCREL then X86_64_RELOC_GOT_LOAD else if r.kind == R_X86_64_PC32 then X86_64_RELOC_SIGNED else X86_64_RELOC_UNSIGNED
+        if kind == X86_64_RELOC_UNSIGNED {
+            code.writeI64(r.offset, r.addend)
+        } else {
+            // ELF counts from the field, Mach-O from its end.
+            code.writeU32(r.offset, (r.addend + 4) & 4294967295)
+        }
+        machRelocs.add(NativeReloc(r.offset, target, kind, 0))
+    }
+    var sections: List<MachSection> = []
+    for e in data {
+        var bytes = e.bytes
+        for r in e.relocs {
+            bytes.writeI64(r.offset, r.addend)
+        }
+        // Every section of the generator is aligned on 8 bytes.
+        var s = MachSection("__DATA", if e.name == ".data" then "__data" else "__const", bytes, 3)
+        for r in e.relocs {
+            s.relocs.add((r.offset, r.target))
+        }
+        for (name, offset, _) in e.symbols {
+            s.symbols.add((name, offset, 1))
+        }
+        sections.add(s)
+    }
+    sections.addAll(machDebugSections(debug))
+    var ranges: List<(Int, Int)> = []
+    for f in functions {
+        ranges.add((f.offset, f.size))
+    }
+    sections.add(compactUnwind(ranges, UNWIND_X86_64_MODE_RBP_FRAME))
+    return writeMachO(code, rodata, machRelocs, functions, [(RODATA_START, 0)], sections, x64 = true)
 }
 
 const S_ATTR_DEBUG: Int = 0x02000000
 // A frame kept by x29 and x30 alone, as every function of the Arm64 code
 // generator keeps it.
 const UNWIND_ARM64_MODE_FRAME: Int = 0x04000000
+// A frame kept by rbp alone, as every function of the x86-64 one keeps it.
+const UNWIND_X86_64_MODE_RBP_FRAME: Int = 0x01000000
 
 // __LD,__compact_unwind: for each function (where it starts and how long
 // it is), the frame it keeps; the linker turns them into __unwind_info,
 // which debuggers, profilers and the system's unwinder read.
-internal fun compactUnwind(fns: List<(Int, Int)>): MachSection {
+internal fun compactUnwind(fns: List<(Int, Int)>, mode: Int = UNWIND_ARM64_MODE_FRAME): MachSection {
     var s = MachSection("__LD", "__compact_unwind", ByteBuffer(), 3)
     s.flags = S_ATTR_DEBUG
     for (offset, size) in fns {
         s.sectionRelocs.add((s.bytes.count, 1))
         s.bytes.addI64(offset)
         s.bytes.addU32(size)
-        s.bytes.addU32(UNWIND_ARM64_MODE_FRAME)
+        s.bytes.addU32(mode)
         // No personality and no language data.
         s.bytes.addI64(0)
         s.bytes.addI64(0)

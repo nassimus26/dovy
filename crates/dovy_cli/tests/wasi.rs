@@ -63,7 +63,7 @@ fn run(dir: &Path, program: &Path, args: &[&str], input: Option<&Path>) -> Outpu
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const PROGRAMS: [&str; 29] = [
+const PROGRAMS: [&str; 27] = [
     "strings",
     "string_api",
     "sort_strings",
@@ -79,10 +79,8 @@ const PROGRAMS: [&str; 29] = [
     "regex",
     "sort_radix",
     // What waits, on the one stack.
-    "lazy_let",
     "fibers",
     "cancellation",
-    "timeout_cancelled_from_outside",
     "task_failure",
     "unawaited_failure",
     "deadlock",

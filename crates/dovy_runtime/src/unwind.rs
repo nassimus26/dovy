@@ -199,6 +199,7 @@ pub(crate) fn uncaught(failure: *mut u8) -> ! {
             sys::write_stderr(core::slice::from_raw_parts(also.ptr, also.len));
         }
     }
+    crate::flight::ended();
     sys::exit(FAILURE_STATUS)
 }
 

@@ -1,0 +1,307 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type's own encoding (chapter 24.2): a `Codec<T>` writes a `T` with a
+// `Writer` and reads it with a `Reader`, which are the same for every
+// format. `@Codec(MoneyCodec)` on a type or on a field gives it to the
+// generated encoders, which call it directly:
+//
+//     value MoneyCodec() : Codec<Money> {
+//         fun encode(x: Money, out: Writer) = out.text("${x.amount} ${x.currency}")
+//
+//         fun decode(input: Reader): Result<Money, CodecError> {
+//             let text = input.text()?
+//             return Ok(Money.parse(text) ?? return Err(input.error("expected an amount and a currency")))
+//         }
+//     }
+//
+// The compact formats do not say in their bytes what a value is, so they
+// follow the codec's `shape`: text, unless it says otherwise.
+
+pub value CodecError(pub reason: String) : Error {
+    pub get message: String = reason
+}
+
+// Writes and reads a `T` in every format, or in those its use names.
+pub trait Codec<T> {
+    fun encode(x: T, out: Writer)
+
+    fun decode(input: Reader): Result<T, CodecError>
+
+    // What `encode` writes, for the formats that have a schema.
+    fun shape(): Shape = Shape.Text
+}
+
+// What a codec writes.
+pub enum Shape {
+    Text
+    Int
+    Float
+    Bool
+    Bytes
+    List(of: Shape)
+    // A null, or what is held.
+    Optional(of: Shape)
+    // Its name is that of the message or the record in a schema.
+    Record(name: String, fields: List<ShapeField>)
+
+    pub fun what(): String = match self {
+        Shape.Text -> "a text"
+        Shape.Int -> "a whole number"
+        Shape.Float -> "a number"
+        Shape.Bool -> "a boolean"
+        Shape.Bytes -> "bytes"
+        Shape.List(_) -> "a list"
+        Shape.Optional(of) -> "${of.what()} or null"
+        Shape.Record(name, _) -> "the record `$name`"
+    }
+
+    pub get isOptional: Bool = match self {
+        Shape.Optional(_) -> true
+        else -> false
+    }
+}
+
+// A field of a record. Its number, for the formats where numbers travel,
+// is its place from 1 when `id` is 0.
+pub value ShapeField(pub name: String, pub shape: Shape, pub id: Int = 0)
+
+// One value written, whatever the format.
+pub enum Datum {
+    Null
+    Text(value: String)
+    Int(value: Int)
+    Float(value: f64)
+    Bool(value: Bool)
+    Bytes(value: Bytes)
+    List(items: List<Datum>)
+    Record(fields: List<DatumField>)
+
+    // What it is, for an error.
+    pub fun what(): String = match self {
+        Datum.Null -> "null"
+        Datum.Text(_) -> "a text"
+        Datum.Int(_) -> "a whole number"
+        Datum.Float(_) -> "a number"
+        Datum.Bool(_) -> "a boolean"
+        Datum.Bytes(_) -> "bytes"
+        Datum.List(_) -> "a list"
+        Datum.Record(_) -> "a record"
+    }
+}
+
+pub value DatumField(pub name: String, pub id: Int, pub value: Datum)
+
+// A list or a record being written.
+class Opened(internal let isRecord: Bool) {
+    internal var items: List<Datum> = []
+    internal var fields: List<DatumField> = []
+    // The field that the next value is for.
+    internal var name: String? = null
+    internal var id: Int = 0
+}
+
+// What a codec writes to: one value, which is a list or a record when it
+// is written between `beginList` and `endList`, or `beginRecord` and
+// `endRecord`.
+pub class Writer(pub let format: Format) {
+    var opened: List<Opened> = []
+    var done: Datum? = null
+
+    pub fun text(x: String) {
+        put(Datum.Text(x))
+    }
+
+    pub fun int(x: Int) {
+        put(Datum.Int(x))
+    }
+
+    pub fun float(x: f64) {
+        put(Datum.Float(x))
+    }
+
+    pub fun bool(x: Bool) {
+        put(Datum.Bool(x))
+    }
+
+    pub fun bytes(x: Bytes) {
+        put(Datum.Bytes(x))
+    }
+
+    // A null.
+    pub fun nothing() {
+        put(Datum.Null)
+    }
+
+    pub fun beginList() {
+        opened.add(Opened(false))
+    }
+
+    pub fun endList() {
+        let last = opened.removeLast() ?? fail("there is no list or record to close")
+        require(not last.isRecord, "`endList` closes a record: write `endRecord`")
+        put(Datum.List(last.items))
+    }
+
+    pub fun beginRecord() {
+        opened.add(Opened(true))
+    }
+
+    // The next value is the field `name`, numbered `id`, or by its place.
+    pub fun field(name: String, id: Int = 0) {
+        require(opened.count > 0 and opened[opened.count - 1].isRecord, "`field` is written in a record, after `beginRecord`")
+        let last = opened[opened.count - 1]
+        last.name = name
+        last.id = if id > 0 { id } else { last.fields.count + 1 }
+    }
+
+    pub fun endRecord() {
+        let last = opened.removeLast() ?? fail("there is no list or record to close")
+        require(last.isRecord, "`endRecord` closes a list: write `endList`")
+        put(Datum.Record(last.fields))
+    }
+
+    fun put(x: Datum) {
+        if opened.count == 0 {
+            require(done == null, "a codec writes one value: a list or a record for several")
+            done = x
+            return
+        }
+        let last = opened[opened.count - 1]
+        if not last.isRecord {
+            last.items.add(x)
+            return
+        }
+        let name = last.name ?? fail("a value of a record comes after `field(name)`")
+        last.fields.add(DatumField(name, last.id, x))
+        last.name = null
+    }
+
+    // What was written.
+    pub fun written(): Datum = done ?? fail("the codec wrote nothing")
+}
+
+// What a codec reads from: one value, which `items` gives as a list and
+// `field` as a record. Each reader function gives an error when the value
+// is something else. XML and CSV hold texts only, which are read as the
+// numbers and booleans they write.
+pub class Reader(pub let format: Format, let value: Datum) {
+    pub get isNull: Bool = match value {
+        Datum.Null -> true
+        else -> false
+    }
+
+    // An error of the codec's own.
+    pub fun error(reason: String): CodecError = CodecError(reason)
+
+    pub fun text(): Result<String, CodecError> = match value {
+        Datum.Text(s) -> Ok(s)
+        else -> wrong("a text")
+    }
+
+    pub fun int(): Result<Int, CodecError> {
+        match value {
+            Datum.Int(n) -> return Ok(n)
+            Datum.Text(s) -> {
+                if loose() {
+                    return Ok(s.trim().toInt() ?? return Err(error("`$s` is not a whole number")))
+                }
+            }
+            else -> {}
+        }
+        return wrong("a whole number")
+    }
+
+    pub fun float(): Result<f64, CodecError> {
+        match value {
+            Datum.Float(x) -> return Ok(x)
+            Datum.Int(n) -> return Ok(f64(n))
+            Datum.Text(s) -> {
+                if loose() {
+                    return Ok(s.trim().toFloat() ?? return Err(error("`$s` is not a number")))
+                }
+            }
+            else -> {}
+        }
+        return wrong("a number")
+    }
+
+    pub fun bool(): Result<Bool, CodecError> {
+        match value {
+            Datum.Bool(b) -> return Ok(b)
+            Datum.Text(s) -> {
+                if loose() and (s.trim() == "true" or s.trim() == "false") {
+                    return Ok(s.trim() == "true")
+                }
+            }
+            else -> {}
+        }
+        return wrong("a boolean")
+    }
+
+    // Bytes, which the formats a person reads hold as Base64.
+    pub fun bytes(): Result<Bytes, CodecError> = match value {
+        Datum.Bytes(b) -> Ok(b)
+        Datum.Text(s) -> Ok(Bytes.fromBase64(s) ?? return Err(error("the text is not Base64")))
+        else -> wrong("bytes")
+    }
+
+    pub fun items(): Result<List<Reader>, CodecError> = match value {
+        Datum.List(items) -> Ok(items.map { Reader(format, it) })
+        else -> wrong("a list")
+    }
+
+    // The field `name`, or null when it is missing.
+    pub fun field(name: String): Reader? {
+        match value {
+            Datum.Record(fields) -> {
+                for f in fields {
+                    if f.name == name {
+                        return Reader(format, f.value)
+                    }
+                }
+                return null
+            }
+            else -> return null
+        }
+    }
+
+    fun loose(): Bool = format == Format.Xml or format == Format.Csv
+
+    fun wrong<T>(wanted: String): Result<T, CodecError> = Err(CodecError("expected $wanted, found ${value.what()}"))
+}
+
+// ---------------------------------------------------- by the shape
+
+// The format at the place `k` of `Format`; JSON for the uses of its trees
+// that no format names.
+pub fun __format(k: Int): Format {
+    let all = [Format.Json, Format.Toml, Format.Yaml, Format.Csv, Format.Xml, Format.Binary, Format.Avro, Format.Proto]
+    return if k < all.count { all[k] } else { Format.Json }
+}
+
+// The field `name` of a record, null when it was not written.
+pub fun __part(fields: List<DatumField>, name: String): Datum {
+    for f in fields {
+        if f.name == name {
+            return f.value
+        }
+    }
+    return Datum.Null
+}
+
+// The number of the field at the place `k` of a record's shape.
+pub fun __number(f: ShapeField, k: Int): Int = if f.id > 0 { f.id } else { k + 1 }
+
+// Ends the program: a codec that does not write what its `shape` says
+// gives bytes that nobody can read.
+pub fun __misshapen(x: Datum, shape: Shape) {
+    fail("a codec wrote ${x.what()} where its `shape` says ${shape.what()}")
+}
+
+// The text that `input` holds, read by `parse`.
+pub fun __parsed<T>(input: Reader, parse: (String) -> Result<T, String>): Result<T, CodecError> =
+    match parse(input.text()?) {
+        Ok(x) -> Ok(x)
+        Err(reason) -> Err(CodecError(reason))
+    }

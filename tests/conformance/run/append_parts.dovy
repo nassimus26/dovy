@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Interpolation appended to a `StringBuilder` or a `ByteBuffer` part by part
+// (17.4): the text is the one the string would have had, every value is
+// worked out before the first part is appended, and the builder is asked for
+// once.
+
+value Point(pub x: Int, pub y: Int)
+
+class Log() {
+    pub var names: List<String> = []
+}
+
+fun noisy(log: Log, name: String): Int {
+    log.names.add(name)
+    return name.byteCount
+}
+
+fun failing(): Int = fail("no value")
+
+fun main() {
+    let sb = StringBuilder()
+    let name = "Ada"
+    let big = 1234567890123456789
+    let missing: Int? = null
+    sb.append("$name is ${big * 2} and ${1.5}, ${true}, ${'é'}, $missing, ${Point(1, 2)}, ${[1, 2]}; ")
+    sb.append("a" + name + "b").append("" + "").append("${name}").append("${""}$name${""}")
+    print(sb.build())
+
+    // The values read the builder as it was before the call.
+    let own = StringBuilder().append("ab")
+    own.append("${own.byteCount}-${own.byteCount}-${own.build()}")
+    print(own.build())
+
+    // In order, and the builder first.
+    let log = Log()
+    fun builder(): StringBuilder {
+        log.names.add("builder")
+        return StringBuilder()
+    }
+    print(builder().append("${noisy(log, "one")}${noisy(log, "two")}${noisy(log, "three")}").build())
+    print(log.names)
+
+    // Integers of every size, and a variable changed by a later value.
+    var n = 7
+    fun bump(): Int {
+        n += 1
+        return n
+    }
+    print(StringBuilder().append("$n ${bump()} $n ${u8(255)} ${i16(-32768)} ${u64(9223372036854775807) * 2 + 1} ${-9223372036854775807 - 1}").build())
+
+    // A value that fails leaves the builder as it was.
+    let kept = StringBuilder().append("kept")
+    let r = catchFailure { kept.append("some ${name} ${failing()}") }
+    print("${r is Err} ${kept.build()}")
+
+    let buffer = ByteBuffer()
+    buffer.addText("n=$big, ").addText("${name}${name.byteCount}")
+    print(buffer.toBytes().decodeUtf8() ?? "?")
+
+    let maybe: StringBuilder? = sb
+    maybe?.append("!${name}!")
+    print(sb.build().endsWith("!Ada!"))
+    var many = StringBuilder()
+    for i in 0..<1000 {
+        many.append("row $i: $name, ${i * i};")
+    }
+    print("${many.byteCount} ${many.build().endsWith("row 999: Ada, 998001;")}")
+
+    // `+=` puts the parts in the text's own room.
+    var text = ""
+    for i in 0..<1000 {
+        text += "x$i,"
+    }
+    print("${text.byteCount} ${text.endsWith("x998,x999,")}")
+    // A text added to itself, one that another variable holds, and a value
+    // that changes the text while the parts are worked out.
+    var twice = "long enough for a block"
+    twice += "$twice|$twice"
+    print(twice)
+    let held = twice
+    twice += "-${held.byteCount}"
+    print("${held.byteCount} ${twice.byteCount} ${twice.endsWith("block-70")}")
+    var moving = "start of a longer text"
+    fun change(): Int {
+        moving += "!"
+        return moving.byteCount
+    }
+    moving += "${change()}-${moving.byteCount}"
+    print(moving)
+    var short = "a"
+    short += "$short$short"
+    short += "${""}${""}"
+    print(short)
+}

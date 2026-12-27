@@ -501,7 +501,7 @@ internal fun buildWithC(llvm: LlvmC, program: Program, triple: String, options: 
         k += 1
     }
     let coff = triple.__find("windows", 0) >= 0
-    let table = traceTable(program, info, isDarwin(triple), coff, tableSymbol(options.partIndex), if options.primary then tables else null)
+    let table = traceTable(program, info, isDarwin(triple), coff, tableSymbol(options.partIndex), if options.primary then tables else null, builtAs(BUILT_LLVM, release))
     let final = file("final.ll")
     write(final, withModuleAsm(text, table))?
     let obj = file("module.o")

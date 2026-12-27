@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Dovy side of `serialization_reference.rs`: `schema` prints the
+// `.proto` text of `Everything`; `echo` reads messages written by Google's
+// implementation, one a line in hexadecimal, and writes each again; `speed`
+// times the first of them.
+
+import encoding.binary
+import encoding.binary.{Id}
+import proto
+import time.{Instant}
+enum Colour { Red, Green, Blue }
+enum Shape {
+    Dot
+    Circle(radius: f64)
+    Box(width: i32, height: i32, colour: Colour)
+}
+value Point(@Id(1) x: f64, @Id(2) y: f32)
+@Derive(Proto)
+value Everything(
+    @Id(1) big: Int,
+    @Id(2) unsigned: u64,
+    @Id(3) small: i32,
+    @Id(4) short: u16,
+    @Id(5) yes: Bool,
+    @Id(6) text: String,
+    @Id(7) data: Bytes,
+    @Id(8) real: f64,
+    @Id(9) half: f32,
+    @Id(10) at: Point,
+    @Id(11) colour: Colour,
+    @Id(12) shape: Shape,
+    @Id(20) ints: List<Int>,
+    @Id(21) reals: List<f64>,
+    @Id(22) flags: List<Bool>,
+    @Id(23) texts: List<String>,
+    @Id(24) points: List<Point>,
+    @Id(25) colours: List<Colour>,
+    @Id(26) counts: Map<String, Int>,
+    @Id(27) places: Map<i32, Point>,
+    @Id(30) maybeInt: Int?,
+    @Id(31) maybeText: String?,
+    @Id(32) maybePoint: Point?,
+    @Id(33) maybeColour: Colour?,
+    @Id(40) limit: Int = 5,
+    @Id(41) when: Instant,
+    @Id(42) wait: Duration,
+    @Id(536870911) last: Bool,
+)
+
+fun timed(name: String, bytes: Int, times: Int, run: () -> Int) {
+    // The best of five, in millions of bytes a second.
+    var best = 0
+    for _ in 0..<5 {
+        let start = Instant.now()
+        var sum = 0
+        for _ in 0..<times {
+            sum += run()
+        }
+        let took = (Instant.now() - start).nanos
+        let rate = if sum == 0 { 0 } else { bytes * times * 1000 / took }
+        if rate > best {
+            best = rate
+        }
+    }
+    print("$name $best")
+}
+
+fun main() {
+    let what = readLine() ?? ""
+    if what == "schema" {
+        print(proto.schemaOf<Everything>("reference"))
+        return
+    }
+    if what == "speed" {
+        let data = Bytes.fromHex(readLine() ?? "") ?? Bytes([])
+        let x = proto.decode<Everything>(data).orFail("not read")
+        let small = binary.encode(x)
+        timed("proto.encode", data.count, 200) { proto.encode(x).count }
+        timed(
+            "proto.decode",
+            data.count,
+            200,
+        ) { proto.decode<Everything>(data).orFail("not read").ints.count }
+        timed("binary.encode", small.count, 200) { binary.encode(x).count }
+        timed(
+            "binary.decode",
+            small.count,
+            200,
+        ) { binary.decode<Everything>(small).orFail("not read").ints.count }
+        return
+    }
+    while true {
+        let line = readLine() ?? return
+        match proto.decode<Everything>(Bytes.fromHex(line) ?? Bytes([])) {
+            Ok(x)  -> print("${proto.encode(x).hex()} ${binary.encode(x).count}")
+            Err(e) -> print("error: ${e.message}")
+        }
+    }
+}

@@ -318,6 +318,18 @@ pub fun geoIndex(catalog: Catalog, kv: any Kv, name: String): Result<GeoIndex, D
     return Ok(GeoIndex(entry.name, entry.physical, fieldKey(kv, entry.physical, "id")?, 2 * (BITS - precision)))
 }
 
+// Make the geo index `name` again with the places it holds, encrypted or
+// not, with keys of `precision` bits per axis when it is.
+pub fun rebuildGeoIndex(catalog: Catalog, kv: any Kv, name: String, encrypted: Bool = false, precision: Int = 10): Result<GeoIndex, DbError> {
+    let held = (geoIndex(catalog, kv, name)?).places(kv)?
+    catalog.drop(kv, name)?
+    let made = createGeoIndex(catalog, kv, name, encrypted, precision)?
+    for h in held {
+        made.put(kv, h.id, h.point, h.payload)?
+    }
+    return Ok(made)
+}
+
 internal fun encodePlace(p: GeoPoint, payload: Bytes): Bytes {
     let out = ByteBuffer()
     out.addI64(__f64Bits(p.lat), true)
@@ -377,6 +389,24 @@ pub value GeoIndex(pub name: String, pub physical: String, internal blind: Field
         kv.kvDelete(entryKey(cellOf(p), id))?
         kv.kvDelete(placeKey(id))?
         return Ok(true)
+    }
+
+    // Whether its places are sealed.
+    pub get encrypted: Bool = blind != null
+
+    // The bits per axis its keys tell of a place.
+    pub get precision: Int = BITS - dropped / 2
+
+    // Every place it holds.
+    pub fun places(kv: any Kv): Result<List<GeoHit>, DbError> {
+        let low = "G/$physical/c/".bytes()
+        var out = List<GeoHit>()
+        for (_, v) in kv.kvScan(low, after(low))? {
+            let id = v.decodeUtf8() ?? ""
+            let (point, payload) = get(kv, id)? ?? continue
+            out.add(GeoHit(id, point, 0.0, payload))
+        }
+        return Ok(out)
     }
 
     // How many places it holds. It reads them all.

@@ -46,7 +46,10 @@ pack() { # NAME FILE...: a folder NAME with the files, as OUT/NAME.tar.gz
   tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
 }
 
-pack "dovy-linux-$arch-musl" "$dovy" README.md
+# `dovy monitor` and `dovy profile`, beside `dovy`.
+"$dovy" build --release tools/monitor -o "$stage/dovy-monitor"
+strip "$stage/dovy-monitor"
+pack "dovy-linux-$arch-musl" "$dovy" "$stage/dovy-monitor" README.md
 for server in db/node:dovy-db cache/server:dovy-cache stream/server:dovy-stream hosting/serve:dovy-serve; do
   dir=${server%%:*}
   name=${server#*:}

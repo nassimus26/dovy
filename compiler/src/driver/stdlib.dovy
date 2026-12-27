@@ -11,6 +11,7 @@
 
 import fs
 import hir.{constraintOn, settledText}
+import hir.{Native, typedModule, nativeModule, nativeKept, nativeOnly, nativeGaps, nativeDeclared, pyModulesOf}
 
 // A file of the standard library: its package under `std`, and its path
 // under `std/`.
@@ -83,29 +84,36 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("audio", "audio/stft.dovy"),
     StdFile("video", "video/video.dovy"),
     StdFile("fs", "fs/fs.dovy"),
+    StdFile("fs", "fs/assertions.dovy"),
     StdFile("fs", "fs/disk.dovy"),
     StdFile("http", "http/client.dovy"),
     StdFile("http", "http/proxy.dovy"),
     StdFile("http", "http/events.dovy"),
     StdFile("http", "http/streams.dovy"),
+    StdFile("http", "http/pool.dovy"),
     StdFile("http", "http/h2.dovy"),
     StdFile("http", "http/h3.dovy"),
     StdFile("http", "http/hpack.dovy"),
     StdFile("http", "http/message.dovy"),
     StdFile("http", "http/server.dovy"),
     StdFile("http", "http/websocket.dovy"),
+    StdFile("http.compat.httpx", "http/compat/httpx.dovy"),
+    StdFile("http.compat.requests", "http/compat/requests.dovy"),
     StdFile("json", "json/json.dovy"),
     StdFile("json", "json/patch.dovy"),
+    StdFile("json", "json/assertions.dovy"),
     StdFile("json", "json/schema.dovy"),
     StdFile("i18n", "i18n/locale.dovy"),
     StdFile("i18n", "i18n/messages.dovy"),
     StdFile("memory", "memory/budget.dovy"),
+    StdFile("memory", "memory/size.dovy"),
     StdFile("runtime", "runtime/runtime.dovy"),
     StdFile("perf", "perf/perf.dovy"),
     StdFile("net.dns", "net/dns.dovy"),
     StdFile("net", "net/net.dovy"),
     StdFile("objectstore", "objectstore/objectstore.dovy"),
     StdFile("uuid", "uuid/uuid.dovy"),
+    StdFile("board", "board/board.dovy"),
     StdFile("cli", "cli/cli.dovy"),
     StdFile("mail", "mail/mail.dovy"),
     StdFile("term", "term/term.dovy"),
@@ -150,6 +158,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("script", "script/vm.dovy"),
     StdFile("script", "script/builtins.dovy"),
     StdFile("script", "script/check.dovy"),
+    StdFile("script", "script/complete.dovy"),
     StdFile("script", "script/host.dovy"),
     StdFile("script", "script/full.dovy"),
     StdFile("script", "script/fast.dovy"),
@@ -163,6 +172,8 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("os", "os/shutdown.dovy"),
     StdFile("os", "os/signals.dovy"),
     StdFile("metrics", "metrics/metrics.dovy"),
+    StdFile("metrics", "metrics/formats.dovy"),
+    StdFile("metrics.push", "metrics/push/push.dovy"),
     StdFile("otel", "otel/otel.dovy"),
     StdFile("trace", "trace/trace.dovy"),
     StdFile("data", "data/data.dovy"),
@@ -202,10 +213,12 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("learn", "learn/tree.dovy"),
     StdFile("learn", "learn/cluster.dovy"),
     StdFile("learn", "learn/select.dovy"),
+    StdFile("learn.compat.sklearn", "learn/compat/sklearn.dovy"),
     StdFile("golang", "golang/golang.dovy"),
     StdFile("javalib", "javalib/javalib.dovy"),
     StdFile("cppbridge", "cppbridge/cppbridge.dovy"),
     StdFile("rustbridge", "rustbridge/rustbridge.dovy"),
+    StdFile("rustbridge", "rustbridge/serde.dovy"),
     StdFile("python", "python/python.dovy"),
     StdFile("python.numpy", "python/numpy.dovy"),
     StdFile("python.pandas", "python/pandas.dovy"),
@@ -222,6 +235,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("schedule", "schedule/cron.dovy"),
     StdFile("schedule", "schedule/scheduler.dovy"),
     StdFile("encoding", "encoding/encoding.dovy"),
+    StdFile("encoding.codec", "encoding/codec.dovy"),
     StdFile("encoding.binary", "encoding/binary.dovy"),
     StdFile("cluster", "cluster/cluster.dovy"),
     StdFile("cluster", "cluster/sim.dovy"),
@@ -249,17 +263,22 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("sync", "sync/work_stealing_deque.dovy"),
     StdFile("sync", "sync/skip_list.dovy"),
     StdFile("tensor", "tensor/tensor.dovy"),
+    StdFile("tensor", "tensor/assertions.dovy"),
     StdFile("tensor", "tensor/blas.dovy"),
     StdFile("tensor", "tensor/npy.dovy"),
     StdFile("tensor", "tensor/ragged.dovy"),
     StdFile("text", "text/align.dovy"),
+    StdFile("text.compat.re", "text/compat/re.dovy"),
     StdFile("net.tls", "net/tls/x509.dovy"),
+    StdFile("net.tls", "net/tls/windows.dovy"),
     StdFile("net.tls", "net/tls/tls.dovy"),
     StdFile("net.tls", "net/tls/quic_handshake.dovy"),
     StdFile("net.quic", "net/quic/quic.dovy"),
     StdFile("graphql", "graphql/graphql.dovy"),
     StdFile("grpc", "grpc/grpc.dovy"),
     StdFile("grpc", "grpc/proto.dovy"),
+    StdFile("proto", "proto/proto.dovy"),
+    StdFile("proto", "proto/schema.dovy"),
     StdFile("security", "security/apikeys.dovy"),
     StdFile("security", "security/carried.dovy"),
     StdFile("security", "security/defences.dovy"),
@@ -276,7 +295,9 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("security.settings", "security/settings/settings.dovy"),
     StdFile("sql", "sql/sql.dovy"),
     StdFile("sql", "sql/memory.dovy"),
+    StdFile("sql", "sql/datasource.dovy"),
     StdFile("toml", "toml/toml.dovy"),
+    StdFile("toml.compat.tomllib", "toml/compat/tomllib.dovy"),
     StdFile("validation", "validation/rules.dovy"),
     StdFile("validation", "validation/translations.dovy"),
     StdFile("validation", "validation/validation.dovy"),
@@ -382,20 +403,9 @@ internal fun stdPackageOf(path: String): String? {
     return if best == "" then null else best
 }
 
-// Add to `unit` the standard library's packages its files import, and
-// those they import (`stdlib::add`).
-internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
-    // A single file has no projects yet: it becomes the first, when it
-    // imports from the standard library.
-    let single = unit.scopes.count == 0
-    if single {
-        unit.scopes.add(Scope("", ""))
-        var scopes: List<Int> = []
-        for _ in unit.files {
-            scopes.add(0)
-        }
-        unit.fileScope = scopes
-    }
+// The modules of the standard library each project of `unit` hides from
+// itself.
+fun hiddenModules(unit: BuildUnit): List<Map<String, Bool>> {
     // A package of a project's own, or a dependency of a module's name,
     // hides that module from that project only.
     var hidden: List<Map<String, Bool>> = []
@@ -424,6 +434,121 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
         hidden.add(out)
         s += 1
     }
+    return hidden
+}
+
+// What `text`, of a project that chooses `choices` and hides the modules
+// `hides`, imports: as `importedPaths`, with a Python module that a
+// library of Dovy's own replaces as that library's facade, and `python`
+// only when something still needs it (15.10, `imported_native`).
+fun nativePaths(text: String, choices: List<String>, hides: Map<String, Bool>, std: String, unit: BuildUnit, scope: Scope): Result<List<String>, String> {
+    let paths = importedPaths(text)
+    let modules = pyModulesOf(text)
+    if modules.count == 0 {
+        return Ok(paths)
+    }
+    // `import python` itself stays; the modules are looked at one by one.
+    var out: List<String> = if importsPython(text) then paths else paths.filter { it != "python" }
+    for m in modules {
+        let n = nativeModule(m.0, choices)
+        if n == null or nativeKept(choices, n) or (not n.provided and hides.containsKey(n.library)) {
+            out.add("python")
+            let typed = typedModule(m.0, choices)
+            if typed != null and not hides.containsKey("python") {
+                out.add(typed)
+            }
+            continue
+        }
+        out.add(n.facade)
+        if not nativeOnly(choices, n) and nativeGaps(text, m.1, facadeNames(n, std, unit.files, scope.deps)?).count > 0 {
+            out.add("python")
+        }
+    }
+    return Ok(out)
+}
+
+// Whether `text` imports the package `python` by its name.
+fun importsPython(text: String): Bool {
+    for raw in text.split("\n") {
+        var l = raw.trimStart()
+        if l.startsWith("pub ") {
+            l = l.__slice(4, l.byteCount).trimStart()
+        }
+        if l.startsWith("import ") {
+            let rest = l.__slice(7, l.byteCount).trimStart()
+            var end = 0
+            while end < rest.byteCount and (isNameByte(rest.__byte(end)) or rest.__byte(end) == 95) {
+                end += 1
+            }
+            if rest.__slice(0, end) == "python" {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// The names of `n`'s facade. `files` and `deps` are the project's: a
+// dependency may have the facade.
+internal fun facadeNames(n: Native, std: String, files: List<SourceFile>, deps: List<(String, String)>): Result<List<String>, String> {
+    var out: List<String> = []
+    if n.provided {
+        let key = n.facade.split(".")[0]
+        for d in deps {
+            if d.0 == key {
+                let package = d.1 + n.facade.__slice(key.byteCount, n.facade.byteCount)
+                for f in files {
+                    if f.package == package {
+                        out.addAll(nativeDeclared(f.text))
+                    }
+                }
+            }
+        }
+        return Ok(out)
+    }
+    for file in STD_FILES {
+        if file.package == n.facade {
+            let at = joinPath(std, file.path)
+            match fs.readText(at) {
+                Ok(t) -> out.addAll(nativeDeclared(t))
+                Err(e) -> return Err("cannot read the standard library's $at: ${e.message}")
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// Whether nothing in `unit` needs Python: its files import no module of
+// it, or only names that Dovy's own libraries have (15.10).
+internal fun withoutPython(unit: BuildUnit, std: String): Result<Bool, String> {
+    let hidden = hiddenModules(unit)
+    var f = 0
+    while f < unit.files.count {
+        let s = unit.fileScope[f]
+        let paths = nativePaths(unit.files[f].text, unit.scopes[s].native, hidden[s], std, unit, unit.scopes[s])?
+        if paths.contains("python") {
+            return Ok(false)
+        }
+        f += 1
+    }
+    return Ok(true)
+}
+
+// Add to `unit` the standard library's packages its files import, and
+// those they import (`stdlib::add`).
+internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
+    // A single file has no projects yet: it becomes the first, when it
+    // imports from the standard library.
+    let single = unit.scopes.count == 0
+    if single {
+        unit.scopes.add(Scope("", ""))
+        var scopes: List<Int> = []
+        for _ in unit.files {
+            scopes.add(0)
+        }
+        unit.fileScope = scopes
+    }
+    let hidden = hiddenModules(unit)
     let all = stdModules()
     var queue: List<String> = []
     var f = 0
@@ -433,7 +558,7 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
         if constrains(text) {
             queue.add("validation")
         }
-        for p in importedPaths(text) {
+        for p in nativePaths(text, unit.scopes[unit.fileScope[f]].native, hides, std, unit, unit.scopes[unit.fileScope[f]])? {
             let first = firstPart(p)
             if all.containsKey(first) and not hides.containsKey(first) {
                 let package = stdPackageOf(p)
@@ -495,7 +620,7 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
     for m in modules {
         deps.add((m, "std.$m"))
     }
-    s = 0
+    var s = 0
     for scope in unit.scopes {
         for d in deps {
             if not hidden[s].containsKey(d.0) {

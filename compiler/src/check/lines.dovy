@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The method tables of the classes in a line (chapter 5.6), as `tables` of
+// crates/dovy_hir/src/inherit.rs makes them: what each entry of a class
+// with a superclass or subclasses holds.
+
+import hir.{AdtKind, Collected, FuncKind, MEMBER_METHOD, MEMBER_GETTER}
+
+// An entry of a class's table: a member by its name, or the table of a
+// trait the class implements.
+internal value LineSlot(internal isTrait: Bool, internal name: String, internal tr: Int)
+
+// What an entry holds: a function, or the trait whose table it is.
+pub value LineEntry(pub isTrait: Bool, pub id: Int)
+
+pub class LineTables(cx: Collected) {
+    var slotsOf: Map<Int, List<LineSlot>> = [:]
+    var tables: Map<Int, List<LineEntry>> = [:]
+
+    pub fun parentOf(id: Int): Int {
+        let p = cx.program.adts[id].parent ?? return -1
+        return cx.program.types.adtOf(p)
+    }
+
+    pub fun inLine(id: Int): Bool = cx.program.adts[id].kind == AdtKind.Class and (cx.program.adts[id].open or cx.program.adts[id].parent != null)
+
+    // The method or getter `name` of the class, or -1.
+    fun lineMember(id: Int, name: String): Int {
+        let m = cx.member(id, name) ?? return -1
+        return if m.kind == MEMBER_METHOD or m.kind == MEMBER_GETTER then m.id else -1
+    }
+
+    // The entries of the class's table, the superclass's first.
+    fun slots(id: Int): List<LineSlot> {
+        let known = slotsOf[id]
+        if known != null {
+            return known
+        }
+        let hir = cx.program
+        var own: List<LineSlot> = []
+        let parent = parentOf(id)
+        if parent >= 0 and inLine(parent) {
+            own = slots(parent)
+        }
+        for n in cx.memberNames(id).sorted() {
+            let f = lineMember(id, n)
+            if f < 0 {
+                continue
+            }
+            // Whether a subclass may replace it.
+            let replaceable = hir.virtuals.containsKey(f) or (hir.adts[id].open and hir.funcs[f].kind == FuncKind.Member)
+            if replaceable and not own.any({ s -> not s.isTrait and s.name == n }) {
+                own.add(LineSlot(false, n, -1))
+            }
+        }
+        for imp in hir.adts[id].impls {
+            if not own.any({ s -> s.isTrait and s.tr == imp.traitRef.id }) {
+                own.add(LineSlot(true, "", imp.traitRef.id))
+            }
+        }
+        slotsOf[id] = own
+        return own
+    }
+
+    // The table of the class: per entry, its own function or the
+    // superclass's.
+    pub fun table(id: Int): List<LineEntry> {
+        let known = tables[id]
+        if known != null {
+            return known
+        }
+        if not inLine(id) {
+            return []
+        }
+        let parent = parentOf(id)
+        var theirs: List<LineEntry> = []
+        if parent >= 0 {
+            theirs = table(parent)
+        }
+        var entries: List<LineEntry> = []
+        var i = 0
+        for s in slots(id) {
+            if s.isTrait {
+                entries.add(LineEntry(true, s.tr))
+            } else {
+                let f = lineMember(id, s.name)
+                if f >= 0 {
+                    entries.add(LineEntry(false, f))
+                } else if i < theirs.count {
+                    entries.add(theirs[i])
+                } else {
+                    entries.add(LineEntry(true, -1))
+                }
+            }
+            i += 1
+        }
+        tables[id] = entries
+        return entries
+    }
+}

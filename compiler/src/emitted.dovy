@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The files annotations emit with `emitResource(path, text)` (chapter
+// 13.9), as crates/dovy_cli/src/emitted.rs writes them:
+// `<output>.resources/<package>/<path>`, beside what the build made. The
+// list of them, in the same directory, tells the next build which files
+// are the compiler's own: only those are removed when they are emitted no
+// more.
+
+import fs
+import hir.{Resource}
+
+const LIST: String = ".dovy-emitted"
+
+// The paths in the list of `dir`: none when there is no list. A line that
+// leaves the directory is not one the compiler wrote.
+fun emittedBefore(dir: String): List<String> {
+    let text = fs.readText(fs.join(dir, LIST)).ok() ?? ""
+    return text.split("\n").filter { l -> l.split("/").all { p -> p != "" and p != "." and p != ".." } }
+}
+
+// Whether every file emitted for `output` is still there: with the output,
+// what an unchanged build has nothing to do for.
+internal fun emittedKept(request: BuildRequest, output: String): Bool {
+    let dir = "$output.resources"
+    var files: List<String> = []
+    for p in emittedBefore(dir) {
+        let file = fs.join(dir, p)
+        if not fs.exists(file) {
+            return false
+        }
+        files.add(file)
+    }
+    request.emitted = files
+    return true
+}
+
+// Write what the program just checked emitted, for `output`.
+internal fun writeEmitted(request: BuildRequest, output: String, resources: List<Resource>): Result<Unit, String> {
+    let dir = "$output.resources"
+    var paths: List<String> = []
+    for r in resources {
+        paths.add(if r.pkg == "" then r.path else "${r.pkg}/${r.path}")
+    }
+    for old in emittedBefore(dir) {
+        if not paths.contains(old) {
+            let _ = fs.remove(fs.join(dir, old))
+        }
+    }
+    request.emitted = []
+    let list = fs.join(dir, LIST)
+    if paths.isEmpty {
+        if fs.exists(list) {
+            let _ = fs.remove(list)
+        }
+        return Ok(Unit)
+    }
+    for (i, r) in resources.indexed() {
+        let file = fs.join(dir, paths[i])
+        match fs.createDir(parentOf(file), parents = true) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write the emitted file $file: ${e.message}")
+        }
+        match fs.writeText(file, r.text) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write the emitted file $file: ${e.message}")
+        }
+        request.emitted.add(file)
+    }
+    match fs.writeText(list, paths.join("\n") + "\n") {
+        Ok(_)  -> return Ok(Unit)
+        Err(e) -> return Err("cannot write $list: ${e.message}")
+    }
+}

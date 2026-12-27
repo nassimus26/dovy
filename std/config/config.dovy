@@ -75,6 +75,22 @@ pub fun load<T>(sources: Sources = Sources()): Result<T, ConfigError> {
     return build<T>(g)
 }
 
+// Whether the setting `key` (`search.enabled`) is `true` in the sources:
+// what `@Component(whenConfig = "search.enabled")` asks as the program is
+// wired (24.3, Injection). A setting no source gives is `false`.
+pub fun enabled(key: String, sources: Sources = Sources()): Result<Bool, ConfigError> {
+    let path = key.split(".").filter { it != "" }.map { camel(it) }
+    let g = gatherKeys(sources, [Key(path, "Bool", false, false, [])], sources.prefix, null)
+    if g.problems.count > 0 {
+        return Err(ConfigError(g.problems))
+    }
+    return match at(g.tree, path, 0) {
+        JsonValue.Bool(b) -> Ok(b)
+        null -> Ok(false)
+        else -> Err(ConfigError([g.located(key, "expected `true` or `false`")]))
+    }
+}
+
 // The profiles `load` reads, in order, after groups and includes.
 pub fun profiles(sources: Sources = Sources()): List<String> {
     let g = Gathered(JsonValue.Object([]), [])
@@ -116,11 +132,13 @@ pub fun explain<T>(sources: Sources = Sources()): Result<String, ConfigError> {
 
 // A configuration read again on demand: `current` is the last one that
 // loaded and validated. A field marked `@Fixed` keeps its start-up value.
-// Reading happens outside any lock; only storing the result takes one.
-pub class Live<T>(
-    let state: LiveState<T>,
-    let reader: shared (T) -> Result<(T, Bool, List<String>), ConfigError>,
-    let stamper: shared () -> String,
+// Reading happens outside any lock; only storing the result takes one. It
+// is a value over that shared state, so every fiber may have it: a route's
+// handler reads `live.current`.
+pub value Live<T>(
+    @Hidden internal state: LiveState<T>,
+    @Hidden internal reader: shared (T) -> Result<(T, Bool, List<String>), ConfigError>,
+    @Hidden internal stamper: shared () -> String,
 ) {
     // The settings a reload changed that need a restart, by key.
     pub get needsRestart: List<String> = state.restartKeys()
@@ -473,7 +491,15 @@ fun norm(key: String): String = key.replace("-", "").replace("_", "").lower()
 fun gather<T>(sources: Sources): Gathered {
     let ks = Keys([])
     keys<T>(rootOf<T>(), ks)
-    let g = Gathered(JsonValue.Object([]), ks.items)
+    return gatherKeys(sources, ks.items, prefixOf<T>(sources.prefix), rootOf<T>())
+}
+
+// Every source read for the settings `keys`, whose environment variables
+// start with `prefix`. An option that names no setting is a problem when
+// it is under `root` (every option, for no root): another configuration
+// type of the program reads the others. With no `root` at all, none is.
+fun gatherKeys(sources: Sources, keys: List<Key>, prefix: String, root: List<String>?): Gathered {
+    let g = Gathered(JsonValue.Object([]), keys)
     // The files: the base one, which may name profile groups, then each
     // profile's, then the extra ones.
     var seen: List<String> = []
@@ -522,7 +548,6 @@ fun gather<T>(sources: Sources): Gathered {
     if secrets == "" {
         secrets = envVar(sources, "DOVY_CONFIG_SECRETS") ?? ""
     }
-    let prefix = prefixOf<T>(sources.prefix)
     for key in g.keys {
         let name = "${prefix}_${key.path.map { json.rename(it, NamingStyle.ScreamingSnake).replace("-", "_") }.join("_")}"
         var text: String? = null
@@ -592,7 +617,21 @@ fun gather<T>(sources: Sources): Gathered {
         }
         let found = g.keyAt(g.canonical(option.split("."), "--$option"))
         if found == null {
-            g.problems.add("--$option: no setting has this name")
+            let parts = option.split(".")
+            var own = root != null
+            if root != null {
+                var k = 0
+                while k < root.count {
+                    own = own and k < parts.count and norm(parts[k]) == norm(root[k])
+                    k += 1
+                }
+            }
+            if own {
+                g.problems.add("--$option: no setting has this name")
+            } else if text == null and i < args.count and not args[i].startsWith("--") {
+                // Its value, which is not an option of this type either.
+                i += 1
+            }
             continue
         }
         if text == null {
@@ -990,6 +1029,18 @@ fun coerce(g: Gathered) {
                     Err(reason) -> g.problems.add("${key.path.join(".")}: $reason (from ${g.originOf(key.path.join("."))})")
                 }
             }
+            // A bare number in a file, where the setting is read from its
+            // text: `max-body = 4096` (bytes), `idle = 250` (milliseconds).
+            JsonValue.Integer(n) -> {
+                if key.kind == "Text" or key.kind == "Duration" {
+                    match convert(key.kind, "$n") {
+                        Ok(x) -> {
+                            g.tree = set(g.tree, key.path, 0, x)
+                        }
+                        Err(_) -> {}
+                    }
+                }
+            }
             else -> {}
         }
     }
@@ -1101,7 +1152,7 @@ fun unitNanos(number: String, unit: String): Int? {
 // The text of an environment variable or an option as a value of the
 // kind its setting has.
 fun convert(kind: String, text: String): Result<JsonValue, String> {
-    if kind == "String" or kind == "Enum" {
+    if kind == "String" or kind == "Enum" or kind == "Text" {
         return Ok(JsonValue.Str(text))
     }
     if kind == "Int" {
@@ -1158,7 +1209,9 @@ fun key<V>(path: List<String>, hidden: Bool, fixed: Bool, renamed: List<String>,
     } else if V.name == "Duration" {
         out.items.add(Key(path, "Duration", hidden, fixed, renamed))
     } else if V.asText {
-        out.items.add(Key(path, "String", hidden, fixed, renamed))
+        // A type written as its text (`@EncodedAs(String)`): a date, a
+        // byte size, a URL, one of the program's own.
+        out.items.add(Key(path, "Text", hidden, fixed, renamed))
     } else if V.kind == Value and V.fields.count == 1 {
         comptime for f in V.fields {
             key<f.type>(path, hidden, fixed, renamed, out)

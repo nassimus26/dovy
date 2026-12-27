@@ -59,6 +59,8 @@ pub struct Unit {
     pub release_deps: bool,
     /// `[target.NAME] runner` of the manifest (19.12).
     pub runners: Vec<(String, Vec<String>)>,
+    /// `[target.NAME]` of the microcontroller built for (23.8).
+    pub board: dovy_pkg::manifest::Board,
     /// `[profile.release] size-budget`, in bytes.
     pub size_budget: Option<u64>,
     /// `[build] embed-sbom`: the bill of materials inside the executable.
@@ -554,6 +556,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             library: false,
             release_deps: false,
             runners: Vec::new(),
+            board: Default::default(),
             size_budget: None,
             embed_sbom: false,
             migrations: Vec::new(),
@@ -578,9 +581,12 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let root = find_root(&path)?;
     let graph = graph(&root, deps)?;
     dovy_hir::inject::set_default_profile(graph.packages[0].manifest.inject_profile.clone());
+    dovy_hir::switches::set_switches(crate::config::switches(&root)?);
     let (asked, no_default) = dovy_hir::facts::asked();
     let Taken { whole, graph, features, off } = taken(graph, &asked, no_default)?;
     dovy_hir::facts::set_features(features[0].clone());
+    let board = crate::board::of(&graph, triple)?;
+    dovy_hir::facts::set_runtime(graph.packages[0].manifest.runtime.clone(), !deps.dev);
     let name = package_name(&graph.packages[0].manifest.name);
 
     let src = root.join("src");
@@ -639,8 +645,11 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             features: features[i].clone(),
             known_features: Some(dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
+            modules: p.manifest.modules.clone(),
+            native: crate::python::native_choices(&graph, i),
         });
     }
+    module_names(&graph.packages[0].manifest.modules, &files, &file_scope)?;
     let out_dir = match cross_dir(triple) {
         Some(t) => root.join("target").join(t).join("dev"),
         None => root.join("target").join("dev"),
@@ -651,8 +660,17 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     // choice of features.
     let c_libs = c_libraries_locked(&Pins::Project(&root), &graph, &left_out(&whole, &graph), triple, deps)?;
     let migrations = migrations(&root)?;
-    let python = crate::python::environment(&root, &whole, triple, deps)?;
-    let python_home = crate::python::pinned(&root, &whole, deps, crate::targets::name_of(triple))?;
+    // Dovy's own libraries may serve every Python package of the program:
+    // nothing of Python's is installed then (15.10).
+    let served = crate::python::replaced(&whole)? && crate::stdlib::without_python(&files, &file_scope, &scopes);
+    let (python, python_home) = if served {
+        (None, None)
+    } else {
+        (
+            crate::python::environment(&root, &whole, triple, deps)?,
+            crate::python::pinned(&root, &whole, deps, crate::targets::name_of(triple))?,
+        )
+    };
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,
@@ -665,6 +683,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         library,
         release_deps: graph.packages[0].manifest.release_deps,
         runners: graph.packages[0].manifest.runners.clone(),
+        board,
         size_budget: graph.packages[0].manifest.size_budget,
         embed_sbom: graph.packages[0].manifest.embed_sbom,
         migrations,
@@ -727,7 +746,16 @@ struct Taken {
 fn taken(whole: dovy_pkg::resolve::Graph, asked: &[String], no_default: bool) -> Result<Taken, String> {
     let built = dovy_pkg::features::of_graph(&whole, asked, no_default)?;
     let (graph, kept) = dovy_pkg::features::pruned(&whole, &built);
-    let features = kept.iter().map(|p| built.features[*p].clone()).collect();
+    // The experimental features a package may use travel with its own, under
+    // a name none of those has.
+    let features = kept
+        .iter()
+        .map(|p| {
+            let used = &whole.packages[*p].manifest.experimental;
+            let used = used.iter().map(|f| format!("{}{f}", dovy_hir::EXPERIMENTAL));
+            built.features[*p].iter().cloned().chain(used).collect()
+        })
+        .collect();
     let off = kept.iter().map(|p| built.off[*p].clone()).collect();
     Ok(Taken { whole, graph, features, off })
 }
@@ -788,6 +816,8 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             // The file itself has the features the command line names.
             known_features: (i > 0).then(|| dovy_pkg::features::declared(&p.manifest)),
             off: off[i].clone(),
+            modules: p.manifest.modules.clone(),
+            native: crate::python::native_choices(&graph, i),
         });
     }
     unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &graph, &left_out(&whole, &graph), triple, &opts)?;
@@ -808,6 +838,24 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             }
         })
         .collect();
+    Ok(())
+}
+
+/// Each name in `[modules]` (chapter 12.3) is a package of the project, so
+/// that a misspelt one is not a rule that never holds.
+fn module_names(modules: &[(String, Vec<String>)], files: &[File], file_scope: &[usize]) -> Result<(), String> {
+    let known = |name: &str| {
+        files.iter().zip(file_scope).any(|(f, s)| {
+            *s == 0 && (f.package == name || f.package.strip_prefix(name).is_some_and(|r| r.starts_with('.')))
+        })
+    };
+    for (module, list) in modules {
+        for name in std::iter::once(module).chain(list) {
+            if name.is_empty() || !known(name) {
+                return Err(format!("[modules] names `{name}`, and the project has no such package under src/"));
+            }
+        }
+    }
     Ok(())
 }
 

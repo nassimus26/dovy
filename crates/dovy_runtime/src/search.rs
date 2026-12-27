@@ -25,11 +25,7 @@ pub fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         while i + k + 16 <= n {
             // SAFETY: sixteen bytes from `i` and from `i + k` are within `hay`.
             let mut mask = unsafe {
-                if k == 0 {
-                    vector::equal(p.add(i), first)
-                } else {
-                    vector::both(p.add(i), p.add(i + k), first, last)
-                }
+                if k == 0 { vector::equal(p.add(i), first) } else { vector::both(p.add(i), p.add(i + k), first, last) }
             };
             while mask != 0 {
                 let j = (mask.trailing_zeros() / vector::STRIDE) as usize;

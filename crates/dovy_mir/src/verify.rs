@@ -1888,6 +1888,7 @@ impl<'a> Prover<'a> {
             R::WeakRelease => self.release(st, vals[0], true, pos)?,
             R::Concat
             | R::ConcatGrow
+            | R::ConcatGrow4
             | R::Concat3
             | R::Concat4
             | R::FmtI64
@@ -2882,7 +2883,7 @@ mod tests {
             let standard = |line: &str| {
                 let Some(rest) = line.strip_prefix("import ") else { return false };
                 let first: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                first == "c" || first == "cpp" || packages.contains(&first)
+                ["c", "cpp", "py"].contains(&first.as_str()) || packages.contains(&first)
             };
             // Constraints bring in `validation` with no import (24.1).
             let constrains = src.split('@').skip(1).any(|t| {

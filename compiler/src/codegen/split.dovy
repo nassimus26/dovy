@@ -108,7 +108,7 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         k = b.index
         let firstObject = readObject(readBytes(fs.join(b.dir, "first.o"))?)?
         let info = readDebugInfo(program, firstObject)?
-        let table = traceTable(program, info, darwin, coff, tableSymbol(k), if k == 0 then tables else null)
+        let table = traceTable(program, info, darwin, coff, tableSymbol(k), if k == 0 then tables else null, builtAs(BUILT_LLVM, true))
         let obj = fs.join(b.dir, "module.o")
         // The table in an object of its own, joined to the code's: the
         // code is compiled once, not again with the table.

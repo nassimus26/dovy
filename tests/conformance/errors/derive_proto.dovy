@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Derive(Proto)` on a type that Protocol Buffers cannot write is an
+// error at the type, and so is a number given to two fields (chapter
+// 24.2).
+
+import encoding.binary.{Id}
+import proto
+import time.{Instant}
+
+trait Rule {
+    fun holds(): Bool
+}
+
+@Derive(Proto)
+class Check(name: String, rule: any Rule)
+
+@Derive(Proto)
+value Prices(byRate: Map<f64, Int>)
+
+@Derive(Proto)
+value Moments(byTime: Map<Instant, Int>)
+
+@Derive(Proto)
+value Point(at: (Int, Int))
+
+value Key(code: i32)
+
+// Each of these is written: a map by a value of one integer, a `u64`, a
+// class, and a function that is left out.
+@Derive(Proto)
+class Fine(byKey: Map<Key, String>, total: u64, next: Fine?, @Skip(Format.Proto) after: () -> Unit = { })
+
+@Derive(Proto)
+value Twice(@Id(1) name: String, @Id(2) city: String, @Id(1) country: String)
+
+value Zero(@Id(0) name: String)
+
+// Its schema goes to other programs, and its numbers are not fixed: a
+// warning.
+@Derive(Proto)
+value Loose(name: String, city: String)
+
+@Derive(Proto)
+value Mixed(@Id(1) name: String, city: String)
+
+fun main() {
+    print(proto.schemaOf<Loose>())
+    print(proto.encode(Mixed("a", "b")).hex())
+}

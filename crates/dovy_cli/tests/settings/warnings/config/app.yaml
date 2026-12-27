@@ -12,6 +12,12 @@ mail:
   legacy_key: k
   older: 2
   region: eu
+store:
+  max-body: 10MiB
+  cache: 512KB
+  since: "2026-12-09"
+  opened: 2026-12-09T10:15:30Z
+  home: http://localhost:8080
 hosts:
   - a
   - a

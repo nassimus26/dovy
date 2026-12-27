@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Links in responses (chapter 24.5): what a client can do next is in the
+// response, so it follows links instead of building addresses.
+//
+//     let order = hypermedia.resource(order, [
+//         Link("self", "/orders/${order.id}"),
+//         Link("cancel", "/orders/${order.id}/cancel", title = "Cancel it"),
+//     ])
+//
+//     {"id": 7, "total": 30, "_links": {"self": {"href": "/orders/7"}, ...}}
+//
+// The form is HAL (`application/hal+json`). `linkHeader` writes the same
+// links as a `Link` header, for a response whose body stays as it is.
+
+import http.{Response, Headers}
+import json
+import json.{JsonMember, JsonValue}
+
+// A link: `rel` says what it is to the resource (`self`, `next`, a name of
+// your own), `href` where it leads. A `templated` one has parts to fill in,
+// as `/orders{?page}`.
+pub value Link(pub rel: String, pub href: String, pub title: String = "", pub templated: Bool = false)
+
+// `value` as JSON with its links in `_links`; several of one `rel` make a
+// list. `value` must encode as a JSON object: a value of one field does not,
+// it is written as that field.
+pub fun resource<T>(value: T, links: List<Link>): Response = answer(linked(json.toJson(value), links))
+
+// A list of resources under `name`, each with the links `each` gives it, and
+// the links of the list itself.
+pub fun collection<T>(name: String, items: List<T>, links: List<Link>, each: (T) -> List<Link> = { _ -> [] }): Response {
+    var out: List<JsonValue> = []
+    for x in items {
+        out.add(linked(json.toJson(x), each(x)))
+    }
+    let body = JsonValue.Object([
+        JsonMember("count", JsonValue.Integer(items.count)),
+        JsonMember("_embedded", JsonValue.Object([JsonMember(name, JsonValue.Array(out))])),
+    ])
+    return answer(linked(body, links))
+}
+
+// The links of page `page`, from 0, of `size` items out of `total`: `self`,
+// `first`, `prev`, `next` and `last`, those that exist. `path` may have a
+// query of its own.
+pub fun pageLinks(path: String, page: Int, size: Int, total: Int): List<Link> {
+    require(size > 0, "a page has at least one item")
+    let join = if path.contains("?") { "&" } else { "?" }
+    let last = if total <= 0 { 0 } else { (total - 1) / size }
+    fun at(rel: String, n: Int): Link = Link(rel, "$path${join}page=$n&size=$size")
+    var out = [at("self", page), at("first", 0)]
+    if page > 0 {
+        out.add(at("prev", if page - 1 > last { last } else { page - 1 }))
+    }
+    if page < last {
+        out.add(at("next", page + 1))
+    }
+    out.add(at("last", last))
+    return out
+}
+
+// The links as the value of a `Link` header (RFC 8288). Templated ones have
+// no place there and are left out.
+pub fun linkHeader(links: List<Link>): String {
+    var out: List<String> = []
+    for l in links {
+        if l.templated {
+            continue
+        }
+        let title = if l.title == "" { "" } else { "; title=\"${quoted(l.title)}\"" }
+        out.add("<${l.href.replace(">", "%3E")}>; rel=\"${quoted(l.rel)}\"$title")
+    }
+    return out.join(", ")
+}
+
+fun quoted(text: String): String = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", " ").replace("\n", " ")
+
+fun answer(body: JsonValue): Response =
+    Response(200, Headers().with("Content-Type", "application/hal+json"), json.encode(body).bytes())
+
+fun linked(body: JsonValue, links: List<Link>): JsonValue {
+    if links.isEmpty {
+        return body
+    }
+    var members = match body {
+        JsonValue.Object(members) -> members
+        _ -> fail("a resource with links is a JSON object, not ${json.encode(body)}")
+    }
+    var rels: List<String> = []
+    for l in links {
+        if not rels.contains(l.rel) {
+            rels.add(l.rel)
+        }
+    }
+    var out: List<JsonMember> = []
+    for rel in rels {
+        let same = links.filter({ it.rel == rel }).map({ one(it) })
+        out.add(JsonMember(rel, if same.count == 1 { same[0] } else { JsonValue.Array(same) }))
+    }
+    members.add(JsonMember("_links", JsonValue.Object(out)))
+    return JsonValue.Object(members)
+}
+
+fun one(l: Link): JsonValue {
+    var out = [JsonMember("href", JsonValue.Str(l.href))]
+    if l.title != "" {
+        out.add(JsonMember("title", JsonValue.Str(l.title)))
+    }
+    if l.templated {
+        out.add(JsonMember("templated", JsonValue.Bool(true)))
+    }
+    return JsonValue.Object(out)
+}

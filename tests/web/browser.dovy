@@ -4,60 +4,63 @@
 // The package `browser` in Node, whose globals stand for a page's
 // (`browser.mjs`).
 
-import browser.{window, fetch, jsArray, jsFunction, jsModule, jsObject, JsKind}
+import browser.{window, fetch, jsArray, jsFunction, jsModule, jsObject, Js, JsError, JsKind}
+
+fun done(r: Result<Js, JsError>): Js = r.orFail("JavaScript threw")
 
 fun main() {
     let math = window().get("Math")
-    print(math.call("max", [3, 7.5, 2]).unwrap().number())
+    print(done(math.call("max", [3, 7.5, 2])).number())
     print("é𝄞".js().get("length").number())
-    print(window().get("nothing").kind == JsKind.Undefined, window().get("JSON").kind == JsKind.Object)
+    print("${window().get("nothing").kind == JsKind.Undefined} ${window().get("JSON").kind == JsKind.Object}")
 
     let o = jsObject(["name": "Zoé", "age": 7, "ok": true])
     o.set("tags", jsArray(["a", 1, false]))
-    print(window().get("JSON").call("stringify", [o]).unwrap().text())
-    print(o.get("tags").at(1).same(1.js()), o.get("ok").bool())
+    print(done(window().get("JSON").call("stringify", [o])).text())
+    print("${o.get("tags").at(1).number() == 1.0} ${o.get("ok").bool()} ${math.same(window().get("Math"))}")
 
     // What is thrown is an error.
     match window().get("JSON").call("parse", ["{"]) {
         Ok(_)  -> print("parsed")
-        Err(e) -> print(e.text.startsWith("SyntaxError"), e.value.get("name").text())
+        Err(e) -> print("${e.text.startsWith("SyntaxError")} ${e.value.get("name").text()}")
     }
 
     // Bytes both ways.
     let view = Bytes.of([1, 2, 255]).js()
-    print(view.get("byteLength").number(), view.bytes().toList())
+    print("${view.get("byteLength").number()} ${view.bytes().toList()}")
 
     // A promise, while another task runs; one that is rejected.
     let later = window().get("later")
     let t = async {
         print("meanwhile")
     }
-    print(later.invoke([20, "done"]).unwrap().settled().unwrap().text())
+    print(done(done(later.invoke([20, "done"])).settled()).text())
     await t
-    print(later.invoke([1]).unwrap().settled().err()?.text ?? "")
+    print(done(later.invoke([1])).settled().err()?.text ?? "")
 
     // JavaScript calls a function that waits.
     let twice = jsFunction { args ->
         sleep(2ms)
         (args.at(0).number() * 2).js()
     }
-    print(window().get("callIt").invoke([twice, 21]).unwrap().settled().unwrap().number())
+    print(done(done(window().get("callIt").invoke([twice, 21])).settled()).number())
 
     // Events.
-    let target = window().get("EventTarget").construct().unwrap()
+    let target = done(window().get("EventTarget").construct())
     let seen = Channel<String>(capacity = 1)
     let listener = target.on("ping") { e -> seen.send(e.get("type").text()) }
-    _ = target.call("dispatchEvent", [window().get("Event").construct(["ping"]).unwrap()])
+    _ = target.call("dispatchEvent", [done(window().get("Event").construct(["ping"]))])
     print(seen.receive() ?? "")
     _ = target.call("removeEventListener", ["ping", listener])
 
     // The network.
     let base = window().get("base").text()
-    let r = fetch("$base/hello", method = "POST", headers = ["X-Name": "dovy"], body = "ping").unwrap()
-    print(r.status, r.isOk, r.header("content-type") ?? "", r.header("x-none") == null)
-    print(r.text().unwrap())
-    print(fetch("$base/none").unwrap().status)
+    let r = fetch("$base/hello", method = "POST", headers = ["X-Name": "dovy"], body = "ping").orFail("no answer")
+    print("${r.status} ${r.isOk} ${r.header("content-type") ?? ""} ${r.header("x-none") == null}")
+    print(r.text().orFail("no text"))
+    let none = fetch("$base/none").orFail("no answer")
+    print(none.status)
 
-    let path = jsModule("node:path").unwrap()
-    print(path.call("basename", ["/a/b.txt"]).unwrap().text())
+    let path = done(jsModule("node:path"))
+    print(done(path.call("basename", ["/a/b.txt"])).text())
 }

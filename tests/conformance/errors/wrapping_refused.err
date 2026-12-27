@@ -1,0 +1,41 @@
+error: `add` changes `calls`, which is not a `var`
+  --> wrapping_refused.dovy:11:15
+   |
+11 |         calls.add(1)
+   |               ^^^
+error: a composed annotation that lists `@Repository` is not compiled yet
+  --> wrapping_refused.dovy:18:31
+   |
+18 | annotation Stored = [Counted, Repository]
+   |                               ^^^^^^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `@Counted` keeps a value for the function it wraps, and `same` is generic
+  --> wrapping_refused.dovy:20:1
+   |
+20 | @Counted
+   | ^^^^^^^^
+   |
+help: write the annotation on a function that calls it with the types it is used with
+error: `@Counted` does not compile for `Int`, `Int`
+  --> wrapping_refused.dovy:23:1
+   |
+23 | @Counted
+   | ^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `@Note` is not used on an `extend` block
+  --> wrapping_refused.dovy:26:1
+   |
+26 | @Note("an extension block")
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: an annotation that wraps functions is, for each `pub` one in it
+error: `untyped` is wrapped by an annotation, so its result type is written
+  --> wrapping_refused.dovy:31:1
+   |
+31 | @Counted
+   | ^^^^^^^^
+   |
+help: write it after the parameters: `fun untyped(...): Type = ...`
+error: could not compile `wrapping_refused`: 6 errors

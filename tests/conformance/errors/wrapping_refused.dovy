@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an annotation that wraps (chapter 13.6) cannot be written on: a
+// generic function when it keeps a value for each function, and what a
+// composed annotation cannot list.
+
+annotation Counted on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        lazy let calls: List<Int> = []
+        calls.add(1)
+        call.proceed()
+    }
+}
+
+annotation Note(text: String) on Type
+
+annotation Stored = [Counted, Repository]
+
+@Counted
+fun same<T>(x: T): T = x
+
+@Counted
+fun fine(x: Int): Int = x
+
+@Note("an extension block")
+extend Int {
+    pub fun next(): Int = self + 1
+}
+
+@Counted
+fun untyped(x: Int) = x
+
+fun main() {
+    print(same(1))
+    print(fine(1))
+    print(1.next())
+    print(untyped(1))
+}

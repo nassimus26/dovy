@@ -261,6 +261,7 @@ test result: ok. 1 passed, 0 failed, 4 filtered out
 | `dovy test --format teamcity` | Reports in the format IDE test trees read |
 | `dovy test --target linux-arm64` | Builds the tests for another target and runs them through qemu, wine or the `runner` of `[target.linux-arm64]` in `dovy.toml` |
 | `dovy test --no-run` | Builds the test runner and prints its path |
+| `dovy test --update-snapshots` | Writes the files `assertSnapshot` compares with, instead of comparing |
 | `dovy test --update-goldens` | Writes the golden images of user-interface tests instead of comparing with them |
 
 Annotations on a test change how it runs:
@@ -294,6 +295,29 @@ test result: ok. 12 passed, 0 failed; 0.03 s
 ```
 
 Code that does not compile yet is a run that failed, with its errors, and the next change runs again. Ctrl-C ends it.
+
+## Snapshots
+
+For a long output, such as a page, a report or generated code, compare with a file instead of writing the text in the test:
+
+```kotlin dovy preview
+test "the invoice page" {
+    assertSnapshot(render(invoice))
+}
+```
+
+The file is in `__snapshots__/`, beside the test. `dovy test --update-snapshots` writes it, you read it once and commit it. When the output changes, the test fails with the lines that differ:
+
+```text
+the value differs from the snapshot `src/__snapshots__/invoice_test.the_invoice_page.snap` (- stored, + now):
+    <h1>Invoice 42</h1>
+  - <p>Total: 10.00</p>
+  + <p>Total: 12.00</p>
+    <p>Thank you</p>
+`dovy test --update-snapshots` accepts it
+```
+
+`assertSnapshot(value, name = "invoice")` chooses the file's name. To test an annotation of yours, `assertExpands("@Builder value Point(x: Int)", snapshot = "point_builder")` compares the code it generates.
 
 ## Examples in documentation
 
@@ -374,11 +398,11 @@ softly {
 }
 ```
 
-- The checks offered depend on the value's type: numbers (`isBetween`, `isPositive`, `isCloseTo(x, within = 0.01)`), strings (`startsWith`, `contains`, `isBlank`, `isEqualToIgnoringCase`), lists (`hasSize`, `contains`, `containsExactly`, `containsExactlyInAnyOrder`, `containsOnly`, `isSorted`, `hasNoDuplicates`, `allSatisfy`, `extracting`, `filteredOn`, `first`, `element(i)`), maps (`containsKey`, `containsEntry`, `extractingValue`), nullable values (`isNull`, `isNotNull` giving the value's subject), `Result` (`isOk`, `isErr`) and blocks (`fails`, `failsWith`, `succeeds`).
-- `usingRecursiveComparison()` walks every nested object, value, list, set, map and nullable field and reports each differing field by its path (`customer.address.city`, `lines[0].price`). Options: `ignoringFields`, `ignoringFieldsOfTypes("Instant")`, `comparingOnlyFields`, `ignoringCollectionOrder()`, `withTolerance(x)` for floating-point numbers.
-- `softly { }` reports every failed check of its block at once; `.describedAs("the invoice of $id")` names the subject in messages.
+- The checks offered depend on the value's type: numbers (`isBetween`, `isPositive`, `isCloseTo(x, within = 0.01)`), strings (`startsWith`, `contains`, `isBlank`, `isEqualToIgnoringCase`), lists (`hasSize`, `contains`, `containsExactly`, `containsExactlyInAnyOrder`, `containsOnly`, `isSorted`, `hasNoDuplicates`, `allSatisfy`, `extracting`, `filteredOn`, `first`, `element(i)`), maps (`containsKey`, `containsEntry`, `extractingValue`), nullable values (`isNull`, `isNotNull` giving the value's subject), sets, times (`isBefore`, `isAfter`, `isCloseTo(t, within = 1s)`), `Result` (`isOk`, `isErr`) and blocks (`fails`, `failsAs<NotFound>()` giving the error's subject, `failsWith`, `succeeds`, `completesWithin(200ms)`).
+- Files, JSON and tensors have their checks in their packages, imported by name: `import fs.{exists, hasContent}`, `import json.{isEqualToJson}` (`assertThat(body).isEqualToJson(expected, ignoring = ["id", "lines[*].createdAt"], anyOrder = true)`) and `import tensor.{hasShape, isCloseTo}`.
+- `usingRecursiveComparison()` walks every nested object, value, list, set, map and nullable field and reports each differing field by its path (`customer.address.city`, `lines[0].price`). The two sides may be of different types, such as an entity and its DTO: fields are matched by name. Options: `ignoringFields`, `ignoringFieldsMatching(Regex(".*Cache"))`, `ignoringFieldsOfType<Instant>()`, `comparingOnlyFields`, `ignoringCollectionOrder()`, `strictTypeChecking()`, `withTolerance(x)` for floating-point numbers, `withTimeTolerance(1s)`, `withComparator({ a: Money, b: Money -> a.cents == b.cents })` for every value of a type and `withComparatorForFields(same, "email")` for some fields. A `@Hidden` field is compared, never printed. `assertThat(saved).isEqualToIgnoring(expected, "id", "createdAt")` is the short form.
+- `softly { }` reports every failed check of its block at once, and `@Softly` on a test does so for the whole test; a message starts with the expression you check, `[order.total] expected ...`, and `.describedAs("the invoice of $id")` puts a name of yours there. Your own checks can do the same with a parameter `@ArgumentText expression: String = ""`.
 - A project adds its own checks as extensions: `extend Subject<Invoice> { pub fun isPaid(): Subject<Invoice> { if not actual.paid { failWith("expected $actual to be paid") }; return self } }`.
-- Not yet: subjects for time, files, tensors and JSON, comparing two different types field by field, per-field comparators, `@Softly`, and `fails<E>()` by error type.
 
 ## Testing your own annotations
 

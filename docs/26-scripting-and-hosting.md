@@ -60,6 +60,7 @@ stopped: the script's calls nested deeper than its limit (100)
 | `ScriptHost(api, apis, allow, limits, root, engine)` | The engine with what scripts may use: the host's API (one `ScriptApi`, or several in `apis`), the packages and files in `allow`, the limits of each call, the folder file grants are relative to, and which interpreter runs them (`Engine.Auto` by default) |
 | `host.load(path)`, `host.compile(name, source)` | Parses and checks a script: `Ok(Script)`, or `Err(ScriptError)` listing every problem by file and line. Checked scripts are kept by source, so loading the same source again costs nothing |
 | `host.check(source)` | The problems alone, for an editor inside the application |
+| `host.complete(source, offset)` | What may be written at that byte of a script, for the same editor: the functions of your API after `crm.`, an enum's cases, the names in reach elsewhere. It works on a script that does not parse yet |
 | `host.eval(expression, vars)` | One expression with named inputs: formulas, filters, computed fields |
 | `script.call(name, args)`, `script.run()` | Calls a function of the script, or runs its top-level statements: `Ok(ScriptValue)` or `Err(ScriptFailure)` |
 | `host.watch(dir)`, `folder.refresh()` | Every `.dovy` file of a folder, reloaded when it changes; a new version that does not check leaves the old one in use |
@@ -358,7 +359,7 @@ runs_per_minute = 30       # for one visitor address (default 20)
 site_runs_per_minute = 600 # for the whole site (default 300)
 ```
 
-The code runs with nothing granted: no `page` API, no files, network or environment, no tasks, only the packages `math`, `text`, `json` and `time`, and nothing is kept between runs. The answer is JSON with `ok`, `output`, `error` and `ms`; past the limits of a minute it is `429`.
+The code runs with nothing granted: no `page` API, no files, network or environment, no tasks, only packages that compute (`math`, `text`, `json`, `time`, `collections`, `sync`, `validation`, `encoding`, `csv`, `toml`, `yaml`, `xml`, `uuid`), and nothing is kept between runs. A program with classes, traits, generics or members of values runs in the full engine, under the same limits: put `dovy-script-worker` (the engine alone, a quarter of the size of `dovy`) or the `dovy` command beside `dovy-serve` (on CGI hosting, in `cgi-bin/`, where the `.htaccess` of `--init-cgi` keeps it from being served). `dovy-serve --play file.dovy` runs one file as the playground would. The answer is JSON with `ok`, `output`, `error` and `ms`; past the limits of a minute it is `429`.
 
 ### Hosting it
 

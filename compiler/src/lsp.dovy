@@ -26,7 +26,7 @@ import fs.File
 import json
 import json.JsonValue
 import lower.checkUnitProgram
-import hir.{FuncKind, AdtKind}
+import hir.{FuncKind, AdtKind, wrappersOf}
 import types.Type
 import os
 import syntax.{Kind, parse, format, formatSnippet}
@@ -1176,6 +1176,12 @@ internal class Server(internal std: String, internal prelude: String) {
         }
         if o != null {
             let occ = o
+            if occ.target.kind == T_FUNC {
+                let wraps = wrappersOf(a.program, occ.target.a)
+                if wraps.count > 0 {
+                    value = "$value\n\nWrapped by, outermost first:\n\n${wraps.map { w -> "- `$w`" }.join("\n")}"
+                }
+            }
             if occ.target.kind == T_FIELD {
                 let d = a.defOf(occ.target)
                 if d != null {

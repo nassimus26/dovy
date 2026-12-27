@@ -306,6 +306,55 @@ fn package_cycles_work_and_unused_imports_warn() {
     assert!(stderr(&run).contains("warning: nothing from `math` is used"), "{}", stderr(&run));
 }
 
+/// `@Experimental` (chapter 26.5): refused outside the project that
+/// declares it, until the package or what uses it says so.
+#[test]
+fn experimental_apis_ask_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"lib\" }\n";
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", manifest),
+            (
+                "src/main.dovy",
+                "import lib.{fast, plain, Mode}\n\nfun main() {\n    print(fast(2) + plain(1))\n    print(Mode.Quick)\n}\n",
+            ),
+            ("lib/dovy.toml", "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n"),
+            (
+                "lib/src/lib.dovy",
+                "@Experimental(\"lanes\")\npub fun fast(x: Int): Int = x * 2\n\npub fun plain(x: Int): Int = fast(x) + 1\n\n\
+                 pub enum Mode {\n    Slow\n    @Experimental(\"modes\")\n    Quick\n}\n",
+            ),
+        ],
+    );
+    let refused = dovy(root, &["run"]);
+    let err = stderr(&refused);
+    assert!(!refused.status.success());
+    assert!(err.contains("`fast` is experimental: it may change or go in any minor release"), "{err}");
+    assert!(err.contains("add `lanes` to `[experimental] features = [...]` of dovy.toml"), "{err}");
+    assert!(err.contains("`Mode.Quick` is experimental"), "{err}");
+    assert!(!err.contains("`plain` is"), "{err}");
+
+    // The package opts in, by name.
+    write_tree(root, &[("dovy.toml", &format!("{manifest}\n[experimental]\nfeatures = [\"lanes\"]\n"))]);
+    let err = stderr(&dovy(root, &["run"]));
+    assert!(!err.contains("`fast` is experimental") && err.contains("`Mode.Quick` is experimental"), "{err}");
+    write_tree(root, &[("dovy.toml", &format!("{manifest}\n[experimental]\nfeatures = [\"lanes\", \"modes\"]\n"))]);
+    let run = dovy(root, &["run"]);
+    assert_eq!(stdout(&run), "7\nQuick\n", "{}", stderr(&run));
+
+    // Or what uses it is experimental too.
+    let marked = "import lib.fast\n\n@Experimental(\"lanes\")\nfun twice(x: Int): Int = fast(fast(x))\n\nfun main() {\n    print(twice(3))\n}\n";
+    write_tree(root, &[("dovy.toml", manifest), ("src/main.dovy", marked)]);
+    let run = dovy(root, &["run"]);
+    assert_eq!(stdout(&run), "12\n", "{}", stderr(&run));
+
+    write_tree(root, &[("dovy.toml", &format!("{manifest}\n[experimental]\nlanes = true\n"))]);
+    assert!(stderr(&dovy(root, &["run"])).contains("[experimental] lists the experimental features used"));
+}
+
 #[test]
 fn lints_warn_without_stopping_the_build() {
     let tmp = tempfile::tempdir().unwrap();
@@ -558,6 +607,29 @@ fn dovy_test_gives_each_test_its_fakes() {
     assert!(t.status.success(), "{}", stderr(&t));
     let passed = if cfg!(unix) { "14 passed, 0 failed" } else { "13 passed, 0 failed" };
     assert!(stderr(&t).contains(passed), "{}", stderr(&t));
+}
+
+/// Run-time reflection (chapter 13.5) across the packages of a project: each
+/// type tells what its author chose, and `test.reflect` tells everything, of
+/// the project's types and only in its tests.
+#[test]
+fn run_time_reflection_reaches_what_authors_chose() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", include_str!("reflect_run_time/dovy.toml")),
+            ("src/main.dovy", include_str!("reflect_run_time/src/main.dovy")),
+            ("src/main_test.dovy", include_str!("reflect_run_time/src/main_test.dovy")),
+            ("src/items/items.dovy", include_str!("reflect_run_time/src/items/items.dovy")),
+        ],
+    );
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), include_str!("reflect_run_time/expected.out"));
+    let t = dovy(root, &["test"]);
+    assert!(stderr(&t).contains("3 passed, 0 failed"), "{}", stderr(&t));
 }
 
 #[test]
@@ -1812,4 +1884,82 @@ fn the_validators_package_passes_its_tests() {
     let said = stderr(&refused);
     assert!(said.contains("@PostalCode does not know the country \"ZZ\""), "{said}");
     assert!(said.contains("this breaks a constraint of `Client`: account: must be an IBAN"), "{said}");
+}
+
+/// Batch jobs, the outbox, feature flags, the gateway and links in responses
+/// (chapter 24): each package's own tests.
+#[test]
+fn the_service_packages_pass_their_tests() {
+    let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages").canonicalize().unwrap();
+    for name in ["batch", "outbox", "flags", "gateway", "hypermedia"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let read = |f: &str| std::fs::read_to_string(packages.join(name).join(f)).unwrap();
+        write_tree(
+            tmp.path(),
+            &[
+                ("dovy.toml", &read("dovy.toml")),
+                ("src/lib.dovy", &read("src/lib.dovy")),
+                ("src/lib_test.dovy", &read("src/lib_test.dovy")),
+            ],
+        );
+        let t = dovy(tmp.path(), &["test"]);
+        assert!(t.status.success(), "{name}: {}{}", String::from_utf8_lossy(&t.stdout), stderr(&t));
+    }
+}
+
+/// `[modules]` (chapter 12.3): a module imports the modules it lists, and
+/// only their own package; the root package and tests import anything.
+#[test]
+fn modules_import_only_what_the_manifest_allows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest = |modules: &str| format!("[package]\nname = \"shop\"\n\n[modules]\n{modules}");
+    let files = [
+        (
+            "src/main.dovy",
+            "import billing.{bill}\nimport orders.storage.{rows}\n\nfun main() {\n    print(bill() + rows())\n}\n",
+        ),
+        ("src/orders/orders.dovy", "import orders.storage.{rows}\n\npub fun placed(): Int = rows()\n"),
+        ("src/orders/storage/rows.dovy", "pub fun rows(): Int = 1\n"),
+        ("src/billing/billing.dovy", "import orders.{placed}\n\npub fun bill(): Int = placed()\n"),
+        (
+            "src/billing/billing_test.dovy",
+            "import orders.storage.{rows}\n\ntest \"rows\" {\n    assert rows() == bill()\n}\n",
+        ),
+        ("src/report/report.dovy", "import billing.{bill}\n\npub fun report(): Int = bill()\n"),
+    ];
+    write_tree(tmp.path(), &files);
+    let check = |modules: &str| {
+        write_tree(tmp.path(), &[("dovy.toml", &manifest(modules))]);
+        let o = dovy(tmp.path(), &["check"]);
+        (o.status.success(), stderr(&o))
+    };
+    let (ok, said) = check("orders = []\nbilling = [\"orders\"]\n");
+    assert!(ok, "{said}");
+    let t = dovy(tmp.path(), &["test"]);
+    assert!(t.status.success(), "{}{}", stdout(&t), stderr(&t));
+
+    let (ok, said) = check("orders = []\nbilling = [\"report\"]\n");
+    assert!(!ok);
+    assert!(
+        said.contains("error: the module `billing` may not import `orders`\n --> src/billing/billing.dovy:1:16"),
+        "{said}"
+    );
+    assert!(said.contains("say so in [modules] of dovy.toml: `billing = [\"report\", \"orders\"]`"), "{said}");
+    assert_eq!(said.matches("error: ").count(), 2, "{said}");
+
+    // What is inside a module is its own, for the modules that may import it
+    // and for the code in none.
+    write_tree(
+        tmp.path(),
+        &[("src/report/report.dovy", "import orders.storage.{rows}\n\npub fun report(): Int = rows()\n")],
+    );
+    let (ok, said) = check("orders = []\nbilling = [\"orders\"]\n");
+    assert!(!ok && said.contains("`orders.storage` is inside the module `orders`"), "{said}");
+    let (ok, said) = check("orders = []\nbilling = [\"orders\"]\nreport = [\"orders.storage\"]\n");
+    assert!(ok, "{said}");
+
+    let (ok, said) = check("ordres = []\n");
+    assert!(!ok && said.contains("[modules] names `ordres`, and the project has no such package under src/"), "{said}");
+    let (ok, said) = check("orders = 1\n");
+    assert!(!ok && said.contains("[modules] orders lists the packages it may import, like `orders = []`"), "{said}");
 }

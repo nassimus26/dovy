@@ -74,6 +74,7 @@ const DWAT_FRAME_BASE: Int = 64
 const DWAT_TYPE: Int = 73
 
 const DWFORM_ADDR: Int = 1
+const DWFORM_DATA4: Int = 6
 const DWFORM_DATA1: Int = 11
 const DWFORM_STRING: Int = 8
 const DWFORM_SDATA: Int = 13
@@ -262,7 +263,11 @@ class DwarfBuilder(program: Program, arm: Bool) {
         text(root, DWAT_COMP_DIR, compDir)
         // All of the object's code is one `.text`.
         attr(root, DWAT_LOW_PC, DWFORM_ADDR, 0)
-        attr(root, DWAT_HIGH_PC, DWFORM_UDATA, textSize)
+        // Four bytes whatever the size, as clang writes it: macOS's
+        // `dsymutil` leaves out the padding after the last function, and
+        // where a LEB128 then takes a byte less, every unit after this
+        // one is misplaced and the debugger finds no line.
+        attr(root, DWAT_HIGH_PC, DWFORM_DATA4, textSize)
         attr(root, DWAT_STMT_LIST, DWFORM_SEC_OFFSET, 0)
         for f in fns {
             function(root, f)
@@ -276,7 +281,7 @@ class DwarfBuilder(program: Program, arm: Bool) {
         text(sp, DWAT_NAME, textOf(func.name))
         attr(sp, DWAT_EXTERNAL, DWFORM_FLAG_PRESENT, 0)
         attr(sp, DWAT_LOW_PC, DWFORM_ADDR, c.offset)
-        attr(sp, DWAT_HIGH_PC, DWFORM_UDATA, c.size)
+        attr(sp, DWAT_HIGH_PC, DWFORM_DATA4, c.size)
         var base = ByteBuffer()
         base.add(u8(112 + (if arm then DWREG_X29 else DWREG_RBP)))
         sleb(&base, 0)
@@ -491,6 +496,8 @@ class DwarfBuilder(program: Program, arm: Bool) {
                     cstring(&out, a.text)
                 } else if a.form == DWFORM_DATA1 {
                     out.add(u8(a.num))
+                } else if a.form == DWFORM_DATA4 {
+                    out.addU32(a.num)
                 } else if a.form == DWFORM_UDATA {
                     uleb(&out, a.num)
                 } else if a.form == DWFORM_SDATA {

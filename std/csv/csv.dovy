@@ -8,6 +8,7 @@
 // `Char`, an enum without fields, a one-field value of one of those, or
 // a nullable of one, which is empty when null.
 
+import encoding.codec
 import json.{DecodeError}
 import validation
 
@@ -150,7 +151,13 @@ fun cells<T>(x: T): List<String> {
     var out: List<String> = []
     comptime for f in T.fields {
         comptime if not f.skips(Format.Csv, Direction.Encode) {
-            out.add(cellText(x.get(f)))
+            comptime if f.hasCodec(Format.Csv) {
+                let to = codec.Writer(Format.Csv)
+                f.writeWith(Format.Csv, x.get(f), to)
+                out.add(codedText(to.written()))
+            } else {
+                out.add(cellText(x.get(f)))
+            }
         }
     }
     return out
@@ -191,6 +198,10 @@ fun cellText<T>(x: T): String {
         }
         let inner: T.inner = x
         return cellText(inner)
+    } else if T.hasCodec(Format.Csv) {
+        let to = codec.Writer(Format.Csv)
+        T.writeWith(Format.Csv, x, to)
+        return codedText(to.written())
     } else if T.asText {
         return "$x"
     } else if T.kind == Enum {
@@ -207,6 +218,22 @@ fun cellText<T>(x: T): String {
     }
 }
 
+// What a codec wrote, as the text of a cell.
+fun codedText(x: codec.Datum): String = match x {
+    codec.Datum.Null -> ""
+    codec.Datum.Text(s) -> s
+    codec.Datum.Int(n) -> "$n"
+    codec.Datum.Float(n) -> "$n"
+    codec.Datum.Bool(b) -> "$b"
+    codec.Datum.Bytes(b) -> b.base64()
+    else -> fail("a codec wrote ${x.what()}, which a CSV cell does not hold")
+}
+
+fun coded<T>(r: Result<T, codec.CodecError>, path: String): Result<T, DecodeError> = match r {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err(DecodeError(path, e.reason))
+}
+
 fun cell<T>(text: String, path: String): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
         if text == "" {
@@ -214,6 +241,8 @@ fun cell<T>(text: String, path: String): Result<T, DecodeError> {
         }
         let inner: T.inner = cell(text, path)?
         return Ok(inner)
+    } else if T.hasCodec(Format.Csv) {
+        return coded(T.readWith(Format.Csv, codec.Reader(Format.Csv, codec.Datum.Text(text))), path)
     } else if T.asText {
         match T.fromText(text.trim()) {
             Ok(x) -> return Ok(x)
@@ -281,7 +310,13 @@ fun record<T>(names: List<String>, row: List<String>, line: Int): Result<T, Deco
                     }
                 }
             } else {
-                cell(row[at], path)?
+                comptime if f.hasCodec(Format.Csv) {
+                    // An empty cell is the null of a nullable field.
+                    let held = if row[at] == "" and f.codecShape(Format.Csv).isOptional { codec.Datum.Null } else { codec.Datum.Text(row[at]) }
+                    coded(f.readWith(Format.Csv, codec.Reader(Format.Csv, held)), path)?
+                } else {
+                    cell(row[at], path)?
+                }
             }
         }
     })

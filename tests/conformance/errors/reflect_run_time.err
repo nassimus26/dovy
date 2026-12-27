@@ -1,0 +1,47 @@
+error: `Reflect` takes `include`, the members it reaches: `Pub`, `Internal` or `All`
+  --> reflect_run_time.dovy:10:9
+   |
+10 | @Derive(Reflect(include = Private))
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: write `@Derive(Reflect)` for the `pub` members, or `@Derive(Reflect(include = All))` for every member
+error: `Reflect` takes `include`, the members it reaches: `Pub`, `Internal` or `All`
+  --> reflect_run_time.dovy:13:9
+   |
+13 | @Derive(Reflect(All))
+   |         ^^^^^^^^^^^^
+   |
+help: write `@Derive(Reflect)` for the `pub` members, or `@Derive(Reflect(include = All))` for every member
+error: `Reflect` is listed twice
+  --> reflect_run_time.dovy:16:18
+   |
+16 | @Derive(Reflect, Reflect)
+   |                  ^^^^^^^
+error: `@Runtime` takes no arguments
+  --> reflect_run_time.dovy:19:1
+   |
+19 | @Runtime(1)
+   | ^^^^^^^^^^^
+error: `Plain` cannot be reflected on while the program runs: mark it `@Derive(Reflect)`, or call `Reflected.of(x)` for a value known only then
+  --> reflect_run_time.dovy:23:25
+   |
+23 |     return "${T.name} ${reflect(x).type}"
+   |                         ^^^^^^^^^^
+error: `Plain` cannot be reflected on while the program runs: mark it `@Derive(Reflect)`, or call `Reflected.of(x)` for a value known only then
+  --> reflect_run_time.dovy:27:11
+   |
+27 |     print(reflect(Plain(1)).type)
+   |           ^^^^^^^^^^^^^^^^^
+error: `told` does not compile for `Plain`
+  --> reflect_run_time.dovy:28:11
+   |
+28 |     print(told(Plain(2)))
+   |           ^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `test.reflect` reaches the members of the types of the project under test, in its tests; `Plain` is not one of them
+  --> reflect_run_time.dovy:29:11
+   |
+29 |     print(test.reflect(Plain(3)).type)
+   |           ^^^^^^^^^^^^^^^^^^^^^^
+error: could not compile `reflect_run_time`: 8 errors

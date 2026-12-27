@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data that unpacks to far more than it takes (chapter 17.13): with a
+// `limit`, every format gives an error past it, and what fits is read.
+// Silence in FLAC and equal values in Parquet are no different.
+
+import compress
+import compress.CompressError
+import compress.brotli
+import audio
+import audio.{Audio, encodeFlac}
+import parquet
+
+value Row(n: Int, name: String)
+
+fun tell(name: String, r: Result<Bytes, CompressError>) {
+    match r {
+        Ok(b)  -> print("$name: ${b.count} bytes")
+        Err(e) -> print("$name: ${e.message}")
+    }
+}
+
+fun main() {
+    let big = Bytes.zeros(3000000)
+    let g = compress.gzip(big)
+    let z = compress.zstd(big)
+    let b = brotli.encode(big)
+    print("small ${g.count < 60000} ${z.count < 60000} ${b.count < 60000}")
+    for limit in [1000, 2999999, 3000000] {
+        tell("gzip", compress.gunzip(g, limit = limit))
+        tell("zlib", compress.unzlib(compress.zlib(big), limit = limit))
+        tell("deflate", compress.inflate(compress.deflate(big), limit = limit))
+        tell("zstd", compress.unzstd(z, limit = limit))
+        tell("brotli", brotli.decode(b, limit = limit))
+    }
+    // The limit is for all of it, not for each member or frame.
+    tell("two members", compress.gunzip(g + g, limit = 4000000))
+    tell("two frames", compress.unzstd(z + z, limit = 4000000))
+    tell("no limit", compress.gunzip(g + g))
+    // Data that does not repeat is counted as well.
+    tell("stored", compress.gunzip(compress.gzip("abc".bytes()), limit = 2))
+    files()
+    // A block that says it repeats one byte two million times.
+    tell("a large block", compress.unzstd(Bytes.fromHex("28b52ffd0058fbffff00") ?? Bytes.empty()))
+}
+
+fun files() {
+    var zeros: List<f32> = []
+    for _ in 0..<400000 {
+        zeros.add(f32(0))
+    }
+    let silence = encodeFlac(Audio(48000, 2, zeros))
+    print("flac small: ${silence.count < 4000}")
+    for limit in [399999, 400000] {
+        match audio.decode(silence, limit = limit) {
+            Ok(a)  -> print("flac: ${a.samples.count} samples")
+            Err(e) -> print("flac: ${e.message}")
+        }
+    }
+    var rows: List<Row> = []
+    for _ in 0..<100000 {
+        rows.add(Row(7, "same"))
+    }
+    let file = parquet.encode(rows)
+    for limit in [100000, 100000000] {
+        match parquet.decode<Row>(file, limit = limit) {
+            Ok(r)  -> print("parquet: ${r.count} rows")
+            Err(e) -> print("parquet: ${e.message}")
+        }
+    }
+    print("no limit: ${parquet.decode<Row>(file).ok()?.count ?? 0} rows")
+}

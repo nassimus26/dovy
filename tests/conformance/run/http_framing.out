@@ -1,0 +1,14 @@
+one length: HTTP/1.1 200 OK
+the same length twice: HTTP/1.1 200 OK
+chunked: HTTP/1.1 200 OK
+two lengths: HTTP/1.1 400 Bad Request
+a length and a coding: HTTP/1.1 400 Bad Request
+an unknown coding: HTTP/1.1 400 Bad Request
+a second coding: HTTP/1.1 400 Bad Request
+a length in hexadecimal: HTTP/1.1 400 Bad Request
+a length with a sign: HTTP/1.1 400 Bad Request
+a length with an underscore: HTTP/1.1 400 Bad Request
+a space before the colon: HTTP/1.1 400 Bad Request
+a folded line: HTTP/1.1 400 Bad Request
+a carriage return in a value: HTTP/1.1 400 Bad Request
+two hosts: HTTP/1.1 400 Bad Request

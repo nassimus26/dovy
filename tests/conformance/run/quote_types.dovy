@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Declarations an annotation generates beside the type it is written on
+// (chapter 13.9): a type inside it with `addNestedType`, and one of its
+// package with `addDeclaration`.
+
+annotation Fluent(finish: String = "build") on Type {
+    comptime fun apply(target: TypeDecl) {
+        let params = target.constructor.params
+        target.addNestedType(quote {
+            pub class Steps {
+                $(params.map { p -> quote { pub var ${p.name}: ${p.type}? = null } })
+                pub fun done(): ${target.asType} =
+                    ${target.asType}($(params.map { p -> quote { ${p.name} ?? fail("${p.name} is required") } }))
+            }
+        })
+        target.addStaticMethod(quote { fun steps(): Steps = Steps() })
+        target.addMethod(quote { fun finishing(): String = "$finish ${target.name}" })
+    }
+}
+
+annotation Table(name: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        let columns = target.fields.map { f -> f.name }
+        target.addDeclaration(quote {
+            // The rows of the table.
+            pub value ${target.name}Row($(target.fields.map { f -> quote { pub ${f.name}: ${f.type} } })) {
+                pub fun columns(): String = "$name: ${columns.join(", ")}"
+            }
+        })
+        target.addDeclaration(quote {
+            fun rowOf${target.name}(x: ${target.name}): ${target.name}Row = ${target.name}Row($(target.fields.map { f -> quote { x.${f.name} } }))
+        })
+    }
+}
+
+annotation Stored(table: String) = [Table(name = table), Fluent("store")]
+
+@Fluent
+value Point(pub x: Int, pub y: Int)
+
+@Stored("users")
+value User(pub name: String, pub age: Int)
+
+@Table("notes")
+value Note(pub text: String)
+
+// Written by hand, it replaces the generated one.
+value NoteRow(pub text: String) {
+    pub fun columns(): String = "by hand"
+}
+
+fun main() {
+    let p = Point.steps()
+    p.x = 1
+    p.y = 2
+    print(p.done())
+    print(Point(3, 4).finishing())
+    let u: User.Steps = User.steps()
+    u.name = "Ana"
+    u.age = 30
+    let row = rowOfUser(u.done())
+    print(row)
+    print(row.columns())
+    print(u.done().finishing())
+    print(rowOfNote(Note("n")).columns())
+    let missing = catchFailure { Point.steps().done() }
+    match missing {
+        Ok(_) -> print("?")
+        Err(f) -> print(f.message)
+    }
+}

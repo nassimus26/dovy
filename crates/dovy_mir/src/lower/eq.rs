@@ -168,6 +168,7 @@ impl<'a> Lower<'a> {
             dropped: None,
             growing: None,
             grow: false,
+            framed: None,
         };
         let r = f.new_local(ret);
         f.func.ret_local = Some(r);

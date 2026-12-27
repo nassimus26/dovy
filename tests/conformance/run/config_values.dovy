@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Settings read from their text (chapter 24.3, Values): a size in bytes, a
+// date, an instant, a URL and a type of the program's own that is
+// `@EncodedAs(String)`, from a file, a variable and an option; a bare
+// number where the text is one; a text that is not one, with its source.
+
+import config
+import config.{Sources}
+import fs
+import http.{Url}
+import memory.{ByteSize}
+import time.{Date, Instant}
+
+/// `host:port`.
+@EncodedAs(String)
+value Endpoint(pub host: String, pub port: Int) {
+    pub static fun parse(text: String): Endpoint? {
+        let parts = text.split(":")
+        if parts.count != 2 or parts[0] == "" {
+            return null
+        }
+        let port = parts[1].toInt() ?? return null
+        return Endpoint(parts[0], port)
+    }
+
+    pub fun show(): String = "$host:$port"
+}
+
+@Prefix("SHOP")
+value Store(
+    pub maxBody: ByteSize = ByteSize.mib(1),
+    pub cache: ByteSize? = null,
+    pub since: Date = Date(2026, 1, 1),
+    pub opened: Instant? = null,
+    pub home: Url? = null,
+    pub peers: List<Endpoint> = [],
+    pub primary: Endpoint = Endpoint("localhost", 5432),
+    pub idle: Duration = 5min,
+)
+
+fun main() {
+    for text in ["512KB", "10MiB", "1.5GB", "64 mb", "4096", "4096B", "1_000kb", "0", "2PiB", "1.5B", "-1KB", "KB", "3XB"] {
+        print("$text: ${ByteSize.parse(text)} ${ByteSize.parse(text)?.bytes}")
+    }
+    print(ByteSize.mib(10) + ByteSize.kib(1))
+    print(ByteSize.kb(1500))
+    print(ByteSize.gib(1) > ByteSize.gb(1))
+
+    let dir = fs.join("/tmp", "dovy-config-values-${__wallNanos()}")
+    let _ = fs.createDir(dir, parents = true)
+    print(config.load<Store>(Sources(dir = dir, env = [:], args = [])))
+    let _ = fs.writeText(
+        "$dir/app.toml",
+        "max-body = \"10MiB\"\ncache = 4096\nsince = \"2026-12-09\"\nopened = \"2026-12-09T10:15:30Z\"\nhome = \"https://dovy.cc/docs?x=1\"\npeers = [\"a:1\", \"b:2\"]\nprimary = \"db:5433\"\nidle = 250\n",
+    )
+    let file = Sources(dir = dir, env = [:], args = [])
+    print(config.load<Store>(file))
+    print((config.explain<Store>(file).ok() ?? "").replace(dir, "<dir>"))
+    let over = Sources(
+        dir = dir,
+        env = ["SHOP_MAX_BODY": "2GiB", "SHOP_SINCE": "2024-02-29", "SHOP_PEERS": "c:3, d:4"],
+        args = ["--home", "http://localhost:8080", "--opened=2026-12-09T11:15:30.5+01:00", "--primary", "replica:5434"],
+    )
+    print(config.load<Store>(over))
+    print(config.load<Store>(Sources(dir = dir, env = ["SHOP_MAX_BODY": "10 parsecs"], args = [])))
+    print(config.load<Store>(Sources(dir = dir, env = ["SHOP_SINCE": "2026-02-30"], args = [])))
+    print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--opened", "yesterday"])))
+    print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--home", "ftp://files"])))
+    print(config.load<Store>(Sources(dir = dir, env = [:], args = ["--primary", "db"])))
+    let _ = fs.remove("$dir/app.toml")
+    let _ = fs.removeDir(dir)
+}

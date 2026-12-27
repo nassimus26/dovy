@@ -91,7 +91,10 @@ const WAIT: [&str; 15] = [
     "context_plain_values",
     "fiber_stacks",
 ];
-const PLAIN: [&str; 19] = [
+const PLAIN: [&str; 22] = [
+    "float_text",
+    "append_parts",
+    "string_append",
     "strings",
     "string_api",
     "string_builder",
@@ -230,7 +233,9 @@ fn an_application_runs_in_the_page() {
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     // Before any script runs the page has its title, picture and texts.
     let html = std::fs::read_to_string(out.with_extension("html")).unwrap();
-    for want in ["<title>Hello</title>", "<img class=\"dovy-prerendered\"", ">Dovy-UI in the page</h2>", ">Click</button>"] {
+    for want in
+        ["<title>Hello</title>", "<img class=\"dovy-prerendered\"", ">Dovy-UI in the page</h2>", ">Click</button>"]
+    {
         assert!(html.contains(want), "no {want:?} in the page:\n{}", &html[html.len() - 2000..]);
     }
     eprint!("{}", text(&o.stdout));
@@ -258,7 +263,9 @@ fn an_application_runs_in_the_page() {
         .collect();
     let _ = server.kill();
     let _ = server.wait();
-    for (query, o) in ["?renderer=cpu", "", "?renderer=cpu (server)", "?renderer=cpu&nopark", "?renderer=webgl"].iter().zip(seen) {
+    for (query, o) in
+        ["?renderer=cpu", "", "?renderer=cpu (server)", "?renderer=cpu&nopark", "?renderer=webgl"].iter().zip(seen)
+    {
         let got = text(&o.stdout);
         eprintln!("{query}\n{got}");
         assert!(o.status.success(), "{query}: {got}{}", text(&o.stderr));

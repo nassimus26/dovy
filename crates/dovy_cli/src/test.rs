@@ -57,6 +57,10 @@ pub struct TestArgs {
     /// dovy.toml, or qemu or wine when installed).
     #[arg(long, value_name = "NAME")]
     pub target: Option<String>,
+    /// The chip whose memory the tests are laid out in, for a target with
+    /// no operating system (chapter 23.8), instead of that of `dovy.toml`.
+    #[arg(long, value_name = "NAME")]
+    pub chip: Option<String>,
     /// Build the test runner and stop: its path is printed.
     #[arg(long)]
     pub no_run: bool,
@@ -89,6 +93,10 @@ pub struct TestArgs {
     /// of comparing (chapter 30.12).
     #[arg(long)]
     pub update_goldens: bool,
+    /// Write the snapshots that `assertSnapshot` and `assertExpands` compare
+    /// with, instead of comparing (chapter 19.10).
+    #[arg(long)]
+    pub update_snapshots: bool,
     /// Run the tests, then again whenever a file of the project changes
     /// (chapter 19.12).
     #[arg(long, conflicts_with = "no_run")]
@@ -132,6 +140,7 @@ pub fn bench(args: &BenchArgs, offline: bool) -> Result<ExitCode, Failure> {
         coverage_min: None,
         doc: false,
         target: None,
+        chip: None,
         no_run: args.no_run,
         group: None,
         package: None,
@@ -140,6 +149,7 @@ pub fn bench(args: &BenchArgs, offline: bool) -> Result<ExitCode, Failure> {
         race: None,
         schedule: None,
         update_goldens: false,
+        update_snapshots: false,
         watch: false,
         bench: true,
         previews: None,
@@ -281,6 +291,19 @@ pub(crate) fn runner_program(runners: &[(String, Vec<String>)]) -> Result<Vec<St
     let on_path = |program: &str| {
         std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(program).is_file()))
     };
+    // A microcontroller (23.8): what starts a program on the chip.
+    if targets::board(targets::current())
+        && let Some(words) = crate::board::runner()
+    {
+        if on_path(&words[0]) {
+            return Ok(words);
+        }
+        return Err(format!(
+            "`{}` starts programs on this chip, and it is not installed; install it, or name another program in \
+             dovy.toml, `[target.{name}]` then `runner = \"...\"`",
+            words[0]
+        ));
+    }
     let known = known_runners(targets::host_name(), name, &|dir| Path::new(dir).is_dir());
     let Some(known) = known else { return Ok(Vec::new()) };
     if let Some(found) = known.iter().find(|words| on_path(&words[0])) {
@@ -361,6 +384,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let mut unit = project::load(dir, target, &tmp, &deps)?;
     let Some(root) = unit.root.clone() else { return Err("`dovy test` runs in a project".to_string().into()) };
     // What runs the tests of another target, found before anything is built.
+    crate::board::select(target, args.chip.as_deref(), &unit.board)?;
     let through = if args.no_run { Vec::new() } else { runner_program(&unit.runners)? };
     let mut test_files: Vec<bool> = unit.files.iter().map(|f| is_test_file(&unit, f)).collect();
     // The examples in the documentation of the project's own files are
@@ -434,7 +458,12 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     // The test view, with the runner.
     let parses = unit.parses();
     let tests = tests_kept(&parses);
-    let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
+    // A microcontroller has one processor, and little memory for stacks.
+    let at_once = match crate::targets::board(target) {
+        true => 1,
+        false => std::thread::available_parallelism().map_or(4, |n| n.get()),
+    };
+    let jobs = args.jobs.unwrap_or(at_once).max(1);
     // `--changed`: only the tests the uncommitted changes can affect.
     let changed = if args.changed { Some(crate::changed::changed(&unit, &root)?) } else { None };
     if let Some(c) = &changed {
@@ -451,11 +480,16 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         selected.iter().copied().filter(|k| tests[*k].ignore.is_some() && !exact(args, &tests[*k])).collect();
     let to_run: Vec<usize> = selected.iter().copied().filter(|k| !ignored.contains(k)).collect();
 
+    // The directory and the name of each file, when a test compares with
+    // snapshots (19.10).
+    let snapshots = unit.files.iter().any(|f| f.text.contains("assertSnapshot") || f.text.contains("assertExpands"));
+    let places: Vec<(String, String)> =
+        unit.files.iter().filter(|_| snapshots).map(|f| place(&f.path, &root)).collect();
     let mut view_unit = unit.clone();
     view_unit.files.push(project::File {
         display: "<test runner>".into(),
         path: root.join("<test runner>"),
-        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench),
+        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench, &places),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
         generated: true,
         script: false,
@@ -517,6 +551,9 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     }
     if args.update_goldens {
         command.env("DOVY_UPDATE_GOLDENS", "1");
+    }
+    if args.update_snapshots {
+        command.env("DOVY_UPDATE_SNAPSHOTS", "1");
     }
     let mut child = command
         .current_dir(&root)
@@ -783,7 +820,38 @@ fn schedules(args: &TestArgs) -> Vec<i64> {
     }
 }
 
-fn runner(tests: &[TestDecl], to_run: &[usize], jobs: usize, fail_fast: bool, seeds: &[i64], bench: bool) -> String {
+/// The directory of a test's file from the project's, with `/`, and the
+/// file's name without its extension.
+fn place(path: &Path, root: &Path) -> (String, String) {
+    let near = path.strip_prefix(root).unwrap_or(path);
+    let dir = near.parent().map(|p| p.display().to_string().replace('\\', "/")).filter(|d| !d.is_empty());
+    let stem = near.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    (dir.unwrap_or_else(|| ".".into()), stem)
+}
+
+/// `text` as a string of the runner's source.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' | '"' | '$' => out.extend(['\\', c]),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn runner(
+    tests: &[TestDecl],
+    to_run: &[usize],
+    jobs: usize,
+    fail_fast: bool,
+    seeds: &[i64],
+    bench: bool,
+    places: &[(String, String)],
+) -> String {
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
     let mut s = String::from(if bench { "import perf\n\n" } else { "" });
     s.push_str(
@@ -840,9 +908,16 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
     );
     for k in to_run {
         let f = test_fn_name(*k);
+        let call = if tests[*k].softly { format!("__softTest {{ {f}() }}") } else { format!("{f}()") };
+        let call = match places.get(tests[*k].file) {
+            Some((dir, stem)) => {
+                format!("__snapshotTest({}, {}, {}, {{ {call} }})", quoted(dir), quoted(stem), quoted(&tests[*k].name))
+            }
+            None => call,
+        };
         writeln!(
             s,
-            "\nfun __outcome_{k}(): String {{\n    match {f}() {{\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }}\n}}"
+            "\nfun __outcome_{k}(): String {{\n    match {call} {{\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }}\n}}"
         )
         .unwrap();
     }

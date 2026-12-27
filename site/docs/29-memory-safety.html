@@ -129,7 +129,7 @@
 <p class="hero-lead">Most serious security bugs in C and C++ programs are memory bugs: a write past the end of a buffer, a pointer used after its memory was freed, two threads changing one value at once. Dovy is a memory-safe language: in code without <code>unsafe</code>, these bugs either do not compile or stop the computation before any memory is misused. It gets there without a garbage collector and without a borrow checker, and its <a href="https://dovy.cc/benchmarks.html">benchmarks</a> are run against C.</p>
 </header>
 <p>This page says exactly what is guaranteed, which rule of the specification and which test back each guarantee, what is outside the guarantees, how C and C++ code is kept behind a boundary, and, first, how this maps to the guidance of the U.S. government on memory-safe languages. A shorter version is on <a href="https://dovy.cc/safety.html">dovy.cc/safety.html</a>. For passwords, encryption, TLS, input validation and signed builds, see <a href="17-security.html">Security and cryptography</a>.</p>
-<p>Dovy is younger than the languages it is compared with here, and it is before 1.0. The guarantees below are the specification's, each with a test that fails when it breaks; they have not been audited by a third party, and version 0.5.0 closed holes in one of them (<a href="#the-record-so-far">below</a>).</p>
+<p>Dovy is younger than the languages it is compared with here, and it is at 0.x. The guarantees below are the specification's, each with a test that fails when it breaks; they have not been audited by a third party, and version 0.5.0 closed holes in one of them (<a href="#the-record-so-far">below</a>).</p>
 <h2 id="what-the-us-government-asks">What the U.S. government asks</h2>
 <p>Several U.S. agencies now ask software makers to move to memory-safe languages. For a team that has to answer a customer or a procurement questionnaire, this section says where Dovy stands against those documents; the rest of the page backs each answer. The documents are linked so you can read them; they recommend properties and practices and do not approve or certify any language.</p>
 <ul>
@@ -151,7 +151,7 @@
 <p>What the same guidance would have you weigh before choosing Dovy:</p>
 <ul>
 <li>Dovy is not on any agency's list of examples. Those lists are examples, not approvals, and Dovy is newer than all of them.</li>
-<li>The June 2025 document warns that a language with "only a niche market" or without a strong community "can bring significant challenges, even if that language has certain technical advantages". Dovy is before 1.0, has one implementation and a small community. <a href="https://dovy.cc/roadmap.html">Where it stands</a> is public.</li>
+<li>The June 2025 document warns that a language with "only a niche market" or without a strong community "can bring significant challenges, even if that language has certain technical advantages". Dovy is a young language at 0.x, has one implementation and a small community. <a href="https://dovy.cc/roadmap.html">Where it stands</a> is public.</li>
 <li>Memory safety is one measure among others. The documents ask for it together with secure development practices; <a href="17-security.html">Security and cryptography</a> covers Dovy's side of those.</li>
 </ul>
 <h2 id="one-example">One example</h2>

@@ -18,6 +18,7 @@ the archive holds a link that leads outside its directory: a/b -> ../../out
 the archive links copy to missing, which it does not hold before it
 outside: false
 the archive writes through a link: t/tmp/x.txt; link: true
+the archive holds a link that leads outside its directory: c/u -> s/../x
 the archive writes through a link: d/up/x.txt
 link kept: ..
 not a tar archive: the header at byte 0 has a wrong checksum

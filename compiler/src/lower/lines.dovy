@@ -7,16 +7,10 @@
 // crates/dovy_hir/src/inherit.rs; `method_table`, `instance_for` of
 // crates/dovy_mir/src/lower.rs).
 
-import hir.{AdtKind, FuncKind, MEMBER_METHOD, MEMBER_GETTER}
-import types.{Bind, Type, TraitRef}
+import check.LineEntry
+import hir.FuncKind
 import mir.{TableEntry}
-
-// An entry of a class's table: a member by its name, or the table of a
-// trait the class implements.
-internal value LineSlot(pub isTrait: Bool, pub name: String, pub tr: Int)
-
-// What an entry holds: a function, or the trait whose table it is.
-internal value LineEntry(pub isTrait: Bool, pub id: Int)
+import types.{Bind, Type, TraitRef}
 
 extend Lower {
     // `ty` or the superclass of it that `owner` declares, with its type
@@ -37,93 +31,9 @@ extend Lower {
         return null
     }
 
-    fun parentOf(id: Int): Int {
-        let p = hir.adts[id].parent ?? return -1
-        return adtOf(p)
-    }
-
-    fun inLineAdt(id: Int): Bool = hir.adts[id].kind == AdtKind.Class and (hir.adts[id].open or hir.adts[id].parent != null)
-
-    // The method or getter `name` of the class, or -1.
-    fun lineMember(id: Int, name: String): Int {
-        let m = cx.member(id, name) ?? return -1
-        return if m.kind == MEMBER_METHOD or m.kind == MEMBER_GETTER then m.id else -1
-    }
-
-    // The entries of the class's table, the superclass's first.
-    fun lineSlots(id: Int): List<LineSlot> {
-        let known = lineSlotsOf[id]
-        if known != null {
-            return known
-        }
-        var own: List<LineSlot> = []
-        let parent = parentOf(id)
-        if parent >= 0 and inLineAdt(parent) {
-            own = lineSlots(parent)
-        }
-        for n in cx.memberNames(id).sorted() {
-            let f = lineMember(id, n)
-            if f < 0 {
-                continue
-            }
-            // Whether a subclass may replace it.
-            let replaceable = hir.virtuals.containsKey(f) or (hir.adts[id].open and hir.funcs[f].kind == FuncKind.Member)
-            var has = false
-            for s in own {
-                has = has or (not s.isTrait and s.name == n)
-            }
-            if replaceable and not has {
-                own.add(LineSlot(false, n, -1))
-            }
-        }
-        for imp in hir.adts[id].impls {
-            var has = false
-            for s in own {
-                has = has or (s.isTrait and s.tr == imp.traitRef.id)
-            }
-            if not has {
-                own.add(LineSlot(true, "", imp.traitRef.id))
-            }
-        }
-        lineSlotsOf[id] = own
-        return own
-    }
-
     // The table of the class: per entry, its own function or the
     // superclass's.
-    internal fun lineTable(id: Int): List<LineEntry> {
-        let known = lineTables[id]
-        if known != null {
-            return known
-        }
-        if not inLineAdt(id) {
-            return []
-        }
-        let parent = parentOf(id)
-        var theirs: List<LineEntry> = []
-        if parent >= 0 {
-            theirs = lineTable(parent)
-        }
-        var entries: List<LineEntry> = []
-        var i = 0
-        for s in lineSlots(id) {
-            if s.isTrait {
-                entries.add(LineEntry(true, s.tr))
-            } else {
-                let f = lineMember(id, s.name)
-                if f >= 0 {
-                    entries.add(LineEntry(false, f))
-                } else if i < theirs.count {
-                    entries.add(theirs[i])
-                } else {
-                    entries.add(LineEntry(true, -1))
-                }
-            }
-            i += 1
-        }
-        lineTables[id] = entries
-        return entries
-    }
+    internal fun lineTable(id: Int): List<LineEntry> = ck.lines.table(id)
 
     // The tables of every class in a line, and which calls need them: a
     // call needs the table only when a subclass replaces what it calls.
@@ -134,7 +44,7 @@ extend Lower {
         linesBuilt = true
         var id = 0
         while id < hir.adts.count {
-            if inLineAdt(id) {
+            if ck.lines.inLine(id) {
                 let mine = lineTable(id)
                 if hir.adts[id].open {
                     var i = 0
@@ -147,13 +57,20 @@ extend Lower {
                 }
                 var at = id
                 while true {
-                    let p = parentOf(at)
+                    let p = ck.lines.parentOf(at)
                     if p < 0 {
                         break
                     }
                     var i = 0
                     for g in lineTable(p) {
-                        if not g.isTrait and (i >= mine.count or mine[i].isTrait or mine[i].id != g.id) {
+                        // The default of a trait that reflects on `Self` is
+                        // another function for each class (chapter 13.5).
+                        let differs = i >= mine.count or mine[i].isTrait or mine[i].id != g.id
+                        if not g.isTrait and (
+                            differs or (
+                                ck.late[g.id] != null and hir.funcs[g.id].kind == FuncKind.Member
+                            )
+                        ) {
                             lineDispatch["$p:${g.id}"] = i
                             lineDispatched[g.id] = true
                         }

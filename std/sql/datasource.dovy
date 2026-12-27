@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `[datasource]` table of the configuration (chapters 24.3 and 24.6):
+// where the program's database is, as `spring.datasource` says it for a
+// Spring Boot program. A driver's pool is built from it by the wiring: a
+// program that wires a `postgres.Pool` or a `mysql.Pool` and provides
+// none gets the one this table describes.
+
+import config
+
+/// Where the program's database is, and how many connections to keep.
+///
+/// ```toml
+/// [datasource]
+/// url = "postgres://db.internal/shop"
+/// user = "shop"
+/// password = "${file:/run/secrets/db}"
+/// pool = 20
+/// ```
+@Derive(Config)
+@ConfigRoot("datasource")
+pub value DataSourceConfig(
+    /// The database, as its driver writes URLs:
+    /// `postgres://host:5432/shop`, `mysql://host/shop`.
+    pub url: String,
+    /// The user, when the URL names none.
+    pub user: String = "",
+    /// The password, when the URL holds none.
+    @Hidden pub password: String = "",
+    /// The most connections the pool keeps open.
+    @Range(1..10000) pub pool: Int = 10,
+    /// Apply the pending migrations when the program starts.
+    pub migrate: Bool = false,
+)

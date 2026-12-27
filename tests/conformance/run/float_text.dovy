@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The text of a float has every digit, however long it is: around the 64
+// bytes of the buffer it is first written in, and far above.
+fun main() {
+    let values: List<f64> = [0.1, -2.5, 1e62, 1e63, 1e64, -1e62, -1e63, 1.2345678901234567e-45, 1.2345678901234567e-46, 1.2345678901234567e-47, -1.2345678901234567e-46, 1.7976931348623157e308, 2.2250738585072014e-308, 5e-324, -5e-324]
+    for v in values {
+        print("$v")
+    }
+    let sb = StringBuilder()
+    for v in values {
+        sb.append("$v ${v > 0.0} ")
+    }
+    print(sb.byteCount)
+    let zero = values[0] - values[0]
+    print("${zero / zero} ${1.0 / zero} ${-1.0 / zero} ${-zero}")
+}

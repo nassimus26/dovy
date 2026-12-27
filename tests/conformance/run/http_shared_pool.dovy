@@ -1,0 +1,168 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Connections shared by every fiber (`http.Pool`), bodies streamed both ways
+// over HTTP/1.1, streamed routes on a connection that goes on serving, and a
+// WebSocket passed on to another server (`http.tunnel`).
+
+import http
+import http.{Headers, HttpError, Pool, Response, Router, Server, WebSocket, WsMessage}
+import net.{TcpStream}
+
+fun raw(port: Int, text: String): String {
+    let c = TcpStream.connect("127.0.0.1", port).ok() ?? return "no connection"
+    _ = c.writeText(text)
+    let got = timeout(3s) { c.readText().ok() ?? "not text" } ?? "timed out"
+    c.close()
+    return got.replace("\r\n", "|")
+}
+
+fun body(r: Result<Response, HttpError>): Result<String, HttpError> {
+    let got = r?
+    return got.bodyText()
+}
+
+fun status(r: Result<Response, HttpError>): Result<Int, HttpError> {
+    let got = r?
+    return Ok(got.status)
+}
+
+fun main(): Result<Unit, HttpError> {
+    let app = Router()
+        .get("/plain") { r -> Response.text("plain") }
+        .post("/count") { r -> Response.text("${r.body.count} ${r.header("Transfer-Encoding") ?? "-"}") }
+        .stream("*", "/echo") { ex ->
+            var n = 0
+            while true {
+                let piece = ex.receive() ?? break
+                n += piece.count
+                ex.send("got ${piece.count};".bytes())
+            }
+            ex.send("all $n".bytes())
+            ex.finish(Headers().with("X-Sum", "$n"))
+        }
+        .stream("GET", "/known") { ex ->
+            ex.respond(200, Headers().with("Content-Length", "6"))
+            ex.send("abc".bytes())
+            ex.send("def".bytes())
+        }
+        .stream("GET", "/broken") { ex ->
+            ex.send("half".bytes())
+            ex.abort()
+        }
+        .stream("POST", "/early") { ex -> ex.respond(413) }
+        .websocket("/ws") { s ->
+            while true {
+                let m = s.receive().ok() ?? null
+                if m == null {
+                    break
+                }
+                match m {
+                    WsMessage.Text(t) -> {
+                        _ = s.send("echo $t")
+                    }
+                    WsMessage.Binary(b) -> {
+                        _ = s.sendBytes(b)
+                    }
+                }
+            }
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 16).bind()?
+    let running = async { server.serve(app) }
+    let base = "http://127.0.0.1:${server.port}"
+    // A server that passes WebSockets on to the first.
+    let front = Server(host = "127.0.0.1", port = 0, workers = 8).bind()?
+    let joins = Router().stream("GET", "/{rest...}") { ex ->
+        match http.tunnel(ex, "$base${ex.request.path}", ex.request.headers.without("Host").without("Connection")) {
+            Ok(t) -> {
+                let r = t.answer
+                t.run()
+                if r != null {
+                    ex.respond(r.status)
+                    ex.send(r.body)
+                }
+            }
+            Err(e) -> {
+                ex.respond(502)
+                ex.send(e.message.bytes())
+            }
+        }
+    }
+    let fronting = async { front.serve(joins) }
+
+    let pool = Pool()
+    print("plain ${body(pool.send("GET", "$base/plain"))?}")
+    print("count ${body(pool.send("POST", "$base/count", "12345".bytes()))?} opened ${pool.opened}")
+    // From many fibers at once.
+    let scope = TaskScope()
+    let done = Channel<Bool>(8)
+    for i in 0..<8 {
+        scope.spawn { done.send(pool.send("GET", "$base/plain", timeout = 5s).ok()?.status == 200) }
+    }
+    var good = 0
+    for i in 0..<8 {
+        if done.receive() == true {
+            good += 1
+        }
+    }
+    let most = pool.opened
+    print("many $good ${most <= 9}")
+    for i in 0..<20 {
+        _ = pool.send("GET", "$base/plain")?
+    }
+    print("no more ${pool.opened == most}")
+    let call = pool.open("POST", "$base/echo", length = -1)?
+    call.send("abc".bytes())?
+    call.send("x".repeat(100_000).bytes())?
+    call.finish()
+    print("echo ${status(call.response())?}")
+    var bytes = ""
+    while true {
+        let piece = call.receive(5s)? ?? break
+        bytes += piece.decodeUtf8() ?? ""
+    }
+    print("${bytes.startsWith("got 3;")} ${bytes.endsWith("all 100003")} ${call.trailers.get("X-Sum") ?? "none"}")
+    call.close()
+    print("known ${body(pool.send("GET", "$base/known"))?} ${pool.opened == most}")
+    print("broken ${pool.send("GET", "$base/broken").ok() == null}")
+    print("early ${status(pool.send("POST", "$base/early", "y".repeat(3_000_000).bytes()))?}")
+    print("late ${status(pool.send("GET", "$base/plain", timeout = 5s))?}")
+    match pool.send("GET", "http://127.0.0.1:1/x", timeout = 2s) {
+        Ok(_) -> print("?")
+        Err(e) -> print("none ${e.kind}")
+    }
+    // Given up half-way: its connection is not used again.
+    let given = pool.open("POST", "$base/echo", length = 10)?
+    given.send("abc".bytes())?
+    given.close()
+    print("after ${body(pool.send("GET", "$base/plain"))?}")
+
+    print(raw(server.port, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcGET /known HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
+    print(raw(server.port, "POST /echo HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc"))
+    print(raw(server.port, "GET /known HTTP/1.0\r\n\r\n"))
+    print(raw(server.port, "GET /echo HTTP/1.0\r\n\r\n"))
+    print(raw(server.port, "HEAD /echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
+
+    let ws = WebSocket.connect("ws://127.0.0.1:${front.port}/ws")?
+    ws.send("one")?
+    print("${ws.receive()?}")
+    let big = "z".repeat(200_000)
+    ws.send(big)?
+    match ws.receive()? {
+        WsMessage.Text(t) -> print("big ${t.byteCount}")
+        else -> print("?")
+    }
+    ws.close()
+    print("ws closed ${ws.closeCode}")
+    match WebSocket.connect("ws://127.0.0.1:${front.port}/plain") {
+        Ok(_) -> print("?")
+        Err(e) -> print(e.message)
+    }
+    pool.close()
+    front.close()
+    server.close()
+    _ = await fronting
+    _ = await running
+    print("done")
+    return Ok(Unit)
+}

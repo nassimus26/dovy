@@ -932,13 +932,22 @@ internal class Reader(data: Bytes) {
     }
 
     internal fun float(): Result<f32, AvroError> {
-        let b = bytes(4)?
-        return Ok(__f32FromBits(b.readU32(0)))
+        need(4)?
+        return Ok(__f32FromBits(data.readU32(at - 4)))
     }
 
     internal fun double(): Result<f64, AvroError> {
-        let b = bytes(8)?
-        return Ok(__f64FromBits(b.readI64(0)))
+        need(8)?
+        return Ok(__f64FromBits(data.readI64(at - 8)))
+    }
+
+    // Passes over the next `n` bytes, which the data must hold.
+    fun need(n: Int): Result<Unit, AvroError> {
+        if n > data.count - at {
+            return Err(AvroError("a length of $n is more than the data left"))
+        }
+        at += n
+        return Ok(Unit)
     }
 
     // How many items the next block of an array or a map holds; 0 ends

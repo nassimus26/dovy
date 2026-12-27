@@ -38,7 +38,7 @@ fn dovyc_builds_webassembly_as_dovy_does() {
     let source = dir.join("page.dovy");
     std::fs::write(
         &source,
-        "@Export\nfun twice(n: Int): Int = n * 2\n\nfun main() {\n    print(\"hello from ${Target.os()}\")\n}\n",
+        "@Export(\"twice\")\nfun twice(n: Int): Int = n * 2\n\nconst OS: String = Target.os()\nfun main() {\n    print(\"hello from $OS\")\n}\n",
     )
     .unwrap();
     // Each target's runtime, where the build of `dovy` leaves it.
@@ -52,7 +52,7 @@ fn dovyc_builds_webassembly_as_dovy_does() {
             return;
         }
         assert!(o.status.success(), "{e}");
-        runtimes.push(dir.join(".dovy-build").join(target));
+        runtimes.push(dir.join("dovy/.dovy-build").join(target));
     }
     let exe = dir.join("dovyc.exe");
     let o = dovy(&[], &root().join("compiler"), &exe);

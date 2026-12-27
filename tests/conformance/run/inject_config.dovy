@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Configuration types in the wiring (chapters 24.3, Injection, and 24.4):
+// a type with `@Derive(Config)` that nothing provides is loaded by
+// `config.load`, so the wiring can fail with the configuration's problems;
+// a component that takes `Live<T>` is given the watched configuration; a
+// `@Provides` function or a replacement still comes first. A component
+// with `whenConfig` exists only when its setting is `true` as the program
+// is wired, and is taken as `T?`.
+
+import config
+import config.{Live}
+
+@Derive(Config)
+@ConfigRoot("pool")
+value PoolConfig(@Range(1..500) pub maxSize: Int = 20, pub idle: Duration = 5min)
+
+@Derive(Config)
+@ConfigRoot("mail")
+value MailConfig(pub sender: String = "noreply@example.com")
+
+// `account` has no default: loading fails where no source gives it.
+@Derive(Config)
+@ConfigRoot("billing")
+value Billing(pub account: String)
+
+@Derive(Config)
+@ConfigRoot("cache")
+value CacheConfig(pub entries: Int = 100)
+
+@Provides
+fun cacheConfig(): CacheConfig = CacheConfig(7)
+
+@Component
+class Pool(config: PoolConfig) {
+    pub fun describe(): String = "pool of ${config.maxSize}, idle ${config.idle}"
+}
+
+@Component
+class Mailer(config: MailConfig, live: Live<MailConfig>) {
+    pub fun describe(): String = "mail from ${config.sender}, watched ${live.current.sender}, restart for ${live.needsRestart}"
+}
+
+@Component
+class Cache(config: CacheConfig) {
+    pub fun describe(): String = "cache of ${config.entries}"
+}
+
+trait Search {
+    fun find(text: String): String
+}
+
+// No source sets `search.enabled`, so it is absent; `audit.enabled` is
+// given on the command line of the test (`--audit.enabled`).
+@Component(whenConfig = "search.enabled")
+class Index(pool: Pool) : Search {
+    init {
+        print("an index")
+    }
+
+    pub fun find(text: String): String = "found $text with a ${pool.describe()}"
+}
+
+@Component(whenConfig = "audit.enabled")
+class Audit(pool: Pool) {
+    init {
+        print("an audit log")
+    }
+
+    pub fun describe(): String = "audited, ${pool.describe()}"
+
+    @Destroy
+    fun stop() {
+        print("audit log closed")
+    }
+}
+
+@Component
+class Shop(pool: Pool, mailer: Mailer, cache: Cache, extra: PoolConfig?, search: (any Search)?, index: Index?, audit: Audit?) {
+    pub fun describe(): String = "${pool.describe()}; ${mailer.describe()}; ${cache.describe()}; ${extra?.maxSize}; search ${search?.find("x")}; index ${index != null}; audit ${audit?.describe()}"
+}
+
+@Component
+class Invoices(billing: Billing) {
+    pub fun describe(): String = "invoices of ${billing.account}"
+}
+
+fun main() {
+    match wire<Shop>() {
+        Ok(shop) -> print(shop.describe())
+        Err(e) -> print("no shop: ${e.message}")
+    }
+    match wire<Invoices>() {
+        Ok(invoices) -> print(invoices.describe())
+        Err(e) -> print("no invoices: ${e.message}")
+    }
+    // A replacement comes before the configuration files.
+    print(wire<Invoices>(with = [Billing("acme")]).describe())
+}

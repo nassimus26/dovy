@@ -397,6 +397,7 @@ pub fun invalidateNamed(name: String) {
 // that uses it, keyed by the function's qualified name, its generation
 // there (`invalidate`) and its encoded arguments;
 // the arguments and results must then be able to cross machines.
+@Switchable
 pub annotation Cached(size: Int = 0, ttl: Duration? = null, store: String = "") on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
         lazy let cache: Cache<target.argsType, target.returnType> = keptCache(target.qualifiedName, Cache(size = size, ttl = ttl))

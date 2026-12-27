@@ -10,6 +10,8 @@ pub enum RuntimeFn {
     Print
     Concat
     ConcatGrow
+    // `ConcatGrow` of three more texts, any of them empty.
+    ConcatGrow4
     Concat3
     Concat4
     FmtI64
@@ -57,6 +59,7 @@ pub enum RuntimeFn {
     AppendBytes
     AppendWords
     ReadBytes
+    AddBytes
     Crc32c
     OrderStrs
     StrCuts
@@ -164,6 +167,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.Print -> "dovy_rt_print"
     RuntimeFn.Concat -> "dovy_rt_concat"
     RuntimeFn.ConcatGrow -> "dovy_rt_concat_grow"
+    RuntimeFn.ConcatGrow4 -> "dovy_rt_concat_grow4"
     RuntimeFn.Concat3 -> "dovy_rt_concat3"
     RuntimeFn.Concat4 -> "dovy_rt_concat4"
     RuntimeFn.FmtI64 -> "dovy_rt_fmt_i64"
@@ -211,6 +215,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.AppendBytes -> "dovy_rt_append_bytes"
     RuntimeFn.AppendWords -> "dovy_rt_append_words"
     RuntimeFn.ReadBytes -> "dovy_rt_read_bytes"
+    RuntimeFn.AddBytes -> "dovy_rt_add_bytes"
     RuntimeFn.Crc32c -> "dovy_rt_crc32c"
     RuntimeFn.OrderStrs -> "dovy_rt_order_strs"
     RuntimeFn.StrCuts -> "dovy_rt_str_cuts"
@@ -316,6 +321,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_print"] = RuntimeFn.Print
     out["dovy_rt_concat"] = RuntimeFn.Concat
     out["dovy_rt_concat_grow"] = RuntimeFn.ConcatGrow
+    out["dovy_rt_concat_grow4"] = RuntimeFn.ConcatGrow4
     out["dovy_rt_concat3"] = RuntimeFn.Concat3
     out["dovy_rt_concat4"] = RuntimeFn.Concat4
     out["dovy_rt_fmt_i64"] = RuntimeFn.FmtI64
@@ -363,6 +369,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_append_bytes"] = RuntimeFn.AppendBytes
     out["dovy_rt_append_words"] = RuntimeFn.AppendWords
     out["dovy_rt_read_bytes"] = RuntimeFn.ReadBytes
+    out["dovy_rt_add_bytes"] = RuntimeFn.AddBytes
     out["dovy_rt_crc32c"] = RuntimeFn.Crc32c
     out["dovy_rt_order_strs"] = RuntimeFn.OrderStrs
     out["dovy_rt_str_cuts"] = RuntimeFn.StrCuts
@@ -479,6 +486,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_concat_grow"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_concat3"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_concat4"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_concat_grow4"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_fmt_i64"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_fmt_u64"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_fmt_i64_in"] = signature([MTy.Ptr, MTy.I64, MTy.Ptr], null)
@@ -524,6 +532,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_append_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_append_words"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_read_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], MTy.I64)
+    out["dovy_rt_add_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_crc32c"] = signature([MTy.Ptr, MTy.I64], MTy.I64)
     out["dovy_rt_prefetch"] = signature([MTy.Ptr], null)
     out["dovy_rt_order_strs"] = signature([MTy.Ptr, MTy.Ptr], null)

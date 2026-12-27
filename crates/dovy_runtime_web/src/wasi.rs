@@ -123,8 +123,12 @@ pub fn random(to: &mut [u8]) {
 
 /// Stop the whole program until the monotonic clock shows `at`.
 pub fn sleep_until(at: u64) {
-    // The flag 1: `until` is a time, not a length.
-    let asked = Asked { user: 0, kind: 0, clock: MONOTONIC as u64, until: at, precision: 1000, flags: 1 };
+    let now = clock(MONOTONIC);
+    if at <= now {
+        return;
+    }
+    // A length, which every host knows: Node's never wakes from a time.
+    let asked = Asked { user: 0, kind: 0, clock: MONOTONIC as u64, until: at - now, precision: 1000, flags: 0 };
     let (mut events, mut done) = ([0; 4], 0);
     // SAFETY: one subscription and room for its event.
     if unsafe { poll_oneoff(&asked, &mut events, 1, &mut done) } != 0 {
@@ -509,7 +513,13 @@ fn answer(op: i64, a: &[u8], b: &[u8], text: bool, out: &mut Vec<u8>) -> Answer 
     }
     match op {
         // READ
-        0 => with(open(a, 0, MAY_READ, 0), |fd| read_all(fd, usize::MAX, None, false, false, out)),
+        0 => with(open(a, 0, MAY_READ, 0), |fd| {
+            read_all(fd, usize::MAX, None, false, false, out).map_err(|e| match stat_open(fd) {
+                // Hosts disagree on the error of reading a directory.
+                Ok(s) if s.letter() == 'd' => IS_A_DIRECTORY * 10000 + 21,
+                _ => e,
+            })
+        }),
         // WRITE, APPEND
         1 => with(open(a, CREATE | TRUNCATE, MAY_WRITE, 0), |fd| write_all(fd, b, None)),
         2 => with(open(a, CREATE, MAY_WRITE, AT_END), |fd| write_all(fd, b, None)),

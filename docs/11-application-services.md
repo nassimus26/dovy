@@ -77,6 +77,57 @@ Err(BinaryError(reason=a length of 3 is more than the data left))
 
 `encoding.binary` is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an `Err`, never a failure of the program. `binary.encodeWire` and Avro also accept data written by an older or a newer version of the type.
 
+Protocol Buffers is for services in other languages. `proto.schemaOf<T>()` writes the `.proto` file they compile, and `@Id` fixes each field's number, so that the type can change without breaking them:
+
+```kotlin dovy
+import encoding.binary.{Id}
+import proto
+
+enum Status { Open, Paid }
+
+@Derive(Json, Proto)
+value Order(@Id(1) id: String, @Id(2) lines: List<Line>, @Id(3) status: Status, @Id(4) note: String? = null)
+
+@Derive(Json, Proto)
+value Line(@Id(1) sku: String, @Id(2) qty: Int)
+
+fun main() {
+    let order = Order("A-7", [Line("pen", 2)], Status.Paid)
+    let data = proto.encode(order)
+    print("${data.count} bytes")
+    print(proto.decode<Order>(data))
+    print(proto.schemaOf<Order>("shop.v1"))
+}
+```
+
+```text
+16 bytes
+Ok(Order(id=A-7, lines=[Line(sku=pen, qty=2)], status=Paid, note=null))
+syntax = "proto3";
+
+package shop.v1;
+
+message Order {
+  string id = 1;
+  repeated Line lines = 2;
+  Status status = 3;
+  optional string note = 4;
+}
+
+message Line {
+  string sku = 1;
+  int64 qty = 2;
+}
+
+enum Status {
+  STATUS_OPEN = 0;
+  STATUS_PAID = 1;
+}
+
+```
+
+When another team owns the schema, start from its file instead: `import proto "shop.proto" as shop` ([Web services](10-web-services.md)).
+
 A controller speaks every format its types derive. It answers in the one the request's `Accept` asks for, and reads a `@Body` in the one of `Content-Type`; JSON is the default. `@Produces(Format.Csv)` on a route fixes the format. In your own code, `encoding` takes the format as a value:
 
 ```kotlin dovy
@@ -148,6 +199,76 @@ fun main() {
 Ok(Delivery(sku=A-7, on=2026-12-25, within=PT1H30M))
 Err($.sku: `A7` is not a `Sku`)
 ```
+
+When the text is not enough, a type has a `Codec<T>` of its own, which writes and reads it in every format. `@Codec` names it on the type, or on one field, for every format or for one:
+
+```kotlin dovy
+import avro
+import encoding.codec.{Codec, CodecError, Reader, Writer, Shape}
+import json
+
+value MoneyCodec() : Codec<Money> {
+    fun encode(x: Money, out: Writer) = out.text("${x.cents} ${x.currency}")
+
+    fun decode(input: Reader): Result<Money, CodecError> {
+        let text = input.text()?
+        let parts = text.split(" ")
+        if parts.count != 2 {
+            return Err(input.error("`$text` is not an amount and a currency"))
+        }
+        return Ok(Money(parts[0].toInt() ?? return Err(input.error("`${parts[0]}` is not a number")), parts[1]))
+    }
+}
+
+@Codec(MoneyCodec)
+value Money(cents: Int, currency: String)
+
+// Seconds in the program, milliseconds in JSON.
+value MillisCodec() : Codec<Int> {
+    override fun shape(): Shape = Shape.Int
+
+    fun encode(x: Int, out: Writer) = out.int(x * 1000)
+
+    fun decode(input: Reader): Result<Int, CodecError> = Ok(input.int()? / 1000)
+}
+
+// An annotation of your own that is a codec, with its settings.
+annotation Hidden(keep: Int = 4) on Field : Codec<String> {
+    fun encode(x: String, out: Writer) = out.text("*".repeat(x.byteCount - keep) + x.drop(x.byteCount - keep))
+
+    fun decode(input: Reader): Result<String, CodecError> = input.text()
+}
+
+// And one that says whether a field is written.
+annotation Internal on Field : FieldRule {
+    fun include(format: Format, direction: Direction): Bool = format == Format.Avro
+}
+
+@Derive(Json, Avro)
+value Invoice(
+    total: Money,
+    @Codec(MillisCodec, format = Format.Json) within: Int,
+    @Hidden(keep = 2) card: String,
+    @Internal risk: Int = 0,
+)
+
+fun main() {
+    let text = json.encode(Invoice(Money(1250, "EUR"), 60, "4111", 3))
+    print(text)
+    print(json.decode<Invoice>(text))
+    print(json.decode<Invoice>(text.replace("1250 EUR", "free")))
+    print(avro.schemaOf<Invoice>().json())
+}
+```
+
+```text
+{"total":"1250 EUR","within":60000,"card":"**11"}
+Ok(Invoice(total=Money(cents=1250, currency=EUR), within=60, card=**11, risk=0))
+Err($.total: `free` is not an amount and a currency)
+{"name":"Invoice","type":"record","fields":[{"name":"total","type":"string"},{"name":"within","type":"long"},{"name":"card","type":"string"},{"name":"risk","type":"long"}]}
+```
+
+`shape` says what a codec writes, a text unless it is overridden: the schemas come from it, and the compact formats read by it. `Shape.Record` and `Shape.List` describe a codec that writes with `beginRecord` and `beginList`. Annotations used together get one name with a composed annotation: `annotation Secret = [Skip(on = Encode), Name("pwd")]`.
 
 The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
 
@@ -1089,7 +1210,8 @@ The files may be TOML, YAML (`app.yaml`), JSON or Java properties, so a Spring B
 - **Keys** are relaxed (`max-size`, `maxSize`, `MAX_SIZE`), `@Renamed("pool.max-idle")` keeps reading an old key with a warning, and `dovy.import = ["shared.toml", "?local.toml"]` reads more files.
 - **Placeholders** in strings: `"postgres://${host:localhost}/shop"`, `${env:NAME}`, `${file:/run/secrets/db}`; a cycle is reported with its keys.
 - **Secrets.** `Sources(secrets = "/run/secrets")` reads one file per setting, as Kubernetes and Docker mount them, and masks them in `explain`.
-- **Values** are read as their field's type: enum variants by name (`read-only` for `ReadOnly`), durations as `90s` or `1h30min`, lists as arrays, `APP_HOSTS_0` and `APP_HOSTS_1`, or comma-separated.
+- **Values** are read as their field's type: enum variants by name (`read-only` for `ReadOnly`), durations as `90s` or `1h30min`, lists as arrays, `APP_HOSTS_0` and `APP_HOSTS_1`, or comma-separated. A size is a `memory.ByteSize` (`512KB`, `10MiB`, or a bare number of bytes; `KB` is 1000 bytes and `KiB` 1024), and `Date`, `Instant`, `Url` and any type of your own marked `@EncodedAs(String)` are read from their text.
+- **In the wiring.** A component that takes a `@Derive(Config)` type gets it from `wire` with no `@Provides` function: the wiring loads it, so `wire` returns a `Result` that carries the configuration's problems. Take `Live<T>` to get the watched one. `@Component(whenConfig = "search.enabled")` builds a component only when that setting is `true`; what uses it takes it as `Index?`, and taking it as `Index` is a compile error that names the setting. The database is the same: with the PostgreSQL or MySQL driver, a component that takes its `Pool` gets the one the `[datasource]` table describes (`url`, `user`, `password`, `pool`).
 - **Reloading.** `config.watch<T>()` gives a `Live<T>`: `reload()` reads every source again, keeps the last good configuration when the new one fails, runs the `onChange` handlers, and leaves `@Fixed` settings at their start-up value, listing them in `needsRestart`.
 
 ### Checked in the editor and at build time
@@ -1119,6 +1241,37 @@ help: did you mean `max-size`?
 ```
 
 `dovy config metadata` prints every setting with its type, default, documentation, environment variable and option, and `dovy config schema` writes a JSON Schema for editors without the Dovy plugin.
+
+### Feature flags
+
+The `flags` package (`packages/flags`) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:
+
+```kotlin dovy preview
+import config
+import flags
+import flags.{Flag}
+
+enum Feature { NewCheckout, DarkMode }
+
+value Settings(pub flags: Map<String, Flag> = [:])
+
+let live = config.watch<Settings>()?
+let features = flags.of<Feature>({ live.current.flags })
+
+if features.isOn(Feature.NewCheckout, user.id) {
+    newCheckout()
+}
+```
+
+```toml
+# config/app.toml
+[flags]
+new-checkout = { on = true, percent = 10, users = ["ada"] }
+```
+
+`ada` has the new checkout, and so does one user in ten of the others, always the same ones. Raise `percent` to 30 and those who had it keep it. A feature the file does not name is off. With `live.follow(scope)` the file is read again when it changes, and the flags follow; a file with a mistake in it changes nothing.
+
+In a test, give the flags directly: `flags.of<Feature>({ ["new-checkout": Flag(on = true)] })`.
 
 ## Dependency injection
 
@@ -1220,7 +1373,19 @@ annotation Audited on Function {
 
 `@Transactional`, `@Cached`, `@Retry`, `@Timed` and `@Traced` are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.
 
-Planned ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)): the same annotation written on a whole class wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does:
+The block also reads `call.args`, calls the original with others (`call.proceedWith(args)`), and knows the object it is called on (`call.receiver`) and its type (`target.declaringType`). It wraps methods, static functions, extensions and generic functions alike.
+
+An annotation marked `@Switchable` can be turned off by the program's configuration, by profile. `@Cached` is one, so a developer sees fresh results while production keeps its cache:
+
+```toml
+# config/app.dev.toml
+[annotations]
+"cache.Cached" = false
+```
+
+The switch is read when the program is compiled: a use that is off leaves nothing in the binary, and `dovy explain wrappers src/orders.dovy` shows it as off, with the file that did it. `dovy explain annotations` lists every switch of the project with its value in each profile, and the methods an annotation on their class leaves out.
+
+Written on a whole class, or on an `extend` block, the same annotation wraps each of its public methods (`only`, `except`, and `@Unwrapped` to opt one out), and a composed annotation bundles several, as Spring's `@Service` does ([spec 13.6, *Aspects*](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)):
 
 ```kotlin
 annotation Service = [Component, Transactional, Timed, Traced]
@@ -1234,8 +1399,9 @@ There are no pointcut expressions: an aspect only reaches code that names it, di
 ## Logs, metrics and traces
 
 - **Logs**: `log.info("…", [field("orderId", 42)])` writes structured records, as text or JSON lines. Levels are set per logger, as `DOVY_LOG=warn,orders=debug` sets them, and a message is only built when its level is on.
-- **Metrics**: `metrics.counter`, `gauge` and `histogram`, `metrics.timed { }`, and `@Timed` on a method; `metrics.render()` writes the Prometheus format.
-- **Runtime metrics**: `metrics.runtime()` publishes what the runtime measures about itself, the way the JVM's metrics reach Prometheus: CPU time and resident memory under Prometheus' standard `process_*` names, and under `dovy_*` names allocated, freed and live blocks and bytes by size class, memory budgets, cycle-collector runs and pauses, fibers by state, run queues by carrier, switches, steals, blocking calls, lock waits and bytes read and written. `Server(metrics = true)` includes them and serves `/metrics`; `tools/monitoring/` in the repository holds a Grafana dashboard and Prometheus alert rules for them. The time in foreign calls is not counted yet.
+- **Metrics**: `metrics.counter`, `gauge` and `histogram`, `metrics.timed { }`, and `@Timed` on a method; `metrics.summary` gives quantiles over the last ten minutes, `metrics.nativeHistogram` needs no bounds, and `metrics.info` says something by its labels. `metrics.render()` writes the Prometheus format, and `/metrics` answers in OpenMetrics or protobuf to a scraper that asks for it. An observation made inside a span keeps that span's trace id as an exemplar, so a point of a Grafana chart opens its trace.
+- **Batch jobs**: a program that ends before it is scraped sends its metrics to a Pushgateway with `push.push("http://gateway:9091", job = "nightly")` (`import metrics.push`).
+- **Runtime metrics**: `metrics.runtime()` publishes what the runtime measures about itself, the way the JVM's metrics reach Prometheus: CPU time and resident memory under Prometheus' standard `process_*` names, and under `dovy_*` names allocated, freed and live blocks and bytes by size class, memory budgets, cycle-collector runs and pauses, fibers by state, run queues by carrier, switches, steals, blocking calls, the time in foreign calls, waits by kind (lock, channel, condition, task) and bytes read and written. `Server(metrics = true)` includes them and serves `/metrics`; `tools/monitoring/` in the repository holds a Grafana dashboard and Prometheus alert rules for them.
 
 ```kotlin dovy preview
 import http.{Server, Router, Response}
@@ -1244,7 +1410,7 @@ let router = Router().get("/hello") { _ -> Response.text("hello") }
 let server = Server(port = 8080, metrics = true).bind()?
 server.serve(router)
 ```
-- **Watching a running program** (planned, roadmap 7.3): `dovy monitor <pid>` shows memory, CPU, fibers and the scheduler live, takes heap snapshots and runs the profilers, as VisualVM does for Java, with no agent and no restart. `dovy profile` records CPU, memory, lock and task profiles to flame graphs and pprof ([spec 20.9](../spec/20-debugging.md#209-profiling) and [20.10](../spec/20-debugging.md#2010-runtime-metrics-and-monitoring)).
+- **Watching a running program**: `dovy monitor` lists the Dovy programs of this machine and `dovy monitor <pid>` shows one live: processor time, memory, allocations, fibers, the scheduler, waits. `--stacks` prints the stack of every fiber, as `kill -QUIT <pid>` makes the program do itself, and `--web` opens the same as a page. `dovy profile cpu`, `locks` and `memory <pid>` record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph; `dovy profile diff` compares two recordings and `dovy profile export` writes pprof or folded stacks. A flight recorder keeps the last stretch of every program: `dovy profile dump <pid>` reads it, and a program that ran ten seconds or more and then fails leaves it in a file, named after the failure. No flag, restart or agent is needed, in dev and release builds, on macOS and Linux; `DOVY_DIAGNOSTICS=off` closes all of it, `DOVY_FLIGHT_RECORDER=off` the recorder ([spec 20.9](../spec/20-debugging.md#209-profiling)).
 - **Traces**: `trace.span("checkout") { s -> s.span("charge") { … } }` nests spans into one trace, continues a trace from its `traceparent` header, and the `otel` package exports to OpenTelemetry.
 
 ```kotlin dovy preview
@@ -1741,6 +1907,53 @@ slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 [ERROR schedule: job failed job=flaky error="odd run", ERROR schedule: job failed job=flaky error="odd run"]
 5 0 true
 ```
+
+### Batch jobs
+
+The `batch` package (`packages/batch`) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.
+
+```kotlin dovy preview
+import batch
+
+let job = batch.Job("import-customers", db, params = "2026-12.csv")
+    .chunks("load",
+        read = batch.lines("2026-12.csv"),
+        process = { line -> parseCustomer(line) },
+        write = { customers -> saveAll(customers) },
+        size = 500,
+        skipLimit = 20)
+    .task("totals") { refreshTotals() }
+
+let report = job.run()?
+print("${report.steps[0].written} written, ${report.steps[0].skipped} skipped")
+for s in job.skipped()? {
+    print("${s.item}: ${s.error}")
+}
+```
+
+If the program stops half-way, run it again: it goes on after the last chunk, and nothing is written twice in the job's database. A line that cannot be parsed or saved is skipped and kept with its error, until there are more than `skipLimit`. The same job with other `params` is another run, and a run that is done is not done again unless you ask, with `run(again = true)`.
+
+`read` can be `batch.lines` (a file), `batch.rows` (a query, by a key that grows), `batch.items` (a list), or your own function. What `write` does outside the database, such as calling a service, may happen again after a crash, so make it safe to repeat.
+
+### The outbox: messages sent with a change
+
+Saving an order and telling another system about it are two steps, and a crash between them loses one. The `outbox` package (`packages/outbox`) saves the message in the same transaction, and a relay sends it after:
+
+```kotlin dovy preview
+import outbox
+
+outbox.prepare(db)?                       // once, at start-up
+
+db.transaction {
+    orders.insert(order)?
+    outbox.add(db, "orders", OrderPlaced(order.id, order.total), key = "${order.id}")
+}?
+
+// On a connection of its own, in this program or another:
+outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).run()
+```
+
+A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../db/docs/jobs.md) instead.
 
 ## Events
 

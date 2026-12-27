@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# `dovy-monitor` (`dovy monitor` and `dovy profile`): looks into the Dovy
+# programs that run on this machine through the runtime's diagnostics
+# socket (chapters 20.6 and 20.9). The programs need no flag for it.
+[package]
+name = "dovy_monitor"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"

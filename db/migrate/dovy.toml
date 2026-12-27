@@ -3,8 +3,9 @@
 
 # Schema versioning (spec 24.6) for an embedded Dovy-DB: the `migrate`
 # package's migrations, history and commands run on the database itself,
-# with `.dovydb` steps for its documents, in the same transactions and
-# under the same history as its SQL tables.
+# with `.dovydb` steps for its other models (documents, key spaces, vector
+# and geo indexes, graphs, time series), in the same transactions and under
+# the same history as its SQL tables.
 [package]
 name = "dovydb_migrate"
 version = "0.1.0"
@@ -13,5 +14,10 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 dovydb = { path = "../core" }
 dovydb_documents = { path = "../documents" }
+dovydb_geo = { path = "../geo" }
+dovydb_graph = { path = "../graph" }
+dovydb_keyspaces = { path = "../keyspaces" }
 dovydb_sql = { path = "../sql" }
+dovydb_timeseries = { path = "../timeseries" }
+dovydb_vectors = { path = "../vectors" }
 migrate = { path = "../../db-drivers/migrate" }

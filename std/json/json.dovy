@@ -19,6 +19,7 @@
 // - A tuple as an array of its items.
 // - A `JsonValue` as itself.
 
+import encoding.codec
 import validation
 
 // A JSON document of any shape.
@@ -1087,6 +1088,8 @@ fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError> {
         }
         let inner: T.inner = read<T.inner, F>(v, path)?
         return Ok(inner)
+    } else if T.hasCodec(F) {
+        return coded(T.readWith(F, codec.Reader(codec.__format(F), datumOf(v))), path)
     } else if T.asText {
         match T.fromText(readString(v, path)?) {
             Ok(x) -> return Ok(x)
@@ -1223,14 +1226,22 @@ fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError> {
             }
             comptime for f in T.fields {
                 // A field that is itself written as an object needs its name.
-                comptime if f.type.kind == Value or f.type.kind == Class or f.type.name == "Map" or f.type.name == "JsonValue" {
+                comptime if f.hasCodec(F) {
+                    // Whatever the codec reads.
+                } else if f.type.kind == Value or f.type.kind == Class or f.type.name == "Map" or f.type.name == "JsonValue" {
                     named = v.get(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) != null
                 } else {
                     named = isObject
                 }
             }
             if not named {
-                return Ok(T.construct { f -> read<f.type, F>(v, path)? })
+                return Ok(T.construct { f ->
+                    comptime if f.hasCodec(F) {
+                        coded(f.readWith(F, codec.Reader(codec.__format(F), datumOf(v))), path)?
+                    } else {
+                        read<f.type, F>(v, path)?
+                    }
+                })
             }
         }
         let members = membersOf(v, path)?
@@ -1266,13 +1277,54 @@ fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError> {
                         }
                     }
                 } else {
-                    keyed(read<f.type, F>(m, ""), path, key)?
+                    comptime if f.hasCodec(F) {
+                        keyed(coded(f.readWith(F, codec.Reader(codec.__format(F), datumOf(m))), ""), path, key)?
+                    } else {
+                        keyed(read<f.type, F>(m, ""), path, key)?
+                    }
                 }
             }
         })
     } else {
         compileError("JSON does not read a `${T.name}`")
     }
+}
+
+// -------------------------------------------------- a type's own codec
+
+// What a codec wrote, as JSON: bytes are Base64.
+fun treeOf(x: codec.Datum): JsonValue = match x {
+    codec.Datum.Null -> JsonValue.Null
+    codec.Datum.Text(s) -> JsonValue.Str(s)
+    codec.Datum.Int(n) -> JsonValue.Integer(n)
+    codec.Datum.Float(n) -> JsonValue.Number(n)
+    codec.Datum.Bool(b) -> JsonValue.Bool(b)
+    codec.Datum.Bytes(b) -> JsonValue.Str(b.base64())
+    codec.Datum.List(items) -> JsonValue.Array(items.map { treeOf(it) })
+    codec.Datum.Record(fields) -> JsonValue.Object(fields.map { JsonMember(it.name, treeOf(it.value)) })
+}
+
+// What a codec reads of `v`.
+fun datumOf(v: JsonValue): codec.Datum = match v {
+    JsonValue.Null -> codec.Datum.Null
+    JsonValue.Str(s) -> codec.Datum.Text(s)
+    JsonValue.Integer(n) -> codec.Datum.Int(n)
+    JsonValue.Number(n) -> codec.Datum.Float(n)
+    JsonValue.Bool(b) -> codec.Datum.Bool(b)
+    JsonValue.Array(items) -> codec.Datum.List(items.map { datumOf(it) })
+    JsonValue.Object(members) -> codec.Datum.Record(members.map { codec.DatumField(it.key, 0, datumOf(it.value)) })
+}
+
+// What a codec read, or its error at `path`.
+fun coded<T>(r: Result<T, codec.CodecError>, path: String): Result<T, DecodeError> = match r {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err(DecodeError(path, e.reason))
+}
+
+// What a codec reads of the value at `p`; null when it is not JSON.
+fun readerAt(p: Parser, depth: Int): codec.Reader? = match p.value(depth) {
+    Ok(v) -> codec.Reader(Format.Json, datumOf(v))
+    Err(_) -> null
 }
 
 // ------------------------------------------------------- reading typed
@@ -1311,6 +1363,12 @@ fun readFrom<T>(p: Parser, depth: Int): Result<T, Unread> {
             return Err(Unread(p.i))
         }
         return Ok(v)
+    } else if T.hasCodec(Format.Json) {
+        let input = readerAt(p, depth) ?? return Err(Unread(p.i))
+        match T.readWith(Format.Json, input) {
+            Ok(x) -> return Ok(x)
+            Err(_) -> return Err(Unread(p.i))
+        }
     } else if T.asText {
         if p.at(p.i) != u8(34) {
             return Err(Unread(p.i))
@@ -1454,7 +1512,9 @@ fun readFrom<T>(p: Parser, depth: Int): Result<T, Unread> {
         comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
             var named = false
             comptime for f in T.fields {
-                comptime if f.type.kind == Value or f.type.kind == Class or f.type.name == "Map" or f.type.name == "JsonValue" {
+                comptime if f.hasCodec(Format.Json) {
+                    // Whatever the codec reads.
+                } else if f.type.kind == Value or f.type.kind == Class or f.type.name == "Map" or f.type.name == "JsonValue" {
                     if p.at(p.i) == u8(123) {
                         named = p.hasMember(comptime { fieldName<T>(f.annotation<Name>()?.name ?? f.name) }, comptime { plainText(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }, depth) ?? return Err(Unread(p.i))
                     }
@@ -1464,7 +1524,13 @@ fun readFrom<T>(p: Parser, depth: Int): Result<T, Unread> {
             }
             if not named {
                 return Ok(T.construct { f ->
-                    comptime if readsDirect<f.type>() {
+                    comptime if f.hasCodec(Format.Json) {
+                        let input = readerAt(p, depth + 1) ?? return Err(Unread(p.i))
+                        match f.readWith(Format.Json, input) {
+                            Ok(x) -> x
+                            Err(_) -> return Err(Unread(p.i))
+                        }
+                    } else if readsDirect<f.type>() {
                         let v: f.type = direct<f.type>(p, depth)
                         if p.bad {
                             return Err(Unread(p.i))
@@ -1499,7 +1565,13 @@ fun readFrom<T>(p: Parser, depth: Int): Result<T, Unread> {
                     return readAnyOrder<T>(p, start, depth)
                 }
                 first = false
-                comptime if readsDirect<f.type>() {
+                comptime if f.hasCodec(Format.Json) {
+                    let input = readerAt(p, depth + 1) ?? return Err(Unread(p.i))
+                    match f.readWith(Format.Json, input) {
+                        Ok(x) -> x
+                        Err(_) -> return Err(Unread(p.i))
+                    }
+                } else if readsDirect<f.type>() {
                     comptime if f.name == lastField<T>() {
                         let v: f.type = direct<f.type>(p, depth + 1)
                         if p.bad {
@@ -1546,7 +1618,7 @@ fun readsDirect<T>(): Bool {
 // Whether a `T` is written as the object of its fields, which a list of
 // them reads with `objectInto`.
 fun readsObject<T>(): Bool {
-    comptime if (T.kind == Value or T.kind == Class) and T.name != "Array" and not T.asText and not (T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null) {
+    comptime if (T.kind == Value or T.kind == Class) and T.name != "Array" and not T.asText and not T.hasCodec(Format.Json) and not (T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null) {
         return true
     }
     return false
@@ -1813,7 +1885,13 @@ fun objectInto<T>(p: Parser, depth: Int, out: inout List<T>): Bool {
                 return anyOrderInto<T>(p, start, depth, &out)
             }
             first = false
-            comptime if readsDirect<f.type>() {
+            comptime if f.hasCodec(Format.Json) {
+                let input = readerAt(p, depth + 1) ?? return false
+                match f.readWith(Format.Json, input) {
+                    Ok(x) -> x
+                    Err(_) -> return false
+                }
+            } else if readsDirect<f.type>() {
                 comptime if f.name == lastField<T>() {
                     let v: f.type = direct<f.type>(p, depth + 1)
                     if p.bad {
@@ -1943,7 +2021,13 @@ fun readAnyOrder<T>(p: Parser, start: Int, depth: Int): Result<T, Unread> {
                 }
             } else {
                 p.i = at
-                comptime if readsDirect<f.type>() {
+                comptime if f.hasCodec(Format.Json) {
+                    let input = readerAt(p, depth + 1) ?? return Err(Unread(p.i))
+                    match f.readWith(Format.Json, input) {
+                        Ok(x) -> x
+                        Err(_) -> return Err(Unread(p.i))
+                    }
+                } else if readsDirect<f.type>() {
                     comptime if f.name == lastField<T>() {
                         let v: f.type = direct<f.type>(p, depth + 1)
                         if p.bad {
@@ -2273,6 +2357,11 @@ fun write<T, F: Int>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
             write<T.inner, F>(inner, &out, pretty, depth)
         }
         return
+    } else if T.hasCodec(F) {
+        let to = codec.Writer(codec.__format(F))
+        T.writeWith(F, x, to)
+        writeTree(treeOf(to.written()), &out, pretty, depth)
+        return
     } else if T.asText {
         quote("$x", &out)
         return
@@ -2386,7 +2475,13 @@ fun write<T, F: Int>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
     } else if T.kind == Value or T.kind == Class {
         comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
             comptime for f in T.fields {
-                write<f.type, F>(x.get(f), &out, pretty, depth)
+                comptime if f.hasCodec(F) {
+                    let to = codec.Writer(codec.__format(F))
+                    f.writeWith(F, x.get(f), to)
+                    writeTree(treeOf(to.written()), &out, pretty, depth)
+                } else {
+                    write<f.type, F>(x.get(f), &out, pretty, depth)
+                }
             }
             return
         }
@@ -2411,7 +2506,13 @@ fun write<T, F: Int>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
                     if pretty {
                         out.add(u8(32))
                     }
-                    write<f.type, F>(x.get(f), &out, pretty, depth + 1)
+                    comptime if f.hasCodec(F) {
+                        let to = codec.Writer(codec.__format(F))
+                        f.writeWith(F, x.get(f), to)
+                        writeTree(treeOf(to.written()), &out, pretty, depth + 1)
+                    } else {
+                        write<f.type, F>(x.get(f), &out, pretty, depth + 1)
+                    }
                     k += 1
                 }
             }

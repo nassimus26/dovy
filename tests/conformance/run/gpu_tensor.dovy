@@ -134,6 +134,17 @@ fun sequences(dev: Device) {
     }
 }
 
+// Whether `v` is `u` to `within` of its size, as the root of the mean of
+// the squares.
+fun near(u: List<f32>, v: List<f32>, within: f64): Bool {
+    var (off, size) = (0.0, 0.0)
+    for i in 0..<u.count {
+        off += f64(u[i] - v[i]) * f64(u[i] - v[i])
+        size += f64(u[i]) * f64(u[i])
+    }
+    return off <= within * within * size
+}
+
 fun main(): Result<Unit> {
     let dev = open()
     let x: Tensor<f32> = randn([6, 5, 7], seed = 1)
@@ -267,6 +278,24 @@ fun main(): Result<Unit> {
         let back = tensor.attentionBackward(g.to(dev), d, made)
         check("attention, causal $causal", [(made.output, out), (back, dq.concatenated(dk, 2).concatenated(dv, 2))], 1e-5)
     }
+    // In mixed precision a convolution on matrix hardware reads bf16 and
+    // sums in f32: within 2% of f32, as the root of the mean of the squares;
+    // where it does not run so, the same.
+    let image: Tensor<f32> = randn([2, 48, 20, 24], seed = 23)
+    let cw: Tensor<f32> = randn([40, 48, 3, 3], seed = 24)
+    let cb: Tensor<f32> = randn([40], seed = 25)
+    let grad: Tensor<f32> = randn([2, 40, 20, 24], seed = 26)
+    var sides: List<List<List<f32>>> = []
+    for mixed in [false, true] {
+        dev.useMixedPrecision(mixed)
+        let made = tensor.conv2d(image.to(dev), cw.to(dev), cb.to(dev), 1, 1)
+        let dw = tensor.filled(cw.shape, 0.0, dev)
+        let input = tensor.conv2dBackward(grad.to(dev), made, cw.to(dev), dw, null) ?? dw
+        sides.add([made.output.toList(), input.toList(), dw.toList()])
+    }
+    dev.useMixedPrecision(false)
+    let close = near(sides[0][0], sides[1][0], 2e-2) and near(sides[0][1], sides[1][1], 2e-2) and near(sides[0][2], sides[1][2], 2e-2)
+    print("mixed precision: ${if close then "ok" else "off"}")
     masked(dev)
     sequences(dev)
     let table: Tensor<f32> = randn([9, 4], seed = 16)

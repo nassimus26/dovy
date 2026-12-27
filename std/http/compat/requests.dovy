@@ -1,0 +1,229 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `requests` over `http` (chapter 15.10): what
+// `import py "requests"` binds. `status_code` is `statusCode`, and what
+// `requests` raises is the `Err` of a `Result`. Redirects are followed, up
+// to 30, as `requests` follows them. `timeout` is in seconds and covers
+// the whole of each exchange.
+
+import http
+import http.{Client, Headers, HttpError, Url}
+import json.{DecodeError, JsonValue, parse}
+
+// Why a request gave no response, or what `raiseForStatus` found.
+pub value RequestException(pub detail: String, pub timedOut: Bool = false) : Error {
+    pub get message: String = detail
+}
+
+const MAX_REDIRECTS: Int = 30
+
+// What a request gave.
+pub value Response(
+    pub statusCode: Int,
+    pub headers: Headers,
+    pub content: Bytes,
+    // Where the response came from, after any redirects.
+    pub url: String,
+    // The addresses that sent the request elsewhere, first to last.
+    pub history: List<String> = [],
+) {
+    // Whether the status is no error: below 400.
+    pub get ok: Bool = statusCode < 400
+
+    pub get reason: String = http.reason(statusCode)
+
+    // The body as text: UTF-8, or else one character a byte (Latin-1).
+    pub get text: String = content.decodeUtf8() ?? latin1(content)
+
+    pub fun json(): Result<JsonValue, DecodeError> = parse(text)
+
+    // An `Err` for a status of 400 or more.
+    pub fun raiseForStatus(): Result<Unit, RequestException> {
+        if ok {
+            return Ok(Unit)
+        }
+        let whose = if statusCode < 500 { "Client" } else { "Server" }
+        return Err(RequestException("$statusCode $whose Error: $reason for url: $url"))
+    }
+}
+
+// `requests.Session()`: connections kept between requests, and headers and
+// credentials sent with each of them.
+pub class Session : Closeable {
+    let client = Client()
+    pub var headers: Map<String, String> = [:]
+    pub var auth: (String, String)? = null
+
+    pub fun request(
+        method: String,
+        url: String,
+        params: Map<String, String> = [:],
+        data: Map<String, String> = [:],
+        body: Bytes? = null,
+        json: JsonValue? = null,
+        headers: Map<String, String> = [:],
+        auth: (String, String)? = null,
+        timeout: f64? = null,
+        allowRedirects: Bool = true,
+    ): Result<Response, RequestException> {
+        var sent = Headers()
+        for (k, v) in self.headers {
+            sent = sent.set(k, v)
+        }
+        for (k, v) in headers {
+            sent = sent.set(k, v)
+        }
+        let who = auth ?? self.auth
+        if who != null {
+            sent = sent.set("Authorization", "Basic ${http.base64Encode("${who.0}:${who.1}".bytes())}")
+        }
+        var bytes = body ?? Bytes.empty()
+        if json != null {
+            bytes = json.show().bytes()
+            sent = typed(sent, "application/json")
+        } else if data.count > 0 {
+            bytes = form(data).bytes()
+            sent = typed(sent, "application/x-www-form-urlencoded")
+        }
+        var at = withParams(url, params)
+        var verb = method.upper()
+        var history: List<String> = []
+        while true {
+            let r = exchange(verb, at, bytes, sent, timeout)?
+            let to = r.header("Location")
+            if to == null or not allowRedirects or not [301, 302, 303, 307, 308].contains(r.status) {
+                return Ok(Response(r.status, r.headers, r.body, at, history))
+            }
+            if history.count == MAX_REDIRECTS {
+                return Err(RequestException("more than $MAX_REDIRECTS redirects from $url"))
+            }
+            history.add(at)
+            let from = parsed(at)?
+            at = joined(from, to)
+            let next = parsed(at)?
+            // Credentials stay with the origin they were given for.
+            if next.host != from.host or next.port != from.port or next.scheme != from.scheme {
+                sent = sent.without("Authorization").without("Cookie")
+            }
+            // A form that moved is read, not sent again.
+            if (r.status == 303 and verb != "HEAD") or (r.status < 303 and verb == "POST") {
+                verb = "GET"
+                bytes = Bytes.empty()
+                sent = sent.without("Content-Type")
+            }
+        }
+    }
+
+    pub fun get(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, allowRedirects: Bool = true): Result<Response, RequestException> =
+        request("GET", url, params = params, headers = headers, auth = auth, timeout = timeout, allowRedirects = allowRedirects)
+
+    pub fun head(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, allowRedirects: Bool = false): Result<Response, RequestException> =
+        request("HEAD", url, params = params, headers = headers, auth = auth, timeout = timeout, allowRedirects = allowRedirects)
+
+    pub fun post(url: String, data: Map<String, String> = [:], body: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null): Result<Response, RequestException> =
+        request("POST", url, params, data, body, json, headers, auth, timeout)
+
+    pub fun put(url: String, data: Map<String, String> = [:], body: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null): Result<Response, RequestException> =
+        request("PUT", url, params, data, body, json, headers, auth, timeout)
+
+    pub fun patch(url: String, data: Map<String, String> = [:], body: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null): Result<Response, RequestException> =
+        request("PATCH", url, params, data, body, json, headers, auth, timeout)
+
+    pub fun delete(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null): Result<Response, RequestException> =
+        request("DELETE", url, params = params, headers = headers, auth = auth, timeout = timeout)
+
+    pub fun close() {
+        client.close()
+    }
+
+    fun exchange(method: String, url: String, body: Bytes, headers: Headers, seconds: f64?): Result<http.Response, RequestException> {
+        if seconds == null {
+            return told(client.send(method, url, body, headers))
+        }
+        let limit = Duration(Int(seconds * 1e9))
+        return timeout(limit) { told(client.send(method, url, body, headers)) } ?? Err(RequestException("no answer from $url within $seconds s", timedOut = true))
+    }
+}
+
+pub fun get(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, allowRedirects: Bool = true): Result<Response, RequestException> {
+    use s = Session()
+    return s.get(url, params, headers, auth, timeout, allowRedirects)
+}
+
+pub fun head(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null, allowRedirects: Bool = false): Result<Response, RequestException> {
+    use s = Session()
+    return s.head(url, params, headers, auth, timeout, allowRedirects)
+}
+
+pub fun post(url: String, data: Map<String, String> = [:], body: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null): Result<Response, RequestException> {
+    use s = Session()
+    return s.post(url, data, body, json, params, headers, auth, timeout)
+}
+
+pub fun put(url: String, data: Map<String, String> = [:], body: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null): Result<Response, RequestException> {
+    use s = Session()
+    return s.put(url, data, body, json, params, headers, auth, timeout)
+}
+
+pub fun patch(url: String, data: Map<String, String> = [:], body: Bytes? = null, json: JsonValue? = null, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null): Result<Response, RequestException> {
+    use s = Session()
+    return s.patch(url, data, body, json, params, headers, auth, timeout)
+}
+
+pub fun delete(url: String, params: Map<String, String> = [:], headers: Map<String, String> = [:], auth: (String, String)? = null, timeout: f64? = null): Result<Response, RequestException> {
+    use s = Session()
+    return s.delete(url, params, headers, auth, timeout)
+}
+
+fun told<T>(r: Result<T, HttpError>): Result<T, RequestException> = match r {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err(RequestException(e.message))
+}
+
+fun parsed(url: String): Result<Url, RequestException> = told(Url.parse(url))
+
+// `headers` with a content type, unless they have one.
+fun typed(headers: Headers, contentType: String): Headers =
+    if headers.contains("Content-Type") { headers } else { headers.set("Content-Type", contentType) }
+
+fun latin1(data: Bytes): String {
+    var out = StringBuilder()
+    for b in data {
+        out.append("${Char(Int(b))}")
+    }
+    return out.build()
+}
+
+fun form(fields: Map<String, String>): String =
+    fields.entries.map({ "${http.percentEncode(it.0)}=${http.percentEncode(it.1)}" }).join("&")
+
+// `url` with `params` added to its query, before any fragment.
+fun withParams(url: String, params: Map<String, String>): String {
+    if params.count == 0 {
+        return url
+    }
+    let hash = url.__find("#", 0)
+    let base = if hash >= 0 { url.__slice(0, hash) } else { url }
+    let sep = if base.contains("?") { "&" } else { "?" }
+    return "$base$sep${form(params)}"
+}
+
+// Where `to`, the `Location` of a response from `from`, leads.
+fun joined(from: Url, to: String): String {
+    if to.startsWith("http://") or to.startsWith("https://") {
+        return to
+    }
+    if to.startsWith("//") {
+        return "${from.scheme}:$to"
+    }
+    let origin = "${from.scheme}://${from.host}:${from.port}"
+    if to.startsWith("/") {
+        return "$origin$to"
+    }
+    if to.startsWith("?") {
+        return "$origin${from.path}$to"
+    }
+    let parts = from.path.split("/")
+    return "$origin${parts.slice(0, parts.count - 1).join("/")}/$to"
+}

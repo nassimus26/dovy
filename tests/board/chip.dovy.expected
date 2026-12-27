@@ -1,0 +1,128 @@
+// The registers of MPS2_TEST, written by `dovy bind svd` from chip.svd.
+
+import board.{Field, Interrupt, ReadField, ReadOnly, Volatile, WriteField, WriteOnly}
+
+/// A timer that counts down & asks at 0
+pub const TIMER0: Timer0 = Timer0(0x4000_0000)
+
+pub const UART0: Uart0 = Uart0(0x4000_4000)
+
+/// A timer that counts down & asks at 0
+pub const TIMER1: Timer0 = Timer0(0x4000_1000)
+
+/// Timer 0
+pub const TIMER0_LINE: Interrupt = Interrupt(8)
+
+pub const TIMER1_LINE: Interrupt = Interrupt(9)
+
+/// Control
+pub value Timer0Ctrl(pub address: Int) {
+    /// The whole register.
+    pub get word: Volatile<u32> = Volatile<u32>(address)
+
+    /// Counts
+    pub get enable: Field = Field(address, 32, 0, 1)
+
+    pub get exten: Field = Field(address, 32, 1, 1)
+
+    pub get extclk: Field = Field(address, 32, 2, 1)
+
+    pub get irqEn: Field = Field(address, 32, 3, 1)
+}
+
+pub const TIMER0_CTRL_ENABLE_STOPPED: u32 = 0
+/// Counts down
+pub const TIMER0_CTRL_ENABLE_RUNNING: u32 = 1
+
+pub value Timer0Value(pub address: Int) {
+    /// The whole register.
+    pub get word: Volatile<u32> = Volatile<u32>(address)
+}
+
+pub value Timer0Reload(pub address: Int) {
+    /// The whole register.
+    pub get word: Volatile<u32> = Volatile<u32>(address)
+
+    pub get low: Field = Field(address, 32, 0, 16)
+}
+
+pub value Timer0Intclear(pub address: Int) {
+    /// The whole register.
+    pub get word: WriteOnly<u32> = WriteOnly<u32>(address)
+
+    pub get clear: WriteField = WriteField(address, 32, 0, 1)
+}
+
+/// A timer that counts down & asks at 0
+pub value Timer0(pub address: Int) {
+    /// Control
+    pub get ctrl: Timer0Ctrl = Timer0Ctrl(address)
+
+    pub get value: Timer0Value = Timer0Value(address + 0x4)
+
+    pub get reload: Timer0Reload = Timer0Reload(address + 0x8)
+
+    pub get intclear: Timer0Intclear = Timer0Intclear(address + 0xc)
+}
+
+pub value Uart0Data(pub address: Int) {
+    /// The whole register.
+    pub get word: Volatile<u8> = Volatile<u8>(address)
+}
+
+pub value Uart0State(pub address: Int) {
+    /// The whole register.
+    pub get word: ReadOnly<u32> = ReadOnly<u32>(address)
+
+    pub get txfull: ReadField = ReadField(address, 32, 0, 1)
+}
+
+pub value Uart0Type(pub address: Int) {
+    /// The whole register.
+    pub get word: ReadOnly<u32> = ReadOnly<u32>(address)
+
+    pub get txfull: ReadField = ReadField(address, 32, 0, 1)
+}
+
+pub value Uart0Id(pub address: Int) {
+    /// The whole register.
+    pub get word: Volatile<u32> = Volatile<u32>(address)
+}
+
+pub value Uart0Part(pub address: Int) {
+    /// The whole register.
+    pub get word: ReadOnly<u32> = ReadOnly<u32>(address)
+}
+
+pub value Uart0ChCount(pub address: Int) {
+    /// The whole register.
+    pub get word: Volatile<u16> = Volatile<u16>(address)
+}
+
+/// A channel
+pub value Uart0Ch(pub address: Int) {
+    pub get count: Uart0ChCount = Uart0ChCount(address + 0x4)
+}
+
+pub value Uart0(pub address: Int) {
+    pub get data: Uart0Data = Uart0Data(address)
+
+    pub get state: Uart0State = Uart0State(address + 0x4)
+
+    pub get type2: Uart0Type = Uart0Type(address + 0x8)
+
+    pub get id4: Uart0Id = Uart0Id(address + 0xfd0)
+
+    pub get id5: Uart0Id = Uart0Id(address + 0xfd4)
+
+    pub fun part(index: Int): Uart0Part {
+        require(index >= 0 and index < 4, "the index is from 0 to 3")
+        return Uart0Part(address + 0xfe0 + index * 0x4)
+    }
+
+    /// A channel
+    pub fun ch(index: Int): Uart0Ch {
+        require(index >= 0 and index < 2, "the index is from 0 to 1")
+        return Uart0Ch(address + 0x100 + index * 0x10)
+    }
+}

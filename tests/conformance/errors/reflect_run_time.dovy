@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What run-time reflection (chapter 13.5) refuses: a type that is not
+// marked, options that are not members to reach, and `test.reflect`
+// outside the tests of the project.
+
+value Plain(pub x: Int)
+
+@Derive(Reflect(include = Private))
+value Wrong(pub x: Int)
+
+@Derive(Reflect(All))
+value Bare(pub x: Int)
+
+@Derive(Reflect, Reflect)
+value Twice(pub x: Int)
+
+@Runtime(1)
+annotation Kept on Field
+
+fun told<T>(x: T): String {
+    return "${T.name} ${reflect(x).type}"
+}
+
+fun main() {
+    print(reflect(Plain(1)).type)
+    print(told(Plain(2)))
+    print(test.reflect(Plain(3)).type)
+}

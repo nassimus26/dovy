@@ -131,6 +131,7 @@
 <tr><th>Model</th><th>Package</th><th>Catalog model</th><th>Create, then open</th></tr>
 <tr><td>Tables, row or column storage</td><td><code>dovydb</code> (db/core)</td><td><code>Tables()</code></td><td><code>catalog.createTable</code>, <code>catalog.table</code></td></tr>
 <tr><td>Buckets (plain key-value)</td><td><code>dovydb</code></td><td><code>Buckets()</code></td><td><code>createBucket</code>, <code>bucket</code></td></tr>
+<tr><td>Key spaces (JSON values, indexes, time to live)</td><td><code>dovydb_keyspaces</code></td><td><code>KeySpaces()</code></td><td><code>createKeySpace</code>, <code>keySpace</code></td></tr>
 <tr><td>Documents</td><td><code>dovydb_documents</code></td><td><code>Documents()</code></td><td><code>createCollection</code>, <code>collection</code></td></tr>
 <tr><td>Vectors</td><td><code>dovydb_vectors</code></td><td><code>Vectors()</code></td><td><code>createVectorIndex</code>, <code>vectorIndex</code></td></tr>
 <tr><td>Places (points)</td><td><code>dovydb_geo</code></td><td><code>Places()</code></td><td><code>createGeoIndex</code>, <code>geoIndex</code></td></tr>
@@ -161,18 +162,36 @@ t.commit()?</code></pre></div>
 </ul>
 <p>In SQL a collection is a relation with two columns, <code>id</code> and <code>doc</code>. <code>doc-&gt;'a'</code> reads a member as JSON, <code>doc-&gt;&gt;'a'</code> as text, <code>-&gt;&gt;1</code> reads an array element, and <code>::int</code>, <code>::float</code>, <code>::text</code>, <code>::boolean</code> cast:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select id, doc-&gt;&gt;'name' from people where (doc-&gt;&gt;'age')::int &gt; 40 order by id</code></pre></div>
+<h2 id="key-spaces">Key spaces</h2>
+<p>A key space holds JSON values under string keys. <code>createKeySpace(catalog, t, "sessions", ttl = 30min)</code> gives its values a time to live; without one they stay.</p>
+<ul>
+<li><code>get</code>, <code>put(t, key, value, ttl)</code>, <code>putIfAbsent</code>, <code>compareAndSet(t, key, expected, value)</code>, <code>expire(t, key, ttl)</code>, <code>delete</code>, <code>scan(t, prefix, limit)</code>, <code>count</code>.</li>
+<li><code>createIndex(t, "user", unique = true)</code> keeps a secondary index on a path, and <code>find(t, "user", value)</code> reads through it. <code>find</code> on a path without an index fails with <code>42704</code>, so a slow scan is never a surprise.</li>
+<li>Index entries expire with their value.</li>
+</ul>
+<p>A bucket (<code>Bucket</code>) is the plainer form: bytes under keys, without indexes. A key space cannot be encrypted by itself yet; encrypt the database's files.</p>
 <h2 id="vectors">Vectors</h2>
 <p><code>createVectorIndex(catalog, t, "products_v", VectorConfig(dims = 3, metric = Metric.Cosine))</code> makes an HNSW index (<code>m</code>, <code>efConstruction</code> tunable). <code>add(t, id, vector, payload)</code>, <code>search(t, query, k, ef, filter)</code> for approximate nearest neighbours, <code>exact(...)</code> for a full scan. Metrics: <code>L2</code> (squared Euclidean), <code>Cosine</code>, <code>Dot</code>.</p>
+<p><code>rebuildVectors(catalog, t, name, config)</code> makes the graph again with other settings, and <code>reembedVectors(catalog, t, name, config) { id, payload, old -&gt; ... }</code> with other vectors, for another dimension or model. A cosine index keeps its vectors normalized, so it can only go to another metric by <code>reembedVectors</code>.</p>
 <h2 id="full-text">Full text</h2>
 <p><code>createSearchIndex(catalog, t, "posts", SearchConfig([SearchField("title", "english", boost = 2.0), ...]))</code> keeps an inverted index of documents, searched by words, phrases, prefixes and misspelt words, and ranked by BM25. In SQL it is PostgreSQL's <code>tsvector</code> and <code>tsquery</code> with a <code>gin</code> index, or an index of the method <code>search</code>; <code>hybrid_search</code> joins it with vectors in one ranking. See <a href="full-text-search.html">Full-text search</a>.</p>
 <h2 id="places-and-shapes">Places and shapes</h2>
 <p>A place index keeps points (<code>GeoPoint(lat, lng)</code>) under Z-order cell ids: <code>within(t, center, meters)</code>, <code>inBox</code>, <code>inPolygon</code>, <code>nearest(t, center, k)</code>. Distances are in metres on a sphere.</p>
+<p><code>rebuildGeoIndex(catalog, t, name, encrypted = true, precision = 10)</code> seals an index that was plain, or opens one that was sealed.</p>
 <p>A shape index is an R-tree of points, lines, polygons and boxes: <code>intersecting(t, shape)</code>, <code>within(t, area)</code>, <code>containing(t, point)</code>, and <code>stats</code> for the tree's height and size.</p>
 <p>Geometries of every kind, PostGIS's column types and <code>ST_</code> functions in SQL, reference systems and a <code>gist</code> index are in <a href="geospatial.html">Geospatial data</a>.</p>
 <h2 id="graphs">Graphs</h2>
 <p>Nodes have labels and JSON properties; edges have a type, a direction and properties. <code>neighbours</code>, <code>edges</code>, <code>withLabel</code>, <code>reachable(t, start, depth)</code>, <code>shortestPath(t, from, to)</code>, and <code>follow(t, start, steps)</code> for patterns of typed steps (each <code>Step</code> names a type, a direction, labels and an optional test).</p>
+<p>A graph can declare types, which are checked against what it holds and then on every write:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">var g = createGraph(catalog, t, "social")?
+g = g.declareNode(catalog, t, NodeType("Person", required = ["name"]))?
+g = g.declareEdge(catalog, t, EdgeType("KNOWS", from = "Person", to = "Person", unique = true))?</code></pre></div>
+<p>A missing property fails with <code>23502</code>, a node of the wrong label at an edge's end with <code>23514</code>, and a second edge of a unique type between two nodes with <code>23505</code>. Labels and edge types that are not declared stay free. A <code>Graph</code> checks the types it knew when it was opened: open it again after they change.</p>
 <h2 id="time-series">Time series</h2>
 <p><code>append</code> or <code>appendAll</code> points <code>(ts, value)</code> to a named series. Points are kept in a head, then sealed into compressed chunks of 1,024 points. <code>range(t, series, from, to)</code> returns <code>[from, to)</code>. <code>aggregate(..., bucket, Aggregate.Avg)</code> (also <code>Min Max Sum Count First Last</code>), <code>downsample</code> into another series, and <code>dropBefore(t, ts)</code> for retention.</p>
+<p>A store can keep this policy itself: <code>createTimeSeries(catalog, t, "metrics", retention = 90d, rollups = [Rollup(1h, Aggregate.Avg, keep = 365d)])</code>. <code>maintain(t, now)</code> then makes each rollup, a series of its own such as <code>cpu@1h.avg</code>, from the buckets that are over, and drops the points past their time. Nothing calls it for you: run it from a <a href="jobs.html">scheduled job</a>. A point that comes late is counted while its whole bucket is still kept.</p>
+<h2 id="changing-a-schema">Changing a schema</h2>
+<p>The <code>dovydb_migrate</code> package versions every model with the SQL tables, in one history: step files, rollback, checks at startup, and migrations written from your annotated types. See <a href="../docs/12-data-and-repositories.html#dovy-dbs-documents-and-other-models">Dovy-DB's documents and other models</a>.</p>
 <h2 id="mixing-models-in-sql">Mixing models in SQL</h2>
 <p>A program hands the SQL session the table functions it wants, and a query joins them with tables and collections:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let s = Session(db, functions = [VectorSearch(), GeoWithin(), GraphMatch(), SeriesRange()])</code></pre></div>
@@ -207,11 +226,13 @@ order by v.distance</code></pre></div>
 <ul>
 <li><a href="#tables-rows-or-columns">Tables: rows or columns</a></li>
 <li><a href="#documents">Documents</a></li>
+<li><a href="#key-spaces">Key spaces</a></li>
 <li><a href="#vectors">Vectors</a></li>
 <li><a href="#full-text">Full text</a></li>
 <li><a href="#places-and-shapes">Places and shapes</a></li>
 <li><a href="#graphs">Graphs</a></li>
 <li><a href="#time-series">Time series</a></li>
+<li><a href="#changing-a-schema">Changing a schema</a></li>
 <li><a href="#mixing-models-in-sql">Mixing models in SQL</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

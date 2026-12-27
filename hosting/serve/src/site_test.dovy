@@ -161,6 +161,32 @@ test "the playground runs visitors' scripts with nothing granted" {
     _ = fs.removeAll(dir)
 }
 
+// The full engine (31.10) needs `dovy script-worker`: where the test has
+// one (`DOVY_SCRIPT_WORKER`), a program the compact interpreter does not
+// read runs once, inside the same limits and with nothing more granted.
+test "the playground reaches the full engine" {
+    if os.env("DOVY_SCRIPT_WORKER") != null {
+        let cfg = PlaygroundConfig(path = "play/run")
+        let program = "trait Named {\n    fun name(): String\n}\nvalue Dog(n: String) : Named {\n    fun name(): String = n\n}\nfun main() {\n    let d: any Named = Dog(\"Rex\")\n    let ratio: f32 = 0.5\n    print(\"\${d.name()} \$ratio\")\n}\n"
+        let ran = runPlayground(program, cfg)
+        assert ran.ok
+        assert ran.output == "Rex 0.5\n"
+        // A typed literal in the compact interpreter, as in compiled code.
+        assert runPlayground("let ratio: f32 = 0.5\nlet small: u8 = 200\nprint(\"\$ratio \$small\")", cfg).output == "0.5 200\n"
+        assert runPlayground("let small: u8 = 300\nprint(small)", cfg).error.contains("is declared `u8`")
+        // A pure package only the full engine holds.
+        assert runPlayground("import collections.{Deque}\nfun main() {\n    var d = Deque<Int>()\n    d.addLast(4)\n    print(d.count)\n}\n", cfg).output == "1\n"
+        let loop = runPlayground("value A() {\n    pub fun spin(): Int {\n        var n = 0\n        while true {\n            n += 1\n        }\n        return n\n    }\n}\nfun main() {\n    print(A().spin())\n}\n", cfg)
+        assert loop.error.contains("time limit")
+        let grow = runPlayground("value A() {\n    pub fun fill(): Int {\n        var l: List<Int> = []\n        while true {\n            l.add(1)\n        }\n        return l.count\n    }\n}\nfun main() {\n    print(A().fill())\n}\n", cfg)
+        // Whichever limit it meets first: on a busy machine the time runs
+        // out before the memory does.
+        assert not grow.ok and (grow.error.contains("memory limit") or grow.error.contains("time limit"))
+        assert runPlayground("import os\nvalue A()\nfun main() {\n    print(os.env(\"HOME\"))\n}\n", cfg).ok == false
+        assert runPlayground("import c \"math.h\"\nvalue A() {\n    pub fun f(): Int = 1\n}\nfun main() {\n    print(A().f())\n}\n", cfg).ok == false
+    }
+}
+
 test "the snippets of a web site the playground runs" {
     let html = "<pre><code class=\"dovy\">print(1 &lt; 2)</code></pre><pre><code class=\"dovy\">class A()</code></pre>"
     assert dovyBlocks(html) == ["print(1 < 2)", "class A()"]

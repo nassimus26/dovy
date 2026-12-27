@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The checks of `assertThat` that come with a package (chapter 19.3),
+// imported by name as any extension is: JSON, files and tensors.
+
+import fs
+import fs.{exists, doesNotExist, isFile, isDirectory, hasContent, content}
+import json
+import json.{isEqualToJson, member}
+import tensor
+import tensor.{hasShape, isCloseTo}
+
+fun show(body: () -> Unit) {
+    match catchFailure(body) {
+        Ok(_) -> print("holds")
+        Err(f) -> print(f.message)
+    }
+}
+
+fun main(): Result<Unit> {
+    let text = "{\"id\": 7, \"name\": \"Ana\", \"lines\": [{\"sku\": \"a\", \"qty\": 1}, {\"sku\": \"b\", \"qty\": 2}]}"
+    show { assertThat(text).isEqualToJson("{\"name\": \"Ana\", \"id\": 7.0, \"lines\": [{\"qty\": 1, \"sku\": \"a\"}, {\"qty\": 2, \"sku\": \"b\"}]}") }
+    show { assertThat(text).isEqualToJson("{\"name\": \"Bo\", \"id\": 7, \"lines\": [{\"sku\": \"a\"}], \"more\": null}") }
+    show { assertThat(text).isEqualToJson("{\"name\": \"Ana\", \"lines\": [{\"sku\": \"b\"}, {\"sku\": \"a\"}]}", ignoring = ["id", "lines[*].qty"], anyOrder = true) }
+    show { assertThat("nope").isEqualToJson("{}") }
+    let doc = json.parse(text)?
+    assertThat(doc).member("lines").isEqualToJson("[{\"sku\": \"a\", \"qty\": 1}, {\"sku\": \"b\", \"qty\": 2}]")
+    show { assertThat(doc).member("total") }
+
+    let dir = fs.join("/tmp", "dovy-assertions-${__wallNanos()}")
+    fs.createDir(dir)?
+    let path = "$dir/a.txt"
+    show { assertThat(path).doesNotExist() }
+    fs.writeText(path, "hello")?
+    show { assertThat(path).exists().isFile().hasContent("hello") }
+    assertThat(dir).isDirectory()
+    assertThat(path).content().startsWith("he")
+    let r = catchFailure<Subject<String>> { -> assertThat(path).hasContent("bye") }
+    match r {
+        Ok(_) -> print("?")
+        Err(f) -> print(f.message.replace(path, "PATH"))
+    }
+    fs.removeAll(dir)?
+
+    let a = tensor.matrix([[1.0, 2.0], [3.0, 4.0]])
+    let b = tensor.matrix([[1.0, 2.0], [3.05, 4.0]])
+    show { assertThat(a).hasShape(2, 2).isCloseTo(b, within = 0.1) }
+    show { assertThat(a).isCloseTo(b, within = 0.01) }
+    show { assertThat(a).hasShape(4) }
+    return Ok(Unit)
+}

@@ -180,3 +180,57 @@ test "a live window of a series gives its points, then each point that comes, ch
     q.close()
     db.close()
 }
+
+test "retention and rollups are kept by the store and applied by maintain" {
+    let base = ".dovy-build/dovydb-ts-policy-${__wallNanos()}"
+    _ = fs.createDir(base, parents = true)
+    let db = Database.open(base).sure()
+    let t = db.begin()
+    let models = tsModels()
+    assert createTimeSeries(models, t, "bad", 30s, [Rollup(1min)]).errorCode() == "22023"
+    assert createTimeSeries(models, t, "bad", 0s, [Rollup(1min), Rollup(1min, keep = 1h)]).errorCode() == "42710"
+    _ = createTimeSeries(models, t, "metrics", 10min, [Rollup(1min, Aggregate.Avg, 1h), Rollup(5min, Aggregate.Max)]).sure()
+    var m = timeSeries(models, t, "metrics").sure()
+    assert m.retention == 10min
+    assert m.rollups.map({ it.name }) == ["1min.avg", "5min.max"]
+    let start = START - START % (600 * SECOND)
+    // One point every 10 seconds for 20 minutes: 0, 1, 2...
+    var points = List<(Int, f64)>()
+    for i in 0..<120 {
+        points.add((start + i * 10 * SECOND, f64(i)))
+    }
+    m.appendAll(t, "cpu", points).sure()
+    assert m.append(t, "cpu@1min.avg", start, 1.0).errorCode() == "22023"
+    // 19 minutes and a half in: 19 whole minutes, 3 whole fives.
+    let done = m.maintain(t, start + 1170 * SECOND).sure()
+    assert done == Maintained(22, 57), "$done"
+    assert m.range(t, "cpu@1min.avg").sure().count == 19
+    assert m.range(t, "cpu@1min.avg").sure()[0] == (start, 2.5)
+    assert m.range(t, "cpu@5min.max").sure() == [(start, 29.0), (start + 300 * SECOND, 59.0), (start + 600 * SECOND, 89.0)]
+    assert m.range(t, "cpu").sure()[0].0 == start + 570 * SECOND
+    // Nothing new: nothing done.
+    assert m.maintain(t, start + 1170 * SECOND).sure() == Maintained(0, 0)
+    // A late point in a bucket still whole is counted; one in a bucket whose
+    // points are dropped is not.
+    m.append(t, "cpu", start + 605 * SECOND, 600.0).sure()
+    m.append(t, "cpu", start + 5 * SECOND, 1000.0).sure()
+    _ = m.maintain(t, start + 1170 * SECOND).sure()
+    assert m.range(t, "cpu@5min.max").sure()[2] == (start + 600 * SECOND, 600.0)
+    assert m.range(t, "cpu@5min.max").sure()[0] == (start, 29.0)
+    // A rollup added later starts at the first bucket still whole.
+    m = m.addRollup(models, t, Rollup(2min, Aggregate.Count)).sure()
+    _ = m.maintain(t, start + 1200 * SECOND).sure()
+    let counts = m.range(t, "cpu@2min.count").sure()
+    assert counts[0] == (start + 600 * SECOND, 13.0), "$counts"
+    // Rollup points past their own time go.
+    _ = m.maintain(t, start + 4200 * SECOND).sure()
+    assert m.range(t, "cpu@1min.avg").sure()[0].0 == start + 600 * SECOND
+    m = m.setRetention(models, t, 0s).sure()
+    assert m.setRetention(models, t, 1min).errorCode() == "22023"
+    m = m.dropRollup(models, t, "2min.count").sure()
+    assert m.dropRollup(models, t, "2min.count").errorCode() == "42704"
+    m = m.keepRollup(models, t, "1min.avg", 0s).sure()
+    assert timeSeries(models, t, "metrics").sure() == m
+    assert m.series(t).sure() == ["cpu", "cpu@1min.avg", "cpu@5min.max"]
+    t.rollback()
+}

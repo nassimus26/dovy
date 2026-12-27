@@ -2011,7 +2011,7 @@ class Prover(program: Program, func: Function, pass: String) {
             retain(st, vals[0], true, pos)
         } else if rt == RuntimeFn.WeakRelease {
             release(st, vals[0], true, pos)
-        } else if rt == RuntimeFn.Concat or rt == RuntimeFn.ConcatGrow or rt == RuntimeFn.Concat3 or rt == RuntimeFn.Concat4 or rt == RuntimeFn.FmtI64 or rt == RuntimeFn.FmtU64 or rt == RuntimeFn.FmtHex or rt == RuntimeFn.FmtF64 or rt == RuntimeFn.FmtF32 or rt == RuntimeFn.FmtF16 or rt == RuntimeFn.FmtBf16 or rt == RuntimeFn.FmtBool or rt == RuntimeFn.FmtChar {
+        } else if rt == RuntimeFn.Concat or rt == RuntimeFn.ConcatGrow or rt == RuntimeFn.ConcatGrow4 or rt == RuntimeFn.Concat3 or rt == RuntimeFn.Concat4 or rt == RuntimeFn.FmtI64 or rt == RuntimeFn.FmtU64 or rt == RuntimeFn.FmtHex or rt == RuntimeFn.FmtF64 or rt == RuntimeFn.FmtF32 or rt == RuntimeFn.FmtF16 or rt == RuntimeFn.FmtBf16 or rt == RuntimeFn.FmtBool or rt == RuntimeFn.FmtChar {
             stringOut(st, vals[0], born)
         } else if rt == RuntimeFn.FmtI64In or rt == RuntimeFn.FmtU64In {
             // Text in the caller's own memory: a string nothing owns.

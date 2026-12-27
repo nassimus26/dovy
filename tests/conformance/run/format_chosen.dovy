@@ -10,11 +10,12 @@ import encoding
 import encoding.binary
 import http.{Headers, Request, Response}
 import json
+import proto
 import time.{Date}
 import web
 import web.{Created}
 
-@Derive(Json, Toml, Yaml, Csv, Xml, Binary, Avro)
+@Derive(Json, Toml, Yaml, Csv, Xml, Binary, Avro, Proto)
 value Item(sku: String, @Positive qty: Int, on: Date)
 
 @Derive(Json, Avro)
@@ -46,7 +47,7 @@ shared class Items() {
 
 fun show(r: Response) {
     let type = r.header("Content-Type") ?? ""
-    let isText = type != "avro/binary" and type != "application/x-dovy-binary"
+    let isText = type != "avro/binary" and type != "application/x-dovy-binary" and type != "application/x-protobuf"
     let body = if isText { (r.bodyText().ok() ?? "").replace("\r", "").replace("\n", "|") } else { "${r.body.count} bytes" }
     print("${r.status} $type${if r.header("Vary") == null { "" } else { " (varies)" }}: $body")
 }
@@ -74,6 +75,7 @@ fun main() {
     get("/items/none", "application/xml")
     get("/items", "text/csv")
     get("/items", "application/x-dovy-binary")
+    get("/items", "application/x-protobuf")
     get("/items/export", "application/json")
     get("/items/counts", "application/yaml")
 
@@ -81,6 +83,7 @@ fun main() {
     post("/items", "application/json; charset=utf-8", json.encode(item).bytes())
     post("/items", "avro/binary", avro.encode(item))
     post("/items", "application/x-dovy-binary", binary.encode(item))
+    post("/items", "application/x-protobuf", proto.encode(item))
     post("/items", "application/x-dovy-binary", Bytes.of([200]))
     post("/items", "application/xml", "<Item><sku>a</sku><qty>0</qty><on>2026-01-01</on></Item>".bytes())
     post("/items/plain", "application/xml", "<Plain/>".bytes())

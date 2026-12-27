@@ -157,6 +157,12 @@ pub(crate) struct Sched {
 }
 
 impl Sched {
+    /// Fibers started and finished, the main one aside, and those ready.
+    pub fn counts(&self) -> (u64, u64, u64) {
+        let started = self.fibers.len() - 1;
+        (started as u64, (started - self.live) as u64, self.ready.len() as u64)
+    }
+
     pub fn new(seed: Option<u64>) -> Sched {
         Sched {
             fibers: vec![Fiber::default()],
@@ -420,6 +426,7 @@ impl Machine<'_> {
         if n == me {
             return Ok(());
         }
+        self.counted.switches += 1;
         self.save(me);
         let baton = self.sched.baton.clone();
         give(&baton, n, (self as *mut Self).cast());
@@ -490,6 +497,7 @@ impl Machine<'_> {
         let f = self.fiber_of(h)?;
         let me = self.sched.cur;
         if !self.sched.fibers[f].done {
+            self.counted.task_waits += 1;
             self.sched.fibers[f].waiter = Some(me);
             self.sched.fibers[me].parked = Some(if cancellable { Park::Wait(f) } else { Park::None });
             self.park()?;
@@ -508,6 +516,7 @@ impl Machine<'_> {
         if h != 0 {
             let f = self.fiber_of(h)?;
             if !self.sched.fibers[f].done {
+                self.counted.task_waits += 1;
                 self.sched.fibers[f].waiter = Some(me);
                 self.sched.fibers[me].parked = Some(Park::Join(f));
                 self.park()?;
@@ -752,6 +761,17 @@ impl Machine<'_> {
         Ok(())
     }
 
+    /// Whether the object at `obj` is a channel, by its drop function's
+    /// name, as the runtime tells.
+    fn is_channel(&self, obj: u64) -> Result<bool, Raise> {
+        let info = self.info(obj)?;
+        if info == 0 {
+            return Ok(false);
+        }
+        let drop = self.load(info, MTy::Ptr)?;
+        Ok(drop != 0 && self.p.functions[self.func_of(drop)?.0 as usize].name.starts_with("drop Channel<"))
+    }
+
     pub(crate) fn monitor_wait(&mut self, obj: u64, again: bool) -> Result<(), Raise> {
         self.fail_if_cancelled()?;
         let me = self.sched.cur;
@@ -769,6 +789,11 @@ impl Machine<'_> {
         }
         m.waiting.push(me);
         self.sched.fibers[me].parked = Some(Park::Condition(obj));
+        if self.is_channel(obj)? {
+            self.counted.channel_waits += 1;
+        } else {
+            self.counted.other_waits += 1;
+        }
         self.hand_over(obj);
         self.park()?;
         self.fail_if_cancelled()

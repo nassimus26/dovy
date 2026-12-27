@@ -134,7 +134,7 @@
 <tr><th>Module</th><th>Directory</th><th>What it is</th><th>Built by</th></tr>
 <tr><td><code>core</code></td><td><code>crates/</code>, <code>std/</code></td><td>The <code>dovy</code> tool: compiler, runtime, package manager, language server, and the standard library compiled into it</td><td>Cargo</td></tr>
 <tr><td><code>db-drivers</code></td><td><code>db-drivers/</code></td><td>The drivers of other vendors' databases: <code>db-drivers/postgres</code> (PostgreSQL), <code>db-drivers/mysql</code> (MySQL and MariaDB), <code>db-drivers/mongo</code> (MongoDB, with its document repositories in <code>mongo.docs</code>), <code>db-drivers/sqlite</code> (SQLite, through the system's library). The standard library keeps the vendor-neutral APIs they implement: <code>sql</code> and <code>data</code></td><td><code>dovy</code></td></tr>
-<tr><td><code>db</code></td><td><code>db/</code></td><td>Dovy-DB (<a href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/01-sharded-database.md">design</a>, <a href="../dovy-db/index.html">docs</a>)<details class="more"><summary>Details</summary><ul><li><code>db/core</code> (storage engine, transactions, locks, catalog), <code>db/sql</code> (the relational model), <code>db/server</code> (the PostgreSQL server, with TLS and passwords), <code>db/documents</code> (the document model), <code>db/vectors</code> (vector search), <code>db/search</code> (full-text search), <code>db/hybrid</code> (text and vectors in one ranking), <code>db/geo</code> (geospatial data), <code>db/graph</code> (graphs), <code>db/timeseries</code> (time series), <code>db/s3</code> (backups in S3 and compatible object stores)</li></ul></details></td><td><code>dovy</code></td></tr>
+<tr><td><code>db</code></td><td><code>db/</code></td><td>Dovy-DB (<a href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/01-sharded-database.md">design</a>, <a href="../dovy-db/index.html">docs</a>)<details class="more"><summary>Details</summary><ul><li><code>db/core</code> (storage engine, transactions, locks, catalog), <code>db/sql</code> (the relational model), <code>db/server</code> (the PostgreSQL server, with TLS and passwords), <code>db/documents</code> (the document model), <code>db/vectors</code> (vector search), <code>db/search</code> (full-text search), <code>db/hybrid</code> (text and vectors in one ranking), <code>db/geo</code> (geospatial data), <code>db/graph</code> (graphs), <code>db/timeseries</code> (time series), <code>db/keyspaces</code> (key-value with indexes), <code>db/migrate</code> (schema versioning), <code>db/s3</code> (backups in S3 and compatible object stores)</li></ul></details></td><td><code>dovy</code></td></tr>
 <tr><td><code>stream</code></td><td><code>stream/</code></td><td>Dovy-Stream (<a href="../dovy-stream/index.html">docs</a>), Phase 5: <code>stream/broker</code> (the broker: Kafka's wire protocol over partitions stored in Dovy-DB), <code>stream/server</code> (the <code>dovy-stream</code> command)</td><td><code>dovy</code></td></tr>
 <tr><td><code>ui</code></td><td><code>ui/</code></td><td>Dovy-UI (<a href="../spec/30-user-interfaces.html">chapter 30</a>), Phase 5</td><td><code>dovy</code></td></tr>
 <tr><td><code>ai</code></td><td><code>ai/</code></td><td>Dovy-AI, Phase 5</td><td><code>dovy</code></td></tr>
@@ -193,6 +193,17 @@ postgres = { git = "github.com/nassimus26/dovy", dir = "db-drivers/postgres", ve
 <li><strong>Linking.</strong> Only the code a program can reach is linked. <code>dovy build --size-report</code> shows what each package added to the executable.</li>
 </ul>
 <p>Where one package has optional parts that do not deserve packages of their own, it declares them as <code>[features]</code> (<a href="../spec/12-modules-and-packages.html#127-features-and-conditional-compilation">chapter 12.7</a>) and the program enables the ones it wants, such as the Dovy-DB server's data models (<code>--features sql,documents</code>) or Dovy-UI's targets.</p>
+<h2 id="modules-that-keep-their-distance">Modules that keep their distance</h2>
+<p>As a program grows, say which of its own packages may import which, in <code>dovy.toml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[modules]
+orders = ["catalog"]
+billing = ["orders"]
+catalog = []</code></pre></div>
+<p><code>billing</code> may now import <code>orders</code>, and the compiler refuses an import the other way:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: the module `orders` may not import `billing`
+ --&gt; src/orders/orders.dovy:1:17
+help: if it should, say so in [modules] of dovy.toml: `orders = ["catalog", "billing"]`</code></pre></div>
+<p>A module sees the package of another, not the packages inside it: <code>billing</code> imports <code>orders</code>, never <code>orders.storage</code>. The root package, which puts the modules together, and tests import anything. When <code>billing</code> must act on something <code>orders</code> did, let it handle an <a href="11-application-services.html#events">event</a> instead of being called.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -204,6 +215,7 @@ postgres = { git = "github.com/nassimus26/dovy", dir = "db-drivers/postgres", ve
 <li><a href="#1-the-modules-of-this-repository">1. The modules of this repository</a></li>
 <li><a href="#2-building">2. Building</a></li>
 <li><a href="#3-using-a-module-in-your-own-project">3. Using a module in your own project</a></li>
+<li><a href="#modules-that-keep-their-distance">Modules that keep their distance</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

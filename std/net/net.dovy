@@ -408,6 +408,18 @@ pub class StreamReader(pub stream: TcpStream) {
     }
 }
 
+// The system's errors for no descriptor left (in the program, in the
+// system) and no memory for the socket: ENFILE, EMFILE, ENOBUFS (Linux,
+// macOS and Windows, whose own are these past 10000) and ENOMEM.
+const EXHAUSTED: List<Int> = [23, 24, 105, 55, 12]
+
+fun isExhausted(r: Result<String, NetError>): Bool {
+    return match r {
+        Ok(_)  -> false
+        Err(e) -> e.kind == NetErrorKind.Other and EXHAUSTED.contains(e.code)
+    }
+}
+
 // A socket that accepts connections: TCP, or a Unix socket. Fibers may
 // accept on it at once. `use` closes it.
 pub shared class TcpListener(internal handle: Int, pub address: String) : Closeable {
@@ -427,9 +439,17 @@ pub shared class TcpListener(internal handle: Int, pub address: String) : Closea
         return Ok(TcpListener(handle.toInt() ?? -1, path))
     }
 
-    // The next connection, waiting for one.
+    // The next connection, waiting for one. When the program or the system
+    // has no descriptor or memory left for it, `accept` tries again until
+    // some are free: a burst of clients makes the next ones wait, and does
+    // not stop the server.
     pub fun accept(): Result<TcpStream, NetError> {
-        let text = answer(ACCEPT, "$handle", "", address)?
+        var taken = answer(ACCEPT, "$handle", "", address)
+        while isExhausted(taken) {
+            sleep(20ms)
+            taken = answer(ACCEPT, "$handle", "", address)
+        }
+        let text = taken?
         let space = text.__find(" ", 0)
         let peer = addressOf(text.__slice(space + 1, text.byteCount))
         return Ok(TcpStream(text.__slice(0, space).toInt() ?? -1, peer.show()))

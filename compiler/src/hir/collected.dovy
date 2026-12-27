@@ -95,6 +95,15 @@ pub class Collected(c: Collector) {
     var wrapNames: Map<Int, Int> = [:]
     var partsOf: Map<Int, Int> = [:]
 
+    // Where the name of the wrapped function `f`, whose body is generated,
+    // is written in its file; -1 for any other function.
+    pub fun nameWritten(f: Int): Int {
+        if source(f).kind != SOURCE_GENERATED {
+            return -1
+        }
+        return wrapNames[f] ?? -1
+    }
+
     // Where the body of `f` is written, and what it is.
     pub fun source(f: Int): FuncSource {
         if sources.count == 0 {
@@ -120,10 +129,18 @@ pub class Collected(c: Collector) {
             let value = c.constExprs[i]
             let arg = c.argExprs[i]
             let test = c.testExprs[i]
+            let level = c.wrapMade[i]
             if test != null {
                 sources[i] = FuncSource(SOURCE_TEST, test.file, test.tree, test.node)
             } else if spot != null {
                 sources[i] = FuncSource(SOURCE_FUN, spot.file, spot.tree, spot.node)
+            } else if level != null {
+                sources[i] = FuncSource(SOURCE_GENERATED, level.file, level.tree, level.node)
+                wrapAts[i] = level.at
+                wrapEnds[i] = level.end
+                if level.named >= 0 {
+                    wrapNames[i] = level.named
+                }
             } else if value != null {
                 sources[i] = FuncSource(SOURCE_CONST, value.file, value.tree, value.node)
             } else if arg != null {
@@ -148,7 +165,12 @@ pub class Collected(c: Collector) {
         for g in c.staticLazySpots.keys {
             let spot = c.staticLazySpots[g] ?? continue
             sources[g - 1] = FuncSource(SOURCE_LAZY, spot.file, spot.tree, spot.node)
-            sources[g] = FuncSource(SOURCE_LAZY_GETTER, spot.file, spot.tree, spot.tree.child(spot.node, Kind.NAME))
+            sources[g] = FuncSource(
+                SOURCE_LAZY_GETTER,
+                spot.file,
+                spot.tree,
+                spot.tree.child(spot.node, Kind.NAME),
+            )
         }
         for f in c.setterSpots.keys {
             let spot = c.setterSpots[f] ?? continue
@@ -993,6 +1015,20 @@ pub class Collected(c: Collector) {
         return (m.target, m.pkg)
     }
 
+    // The Python module that has `name` when `file` writes `bind.name` and
+    // `bind` is a facade of Dovy's own library without it (15.10), or "".
+    pub fun nativeGap(file: Int, bind: String, name: String): String = c.pkgs.nativeGap(file, bind, name)
+
+    // Whether the Python module `target` has a typed binding in `file`.
+    pub fun typedBinding(file: Int, target: String): Bool = c.pkgs.typedBinding(file, target)
+
+    // The typed wrapper of the class `name` of the Python module `file`
+    // imports under `module`, when its stub declares it (15.3).
+    pub fun pythonClass(file: Int, module: String, name: String): ItemRef? {
+        let item = c.pkgs.pythonClass(file, module, name) ?? return null
+        return ItemRef(item.kind, item.id)
+    }
+
     // A top-level declaration of package `pkg`, public or not.
     pub fun packageItem(pkg: Int, name: String): ItemRef? {
         let item = c.pkgs.declared[pkg].items[name] ?? return null
@@ -1214,6 +1250,19 @@ pub class Collected(c: Collector) {
         return ty
     }
 
+    // A trait named with its type arguments in a body, as `resolveType`; null
+    // when it is not one (reported).
+    pub fun traitRefIn(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)?): TraitRef? {
+        let outer = c.scope
+        let outerMeta = c.metaHook
+        c.scope = scope
+        c.metaHook = meta
+        let found = c.traitRef(file, tree, node, selfAdt)
+        c.scope = outer
+        c.metaHook = outerMeta
+        return found
+    }
+
     // A type argument written at `node`: a type or a size.
     pub fun resolveTarg(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)? = null): Type {
         if tree.kinds[node] == Kind.CONST_ARG {
@@ -1369,10 +1418,12 @@ pub class Collected(c: Collector) {
     pub fun preludePkg(): Int = c.pkgs.prelude
 
     // The warning for `dyn` in a package not marked as migrated, once per
-    // package (chapter 2.15). Code working with Python is exempt.
+    // package (chapter 2.15). Code working with Python is exempt, and so is
+    // a program that reflects while it runs, whose values cross as `dyn`
+    // (13.5).
     pub fun noteDyn(file: Int, start: Int, end: Int) {
         let pkg = c.pkgs.pkgOf(file)
-        if c.pkgs.usesPython(file) or pkg == c.pkgs.prelude or c.pkgs.migrated(pkg) or c.pkgs.dynWarned.contains(pkg) {
+        if c.pkgs.usesPython(file) or not c.reflected.isEmpty or pkg == c.pkgs.prelude or c.pkgs.migrated(pkg) or c.pkgs.dynWarned.contains(pkg) {
             return
         }
         c.pkgs.dynWarned.add(pkg)
@@ -1384,12 +1435,29 @@ pub class Collected(c: Collector) {
         c.program.warnings.add(Problem(file, start, end, message, help))
     }
 
+    // `warn`, unless the same place already has the same message.
+    pub fun warnOnce(file: Int, start: Int, end: Int, message: String, help: String) {
+        for w in c.program.warnings {
+            if w.file == file and w.start == start and w.end == end and w.message == message {
+                return
+            }
+        }
+        self.warn(file, start, end, message, help)
+    }
+
     // The lint on a tuple of `n` elements, from `start` to `end` of `file`.
     pub fun lintTuple(file: Int, start: Int, end: Int, n: Int) {
         if not inGeneratedCode {
             c.lintTuple(file, start, end, n)
         }
     }
+
+    // The members run-time reflection reaches of `adt`, `REACH_PUB` and the
+    // like, or -1 when it is not marked `@Derive(Reflect)`.
+    pub fun reachOf(adt: Int): Int = c.reflected[adt] ?? -1
+
+    // Whether the packages `a` and `b` are of one project, not the prelude.
+    pub fun oneProject(a: Int, b: Int): Bool = c.pkgs.oneProject(a, b)
 
     // Whether `adt` derives a format, such as `@Json`, which reads every
     // field.
@@ -1427,6 +1495,7 @@ pub class Collected(c: Collector) {
     // (13.9); the function computing the argument `name` of the use of
     // such a check on `adt`, or -1.
     pub fun isCheckTemplate(f: Int): Bool = c.checkTemplates.contains(f)
+    pub fun isCheckCaller(f: Int): Bool = c.checkCallers.contains(f)
     pub fun checkArg(template: Int, adt: Int, name: String): Int {
         let found = c.checkArgs["$template:$adt"] ?? return -1
         var i = 0
@@ -1507,6 +1576,9 @@ pub class Collected(c: Collector) {
 
     // The formats of the `@Skip` on a field, then its direction, by the last
     // name of the path written for each; null where there is none.
+    // The codec of a type or a field in `format`, or null.
+    pub fun codecOf(on: Int, id: Int, index: Int, format: String): CodecUse? = c.codecOf(on, id, index, format)
+
     // Whether `adt` derives the format `name`.
     pub fun derivesNamed(adt: Int, name: String): Bool = c.derivesNamed(adt, name)
 
@@ -1637,6 +1709,15 @@ pub class Collected(c: Collector) {
     // The `@Export` functions, which C may call.
     pub fun exports(): List<Int> = c.exports
 
+    // The `@Interrupt` functions, in the order of their lines.
+    pub fun interrupts(): List<Int> {
+        var out: List<Int> = []
+        for line in c.interrupts.keys.sorted() {
+            out.add(c.interrupts[line] ?? -1)
+        }
+        return out
+    }
+
     // Whether the `@Foreign` function `f` takes C's variable arguments:
     // its last parameter is `rest: c.Arg...`.
     pub fun cVariadic(f: Int): Bool {
@@ -1694,6 +1775,11 @@ pub class Collected(c: Collector) {
     pub fun unknownFeature(file: Int, name: String): String? = c.layout.unknownFeature(file, name)
     // The operating system and architecture the build is for.
     pub get targetOs: String = c.layout.targetOs
+    pub get runtime: String = c.layout.runtime
+
+    // Whether `main` starts a program with no heap and no tasks (chapter
+    // 23.8): not when the program is its tests.
+    pub get bareMain: Bool = c.layout.runtime == "freestanding" and not c.layout.tests
     pub get targetArch: String = c.layout.targetArch
     // Whether optimized code may use the instruction-set feature `name`.
     pub fun cpuHas(name: String): Bool = c.layout.cpuFeatures.contains(name)
@@ -1907,7 +1993,7 @@ pub class Collected(c: Collector) {
     pub fun qualifiedItem(file: Int, pkg: Int, name: String): ItemRef? {
         qualifiedWhy = ""
         qualifiedHelp = ""
-        let found = c.pkgs.exported(pkg, name)
+        let found = c.pkgs.facadeItem(pkg, name)
         if found != null {
             return ItemRef(found.kind, found.id)
         }
@@ -2003,6 +2089,7 @@ pub fun collected(files: List<Tree>): Collected {
     c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
+    c.program.declared = g.declared
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     c.run()
@@ -2025,6 +2112,7 @@ pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Col
     }
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
+    c.program.declared = g.declared
     c.inheritedTrees = g.inheritedTrees
     addWhenProblems(c, kept)
     var i = 0

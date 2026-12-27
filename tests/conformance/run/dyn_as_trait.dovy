@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `dyn` converts to a trait its value implements (chapter 2.15).
+
+trait Priced { fun price(): Int }
+value Flat(pub cents: Int) : Priced { pub fun price(): Int = cents }
+class Fee(pub cents: Int) : Priced { pub fun price(): Int = cents }
+fun main() {
+    let a: dyn = Flat(1)
+    let b: dyn = Fee(1)
+    print((a as? any Priced)?.price())
+    print((b as? any Priced)?.price())
+    let c: any Priced = Flat(4)
+    let d: dyn = c
+    print("$d ${(d as? Flat)?.cents} ${(d as? any Priced)?.price()}")
+}

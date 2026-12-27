@@ -271,13 +271,25 @@ internal class GeneratedFiles {
     internal var inheritedTrees: List<Tree> = []
     internal var errors: List<GenError> = []
     internal var errorFiles: List<Int> = []
+    // What annotations declared beside their types (13.9).
+    internal var declared: List<MadeDecl> = []
 }
 
 internal fun withGenerated(files: List<Tree>): GeneratedFiles = withGeneratedFor(files, Schema())
 
 // The same, checking repositories against `schema` when it is given.
-internal fun withGeneratedFor(files: List<Tree>, schema: Schema): GeneratedFiles {
+internal fun withGeneratedFor(written: List<Tree>, schema: Schema): GeneratedFiles {
     let out = GeneratedFiles()
+    // The types and declarations annotations generate (chapter 13.9).
+    let made = withDeclared(written)
+    let files = made.files
+    out.declared = made.declared
+    for e in made.errors {
+        out.errors.add(e)
+    }
+    for f in made.errorFiles {
+        out.errorFiles.add(f)
+    }
     var anyRepo = false
     var anyGen = false
     for tree in files {

@@ -198,3 +198,29 @@ test "a watch of a vector index gives each vector its commits add, replace or re
     again.close()
     db.close()
 }
+
+test "an index is made again with other settings, or other vectors" {
+    let db = vectorDb("rebuild")
+    let t = db.begin()
+    let index = createVectorIndex(models(), t, "points", VectorConfig(2, Metric.Dot)).got()
+    index.add(t, "near", [1.0, 0.1], "N".bytes()).got()
+    index.add(t, "far", [0.0, 5.0], "F".bytes()).got()
+    index.add(t, "gone", [1.0, 1.0]).got()
+    _ = index.remove(t, "gone").got()
+    assert ids(index.search(t, [1.0, 1.0], 1).got()) == ["far"]
+    let cosine = rebuildVectors(models(), t, "points", VectorConfig(2, Metric.Cosine, m = 8)).got()
+    assert vectorIndex(models(), t, "points").got().config == VectorConfig(2, Metric.Cosine, m = 8)
+    assert cosine.count(t).got() == 2
+    let hit = cosine.search(t, [1.0, 0.0], 1).got()[0]
+    assert hit.id == "near" and hit.payload == "N".bytes()
+    // Normalized vectors serve no other metric, nor another dimension.
+    assert rebuildVectors(models(), t, "points", VectorConfig(2, Metric.L2)).sqlCode() == "0A000"
+    assert rebuildVectors(models(), t, "points", VectorConfig(3)).sqlCode() == "0A000"
+    let wide = reembedVectors(models(), t, "points", VectorConfig(3, Metric.L2)) { id, payload, _ ->
+        Ok(if id == "far" { null } else { [f64(payload.count), 2.0, 3.0] })
+    }.got()
+    assert wide.count(t).got() == 1
+    assert wide.get(t, "near").got() == ([1.0, 2.0, 3.0], "N".bytes())
+    t.rollback()
+    db.close()
+}

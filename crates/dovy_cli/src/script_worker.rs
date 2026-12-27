@@ -147,10 +147,10 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
 }
 
 /// The in-process code of the script's functions the host may call whose
-/// parameters and result are `Int` or `Bool` (31.10).
+/// parameters and result are `Int`, `Bool` or `f64` (31.10).
 fn fast_entries(c: &Compiled, functions: &Value) -> Value {
     let file = safe_name(&c.name);
-    let scalar = |t: &str| t == "Int" || t == "Bool";
+    let scalar = |t: &str| t == "Int" || t == "Bool" || t == "f64";
     let mut entries: Vec<(String, u32)> = Vec::new();
     for f in functions.as_array().into_iter().flatten() {
         let name = f["name"].as_str().unwrap_or("");
@@ -509,6 +509,16 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                 let mut user_errors = false;
                 for l in text.lines() {
                     let Some(rest) = l.trim_start().strip_prefix("--> ") else { continue };
+                    // An error inside the standard library is what a
+                    // generated arm's `json.decode<T>` or `json.encode`
+                    // expands to for a type that does not cross as JSON
+                    // (a trait object, a function): the arm's own error,
+                    // reported with it, says which function to leave out.
+                    // One a script causes has an error at the script's
+                    // line too.
+                    if rest.starts_with("<std>") {
+                        continue;
+                    }
                     let n: usize = rest.rsplit(':').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
                     if n == 0 || n < generated_from || !rest.starts_with(&safe_name(&name)) {
                         user_errors = true;
@@ -539,20 +549,18 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
 
 /// Where the front end's diagnostics go: the worker points its standard
 /// error at a file of its folder, so that it reads them back without
-/// starting `dovy check`, which the confinement would refuse.
-#[cfg(unix)]
+/// starting `dovy check`, which the confinement would refuse and
+/// `dovy-script-worker` does not have.
+#[cfg(any(unix, windows))]
 static CAPTURE: std::sync::OnceLock<(std::fs::File, PathBuf)> = std::sync::OnceLock::new();
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn capture_into(dir: &Path) {
-    use std::os::fd::AsRawFd;
     let path = dir.join("diagnostics.txt");
     let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path) else {
         return;
     };
-    // SAFETY: standard error becomes a copy of a descriptor that stays
-    // open as long as the worker.
-    if unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
+    if !becomes_stderr(&file) {
         return;
     }
     // SAFETY: set before any thread starts.
@@ -560,10 +568,31 @@ fn capture_into(dir: &Path) {
     let _ = CAPTURE.set((file, path));
 }
 
-#[cfg(not(unix))]
+#[cfg(unix)]
+fn becomes_stderr(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: standard error becomes a copy of a descriptor that stays
+    // open as long as the worker.
+    unsafe { libc::dup2(file.as_raw_fd(), 2) >= 0 }
+}
+
+#[cfg(windows)]
+fn becomes_stderr(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    // SAFETY: the handle stays open as long as the worker. `eprint!` asks
+    // for the standard error's handle at each write.
+    unsafe { SetStdHandle(STD_ERROR_HANDLE, file.as_raw_handle().cast()) != 0 }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn capture_into(_dir: &Path) {}
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn capture_reset() {
     use std::io::Seek;
     if let Some((file, _)) = CAPTURE.get() {
@@ -572,15 +601,16 @@ fn capture_reset() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn capture_reset() {}
 
 /// The diagnostics of the file, as `dovy check` prints them.
 fn diagnostics(path: &Path, dir: &Path) -> String {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if let Some((_, at)) = CAPTURE.get() {
         let text = std::fs::read_to_string(at).unwrap_or_default();
-        return text.replace(&format!("{}/", dir.display()), "");
+        let folder = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
+        return text.replace(&folder, "").replace(&folder.replace('\\', "/"), "");
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dovy"));
     let out = std::process::Command::new(exe)

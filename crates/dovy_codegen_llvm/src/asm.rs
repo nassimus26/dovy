@@ -206,6 +206,29 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         } else {
             &[]
         };
+        if super::is_board(triple) {
+            // As for a page: no trace table, and size first. Floats are
+            // computed by functions, so the code runs with or without a
+            // floating-point unit.
+            let level = if release { "-Oz" } else { "-O1" };
+            // A Cortex-M0 reads and writes 32 bits in one step, which LLVM
+            // calls a function for unless told.
+            let own: &[&str] = if target.starts_with("riscv32") {
+                &["-march=rv32imac", "-mabi=ilp32"]
+            } else if target.starts_with("thumbv6m") {
+                &["-mfloat-abi=soft", "-Xclang", "-target-feature", "-Xclang", "+atomics-32"]
+            } else {
+                &["-mfloat-abi=soft"]
+            };
+            run(Command::new(&clang)
+                .args(["-target", &target, "-ffunction-sections", "-fdata-sections"])
+                .args(own)
+                .args(["-x", "ir", "-c", level])
+                .arg(&ll)
+                .arg("-o")
+                .arg(&obj))?;
+            return std::fs::read(&obj).map_err(|e| Error(format!("cannot read {}: {e}", obj.display())));
+        }
         if super::is_wasm(triple) {
             // No frames to walk, so no trace table: the object as clang
             // gives it. A page is downloaded before it runs, so a release
@@ -342,7 +365,8 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             (0..options.part.as_ref().map_or(1, |p| p.count)).map(dovy_codegen::table_symbol).collect();
         let list = options.primary().then_some(&tables[..]);
         let coff = triple.operating_system == target_lexicon::OperatingSystem::Windows;
-        let table = table(program, &info, darwin, coff, &options.table_symbol(), list);
+        let built = dovy_codegen::built(dovy_codegen::BUILT_LLVM, options.opt);
+        let table = table(program, &info, darwin, coff, &options.table_symbol(), list, built);
         // The table in an object of its own, joined to the code's: the
         // code is compiled once, not again with the table.
         if let Some(bytes) = joined(&clang, &target, &first, &bytes, &table, &info, &dir, triple) {
@@ -506,6 +530,7 @@ fn table(
     coff: bool,
     symbol: &str,
     list: Option<&[String]>,
+    built: usize,
 ) -> String {
     const HEADER: usize = 32;
     const FUNCTION: usize = 40;
@@ -518,9 +543,13 @@ fn table(
         names.extend_from_slice(s.as_bytes());
         (off, s.len())
     };
-    // Glue the runtime calls has no name, so traces leave it out.
-    let func_names: Vec<(usize, usize)> =
-        program.functions.iter().map(|f| if f.abi == Abi::C { (0, 0) } else { name(&f.name) }).collect();
+    // Glue the runtime calls has no name, so traces leave it out; a drop
+    // function's tells the runtime which type it is of.
+    let func_names: Vec<(usize, usize)> = program
+        .functions
+        .iter()
+        .map(|f| if f.abi == Abi::C && !f.name.starts_with("drop ") { (0, 0) } else { name(&f.name) })
+        .collect();
     let file_names: Vec<(usize, usize)> = program.files.iter().map(|f| name(&f.display)).collect();
     let by_symbol: HashMap<&str, usize> =
         program.functions.iter().enumerate().map(|(i, f)| (f.symbol.as_str(), i)).collect();
@@ -563,7 +592,7 @@ fn table(
     }
     let sym = quoted(symbol, darwin);
     let _ = writeln!(out, "\t.p2align\t3\n\t.globl\t{sym}\n{sym}:");
-    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, 0] {
+    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, built] {
         let _ = writeln!(out, "\t.long\t{v}");
     }
     let mut first_row = 0;

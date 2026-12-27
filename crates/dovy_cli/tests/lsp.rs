@@ -440,6 +440,68 @@ fn the_ambient_values_a_function_needs_show_after_its_header() {
     assert!(c.child.wait().unwrap().success());
 }
 
+const WRAPPED: &str = r#"annotation Quiet on Function, Type {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+annotation Loud(level: Int = 1) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+@Quiet
+class Shop(pub name: String) {
+    @Loud(2)
+    pub fun hello(): String = name
+}
+
+@Loud
+fun plain(): Int = 1
+
+fun main() {
+    print(Shop("a").hello())
+    print(plain())
+}
+"#;
+
+#[test]
+fn a_function_shows_the_annotations_that_wrap_it() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, WRAPPED).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": WRAPPED } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new(), "the program checks");
+    let hover = c.request(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": doc }, "position": at(WRAPPED, "hello()", 0, 1) }),
+    );
+    let shown = hover["contents"]["value"].as_str().unwrap_or_default();
+    let list = shown.split("Wrapped by, outermost first:").nth(1).unwrap_or_else(|| panic!("{hover}"));
+    let quiet = list.find("@Quiet").unwrap_or_else(|| panic!("{hover}"));
+    assert!(list.find("@Loud(2)").is_some_and(|loud| quiet < loud), "the type's is outermost: {hover}");
+    // Only a wrapper not written on the function itself is a hint.
+    let hints = c.request(
+        "textDocument/inlayHint",
+        json!({ "textDocument": { "uri": doc }, "range": { "start": pos(0, 0), "end": pos(60, 0) } }),
+    );
+    let wrapped: Vec<&Value> = hints
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["label"].as_str().is_some_and(|l| l.contains("wrapped by")))
+        .collect();
+    assert_eq!(wrapped.len(), 1, "{hints}");
+    assert_eq!(wrapped[0]["position"], at(WRAPPED, "pub fun hello", 0, 0), "{hints}");
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
 const FIXABLE: &str = r#"import math.{BigInt}
 
 enum Color {

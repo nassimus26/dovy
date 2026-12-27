@@ -1,0 +1,101 @@
+error: `@Half` is a codec, so it has an `encode` and a `decode`
+  --> codecs.dovy:23:34
+   |
+23 | annotation Half on Field : Codec<Int> {
+   |                                  ^^^
+error: `encode` takes the value and the writer: `fun encode(x: Int, out: Writer)`
+  --> codecs.dovy:28:9
+   |
+28 |     fun encode(x: Int) = 3
+   |         ^^^^^^
+error: a codec has no `other`
+  --> codecs.dovy:38:9
+   |
+38 |     fun other(): Int = 3
+   |         ^^^^^
+   |
+help: it has `encode`, `decode` and `shape`; write another function outside it
+error: a field's rule has one function, `include`
+  --> codecs.dovy:42:9
+   |
+42 |     fun include(format: Format): Bool = true
+   |         ^^^^^^^
+   |
+help: write `fun include(format: Format, direction: Direction): Bool`
+error: `@Empty` is a `FieldRule`, so it has an `include`
+  --> codecs.dovy:45:1
+   |
+45 | annotation Empty on Field : FieldRule
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `MoneyCodec` is a codec of `Money`, not of `Int`
+  --> codecs.dovy:56:20
+   |
+56 | annotation Text = [Codec(MoneyCodec), Skip]
+   |                    ^^^^^^^^^^^^^^^^^
+error: `MoneyCodec` is a codec of `Money`, not of `String`
+  --> codecs.dovy:59:5
+   |
+59 |     @Codec(MoneyCodec) name: String,
+   |     ^^^^^^^^^^^^^^^^^^
+error: `@Hidden` is a codec of `String`, not of `Int`
+  --> codecs.dovy:60:5
+   |
+60 |     @Hidden count: Int,
+   |     ^^^^^^^
+error: this field has two codecs for the same format
+  --> codecs.dovy:61:24
+   |
+61 |     @Codec(MoneyCodec) @Codec(MoneyCodec, format = Format.Json) total: Money,
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `@Codec` takes the codec, and the one format it is for when it is not for all
+  --> codecs.dovy:62:5
+   |
+62 |     @Codec format: Money,
+   |     ^^^^^^
+   |
+help: write `@Codec(MoneyCodec)` or `@Codec(MoneyCodec, format = Format.Json)`
+error: `@Codec` takes the codec, and the one format it is for when it is not for all
+  --> codecs.dovy:63:5
+   |
+63 |     @Codec(MoneyCodec, format = Html) html: Money,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: write `@Codec(MoneyCodec)` or `@Codec(MoneyCodec, format = Format.Json)`
+error: this field has two rules that say whether it is written
+  --> codecs.dovy:65:10
+   |
+65 |     @One @Two ruled: Int = 0,
+   |          ^^^^
+error: `@Skip` is written twice here
+  --> codecs.dovy:66:13
+   |
+66 |     @Secret @Skip late: Int = 0,
+   |             ^^^^^
+error: `@Skip` is written twice here
+  --> codecs.dovy:67:11
+   |
+67 |     @Skip @Secret early: Int = 0,
+   |           ^^^^^^^
+error: `@EncodedAs` is used on a type or a field: a value, a class or an enum that has a text
+  --> codecs.dovy:69:5
+   |
+69 |     @EncodedAs(String) bare: Int,
+   |     ^^^^^^^^^^^^^^^^^^
+error: `Money` cannot be written as text and read again
+  --> codecs.dovy:70:5
+   |
+70 |     @EncodedAs(String) money: Money,
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+help: give it `fun show(): String` and `pub static fun parse(text: String): Money?`, or a `Result<Money, E>`
+error: `@Codec` is not for a generic type
+  --> codecs.dovy:73:1
+   |
+73 | @Codec(MoneyCodec)
+   | ^^^^^^^^^^^^^^^^^^
+error: `@Codec` is used on a type or on a field
+  --> codecs.dovy:76:1
+   |
+76 | @Codec(MoneyCodec)
+   | ^^^^^^^^^^^^^^^^^^
+error: could not compile `codecs`: 18 errors

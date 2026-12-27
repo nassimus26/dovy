@@ -1,4 +1,4 @@
-expected the values to be equal field by field, but 2 fields differ:
+[order(1, "Lyon", 12.0, 100)] expected the values to be equal field by field, but 2 fields differ:
   customer.address.city: expected "Paris" but was "Lyon"
   lines[0].price: expected 10 but was 12
 only lines: equal

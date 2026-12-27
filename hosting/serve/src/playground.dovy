@@ -13,7 +13,7 @@ import fs
 import json
 import json.{JsonValue}
 import time.{Instant}
-import script.{ScriptHost, Allow, Limits, RunState, FailureKind, ScriptFailure, sourceHash}
+import script.{ScriptHost, Allow, Limits, RunState, FailureKind, ScriptFailure, Engine, sourceHash}
 
 // `[playground]` of `site.toml`.
 pub value PlaygroundConfig(
@@ -32,8 +32,12 @@ pub value PlaygroundConfig(
     pub get enabled: Bool = not path.isEmpty
 }
 
-// The pure packages a playground script may import.
-pub const PLAYGROUND_PACKAGES: List<String> = ["math", "text", "json", "time"]
+// The pure packages a playground script may import: they compute, and
+// reach no file, no network and no program. The compact interpreter holds
+// the first four; the others run in the full engine.
+pub const PLAYGROUND_PACKAGES: List<String> = [
+    "math", "text", "json", "time", "collections", "sync", "validation", "encoding", "csv", "toml", "yaml", "xml", "uuid",
+]
 
 // What one run gave, as the playground's JSON answer.
 pub value PlayResult(
@@ -72,8 +76,9 @@ pub fun runPlayground(source: String, cfg: PlaygroundConfig): PlayResult {
             Err(e) -> Err(e.message)
             Ok(s)  -> match s.run([], run) {
                 // A program written with `fun main()` runs it, as `dovy run` does,
-                // unless its top level already called it.
-                Ok(_)  -> if s.arity("main") == 0 and not callsMain(source) {
+                // unless its top level already called it. The full engine
+                // runs a program whole, its `main` included.
+                Ok(_)  -> if not (s.engine is Engine.Full) and s.arity("main") == 0 and not callsMain(source) {
                     match s.call("main", [], run) {
                         Ok(_)  -> Ok(())
                         Err(f) -> Err(failureText(f))

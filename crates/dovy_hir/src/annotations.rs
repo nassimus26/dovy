@@ -16,12 +16,12 @@ use dovy_syntax::ast::{self, AstNode};
 use crate::collect::{Cx, Item, RetState, Source};
 use crate::{
     AdtId, AnnId, AnnParam, Annotated, AnnotationDef, AnnotationUse, Body, Diagnostic, ExprId, ExprKind, FuncDef,
-    FuncId, FuncKind, Hir, Lit, Span, Stmt, Target,
+    FuncId, FuncKind, Hir, Lit, Reach, Span, Stmt, Target,
 };
 
 /// Built-in annotations whose meaning arrives in a later step: reported
 /// as not compiled yet rather than as unknown.
-const LATER: &[&str] = &["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion"];
+const LATER: &[&str] = &["Convention", "Plugin", "FastMath", "MultiVersion"];
 
 /// A declaration with annotations, read once every name is known.
 pub(crate) struct Pending {
@@ -44,7 +44,7 @@ pub(crate) struct Composed {
 }
 
 /// The use of a composed annotation that a part of it is read for.
-struct Via<'a> {
+pub(crate) struct Via<'a> {
     file: usize,
     range: dovy_syntax::TextRange,
     name: &'a str,
@@ -178,10 +178,19 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let (name, range) = (name_node.text().to_string(), name_node.text_range());
     let parts = decl.children().find(|n| n.kind() == LIST_EXPR);
     let mut report = None;
+    let mut switchable = None;
+    let mut runtime = false;
     for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
         let named = a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "ReportAs");
         if named && parts.is_some() {
             report = Some(a);
+        } else if a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Switchable") {
+            switchable = Some(a);
+        } else if a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Runtime") {
+            if a.children().any(|n| n.kind() == ARG_LIST) {
+                cx.error(file, a.text_range(), "`@Runtime` takes no arguments".to_string(), None);
+            }
+            runtime = true;
         } else if named {
             cx.error(
                 file,
@@ -258,15 +267,20 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let builtin = cx.pkgs.pkg_of(file) == cx.pkgs.prelude;
     let id = AnnId(cx.hir.annotation_defs.len() as u32);
     cx.hir.annotation_defs.push(AnnotationDef {
+        runtime,
         name: name.clone(),
         span: Span { file, range },
         params,
         targets,
         builtin,
         rules: Vec::new(),
+        codec: None,
+        include: None,
         message: None,
         field: None,
         apply: None,
+        switch: None,
+        switch_names: Vec::new(),
     });
     cx.insert_item(file, format!("@{name}"), Item::Annotation(id));
     if let Some(list) = parts {
@@ -278,9 +292,12 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     } else if let Some(body) = decl.children().find(|n| n.kind() == BODY) {
         crate::wrap::read_apply(cx, file, id, decl, &body);
     }
+    if let Some(node) = switchable {
+        crate::switches::read(cx, file, id, &node);
+    }
 }
 
-/// The parts of each composed annotation are constraints, or others
+/// The parts of each composed annotation are those it can bring, or others
 /// composed of them.
 fn check_composed(cx: &mut Cx) {
     let mut all: Vec<(AnnId, Composed)> = cx.composed.iter().map(|(k, v)| (*k, v.clone())).collect();
@@ -292,15 +309,67 @@ fn check_composed(cx: &mut Cx) {
             let part_name = cx.hir.annotation_defs[found.0 as usize].name.clone();
             if found == id || (cx.composed.contains_key(&found) && lists(cx, found, id, 0)) {
                 cx.error(c.file, part.text_range(), format!("`@{name}` lists itself"), None);
-            } else if !cx.hir.is_constraint(found) && !cx.composed.contains_key(&found) {
-                cx.not_yet(
-                    c.file,
-                    part.text_range(),
-                    &format!("a composed annotation that lists `@{part_name}`, which is not a constraint,"),
-                );
+            } else if !cx.hir.is_constraint(found)
+                && !cx.composed.contains_key(&found)
+                && !is_serial(cx, found)
+                && !is_brought(cx, found)
+            {
+                cx.not_yet(c.file, part.text_range(), &format!("a composed annotation that lists `@{part_name}`"));
             }
         }
     }
+}
+
+/// Whether an annotation says how a field or a type is encoded (24.2): a
+/// composed one that lists it brings it to what it is written on.
+fn is_serial(cx: &Cx, ann: AnnId) -> bool {
+    let def = &cx.hir.annotation_defs[ann.0 as usize];
+    def.codec.is_some()
+        || def.include.is_some()
+        || def.builtin && ["Skip", "SkipNull", "Name", "Naming", "Strict", "AsObject"].contains(&def.name.as_str())
+}
+
+/// The built-in annotations, besides constraints and those of
+/// serialization, that a composed one can list: the compiler finds them by
+/// the declaration they are on, never by the text written there.
+const BROUGHT: &[&str] = &[
+    "Component",
+    "Controller",
+    "Named",
+    "Order",
+    "Primary",
+    "Init",
+    "Destroy",
+    "Transactional",
+    "Deprecated",
+    "Experimental",
+    "MustUse",
+    "MustConsume",
+    "NoAlloc",
+    "NoFail",
+    "NoSuspend",
+    "Inline",
+    "NoInline",
+    "Cold",
+    "Hot",
+];
+
+/// Whether a composed annotation can bring `ann` as if it were written
+/// there: one that acts (13.6), one the program declares, or a built-in one
+/// found that way.
+fn is_brought(cx: &Cx, ann: AnnId) -> bool {
+    let def = &cx.hir.annotation_defs[ann.0 as usize];
+    if def.builtin {
+        return BROUGHT.contains(&def.name.as_str());
+    }
+    let pkg = &cx.pkgs.names[cx.pkgs.pkg_of(def.span.file)];
+    cx.applies.iter().any(|a| a.ann == ann) || !(pkg.starts_with("std.") || pkg.contains(".std."))
+}
+
+/// Whether `owner` has the serialization annotation `ann` more than once,
+/// written there or brought by a composed one.
+fn twice(cx: &Cx, owner: Annotated, ann: AnnId) -> bool {
+    (is_serial(cx, ann) || is_brought(cx, ann)) && cx.hir.annotations_on(owner).filter(|u| u.ann == ann).count() > 1
 }
 
 /// Whether the composed annotation `a` lists `b`, itself or through others.
@@ -328,7 +397,11 @@ fn part_of(cx: &Cx, file: usize, part: &SyntaxNode) -> Option<AnnId> {
 /// parts, in a layer of their own.
 fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'_>, layer: Option<(Annotated, bool)>) {
     let c = cx.composed[&id].clone();
+    let whole = matches!(owner, Annotated::Field(..) | Annotated::Place(..) | Annotated::Adt(_));
     let (layer, reported) = match layer {
+        // Only a field and a type have layers: elsewhere a constraint is
+        // refused where the annotation is used.
+        _ if !whole => (owner, true),
         // A part with a message of its own reports apart, unless the whole
         // has one.
         Some((l, reported)) if reported || c.report.is_none() => (l, reported),
@@ -353,14 +426,17 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
             (Annotated::Place(adt, index, next * LAYER + place), c.report.is_some())
         }
     };
-    if let Some(r) = c.report.as_ref().filter(|_| !cx.hir.has_builtin(layer, "ReportAs")) {
+    if let Some(r) = c.report.as_ref().filter(|_| whole && !cx.hir.has_builtin(layer, "ReportAs")) {
         read_use(cx, c.file, r, layer, target, Some(via));
     }
     let mut seen: Vec<AnnId> = Vec::new();
     for part in &c.parts {
         let Some(found) = part_of(cx, c.file, part) else {
-            // Reports the name.
-            read_use(cx, c.file, part, layer, target, Some(via));
+            // `@Codec` and `@EncodedAs` are read by the compiler, and are for
+            // the field itself; any other name is reported.
+            let path = part.children().find(|n| n.kind() == PATH).map(|p| p.text().to_string()).unwrap_or_default();
+            let own = matches!(path.trim(), "Codec" | "EncodedAs");
+            read_use(cx, c.file, part, if own { owner } else { layer }, target, Some(via));
             continue;
         };
         if seen.contains(&found) {
@@ -379,6 +455,23 @@ fn compose(cx: &mut Cx, id: AnnId, owner: Annotated, target: Target, via: &Via<'
             compose(cx, found, owner, target, &inner, Some((layer, reported)));
         } else if cx.hir.is_constraint(found) {
             read_use(cx, c.file, part, layer, target, Some(via));
+        } else if is_serial(cx, found) || is_brought(cx, found) {
+            let parameters =
+                matches!(owner, Annotated::Field(adt, _) if cx.hir.adts[adt.0 as usize].name.starts_with("__"));
+            if parameters && !is_serial(cx, found) {
+                let name = cx.hir.annotation_defs[found.0 as usize].name.clone();
+                cx.not_yet(
+                    via.file,
+                    via.range,
+                    &format!("a composed annotation that lists `@{name}`, on a parameter,"),
+                );
+                continue;
+            }
+            read_use(cx, c.file, part, owner, target, Some(via));
+            if twice(cx, owner, found) {
+                let name = cx.hir.annotation_defs[found.0 as usize].name.clone();
+                cx.error(via.file, via.range, format!("`@{name}` is written twice here"), None);
+            }
         }
     }
 }
@@ -428,7 +521,7 @@ fn forwarded(
 
 /// `expr`, or the argument it stands for when it names a parameter of the
 /// composed annotation it is written in.
-fn through(via: Option<&Via<'_>>, file: usize, expr: SyntaxNode) -> (usize, SyntaxNode) {
+pub(crate) fn through(via: Option<&Via<'_>>, file: usize, expr: SyntaxNode) -> (usize, SyntaxNode) {
     let given = via.filter(|_| expr.kind() == PATH_EXPR).and_then(|v| {
         let name = expr.text().to_string();
         v.args.iter().find(|(p, _)| *p == name.trim())?.1.clone()
@@ -494,7 +587,7 @@ pub(crate) fn resolve(cx: &mut Cx) {
         let own = p.node.children().filter(|n| n.kind() == ANNOTATION);
         for a in p.uses.clone().unwrap_or_else(|| own.collect()) {
             if let Some(id) = read_use(cx, p.file, &a, p.owner, p.target, None) {
-                if seen.contains(&id) {
+                if seen.contains(&id) || twice(cx, p.owner, id) {
                     let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
                     cx.error(p.file, a.text_range(), format!("`@{name}` is written twice here"), None);
                     let first = cx.hir.annotations.iter().rposition(|u| u.owner == p.owner && u.ann == id);
@@ -557,6 +650,10 @@ fn read_use(
         crate::formats::encoded_as(cx, file, node, owner);
         return None;
     }
+    if names.len() == 1 && name == "Codec" && !matches!(found, Some(Item::Annotation(_))) {
+        crate::codecs::written(cx, file, node, owner, via);
+        return None;
+    }
     if names.len() == 1 && name == "Unwrapped" && !matches!(found, Some(Item::Annotation(_))) {
         unwrapped(cx, file, node, owner);
         return None;
@@ -608,13 +705,18 @@ fn read_use(
     };
     let def = cx.hir.annotation_defs[id.0 as usize].clone();
     // A wrapping annotation on a type wraps the type's methods (13.6).
-    let type_wrap = matches!(owner, Annotated::Adt(_))
+    let type_wrap = matches!(owner, Annotated::Adt(_) | Annotated::Extend(..))
         && def.targets.as_ref().is_some_and(|t| t.contains(&Target::Function))
         && cx.applies.iter().any(|a| a.ann == id && matches!(a.act, crate::wrap::Act::Wrap { .. }));
     let mut choice = crate::wrap::Choice::default();
     let composed = cx.composed.contains_key(&id);
-    if composed && !matches!(target, Target::Field | Target::TypeArgument) && !matches!(owner, Annotated::Adt(_)) {
-        cx.not_yet(file, range, &format!("a composed annotation on {}", target.describe()));
+    if target == Target::Extend && !type_wrap && !composed {
+        let message = match via {
+            Some(v) => format!("`@{}` is not used on an `extend` block: it lists `@{name}`", v.name),
+            None => format!("`@{name}` is not used on an `extend` block"),
+        };
+        let (file, range) = via.map_or((file, range), |v| (v.file, v.range));
+        cx.error(file, range, message, Some("an annotation that wraps functions is, for each `pub` one in it".into()));
         return None;
     }
     if def.builtin && name == "ReportAs" && via.is_none() {
@@ -897,12 +999,15 @@ fn read_use(
     if !ok {
         return None;
     }
-    if let Annotated::Adt(adt) = owner
-        && type_wrap
-    {
-        cx.type_wraps.insert((adt, id), choice);
+    if type_wrap {
+        cx.type_wraps.insert((owner, id), choice);
     }
-    cx.hir.annotations.push(AnnotationUse { owner, ann: id, args, span: Span { file, range } });
+    // What a composed annotation brings acts where that one is written.
+    let brought = via.filter(|_| is_brought(cx, id));
+    let span = brought.map_or(Span { file, range }, |v| Span { file: v.file, range: v.range });
+    let part = brought.map(|_| node.text().to_string().trim().trim_start_matches('@').to_string());
+    cx.hir.annotations.push(AnnotationUse { owner, ann: id, args, span, part });
+    crate::codecs::annotated(cx, file, range, owner, id);
     if composed && let Some(args) = forwarded(cx, file, node, &def, None) {
         compose(cx, id, owner, target, &Via { file, range, name: &name, args }, None);
     }
@@ -956,6 +1061,34 @@ fn unwrapped(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     cx.unwrapped.entry(f).or_default().extend(names);
 }
 
+/// Whether `expr`, in the list of a `@Derive`, is `Reflect` or
+/// `Reflect(...)`, with the options given; a trait of the program's own by
+/// that name is not.
+fn reflect_entry(cx: &Cx, file: usize, expr: &SyntaxNode) -> Option<Option<SyntaxNode>> {
+    let (name, options) = match expr.kind() {
+        PATH_EXPR => (expr.clone(), None),
+        CALL_EXPR => (expr.children().next()?, expr.children().find(|n| n.kind() == ARG_LIST)),
+        _ => return None,
+    };
+    (name.kind() == PATH_EXPR && name.text() == "Reflect" && cx.lookup(file, "Reflect").is_none()).then_some(options)
+}
+
+/// The members `Reflect(include = ...)` reaches.
+fn reflect_reach(options: &SyntaxNode) -> Option<Reach> {
+    let list = ast::ArgList::cast(options.clone())?;
+    let args: Vec<_> = list.args().collect();
+    let [a] = args.as_slice() else { return None };
+    if a.name().is_none_or(|n| n.text() != "include") {
+        return None;
+    }
+    match a.expr()?.text().to_string().as_str() {
+        "Pub" => Some(Reach::Pub),
+        "Internal" => Some(Reach::Internal),
+        "All" => Some(Reach::All),
+        _ => None,
+    }
+}
+
 /// `@Derive(Trait, ...)` on a type (chapter 13.7).
 fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     let range = node.text_range();
@@ -970,6 +1103,29 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     for a in list.args() {
         let Some(expr) = a.expr() else { continue };
         let arange = expr.text_range();
+        // Run-time reflection (13.5): the name needs no import, and says
+        // which members it reaches.
+        if a.name().is_none()
+            && let Some(options) = reflect_entry(cx, file, &expr)
+        {
+            let reach = match options {
+                None => Some(Reach::Pub),
+                Some(list) => reflect_reach(&list),
+            };
+            match reach {
+                None => cx.error(
+                    file,
+                    arange,
+                    "`Reflect` takes `include`, the members it reaches: `Pub`, `Internal` or `All`".to_string(),
+                    Some("write `@Derive(Reflect)` for the `pub` members, or `@Derive(Reflect(include = All))` for every member".into()),
+                ),
+                Some(_) if cx.hir.reflected.iter().any(|(a, _)| *a == adt) => {
+                    cx.error(file, arange, "`Reflect` is listed twice".to_string(), None)
+                }
+                Some(reach) => cx.hir.reflected.push((adt, reach)),
+            }
+            continue;
+        }
         if a.name().is_some() || expr.kind() != PATH_EXPR {
             cx.not_yet(file, arange, "a derived trait with options");
             continue;
@@ -991,7 +1147,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
         if found.is_none()
             && matches!(
                 tname.as_str(),
-                "Json" | "Toml" | "Yaml" | "Csv" | "Xml" | "Config" | "Args" | "Binary" | "Avro"
+                "Json" | "Toml" | "Yaml" | "Csv" | "Xml" | "Config" | "Args" | "Binary" | "Avro" | "Proto"
             )
         {
             if cx.hir.derive_formats.iter().any(|(a, n)| *a == adt && *n == tname) {
@@ -1008,7 +1164,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
         let Some(Item::Trait(t)) = found else {
             match found {
                 Some(_) => cx.error(file, arange, format!("`{tname}` is not a trait"), None),
-                None if matches!(tname.as_str(), "Proto" | "Row" | "Reflect") => {
+                None if matches!(tname.as_str(), "Proto" | "Row") => {
                     cx.not_yet(file, arange, &format!("`@Derive({tname})`"))
                 }
                 None => cx.error(file, arange, format!("there is no trait `{tname}`"), None),
@@ -1128,6 +1284,100 @@ pub(crate) fn must_use(hir: &Hir, diags: &mut Vec<Diagnostic>) {
     }
 }
 
+/// What a body uses that an annotation may be about: the functions it
+/// calls, with the types they belong to, the variants and the fields; each
+/// as messages name it, and where.
+fn uses_in(hir: &Hir, body: &Body) -> Vec<(Annotated, String, ExprId)> {
+    let mut out = Vec::new();
+    for (k, e) in body.exprs.iter().enumerate() {
+        let at = ExprId(k as u32);
+        match &e.kind {
+            ExprKind::Call { func, .. } => {
+                let f = &hir.funcs[func.0 as usize];
+                if f.name.contains('$') || f.name.starts_with('@') {
+                    continue;
+                }
+                out.push((Annotated::Func(*func), format!("`{}`", f.name), at));
+                if let Some(adt) = hir.func_adt(*func) {
+                    out.push((Annotated::Adt(adt), format!("`{}`", hir.adts[adt.0 as usize].name), at));
+                }
+            }
+            ExprKind::Variant { adt, variant, .. } => {
+                let d = &hir.adts[adt.0 as usize];
+                out.push((Annotated::Adt(*adt), format!("`{}`", d.name), at));
+                let v = format!("`{}.{}`", d.name, d.variants[*variant].name);
+                out.push((Annotated::Variant(*adt, *variant), v, at));
+            }
+            ExprKind::Field { base, index } => {
+                if let Some((adt, _)) = hir.adt_of(body.expr(*base).ty) {
+                    let d = &hir.adts[adt.0 as usize];
+                    if let Some(f) = d.fields.get(*index) {
+                        out.push((Annotated::Field(adt, *index), format!("`{}.{}`", d.name, f.name), at));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What `[experimental] features` of a manifest puts before each name in
+/// the features of its package: no feature of `[features]` has a colon.
+pub const EXPERIMENTAL: &str = "experimental:";
+
+/// `@Experimental("name")` (chapter 26.5): using the declaration is an
+/// error, except in the project that declares it, in a package whose
+/// `dovy.toml` lists `name` in `[experimental] features`, and inside a
+/// declaration that is experimental itself.
+pub(crate) fn experimental(cx: &Cx, diags: &mut Vec<Diagnostic>) {
+    let hir = &cx.hir;
+    if !hir.annotations.iter().any(|u| hir.builtin_name(u.ann) == Some("Experimental")) {
+        return;
+    }
+    let in_std = |file: usize| {
+        let pkg = cx.pkgs.pkg_of(file);
+        let name = &cx.pkgs.names[pkg];
+        pkg == cx.pkgs.prelude || name.starts_with("std.") || name.contains(".std.")
+    };
+    let marked = |owner: Annotated| hir.builtin_on(owner, "Experimental");
+    for (i, def) in hir.funcs.iter().enumerate() {
+        let here = FuncId(i as u32);
+        let Some(body) = &def.body else { continue };
+        let file = def.span.file;
+        if in_std(file)
+            || marked(Annotated::Func(here)).is_some()
+            || hir.func_adt(here).is_some_and(|a| marked(Annotated::Adt(a)).is_some())
+        {
+            continue;
+        }
+        let mut found: Vec<dovy_syntax::TextRange> = Vec::new();
+        for (owner, what, at) in uses_in(hir, body) {
+            let Some(u) = marked(owner) else { continue };
+            if !in_std(u.span.file) && cx.pkgs.file_scope.get(file) == cx.pkgs.file_scope.get(u.span.file) {
+                continue;
+            }
+            let name = hir.annotation_str(u, 0).unwrap_or_default();
+            if crate::facts::feature_in(file, &format!("{EXPERIMENTAL}{name}")) {
+                continue;
+            }
+            let range = body.expr(at).span.range;
+            if found.contains(&range) {
+                continue;
+            }
+            found.push(range);
+            diags.push(Diagnostic {
+                file,
+                range,
+                message: format!("{what} is experimental: it may change or go in any minor release"),
+                help: Some(format!(
+                    "to use it anyway, add `{name}` to `[experimental] features = [...]` of dovy.toml, or mark what uses it `@Experimental(\"{name}\")`"
+                )),
+            });
+        }
+    }
+}
+
 /// `@Deprecated`: a warning at every use in code, except inside the
 /// deprecated declaration itself and where `@Suppress("deprecation")`
 /// says otherwise.
@@ -1175,36 +1425,8 @@ pub(crate) fn deprecations(hir: &Hir) -> Vec<Diagnostic> {
                 });
             }
         };
-        for (k, e) in body.exprs.iter().enumerate() {
-            let at = ExprId(k as u32);
-            match &e.kind {
-                ExprKind::Call { func, .. } => {
-                    let f = &hir.funcs[func.0 as usize];
-                    if f.name.contains('$') || f.name.starts_with('@') {
-                        continue;
-                    }
-                    warn(Annotated::Func(*func), format!("`{}`", f.name), at, body);
-                    if let Some(adt) = hir.func_adt(*func) {
-                        let name = hir.adts[adt.0 as usize].name.clone();
-                        warn(Annotated::Adt(adt), format!("`{name}`"), at, body);
-                    }
-                }
-                ExprKind::Variant { adt, variant, .. } => {
-                    let d = &hir.adts[adt.0 as usize];
-                    warn(Annotated::Adt(*adt), format!("`{}`", d.name), at, body);
-                    let v = format!("`{}.{}`", d.name, d.variants[*variant].name);
-                    warn(Annotated::Variant(*adt, *variant), v, at, body);
-                }
-                ExprKind::Field { base, index } => {
-                    if let Some((adt, _)) = hir.adt_of(body.expr(*base).ty) {
-                        let d = &hir.adts[adt.0 as usize];
-                        if let Some(f) = d.fields.get(*index) {
-                            warn(Annotated::Field(adt, *index), format!("`{}.{}`", d.name, f.name), at, body);
-                        }
-                    }
-                }
-                _ => {}
-            }
+        for (owner, what, at) in uses_in(hir, body) {
+            warn(owner, what, at, body);
         }
     }
     out.sort_by_key(|d| (d.file, d.range.start()));

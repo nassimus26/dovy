@@ -1,0 +1,32 @@
+ext second[]
+generic pick[a, b, first]
+q p
+hello on Shop(city=Lyon, size=2)
+hello of Shop
+  field city
+  field size
+Lyon greets Ana
+static ofSize[n]
+Shop(city=Paris, size=5)
+box paired[other]
+(3, x)
+ext second[]
+2
+times on ab
+ababab
+generic pick[a, b, first]
+2
+empty none[]
+0
+2
+[1, 5]
+many total[start, xs]
+16
+lazy orElse[ok, other]
+ok
+lazy orElse[ok, other]
+computed
+other
+9
+plain of Unit
+7

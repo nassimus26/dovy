@@ -1,0 +1,5 @@
+GET /
+GET /orders
+POST /orders
+home
+Order(id=1, total=2)

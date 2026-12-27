@@ -1,0 +1,388 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type's own encoding (chapter 24.2): `@Codec(C)` on a type or a field,
+// an annotation declared as `Codec<T>`, and `FieldRule`. Each use gives
+// three functions, which write a value, read one and give its shape; the
+// formats call them through reflection (`T.hasCodec`, `T.writeWith`,
+// `T.readWith`, `T.codecShape`, and the same on a field). It follows
+// crates/dovy_hir/src/codecs.rs of the compiler written in Rust.
+
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind, BOOL, UNIT, adtType}
+
+// What an annotation declared as `Codec<T>` writes and reads: a `T`. Each
+// function takes the annotation's arguments first; `shape` may be -1.
+pub value AnnCodec(pub ty: Type, pub encode: Int, pub decode: Int, pub shape: Int)
+
+// A codec on a type or a field, in the formats it is written for, by name
+// (none for all): the functions generated for it, which write a value, read
+// one and give its shape.
+pub value CodecUse(pub on: Int, pub id: Int, pub index: Int, pub formats: List<String>, pub write: Int, pub read: Int, pub shape: Int)
+
+// What a codec does, as the text of three expressions over `x`, `out` and
+// `input`; `read` gives a `Result` of the value.
+internal value CodecCode(write: String, read: String, shape: String)
+
+// A function of an annotation's body, with its name and place.
+value BodyFun(node: Int, name: String, at: Int)
+
+// The name of the format at a place of `Format`: "" past the last, where
+// only what holds in every format does, but for one past that, the whole
+// of a value as JSON shows it.
+pub fun formatAt(place: Int, formats: List<String>): String {
+    let at = if place == formats.count + 1 { 0 } else { place }
+    return if at >= 0 and at < formats.count { formats[at] } else { "" }
+}
+
+// The first node of the argument `a` that is not its name, or -1.
+fun argValue(tree: Tree, a: Int): Int {
+    for e in tree.nodes(a) {
+        if tree.kinds[e] != Kind.NAME {
+            return e
+        }
+    }
+    return -1
+}
+
+extend Collector {
+    // The codec of a type or a field in `format`, "" for the ones of every
+    // format; null when it has none there.
+    internal fun codecOf(on: Int, id: Int, index: Int, format: String): CodecUse? {
+        for u in program.codecs {
+            if u.on == on and u.id == id and u.index == index and (u.formats.count == 0 or format != "" and u.formats.contains(format)) {
+                return u
+            }
+        }
+        return null
+    }
+
+    // `name` of the package `encoding.codec`, under a name only generated
+    // code of `file` uses; "" when the program does not hold the package.
+    fun codecRuntime(file: Int, name: String): String {
+        var i = 0
+        while i < pkgs.names.count {
+            let n = pkgs.names[i]
+            if n == "std.encoding.codec" or n.endsWith(".std.encoding.codec") {
+                let found = pkgs.declared[i].items[name] ?? return ""
+                namesOf(file).items["__dovy_codec$name"] = found
+                return "__dovy_codec$name"
+            }
+            i += 1
+        }
+        return ""
+    }
+
+    // Generates the functions of a codec of a type or a field, whose values
+    // are of the type `ty`: a null is written as one, and the codec is for
+    // the others.
+    fun addCodec(at: Spot, on: Int, id: Int, index: Int, ty: Type, formats: List<String>, code: CodecCode) {
+        let file = at.file
+        for u in program.codecs {
+            if u.on == on and u.id == id and u.index == index and (u.formats.count == 0 or formats.count == 0 or u.formats.any { formats.contains(it) }) {
+                problem(file, at.tree, at.node, "this ${if on == ON_ADT then "type" else "field"} has two codecs for the same format")
+                return
+            }
+        }
+        let writer = codecRuntime(file, "Writer")
+        let reader = codecRuntime(file, "Reader")
+        let error = codecRuntime(file, "CodecError")
+        let shape = codecRuntime(file, "Shape")
+        if writer == "" or reader == "" or error == "" or shape == "" {
+            return
+        }
+        let n = program.codecs.count
+        let nullable = ty.kind == TypeKind.Nullable
+        let texts = [
+            if nullable {
+                "fun __dovy_codecWrite$n(x: Unit, out: $writer) {\n    if x == null {\n        out.nothing()\n    } else {\n        ${code.write}\n    }\n}\n"
+            } else {
+                "fun __dovy_codecWrite$n(x: Unit, out: $writer) {\n    ${code.write}\n}\n"
+            },
+            if nullable {
+                "fun __dovy_codecRead$n(input: $reader): Result<Unit, $error> {\n    if input.isNull {\n        return Ok(null)\n    }\n    return Ok(${code.read}?)\n}\n"
+            } else {
+                "fun __dovy_codecRead$n(input: $reader): Result<Unit, $error> {\n    return ${code.read}\n}\n"
+            },
+            if nullable {
+                "fun __dovy_codecShape$n(): $shape {\n    return $shape.Optional(${code.shape})\n}\n"
+            } else {
+                "fun __dovy_codecShape$n(): $shape {\n    return ${code.shape}\n}\n"
+            },
+        ]
+        var made: List<Int> = []
+        for (k, what) in ["Write", "Read", "Shape"].indexed() {
+            let f = self.generatedFun(file, at.tree, at.node, "__dovy_codec$what$n", texts[k])
+            if f < 0 {
+                return
+            }
+            // Found by the name in its text.
+            namesOf(file).items["__dovy_codec$what$n"] = Item(FUNC, f)
+            made.add(f)
+        }
+        // The type is put in place of `Unit`: its name may not be known in
+        // the file of a composed annotation.
+        let first = program.funcs[made[0]].params[0]
+        program.funcs[made[0]].params[0] = Param(first.name, ty, first.fallback, first.isInout, first.isLazy, first.variadic)
+        let ret = program.funcs[made[1]].ret
+        let held = program.types.argsOf(ret)
+        if held.count == 2 {
+            program.funcs[made[1]].ret = program.types.app(program.types.adtOf(ret), [ty, held[1]])
+        }
+        program.codecs.add(CodecUse(on, id, index, formats, made[0], made[1], made[2]))
+    }
+
+    // Why a codec cannot be on that, or "": it is for a type that has no
+    // parameters, or for a field of one.
+    fun codecMisplaced(on: Int, id: Int): String {
+        if on != ON_ADT and on != ON_FIELD {
+            return "is used on a type or on a field"
+        }
+        if program.adts[id].generics.count > 0 {
+            return if on == ON_ADT { "is not for a generic type" } else { "is not for a field of a generic type" }
+        }
+        return ""
+    }
+
+    // The type of what holds the codec.
+    fun codecHeld(on: Int, id: Int, index: Int): Type =
+        if on == ON_ADT then adtType(id) else program.adts[id].fields[index].ty
+
+    // `@Codec(MoneyCodec)` and `@Codec(MoneyCodec, format = Format.Json)`.
+    internal fun codecWritten(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, via: Via?) {
+        let why = codecMisplaced(on, id)
+        if why != "" {
+            problem(file, tree, node, "`@Codec` $why")
+            return
+        }
+        let ty = codecHeld(on, id, index)
+        var codec: Spot? = null
+        var formats: List<String> = []
+        var malformed = false
+        let list = tree.child(node, Kind.ARG_LIST)
+        for a in if list >= 0 { tree.nodes(list) } else { [] } {
+            let e = if tree.kinds[a] == Kind.ARG then argValue(tree, a) else -1
+            if e < 0 {
+                continue
+            }
+            let given = through(via, file, tree, e)
+            let named = tree.child(a, Kind.NAME)
+            if named < 0 and codec == null and tree.token(a, Kind.DOT3) < 0 {
+                codec = given
+            } else if named >= 0 and tree.textOf(named) == "format" and formats.count == 0 {
+                let f = namedFormat(given.tree, given.node)
+                if f == "" {
+                    malformed = true
+                } else {
+                    formats.add(f)
+                }
+            } else {
+                malformed = true
+            }
+        }
+        let by = codec
+        if by == null or malformed {
+            problem(file, tree, node, "`@Codec` takes the codec, and the one format it is for when it is not for all", "write `@Codec(MoneyCodec)` or `@Codec(MoneyCodec, format = Format.Json)`")
+            return
+        }
+        var c = by.tree.textOf(by.node)
+        // A type by its name is the codec it makes without arguments;
+        // whether it is a codec of this type.
+        let made = if by.tree.kinds[by.node] == Kind.PATH_EXPR then self.lookup(file, c) else null
+        let last = lastOfPath(c)
+        let qualified = by.tree.kinds[by.node] == Kind.FIELD_EXPR and last.bytes().count > 0 and last.__byte(0) >= 65 and last.__byte(0) <= 90 and last.upper() != last
+        let bare = program.types.inner(ty) ?? ty
+        if made != null and made.kind == ADT {
+            let of = codecType(made.id)
+            if of != null and of != bare {
+                problem(file, tree, node, "`$c` is a codec of `${program.types.show(of, program.names())}`, not of `${program.types.show(bare, program.names())}`")
+                return
+            }
+        }
+        if qualified or made != null and made.kind == ADT {
+            c = "$c()"
+        }
+        addCodec(Spot(file, tree, node), on, id, index, ty, formats, CodecCode("$c.encode(x, out)", "$c.decode(input)", "$c.shape()"))
+    }
+
+    // The `T` of the `Codec<T>` that `adt` implements.
+    fun codecType(adt: Int): Type? {
+        for i in program.adts[adt].impls {
+            if program.traits[i.traitRef.id].name == "Codec" and i.traitRef.args.count > 0 {
+                return i.traitRef.args[0]
+            }
+        }
+        return null
+    }
+
+    // The format that `e` names, or "".
+    fun namedFormat(tree: Tree, e: Int): String {
+        let name = lastOfPath(tree.textOf(e))
+        let of = self.preludeAdt("Format")
+        let known = of >= 0 and program.adts[of].variants.any { it.name == name }
+        return if known and (tree.kinds[e] == Kind.PATH_EXPR or tree.kinds[e] == Kind.FIELD_EXPR) { name } else { "" }
+    }
+
+    // The use, just read, of an annotation that is a `Codec<T>`.
+    internal fun codecAnnotated(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, ann: Int) {
+        let def = program.annotationDefs[ann]
+        if def.include >= 0 {
+            var rules = 0
+            for u in program.annotations {
+                if u.on == on and u.id == id and u.index == index and program.annotationDefs[u.ann].include >= 0 {
+                    rules += 1
+                }
+            }
+            if rules > 1 {
+                problem(file, tree, node, "this field has two rules that say whether it is written")
+            }
+            return
+        }
+        let codec = def.codec ?? return
+        let why = codecMisplaced(on, id)
+        if why != "" {
+            problem(file, tree, node, "`@${def.name}` $why")
+            return
+        }
+        let ty = codecHeld(on, id, index)
+        let bare = program.types.inner(ty) ?? ty
+        if bare != codec.ty {
+            problem(file, tree, node, "`@${def.name}` is a codec of `${program.types.show(codec.ty, program.names())}`, not of `${program.types.show(bare, program.names())}`")
+            return
+        }
+        let used = program.annotations[program.annotations.count - 1]
+        // A parameter `formats` says which it is for.
+        var formats: List<String> = []
+        let k = def.position("formats")
+        let given = if k >= 0 and k < used.args.count then argExprs[used.args[k]] else null
+        if given != null {
+            for e in given.tree.nodes(given.node) {
+                let f = namedFormat(given.tree, e)
+                if f != "" {
+                    formats.add(f)
+                }
+            }
+        }
+        let written = self.argsText(file, used.args)
+        let args = if written == "" { "" } else { "${written.drop(2)}, " }
+        let encode = codecCall(file, codec.encode)
+        let decode = codecCall(file, codec.decode)
+        var shape = ""
+        if codec.shape >= 0 {
+            shape = "${codecCall(file, codec.shape)}(${if written == "" { "" } else { written.drop(2) }})"
+        } else {
+            let s = codecRuntime(file, "Shape")
+            if s == "" {
+                return
+            }
+            shape = "$s.Text"
+        }
+        addCodec(Spot(file, tree, node), on, id, index, ty, formats, CodecCode("$encode(${args}x, out)", "$decode(${args}input)", shape))
+    }
+
+    fun codecCall(file: Int, f: Int): String {
+        namesOf(file).items["__dovy_codecOf$f"] = Item(FUNC, f)
+        return "__dovy_codecOf$f"
+    }
+
+    // `@EncodedAs(String)` on a field: its text, in the formats a person
+    // reads and in Protocol Buffers. `read` gives a `Result<T, String>` of
+    // `text`.
+    internal fun textField(at: Spot, id: Int, index: Int, ty: Type, adt: Int, read: String) {
+        let file = at.file
+        let why = codecMisplaced(ON_FIELD, id)
+        if why != "" {
+            problem(file, at.tree, at.node, "`@EncodedAs` $why")
+            return
+        }
+        let name = program.adts[adt].name
+        let bound = "__dovy_codecText$adt"
+        namesOf(file).items[bound] = Item(ADT, adt)
+        let n = program.funcs.count
+        let body = read.replace("$name.parse(", "$bound.parse(")
+        let f = self.generatedFun(file, at.tree, at.node, "$name.fromText", "fun __dovy_textOf$n(text: String): Result<$bound, String> {\n    return $body\n}\n")
+        if f < 0 {
+            return
+        }
+        namesOf(file).items["__dovy_textOf$n"] = Item(FUNC, f)
+        let of = codecCall(file, f)
+        let shape = codecRuntime(file, "Shape")
+        let parsed = codecRuntime(file, "__parsed")
+        if shape == "" or parsed == "" {
+            return
+        }
+        addCodec(at, ON_FIELD, id, index, ty, ["Json", "Toml", "Yaml", "Csv", "Xml", "Proto"], CodecCode("out.text(\"\$x\")", "$parsed(input) { $of(it) }", "$shape.Text"))
+    }
+
+    // `annotation Masked(keep: Int) on Field : Codec<String> { ... }`: its
+    // functions `encode`, `decode` and `shape`, each taking the
+    // annotation's arguments first. `arg` is the node of its `T`.
+    internal fun declareCodec(file: Int, tree: Tree, ann: Int, decl: Int, arg: Int) {
+        let def = program.annotationDefs[ann]
+        let ty = self.resolveType(file, tree, arg, -1)
+        var found = [-1, -1, -1]
+        for w in bodyFunctions(file, tree, decl, "a codec") {
+            let k = if w.name == "encode" then 0 else if w.name == "decode" then 1 else if w.name == "shape" then 2 else -1
+            if k < 0 {
+                problem(file, tree, w.at, "a codec has no `${w.name}`", "it has `encode`, `decode` and `shape`; write another function outside it")
+                continue
+            }
+            let id = funSignature(file, tree, w.node, "@${def.name}.${w.name}", FuncKind.Free, -1)
+            if id < 0 {
+                continue
+            }
+            let fd = program.funcs[id]
+            let written = tree.child(w.node, Kind.RET_TYPE) >= 0
+            let good = if k == 0 { fd.params.count == 2 and fd.params[0].ty == ty } else if k == 1 { fd.params.count == 1 and written } else { fd.params.count == 0 and written }
+            if k == 0 and not written {
+                fd.ret = UNIT
+                fd.known = true
+            }
+            if not good {
+                let shown = program.types.show(ty, program.names())
+                problem(file, tree, w.at, if k == 0 { "`encode` takes the value and the writer: `fun encode(x: $shown, out: Writer)`" } else if k == 1 { "`decode` takes the reader: `fun decode(input: Reader): Result<$shown, CodecError>`" } else { "`shape` takes nothing: `fun shape(): Shape`" })
+                return
+            }
+            self.withArguments(def, id, file, tree, w.at)
+            found[k] = id
+        }
+        if found[0] >= 0 and found[1] >= 0 {
+            def.codec = AnnCodec(ty, found[0], found[1], found[2])
+        } else {
+            problem(file, tree, arg, "`@${def.name}` is a codec, so it has an `encode` and a `decode`")
+        }
+    }
+
+    // `annotation AdminOnly on Field : FieldRule { fun include(...): Bool }`.
+    internal fun declareRule(file: Int, tree: Tree, ann: Int, decl: Int) {
+        let def = program.annotationDefs[ann]
+        for w in bodyFunctions(file, tree, decl, "a field's rule") {
+            let id = if w.name == "include" then funSignature(file, tree, w.node, "@${def.name}.include", FuncKind.Free, -1) else -1
+            let fd = if id >= 0 then program.funcs[id] else null
+            if fd == null or fd.params.count != 2 or fd.params[0].ty != adtType(self.preludeAdt("Format")) or fd.params[1].ty != adtType(self.preludeAdt("Direction")) or fd.ret != BOOL {
+                problem(file, tree, w.at, "a field's rule has one function, `include`", "write `fun include(format: Format, direction: Direction): Bool`")
+                return
+            }
+            self.withArguments(def, id, file, tree, w.at)
+            def.include = id
+        }
+        if def.include < 0 {
+            problem(file, tree, decl, "`@${def.name}` is a `FieldRule`, so it has an `include`")
+        }
+    }
+
+    // The functions of an annotation's body, each with its name and place.
+    fun bodyFunctions(file: Int, tree: Tree, decl: Int, what: String): List<BodyFun> {
+        var out: List<BodyFun> = []
+        let body = tree.child(decl, Kind.BODY)
+        for f in if body >= 0 { tree.nodes(body) } else { [] } {
+            let nameAt = if tree.kinds[f] == Kind.FUN_DECL then tree.child(f, Kind.NAME) else -1
+            if nameAt < 0 {
+                problem(file, tree, f, "the body of $what holds its functions only")
+            } else {
+                out.add(BodyFun(f, tree.textOf(nameAt), nameAt))
+            }
+        }
+        return out
+    }
+}

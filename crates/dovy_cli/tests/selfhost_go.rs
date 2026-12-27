@@ -1033,7 +1033,7 @@ fn both_compilers_vendor_go_modules() {
         let _ = std::fs::remove_dir_all(app.join("target"));
         let exe = base.join(format!("app-{side}"));
         let mut c = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(&dovyc) };
-        c.args(["build", ".", "--offline", "-o", exe.to_str().unwrap()])
+        c.args(["build", ".", "--offline", "--sbom", "-o", exe.to_str().unwrap()])
             .current_dir(&app)
             .env("NO_COLOR", "1")
             .env("GOMODCACHE", base.join(format!("empty-cache-{side}")));
@@ -1049,6 +1049,10 @@ fn both_compilers_vendor_go_modules() {
         assert!(o.status.success(), "{side}: {}", stderr(&o));
         assert_eq!(stdout(&Command::new(&exe).output().unwrap()), "36\n", "{side}");
         assert!(!base.join(format!("empty-cache-{side}")).join("github.com").exists(), "{side}: Go fetched the module");
+        // The bill of materials (18.12) lists it, and not the bridge.
+        let bill = std::fs::read_to_string(format!("{}.sbom.json", exe.display())).unwrap();
+        assert!(bill.contains("\"pkg:golang/github.com/google/uuid@v1.6.0\""), "{side}: {bill}");
+        assert!(!bill.contains("dovybridge"), "{side}: {bill}");
     }
 }
 
