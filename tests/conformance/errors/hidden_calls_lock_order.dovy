@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: the locks taken by calls that are not written count in the
+// order of the locks: `show()`, reading a `lazy let`, and `close()` when the
+// last reference to an object is let go of.
+shared class Log(var lines: Int = 0) {
+    pub fun add(text: String) {
+        lines += text.byteCount
+    }
+
+    // The text of an `Account` takes its lock.
+    pub fun note(a: Account) {
+        add("$a")
+    }
+}
+
+shared class Account(let log: Log, var sum: Int = 0) : Show {
+    override fun show(): String = "account ${total()}"
+
+    pub fun total(): Int = sum
+
+    pub fun pay(n: Int) {
+        sum += n
+        log.add("paid")
+    }
+}
+
+shared class Pool(var last: Line? = null, var open: Int = 0) {
+    // Closing the line before takes its lock.
+    pub fun keep(l: Line) {
+        last = l
+    }
+
+    pub fun ended() {
+        open -= 1
+    }
+}
+
+shared class Line(let pool: Pool, var sent: Int = 0) : Closeable {
+    pub fun close() {
+        sent = 0
+    }
+
+    pub fun finish() {
+        sent = 0
+        pool.ended()
+    }
+}
+
+shared class Cache(var room: Int = 0) {
+    // The first read of `ROOM` takes the lock of `STORE`.
+    pub fun fill() {
+        room = ROOM
+    }
+
+    pub fun clear() {
+        room = 0
+    }
+}
+
+shared class Store(let cache: Cache, var size: Int = 4) {
+    pub fun count(): Int = size
+
+    pub fun put() {
+        size += 1
+        cache.clear()
+    }
+}
+
+lazy let STORE: Store = Store(Cache())
+lazy let ROOM: Int = STORE.count()
+
+fun main() {
+    let log = Log()
+    let a = Account(log)
+    a.pay(3)
+    log.note(a)
+    let pool = Pool()
+    let line = Line(pool)
+    line.finish()
+    pool.keep(line)
+    STORE.put()
+    Cache().fill()
+}

@@ -136,8 +136,12 @@ prelude's own classes and of the generic classes of `std` are not reported on.
 A real wait under a lock is marked `@ParksLocked`; closing a socket is
 `__fsNow`, which never counts as waiting. A trait's method called on a type
 parameter is left to that proof too (`Pass::bound`, `LockPass.bound`): the
-checked program would count every type's method. Left: lock-order edges through these
-calls, what a lambda holds, `close()` for `@NoFail`.
+checked program would count every type's method. The checked program's
+lock-order graph is handed to the lowered one (`Hir.locks`, `LocksFound`), and
+`lockorder.rs` / `lockorder.dovy` add the edges of these calls and report the
+cycles that need one. A failing `close()` on release never fails the function, so
+`@NoFail` rightly ignores it. Left: what a lambda holds. Taking every lambda of
+the same type refused 49 correct programs of `run/`; it has to follow the value.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 

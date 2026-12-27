@@ -29,6 +29,12 @@ fun block() {
     print("in block")
 }
 
+// The failure stays in `close()`: this function does not fail.
+@NoFail
+fun letGo() {
+    let b = Bad("let go")
+}
+
 fun failing(): Int {
     use g = Good("good two")
     use b = Bad("bad two")
@@ -40,6 +46,7 @@ fun main() {
     block()
     var h: Holder? = Holder(Good("first"), Bad("field"), Good("last"))
     h = null
+    letGo()
     let caught = catchFailure { failing() }
     match caught {
         Ok(n) -> print("ok ${n}")
