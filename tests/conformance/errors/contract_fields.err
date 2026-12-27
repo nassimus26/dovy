@@ -1,75 +1,75 @@
 error: `s.size` is computed at each read, and a clause reads a field
-  --> tests/conformance/errors/contract_fields.dovy:14:34
+  --> contract_fields.dovy:14:34
    |
 14 | pub fun a(s: Span): Int requires s.size > 0 { return 1 }
    |                                  ^^^^^^
    |
 help: name the fields it is made from
 error: `s.nope` does not exist: `Span` has no field of that name
-  --> tests/conformance/errors/contract_fields.dovy:16:34
+  --> contract_fields.dovy:16:34
    |
 16 | pub fun b(s: Span): Int requires s.nope > 0 { return 1 }
    |                                  ^^^^^^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: `s.name` is a string
-  --> tests/conformance/errors/contract_fields.dovy:18:34
+  --> contract_fields.dovy:18:34
    |
 18 | pub fun c(s: Span): Int requires s.name > 0 { return 1 }
    |                                  ^^^^^^
    |
 help: compare its count: `s.name.byteCount`
 error: `b.secret` is private to `Box`
-  --> tests/conformance/errors/contract_fields.dovy:20:33
+  --> contract_fields.dovy:20:33
    |
 20 | pub fun d(b: Box): Int requires b.secret > 0 { return 1 }
    |                                 ^^^^^^^^
    |
 help: mark it `pub` or `internal` to use it outside `Box`
 error: `b.level` is a `var` field of a class, which code out of sight can change
-  --> tests/conformance/errors/contract_fields.dovy:22:33
+  --> contract_fields.dovy:22:33
    |
 22 | pub fun e(b: Box): Int requires b.level > 0 { return 1 }
    |                                 ^^^^^^^
    |
 help: a clause names a `let` field, or a field of a value (32.5)
 error: `h.held` has a type its value chooses, and a clause compares integers
-  --> tests/conformance/errors/contract_fields.dovy:24:41
+  --> contract_fields.dovy:24:41
    |
 24 | pub fun f(h: Holder<Int>): Int requires h.held > 0 { return 1 }
    |                                         ^^^^^^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: `h.xs` is a list
-  --> tests/conformance/errors/contract_fields.dovy:26:41
+  --> contract_fields.dovy:26:41
    |
 26 | pub fun g(h: Holder<Int>): Int requires h.xs > 0 { return 1 }
    |                                         ^^^^
    |
 help: compare its count: `h.xs.count`
 error: `s.lo` is not a list, a map or a set
-  --> tests/conformance/errors/contract_fields.dovy:28:34
+  --> contract_fields.dovy:28:34
    |
 28 | pub fun h(s: Span): Int requires s.lo.count > 0 { return 1 }
    |                                  ^^^^^^^^^^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: `s` never changes, so `old` says nothing of it
-  --> tests/conformance/errors/contract_fields.dovy:30:37
+  --> contract_fields.dovy:30:37
    |
 30 | pub fun i(s: Span): Int ensures old(s.lo) == result { return s.lo }
    |                                     ^^^^
    |
 help: `old` is for an `inout` parameter: write the name alone
 error: `k` requires `s.lo < s.hi`, which never holds here: `s.lo` is 4, `s.hi` is 4
-  --> tests/conformance/errors/contract_fields.dovy:37:11
+  --> contract_fields.dovy:37:11
    |
 37 |     print(k(Span(4, 4, "a")))
    |           ^^^^^^^^^^^^^^^^^^
    |
 help: test the values before the call, or pass others
 error: `j` requires `b.kept > 0`, which never holds here: `b.kept` is 0
-  --> tests/conformance/errors/contract_fields.dovy:38:11
+  --> contract_fields.dovy:38:11
    |
 38 |     print(j(Box(1, 2, 0)))
    |           ^^^^^^^^^^^^^^^
