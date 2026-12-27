@@ -80,6 +80,8 @@ internal class Project(internal key: String, internal single: Bool, internal var
     internal var imports: List<String> = []
     internal var analysis: Analysis? = null
     internal var problems: List<LspProblem> = []
+    // The useless tests that can go, by their file and those asked for.
+    internal var tried: Map<String, List<Int>> = [:]
     internal var dirty: Bool = true
     // The documents given diagnostics last time.
     internal var published: Map<String, Bool> = [:]
@@ -696,6 +698,76 @@ internal class Server(internal std: String, internal prelude: String) {
         return out
     }
 
+    // The program of `p` with `texts` for its files, to be checked.
+    fun savedOf(p: Project, texts: List<String>): SavedUnit {
+        let unit = p.unit
+        let saved = savedUnit(prelude, unitLayout(unit), texts, unit.migrationTexts)
+        // A project is checked as `dovy test` sees it: test blocks and the
+        // files under `tests/` are checked too.
+        if not p.single and unit.root != "" {
+            saved.layout.tests = true
+        }
+        saved.layout.onlyChecked = true
+        return saved
+    }
+
+    // Those of `tests`, problems of `file`, that can go together. The path
+    // a test never takes still counts where the two meet, so code after it
+    // that surely breaks a condition may be refused only once the test is
+    // gone: the program is checked without the tests first, and a test whose
+    // removal brings an error stays (crates/dovy_cli/src/lsp/trial.rs).
+    fun removable(p: Project, file: Int, tests: List<Int>): List<Int> {
+        let key = "$file $tests"
+        let found = p.tried[key]
+        if found != null {
+            return found
+        }
+        var kept: List<Int> = []
+        keepGoing(p, file, &kept, tests)
+        p.tried[key] = kept
+        return kept
+    }
+
+    // Adds to `kept` those of `group` that can go with it.
+    fun keepGoing(p: Project, file: Int, kept: inout List<Int>, group: List<Int>) {
+        if group.isEmpty {
+            return
+        }
+        var all = kept
+        for t in group {
+            all.add(t)
+        }
+        if goes(p, file, all) {
+            kept = all
+        } else if group.count > 1 {
+            let half = group.count / 2
+            keepGoing(p, file, &kept, group.take(half))
+            keepGoing(p, file, &kept, group.drop(half))
+        }
+    }
+
+    // Whether the program has no more errors without `tests`.
+    fun goes(p: Project, file: Int, tests: List<Int>): Bool {
+        let a = p.analysis ?? return false
+        var texts: List<String> = []
+        for k in 0..<p.unit.files.count {
+            texts.add(a.files[k].text)
+        }
+        for e in without(p, file, tests).sortedBy({ e -> -e.start }) {
+            let t = texts[file]
+            texts[file] = t.__slice(0, e.start) + e.text + t.__slice(e.end, t.byteCount)
+        }
+        let saved = savedOf(p, texts)
+        return checkUnitProgram(saved.files, saved.layout, saved.displays, p.unit.name, false).errors.count <= a.errors.count
+    }
+
+    // The edits of `file` that remove `tests`.
+    fun without(p: Project, file: Int, tests: List<Int>): List<Edit> {
+        let a = p.analysis ?? return []
+        let cleaned = withoutTests(a, file, tests.map { i -> p.problems[i] })
+        return if cleaned == null then [] else cleaned.edits
+    }
+
     internal fun check(i: Int) {
         var texts = texts(i)
         let p = projects[i]
@@ -721,14 +793,9 @@ internal class Server(internal std: String, internal prelude: String) {
             p.imports = imports
             texts = self.texts(i)
         }
+        p.tried = [:]
         let unit = p.unit
-        let saved = savedUnit(prelude, unitLayout(unit), texts, unit.migrationTexts)
-        // A project is checked as `dovy test` sees it: test blocks and the
-        // files under `tests/` are checked too.
-        if not p.single and unit.root != "" {
-            saved.layout.tests = true
-        }
-        saved.layout.onlyChecked = true
+        let saved = savedOf(p, texts)
         let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
         var files: List<LspFile> = []
         var k = 0
@@ -1861,9 +1928,19 @@ internal class Server(internal std: String, internal prelude: String) {
                     continue
                 }
             }
+            var edits = action.edits
+            if not action.tests.isEmpty {
+                let kept = removable(projects[pi], fi, action.tests)
+                if kept.count < action.tests.count {
+                    edits = without(projects[pi], fi, kept)
+                }
+                if edits.isEmpty {
+                    continue
+                }
+            }
             var order: List<String> = []
             var changes: Map<String, List<JsonValue>> = [:]
-            for edit in action.edits {
+            for edit in edits {
                 let uri = fileUri(a, edit.file) ?? continue
                 if not changes.containsKey(uri) {
                     order.add(uri)
