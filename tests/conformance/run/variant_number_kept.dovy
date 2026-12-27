@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A number put in a variant of an enum, where another variant holds a
+// reference, then in an object: nothing is counted for it (10.15).
+
+class Level(pub let path: String, pub let depth: Int)
+
+enum Found {
+    Entry(path: String, kind: Int, depth: Int)
+    Failed(path: String, code: Int, why: String)
+}
+
+class Walk(var levels: List<Level> = [], var found: List<Found> = []) {
+    fun visit(path: String, depth: Int) {
+        let entry = Found.Entry(path, 1, depth)
+        found.add(entry)
+        if depth > 2 {
+            found.add(Found.Failed(path, 7, "too deep"))
+            return
+        }
+        levels.add(Level(path, depth))
+    }
+
+    pub fun show(): String {
+        var out = ""
+        for f in found {
+            match f {
+                Entry(p, _, d)       -> { out += "$p at $d, " }
+                Failed(p, code, why) -> { out += "$p $why ($code), " }
+            }
+        }
+        return "$out${levels.count} levels"
+    }
+
+    pub fun walk() {
+        visit("a", 0)
+        visit("a/b", 1)
+        visit("a/b/c/d", 3)
+    }
+}
+
+fun main() {
+    let w = Walk()
+    w.walk()
+    print(w.show())
+}

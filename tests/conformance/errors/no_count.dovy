@@ -55,3 +55,19 @@ fun main() {
     print(leftOf(trees[0])?.value)
     print(call(f))
 }
+
+trait Shape {
+    fun area(): Int
+}
+
+class Square(let side: Int) : Shape {
+    fun area(): Int = side * side
+}
+
+class Drawn(pub let shape: any Shape) {
+    init { require(shape.area() > 0) }
+}
+
+// A trait object is counted where its constructor does more than store it.
+@NoCount
+fun draw(): Drawn = Drawn(Square(2))
