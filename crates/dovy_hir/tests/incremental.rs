@@ -450,9 +450,10 @@ fn editing_a_body_that_keeps_its_effects_solves_nothing_again() {
     let first = s.stats();
     assert!(first.lock_order_solved && first.effects > 3 && first.walked > 3, "{first:?}");
 
-    // A new body for `report`, moved down a line: the same facts, so the
-    // solution is reused, and only `report` is collected and walked.
-    let same = LOCKS.replace("n * 2", "n * 2 + 1").replace("fun report", "\nfun report");
+    // A new body for `report`, moved down a line, whose result is the same
+    // number: the same facts, so the solution is reused, and only `report`
+    // is collected and walked.
+    let same = LOCKS.replace("n * 2", "2 * n").replace("fun report", "\nfun report");
     let (_, diags) = s.check(&[&same]);
     assert!(diags.is_empty(), "{diags:?}");
     let st = s.stats();
@@ -463,7 +464,7 @@ fn editing_a_body_that_keeps_its_effects_solves_nothing_again() {
     // `report` now sleeps, and `post` calls it holding the lock of
     // `Ledger`: the facts change, so the program is solved again, and the
     // error is found where `post` calls it.
-    let parks = same.replace("return n * 2 + 1", "sleep(1ms)\n    return n");
+    let parks = same.replace("return 2 * n", "sleep(1ms)\n    return n");
     let parks = parks.replace("a.deposit(n)", "a.deposit(report(n))");
     let (_, diags) = s.check(&[&parks]);
     assert!(s.stats().lock_order_solved, "{:?}", s.stats());

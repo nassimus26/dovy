@@ -55,8 +55,12 @@ pub(crate) struct Left {
 }
 
 impl Left {
-    /// Moves the calls by `delta` bytes, with the body they stand in.
+    /// Moves the calls by `delta` bytes, with the body they stand in, for
+    /// a check that does not list the conditions of that body again.
     pub fn shift(&mut self, delta: i64) {
+        for o in &mut self.open {
+            o.listed = None;
+        }
         for c in &mut self.calls {
             c.at.range = move_range(c.at.range, delta);
         }
