@@ -1,0 +1,243 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The order in which locks are taken (chapter 11.6), in calls that are not
+// written: `show()`, reading a `lazy let`, `close()` when an object is let
+// go of. The proof on the checked program (check/effects.dovy) has the
+// graph of the calls that are written: while an object of one class is
+// locked, one of another class is. This one adds what the lowered program
+// calls besides, and refuses a cycle that goes through it.
+//
+// As there, a function given to a call runs where it is given. Two objects
+// of one class are not told apart here, so a class that takes its own lock
+// again adds nothing. The same as crates/dovy_mir/src/lockorder.rs.
+
+// How a function comes to take a lock: as it is written, from the
+// function's name on (`text`), or through the function `via`.
+value LockTake(internal text: String, internal via: Int)
+
+// What a lock is taken after, in a call that is not written.
+value LockEdge(internal from: Int, internal to: Int, internal func: Int, internal at: Loc, internal text: String, internal through: List<Int>)
+
+class LockOrder(program: Program, found: EffectsFound) {
+    // What each step of each function may run.
+    var runs: List<List<List<Int>>> = []
+    // The locks each function may take, to a fixed point over the calls.
+    var takes: List<Map<Int, LockTake>> = []
+    var edges: List<LockEdge> = []
+    var seen: Set<(Int, Int)> = Set()
+
+    fun addFunctions(froms: List<Int>, out: inout List<Int>) {
+        for from in froms {
+            if fromKind(from) == FROM_FUNC {
+                out.add(fromFunc(from))
+            }
+        }
+    }
+
+    fun runBy(s: EffectStep): List<Int> {
+        var out: List<Int> = []
+        if s.to >= 0 {
+            out.add(s.to)
+        }
+        self.addFunctions(s.froms, &out)
+        if s.froms.any({ fromKind(it) != FROM_FUNC and fromKind(it) != FROM_PARAM and it != FROM_FREE }) {
+            out.addAll(found.lambdas[s.ty] ?? [])
+        }
+        for a in s.args {
+            self.addFunctions(a, &out)
+        }
+        return out
+    }
+
+    fun solve() {
+        for f in program.functions {
+            var mine: Map<Int, LockTake> = [:]
+            if f.object >= 0 and f.of >= 0 and program.lockNames[f.object] != null {
+                mine[f.object] = LockTake(textOf(f.name), -1)
+            }
+            for (a, path) in program.lockTakes[f.of] ?? [] {
+                if mine[a] == null {
+                    mine[a] = LockTake(path, -1)
+                }
+            }
+            takes.add(mine)
+        }
+        var changed = true
+        while changed {
+            changed = false
+            var i = 0
+            for steps in runs {
+                // Taken out while it grows, and put back.
+                var mine = takes[i]
+                takes[i] = [:]
+                for run in steps {
+                    for g in run {
+                        if takes[g].isEmpty {
+                            continue
+                        }
+                        for a in takes[g].keys.sorted() {
+                            if mine[a] == null {
+                                mine[a] = LockTake("", g)
+                                changed = true
+                            }
+                        }
+                    }
+                }
+                takes[i] = mine
+                i += 1
+            }
+        }
+    }
+
+    // How `f` comes to take the lock of `a`: `f → g → A.m`, and the
+    // functions on the way. Lambdas and the functions the compiler makes
+    // have no name to show.
+    fun path(f: Int, a: Int): (String, List<Int>) {
+        var parts: List<String> = []
+        var way: List<Int> = []
+        var at = f
+        while true {
+            way.add(at)
+            let t = takes[at][a] ?? break
+            if t.via < 0 {
+                parts.add(t.text)
+                break
+            }
+            let name = textOf(program.functions[at].name)
+            if not name.contains(".<lambda:") and not name.startsWith("close ") and not name.startsWith("drop ") {
+                parts.add(name)
+            }
+            at = t.via
+        }
+        return (parts.join(" → "), way)
+    }
+
+    fun add(from: Int, g: Int, me: Int, s: EffectStep) {
+        if takes[g].isEmpty {
+            return
+        }
+        for to in takes[g].keys.sorted() {
+            if to == from or not seen.add((from, to)) {
+                continue
+            }
+            let (path, way) = self.path(g, to)
+            let how = if s.letGo then "lets go of an object, which calls" else "calls"
+            var through = [me]
+            through.addAll(way)
+            edges.add(LockEdge(from, to, me, s.at, "${textOf(program.functions[me].name)} holds ${program.lockNames[from] ?? ""} and $how $path", through))
+        }
+    }
+
+    internal fun cycles(): List<Breach> {
+        runs = found.steps.map { mine -> mine.map { self.runBy(it) } }
+        self.solve()
+        for pair in program.lockEdges.keys {
+            seen.add(pair)
+        }
+        var me = 0
+        for f in program.functions {
+            let own = if f.lockOf != "" then f.object else -1
+            var k = 0
+            for s in found.steps[me] {
+                if own >= 0 {
+                    for g in runs[me][k] {
+                        self.add(own, g, me, s)
+                    }
+                }
+                // A lambda given to what holds a lock runs under it.
+                if s.to >= 0 and program.functions[s.to].lockOf != "" {
+                    var given: List<Int> = []
+                    for a in s.args {
+                        self.addFunctions(a, &given)
+                    }
+                    for l in given {
+                        self.add(program.functions[s.to].object, l, me, s)
+                    }
+                }
+                k += 1
+            }
+            me += 1
+        }
+        var graph: Map<Int, List<Int>> = [:]
+        for (from, to) in seen {
+            var all = graph[from] ?? []
+            all.add(to)
+            graph[from] = all
+        }
+        var reported: Set<List<Int>> = Set()
+        var out: List<Breach> = []
+        for e in edges {
+            let cycle = self.back(graph, e.from, e.to)
+            if cycle.isEmpty {
+                continue
+            }
+            var min = 0
+            for i in 1..<cycle.count {
+                if cycle[i] < cycle[min] {
+                    min = i
+                }
+            }
+            var key: List<Int> = []
+            for i in 0..<cycle.count {
+                key.add(cycle[(min + i) % cycle.count])
+            }
+            if not reported.add(key) {
+                continue
+            }
+            var names: List<String> = []
+            var lines: List<String> = []
+            var through: List<Int> = []
+            for i in 0..<cycle.count {
+                let from = cycle[i]
+                let to = cycle[(i + 1) % cycle.count]
+                names.add("`${program.lockNames[from] ?? ""}`")
+                let mine = edges.find { it.from == from and it.to == to }
+                if mine != null {
+                    lines.add(mine.text)
+                    through.addAll(mine.through)
+                } else {
+                    lines.add(program.lockEdges[(from, to)] ?? "")
+                }
+            }
+            names.add("`${program.lockNames[e.from] ?? ""}`")
+            lines.add("take the locks in one order everywhere, or together with `locked(a, b) { ... }`")
+            let b = Breach(e.func, Effect.Park, "lock-order cycle: ${names.join(" → ")}", lines.join("\n"), e.at)
+            b.order = true
+            b.through = through
+            out.add(b)
+        }
+        return out
+    }
+
+    // The shortest cycle that starts with `from` and then `to`, or nothing.
+    fun back(graph: Map<Int, List<Int>>, from: Int, to: Int): List<Int> {
+        var prev: Map<Int, Int> = [to: from]
+        var queue = [to]
+        var head = 0
+        while head < queue.count {
+            let a = queue[head]
+            head += 1
+            for b in (graph[a] ?? []).sorted() {
+                if b == from {
+                    var out = [a]
+                    var at = a
+                    while at != to {
+                        at = prev[at] ?? to
+                        out.add(at)
+                    }
+                    out.add(from)
+                    return out.reversed()
+                }
+                if prev[b] == null {
+                    prev[b] = a
+                    queue.add(b)
+                }
+            }
+        }
+        return []
+    }
+}
+
+// The errors of the cycles that go through a call that is not written.
+internal fun lockCycles(program: Program, found: EffectsFound): List<Breach> = if program.lockNames.count < 2 then [] else LockOrder(program, found).cycles()

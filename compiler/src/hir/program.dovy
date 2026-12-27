@@ -254,7 +254,22 @@ pub value BuiltinImpl(pub ty: Type, pub imp: Impl)
 // function is placed at.
 pub value WireUse(pub file: Int, pub ty: Type, pub call: Int, pub closing: Bool, pub func: Int, pub at: Int, pub end: Int)
 
+// The lock-order graph of the calls that are written (chapter 11.6), for
+// the proof on the lowered program, which adds those that are not. A class
+// is its number. Those of the prelude, which never run a program's code
+// under their locks, are left out.
+pub class LocksFound {
+    // The classes whose objects have a lock.
+    pub var names: Map<Int, String> = [:]
+    // The locks each function may take, by class, with how: `f → g → A.m`.
+    pub var takes: Map<Int, List<(Int, String)>> = [:]
+    // While the first is held the second is taken, and where that is said.
+    pub var edges: Map<(Int, Int), String> = [:]
+}
+
 pub class Program {
+    // What the proof of lock order found in the calls that are written.
+    pub var locksFound: LocksFound = LocksFound()
     // The conditions of type aliases (32.2), and the parameters and
     // results whose written type has one: by function and position
     // (`func * 4096 + position`), and by function.
@@ -274,7 +289,7 @@ pub class Program {
     pub var givers: Set<Int> = Set()
     // The facts that an annotation of their package gives the result of a
     // function, with `target.gives(...)`.
-    pub var vouched: Map<Int, List<Int>> = [:]
+    pub var vouched: Map<Int, List<(Int, Int)>> = [:]
     pub var loadedFact: Int = -1
     // The prelude's `List`, `Map`, `Set` and `Array`.
     pub var collections: List<Int> = []

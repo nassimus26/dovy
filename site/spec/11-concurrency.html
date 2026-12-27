@@ -644,6 +644,7 @@ urls.parMap { url -&gt;
   Account.apply holds Account and calls Ledger.audit (account.dovy:31)</code></pre></div>
 <p>Two instances of the same class form a cycle with themselves (<code>a.transferTo(b)</code> taking <code>a</code>'s lock, then <code>b</code>'s).</p>
 <p>Code that needs both takes them together, <code>locked(a, b) { ... }</code>, which acquires them in a fixed order by identity, so no two fibers can take them in opposite orders.</p>
+<p>A lock taken by a call that is not written, such as <code>show()</code> in a string, reading a <code>lazy let</code> or <code>close()</code> when an object is let go of, is in the graph too; there, one class that takes its own lock again is not reported.</p>
 <p><strong>Hidden calls count.</strong> The call graph the proofs read includes every call the language makes for the program, not only those written:</p>
 <ul>
 <li>releasing the last reference to an object runs its <code>close()</code> and drop (<a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>), so assigning a field, ending a scope or a last use under a lock is a call to the <code>close()</code> of every <code>Closeable</code> type the released value can hold;</li>
