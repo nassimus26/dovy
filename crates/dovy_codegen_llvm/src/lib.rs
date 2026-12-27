@@ -902,6 +902,31 @@ impl<'p> Module<'p> {
         let (params, ret) = self.planned(&plan, &fixed.params, fixed.ret);
         let dots = if c.variadic.is_some() { if params.is_empty() { "..." } else { ", ..." } } else { "" };
         let ret = without_ext(&ret);
+        // A register of a chip (23.8), read or written where the program
+        // does it: one instruction in place of a call.
+        if self.small
+            && let Some(name) = c.symbol.strip_prefix("dovy_board_")
+            && let Some((bits, writes)) = [("read", false), ("write", true)]
+                .into_iter()
+                .find_map(|(verb, writes)| Some((name.strip_prefix(verb)?, writes)))
+            && let Some(bytes) = bits.parse::<u32>().ok().map(|b| b / 8)
+        {
+            let symbol = sym(&c.symbol);
+            let at = "entry:\n  %p = inttoptr i64 %at to ptr";
+            let line = if writes {
+                format!(
+                    "define internal void {symbol}(i64 %at, i{bits} %v) #3 {{\n{at}\n  \
+                     store volatile i{bits} %v, ptr %p, align {bytes}\n  ret void\n}}"
+                )
+            } else {
+                format!(
+                    "define internal {ret} {symbol}(i64 %at) #3 {{\n{at}\n  \
+                     %v = load volatile i{bits}, ptr %p, align {bytes}\n  ret i{bits} %v\n}}"
+                )
+            };
+            self.declare(&c.symbol, line);
+            return Ok(());
+        }
         let line = format!("declare {ret} {}({}{dots})", sym(&c.symbol), params.join(", "));
         self.declare(&c.symbol, line);
         Ok(())
@@ -2089,6 +2114,12 @@ impl<'m, 'p> FnGen<'m, 'p> {
             let name = "@llvm.prefetch.p0";
             self.m.declare(name, format!("declare void {name}(ptr, i32, i32, i32)"));
             self.emit(format!("call void {name}(ptr {}, i32 0, i32 3, i32 1)", vals[0].text));
+            return;
+        }
+        if rt == RuntimeFn::FfiCall && self.m.small {
+            // C code runs on this stack there, so nothing changes stacks:
+            // the function that makes the call is called, or inlined.
+            self.emit(format!("call void {}(ptr {})", vals[0].text, vals[1].text));
             return;
         }
         let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();
