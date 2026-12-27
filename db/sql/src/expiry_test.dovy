@@ -133,3 +133,34 @@ test "readers and writers running while rows expire see whole rows" {
     assert whole(s) == ""
     db.close()
 }
+
+test "dropping or retyping another column keeps when each row expires" {
+    let db = open("expiry-reshape")
+    let s = Session(db)
+    ok(s, "create table offers (gone int, name text, n int, until timestamptz) with (expire_at = until)")
+    ok(s, "create index offers_name on offers (name)")
+    ok(s, "insert into offers values (1, 'past', 1, '2020-01-01 00:00:00'), (2, 'ahead', 2, '2999-01-01 00:00:00')")
+    ok(s, "alter table offers drop column gone, alter column n type text")
+    assert q(s, "select name, n from offers") == ["ahead|2"]
+    assert q(s, "select n from offers where name = 'past'") == []
+    // The rule still reads the right column.
+    ok(s, "insert into offers values ('late', '3', '2020-01-01 00:00:00'), ('next', '4', '2999-01-01 00:00:00')")
+    assert q(s, "select name from offers order by name") == ["ahead", "next"]
+    assert q(s, "alter table offers drop column until") == ["error 0A000"]
+    ok(s, "alter table offers reset (expire_at)")
+    ok(s, "alter table offers drop column until")
+    assert q(s, "select * from offers order by name") == ["ahead|2", "next|4"]
+    assert whole(s) == ""
+    db.close()
+}
+
+test "a table a publication reads keeps its columns" {
+    let db = open("publish-reshape")
+    let s = Session(db)
+    ok(s, "create table people (id int primary key, name text, phone text)")
+    ok(s, "create publication crew version 1 (key id) as select id, name from people")
+    assert q(s, "alter table people drop column phone") == ["error 0A000"]
+    ok(s, "drop publication crew version 1")
+    ok(s, "alter table people drop column phone")
+    db.close()
+}
