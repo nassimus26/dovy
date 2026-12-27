@@ -223,7 +223,7 @@
 </details>
 <h2 id="322-types-with-a-condition">32.2 Types with a condition</h2>
 <p>Give a name to a type with a condition:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Port = Int where 1 &lt;= it and it &lt;= 65535
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">type Port = Int where 1 &lt;= it and it &lt;= 65535
 type Percent = Int where it in 0..100
 type Probability = f64 where 0.0 &lt;= it and it &lt;= 1.0
 type NonEmpty&lt;T&gt; = List&lt;T&gt; where it.count &gt; 0
@@ -277,7 +277,7 @@ type Name = String where it.byteCount in 1..200</code></pre></div>
 <p>So reading a field with <code>@NotEmpty</code> says nothing about its count; a field of type <code>NonEmpty&lt;Int&gt;</code> does. A rule a program relies on is a type.</p>
 </details></li></ul></details></li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">var port: Port = 8080
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">var port: Port = 8080
 port = next                      // proved, or checked before the write
 reset(&amp;port)                     // error when `reset` takes an `inout Int`: it could store 0
 

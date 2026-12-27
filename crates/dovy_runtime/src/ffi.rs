@@ -24,10 +24,40 @@ const FFI_STACK: usize = 8 * 1024 * 1024;
 ///
 /// # Safety
 /// `thunk` must be the thunk of a C call and `data` its slots.
+#[cfg(not(all(target_arch = "x86_64", not(windows))))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_ffi_call(thunk: extern "C" fn(*mut u8), data: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { call_from(thunk, data, 0) };
+}
+
+/// The same on x86-64, where the runtime keeps no frame pointers: a search
+/// of the stack for the caller's frame can find what an earlier call left
+/// there. This entry makes a frame record, which says where the call is.
+///
+/// # Safety
+/// As above.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn dovy_rt_ffi_call(thunk: extern "C" fn(*mut u8), data: *mut u8) {
+    core::arch::naked_asm!(
+        "push rbp",
+        "mov rbp, rsp",
+        "mov rdx, rbp",
+        "call {call}",
+        "pop rbp",
+        "ret",
+        call = sym call_from,
+    )
+}
+
+/// The call; `record` is the address of the frame record whose return
+/// address is in the Dovy caller, or 0 when it is to be searched for.
+unsafe extern "C" fn call_from(thunk: extern "C" fn(*mut u8), data: *mut u8, record: usize) {
     if crate::record::on() {
-        crate::record::outside(
+        crate::record::outside_at(
+            record,
             b"a foreign call (recorded when it is declared `@Foreign(writes = false)`: \
               it writes no Dovy memory and calls nothing back)",
         );

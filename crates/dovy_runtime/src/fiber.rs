@@ -1179,6 +1179,11 @@ pub(crate) fn tell_mode() {
 /// The return addresses in Dovy code of the running fiber, innermost
 /// first, into `out` from `from` on; where they end.
 pub(crate) fn own_frames(out: &mut [usize; crate::diag::DEPTH], from: usize) -> usize {
+    own_frames_at(out, from, 0)
+}
+
+/// The same from the frame record at `fp`, or 0 to search for the first.
+pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, fp: usize) -> usize {
     let here = 0u8;
     let w = worker();
     if w.is_null() {
@@ -1186,7 +1191,7 @@ pub(crate) fn own_frames(out: &mut [usize; crate::diag::DEPTH], from: usize) -> 
     }
     // SAFETY: this thread's worker; `bounds` gives words of a stack.
     unsafe {
-        let (sp, fp, high, _) = bounds(w, &raw const here as usize, 0);
+        let (sp, fp, high, _) = bounds(w, &raw const here as usize, fp);
         crate::diag::walk(sp, fp, high, out, from)
     }
 }

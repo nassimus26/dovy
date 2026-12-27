@@ -216,7 +216,9 @@ fn errors_recover() {
 /// code in the examples, so it is replaced before parsing; the lists of
 /// literals in chapter 1 are illustrations, not code. A block tagged
 /// `kotlin dovy design` shows syntax that is designed but not parsed yet:
-/// it must still fail to parse, so that the tag is dropped once it does.
+/// it must still fail to parse, so that the tag is changed once it does. A
+/// block tagged `kotlin dovy unbuilt` parses, but the compiler refuses it
+/// until the feature is built.
 #[test]
 fn spec_examples() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -242,7 +244,12 @@ fn spec_examples() {
         for (n, line) in text.lines().enumerate() {
             // Dovy blocks are tagged `kotlin dovy`: GitHub highlights them as
             // Kotlin, the closest language it knows, and `dovy` marks them.
-            if !in_block && matches!(line.trim_start(), "```dovy" | "```kotlin dovy" | "```kotlin dovy design") {
+            if !in_block
+                && matches!(
+                    line.trim_start(),
+                    "```dovy" | "```kotlin dovy" | "```kotlin dovy design" | "```kotlin dovy unbuilt"
+                )
+            {
                 in_block = true;
                 design = line.trim_start().ends_with("design");
                 block.clear();
@@ -260,7 +267,7 @@ fn spec_examples() {
                 if design {
                     if p.errors().is_empty() {
                         failures.push(format!(
-                            "{name}:{start_line}: this `kotlin dovy design` block parses now; tag it `kotlin dovy`"
+                            "{name}:{start_line}: this `kotlin dovy design` block parses now; tag it `kotlin dovy` if it is built, or `kotlin dovy unbuilt`"
                         ));
                     }
                 } else if let Some(e) = p.errors().first() {
@@ -334,14 +341,16 @@ fn formatter_is_stable_on_the_repository() {
     let mut examples = 0;
     for entry in std::fs::read_dir(root.join("spec")).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() {
+        if !path.is_file() {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
         let mut block: Option<String> = None;
         for line in text.lines() {
             match &mut block {
-                None if matches!(line.trim_start(), "```dovy" | "```kotlin dovy") => block = Some(String::new()),
+                None if matches!(line.trim_start(), "```dovy" | "```kotlin dovy" | "```kotlin dovy unbuilt") => {
+                    block = Some(String::new())
+                }
                 Some(b) if line.trim_start() == "```" => {
                     let code = elide(b);
                     block = None;

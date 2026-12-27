@@ -2790,6 +2790,9 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
         costs::check(&cx.hir, &files, diags);
         costs_report::make(&cx.hir, &files);
     }
+    if diags.is_empty() {
+        effects::complete_summaries(|funcs| costs::lines(&cx.hir, &costs::Files::new(all), funcs));
+    }
     // What generic code hands to other fibers (chapter 11.5).
     if diags.is_empty() {
         sharing::check(&cx.hir, diags);

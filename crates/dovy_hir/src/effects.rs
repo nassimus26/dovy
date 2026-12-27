@@ -516,14 +516,25 @@ pub fn complete_report(says: impl Fn(&[u32], bool) -> Vec<Option<Vec<String>>>) 
     }
 }
 
+/// Adds to the summaries, when they were asked for, what `copies` says of
+/// each function.
+pub(crate) fn complete_summaries(copies: impl FnOnce(&[FuncId]) -> Vec<String>) {
+    let mut report = REPORT.lock().unwrap();
+    let Some(report) = report.1.as_mut().filter(|r| r.summaries.is_some()) else { return };
+    let funcs: Vec<FuncId> = report.of.iter().map(|l| l.func).collect();
+    for (l, line) in report.of.iter_mut().zip(copies(&funcs)) {
+        l.after.push(line);
+    }
+}
+
 /// The report the last check made for [`request_report`].
 pub fn take_report() -> Option<String> {
     let (asked, report) = &mut *REPORT.lock().unwrap();
     let report = report.take()?;
     if let Some(mut text) = report.summaries {
-        for l in report.of.iter().filter(|l| !l.lowered.is_empty()) {
+        for l in &report.of {
             text += &format!("{}\n", l.name);
-            l.lowered.iter().for_each(|line| text += &format!("does\t{line}\n"));
+            l.lowered.iter().chain(&l.after).for_each(|line| text += &format!("does\t{line}\n"));
         }
         return Some(text);
     }
@@ -593,9 +604,9 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> Report {
 /// Each function of the project with a body, and after it what it may do:
 /// `fun FILE START`, where START is that of its name, then `parks PATH`,
 /// `as PARAM` and `lock CLASS PATH`; and `order A B HOW` for a lock taken
-/// while another is held. Then, for each function the program holds code
-/// of, `fun FILE START` again and what `--effects` says of allocating and
-/// failing, as `does LINE`. The words are separated by tabs.
+/// while another is held. Then, for each function, `fun FILE START` again
+/// and, as `does LINE`, what `--effects` says of allocating and failing,
+/// where the program holds code of it, and whether it copies a buffer. The words are separated by tabs.
 fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> bool) -> Report {
     let types: std::collections::HashSet<(usize, u32)> = hir
         .adts

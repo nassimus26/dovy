@@ -276,6 +276,19 @@ internal fun noCopyProof(ck: Checker): List<BodyError> {
     return out
 }
 
+// Adds to the summaries whether each function copies a buffer.
+internal fun summarizeCopies(ck: Checker) {
+    let report = ck.effectsReport ?? return
+    if report.summaries == null {
+        return
+    }
+    let pass = CostPass(ck, noCopyFuncs(ck.cx))
+    pass.run(report.of.map { it.func })
+    for one in report.of {
+        one.after.add(pass.lineOf(one.func))
+    }
+}
+
 internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     internal let cx: Collected = ck.cx
     internal let program: Program = ck.program
@@ -1093,8 +1106,8 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
         }
     }
 
-    // The error of a marked function that may copy, or null.
-    internal fun breach(f: Int): BodyError? {
+    // Why `f` may copy, and the functions on the way there, or null.
+    fun breachOf(f: Int): (String, List<Int>)? {
         let file = cx.source(f).file
         var path: List<Int> = [f]
         var what = ""
@@ -1117,13 +1130,30 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
                     path.add(why.via)
                     continue
                 }
-                let place = if why.file == file then " (line ${lineIn(path[path.count - 1], why.start)})" else ""
+                // What the compiler wrote has no line to show.
+                let made = nameOf(path[path.count - 1]).startsWith("__")
+                let place = if why.file == file and not made then " (line ${lineIn(path[path.count - 1], why.start)})" else ""
                 // The place comes before the reason.
                 let parts = why.what.split(": ")
                 what = "${parts[0]}$place${why.what.drop(parts[0].charCount())}"
                 break
             }
         }
+        return (what, path)
+    }
+
+    // Whether `f` may copy a buffer that `@NoCopy` would refuse, as `dovy
+    // check --compatibility` compares it (33.5).
+    internal fun lineOf(f: Int): String {
+        let (found, path) = breachOf(f) ?? return "never copies a buffer"
+        let what = if found.startsWith("may ") then found else "may copy a buffer: it $found"
+        return if path.count == 1 then what else "$what (${path.map({ g -> nameOf(g) }).join(" → ")})"
+    }
+
+    // The error of a marked function that may copy, or null.
+    internal fun breach(f: Int): BodyError? {
+        let file = cx.source(f).file
+        let (what, path) = breachOf(f) ?? return null
         let who = if path.count == 1 then "it " else "`${nameOf(path[path.count - 1])}` "
         var through = ""
         if path.count > 2 {
