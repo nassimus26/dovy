@@ -22,6 +22,18 @@ fun slowly(x: c.Int): c.Int {
     return i32(await t)
 }
 
+// Parks again and again, and goes on where C called it.
+fun stays(x: c.Int): c.Int {
+    let here = unsafe { h.threadMark() }
+    for _ in 0..<5 {
+        sleep(1ms)
+        if unsafe { h.threadMark() } != here {
+            return i32(0)
+        }
+    }
+    return i32(1)
+}
+
 fun main() {
     print(unsafe { h.apart(double, i32(21)) })
     print(unsafe { h.apart(nested, i32(5)) })
@@ -43,6 +55,17 @@ fun main() {
         sum += await t
     }
     print(sum)
+
+    // A fiber under foreign frames never leaves its thread.
+    var staying: List<Task<Int>> = []
+    for t in 0..<12 {
+        staying.add(async { Int(unsafe { h.staysFor(stays, i32(t)) }) })
+    }
+    var stayed = 0
+    for t in staying {
+        stayed += await t
+    }
+    print(stayed)
 
     // The carriers are the pool's again: tasks as before.
     var short: List<Task<Int>> = []

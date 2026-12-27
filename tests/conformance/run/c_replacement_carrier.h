@@ -68,3 +68,15 @@ static inline int underLock(Step f, int x) {
     __sync_lock_release(heldWord());
     return r;
 }
+
+/* A value of this thread's own. */
+static inline long long threadMark(void) {
+    static __thread char mark;
+    return (long long)(__SIZE_TYPE__)&mark;
+}
+
+/* 1 when `f`, called here, ran and came back on this thread. */
+static inline int staysFor(Step f, int x) {
+    long long before = threadMark();
+    return f(x) == 1 && threadMark() == before;
+}

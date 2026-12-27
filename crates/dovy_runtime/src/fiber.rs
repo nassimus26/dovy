@@ -5778,7 +5778,7 @@ pub(crate) struct SchedulerNow {
     pub blocking: usize,
     pub fd_waiting: usize,
     pub stack_bytes: u64,
-    /// The ready fibers of each carrier of the pool, the first 64.
+    /// The ready fibers of each carrier, the pool's first: the first 64.
     pub queues: [usize; 64],
 }
 
@@ -5806,7 +5806,7 @@ pub(crate) fn scheduler_now() -> SchedulerNow {
     // SAFETY: `LOCK` is held, under which these change; a queue's length
     // is read without its own lock, as a hint.
     unsafe {
-        s.carriers = STARTED.min(COUNT) + SPARES_RUNNING;
+        s.carriers = STARTED.min(COUNT);
         for i in 0..COUNT {
             let n = core::ptr::read_volatile(&raw const (*WORKERS.add(i)).ready_len);
             s.ready += n;
@@ -5814,9 +5814,20 @@ pub(crate) fn scheduler_now() -> SchedulerNow {
                 s.queues[i] = n;
             }
         }
+        // The replacements that run something, after the pool's.
+        let mut at = s.carriers;
         for i in 0..SPARE_COUNT {
-            s.ready += core::ptr::read_volatile(&raw const (*SPARES[i]).ready_len);
+            if (*SPARES[i]).idle {
+                continue;
+            }
+            let n = core::ptr::read_volatile(&raw const (*SPARES[i]).ready_len);
+            s.ready += n;
+            if at < s.queues.len() {
+                s.queues[at] = n;
+            }
+            at += 1;
         }
+        s.carriers = at;
         s.sleeping = SLEEPING;
         s.io_threads = IO_THREADS;
         s.blocking = IO_PENDING;
