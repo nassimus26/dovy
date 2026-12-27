@@ -16,6 +16,14 @@ value Labeled<T>(label: T, at: Int)
 
 class Ring(pub let size: Int, pub let items: List<Int>, pub var at: Int = 0)
 
+// Its `init` changes a field: the value is not what it was given.
+value Raised(lo: Int, hi: Int) {
+    init {
+        require(lo <= hi, "from $lo to $hi")
+        lo = hi
+    }
+}
+
 fun tried(what: String, f: () -> Int) {
     match catchFailure(f) {
         Ok(v)  -> print("$what: $v")
@@ -69,6 +77,10 @@ pub fun bytes(s: Small): Int requires s.size + 1 <= s.big and not (s.size == 3) 
 
 pub fun placed(x: Labeled<String>): Int requires x.at % 2 == 0 {
     return x.at
+}
+
+pub fun raised(r: Raised): Int requires r.lo == 1 and r.hi == 5 {
+    return r.lo
 }
 
 fun later(s: Span, n: Int): Int requires s.lo + n <= s.hi {
@@ -136,6 +148,7 @@ fun main() {
     let f = width
     print(f(Span(0, 3)))
     tried("f") { f(Span(far, 3)) }
+    tried("raised") { raised(Raised(1, 5)) }
     var total = 0
     for i in 0..<3 {
         let each = Span(i, i + 2)

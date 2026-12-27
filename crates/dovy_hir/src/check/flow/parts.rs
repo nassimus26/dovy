@@ -8,8 +8,12 @@
 
 use std::collections::HashMap;
 
+use dovy_syntax::SyntaxKind::{BODY, INIT_BLOCK};
+use dovy_syntax::SyntaxNode;
+
 use super::{Flow, Key, Linear, Unnamed, is_temp};
 use crate::check::BodyCk;
+use crate::collect::Source;
 use crate::contracts::Named;
 use crate::facts_report;
 use crate::{AdtKind, ExprId, ExprKind, FuncId, FuncKind, LocalId, Ty};
@@ -252,10 +256,12 @@ impl Flow<'_, '_> {
         let def = &hir.funcs[func.0 as usize];
         let FuncKind::Ctor { adt } = def.kind else { return };
         let adt = hir.adt(adt);
+        let inits = self.inits(func);
         let field = |i: usize| {
             let at = adt.fields.iter().position(|f| f.name == def.params[i].name)?;
             let kept = adt.kind == AdtKind::Value || !adt.fields[at].mutable;
-            (at >= adt.inherited && kept).then_some(at)
+            let set = || inits.iter().any(|init| sets(init, &adt.fields[at].name));
+            (at >= adt.inherited && kept && !set()).then_some(at)
         };
         let fields: Vec<_> = args.iter().map(|a| field(a.0)).collect();
         for ((&(_, a), v), at) in args.iter().zip(v).zip(fields) {
@@ -271,6 +277,18 @@ impl Flow<'_, '_> {
                 }
             }
         }
+    }
+
+    /// The words of each `init` of the constructor `func`.
+    fn inits(&self, func: FuncId) -> Vec<Vec<String>> {
+        let Some(Source::Ctor { node, .. }) = self.ck.cx.sources.get(func.0 as usize) else { return Vec::new() };
+        let body = node.children().find(|n| n.kind() == BODY);
+        let inits = body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == INIT_BLOCK);
+        let words = |n: SyntaxNode| {
+            let tokens = n.descendants_with_tokens().filter_map(|t| t.into_token());
+            tokens.filter(|t| !t.kind().is_trivia()).map(|t| t.text().to_string()).collect()
+        };
+        inits.map(words).collect()
     }
 
     /// Before the arguments of a call of `func` are computed: the fields of
@@ -317,6 +335,26 @@ impl Flow<'_, '_> {
     pub(super) fn path_at(&self, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
         path_of(self.ck, e)
     }
+}
+
+/// Whether an `init` of these words may change the field `name`: it
+/// assigns it or a part of it, gives it with `&`, or calls a method on it.
+fn sets(words: &[String], name: &str) -> bool {
+    let at = |i: usize| words.get(i).map_or("", |w| w.as_str());
+    let assigns = |w: &str| w.ends_with('=') && !matches!(w, "==" | "!=" | "<=" | ">=");
+    (0..words.len()).any(|i| {
+        if at(i) == ")" && assigns(at(i + 1)) {
+            return true;
+        }
+        if at(i) != name {
+            return false;
+        }
+        let mut next = i + 1;
+        while at(next) == "." {
+            next += 2;
+        }
+        i > 0 && at(i - 1) == "&" || at(next) == "(" || assigns(at(next))
+    })
 }
 
 fn named(a: &Asked) -> Named {

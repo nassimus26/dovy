@@ -97,6 +97,8 @@ class ClauseTexts(params: List<Param>, result: Type?, ensures: Bool = false) {
                     params,
                     [0, 1, 2],
                     { t: Type -> if t.kind == TypeKind.Adt then t.id else -1 },
+                    // The types of a question are given by name, with no field.
+                    { t: Type, _: String -> FieldFound(-1, t) },
                 )
                 reader.result = result
                 reader.named = named

@@ -9,12 +9,15 @@
 // what a callee ensures as facts. It follows
 // crates/dovy_hir/src/check/contract.rs of the compiler written in Rust.
 
-import types.{Type, TypeKind, UNIT, NEVER, BOOL, STR, INT, intBits, intSigned}
-import hir.{Clause, ClauseSaid, Comparing, Linear, exact, small, constantSum}
+import types.{Type, TypeKind, Bind, UNIT, NEVER, BOOL, STR, INT, intBits, intSigned}
+import hir.{Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum}
 
 // The clauses a call must meet, settled where its statement stands: for
 // each parameter the temporary that holds its argument, and the argument,
-// or -1; `held` is the place given to an `inout` parameter, or -1.
+// or -1; `held` is the place given to an `inout` parameter, or -1, and
+// `now` has a temporary for each number a clause names of those places. It
+// is made with the call, among the variables of the lambda the call stands
+// in.
 internal value Pledge(
     internal func: Int,
     internal start: Int,
@@ -22,15 +25,26 @@ internal value Pledge(
     internal locals: List<Int>,
     internal values: List<Int>,
     internal held: List<Int>,
-    internal now: List<Int>,
+    internal now: List<HeldName>,
 )
 
-// What an `inout` parameter, or its count, held on entry, kept in `local`.
-internal value OldRead(internal param: Int, internal count: Bool, internal local: Int)
+// The temporary that holds what `name` was: on entry, or before a call.
+internal value HeldName(internal name: ClauseName, internal local: Int)
 
-// What a clause names, read by a check: a local, or its count, and what
-// divides it.
-value NamedRead(local: Int, count: Bool, by: Int = 0, isRest: Bool = false)
+// What a check reads for a name of a clause: a local that is the number
+// itself or, without `whole`, that has it as its part.
+value PartRead(local: Int, whole: Bool)
+
+// What a clause names, read by a check: a local, a field of it, or the
+// count of one of them, and what divides it.
+value NamedRead(
+    local: Int,
+    path: List<Int>,
+    count: Bool,
+    ty: Type,
+    by: Int = 0,
+    isRest: Bool = false,
+)
 
 fun comparisonOp(op: Comparing): Int = match op {
     Comparing.Less    -> B_LT
@@ -110,10 +124,7 @@ extend BodyCk {
         var locals = params.map { _ -> -1 }
         var values = params.map { _ -> -1 }
         var held = params.map { _ -> -1 }
-        // What an `inout` place holds, or its count, where a clause names
-        // it: made with the call, among the variables of the lambda the
-        // call stands in.
-        var now = params.map { _ -> -1 }
+        var now: List<HeldName> = []
         let clauses = clausesOf(f, false)
         for k in 0..<items.count {
             let i = places[k]
@@ -121,8 +132,8 @@ extend BodyCk {
                 held[i] = items[k]
                 for c in clauses {
                     for n in c.named {
-                        if n.param == i and now[i] < 0 {
-                            now[i] = temp(if n.count then INT else ty(items[k]))
+                        if n.param == i and heldAs(now, n) < 0 {
+                            now.add(HeldName(n, temp(n.ty)))
                         }
                     }
                 }
@@ -152,7 +163,7 @@ extend BodyCk {
         alloc(E_BLOCK, UNIT, x.start, x.end)
         let at = body.exprs.count - 1
         let none = args.map { _ -> -1 }
-        pledges[at] = Pledge(f, x.start, x.end, locals, args, none, none)
+        pledges[at] = Pledge(f, x.start, x.end, locals, args, none, [])
         let whole = alloc(E_BLOCK, x.ty, x.start, x.end)
         whole.stmts = [exprStmt(at)]
         whole.a = call
@@ -165,30 +176,23 @@ extend BodyCk {
         var stmts: List<Stmt> = []
         var kept: List<Int> = []
         for c in clauses {
-            var reads: List<NamedRead> = []
+            var reads: List<PartRead> = []
             for n in c.named {
                 if n.param < 0 {
                     continue
                 }
                 if p.locals[n.param] >= 0 {
-                    reads.add(NamedRead(p.locals[n.param], n.count))
+                    reads.add(PartRead(p.locals[n.param], false))
                 } else if p.held[n.param] >= 0 {
                     // An `inout` parameter begins with what its place holds.
-                    let local = p.now[n.param]
+                    let local = heldAs(p.now, n)
                     if not kept.contains(local) {
                         let place = copiedPlace(p.held[n.param])
-                        let read =
-                            if n.count then memberOf(
-                                place,
-                                "count",
-                                x.start,
-                                x.start,
-                                x.end,
-                            ) else place
+                        let read = partRead(place, n.path, n.count, x.start, x.end)
                         stmts.add(Stmt(S_LET, local, read, -1))
                         kept.add(local)
                     }
-                    reads.add(NamedRead(local, false))
+                    reads.add(PartRead(local, true))
                 }
             }
             stmts.add(clauseCheck(p.func, c, reads, x.start, x.end) ?? continue)
@@ -220,14 +224,14 @@ extend BodyCk {
     fun ownChecks(clauses: List<Clause>, tmp: Int, start: Int, end: Int): List<Stmt> {
         var out: List<Stmt> = []
         for c in clauses {
-            var reads: List<NamedRead> = []
+            var reads: List<PartRead> = []
             for n in c.named {
                 if n.param >= 0 and n.old {
-                    reads.add(NamedRead(oldLocal(n.param, n.count), false))
+                    reads.add(PartRead(oldLocal(n), true))
                 } else if n.param >= 0 {
-                    reads.add(NamedRead(ownParams()[n.param], n.count))
+                    reads.add(PartRead(ownParams()[n.param], false))
                 } else if tmp >= 0 {
-                    reads.add(NamedRead(tmp, n.count))
+                    reads.add(PartRead(tmp, false))
                 }
             }
             out.add(clauseCheck(func, c, reads, start, end) ?? continue)
@@ -301,15 +305,24 @@ extend BodyCk {
         replaceWith(e, whole)
     }
 
-    // The temporary that holds what the parameter `i` held on entry.
-    fun oldLocal(i: Int, count: Bool): Int {
-        for o in olds {
-            if o.param == i and o.count == count {
-                return o.local
+    // The temporary of `all` that holds `n`, or -1.
+    fun heldAs(all: List<HeldName>, n: ClauseName): Int {
+        for h in all {
+            if h.name.same(n) {
+                return h.local
             }
         }
-        let local = temp(if count then INT else body.locals[ownParams()[i]].ty)
-        olds.add(OldRead(i, count, local))
+        return -1
+    }
+
+    // The temporary that holds what `n` was on entry.
+    fun oldLocal(n: ClauseName): Int {
+        let held = heldAs(olds, n)
+        if held >= 0 {
+            return held
+        }
+        let local = temp(n.ty)
+        olds.add(HeldName(n, local))
         return local
     }
 
@@ -322,7 +335,11 @@ extend BodyCk {
         let x = body.exprs[root]
         var stmts: List<Stmt> = []
         for o in olds {
-            let read = readNamed(NamedRead(ownParams()[o.param], o.count), x.start, x.end)
+            let read = readNamed(
+                NamedRead(ownParams()[o.name.param], o.name.path, o.name.count, o.name.ty),
+                x.start,
+                x.end,
+            )
             stmts.add(Stmt(S_LET, o.local, read, -1))
         }
         olds = []
@@ -416,17 +433,19 @@ extend BodyCk {
     fun clauseCheck(
         f: Int,
         c: Clause,
-        reads: List<NamedRead>,
+        reads: List<PartRead>,
         start: Int,
         end: Int,
     ): Stmt? {
         if reads.count != c.named.count {
             return null
         }
-        var divided = reads
+        var divided: List<NamedRead> = []
         for k in 0..<reads.count {
             let n = c.named[k]
-            divided[k] = NamedRead(reads[k].local, reads[k].count, n.by, n.isRest)
+            let r = reads[k]
+            let path = if r.whole then [] else n.path
+            divided.add(NamedRead(r.local, path, n.count and not r.whole, n.ty, n.by, n.isRest))
         }
         let test = saidTest(c.said, divided, start, end)
         let word = if c.ensures then "ensures" else "requires"
@@ -444,7 +463,7 @@ extend BodyCk {
             items.add(-1)
             before = ""
             texts.add("")
-            items.add(readNamed(reads[k], start, end))
+            items.add(readNamed(divided[k], start, end))
         }
         if before != "" {
             texts.add(before)
@@ -466,23 +485,41 @@ extend BodyCk {
     }
 
     fun readNamed(n: NamedRead, start: Int, end: Int): Int {
-        let own = body.locals[n.local].ty
-        let read = alloc(E_LOCAL, own, start, end)
+        let read = alloc(E_LOCAL, body.locals[n.local].ty, start, end)
         read.a = n.local
-        var id = body.exprs.count - 1
-        if n.count {
-            id = memberOf(id, "count", start, start, end)
-        }
+        let id = partRead(body.exprs.count - 1, n.path, n.count, start, end)
         if n.by == 0 {
             return id
         }
-        let t = if n.count then INT else own
+        let t = n.ty
         let by = clauseNumber(n.by, t, start, end)
         let part = alloc(E_BINARY, t, start, end)
         part.c = if n.isRest then B_REM else B_DIV
         part.a = id
         part.b = by
         return body.exprs.count - 1
+    }
+
+    // The field of `base` that `path` leads to, or its count. A clause
+    // reads the fields its function sees, wherever it is checked.
+    fun partRead(base: Int, path: List<Int>, count: Bool, start: Int, end: Int): Int {
+        var read = base
+        for index in path {
+            let of = ty(read)
+            let adt = types.adtOf(of)
+            if adt < 0 {
+                return read
+            }
+            let raw = self.fieldTy(adt, index) ?? return read
+            let gens = program.adts[adt].generics
+            let args = types.argsOf(of)
+            let binds = List.generate(min(gens.count, args.count)) { i -> Bind(gens[i], args[i]) }
+            let field = alloc(E_FIELD, types.subst(raw, binds), start, end)
+            field.a = read
+            field.b = index
+            read = body.exprs.count - 1
+        }
+        return if count then memberOf(read, "count", start, start, end) else read
     }
 
     fun saidTest(
@@ -549,7 +586,7 @@ extend BodyCk {
         start: Int,
         end: Int,
     ): Int {
-        let typeAt = { p: Int -> if reads[p].count then INT else body.locals[reads[p].local].ty }
+        let typeAt = { p: Int -> reads[p].ty }
         if isPlain(a) and isPlain(b) {
             let t =
                 if not a.isConstant() then typeAt(a.places[0]) else if not b.isConstant() then typeAt(b.places[0]) else INT

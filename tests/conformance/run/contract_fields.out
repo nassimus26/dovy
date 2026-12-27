@@ -24,4 +24,5 @@ placed: `placed` requires `x.at % 2 == 0`: x.at is 9
 Span(lo=0, hi=9)
 3
 f: `width` requires `s.lo <= s.hi`: s.lo is 9, s.hi is 3
+raised: `raised` requires `r.lo == 1 and r.hi == 5`: r.lo is 5, r.hi is 5
 6 Span(lo=7, hi=9)
