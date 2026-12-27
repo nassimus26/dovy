@@ -35,7 +35,11 @@ pub(crate) struct Named {
     pub count: bool,
     /// What it held on entry, for an `inout` parameter: `old(xs.count)`.
     pub old: bool,
-    /// As a message writes it: `to`, `xs.count`, `old(n)` or `result`.
+    /// `/` or `%` and a positive constant, for what is divided by it. What
+    /// it is made from is named too.
+    pub part: Option<(BinOp, i64)>,
+    /// As a message writes it: `to`, `xs.count`, `old(n)`, `result` or
+    /// `n / 2`.
     pub name: String,
 }
 
@@ -230,6 +234,12 @@ impl Reader<'_> {
                 let (Some(l), Some(r), Some(op)) = (sides.next(), sides.next(), op) else {
                     return refuse("this is not a sum".into());
                 };
+                if matches!(op.kind(), SLASH | PERCENT) {
+                    let by = self.sum(&r)?.sum;
+                    let of = self.sum(&l)?;
+                    let op = if op.kind() == SLASH { BinOp::Div } else { BinOp::Rem };
+                    return self.divided(node, of, by, op);
+                }
                 if !matches!(op.kind(), PLUS | MINUS | STAR) {
                     return refuse(format!("`{}` is not a sum a clause can state", text()));
                 }
@@ -256,6 +266,43 @@ impl Reader<'_> {
             CALL_EXPR => refuse(format!("`{}` is a call, which a clause cannot make", text())),
             _ => refuse(format!("`{}` is not a sum a clause can state", text())),
         }
+    }
+
+    /// `of / by` or `of % by`, a place of its own.
+    fn divided(&mut self, node: &SyntaxNode, of: Sum, by: Linear, op: BinOp) -> Result<Sum, Refused> {
+        let refuse = |what: &str| Err((node.text_range(), what.to_string(), HELP.to_string()));
+        if !by.terms.is_empty() || by.k <= 0 {
+            return refuse("a clause divides by a positive constant only");
+        }
+        if of.sum.terms.is_empty() {
+            let k = if op == BinOp::Div { of.sum.k / by.k } else { of.sum.k % by.k };
+            return Ok(Sum { sum: Linear::constant(k), size: 0 });
+        }
+        let (&[(p, 1)], 0) = (of.sum.terms.as_slice(), of.sum.k) else {
+            return refuse("a clause divides one name, and this is a sum");
+        };
+        let base = self.named[p].clone();
+        if base.part.is_some() {
+            return refuse("a clause divides a name once");
+        }
+        // The divisor is a number of the type it divides.
+        let ty = if base.count { Some(Ty::INT) } else { base.param.map_or(self.result, |i| Some(self.params[i].ty)) };
+        let most = if let Some(Ty::Int(t)) = ty { t.max() } else { i128::MAX };
+        if by.k >= 1 << 31 || by.k > most {
+            return refuse("a number of this clause is too large");
+        }
+        let sign = if op == BinOp::Div { "/" } else { "%" };
+        let name = format!("{} {sign} {}", base.name, by.k);
+        let named = Named { part: Some((op, by.k as i64)), name, ..base };
+        Ok(Sum { sum: Linear::place(self.numbered(named)), size: 1 })
+    }
+
+    /// The place `named` is, a new one when no other names the same.
+    fn numbered(&mut self, named: Named) -> usize {
+        self.named.iter().position(|n| *n == named).unwrap_or_else(|| {
+            self.named.push(named);
+            self.named.len() - 1
+        })
     }
 
     /// `old(inner)`: each place of `inner` is what it held on entry.
@@ -333,12 +380,8 @@ impl Reader<'_> {
         }
         let name = if count { format!("{name}.count") } else { name };
         let old = self.old || self.entry && param.is_some_and(|i| self.params[i].inout);
-        let named = Named { param, count, old, name: if old { format!("old({name})") } else { name } };
-        let at = self.named.iter().position(|n| *n == named).unwrap_or_else(|| {
-            self.named.push(named);
-            self.named.len() - 1
-        });
-        Ok(Sum { sum: Linear::place(at), size: 1 })
+        let named = Named { param, count, old, part: None, name: if old { format!("old({name})") } else { name } };
+        Ok(Sum { sum: Linear::place(self.numbered(named)), size: 1 })
     }
 }
 
@@ -426,7 +469,7 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
         cx.error(span.file, own.range, what, Some(help));
     }
     let same = |a: &Clause, b: &Clause| {
-        let places = |c: &Clause| c.named.iter().map(|n| (n.param, n.count, n.old)).collect::<Vec<_>>();
+        let places = |c: &Clause| c.named.iter().map(|n| (n.param, n.count, n.old, n.part)).collect::<Vec<_>>();
         a.said == b.said && places(a) == places(b)
     };
     for g in &of[1..] {
