@@ -90,6 +90,17 @@ pub value Exact(pub a: Int, pub b: Int, pub c: Int, pub d: Int) {
         return d <= o.d
     }
 
+    // Its digits.
+    pub fun decimal(): String {
+        if isNegative() {
+            return "-${negated().decimal()}"
+        }
+        let part = 1000000000
+        let above = over(part)
+        let below = plus(above.times(part).negated()).d
+        return if above == exact(0) then "$below" else above.decimal() + "$below".padStart(9, '0')
+    }
+
     // Below 2^100 in size.
     pub fun inBounds(): Bool =
         a < 16 and (a > -16 or (a == -16 and (b != 0 or c != 0 or d != 0)))
@@ -579,27 +590,29 @@ fun allShifted(parts: List<Form>, place: Int, by: Exact): List<Form>? {
 // The facts in force, in the order they were established. A second bound
 // on the same sum takes the first one's position, with the smaller
 // constant.
-pub value Known(pub facts: List<Form> = []) {
+pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: Int = 0) {
     // Records `f`; each part of an `and` is a fact of its own.
     pub mut fun add(f: Form) {
         match normalForm(f, true) {
             Form.All(parts) -> {
                 for p in parts {
-                    addOne(p)
+                    addOne(p, now)
                 }
             }
-            other           -> addOne(other)
+            other           -> addOne(other, now)
         }
     }
 
-    // Records `f`, one inequality or one choice in normal form.
-    pub mut fun addOne(f: Form) {
+    // Records `f`, one inequality or one choice in normal form, established
+    // at `at`.
+    pub mut fun addOne(f: Form, at: Int) {
         for k in 0..<facts.count {
             match (f, facts[k]) {
                 (Form.One(i), Form.One(old)) -> {
                     if old.sameLeft(i) {
                         if not old.k.atMost(i.k) {
                             facts[k] = f
+                            lines[k] = at
                         }
                         return
                     }
@@ -614,6 +627,7 @@ pub value Known(pub facts: List<Form> = []) {
             }
         }
         facts.add(f)
+        lines.add(at)
     }
 
     // `place` now holds its old value plus `by`, or with null another
@@ -621,17 +635,21 @@ pub value Known(pub facts: List<Form> = []) {
     // dropped.
     pub mut fun change(place: Int, by: Exact?) {
         var out: List<Form> = []
-        for f in facts {
-            if not namesPlace(f, place) {
-                out.add(f)
+        var from: List<Int> = []
+        for k in 0..<facts.count {
+            if not namesPlace(facts[k], place) {
+                out.add(facts[k])
+                from.add(lines[k])
             } else if by != null {
-                let moved = shifted(f, place, by)
+                let moved = shifted(facts[k], place, by)
                 if moved != null {
                     out.add(moved)
+                    from.add(now)
                 }
             }
         }
         facts = out
+        lines = from
     }
 
     // The facts of two branches that meet (32.5): those of each that the
@@ -644,15 +662,15 @@ pub value Known(pub facts: List<Form> = []) {
         ) {
             same += 1
         }
-        var out = Known(facts.take(same))
+        var out = Known(facts.take(same), lines.take(same), now)
         for k in same..<facts.count {
             if other.prove(facts[k]).proved {
-                out.addOne(facts[k])
+                out.addOne(facts[k], lines[k])
             }
         }
         for k in same..<other.facts.count {
             if prove(other.facts[k]).proved {
-                out.addOne(other.facts[k])
+                out.addOne(other.facts[k], other.lines[k])
             }
         }
         return out

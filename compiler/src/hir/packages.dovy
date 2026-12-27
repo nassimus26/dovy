@@ -145,6 +145,9 @@ pub class Layout {
     // are reported, or "", and whether with those of what they call.
     pub var costsOf: String = ""
     pub var costsDeep: Bool = false
+    // `dovy check --facts [NAME]` (chapter 32.12): the functions whose
+    // conditions are listed, "" for all of them, or null.
+    pub var factsOf: String? = null
     // The bytes of `Simd<T, auto>` (27.5): 16 unless `--cpu` names a
     // processor with wider vectors.
     pub var vectorBytes: Int = 16

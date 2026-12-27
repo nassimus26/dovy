@@ -36,7 +36,7 @@
 import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
 import driver.{linkWasm, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
-import check.{clusterManifest, costsText, Session}
+import check.{clusterManifest, costsText, factsText, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
 import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperList, routeList, annotationList, Quoted, Switch}
@@ -1405,8 +1405,8 @@ fun functionNames(program: Program): List<(String, String)> {
 }
 
 // What `dovyc check` is asked to say of the functions of a name:
-// `--effects NAME`, and `--costs NAME` with `--deep`.
-internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false)
+// `--effects NAME`, `--costs NAME` with `--deep`, and `--facts [NAME]`.
+internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false, internal factsOf: String? = null)
 
 // Check `unit` without lowering it, printing what checking found, as
 // `dovy test` checks the program without its tests first.
@@ -1421,6 +1421,7 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     saved.layout.effectsOf = asked.effectsOf
     saved.layout.costsOf = asked.costsOf
     saved.layout.costsDeep = asked.deep
+    saved.layout.factsOf = asked.factsOf
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, lower)
     // `--effects NAME`: what the lock proofs found, when they ran.
     let effects = checked.checker?.effectsReport
@@ -1445,6 +1446,15 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     let costs = checked.checker?.costsReport
     if costs != null {
         let _ = fs.stdout().write(costsText(costs, saved.displays, asked.costsOf))
+    }
+    // `--facts [NAME]`: which conditions are proved, and by what.
+    let factsOf = asked.factsOf
+    if factsOf != null {
+        var names: List<String> = []
+        for f in unit.files {
+            names.add(shownOf(f))
+        }
+        let _ = fs.stdout().write(factsText(checked.checker?.factsListed ?? [], names, texts, factsOf))
     }
     if types {
         var texts: List<(String, String)> = []
@@ -1619,6 +1629,18 @@ internal fun checkCommand(args: List<String>): Int {
             i += 1
             continue
         }
+        if a == "--facts" or a.startsWith("--facts=") {
+            var name = ""
+            if a.contains("=") {
+                name = a.__slice(8, a.byteCount)
+            } else if i + 1 < args.count and not args[i + 1].startsWith("-") {
+                i += 1
+                name = args[i]
+            }
+            asked.factsOf = name
+            i += 1
+            continue
+        }
         if a == "--effects" or a.startsWith("--effects=") or a == "--costs" or a.startsWith("--costs=") {
             let costs = a.startsWith("--costs")
             var name = ""
@@ -1629,7 +1651,7 @@ internal fun checkCommand(args: List<String>): Int {
                 name = args[i]
             }
             if name == "" {
-                printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep]]")
+                printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep]] [--facts [NAME]]")
                 return 2
             }
             if costs {
