@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // An `ensures` a caller relies on was kept: where a function gives nothing,
 // where `?` leaves it, and when the call is in a loop (32.6).
 type Positive = Int where it > 0

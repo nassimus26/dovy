@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `requires` and `ensures` after a signature (32.6): what a function asks
 // of its caller is proved or checked at each call, what it promises at
 // each `return`, and both are facts on the other side.
