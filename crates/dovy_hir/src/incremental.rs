@@ -22,6 +22,7 @@
 //! In debug builds, a test edits the conformance programs at random and
 //! compares every incremental result with a check from scratch.
 
+use crate::check::prove::Form;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -43,6 +44,10 @@ pub(crate) struct Cached {
     pub template: bool,
     /// What other bodies may read of this one: see [`exports`].
     pub exports: Vec<Ty>,
+    /// What its body says of its result (32.6), and what those of the
+    /// functions it calls said to it.
+    pub word: Option<Form>,
+    pub words: Vec<(FuncId, Option<Form>)>,
     pub diags: Vec<Diagnostic>,
     /// The functions whose exports it read, and what they were.
     pub reads: Vec<(FuncId, Vec<Ty>)>,
@@ -64,6 +69,15 @@ pub(crate) struct Incr {
     pub produced: HashMap<FuncId, Cached>,
     /// The reads of each body being checked, innermost last.
     pub reading: Vec<Vec<FuncId>>,
+    /// The functions whose bodies are being checked, innermost last, and
+    /// of each those whose word it read (32.6).
+    pub running: Vec<(FuncId, Vec<FuncId>)>,
+    /// The functions that call themselves, by others or not, each with the
+    /// first of its cycle to be checked: they say nothing of their results.
+    pub cycles: std::collections::HashMap<FuncId, FuncId>,
+    /// Those of them that do it by others, and what was read too deep: the
+    /// next check reads them again.
+    pub unsettled: std::collections::HashSet<FuncId>,
     /// The functions whose result type is inferred from their body.
     pub inferred: Vec<bool>,
     /// The types with a field whose type the constructor infers.

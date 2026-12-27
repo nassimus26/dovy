@@ -222,10 +222,15 @@ fn returns_implementation(cx: &mut Cx, want: Ty, got: Ty) -> bool {
 /// Check a body now, if it has not been checked yet: called in order, and
 /// early when another body needs the result type it infers.
 fn ensure_body(cx: &mut Cx, id: FuncId) {
-    let i = id.0 as usize;
-    if cx.checked[i] != Progress::NotStarted {
-        return;
+    if cx.checked[id.0 as usize] == Progress::NotStarted {
+        cx.incr.running.push((id, Vec::new()));
+        check_body(cx, id);
+        cx.incr.running.pop();
     }
+}
+
+fn check_body(cx: &mut Cx, id: FuncId) {
+    let i = id.0 as usize;
     cx.checked[i] = Progress::Running;
     autoshard::rewrite(cx, id);
     if cx.ret_state[i] == RetState::Infer {
@@ -274,7 +279,9 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         let (file, extent) = incremental::extent(source, cx.hir.funcs[i].span);
         // A body read while it was still being checked (a cycle, which is
         // an error) gives no stable fact to compare: check again next time.
-        let settled = reads.iter().all(|g| cx.checked[g.0 as usize] == Progress::Done || generic_only(cx, *g));
+        let words = cx.incr.running.last_mut().map(|r| std::mem::take(&mut r.1)).unwrap_or_default();
+        let settled = !cx.incr.unsettled.contains(&id)
+            && reads.iter().all(|g| cx.checked[g.0 as usize] == Progress::Done || generic_only(cx, *g));
         // Expansions are made afresh by each check, so their ids change.
         let expands = expansion.is_some()
             || body
@@ -304,6 +311,8 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
                 body: body.clone(),
                 template: cx.reflect.is_template(id),
                 exports: exports(cx, id),
+                word: cx.hir.inferred.get(&id).cloned(),
+                words: words.iter().map(|g| (*g, cx.hir.inferred.get(g).cloned())).collect(),
                 diags,
                 reads: reads.iter().map(|g| (*g, exports(cx, *g))).collect(),
                 // A default value is checked against its function's
@@ -372,7 +381,7 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
         if incremental::remap_ids(&mut c.body, &new_of).is_none() {
             return false;
         }
-        for (g, _) in &mut c.reads {
+        for g in c.reads.iter_mut().map(|r| &mut r.0).chain(c.words.iter_mut().map(|w| &mut w.0)) {
             match new_of.get(g) {
                 Some(n) => *g = *n,
                 None => return false,
@@ -402,6 +411,12 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
             return false;
         }
     }
+    for (g, want) in &c.words {
+        // One that calls this one makes a cycle, which is checked afresh.
+        if *g != id && !flow::inferred::ready(cx, *g) || cx.hir.inferred.get(g) != want.as_ref() {
+            return false;
+        }
+    }
     let (_, extent) = incremental::extent(&cx.sources[i], cx.hir.funcs[i].span);
     let delta = u32::from(extent.start()) as i64 - u32::from(c.start) as i64;
     incremental::shift(&mut c.body, &mut c.diags, delta);
@@ -411,6 +426,10 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     cx.pending_dyn.extend(c.dyn_uses.iter().copied());
     c.start = extent.start();
     cx.hir.funcs[i].ret = c.exports[0];
+    match &c.word {
+        Some(f) => cx.hir.inferred.insert(id, f.clone()),
+        None => cx.hir.inferred.remove(&id),
+    };
     if let FuncKind::Ctor { adt } = cx.hir.funcs[i].kind {
         for (f, t) in cx.hir.adts[adt.0 as usize].fields.iter_mut().zip(&c.exports[1..]) {
             f.ty = *t;
@@ -606,6 +625,9 @@ struct BodyCk<'a> {
     /// temporary of its check.
     pledges: std::collections::HashMap<ExprId, contract::Pledge>,
     ends: std::collections::HashMap<ExprId, Option<LocalId>>,
+    /// What a private function gives, of which its callers are told what
+    /// is known (32.6).
+    gives: std::collections::HashSet<ExprId>,
     /// The `?`s that may end the function, which has an `ensures`.
     tries: std::collections::HashSet<ExprId>,
     /// What the checks of an `ensures` read of an `inout` parameter on
@@ -807,6 +829,7 @@ impl<'a> BodyCk<'a> {
             asks: Vec::new(),
             pledges: std::collections::HashMap::new(),
             ends: std::collections::HashMap::new(),
+            gives: std::collections::HashSet::new(),
             tries: std::collections::HashSet::new(),
             olds: Vec::new(),
             pledged: std::collections::HashSet::new(),
@@ -971,6 +994,11 @@ impl<'a> BodyCk<'a> {
             assigned::check(&mut ck);
         }
         ck.settle_facts();
+        // Its result type is known now, for the bodies read meanwhile.
+        let state = &mut ck.cx.ret_state[func.0 as usize];
+        if *state == RetState::Inferring && ck.cx.hir.funcs[func.0 as usize].ret != Ty::Error {
+            *state = RetState::Known;
+        }
         flow::settle(&mut ck);
         for (l, range) in std::mem::take(&mut ck.inout_roots) {
             let local = &ck.body.locals[l.0 as usize];

@@ -16,7 +16,7 @@ import types.{Type, TypeKind, intBits}
 const SIZE_END: Int = 1073741824
 
 const CLAUSE_HELP: String =
-    "for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)"
+    "for now a clause compares sums of the function's integers and of the counts of its collections, joined by `and`, `or` and `not` (32.16)"
 
 // How a clause compares two sums.
 pub enum Comparing {
@@ -86,12 +86,15 @@ value SizedSum(sum: Linear, size: Int)
 
 fun zeroSum(): Linear = constantSum(exact(0))
 
-// Reads the clauses of a function with these parameters. `list` is the
-// type of lists, and `adtOf` gives the declaration of a type.
+// The types of the prelude whose count a condition can name.
+internal const COUNTED: List<String> = ["List", "Map", "Set"]
+
+// Reads the clauses of a function with these parameters. `counted` holds
+// the types of `COUNTED`, and `adtOf` gives the declaration of a type.
 internal class ClauseReader(
     tree: Tree,
     params: List<Param>,
-    list: Int,
+    counted: List<Int>,
     adtOf: (Type) -> Int,
 ) {
     // Why the clause is refused, and where: the first reason found.
@@ -442,13 +445,19 @@ internal class ClauseReader(
             ty = result
         }
         let t = ty ?? return notSum(whole, "a clause names the function's parameters, and `$name` is not one")
-        let isList = list >= 0 and adtOf(t) == list
-        if t.kind != TypeKind.Error {
-            if count and not isList {
-                return notSum(whole, "`$name` is not a list")
+        let adt = adtOf(t)
+        var kind = -1
+        for i in 0..<counted.count {
+            if adt >= 0 and counted[i] == adt {
+                kind = i
             }
-            if not count and isList {
-                refuse(whole, "`$name` is a list", "compare its count: `xs.count`")
+        }
+        if t.kind != TypeKind.Error {
+            if count and kind < 0 {
+                return notSum(whole, "`$name` is not a list, a map or a set")
+            }
+            if not count and kind >= 0 {
+                refuse(whole, "`$name` is a ${COUNTED[kind].lower()}", "compare its count: `$name.count`")
                 return null
             }
             if not count and t.kind != TypeKind.Int {
@@ -463,6 +472,9 @@ internal class ClauseReader(
 }
 
 extend Collector {
+    // The types whose count a condition can name.
+    internal fun countedTypes(): List<Int> = COUNTED.map { name -> preludeAdt(name) }
+
     // The `requires` and `ensures` written after a signature. `checked` is
     // a function whose calls are checked: one with a body, or a member of
     // a trait, and no annotation. `ret` is its result type, when written.
@@ -487,7 +499,7 @@ extend Collector {
                 }
             }
             let types = program.types
-            let reader = ClauseReader(tree, params, preludeAdt("List"), { t: Type -> types.adtOf(t) })
+            let reader = ClauseReader(tree, params, countedTypes(), { t: Type -> types.adtOf(t) })
             let clause = reader.read(node, ensures, ret)
             if clause != null {
                 out.add(clause)

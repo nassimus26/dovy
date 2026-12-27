@@ -8,6 +8,7 @@
 //! meet keep what both prove. Each value that must meet a type's condition
 //! is settled on the way (`known.rs`).
 
+pub(super) mod inferred;
 mod stated;
 
 use std::collections::HashMap;
@@ -133,6 +134,9 @@ struct Flow<'c, 'a> {
     loops: Vec<Frame>,
     /// What the `ensures` name of `inout` parameters on entry.
     olds: Vec<(usize, bool, Linear)>,
+    /// What the ends read so far all say of the result, when that is
+    /// inferred.
+    results: Option<Facts>,
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     trying: usize,
@@ -142,7 +146,7 @@ struct Flow<'c, 'a> {
 pub(super) fn settle(ck: &mut BodyCk) {
     ck.unpledged();
     let asks = std::mem::take(&mut ck.asks);
-    let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty() || !ck.tries.is_empty();
+    let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty() || !ck.tries.is_empty() || !ck.gives.is_empty();
     let Some(root) = ck.body.root.filter(|_| !asks.is_empty() || contracts || facts_report::asked()) else { return };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
     changed_by_lambdas(ck, root, &mut shared);
@@ -161,6 +165,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         lambda: 0,
         loops: Vec::new(),
         olds: Vec::new(),
+        results: None,
         trying: 0,
     };
     for a in asks {
@@ -175,6 +180,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     flow.required();
     flow.on_entry();
     flow.value(root);
+    flow.keep_word();
     // Code kept beside the body, which was not read, is checked as it runs.
     let mut left = flow.asks;
     for value in order {
@@ -609,6 +615,9 @@ impl Flow<'_, '_> {
         if let Some(&tmp) = self.ck.ends.get(&e) {
             v = self.ensured(e, tmp, v);
         }
+        if self.ck.gives.contains(&e) {
+            self.given(e, v.as_ref());
+        }
         if self.ck.tries.contains(&e) {
             self.early(e);
         }
@@ -659,13 +668,19 @@ impl Flow<'_, '_> {
                 let olds =
                     if ensures { self.before(func, &args, &mut v, parts.len() - args.len()) } else { Vec::new() };
                 let stamps: Vec<_> = v.iter().map(|v| v.as_ref().map(|v| self.stamps_of(v))).collect();
-                self.after_call(e, &v[usize::from(receiver.is_some())..]);
+                let first = usize::from(receiver.is_some());
+                self.after_call(e, &v[first..]);
                 if ensures {
                     // An argument is the value it had: one whose place the
                     // call changed is known no more.
                     let same = |(v, s): (Option<Linear>, Option<Vec<u32>>)| v.zip(s).filter(|(v, s)| self.still(v, s));
                     let v: Vec<_> = v.into_iter().zip(stamps).map(|p| same(p).map(|p| p.0)).collect();
                     return self.promised(e, func, &args, &v[usize::from(receiver.is_some())..], &olds);
+                }
+                let had = v.iter().zip(&stamps).map(|(v, s)| v.clone().filter(|v| self.still(v, s.as_ref().unwrap())));
+                let had: Vec<_> = had.skip(first).collect();
+                if let Some(result) = self.told(e, func, &args, &had) {
+                    return Some(result);
                 }
                 if matches!(ty, Ty::Int(_)) && self.is_bound(func) {
                     let mut given = vec![None; args.len()];
