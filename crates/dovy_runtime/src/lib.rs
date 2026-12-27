@@ -36,6 +36,7 @@ mod net;
 mod pool;
 mod process;
 mod profile;
+mod record;
 mod sampler;
 mod search;
 mod stats;
@@ -61,6 +62,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     hash_init();
     ARGC.store(argc.max(0) as usize, Ordering::Relaxed);
     ARGV.store(argv as *mut *const c_char, Ordering::Relaxed);
+    record::init();
     fiber::init();
     io::init();
     sys::fault_init(stack_overflow);
@@ -97,6 +99,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         _ => run(entry as *mut u8),
     }
     check_leaks();
+    record::ended(EXIT_STATUS.load(Ordering::Relaxed) as i32);
     stats::report();
     EXIT_STATUS.load(Ordering::Relaxed) as c_int
 }
@@ -109,6 +112,11 @@ static EXIT_STATUS: AtomicU64 = AtomicU64::new(0);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_arg_count() -> i64 {
+    if record::on()
+        && let Some(n) = record::arg_count()
+    {
+        return n as i64;
+    }
     ARGC.load(Ordering::Relaxed) as i64
 }
 
@@ -116,6 +124,13 @@ pub extern "C" fn dovy_rt_arg_count() -> i64 {
 /// `out` is writable, and `index` is below [`dovy_rt_arg_count`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_arg_at(out: *mut Str, index: i64) {
+    if record::on()
+        && let Some(arg) = record::arg(index.max(0) as usize)
+    {
+        // SAFETY: `out` is writable.
+        unsafe { out.write(new_str(arg.len(), |dst| dst.copy_from_slice(arg))) };
+        return;
+    }
     let argv = ARGV.load(Ordering::Relaxed);
     let ok = !argv.is_null() && index >= 0 && (index as usize) < ARGC.load(Ordering::Relaxed);
     // SAFETY: argv holds argc C strings, by the C start-up code.

@@ -1,0 +1,372 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Recorded runs (chapter 33.4): `dovy run --record` and `dovy replay`.
+//!
+//! The runtime does the recording and the replay
+//! (`crates/dovy_runtime/src/record.rs`, where the file's format is
+//! described): this starts the program with `DOVY_RECORD` or `DOVY_REPLAY`
+//! in its environment, names the build in the recording, refuses to replay
+//! on another build, and says how a recording ended.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use crate::{BuildArgs, Failure};
+
+const MAGIC: &[u8] = b"DOVYTRACE\n";
+/// The format and the stage this `dovy` reads, as the runtime writes them.
+const FORMAT: u32 = 1;
+const STAGE: u32 = 1;
+
+const ENDED: u8 = 0xF0;
+const MARK: u8 = 0xF1;
+const LIMIT: u8 = 0xF2;
+
+/// How a recording ended.
+#[derive(Debug, PartialEq)]
+pub enum End {
+    /// The program ended, with this status.
+    Ended(i64),
+    /// The program reached an operation outside the stage: what it was,
+    /// then where, as lines of a trace.
+    Mark(String),
+    /// `--record-limit` was reached.
+    Limit,
+    /// The program was stopped before it could say.
+    Cut,
+}
+
+/// What a recording says about itself.
+#[derive(Debug)]
+pub struct Recording {
+    /// What `dovy run --record` wrote about the build: its identity, then
+    /// `key value` lines.
+    pub build: String,
+    /// The operations before the one that ends it.
+    pub operations: u64,
+    pub end: End,
+}
+
+impl Recording {
+    /// The build's identity ([`crate::fingerprint::identity`]).
+    pub fn identity(&self) -> &str {
+        self.build.lines().next().unwrap_or("")
+    }
+
+    fn value(&self, key: &str) -> Option<&str> {
+        self.build.lines().skip(1).find_map(|l| l.strip_prefix(key)?.strip_prefix(' '))
+    }
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let part = self.bytes.get(self.at..self.at.checked_add(n)?)?;
+        self.at += n;
+        Some(part)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn number(&mut self) -> Option<u64> {
+        let mut v = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = *self.take(1)?.first()?;
+            v |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    fn text(&mut self) -> Option<&'a [u8]> {
+        let n = self.number()?;
+        self.take(usize::try_from(n).ok()?)
+    }
+}
+
+/// Read the recording at `path`.
+pub fn read(path: &Path) -> Result<Recording, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    parse(&bytes).map_err(|why| format!("{} {why}", path.display()))
+}
+
+fn parse(bytes: &[u8]) -> Result<Recording, &'static str> {
+    if !bytes.starts_with(MAGIC) {
+        return Err("is not a recording of `dovy run --record`");
+    }
+    let mut r = Reader { bytes, at: MAGIC.len() };
+    let cut = "is cut in its header";
+    let (format, stage) = (r.u32().ok_or(cut)?, r.u32().ok_or(cut)?);
+    if format != FORMAT || stage > STAGE {
+        return Err("was written by a newer dovy");
+    }
+    // The hash keys.
+    r.take(32).ok_or(cut)?;
+    let build = String::from_utf8_lossy(r.text().ok_or(cut)?).into_owned();
+    let _target = r.text().ok_or(cut)?;
+    // The arguments, which the runtime gives the replayed program.
+    for _ in 0..r.number().ok_or(cut)? {
+        r.text().ok_or(cut)?;
+    }
+    let mut operations = 0;
+    let mut end = End::Cut;
+    // Each operation: its kind, its fiber, its object, the digest of its
+    // arguments, its payload. One that is cut ends the recording.
+    while let Some(kind) = r.take(1).map(|k| k[0]) {
+        let payload = (|| {
+            r.number()?;
+            r.number()?;
+            r.take(8)?;
+            r.text()
+        })();
+        let Some(payload) = payload else { break };
+        match kind {
+            ENDED => end = End::Ended(payload.try_into().map_or(0, i64::from_le_bytes)),
+            MARK => end = End::Mark(String::from_utf8_lossy(payload).into_owned()),
+            LIMIT => end = End::Limit,
+            _ => {
+                operations += 1;
+                continue;
+            }
+        }
+        break;
+    }
+    Ok(Recording { build, operations, end })
+}
+
+/// The bytes `--record-limit` names: a number, or one followed by K, M or
+/// G (powers of 1024).
+fn limit(text: &str) -> Result<u64, String> {
+    let t = text.trim();
+    let (digits, unit) = match t.chars().last().map(|c| c.to_ascii_uppercase()) {
+        Some('K') => (&t[..t.len() - 1], 1u64 << 10),
+        Some('M') => (&t[..t.len() - 1], 1 << 20),
+        Some('G') => (&t[..t.len() - 1], 1 << 30),
+        _ => (t, 1),
+    };
+    digits
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit))
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("`--record-limit {text}`: a size is a number of bytes, or one followed by K, M or G"))
+}
+
+fn absolute(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn identity() -> Result<String, String> {
+    crate::BUILD_IDENTITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| "this build cannot be named in a recording".to_string())
+}
+
+/// `dovy run --record [FILE]`: build, run with the recording on, and say
+/// how the recording ended.
+pub fn record(mut args: BuildArgs, file: &Path, size: Option<&str>, program: &[String]) -> Result<ExitCode, Failure> {
+    // `dovy run --record main.dovy`: the word after `--record` is the
+    // program, not a recording to write over it.
+    let mut file = file.to_path_buf();
+    if args.path.is_none() && (file.extension().is_some_and(|e| e == "dovy") || file.is_dir()) {
+        args.path = Some(std::mem::take(&mut file));
+    }
+    let size = size.map(limit).transpose()?;
+    let outputs = crate::build(&args, true)?;
+    let exe = &outputs[0];
+    if file.as_os_str().is_empty() {
+        file = PathBuf::from(exe.file_stem().unwrap_or_default()).with_extension("dovytrace");
+    }
+    let file = absolute(&file)?;
+    let source = match &args.path {
+        Some(p) => absolute(p)?,
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    let build = format!("{}\npath {}\nrelease {}\n", identity()?, source.display(), u8::from(args.release));
+    let mut env = vec![("DOVY_RECORD", file.display().to_string()), ("DOVY_RECORD_BUILD", build)];
+    if let Some(size) = size {
+        env.push(("DOVY_RECORD_LIMIT", size.to_string()));
+    }
+    let code = crate::run_with(exe, program, &env)?;
+    match read(&file) {
+        Ok(r) => {
+            let shown = file.display();
+            let n = r.operations;
+            match r.end {
+                End::Ended(_) => eprintln!("Recorded {n} operations to {shown}"),
+                End::Mark(what) => eprintln!(
+                    "Recorded {n} operations to {shown}, which stops at operation {}: {what}\n\
+                     `dovy replay` is exact up to there",
+                    n + 1
+                ),
+                End::Limit => eprintln!(
+                    "Recorded {n} operations to {shown}, which stops there: it reached `--record-limit`\n\
+                     `dovy replay` is exact up to there"
+                ),
+                End::Cut => eprintln!(
+                    "Recorded {n} operations to {shown}; the program was stopped before the recording was whole"
+                ),
+            }
+        }
+        Err(e) => eprintln!("error: the run left no recording: {e}"),
+    }
+    Ok(code)
+}
+
+/// `dovy replay FILE`: build what the recording names, refuse another
+/// build, and run it on the recording.
+pub fn replay(file: &Path, mut args: BuildArgs) -> Result<ExitCode, Failure> {
+    let recording = read(file)?;
+    // The digests' key is beside the recording, never in it.
+    let key = key_file(file);
+    if !key.is_file() {
+        return Err(format!(
+            "the recording's key {} is missing: a recording is replayed with the key written beside it",
+            key.display()
+        )
+        .into());
+    }
+    if args.path.is_none() {
+        args.path = recording.value("path").map(PathBuf::from);
+    }
+    args.release |= recording.value("release") == Some("1");
+    let outputs = crate::build(&args, true)?;
+    let now = identity()?;
+    if now != recording.identity() {
+        return Err(format!(
+            "{} was recorded by another build of this program (build {}, this one is {}): \
+             `dovy replay` runs the build that was recorded, from the same sources, with the same options \
+             and the same `dovy`",
+            file.display(),
+            short(recording.identity()),
+            short(&now)
+        )
+        .into());
+    }
+    let env = [("DOVY_REPLAY", absolute(file)?.display().to_string())];
+    let code = crate::run_status(&outputs[0], &[], &env)?;
+    if let End::Ended(status) = recording.end
+        && code == Some(status as i32)
+    {
+        eprintln!("Replayed {} operations of {}", recording.operations, file.display());
+    }
+    Ok(ExitCode::from(code.unwrap_or(1) as u8))
+}
+
+/// Where the key of a recording's digests is: `FILE.key`.
+pub fn key_file(recording: &Path) -> PathBuf {
+    let mut name = recording.as_os_str().to_os_string();
+    name.push(".key");
+    PathBuf::from(name)
+}
+
+fn short(identity: &str) -> &str {
+    identity.get(..12).unwrap_or(identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn number(out: &mut Vec<u8>, mut v: u64) {
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            out.push(if v == 0 { b } else { b | 0x80 });
+            if v == 0 {
+                break;
+            }
+        }
+    }
+
+    fn text(out: &mut Vec<u8>, t: &[u8]) {
+        number(out, t.len() as u64);
+        out.extend_from_slice(t);
+    }
+
+    fn operation(out: &mut Vec<u8>, kind: u8, payload: &[u8]) {
+        out.push(kind);
+        number(out, 0);
+        number(out, 0);
+        out.extend_from_slice(&[7; 8]);
+        text(out, payload);
+    }
+
+    fn header() -> Vec<u8> {
+        let mut out = MAGIC.to_vec();
+        out.extend_from_slice(&FORMAT.to_le_bytes());
+        out.extend_from_slice(&STAGE.to_le_bytes());
+        out.extend_from_slice(&[1; 32]);
+        text(&mut out, b"abc123\npath /tmp/p\nrelease 1\n");
+        text(&mut out, b"aarch64-apple-darwin");
+        number(&mut out, 2);
+        text(&mut out, b"prog");
+        text(&mut out, b"--fast");
+        out
+    }
+
+    #[test]
+    fn a_recording_says_its_build_and_how_it_ended() {
+        let mut bytes = header();
+        operation(&mut bytes, 1, &[0; 8]);
+        operation(&mut bytes, 2, &[0; 300]);
+        operation(&mut bytes, ENDED, &3i64.to_le_bytes());
+        let r = parse(&bytes).unwrap();
+        assert_eq!(r.identity(), "abc123");
+        assert_eq!(r.value("path"), Some("/tmp/p"));
+        assert_eq!(r.value("release"), Some("1"));
+        assert_eq!((r.operations, r.end), (2, End::Ended(3)));
+    }
+
+    #[test]
+    fn a_mark_a_limit_and_a_cut_recording_are_told_apart() {
+        let mut marked = header();
+        operation(&mut marked, 1, &[0; 8]);
+        operation(&mut marked, MARK, b"starting a fiber\n\tat main main.dovy:3");
+        let r = parse(&marked).unwrap();
+        assert_eq!((r.operations, r.end), (1, End::Mark("starting a fiber\n\tat main main.dovy:3".into())));
+
+        let mut limited = header();
+        operation(&mut limited, LIMIT, b"");
+        assert_eq!(parse(&limited).unwrap().end, End::Limit);
+
+        let mut cut = header();
+        operation(&mut cut, 1, &[0; 8]);
+        operation(&mut cut, 1, &[0; 8]);
+        cut.truncate(cut.len() - 3);
+        let r = parse(&cut).unwrap();
+        assert_eq!((r.operations, r.end), (1, End::Cut));
+    }
+
+    #[test]
+    fn what_is_no_recording_is_refused() {
+        assert!(parse(b"hello").is_err());
+        let mut newer = MAGIC.to_vec();
+        newer.extend_from_slice(&FORMAT.to_le_bytes());
+        newer.extend_from_slice(&(STAGE + 1).to_le_bytes());
+        assert_eq!(parse(&newer).unwrap_err(), "was written by a newer dovy");
+        assert_eq!(parse(&header()[..30]).unwrap_err(), "is cut in its header");
+    }
+
+    #[test]
+    fn a_limit_is_bytes_or_a_number_with_a_unit() {
+        assert_eq!(limit("4096"), Ok(4096));
+        assert_eq!(limit("64K"), Ok(64 << 10));
+        assert_eq!(limit("10m"), Ok(10 << 20));
+        assert_eq!(limit("2G"), Ok(2 << 30));
+        assert!(limit("0").is_err());
+        assert!(limit("big").is_err());
+    }
+}

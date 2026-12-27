@@ -230,10 +230,14 @@ pub fn lower_for(
     if !raw {
         crate::opt::components(&mut l.program);
         crate::opt::lambda_inline(&mut l.program);
+        crate::opt::entry_polls(&mut l.program);
         if crate::opt::chunks_polls() {
             for f in &mut l.program.functions {
                 crate::opt::inlined_polls(f);
-                crate::opt::chunk_polls(f);
+                // Two loops for one, which a small flash has no room for.
+                if dovy_hir::facts::os() != "none" {
+                    crate::opt::chunk_polls(f);
+                }
             }
         }
     }

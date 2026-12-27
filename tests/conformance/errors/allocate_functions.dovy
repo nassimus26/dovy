@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Allocate` and `@Deallocate` (23.8) mark the functions a
+// microcontroller's program takes its memory from and gives it back to.
+
+@Allocate @NoAlloc @NoSuspend
+fun nothing(size: Int) {}
+
+@Allocate
+fun unproved(size: Int): Int = 0
+
+@Deallocate @NoAlloc @NoSuspend
+fun unsized(address: Int) {}
+
+@Allocate @NoAlloc @NoSuspend
+fun take(size: Int): Int = 0
+
+@Allocate @NoAlloc @NoSuspend
+fun again(size: Int): Int = 0
+
+fun main() {}

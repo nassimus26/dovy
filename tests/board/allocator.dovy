@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program that gives its own memory (chapter 23.8): blocks of 32 bytes
+// and its doubles, cut from what the heap leaves and kept in a list for
+// each size once they come back.
+
+import board.{SharedInt, Volatile, spare}
+
+const NEXT: SharedInt = SharedInt(0)
+const LIVE: SharedInt = SharedInt(1)
+const CALLS: SharedInt = SharedInt(2)
+
+// The free blocks of `block` bytes, by the address of the first.
+@NoAlloc @NoSuspend
+fun freeOf(block: Int): SharedInt {
+    var place = 8
+    var size = 32
+    while size < block {
+        size *= 2
+        place += 1
+    }
+    return SharedInt(place)
+}
+
+@NoAlloc @NoSuspend
+fun blockFor(size: Int): Int {
+    var block = 32
+    while block < size {
+        block *= 2
+    }
+    return block
+}
+
+@Allocate @NoAlloc @NoSuspend
+fun take(size: Int): Int {
+    let block = blockFor(size)
+    let free = freeOf(block)
+    let first = free.load()
+    if first != 0 {
+        free.store(Int(unsafe { Volatile<u32>(first).read() }))
+        _ = LIVE.add(1)
+        return first
+    }
+    let memory = spare()
+    let at = if NEXT.load() == 0 then memory.address else NEXT.load()
+    if at + block > memory.address + memory.size {
+        return 0
+    }
+    NEXT.store(at + block)
+    _ = LIVE.add(1)
+    _ = CALLS.add(1)
+    return at
+}
+
+@Deallocate @NoAlloc @NoSuspend
+fun give(address: Int, size: Int) {
+    let free = freeOf(blockFor(size))
+    unsafe { Volatile<u32>(address).write(u32(free.load())) }
+    free.store(address)
+    _ = LIVE.add(-1)
+}
+
+class Node(pub number: Int, pub next: Node?)
+
+fun chain(count: Int): Int {
+    var first: Node? = null
+    for i in 0..<count {
+        first = Node(i, first)
+    }
+    var total = 0
+    var at = first
+    while true {
+        let node = at ?? break
+        total += node.number
+        at = node.next
+    }
+    return total
+}
+
+fun main() {
+    print(chain(200))
+    let before = LIVE.load()
+    let cut = CALLS.load()
+    for _ in 0..<50 {
+        _ = chain(200)
+    }
+    print(LIVE.load() == before)
+    print(CALLS.load() - cut < 4)
+    var names: List<String> = []
+    for i in 0..<100 {
+        names.add("a name long enough for a block of its own, $i")
+    }
+    print(names[99])
+    let all = names
+    print((await async { all.count }) + all.map { it.byteCount }.sum())
+    var more: List<Int> = []
+    while true {
+        more.add(more.count)
+    }
+}

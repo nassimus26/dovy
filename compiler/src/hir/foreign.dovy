@@ -7,7 +7,18 @@
 // the compiler written in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, UNIT}
+import types.{Type, TypeKind, UNIT, INT}
+
+// A function the runtime of a microcontroller calls (chapter 23.8): its
+// annotation, how many `Int`s it takes, whether it gives one, and why it can
+// neither allocate nor wait.
+value RuntimeCall(name: String, takes: Int, gives: Bool, shape: String, why: String)
+
+const RUNTIME_CALLS: List<RuntimeCall> = [
+    RuntimeCall("PanicHandler", 0, false, "no parameter and no result", "it runs when the program can no longer go on"),
+    RuntimeCall("Allocate", 1, true, "an `Int` as parameter and as result", "it runs each time the program allocates"),
+    RuntimeCall("Deallocate", 2, false, "two `Int`s as parameters and no result", "it runs each time the program frees memory"),
+]
 
 // `name` with its article: "a `Ptr`", "an `Int`".
 internal fun withArticle(name: String): String {
@@ -103,8 +114,11 @@ extend Collector {
             if hasAnnotation(spot.tree, spot.node, "Interrupt") {
                 self.interrupt(f, spot, at)
             }
-            if hasAnnotation(spot.tree, spot.node, "PanicHandler") {
-                self.panicHandler(f, spot, at)
+            for call in RUNTIME_CALLS {
+                if hasAnnotation(spot.tree, spot.node, call.name) {
+                    self.runtimeCall(f, spot, at, call)
+                    break
+                }
             }
             if not isForeignDecl(spot.tree, spot.node) {
                 continue
@@ -126,6 +140,7 @@ extend Collector {
                 problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross from C", CROSSING_HELP)
             }
         }
+        self.allocatorPair()
     }
 
     // An `@Interrupt(line)` function (chapter 23.8): checked here, and run
@@ -154,24 +169,45 @@ extend Collector {
         interrupts[line] = f
     }
 
-    // The `@PanicHandler` function (chapter 23.8), as `interrupt`.
-    fun panicHandler(f: Int, spot: Spot, at: Int) {
+    // A function marked as `call` says (chapter 23.8), as `interrupt`.
+    fun runtimeCall(f: Int, spot: Spot, at: Int, call: RuntimeCall) {
+        let mark = call.name
         let def = program.funcs[f]
         let free = def.kind == FuncKind.Free and def.generics.isEmpty and not isForeignDecl(spot.tree, spot.node)
-        let other = hasAnnotation(spot.tree, spot.node, "Export") or hasAnnotation(spot.tree, spot.node, "Interrupt")
-        if not free or not def.params.isEmpty or def.ret.kind != TypeKind.Unit or other {
-            problem(spot.file, spot.tree, at, "only a top-level function written in Dovy, with no parameter and no result, can be `@PanicHandler`")
+        let params = def.params.count == call.takes and def.params.all { it.ty == INT }
+        let ret = if call.gives then def.ret == INT else def.ret.kind == TypeKind.Unit
+        var marks = 0
+        for m in ["Export", "Interrupt", "PanicHandler", "Allocate", "Deallocate"] {
+            if hasAnnotation(spot.tree, spot.node, m) {
+                marks += 1
+            }
+        }
+        if not free or not params or not ret or marks > 1 {
+            problem(spot.file, spot.tree, at, "only a top-level function written in Dovy, with ${call.shape}, can be `@$mark`")
             return
         }
         if not hasAnnotation(spot.tree, spot.node, "NoAlloc") or not hasAnnotation(spot.tree, spot.node, "NoSuspend") {
-            problem(spot.file, spot.tree, at, "`${def.name}` is `@PanicHandler`, so it must be `@NoAlloc` and `@NoSuspend`", "it runs when the program can no longer go on: write both, and the compiler proves them")
+            problem(spot.file, spot.tree, at, "`${def.name}` is `@$mark`, so it must be `@NoAlloc` and `@NoSuspend`", "${call.why}: write both, and the compiler proves them")
             return
         }
-        if panicFunc >= 0 {
-            problem(spot.file, spot.tree, at, "`${program.funcs[panicFunc].name}` is the `@PanicHandler` of the program already")
+        let other = runtimeCalls[mark]
+        if other != null {
+            problem(spot.file, spot.tree, at, "`${program.funcs[other].name}` is the `@$mark` of the program already")
             return
         }
-        panicFunc = f
+        runtimeCalls[mark] = f
+    }
+
+    // `@Allocate` and `@Deallocate` go together.
+    fun allocatorPair() {
+        for (mark, other) in [("Allocate", "Deallocate"), ("Deallocate", "Allocate")] {
+            let f = runtimeCalls[mark] ?? continue
+            let spot = funcSpots[f] ?? continue
+            if runtimeCalls[other] == null {
+                let n = spot.tree.child(spot.node, Kind.NAME)
+                problem(spot.file, spot.tree, if n >= 0 then n else spot.node, "`${program.funcs[f].name}` is `@$mark`, and the program has no `@$other` function", "a program that gives its own memory also takes it back")
+            }
+        }
     }
 
     // An `@Export` function: C calls it with values that cross.
