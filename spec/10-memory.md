@@ -244,7 +244,7 @@ The rules, which the compiler checks over each function body:
 
 ## 10.15 `@NoCount`: no reference counting, proved
 
-Everything in this section is a **design**, being built. Marked `@NoCount`, a function must not raise a reference count, through any call it may make. Where one is needed, the compiler refuses the function and names the reference that needs it. Nothing else is written: no lifetime, no kind of reference, no kind of parameter.
+*Status: a design, not in the compilers yet.* Marked `@NoCount`, a function must not raise a reference count, through any call it may make. Where one is needed, the compiler refuses the function and names the reference that needs it. Nothing else is written: no lifetime, no kind of reference, no kind of parameter.
 
 ```kotlin dovy design
 class Tree(pub let value: Int, pub let left: Tree?, pub let right: Tree?)
@@ -285,8 +285,6 @@ error: `first` is `@NoCount`, but must count a reference: it gives `trees[0]`, w
 **How it is proved.** As `@NoAlloc` is ([11.6](11-concurrency.md#116-shared-class)): on the lowered program, over every function it may call, with generic functions taken at the types they are called with, so that a `List<Int>` counts nothing where a `List<Tree>` would. A call through a function value or a method table that is not known is refused. The rules above are what every compiler must accept; the moves and the loans they describe are made in every function, marked or not, in every build mode. The annotation changes no code. It only asks for the proof.
 
 **Why not on a class.** A class whose instances have a single reference would need a move to end the variable it moves from, containers that cannot be read without emptying them, and a second set of rules for generic code. That is ownership as other languages have it, which this chapter does without. The annotation on functions gives the guarantee where time is spent, and leaves every type usable everywhere.
-
-**The name.** The plan called this `@Owned`. That name belongs to `security`, where `@Owned(by = "field")` filters rows by who asks ([24.12](24-conveniences.md)). `@NoCount` says what is refused, as `@NoAlloc`, `@NoCopy`, `@NoSuspend` and `@NoFail` do.
 
 ---
 
