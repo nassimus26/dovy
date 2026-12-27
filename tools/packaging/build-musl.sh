@@ -31,9 +31,14 @@ esac
 [ -n "${DOVY_NO_APK:-}" ] || apk add --no-cache build-base clang cmake perl linux-headers git >/dev/null
 # The runtime inside dovy is built for the host, musl here: programs dovy
 # builds are linked statically (link.rs). WebAssembly's (`wasm32-web`,
-# `wasm32-wasi`) come with it, as in every release.
-rustup target add wasm32-unknown-unknown wasm32-wasip2
-DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown,wasm32-wasip2 cargo build --release --locked -p dovy_cli
+# `wasm32-wasi`) come with it, as in every release; the build goes on
+# without WASI's when that one fails.
+rustup target add wasm32-unknown-unknown
+rustup target add wasm32-wasip2 || true
+DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown,wasm32-wasip2 cargo build --release --locked -p dovy_cli || {
+  echo "the build failed with the wasm32-wasi runtime; building without it" >&2
+  DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown cargo build --release --locked -p dovy_cli
+}
 dovy="$PWD/target/release/dovy"
 "$dovy" --version
 mkdir -p "$out"
