@@ -1,0 +1,19 @@
+// 32.2: an arm `Low ->` tests the condition of `Low`, as `n is Low` does. It
+// misses the numbers below -2^62, and those of a `u64` from 2^62 + 1.
+type Low = Int where it <= 5
+type Large = u64 where it >= 10
+
+fun main() {
+    let n = "-9000000000000000000".toInt() ?? 0
+    print(n is Low)
+    match n {
+        Low -> print("Low")
+        else -> print("not Low")
+    }
+    let m: u64 = 9000000000000000000
+    print(m is Large)
+    match m {
+        Large -> print("Large")
+        else -> print("not Large")
+    }
+}
