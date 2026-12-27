@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -277,7 +275,7 @@ class TodoApi(repo: any TodoRepo) {
 @Derive(Config)
 value AppConfig(port: Int = 8080, databaseUrl: String)
 
-@Provides fun config() = Config.load&lt;AppConfig&gt;()
+@Provides fun appConfig() = config.load&lt;AppConfig&gt;()
 @Provides fun pool(c: AppConfig) = Pool.connect(c.databaseUrl)
 
 fun main(): Result&lt;Unit&gt; = Server(port = 8080, openapi = true).serve(wire&lt;TodoApi&gt;()?)</code></pre></div>

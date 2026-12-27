@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoCopy` (33.1): the function never copies a buffer, and a call makes
+// its `inout` collections held once before it. `copy()` writes the copy.
+
+import perf.{assertNoAllocation}
+
+value Table(pub name: String, pub rows: List<Int>, pub index: Map<String, Int>)
+
+@NoCopy
+fun normalize(samples: inout List<f64>, gain: f64) {
+    for i in 0..<samples.count {
+        samples[i] = samples[i] * gain
+    }
+}
+
+// Writes nothing when `n` is 0: the copy is made at the call all the same.
+@NoCopy
+fun bump(xs: inout List<Int>, n: Int) {
+    for i in 0..<n {
+        xs[i] += 1
+    }
+}
+
+fun push(xs: inout List<Int>, n: Int) {
+    xs.add(n)
+}
+
+@NoCopy
+fun fill(t: inout Table) {
+    t.rows.add(1)
+    t.index["a"] = 2
+    push(&t.rows, 5)
+}
+
+@NoCopy
+fun build(n: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 0..<n {
+        out.add(i)
+    }
+    let kept = out.copy()
+    _ = out.removeAt(0)
+    push(&out, kept.count)
+    out.sort()
+    return out
+}
+
+@NoCopy
+fun digits(n: Int): String {
+    var s = ""
+    for i in 0..<n {
+        s += "$i"
+    }
+    return s
+}
+
+// Text is added in place to a variable that starts from a new string.
+@NoCopy
+fun marked(s: String): String {
+    var t = ""
+    t += s
+    t += "!"
+    t += "!"
+    return t
+}
+
+@NoCopy
+fun lengths(words: List<String>): Map<String, Int> {
+    var out: Map<String, Int> = [:]
+    for w in words {
+        out[w] = w.byteCount
+    }
+    return out
+}
+
+value Counter(hits: List<Int> = []) {
+    @NoCopy
+    pub mut fun hit(n: Int) {
+        hits.add(n)
+    }
+
+    pub fun all(): List<Int> = hits
+}
+
+trait Sink {
+    @NoCopy
+    mut fun put(x: Int)
+}
+
+value Ints(pub xs: List<Int>) : Sink {
+    pub mut fun put(x: Int) {
+        xs.add(x)
+    }
+}
+
+fun feed<S: Sink>(to: inout S) {
+    to.put(7)
+}
+
+fun main() {
+    var a = [1.0, 2.0]
+    let b = a
+    normalize(&a, 2.0)
+    print("$a $b")
+
+    var xs = [1, 2, 3]
+    let ys = xs
+    bump(&xs, 0)
+    bump(&xs, 3)
+    print("$xs $ys")
+
+    var t = Table("t", [], [:])
+    let u = t
+    fill(&t)
+    print(t)
+    print(u)
+
+    print(build(6))
+    print(digits(12))
+    print(marked("a longer text than seven bytes"))
+    print(lengths(["one", "three"]))
+
+    var c = Counter()
+    c.hit(1)
+    let d = c
+    c.hit(2)
+    assertNoAllocation { c.hit(3) }
+    print("${c.all()} ${d.all()}")
+
+    var s = Ints([1])
+    let old = s
+    feed(&s)
+    print("${s.xs} ${old.xs}")
+
+    // An element of a list is made held once too.
+    var rows = [[1], [2]]
+    let row = rows[0]
+    bump(&rows[0], 1)
+    print("$rows $row")
+}

@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -194,7 +192,11 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 </table></div>
 <p>An unused <code>Result</code> is a compile error. Assign it to <code>_</code> to ignore it on purpose.</p>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> every method of the table is in the prelude; <code>map</code>, <code>mapErr</code>, <code>andThen</code>, <code>err</code> and <code>context</code> are extensions of <code>Result</code> (<code>run/result_methods.dovy</code>), and <code>context</code>'s error is a <code>ContextError</code> whose <code>cause</code> is the original. A lambda given to <code>andThen</code> gets the known part of its <code>Result</code> type, so <code>Ok(x)</code> and <code>Err(e)</code> there need no written type. <code>orFail</code>'s failure reads <code>message: error</code>, the error's own message and, for an <code>Error</code>, its causes joined by <code>; caused by: </code> (<code>run/or_fail_message.dovy</code>); an error of another type is shown as its text. <code>orElse</code> takes a value or a lambda from the error, trailing or in parentheses (<code>run/result_or_else_lambda.dovy</code>). An <code>Err</code> returned from <code>main</code> is printed the same way, its causes included (<code>run/main_context_error.dovy</code>). The help of <code>?</code> on an error the function's declared error type does not take suggests implementing <code>From</code> (<code>errors/question_from.dovy</code>). The help of an unused <code>Result</code> and of <code>?</code> in a function returning <code>T?</code> suggests <code>.ok()?</code>, which drops the error on purpose.</p>
+<p><strong>Status:</strong> every method of the table is in the prelude; <code>map</code>, <code>mapErr</code>, <code>andThen</code>, <code>err</code> and <code>context</code> are extensions of <code>Result</code> (<code>run/result_methods.dovy</code>), and <code>context</code>'s error is a <code>ContextError</code> whose <code>cause</code> is the original.</p>
+<p>A lambda given to <code>andThen</code> gets the known part of its <code>Result</code> type, so <code>Ok(x)</code> and <code>Err(e)</code> there need no written type.</p>
+<p><code>orFail</code>'s failure reads <code>message: error</code>, the error's own message and, for an <code>Error</code>, its causes joined by <code>; caused by: </code> (<code>run/or_fail_message.dovy</code>); an error of another type is shown as its text.</p>
+<p><code>orElse</code> takes a value or a lambda from the error, trailing or in parentheses (<code>run/result_or_else_lambda.dovy</code>). An <code>Err</code> returned from <code>main</code> is printed the same way, its causes included (<code>run/main_context_error.dovy</code>).</p>
+<p>The help of <code>?</code> on an error the function's declared error type does not take suggests implementing <code>From</code> (<code>errors/question_from.dovy</code>). The help of an unused <code>Result</code> and of <code>?</code> in a function returning <code>T?</code> suggests <code>.ok()?</code>, which drops the error on purpose.</p>
 </details>
 <h2 id="94-postfix">9.4 Postfix <code>?</code></h2>
 <p>Postfix <code>?</code> has one meaning: <strong>leave the function early with the absence or the failure.</strong></p>
@@ -209,14 +211,23 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
     Ok(user)
 }</code></pre></div>
 <ul>
-<li>The error is converted with <code>From</code>: if <code>F</code> implements <code>From&lt;E&gt;</code>, or <code>F</code> is <code>any Error</code>, the conversion is automatic. <code>From&lt;T&gt;</code> is a prelude trait with <code>static fun from(value: T): Self</code> (<code>run/result_methods.dovy</code>). Not yet: a type implementing <code>From</code> for several types, which needs a trait implemented twice with different arguments.</li>
+<li>The error is converted with <code>From</code>: if <code>F</code> implements <code>From&lt;E&gt;</code>, or <code>F</code> is <code>any Error</code>, the conversion is automatic.<details class="more"><summary>Read more</summary>
+<p><code>From&lt;T&gt;</code> is a prelude trait with <code>static fun from(value: T): Self</code> (<code>run/result_methods.dovy</code>). Not yet: a type implementing <code>From</code> for several types, which needs a trait implemented twice with different arguments.</p>
+</details></li>
 <li><code>?</code> on a <code>Result</code> inside a function returning <code>T?</code> is rejected, because it would discard the error silently. Write <code>r.ok()?</code>.</li>
 <li><code>?</code> on a <code>T?</code> inside a function returning <code>Result</code> is rejected. Write <code>a ?? return Err(...)</code>, which says what the error is.</li>
-<li>"The function" is the innermost enclosing function or lambda, as for <code>return</code> (<a href="08-control-flow.html#84-return">8.4</a>): inside a lambda, <code>?</code> leaves the lambda, whose result type must then be nullable or a <code>Result</code>. The result type of a lambda without a written type is that of its last value and of the values it <code>return</code>s, so <code>{ x: Int -&gt; g(x)? }</code>, whose last value is the value inside the <code>Result</code>, is an error, and <code>{ x: Int -&gt; g(g(x)?) }</code> gives <code>g</code>'s <code>Result</code> (<code>run/lambda_inferred_exits.dovy</code>, <code>errors/lambda_exits.dovy</code>). A <code>test</code> body and a <code>main</code> that returns <code>Result&lt;Unit&gt;</code> count as functions returning <code>Result</code>.</li>
+<li>"The function" is the innermost enclosing function or lambda, as for <code>return</code> (<a href="08-control-flow.html#84-return">8.4</a>): inside a lambda, <code>?</code> leaves the lambda, whose result type must then be nullable or a <code>Result</code>.<details class="more"><summary>Read more</summary>
+<p>The result type of a lambda without a written type is that of its last value and of the values it <code>return</code>s, so <code>{ x: Int -&gt; g(x)? }</code>, whose last value is the value inside the <code>Result</code>, is an error, and <code>{ x: Int -&gt; g(g(x)?) }</code> gives <code>g</code>'s <code>Result</code> (<code>run/lambda_inferred_exits.dovy</code>, <code>errors/lambda_exits.dovy</code>).</p>
+<p>A <code>test</code> body and a <code>main</code> that returns <code>Result&lt;Unit&gt;</code> count as functions returning <code>Result</code>.</p>
+</details></li>
 <li>In a <code>seq</code> block, <code>?</code> on a <code>Result</code> ends the sequence with that error instead (<a href="28-collections-and-streams.html#286-sequences-lazy-pull-based-streams">28.6</a>).</li>
-<li>On a fallible sequence <code>rows: Seq&lt;T, E&gt;</code>, <code>?</code> is allowed in one place only: as the sequence of a <code>for</code> loop, <code>for row in rows? { ... }</code>. The loop pulls each element with <code>next()</code>, and an <code>Err</code> from it leaves the function there, at the loop, like <code>?</code> on any <code>Result</code>: the loop's own <code>use</code> bindings and locals are cleaned up as for a <code>return</code>, then the sequence's sources are closed. <code>rows?</code> anywhere else (stored, returned, passed to a function, captured) is a compile error, <code>fallible-seq-escapes</code>, with the fix: consume it with a terminal operation, which returns a <code>Result</code> (<code>rows.toList()?</code>), or keep it a <code>Seq&lt;T, E&gt;</code>. So <code>?</code> never leaves a function that has already returned, never runs on another fiber, and never adds a hidden return to a helper's stack. <code>break</code> out of such a loop closes the sources and is not an error.</li>
+<li>On a fallible sequence <code>rows: Seq&lt;T, E&gt;</code>, <code>?</code> is allowed in one place only: as the sequence of a <code>for</code> loop, <code>for row in rows? { ... }</code>.<details class="more"><summary>Read more</summary>
+<p>The loop pulls each element with <code>next()</code>, and an <code>Err</code> from it leaves the function there, at the loop, like <code>?</code> on any <code>Result</code>: the loop's own <code>use</code> bindings and locals are cleaned up as for a <code>return</code>, then the sequence's sources are closed.</p>
+<p><code>rows?</code> anywhere else (stored, returned, passed to a function, captured) is a compile error, <code>fallible-seq-escapes</code>, with the fix: consume it with a terminal operation, which returns a <code>Result</code> (<code>rows.toList()?</code>), or keep it a <code>Seq&lt;T, E&gt;</code>.</p>
+<p>So <code>?</code> never leaves a function that has already returned, never runs on another fiber, and never adds a hidden return to a helper's stack. <code>break</code> out of such a loop closes the sources and is not an error.</p>
+</details></li>
 </ul>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <p><strong>What <code>?</code> cleans up.</strong> Leaving early through <code>?</code> is an ordinary <code>return</code>, with the same cleanup at every point of a chain such as <code>a()?.b()?.c()?</code>:</p>
 <ol>
 <li>The temporaries of the current statement that are already built (the results of <code>a()</code> and <code>b()</code> when <code>c()</code> fails) are released, in reverse order of creation.</li>
@@ -263,7 +274,11 @@ enum ConfigError : Error {
 <li><code>e is ConfigError</code> and <code>e as? ConfigError</code> recover the concrete type from an <code>any Error</code>.</li>
 </ul>
 <h3 id="several-errors-at-once">Several errors at once</h3>
-<p>Work run at once can end with more than one error. <code>Errors&lt;E&gt;</code> keeps them together: <code>errors</code> (in index order), <code>indexes</code> (the element or body each came from) and <code>total</code> (how many there were). It is an <code>Error</code>: its message says how many failed and gives the first (<code>"2 of 9 failed; the first, at 2: item 3: not found"</code>), its <code>cause</code> is the first error, and it is transient only when every error is. It is what <code>allOk()</code> and <code>raceOk</code> give (<a href="11-concurrency.html#errors-from-work-run-at-once">11.3</a>), and the counterpart of Python's <code>ExceptionGroup</code> and Dart's <code>ParallelWaitError</code>, as a value: a <code>match</code> on <code>errors.errors</code> replaces <code>except*</code>.</p>
+<p>Work run at once can end with more than one error. <code>Errors&lt;E&gt;</code> keeps them together: <code>errors</code> (in index order), <code>indexes</code> (the element or body each came from) and <code>total</code> (how many there were).</p>
+<details class="more"><summary>Read more</summary>
+<p>It is an <code>Error</code>: its message says how many failed and gives the first (<code>"2 of 9 failed; the first, at 2: item 3: not found"</code>), its <code>cause</code> is the first error, and it is transient only when every error is.</p>
+<p>It is what <code>allOk()</code> and <code>raceOk</code> give (<a href="11-concurrency.html#errors-from-work-run-at-once">11.3</a>), and the counterpart of Python's <code>ExceptionGroup</code> and Dart's <code>ParallelWaitError</code>, as a value: a <code>match</code> on <code>errors.errors</code> replaces <code>except*</code>.</p>
+</details>
 <h2 id="96-bugs-fail-require-assert">9.6 Bugs: <code>fail</code>, <code>require</code>, <code>assert</code></h2>
 <div class="table"><table>
 <tr><th>Form</th><th>Use</th><th>Checked in</th></tr>
@@ -281,18 +296,25 @@ enum ConfigError : Error {
 <li>marks the fiber's task as failed, with the message and stack trace;</li>
 <li>cancels the other tasks started by the same call, and fails the owning fiber at its next cancellation point, with any later sibling failure attached (<a href="11-concurrency.html#113-structured-concurrency">11.3</a>).</li>
 </ol>
-<details class="deep"><summary>More details</summary>
-<p>In <code>main</code>, an unhandled failure prints <code>failure: </code> with the message, then the stack trace (<a href="20-debugging.html#204-stack-traces">20.4</a>), and exits with status 70. An <code>Err</code> returned from <code>main</code> is not a failure: it prints <code>error: </code> with the error's message and its error return trace (<a href="#error-return-traces">9.4</a>) and exits with status 1 (<a href="03-bindings-and-functions.html#39-program-entry">3.9</a>). Failures that are always bugs include an index out of range, an integer overflow, a failed <code>as</code>, and division by zero.</p>
+<details class="deep"><summary>Read more</summary>
+<p>In <code>main</code>, an unhandled failure prints <code>failure: </code> with the message, then the stack trace (<a href="20-debugging.html#204-stack-traces">20.4</a>), and exits with status 70.</p>
+<p>An <code>Err</code> returned from <code>main</code> is not a failure: it prints <code>error: </code> with the error's message and its error return trace (<a href="#error-return-traces">9.4</a>) and exits with status 1 (<a href="03-bindings-and-functions.html#39-program-entry">3.9</a>).</p>
+<p>Failures that are always bugs include an index out of range, an integer overflow, a failed <code>as</code>, and division by zero.</p>
 <p>A boundary that must survive a bug in the code it runs, such as a server handling one request, isolates it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match catchFailure({ handle(request) }) {
     Ok(response) -&gt; send(response)
     Err(failure) -&gt; send(Response.error(500))        // failure.message, failure.trace
 }</code></pre></div>
 <p><code>catchFailure</code> runs the block in the current fiber and turns a failure into an <code>Err</code>: the failure unwinds only the frames inside the block, running their cleanups. It is for boundaries, not for control flow.</p>
-<p><strong>Stack overflow.</strong> Calls nested until the stack of the fiber is full (a recursion that does not end) end the whole program: it prints <code>failure: stack overflow</code> with the 16 innermost calls and exits with status 70. Nothing can be unwound from a full stack, so <code>catchFailure</code> does not catch it, no cleanup runs and the other fibers end with the program. Recursion over data whose depth an input decides (a parser, a tree walk) therefore bounds its depth with <code>require</code>, or uses a list as its stack. On Linux and macOS the test is in the compiled code: every stack is 8 MB at a multiple of 8 MB, so the low bits of the frame pointer are the bytes left under a frame, and a function whose frame would leave fewer than 64 KB (kept for the runtime's own functions) reports the overflow instead of running; a frame of 4 KB or more counts itself in. The first thread's <code>fun main</code> runs on such a stack too, whatever the system's limit for the thread's own. On Windows the system's guard page finds the overflow.</p>
+<p><strong>Stack overflow.</strong> Calls nested until the stack of the fiber is full (a recursion that does not end) end the whole program: it prints <code>failure: stack overflow</code> with the 16 innermost calls and exits with status 70.</p>
+<p>Nothing can be unwound from a full stack, so <code>catchFailure</code> does not catch it, no cleanup runs and the other fibers end with the program.</p>
+<p>Recursion over data whose depth an input decides (a parser, a tree walk) therefore bounds its depth with <code>require</code>, or uses a list as its stack.</p>
+<p>On Linux and macOS the test is in the compiled code: every stack is 8 MB at a multiple of 8 MB, so the low bits of the frame pointer are the bytes left under a frame, and a function whose frame would leave fewer than 64 KB (kept for the runtime's own functions) reports the overflow instead of running; a frame of 4 KB or more counts itself in.</p>
+<p>The first thread's <code>fun main</code> runs on such a stack too, whatever the system's limit for the thread's own. On Windows the system's guard page finds the overflow.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> done on Linux and macOS (x86-64 and ARM64), in dev and release builds, on the first thread's stack and on fiber stacks. On Windows the system finds the overflow at the stack's guard pages, on the first thread and on fibers, and the program ends with the same message and status.</p>
+<p><strong>Status:</strong> done on Linux and macOS (x86-64 and ARM64), in dev and release builds, on the first thread's stack and on fiber stacks.</p>
+<p>On Windows the system finds the overflow at the stack's guard pages, on the first thread and on fibers, and the program ends with the same message and status.</p>
 </details>
 <h2 id="97-deterministic-cleanup">9.7 Deterministic cleanup</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Closeable {
@@ -315,16 +337,20 @@ fun copy(from: Path, to: Path): Result&lt;Unit&gt; {
 <li>Only a class can implement <code>Closeable</code>: a value is copied and has no last reference, so there is no one moment to close it.</li>
 <li><code>close()</code> runs at most once per object, whichever of <code>use</code>, an explicit call or the last release reaches it first; later calls do nothing.</li>
 </ul>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>If <code>close()</code> fails while a failure is already unwinding, the first failure goes on and the second is attached to it as suppressed, shown with it in the report. The remaining cleanups still run. The full destruction rules are in <a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>.</li>
 <li>A <code>Closeable</code> that is not bound with <code>use</code> is closed when its last reference goes away, which reference counting makes prompt. <code>use</code> guarantees the moment, and using the object afterwards is a compile error where the compiler can see it and a failure otherwise.</li>
 </ul>
-<p><strong>Releasing cannot fail; completing can.</strong> Closing a lock, a reader or a socket that is being read releases it and has nothing to report. Closing a file being written, a transaction or a compressed stream is different: it flushes, syncs or commits, and that can fail. A cleanup that hides that failure loses data silently, and a cleanup that raises it from a destructor loses the original error. Dovy separates the two:</p>
+<p><strong>Releasing cannot fail; completing can.</strong> Closing a lock, a reader or a socket that is being read releases it and has nothing to report.</p>
+<p>Closing a file being written, a transaction or a compressed stream is different: it flushes, syncs or commits, and that can fail. A cleanup that hides that failure loses data silently, and a cleanup that raises it from a destructor loses the original error.</p>
+<p>Dovy separates the two:</p>
 <ul>
 <li><code>Closeable.close()</code> releases and cannot fail.</li>
 <li><code>Finish.finish()</code> completes the work and returns a <code>Result</code>. Writers, transactions and encoders implement <code>Finish</code>.</li>
-<li><code>use</code> on a <code>Finish</code> calls <code>finish()</code> when the block ends normally: at its end, on <code>break</code> and <code>continue</code>, and on a <code>return</code> whose value is not an <code>Err</code>. If <code>finish()</code> fails, its error leaves the function as <code>?</code> would, and the bindings still pending are closed, not finished. So <code>use</code> of a <code>Finish</code> requires a function that returns <code>Result</code>; elsewhere, call <code>finish()</code> yourself and handle its result.</li>
+<li><code>use</code> on a <code>Finish</code> calls <code>finish()</code> when the block ends normally: at its end, on <code>break</code> and <code>continue</code>, and on a <code>return</code> whose value is not an <code>Err</code>.<details class="more"><summary>Read more</summary>
+<p>If <code>finish()</code> fails, its error leaves the function as <code>?</code> would, and the bindings still pending are closed, not finished. So <code>use</code> of a <code>Finish</code> requires a function that returns <code>Result</code>; elsewhere, call <code>finish()</code> yourself and handle its result.</p>
+</details></li>
 <li>When the block is left by an <code>Err</code> (through <code>?</code> or <code>return</code>), a failure or cancellation, <code>use</code> calls only <code>close()</code>, which abandons the work: a transaction rolls back, and a file from <code>File.create</code> is never put in place, because it is written beside its target and renamed over it only by <code>finish()</code>. A failed copy never leaves a half-written file.</li>
 <li>A <code>Finish</code> value released without <code>finish()</code> having been called is abandoned, never completed silently. A lint reports one that is not bound with <code>use</code> and not finished on every path.</li>
 </ul>
@@ -342,8 +368,17 @@ fun copy(from: Path, to: Path): Result&lt;Unit&gt; {
 <li><strong>Explicit and automatic.</strong> An explicit <code>finish()</code> inside a <code>use</code> block that succeeded makes the automatic one at the end a no-op; then <code>close()</code> releases. So a <code>Finish</code> is finished at most once and closed exactly once, whoever asks.</li>
 <li><strong>Aliases.</strong> Two <code>use</code> bindings of one object (<code>use a = w; use b = w</code>) are one object with one state: the inner block's end finishes it, the outer finds it <code>finished</code> or <code>closed</code> and does nothing more. A lint reports the second <code>use</code>.</li>
 <li><strong>Returning the resource.</strong> <code>use</code> takes the object for the block: returning it, storing it, or passing it to a function that keeps it is a compile error (<code>use-escapes</code>). To hand a resource on, bind it with <code>let</code> and let the receiver <code>use</code> it.</li>
-<li><strong>Several resources are not a transaction.</strong> Each <code>Finish</code> completes on its own, in reverse order of the bindings. If the second <code>finish()</code> fails after the first one committed, the first stays committed, the rest are abandoned, and the function returns the second error. Atomic completion across resources is the job of a transaction that spans them (<a href="24-conveniences.html#246-databases">24.6</a>).</li>
-<li><strong>Which outcome wins.</strong> When several things end a block at once, the function's result is decided in this order: (1) a bug failure or a cancellation goes on unwinding, and every <code>Err</code> met during cleanup is attached to it as suppressed; (2) otherwise an <code>Err</code> already being returned is kept, and a <code>finish()</code> is not even attempted (the resources are abandoned); (3) otherwise the first <code>finish()</code> that fails gives the result, and the value that would have been returned is released. <code>close()</code> cannot fail, so it never changes the outcome.</li>
+<li><strong>Several resources are not a transaction.</strong> Each <code>Finish</code> completes on its own, in reverse order of the bindings.<details class="more"><summary>Read more</summary>
+<p>If the second <code>finish()</code> fails after the first one committed, the first stays committed, the rest are abandoned, and the function returns the second error. Atomic completion across resources is the job of a transaction that spans them (<a href="24-conveniences.html#246-databases">24.6</a>).</p>
+</details></li>
+<li><strong>Which outcome wins.</strong> When several things end a block at once, the function's result is decided in this order…<details class="more"><summary>Read more</summary>
+<ul>
+<li>…(1) a bug failure or a cancellation goes on unwinding, and every <code>Err</code> met during cleanup is attached to it as suppressed;</li>
+<li>(2) otherwise an <code>Err</code> already being returned is kept, and a <code>finish()</code> is not even attempted (the resources are abandoned);</li>
+<li>(3) otherwise the first <code>finish()</code> that fails gives the result, and the value that would have been returned is released.</li>
+</ul>
+<p><code>close()</code> cannot fail, so it never changes the outcome.</p>
+</details></li>
 <li><strong>Cancellation during <code>finish()</code>.</strong> A <code>finish()</code> that has started runs to its end: cancellation is checked before it starts and after it returns, never inside, so a commit is never torn in half by a cancel; its result then follows rule (1) or (3).</li>
 </ul>
 <p>This replaces <code>finally</code>, try-with-resources, context managers and Go's <code>defer</code>.</p>

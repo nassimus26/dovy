@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoCopy` refuses a copy of a buffer that the program did not write
+// (33.1): the error names what may hold the buffer, and the calls on the
+// way there.
+
+class Store(pub var last: List<Int> = [])
+
+fun keep(xs: List<Int>): Store = Store(xs)
+
+fun keepToo(xs: List<Int>): Store = keep(xs)
+
+@NoCopy
+fun held() {
+    var xs = [1, 2]
+    let ys = xs
+    xs.add(3)
+    print(ys)
+}
+
+@NoCopy
+fun passed() {
+    var xs = [1, 2]
+    let s = keepToo(xs)
+    xs.add(3)
+    print(s.last)
+}
+
+@NoCopy
+fun sometimes(both: Bool): Int {
+    var xs = [1, 2]
+    var ys = [0]
+    if both {
+        ys = xs
+    }
+    xs.add(3)
+    return ys.count
+}
+
+fun trimmed(xs: List<Int>): List<Int> {
+    var out = xs
+    _ = out.removeAt(0)
+    return out
+}
+
+fun sizes(xs: List<Int>): Int = trimmed(xs).count
+
+@NoCopy
+fun through(xs: List<Int>): Int = sizes(xs)
+
+@NoCopy
+fun element(rows: inout List<List<Int>>) {
+    rows[0].add(1)
+}
+
+@NoCopy
+fun looped(xs: inout List<Int>) {
+    for x in xs {
+        xs.add(x)
+    }
+}
+
+@NoCopy
+fun unknown(xs: List<Int>, f: (List<Int>) -> Int): Int = f(xs)
+
+@NoCopy
+fun taken(s: String): String {
+    var t = s
+    t += "x"
+    return t
+}
+
+@NoCopy
+fun text(s: inout String) {
+    s += "x"
+}
+
+@NoCopy
+fun fill(xs: inout List<Int>) {
+    xs.add(1)
+}
+
+@NoCopy
+fun lends(xs: List<Int>) {
+    var ys = xs
+    fill(&ys)
+}
+
+@NoCopy
+fun captured() {
+    var xs = [1]
+    let f = { k: Int -> xs.count + k }
+    xs.add(2)
+    print(f(1))
+}
+
+@NoCopy
+fun object(s: Store) {
+    s.last.add(1)
+}
+
+@NoCopy
+fun generic<T>(xs: List<T>, x: T): List<T> {
+    var out = xs
+    out.add(x)
+    return out
+}
+
+trait Sink {
+    mut fun put(x: Int)
+}
+
+value Ints(xs: List<Int> = []) : Sink {
+    @NoCopy
+    pub mut fun put(x: Int) {
+        xs.add(x)
+    }
+}
+
+open class Shape {
+    pub open fun area(): Int = 0
+}
+
+class Square : Shape() {
+    @NoCopy
+    pub override fun area(): Int = 4
+}
+
+fun main() {
+    held()
+    passed()
+    captured()
+}

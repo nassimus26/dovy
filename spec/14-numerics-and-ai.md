@@ -166,16 +166,21 @@ Details of the bridge are in [chapter 15](15-interop.md).
 
 ## 14.7 Native tensors
 
-`Tensor<T>` is part of 1.0. It is a value type with copy-on-write storage, strided views, broadcasting and the operators above, and it lives on a device: the CPU or a GPU.
+The host type `Tensor<T>` has value semantics, copy-on-write storage, strided views and broadcasting. Device operations use `gpu.tensor.DeviceTensor`, currently for `f32` elements. The type tells you when data crosses the device boundary. Even the CPU backend of a `Device` uses this separate type.
 
 ```kotlin dovy
-import tensor.{Tensor}
+import tensor.{Tensor, randn}
 import gpu.{Device}
+import gpu.tensor.{to}
 
-let gpu = Device.best()?
-let x = Tensor.randn([64, 784], on = gpu)
-let w = Tensor.randn([784, 10], on = gpu)
-let y = (x @ w).softmax(axis = 1)                // vendor matmul, then one fused kernel
+fun main(): Result<Unit> {
+    let dev = Device.best()?
+    let x: Tensor<f32> = randn([64, 784], seed = 1)
+    let w: Tensor<f32> = randn([784, 10], seed = 2)
+    let y = x.to(dev) @ w.to(dev)
+    print(y.toCpu().shape)
+    Ok(Unit)
+}
 ```
 
 - Chains of element-wise operations and reductions are fused into one loop or one GPU kernel, with no temporaries.

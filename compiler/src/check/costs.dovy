@@ -1,0 +1,2148 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the language makes a function do that its text does not show
+// (chapter 33.1), as costs.rs finds it: `@NoCopy`, which refuses the copy
+// of a buffer that the program did not write.
+//
+// It rests on one question: where is the buffer of a collection or a
+// string *held once*? The rule is the specification's, not an
+// optimizer's, so that every compiler gives the same answers:
+//
+// 1. `CostGraph`: each body becomes a graph of the few steps that matter,
+//    in the order they run: a place is assigned, something else comes to
+//    hold it, an operation changes it, it is passed as `inout`, returned.
+//    It is built once and names the functions called, not their answers.
+// 2. Three answers per function, each the least fixed point over the
+//    calls: which parameters it may keep, whether it returns a fresh
+//    buffer, which `inout` parameters it keeps held once.
+// 3. The state of every place at every step, forward over the graph.
+// 4. Whether a function may copy a buffer, and why.
+
+import syntax.{Kind}
+import types.{Type, TypeKind, TypeTable, Bind, STR, NEVER, ERROR}
+import hir.{Program, FuncKind, AdtKind, Collected, ON_FUNC, MEMBER_METHOD, SOURCE_LAZY_GETTER}
+
+// A local, or a field of a place that is a value.
+internal value CostPlace(internal local: Int, internal path: List<Int>)
+
+// Which buffers of a new value nothing else holds: none, all, all when
+// each of `funcs` returns a fresh buffer, field by field (`fields` and
+// `parts`), those that every one of `parts` leaves so, or those the local
+// `fields[0]` has held once: its block ended with it.
+internal const FRESH_NO: Int = 0
+internal const FRESH_ALL: Int = 1
+internal const FRESH_IF: Int = 2
+internal const FRESH_FIELDS: Int = 3
+internal const FRESH_BOTH: Int = 4
+internal const FRESH_MOVED: Int = 5
+
+internal class CostFresh(
+    internal kind: Int,
+    internal funcs: List<Int> = [],
+    internal fields: List<Int> = [],
+    internal parts: List<CostFresh> = [],
+)
+
+// What an expression gives: the places whose buffers it may hold, the
+// place it is, when it is one, and which of its buffers are new.
+internal value CostGiven(
+    internal carry: List<CostPlace>,
+    internal direct: CostPlace?,
+    internal fresh: CostFresh,
+)
+
+fun newGiven(fresh: Int): CostGiven = CostGiven([], null, CostFresh(fresh))
+
+// An `inout` argument: the place, when it is one, its parameter (counting
+// `self` first), how it is written, and whether another argument of the
+// call holds it too, or a loop goes over it.
+internal value CostLent(
+    internal place: CostPlace?,
+    internal param: Int,
+    internal ty: Type,
+    internal text: String,
+    internal held: Bool,
+)
+
+// Who holds a place: a local it was assigned to, a parameter that may keep
+// it (only when one of these functions does), or anything else, in words.
+internal const HOLD_LOCAL: Int = 0
+internal const HOLD_PARAM: Int = 1
+internal const HOLD_OTHER: Int = 2
+
+internal value CostHolder(
+    internal kind: Int,
+    internal id: Int,
+    internal funcs: List<Int> = [],
+    internal text: String = "",
+)
+
+// The steps, with what their fields hold.
+internal const STEP_NOTHING: Int = 0
+internal const STEP_READ: Int = 1
+internal const STEP_SET: Int = 2      // place, ty, fresh, text: where from
+internal const STEP_HOLD: Int = 3     // place, holder, sure: what is held is the place itself
+internal const STEP_SEAL: Int = 4     // local: a `var` a lambda captures
+internal const STEP_CHANGE: Int = 5   // place, ty, text, why, always, leaves, grows, looped
+internal const STEP_CALL: Int = 6     // targets, lent
+internal const STEP_UNKNOWN: Int = 7
+internal const STEP_RETURN: Int = 8   // place, ty, fresh; `gives` when it has a value
+
+internal class CostNode(internal var kind: Int, internal start: Int) {
+    internal var next: List<Int> = []
+    internal var place: CostPlace? = null
+    internal var ty: Type = ERROR
+    internal var fresh: CostFresh = CostFresh(FRESH_NO)
+    internal var text: String = ""
+    internal var why: String = ""
+    internal var local: Int = -1
+    internal var holder: CostHolder = CostHolder(HOLD_OTHER, -1)
+    internal var always: Bool = false
+    internal var leaves: Bool = false
+    internal var grows: Bool = false
+    internal var looped: Bool = false
+    internal var sure: Bool = false
+    internal var gives: Bool = false
+    internal var inLambda: Bool = false
+    internal var targets: List<Int> = []
+    internal var lent: List<CostLent> = []
+}
+
+// What a place is at one step: held once, shared since a local came to
+// hold it, possibly shared, or captured by a lambda, for good; with the
+// step that made it so. Not there: possibly shared since the function was
+// entered.
+internal const HELD_ONCE: Int = 0
+internal const HELD_SHARED: Int = 1099511627776
+internal const HELD_MAYBE: Int = 2199023255552
+internal const HELD_SEALED: Int = 3298534883328
+
+internal fun heldKind(s: Int): Int = s - s % HELD_SHARED
+
+internal fun heldStep(s: Int): Int = s % HELD_SHARED
+
+internal class CostStates(internal at: Map<Int, Int>)
+
+// A value given to a parameter: the local, or the parameter of this
+// function, the functions it is given to and which parameter of theirs.
+internal value CostGift(internal from: Int, internal to: List<Int>, internal param: Int)
+
+// One body, with the lambdas in it, as steps.
+internal class CostGraph {
+    internal var nodes: List<CostNode> = []
+    // Where the function starts, then each lambda.
+    internal var entries: List<Int> = []
+    // The locals another may take its buffer from: `(from, to)`.
+    internal var flows: List<(Int, Int)> = []
+    // The locals whose value is stored, returned or captured here, or
+    // given to a parameter.
+    internal var kept: List<Int> = []
+    internal var given: List<CostGift> = []
+    // The parameters called as functions, here or by a function they are
+    // given to; and the function values that are not known given to one.
+    internal var callsParam: List<Int> = []
+    internal var givesParam: List<CostGift> = []
+    internal var givesUnknown: List<CostGift> = []
+    // The places met, by number.
+    internal var places: List<CostPlace> = []
+    internal var numbers: Map<String, Int> = [:]
+
+    internal fun number(p: CostPlace): Int {
+        let key = "${p.local}${p.path}"
+        let known = numbers[key]
+        if known != null {
+            return known
+        }
+        places.add(p)
+        numbers[key] = places.count - 1
+        return places.count - 1
+    }
+}
+
+// Why a function may copy: the text and where, or the function called and
+// its entry.
+internal value CostWhy(
+    internal what: String,
+    internal file: Int,
+    internal start: Int,
+    internal via: Int = -1,
+    internal mode: Int = 0,
+)
+
+// The entry of a function: its `inout` parameters held once, or not known.
+internal const ENTRY_ONCE: Int = 0
+internal const ENTRY_UNKNOWN: Int = 1
+
+internal const NOT_A_PLACE: String =
+    "only a local, a parameter or a field of one is known to be held once"
+
+fun startsWithPath(a: List<Int>, b: List<Int>): Bool {
+    if b.count > a.count {
+        return false
+    }
+    var i = 0
+    while i < b.count {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// Whether one of the places holds the other.
+fun overlap(a: CostPlace, b: CostPlace): Bool =
+    a.local == b.local and (startsWithPath(a.path, b.path) or startsWithPath(b.path, a.path))
+
+fun under(p: CostPlace, leaves: List<List<Int>>): List<CostPlace> {
+    var out: List<CostPlace> = []
+    for l in leaves {
+        var path = p.path
+        path.addAll(l)
+        out.add(CostPlace(p.local, path))
+    }
+    return out
+}
+
+// The functions marked `@NoCopy`, and those that implement or replace a
+// member that is: they are held to it too.
+pub fun noCopyFuncs(cx: Collected): Set<Int> {
+    let program = cx.program
+    var out: Set<Int> = Set()
+    for u in program.annotations {
+        let def = program.annotationDefs[u.ann]
+        if u.on == ON_FUNC and def.builtin and def.name == "NoCopy" {
+            out.add(u.id)
+        }
+    }
+    if out.isEmpty {
+        return out
+    }
+    while true {
+        let before = out.count
+        for a in program.adts {
+            for imp in a.impls {
+                spread(program, imp.traitRef.id, imp.funcs, &out)
+            }
+        }
+        for b in program.builtinImpls {
+            spread(program, b.imp.traitRef.id, b.imp.funcs, &out)
+        }
+        for (f, of) in program.overrides {
+            if out.contains(of) {
+                out.add(f)
+            }
+        }
+        if out.count == before {
+            return out
+        }
+    }
+    return out
+}
+
+fun spread(program: Program, traitId: Int, funcs: List<Int>, out: inout Set<Int>) {
+    let members = program.traits[traitId].members
+    var i = 0
+    while i < members.count and i < funcs.count {
+        if out.contains(members[i].func) {
+            out.add(funcs[i])
+        }
+        i += 1
+    }
+}
+
+// `@NoCopy` proved, over the whole program.
+internal fun noCopyProof(ck: Checker): List<BodyError> {
+    let marked = noCopyFuncs(ck.cx)
+    var out: List<BodyError> = []
+    if marked.isEmpty {
+        return out
+    }
+    let pass = CostPass(ck, marked)
+    pass.unmarked(&out)
+    var roots: List<Int> = []
+    for f in marked {
+        if pass.bodyOf(f) != null {
+            roots.add(f)
+        }
+    }
+    roots = roots.sorted()
+    pass.run(roots)
+    for f in roots {
+        let e = pass.breach(f) ?? continue
+        out.add(e)
+    }
+    return out
+}
+
+internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
+    internal let cx: Collected = ck.cx
+    internal let program: Program = ck.program
+    internal let types: TypeTable = ck.program.types
+    internal let list: Int = ck.cx.preludeAdt("List")
+    internal let map: Int = ck.cx.preludeAdt("Map")
+    internal let set: Int = ck.cx.preludeAdt("Set")
+    internal var graphs: Map<Int, CostGraph> = [:]
+    // The functions with a graph, in order.
+    internal var order: List<Int> = []
+    // The methods that replace each one.
+    var replaced: Map<Int, List<Int>> = [:]
+    // `func * 256 + parameter`, for each of the answers.
+    var keeps: Set<Int> = Set()
+    var opens: Set<Int> = Set()
+    var fresh: Set<Int> = Set()
+    var keepsOnce: Set<Int> = Set()
+    // `func * 2 + entry`.
+    var copies: Map<Int, CostWhy> = [:]
+
+    internal fun nameStart(f: Int): Int {
+        let src = cx.source(f)
+        if src.node < 0 {
+            return 0
+        }
+        let n = src.tree.child(src.node, Kind.NAME)
+        return src.tree.starts[if n >= 0 then n else src.node]
+    }
+
+    // The `show()` of a type, generated or written, or -1.
+    internal fun showOf(adt: Int): Int {
+        let m = cx.member(adt, "show") ?? return -1
+        return if m.kind == MEMBER_METHOD and program.funcs[m.id].params.isEmpty and program.funcs[m.id].ret == STR then m.id else -1
+    }
+
+    // Whether a value of type `ty` has a buffer that a holder may share.
+    internal fun hasBuffer(p: CostPlace, ty: Type): Bool = not placesIn(p, ty).isEmpty
+
+    // Whether a call of `f` may run a method that replaces it.
+    internal fun isReplaced(f: Int): Bool = replaced[f] != null
+
+    // The functions of the prelude that park by themselves.
+    internal fun parksItself(f: Int): Bool {
+        let name = nameOf(f)
+        return (name == "sleep" or name == "__sleepFor" or name == "__clockSettle" or name == "readLine" or name == "__fs") and cx.isPrelude(cx.source(f).file)
+    }
+
+    internal fun nameOf(f: Int): String = program.funcs[f].name
+
+    // The line of a place in the file of `f`, from 1.
+    internal fun lineIn(f: Int, start: Int): Int {
+        let text = cx.source(f).tree.text
+        var out = 1
+        var i = 0
+        while i < start and i < text.byteCount {
+            if text.__byte(i) == 10 {
+                out += 1
+            }
+            i += 1
+        }
+        return out
+    }
+
+    // A member is marked only where a call through the trait knows it.
+    internal fun unmarked(out: inout List<BodyError>) {
+        for a in program.adts {
+            for imp in a.impls {
+                let members = program.traits[imp.traitRef.id].members
+                var i = 0
+                while i < members.count and i < imp.funcs.count {
+                    let f = imp.funcs[i]
+                    let of = members[i].func
+                    if cx.funcHas(f, "NoCopy") and not marked.contains(of) and f != of {
+                        notMarked(f, of, "implements", &out)
+                    }
+                    i += 1
+                }
+            }
+        }
+        for f in program.overrides.keys.sorted() {
+            let of = program.overrides[f] ?? continue
+            if cx.funcHas(f, "NoCopy") and not marked.contains(of) {
+                notMarked(f, of, "replaces", &out)
+            }
+        }
+    }
+
+    fun notMarked(f: Int, of: Int, how: String, out: inout List<BodyError>) {
+        let other = nameOf(of)
+        let e = BodyError(cx.source(f).file, nameStart(f), "`${nameOf(f)}` is `@NoCopy`, but `$other`, which it $how, is not", help = "mark `$other` too: a call through it must know that its `inout` arguments are held once")
+        for o in out {
+            if o.message == e.message and o.start == e.start {
+                return
+            }
+        }
+        out.add(e)
+    }
+
+    // The body of a function written in Dovy: not of an intrinsic, a C
+    // function or a member without one.
+    internal fun bodyOf(f: Int): Body? {
+        let b = ck.bodies[f] ?? return null
+        if b.root < 0 {
+            return null
+        }
+        let r = b.exprs[b.root]
+        return if r.kind == E_BUILTIN and r.a == BI_INTRINSIC then null else b
+    }
+
+    // How many parameters `self` is: one or none.
+    fun selfCount(f: Int): Int {
+        let b = ck.bodies[f] ?? return 0
+        return if b.params.count > 0 and b.locals[b.params[0]].isSelf then 1 else 0
+    }
+
+    internal fun lastName(f: Int): String {
+        let name = nameOf(f)
+        let parts = name.split(".")
+        return parts[parts.count - 1]
+    }
+
+    // The collection of the prelude that `f` is a method of, or -1.
+    fun collectionOf(f: Int): Int {
+        let def = program.funcs[f]
+        if (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) or not cx.isPrelude(cx.source(f).file) {
+            return -1
+        }
+        return if def.owner == list or def.owner == map or def.owner == set then def.owner else -1
+    }
+
+    // Whether `f` is the `copy()` of a list, a map or a set.
+    fun copiesAll(f: Int): Bool = collectionOf(f) >= 0 and nameOf(f).endsWith(".copy")
+
+    // What a built-in operation of a collection does to its buffer: whether
+    // it always writes, whether it leaves the buffer held once whatever it
+    // was, and whether it may need more room. Null for a function that is
+    // not one: a `mut fun` of `List`, `Map` or `Set`.
+    internal fun operation(f: Int): (Bool, Bool, Bool)? {
+        if program.funcs[f].kind != FuncKind.MutMethod {
+            return null
+        }
+        let adt = collectionOf(f)
+        if adt < 0 {
+            return null
+        }
+        let name = lastName(f)
+        if adt == list {
+            return match name {
+                "reserveExtra" | "add" | "include" | "insert"       -> (true, true, true)
+                "set" | "swap"                                      -> (true, true, false)
+                "addAll" | "reserve" | "__addCopies" | "__addUnset" -> (false, false, true)
+                else                                                -> (false, false, false)
+            }
+        }
+        // A map writes only the part of its storage that an entry needs.
+        if adt == map {
+            return match name {
+                "set" | "include" | "update" -> (true, false, true)
+                else                         -> (false, false, false)
+            }
+        }
+        return (false, false, name == "add" or name == "include")
+    }
+
+    // The answers for `roots` and every function they may call.
+    internal fun run(roots: List<Int>) {
+        for f in program.overrides.keys.sorted() {
+            let of = program.overrides[f] ?? continue
+            var l = replaced[of] ?? []
+            l.add(f)
+            replaced[of] = l
+        }
+        var queue = roots
+        while queue.count > 0 {
+            let f = queue.removeLast() ?? break
+            if graphs[f] != null {
+                continue
+            }
+            let body = bodyOf(f) ?? continue
+            let build = CostBuild(self, body)
+            build.run()
+            graphs[f] = build.graph
+            order.add(f)
+            queue.addAll(build.calls)
+        }
+        order = order.sorted()
+        solveKeeps()
+        solveFresh()
+        solveCopies()
+    }
+
+    // The functions a call may run.
+    internal fun targets(f: Int, receiver: Type?, direct: Bool): List<Int> {
+        var out: List<Int> = [f]
+        let def = program.funcs[f]
+        if def.kind == FuncKind.Member {
+            let adt = if receiver != null then types.adtOf(receiver) else -1
+            if adt >= 0 {
+                for imp in program.adts[adt].impls {
+                    if imp.traitRef.id == def.owner {
+                        if def.index < imp.funcs.count {
+                            out = [imp.funcs[def.index]]
+                        }
+                        break
+                    }
+                }
+            }
+            if out[0] == f and not direct {
+                for a in program.adts {
+                    for imp in a.impls {
+                        if imp.traitRef.id == def.owner and def.index < imp.funcs.count {
+                            out.add(imp.funcs[def.index])
+                        }
+                    }
+                }
+                for b in program.builtinImpls {
+                    if b.imp.traitRef.id == def.owner and def.index < b.imp.funcs.count {
+                        out.add(b.imp.funcs[def.index])
+                    }
+                }
+            }
+        }
+        // A member without a body is not what runs, when something is.
+        if out.count > 1 and bodyOf(f) == null {
+            _ = out.removeAt(0)
+        }
+        if not direct {
+            var i = 0
+            while i < out.count {
+                for g in replaced[out[i]] ?? [] {
+                    if not out.contains(g) {
+                        out.add(g)
+                    }
+                }
+                i += 1
+            }
+        }
+        return sortedOnce(out)
+    }
+
+    // The places inside a value of type `ty` that are a buffer: a list or
+    // a string, itself or in the fields of values. False when a type
+    // parameter hides what is there: one buffer stands for all then. With
+    // `entry`, only the lists that are always there: those a call of a
+    // `@NoCopy` function makes held once in an `inout` argument. A string
+    // has no operation for it but making another, and a list that may be
+    // null is left as it is.
+    fun leavesInto(ty: Type, entry: Bool, at: List<Int>, out: inout List<List<Int>>): Bool {
+        if ty == STR {
+            if not entry {
+                out.add(at)
+            }
+            return true
+        }
+        if ty.kind == TypeKind.Nullable {
+            let inner = types.inner(ty)
+            return if entry or inner == null then true else leavesInto(inner, entry, at, &out)
+        }
+        if ty.kind == TypeKind.Param {
+            out.add(at)
+            return false
+        }
+        let adt = types.adtOf(ty)
+        if adt < 0 {
+            return true
+        }
+        if adt == list {
+            out.add(at)
+            return true
+        }
+        let def = program.adts[adt]
+        if def.kind != AdtKind.Value or at.count > 8 {
+            return true
+        }
+        var known = true
+        var i = 0
+        while i < def.fields.count {
+            var deeper = at
+            deeper.add(i)
+            if not leavesInto(fieldType(ty, i), entry, deeper, &out) {
+                known = false
+            }
+            i += 1
+        }
+        return known
+    }
+
+    fun fieldType(ty: Type, i: Int): Type {
+        let def = program.adts[types.adtOf(ty)]
+        let args = types.argsOf(ty)
+        var binds: List<Bind> = []
+        var k = 0
+        while k < def.generics.count and k < args.count {
+            binds.add(Bind(def.generics[k], args[k]))
+            k += 1
+        }
+        return types.subst(def.fields[i].ty, binds)
+    }
+
+    // Null when a type parameter hides what is there.
+    internal fun leaves(ty: Type): List<List<Int>>? {
+        var out: List<List<Int>> = []
+        return if leavesInto(ty, false, [], &out) then out else null
+    }
+
+    fun placesIn(p: CostPlace, ty: Type): List<CostPlace> {
+        var out: List<List<Int>> = []
+        _ = leavesInto(ty, false, [], &out)
+        return under(p, out)
+    }
+
+    fun entry(p: CostPlace, ty: Type): List<CostPlace> {
+        var out: List<List<Int>> = []
+        _ = leavesInto(ty, true, [], &out)
+        return under(p, out)
+    }
+
+    fun isFresh(graph: CostGraph, s: Map<Int, Int>, x: CostFresh, leaf: List<Int>, from: Int): Bool {
+        if x.kind == FRESH_ALL {
+            return true
+        }
+        if x.kind == FRESH_IF {
+            for f in x.funcs {
+                if not fresh.contains(f) {
+                    return false
+                }
+            }
+            return true
+        }
+        if x.kind == FRESH_FIELDS {
+            if from >= leaf.count {
+                return false
+            }
+            var i = 0
+            while i < x.fields.count {
+                if x.fields[i] == leaf[from] and isFresh(graph, s, x.parts[i], leaf, from + 1) {
+                    return true
+                }
+                i += 1
+            }
+            return false
+        }
+        if x.kind == FRESH_BOTH {
+            for p in x.parts {
+                if not isFresh(graph, s, p, leaf, from) {
+                    return false
+                }
+            }
+            return true
+        }
+        return x.kind == FRESH_MOVED and lookup(graph, s, CostPlace(x.fields[0], leaf.drop(from))) == HELD_ONCE
+    }
+
+    // Whether one of `to` may keep its parameter `param`.
+    fun mayKeep(to: List<Int>, param: Int): Bool {
+        for g in to {
+            // What `copy()` returns is its own, whatever its body starts
+            // from.
+            if copiesAll(g) {
+                continue
+            }
+            if graphs[g] != null {
+                if keeps.contains(g * 256 + param) {
+                    return true
+                }
+                continue
+            }
+            if cx.isForeign(g) {
+                continue
+            }
+            // An intrinsic keeps what it stores as an element, whose type
+            // is a type parameter; it only reads the lists it is given. A
+            // member without a body is not what runs.
+            let b = ck.bodies[g]
+            if b != null and b.root >= 0 {
+                let own = selfCount(g)
+                let params = program.funcs[g].params
+                if param >= own and param - own < params.count and params[param - own].ty.kind == TypeKind.Param {
+                    return true
+                }
+            } else if to.count == 1 {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun solveKeeps() {
+        while true {
+            let before = keeps.count + opens.count
+            for f in order {
+                let g = graphs[f] ?? continue
+                let body = bodyOf(f) ?? continue
+                var i = 0
+                while i < body.params.count {
+                    if not keeps.contains(f * 256 + i) and keepsLocal(g, body.params[i]) {
+                        keeps.add(f * 256 + i)
+                    }
+                    i += 1
+                }
+                for p in g.callsParam {
+                    opens.add(f * 256 + p)
+                }
+                for x in g.givesParam {
+                    if x.to.any({ t -> opens.contains(t * 256 + x.param) }) {
+                        opens.add(f * 256 + x.from)
+                    }
+                }
+            }
+            if keeps.count + opens.count == before {
+                return
+            }
+        }
+    }
+
+    // Whether what the local `l` holds is kept.
+    fun keepsLocal(g: CostGraph, l: Int): Bool {
+        var from: Set<Int> = Set()
+        from.add(l)
+        while true {
+            let n = from.count
+            for (a, b) in g.flows {
+                if from.contains(a) {
+                    from.add(b)
+                }
+            }
+            if from.count == n {
+                break
+            }
+        }
+        for k in g.kept {
+            if from.contains(k) {
+                return true
+            }
+        }
+        for x in g.given {
+            if from.contains(x.from) and mayKeep(x.to, x.param) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether parameter `i` of `f`, `self` first, is the caller's storage.
+    fun isInout(f: Int, i: Int): Bool {
+        let def = program.funcs[f]
+        let own = selfCount(f)
+        if i < own {
+            if def.kind == FuncKind.MutMethod {
+                return program.adts[def.owner].kind != AdtKind.Class
+            }
+            if def.kind == FuncKind.Member {
+                let members = program.traits[def.owner].members
+                return def.index < members.count and members[def.index].mutates
+            }
+            return false
+        }
+        return i - own < def.params.count and def.params[i - own].isInout
+    }
+
+    // The states before every step of `f`, entered as `mode` says; null
+    // for a step that nothing reaches.
+    internal fun states(f: Int, mode: Int): List<CostStates?> {
+        let graph = graphs[f] ?? CostGraph()
+        let body = bodyOf(f) ?? Body()
+        var start: Map<Int, Int> = [:]
+        if mode == ENTRY_ONCE {
+            var i = 0
+            while i < body.params.count {
+                if isInout(f, i) {
+                    for q in entry(CostPlace(body.params[i], []), body.locals[body.params[i]].ty) {
+                        start[graph.number(q)] = HELD_ONCE
+                    }
+                }
+                i += 1
+            }
+        }
+        var at: List<CostStates?> = []
+        var queued: List<Bool> = []
+        for _ in graph.nodes {
+            at.add(null)
+            queued.add(false)
+        }
+        var queue: List<Int> = []
+        var k = 0
+        while k < graph.entries.count {
+            let e = graph.entries[k]
+            at[e] = CostStates(if k == 0 then start else [:])
+            queue.add(e)
+            queued[e] = true
+            k += 1
+        }
+        var head = 0
+        while head < queue.count {
+            let n = queue[head]
+            head += 1
+            queued[n] = false
+            let before = at[n] ?? continue
+            let s = step(graph, n, before.at)
+            for t in graph.nodes[n].next {
+                let old = at[t]
+                let merged = if old == null then s else joinStates(old.at, s)
+                if old == null or not sameStates(old.at, merged) {
+                    at[t] = CostStates(merged)
+                    if not queued[t] {
+                        queue.add(t)
+                        queued[t] = true
+                    }
+                }
+            }
+        }
+        return at
+    }
+
+    // The states after step `n`, given those before it.
+    fun step(graph: CostGraph, n: Int, before: Map<Int, Int>): Map<Int, Int> {
+        var s = before
+        let x = graph.nodes[n]
+        if x.kind == STEP_SET {
+            let p = x.place ?? return s
+            for q in placesIn(p, x.ty) {
+                if isSealed(graph, s, q) {
+                    continue
+                }
+                s[graph.number(q)] = if isFresh(graph, s, x.fresh, q.path, p.path.count) then HELD_ONCE else HELD_MAYBE + n
+            }
+        } else if x.kind == STEP_HOLD {
+            let p = x.place ?? return s
+            if x.holder.kind == HOLD_PARAM and not mayKeep(x.holder.funcs, x.holder.id) {
+                return s
+            }
+            let now = if x.holder.kind == HOLD_LOCAL and x.sure then HELD_SHARED + n else HELD_MAYBE + n
+            for k in s.keys {
+                if overlap(graph.places[k], p) and heldKind(s[k] ?? 0) != HELD_SEALED {
+                    s[k] = now
+                }
+            }
+            // A place the function was given, not known until now.
+            let k = graph.number(p)
+            if s[k] == null {
+                s[k] = now
+            }
+        } else if x.kind == STEP_SEAL {
+            for k in s.keys {
+                if graph.places[k].local == x.local {
+                    s[k] = HELD_SEALED + n
+                }
+            }
+            let k = graph.number(CostPlace(x.local, []))
+            if s[k] == null {
+                s[k] = HELD_SEALED + n
+            }
+        } else if x.kind == STEP_CHANGE {
+            let p = x.place ?? return s
+            for q in placesIn(p, x.ty) {
+                let k = graph.number(q)
+                if x.leaves {
+                    if not isSealed(graph, s, q) {
+                        s[k] = HELD_ONCE
+                    }
+                } else {
+                    // What was shared may now be its own, or not.
+                    let v = s[k]
+                    if v != null and heldKind(v) == HELD_SHARED {
+                        s[k] = HELD_MAYBE + n
+                    }
+                }
+            }
+        } else if x.kind == STEP_CALL {
+            for l in x.lent {
+                let p = l.place ?? continue
+                let keep = x.targets.all({ g -> keepsHeld(g, l.param) })
+                let made = x.targets.any({ g -> marked.contains(g) })
+                let ready = entry(p, l.ty)
+                for q in placesIn(p, l.ty) {
+                    if isSealed(graph, s, q) {
+                        continue
+                    }
+                    let k = graph.number(q)
+                    let v = s[k]
+                    let once = v != null and v == HELD_ONCE
+                    if once and keep and not l.held {
+                        continue
+                    }
+                    s[k] = if keep and made and ready.any({ r -> r.path == q.path }) then HELD_ONCE else HELD_MAYBE + n
+                }
+            }
+        }
+        return s
+    }
+
+    // Whether `f` leaves its `inout` parameter held once when it was: the
+    // operations of the collections all do.
+    fun keepsHeld(f: Int, param: Int): Bool =
+        keepsOnce.contains(f * 256 + param) or (param == 0 and operation(f) != null)
+
+    // The state of `q`, or that of the whole value when only it is known;
+    // -1 when neither is.
+    fun lookup(graph: CostGraph, s: Map<Int, Int>, q: CostPlace): Int {
+        let own = s[graph.number(q)]
+        if own != null {
+            return own
+        }
+        var n = 0
+        while n < q.path.count {
+            let v = s[graph.number(CostPlace(q.local, q.path.take(n)))]
+            if v != null {
+                return v
+            }
+            n += 1
+        }
+        return -1
+    }
+
+    fun isSealed(graph: CostGraph, s: Map<Int, Int>, q: CostPlace): Bool = lookup(graph, s, q) >= HELD_SEALED
+
+    // The worst state among the buffers of `p`; -1 when one is not known.
+    internal fun stateOf(graph: CostGraph, s: Map<Int, Int>, p: CostPlace, ty: Type): Int {
+        var worst = HELD_ONCE
+        for q in placesIn(p, ty) {
+            let v = lookup(graph, s, q)
+            if v < 0 {
+                return -1
+            }
+            worst = if v > worst then v else worst
+        }
+        return worst
+    }
+
+    fun once(graph: CostGraph, s: Map<Int, Int>, p: CostPlace?, ty: Type): Bool =
+        p != null and stateOf(graph, s, p, ty) == HELD_ONCE
+
+    fun allOnce(graph: CostGraph, s: Map<Int, Int>, places: List<CostPlace>): Bool {
+        for q in places {
+            if lookup(graph, s, q) != HELD_ONCE {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether an `inout` argument is as a `@NoCopy` function takes it.
+    internal fun ready(graph: CostGraph, s: Map<Int, Int>, l: CostLent): Bool {
+        if l.held {
+            return false
+        }
+        let p = l.place
+        // Not a place: nothing to copy when it has no buffer.
+        return if p != null then allOnce(graph, s, entry(p, l.ty)) else entry(CostPlace(0, []), l.ty).isEmpty
+    }
+
+    fun solveFresh() {
+        while true {
+            var changed = false
+            for f in order {
+                let body = bodyOf(f) ?? continue
+                var inouts: List<Int> = []
+                var i = 0
+                while i < body.params.count {
+                    if isInout(f, i) and not keepsOnce.contains(f * 256 + i) {
+                        inouts.add(i)
+                    }
+                    i += 1
+                }
+                let found = leaves(program.funcs[f].ret) ?? []
+                let ask = found.count > 0 and cx.source(f).kind != SOURCE_LAZY_GETTER and not fresh.contains(f)
+                if inouts.isEmpty and not ask {
+                    continue
+                }
+                let graph = graphs[f] ?? continue
+                let states = states(f, ENTRY_ONCE)
+                var isNew = ask
+                var held: List<Bool> = []
+                for _ in inouts {
+                    held.add(true)
+                }
+                var n = 0
+                while n < graph.nodes.count {
+                    let x = graph.nodes[n]
+                    let here = states[n]
+                    n += 1
+                    if x.kind != STEP_RETURN or x.inLambda or here == null {
+                        continue
+                    }
+                    let s = here.at
+                    var k = 0
+                    while k < inouts.count {
+                        let p = body.params[inouts[k]]
+                        if not allOnce(graph, s, entry(CostPlace(p, []), body.locals[p].ty)) {
+                            held[k] = false
+                        }
+                        k += 1
+                    }
+                    if not isNew or not x.gives {
+                        continue
+                    }
+                    let p = x.place
+                    if p != null and not body.locals[p.local].isInout and not (body.locals[p.local].isSelf and isInout(f, 0)) and once(graph, s, p, x.ty) {
+                        continue
+                    }
+                    for l in found {
+                        if not isFresh(graph, s, x.fresh, l, 0) {
+                            isNew = false
+                        }
+                    }
+                }
+                if isNew {
+                    fresh.add(f)
+                    changed = true
+                }
+                var k = 0
+                while k < inouts.count {
+                    if held[k] {
+                        keepsOnce.add(f * 256 + inouts[k])
+                        changed = true
+                    }
+                    k += 1
+                }
+            }
+            if not changed {
+                return
+            }
+        }
+    }
+
+    // What step `n` of `f` copies itself, or null; the functions it calls
+    // go to `to`, each with the entry it is given.
+    fun copyAt(f: Int, graph: CostGraph, n: Int, s: Map<Int, Int>, to: inout List<(Int, Int)>): String? {
+        let x = graph.nodes[n]
+        if x.kind == STEP_CHANGE {
+            if not x.looped and once(graph, s, x.place, x.ty) {
+                return null
+            }
+            return "may copy the buffer of ${x.text}: ${reason(f, graph, s, x.place, x.ty, x.looped, x.why)}"
+        }
+        if x.kind == STEP_UNKNOWN {
+            return "calls a function value, which may copy anything"
+        }
+        if x.kind != STEP_CALL {
+            return null
+        }
+        var bad: CostLent? = null
+        for l in x.lent {
+            if bad == null and not ready(graph, s, l) {
+                bad = l
+            }
+        }
+        var what: String? = null
+        for g in x.targets {
+            let l = bad
+            if l != null and operation(g) != null {
+                what = "may copy the buffer of ${l.text}: ${reason(f, graph, s, l.place, l.ty, l.held, NOT_A_PLACE)}"
+                continue
+            }
+            if l != null and marked.contains(g) {
+                what = "may copy the buffer of ${l.text} to call `${nameOf(g)}`: ${reason(f, graph, s, l.place, l.ty, l.held, NOT_A_PLACE)}"
+                continue
+            }
+            to.add((g, if l == null then ENTRY_ONCE else ENTRY_UNKNOWN))
+        }
+        return what
+    }
+
+    fun solveCopies() {
+        // Each function's own copies, and its calls with the entry each
+        // gives: read once, since the states are settled.
+        var from: List<Int> = []
+        var calls: List<List<(Int, Int)>> = []
+        for f in order {
+            if copiesAll(f) {
+                continue
+            }
+            let graph = graphs[f] ?? continue
+            let file = cx.source(f).file
+            for mode in [ENTRY_ONCE, ENTRY_UNKNOWN] {
+                let states = states(f, mode)
+                var to: List<(Int, Int)> = []
+                let key = f * 2 + mode
+                var n = 0
+                while n < graph.nodes.count {
+                    let here = states[n]
+                    let what = copyAt(f, graph, n, if here != null then here.at else [:], &to)
+                    if what != null and copies[key] == null {
+                        copies[key] = CostWhy(what, file, graph.nodes[n].start)
+                    }
+                    n += 1
+                }
+                for x in graph.givesUnknown {
+                    if copies[key] == null and x.to.any({ t -> opens.contains(t * 256 + x.param) }) {
+                        copies[key] = CostWhy("calls a function value, which may copy anything", file, nameStart(f))
+                    }
+                }
+                from.add(key)
+                calls.add(to)
+            }
+        }
+        while true {
+            var changed = false
+            var i = 0
+            while i < from.count {
+                if copies[from[i]] == null {
+                    for (g, m) in calls[i] {
+                        if copies[g * 2 + m] != null {
+                            copies[from[i]] = CostWhy("", -1, 0, g, m)
+                            changed = true
+                            break
+                        }
+                    }
+                }
+                i += 1
+            }
+            if not changed {
+                return
+            }
+        }
+    }
+
+    // The error of a marked function that may copy, or null.
+    internal fun breach(f: Int): BodyError? {
+        let file = cx.source(f).file
+        var path: List<Int> = [f]
+        var what = ""
+        // A function that calls what it is given does not know what runs.
+        let params = (bodyOf(f) ?? Body()).params.count
+        var isOpen = false
+        var i = 0
+        while i < params {
+            isOpen = isOpen or opens.contains(f * 256 + i)
+            i += 1
+        }
+        if isOpen and copies[f * 2] == null {
+            what = "calls a function value, which may copy anything"
+        } else {
+            var at = f * 2
+            while true {
+                let why = copies[at] ?? return null
+                if why.via >= 0 {
+                    at = why.via * 2 + why.mode
+                    path.add(why.via)
+                    continue
+                }
+                let place = if why.file == file then " (line ${lineIn(path[path.count - 1], why.start)})" else ""
+                // The place comes before the reason.
+                let parts = why.what.split(": ")
+                what = "${parts[0]}$place${why.what.drop(parts[0].charCount())}"
+                break
+            }
+        }
+        let who = if path.count == 1 then "it " else "`${nameOf(path[path.count - 1])}` "
+        var through = ""
+        if path.count > 2 {
+            through = " (${path.map({ g -> nameOf(g) }).join(" → ")})"
+        }
+        return BodyError(file, nameStart(f), "`${nameOf(f)}` is `@NoCopy`, but $who$what$through", help = "write the copy where it is meant, `xs.copy()`, or remove `@NoCopy`")
+    }
+
+    // Why a place is not known to be held once, in words.
+    internal fun reason(f: Int, graph: CostGraph, s: Map<Int, Int>, place: CostPlace?, ty: Type, looped: Bool, otherwise: String): String {
+        let p = place ?? return otherwise
+        if looped {
+            return "a `for` goes over it"
+        }
+        let body = bodyOf(f) ?? Body()
+        let state = stateOf(graph, s, p, ty)
+        if state <= HELD_ONCE {
+            return if body.params.contains(p.local) or body.locals[p.local].isSelf then "the caller may hold it" else "it is not known to be held once"
+        }
+        let x = graph.nodes[heldStep(state)]
+        if x.kind == STEP_HOLD {
+            if x.holder.kind == HOLD_LOCAL {
+                let holds = if heldKind(state) == HELD_SHARED then "holds" else "may hold"
+                return "`${body.locals[x.holder.id].name}` $holds it (line ${lineIn(f, x.start)})"
+            }
+            if x.holder.kind == HOLD_PARAM {
+                for g in x.holder.funcs {
+                    if mayKeep([g], x.holder.id) {
+                        return "it is passed to `${nameOf(g)}`, which may keep it"
+                    }
+                }
+                return "it is passed to `${nameOf(x.holder.funcs[0])}`, which may keep it"
+            }
+            return x.holder.text
+        }
+        if x.kind == STEP_SEAL {
+            return "a lambda captures it"
+        }
+        if x.kind == STEP_SET {
+            return x.text
+        }
+        if x.kind == STEP_CALL {
+            return "`${nameOf(x.targets[0])}` may leave it shared"
+        }
+        if x.kind == STEP_CHANGE {
+            return "an earlier change may have left it shared"
+        }
+        return "it is not known to be held once"
+    }
+}
+
+fun sameStates(a: Map<Int, Int>, b: Map<Int, Int>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    for (k, v) in a {
+        let w = b[k] ?? return false
+        if v != w {
+            return false
+        }
+    }
+    return true
+}
+
+// The states where two paths meet.
+fun joinStates(a: Map<Int, Int>, b: Map<Int, Int>): Map<Int, Int> {
+    var out: Map<Int, Int> = [:]
+    for (k, x) in a {
+        let y = b[k]
+        if x >= HELD_SEALED {
+            out[k] = x
+            continue
+        }
+        // Not known on the other path: not known here.
+        if y == null {
+            continue
+        }
+        if y >= HELD_SEALED or x == y {
+            out[k] = y
+        } else if x == HELD_ONCE {
+            out[k] = HELD_MAYBE + heldStep(y)
+        } else if y == HELD_ONCE {
+            out[k] = HELD_MAYBE + heldStep(x)
+        } else {
+            out[k] = HELD_MAYBE + (if heldStep(x) < heldStep(y) then heldStep(x) else heldStep(y))
+        }
+    }
+    for (k, y) in b {
+        if y >= HELD_SEALED and a[k] == null {
+            out[k] = y
+        }
+    }
+    return out
+}
+
+fun sortedOnce(all: List<Int>): List<Int> {
+    var out: List<Int> = []
+    for x in all.sorted() {
+        if out.count == 0 or out[out.count - 1] != x {
+            out.add(x)
+        }
+    }
+    return out
+}
+
+// An open loop: its head, and the steps its `break`s leave from.
+internal class CostLoop(internal head: Int) {
+    internal var out: List<Int> = []
+}
+
+// What calling a function value runs: a lambda written here, or null; a
+// parameter of the function, by number; or anything.
+internal const RUNS_LAMBDA: Int = -1
+internal const RUNS_ANYTHING: Int = -2
+
+// Builds the graph of one function.
+internal class CostBuild(internal c: CostPass, internal body: Body) {
+    internal let program: Program = c.program
+    internal let graph: CostGraph = CostGraph()
+    // The steps the next one follows.
+    var from: List<Int> = []
+    var loops: List<CostLoop> = []
+    var inLambda: Bool = false
+    // The places the open `for` loops go over.
+    var over: List<CostPlace> = []
+    // The `let`s that are a lambda.
+    var lambdas: Set<Int> = Set()
+    // The locals whose block ended with their value: it is moved.
+    var moved: Set<Int> = Set()
+    internal var calls: List<Int> = []
+
+    internal fun run() {
+        enter(body.root)
+        leave(body.root, expr(body.root))
+    }
+
+    // Starts a function or a lambda.
+    fun enter(e: Int) {
+        from = []
+        graph.entries.add(push(STEP_NOTHING, body.exprs[e].start))
+    }
+
+    fun push(kind: Int, start: Int): Int {
+        let n = graph.nodes.count
+        let x = CostNode(kind, start)
+        x.inLambda = inLambda
+        graph.nodes.add(x)
+        for p in from {
+            graph.nodes[p].next.add(n)
+        }
+        from = [n]
+        return n
+    }
+
+    fun added(kind: Int, start: Int): CostNode {
+        let n = push(kind, start)
+        return graph.nodes[n]
+    }
+
+    // The value `v` of `e` leaves the function or the lambda.
+    fun leave(e: Int, v: CostGiven) {
+        if from.isEmpty {
+            return
+        }
+        if not inLambda {
+            for p in v.carry {
+                graph.kept.add(p.local)
+            }
+        }
+        let p = v.direct
+        let x = added(STEP_RETURN, body.exprs[e].start)
+        x.place = if p != null and looped(p) then null else p
+        x.fresh = v.fresh
+        x.ty = body.exprs[e].ty
+        x.gives = true
+        from = []
+    }
+
+    fun looped(p: CostPlace): Bool = over.any({ q -> overlap(q, p) })
+
+    // The value `v` comes to be held by `holder`.
+    fun hold(v: CostGiven, holder: CostHolder, start: Int) {
+        // A `var` that holds it may take another value later.
+        let sure = v.direct != null and not (holder.kind == HOLD_LOCAL and body.locals[holder.id].mutable)
+        for p in v.carry {
+            if holder.kind == HOLD_LOCAL {
+                graph.flows.add((p.local, holder.id))
+            } else if holder.kind == HOLD_PARAM {
+                graph.given.add(CostGift(p.local, holder.funcs, holder.id))
+            } else {
+                graph.kept.add(p.local)
+            }
+            if moved.contains(p.local) {
+                continue
+            }
+            let x = added(STEP_HOLD, start)
+            x.place = p
+            x.holder = holder
+            x.sure = sure
+        }
+    }
+
+    fun other(text: String): CostHolder = CostHolder(HOLD_OTHER, -1, [], text)
+
+    // The place `e` names, when it is one.
+    fun place(e: Int): CostPlace? {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return CostPlace(x.a, [])
+        }
+        if x.kind == E_NON_NULL {
+            return place(x.a)
+        }
+        if x.kind == E_FIELD {
+            let adt = c.types.adtOf(body.exprs[x.a].ty)
+            if adt < 0 or program.adts[adt].kind != AdtKind.Value {
+                return null
+            }
+            let base = place(x.a) ?? return null
+            var path = base.path
+            path.add(x.b)
+            return CostPlace(base.local, path)
+        }
+        return null
+    }
+
+    // `xs[i]` on a list, whose place an operation on the element writes.
+    fun isElement(x: Expr): Bool {
+        if x.kind != E_CALL or x.b < 0 {
+            return false
+        }
+        let def = program.funcs[x.a]
+        return (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner == c.list and def.name.endsWith(".get")
+    }
+
+    // How a place is written, quoted.
+    fun text(e: Int): String {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return "`${body.locals[x.a].name}`"
+        }
+        if x.kind == E_FIELD {
+            let adt = c.types.adtOf(body.exprs[x.a].ty)
+            let name = if adt >= 0 and x.b < program.adts[adt].fields.count then program.adts[adt].fields[x.b].name else "?"
+            let base = text(x.a)
+            return if base.startsWith("`") and base.endsWith("`") then "${base.take(base.charCount() - 1)}.$name`" else "`$name`"
+        }
+        if x.kind == E_NON_NULL {
+            return text(x.a)
+        }
+        return if isElement(x) then "an element of ${text(x.b)}" else "a value"
+    }
+
+    // Why `e`, which is not a place, is never known to be held once.
+    fun unplaced(e: Int): String {
+        let x = body.exprs[e]
+        if x.kind == E_FIELD and place(e) == null {
+            return "a field of an object is never known to be held once"
+        }
+        if x.kind == E_NON_NULL {
+            return unplaced(x.a)
+        }
+        return if isElement(x) then "an element of a collection is never known to be held once" else NOT_A_PLACE
+    }
+
+    // Evaluates what comes before the place `e` is written, and marks the
+    // collections it is an element of as changed.
+    fun reach(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            added(STEP_READ, x.start).local = x.a
+        } else if x.kind == E_FIELD or x.kind == E_NON_NULL {
+            reach(x.a)
+        } else if isElement(x) {
+            reach(x.b)
+            for a in x.items {
+                _ = expr(a)
+            }
+            change(x.b, e, (true, true, false))
+        } else {
+            _ = expr(e)
+        }
+    }
+
+    fun change(on: Int, at: Int, how: (Bool, Bool, Bool)) {
+        var p = place(on)
+        var why = unplaced(on)
+        let q = p
+        // Text is added in place to a variable of the function only (27.4).
+        if body.exprs[on].ty == STR and q != null and (not q.path.isEmpty or body.locals[q.local].isInout or body.locals[q.local].isSelf) {
+            p = null
+            why = "text is added in place only to a `var` of the function itself"
+        }
+        let shown = text(on)
+        let x = added(STEP_CHANGE, body.exprs[at].start)
+        let r = p
+        x.looped = r != null and looped(r)
+        x.place = p
+        x.text = shown
+        x.why = why
+        x.ty = body.exprs[on].ty
+        x.always = how.0
+        x.leaves = how.1
+        x.grows = how.2
+    }
+
+    fun expr(e: Int): CostGiven {
+        let v = given(e, body.exprs[e])
+        if body.exprs[e].ty == NEVER {
+            from = []
+        }
+        return v
+    }
+
+    fun none(): CostGiven = newGiven(FRESH_NO)
+
+    fun given(e: Int, x: Expr): CostGiven {
+        let k = x.kind
+        let start = x.start
+        if k == E_LIT {
+            return newGiven(if x.lit.kind == L_STR or x.lit.kind == L_NULL then FRESH_ALL else FRESH_NO)
+        }
+        if k == E_SIZE_PARAM or k == E_CCALLBACK or k == E_ERROR {
+            return none()
+        }
+        if k == E_LOCAL {
+            added(STEP_READ, start).local = x.a
+            return givenPlace(e)
+        }
+        if k == E_FIELD {
+            let v = expr(x.a)
+            return if v.direct != null and place(e) != null then givenPlace(e) else none()
+        }
+        if k == E_NON_NULL or k == E_LIFT {
+            return expr(x.a)
+        }
+        if k == E_UPCAST or k == E_DOWNCAST or k == E_CAST or k == E_TO_DYN {
+            return CostGiven(expr(x.a).carry, null, CostFresh(FRESH_NO))
+        }
+        if k == E_TRY {
+            let v = expr(x.a)
+            // The other way out returns null or an error, which holds no
+            // buffer of the function's.
+            let n = push(STEP_NOTHING, start)
+            _ = push(STEP_RETURN, start)
+            from = [n]
+            return CostGiven(v.carry, null, CostFresh(FRESH_NO))
+        }
+        if k == E_LAMBDA {
+            lambda(x.a, x.places, start)
+            return none()
+        }
+        if k == E_ASYNC or k == E_AWAIT or k == E_TYPE_TEST or k == E_IS_NULL or k == E_UNARY {
+            _ = expr(x.a)
+            return none()
+        }
+        if k == E_MATCHES {
+            let v = expr(x.a)
+            bind(x.b, v, start)
+            return none()
+        }
+        if k == E_BINARY {
+            _ = expr(x.a)
+            _ = expr(x.b)
+            return newGiven(if x.c == B_ADD then FRESH_ALL else FRESH_NO)
+        }
+        if k == E_INTERP {
+            var one = none()
+            for p in x.items {
+                if p >= 0 {
+                    one = expr(p)
+                    shown(body.exprs[p].ty, start)
+                }
+            }
+            // `"$s"` may be `s` itself, or what `show()` gave.
+            if x.items.count == 1 and x.items[0] >= 0 {
+                let ty = body.exprs[x.items[0]].ty
+                if ty == STR {
+                    return CostGiven(one.carry, null, CostFresh(FRESH_NO))
+                }
+                if holds(ty) or c.types.adtOf(ty) >= 0 {
+                    return none()
+                }
+            }
+            return newGiven(FRESH_ALL)
+        }
+        if k == E_LIST_LIT {
+            for i in x.items {
+                hold(expr(i), other("a list literal holds it"), start)
+            }
+            return newGiven(FRESH_ALL)
+        }
+        if k == E_CALL_C {
+            _ = expr(x.a)
+            for a in x.items {
+                _ = expr(a)
+            }
+            return none()
+        }
+        if k == E_CALL_VALUE {
+            _ = expr(x.a)
+            for a in x.items {
+                hold(expr(a), other("it is given to a function value, which may keep it"), start)
+            }
+            let runs = known(x.a)
+            if runs >= 0 {
+                if not graph.callsParam.contains(runs) {
+                    graph.callsParam.add(runs)
+                }
+            } else if runs == RUNS_ANYTHING {
+                _ = push(STEP_UNKNOWN, start)
+            }
+            return none()
+        }
+        if k == E_BUILTIN {
+            var vs: List<CostGiven> = []
+            for a in x.items {
+                vs.add(expr(a))
+            }
+            if x.a == BI_PRINT {
+                for a in x.items {
+                    shown(body.exprs[a].ty, start)
+                }
+            } else if x.a == BI_INTRINSIC or x.a == BI_WAIT_UNTIL {
+                for v in vs {
+                    hold(v, other("it is given to the compiler's own code"), start)
+                }
+            }
+            return none()
+        }
+        if k == E_NEW {
+            var fields: List<(Int, CostGiven)> = []
+            for f in x.items {
+                fields.add((fields.count, expr(f)))
+            }
+            return built(x.a, fields, start)
+        }
+        if k == E_VARIANT {
+            var carry: List<CostPlace> = []
+            for f in x.items {
+                carry.addAll(expr(f).carry)
+            }
+            return CostGiven(carry, null, CostFresh(FRESH_NO))
+        }
+        if k == E_CALL {
+            return call(e, x)
+        }
+        return flow(x, start)
+    }
+
+    // The expressions that choose what runs next.
+    fun flow(x: Expr, start: Int): CostGiven {
+        let k = x.kind
+        if k == E_MATCH {
+            let v = if x.a >= 0 then expr(x.a) else none()
+            var open = from
+            var ends: List<Int> = []
+            var out: List<CostGiven> = []
+            for a in x.arms {
+                from = open
+                if a.pat >= 0 {
+                    bind(a.pat, v, start)
+                }
+                if a.guard >= 0 {
+                    _ = expr(a.guard)
+                    // The next arm is tried after the guard too.
+                    open.addAll(from)
+                    open = sortedOnce(open)
+                }
+                let r = expr(a.body)
+                if not from.isEmpty {
+                    out.add(r)
+                }
+                ends.addAll(from)
+            }
+            from = ends
+            return merged(out)
+        }
+        if k == E_ELVIS {
+            let v = expr(x.a)
+            let split = push(STEP_NOTHING, start)
+            let d = expr(x.b)
+            let alive = not from.isEmpty
+            from.add(split)
+            return merged(if alive then [v, d] else [v])
+        }
+        if k == E_SAFE_ACCESS {
+            let v = expr(x.a)
+            let split = push(STEP_NOTHING, start)
+            assign(x.b, v, start)
+            let r = expr(x.c)
+            from.add(split)
+            return CostGiven(r.carry, null, r.fresh)
+        }
+        if k == E_LOGIC {
+            _ = expr(x.a)
+            let split = push(STEP_NOTHING, start)
+            _ = expr(x.b)
+            from.add(split)
+            return none()
+        }
+        if k == E_BLOCK {
+            for s in x.stmts {
+                stmt(s)
+            }
+            if x.a < 0 {
+                return none()
+            }
+            let v = expr(x.a)
+            // `[:]` is one: a variable filled, then given.
+            let t = body.exprs[x.a]
+            if t.kind == E_LOCAL and x.stmts.any({ s -> s.kind == S_LET and s.a == t.a }) {
+                moved.add(t.a)
+                return CostGiven(v.carry, v.direct, CostFresh(FRESH_MOVED, [], [t.a]))
+            }
+            return v
+        }
+        if k == E_IF {
+            _ = expr(x.a)
+            let split = push(STEP_NOTHING, start)
+            let a = expr(x.b)
+            var out: List<CostGiven> = []
+            if not from.isEmpty {
+                out.add(a)
+            }
+            var ends = from
+            from = [split]
+            if x.c >= 0 {
+                let b = expr(x.c)
+                if not from.isEmpty {
+                    out.add(b)
+                }
+            }
+            ends.addAll(from)
+            from = ends
+            return merged(out)
+        }
+        if k == E_WHILE {
+            let head = push(STEP_NOTHING, start)
+            loops.add(CostLoop(head))
+            _ = expr(x.a)
+            let cond = body.exprs[x.a]
+            let forever = cond.kind == E_LIT and cond.lit.kind == L_BOOL and cond.lit.int != 0
+            let out = if forever then [] else from
+            _ = expr(x.b)
+            close(head, out)
+            return none()
+        }
+        if k == E_FOR_EACH {
+            let v = expr(x.a)
+            let head = push(STEP_NOTHING, start)
+            loops.add(CostLoop(head))
+            let before = over
+            over.addAll(v.carry)
+            let ty = body.locals[x.c].ty
+            if holds(ty) {
+                set(CostPlace(x.c, []), ty, CostFresh(FRESH_NO), "the collection it is an element of holds it", start)
+            }
+            _ = expr(x.b)
+            over = before
+            close(head, [head])
+            return none()
+        }
+        if k == E_FOR_RANGE {
+            _ = expr(x.a)
+            _ = expr(x.b)
+            let head = push(STEP_NOTHING, start)
+            loops.add(CostLoop(head))
+            _ = expr(x.d)
+            close(head, [head])
+            return none()
+        }
+        if k == E_RETURN {
+            if x.a >= 0 {
+                leave(x.a, expr(x.a))
+            } else {
+                _ = push(STEP_RETURN, start)
+            }
+            from = []
+            return none()
+        }
+        if k == E_BREAK or k == E_CONTINUE {
+            let at = loops.count - 1 - (if x.a > 0 then x.a else 0)
+            if at >= 0 {
+                if k == E_BREAK {
+                    loops[at].out.addAll(from)
+                } else {
+                    for p in from {
+                        graph.nodes[p].next.add(loops[at].head)
+                    }
+                }
+            }
+            from = []
+        }
+        return none()
+    }
+
+    // Ends a loop: its body goes back to `head`, and what follows comes
+    // after `out` and its `break`s.
+    fun close(head: Int, out: List<Int>) {
+        for p in from {
+            graph.nodes[p].next.add(head)
+        }
+        from = out
+        let l = loops.removeLast() ?? return
+        from.addAll(l.out)
+    }
+
+    fun givenPlace(e: Int): CostGiven {
+        let p = place(e)
+        let has = holds(body.exprs[e].ty)
+        return CostGiven(if p != null and has then [p] else [], p, CostFresh(FRESH_NO))
+    }
+
+    // Whether a value of type `ty` may have a buffer known to be held once.
+    fun holds(ty: Type): Bool {
+        let l = c.leaves(ty) ?? return true
+        return l.count > 0
+    }
+
+    // `print(x)` and `"$x"` call the `show()` of the type, and it those of
+    // what the value holds. What a type parameter or a trait type stands
+    // for is not known here: any of them.
+    fun shown(ty: Type, start: Int) {
+        var seen: List<Type> = []
+        var to: List<Int> = []
+        shows(ty, &seen, &to)
+        if to.count > 0 {
+            to = sortedOnce(to)
+            calls.addAll(to)
+            added(STEP_CALL, start).targets = to
+        }
+    }
+
+    fun shows(ty: Type, seen: inout List<Type>, out: inout List<Int>) {
+        if seen.contains(ty) {
+            return
+        }
+        seen.add(ty)
+        let inner = c.types.inner(ty)
+        if inner != null {
+            shows(inner, &seen, &out)
+            return
+        }
+        if ty.kind == TypeKind.Param or ty.kind == TypeKind.Dyn {
+            var i = 0
+            while i < program.adts.count {
+                let f = c.showOf(i)
+                if f >= 0 {
+                    out.add(f)
+                }
+                i += 1
+            }
+            return
+        }
+        let adt = c.types.adtOf(ty)
+        if adt < 0 {
+            return
+        }
+        // A collection shows its elements, which its own code knows only as
+        // a type parameter.
+        for t in c.types.argsOf(ty) {
+            shows(t, &seen, &out)
+        }
+        if c.cx.adtPkg(adt) == c.cx.preludePkg() {
+            return
+        }
+        let f = c.showOf(adt)
+        if f >= 0 {
+            out.addAll(c.targets(f, ty, false))
+        }
+    }
+
+    // A lambda is made: what it captures is held from here on, and its
+    // body is steps of its own, which may run at any time.
+    fun lambda(inside: Int, captures: List<Int>, start: Int) {
+        for l in captures {
+            let d = body.locals[l]
+            graph.kept.add(l)
+            if d.mutable or d.isInout or d.isSelf {
+                added(STEP_SEAL, start).local = l
+            } else if holds(d.ty) {
+                let x = added(STEP_HOLD, start)
+                x.place = CostPlace(l, [])
+                x.holder = other("a lambda captures it")
+                x.sure = true
+            }
+        }
+        let oldFrom = from
+        let oldLoops = loops
+        let oldOver = over
+        let outer = inLambda
+        loops = []
+        over = []
+        inLambda = true
+        enter(inside)
+        // What it shares with the code around it is not known in it.
+        for l in captures {
+            added(STEP_SEAL, start).local = l
+        }
+        leave(inside, expr(inside))
+        inLambda = outer
+        over = oldOver
+        loops = oldLoops
+        from = oldFrom
+    }
+
+    // The names of a pattern take parts of the value `v`.
+    fun bind(pat: Int, v: CostGiven, start: Int) {
+        let p = body.pats[pat]
+        let part = CostGiven(v.carry, null, CostFresh(FRESH_NO))
+        if p.kind == P_BIND {
+            assign(p.a, part, start)
+        } else if p.kind == P_TYPE {
+            if p.a >= 0 {
+                assign(p.a, part, start)
+            }
+        } else if p.kind == P_LIST {
+            for q in p.items {
+                bind(q, v, start)
+            }
+            for q in p.more {
+                bind(q, v, start)
+            }
+            if p.a >= 0 {
+                assign(p.a, part, start)
+            }
+        } else if p.kind == P_VARIANT or p.kind == P_FIELDS or p.kind == P_OR {
+            for q in p.items {
+                bind(q, v, start)
+            }
+        } else if p.kind == P_SOME {
+            bind(p.a, v, start)
+        }
+    }
+
+    fun set(p: CostPlace, ty: Type, fresh: CostFresh, source: String, start: Int) {
+        let x = added(STEP_SET, start)
+        x.place = p
+        x.ty = ty
+        x.fresh = fresh
+        x.text = source
+    }
+
+    // `let l = v`.
+    fun assign(l: Int, v: CostGiven, start: Int) {
+        hold(v, CostHolder(HOLD_LOCAL, l), start)
+        let ty = body.locals[l].ty
+        if holds(ty) {
+            set(CostPlace(l, []), ty, v.fresh, source(v), start)
+        }
+    }
+
+    // Where a value that is not fresh came from, in words.
+    fun source(v: CostGiven): String {
+        for p in v.carry {
+            if not moved.contains(p.local) {
+                return "it was taken from `${body.locals[p.local].name}`"
+            }
+        }
+        return if v.fresh.kind == FRESH_IF then "`${program.funcs[v.fresh.funcs[0]].name}` returned it, and may hold it" else "where it came from may hold it"
+    }
+
+    fun stmt(s: Stmt) {
+        if s.kind == S_LET {
+            if s.b < 0 {
+                return
+            }
+            if body.exprs[s.b].kind == E_LAMBDA and not body.locals[s.a].mutable {
+                lambdas.add(s.a)
+            }
+            let v = expr(s.b)
+            if from.isEmpty {
+                return
+            }
+            assign(s.a, v, body.exprs[s.b].start)
+        } else if s.kind == S_EXPR {
+            _ = expr(s.a)
+        } else if s.kind == S_USE {
+            let v = expr(s.b)
+            assign(s.a, v, body.exprs[s.b].start)
+            _ = expr(s.c)
+        } else if s.kind == S_ASSIGN {
+            let v = expr(s.b)
+            storeTo(s.a, v, body.exprs[s.a].start)
+        } else {
+            reach(s.a)
+            _ = expr(s.b)
+            if body.exprs[s.a].ty == STR {
+                change(s.a, s.a, (true, true, true))
+            }
+        }
+    }
+
+    fun storeTo(target: Int, v: CostGiven, start: Int) {
+        let ty = body.exprs[target].ty
+        let p = place(target)
+        if p == null {
+            reach(target)
+            hold(v, other("it is stored in ${text(target)}"), start)
+            return
+        }
+        // The caller sees what an `inout` parameter is given.
+        let l = body.locals[p.local]
+        hold(v, if l.isInout or l.isSelf then other("it is stored in ${text(target)}") else CostHolder(HOLD_LOCAL, p.local), start)
+        if holds(ty) {
+            set(p, ty, v.fresh, source(v), start)
+        }
+    }
+
+    // A new `adt` with these fields: a value holds what they hold, an
+    // object keeps it.
+    fun built(adt: Int, fields: List<(Int, CostGiven)>, start: Int): CostGiven {
+        let def = program.adts[adt]
+        if def.kind != AdtKind.Value {
+            for (_, v) in fields {
+                hold(v, other("a `${def.name}` holds it"), start)
+            }
+            return none()
+        }
+        var carry: List<CostPlace> = []
+        var at: List<Int> = []
+        var parts: List<CostFresh> = []
+        for (i, v) in fields {
+            carry.addAll(v.carry)
+            at.add(i)
+            parts.add(v.fresh)
+        }
+        return CostGiven(carry, null, CostFresh(FRESH_FIELDS, [], at, parts))
+    }
+
+    fun known(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind == E_LAMBDA or x.kind == E_LIT {
+            return RUNS_LAMBDA
+        }
+        if x.kind == E_LIFT {
+            return known(x.a)
+        }
+        if x.kind == E_LOCAL {
+            if lambdas.contains(x.a) {
+                return RUNS_LAMBDA
+            }
+            return body.params.indexOf(x.a) ?? RUNS_ANYTHING
+        }
+        return RUNS_ANYTHING
+    }
+
+    // Which parameter fills each field, for a constructor that only stores
+    // its arguments in a value: none when it does more.
+    fun header(f: Int): List<Int>? {
+        let def = program.funcs[f]
+        if def.kind != FuncKind.Ctor or def.owner < 0 or program.adts[def.owner].kind != AdtKind.Value {
+            return null
+        }
+        let b = c.bodyOf(f) ?? return null
+        var root = b.root
+        while b.exprs[root].kind == E_BLOCK and b.exprs[root].a >= 0 {
+            if b.exprs[root].stmts.count > 0 {
+                return null
+            }
+            root = b.exprs[root].a
+        }
+        if b.exprs[root].kind != E_NEW {
+            return null
+        }
+        var out: List<Int> = []
+        for i in b.exprs[root].items {
+            if b.exprs[i].kind != E_LOCAL {
+                return null
+            }
+            out.add(b.params.indexOf(b.exprs[i].a) ?? return null)
+        }
+        return out
+    }
+
+    // A call of the default value `d`.
+    fun fallback(d: Int, start: Int) {
+        calls.add(d)
+        added(STEP_CALL, start).targets = [d]
+    }
+
+    fun call(e: Int, x: Expr): CostGiven {
+        let start = x.start
+        let def = program.funcs[x.a]
+        // A plain constructor of a value: its fields are its arguments.
+        let plain = header(x.a)
+        if plain != null {
+            var fields: List<(Int, CostGiven)> = []
+            var i = 0
+            while i < x.items.count {
+                let v = expr(x.items[i])
+                fill(plain, x.places[i], v, &fields)
+                i += 1
+            }
+            for d in x.more {
+                let f = def.params[d].fallback
+                if f >= 0 {
+                    fallback(f, start)
+                    fill(plain, d, CostGiven([], null, CostFresh(FRESH_IF, [f])), &fields)
+                }
+            }
+            return built(def.owner, fields, start)
+        }
+        let receiver: Type? = if x.b >= 0 then body.exprs[x.b].ty else null
+        let targets = c.targets(x.a, receiver, body.direct.contains(e))
+        calls.addAll(targets)
+        let own = if x.b >= 0 then 1 else 0
+        let op = c.operation(x.a)
+        var mutates = false
+        if receiver != null {
+            let adt = c.types.adtOf(receiver)
+            if adt < 0 or program.adts[adt].kind != AdtKind.Class {
+                mutates = def.kind == FuncKind.MutMethod or (def.kind == FuncKind.Member and program.traits[def.owner].members[def.index].mutates)
+            }
+        }
+        var given: List<(Int, CostGiven)> = []
+        if x.b >= 0 {
+            if mutates {
+                reach(x.b)
+            } else {
+                given.add((0, expr(x.b)))
+            }
+        }
+        var i = 0
+        while i < x.items.count {
+            let (a, at) = (x.items[i], x.places[i])
+            i += 1
+            if at < def.params.count and def.params[at].isInout {
+                continue
+            }
+            given.add((at + own, expr(a)))
+            let ty = body.exprs[a].ty
+            if c.types.isFunction(c.types.inner(ty) ?? ty) {
+                let runs = known(a)
+                if runs >= 0 {
+                    graph.givesParam.add(CostGift(runs, targets, at + own))
+                } else if runs == RUNS_ANYTHING {
+                    graph.givesUnknown.add(CostGift(0, targets, at + own))
+                }
+            }
+        }
+        for d in x.more {
+            let f = if d < def.params.count then def.params[d].fallback else -1
+            if f >= 0 {
+                fallback(f, start)
+            }
+        }
+        var lent: List<CostLent> = []
+        if x.b >= 0 and mutates {
+            lent.add(lend(x.b, 0, given))
+        }
+        i = 0
+        while i < x.items.count {
+            let at = x.places[i]
+            if at < def.params.count and def.params[at].isInout {
+                reach(x.items[i])
+                lent.add(lend(x.items[i], at + own, given))
+            }
+            i += 1
+        }
+        for (k, v) in given {
+            hold(v, CostHolder(HOLD_PARAM, k, targets), start)
+        }
+        if op != null and x.b >= 0 {
+            change(x.b, e, op)
+            let n = graph.nodes[graph.nodes.count - 1]
+            if lent[0].held and not n.looped {
+                n.place = null
+                n.why = "another argument of the call holds it"
+            }
+        } else {
+            let n = added(STEP_CALL, start)
+            n.targets = targets
+            n.lent = lent
+        }
+        return CostGiven([], null, CostFresh(FRESH_IF, targets))
+    }
+
+    fun fill(plain: List<Int>, param: Int, v: CostGiven, fields: inout List<(Int, CostGiven)>) {
+        var i = 0
+        while i < plain.count {
+            if plain[i] == param {
+                fields.add((i, v))
+            }
+            i += 1
+        }
+    }
+
+    fun lend(e: Int, param: Int, given: List<(Int, CostGiven)>): CostLent {
+        let p = place(e)
+        var held = false
+        if p != null {
+            held = looped(p)
+            for (_, v) in given {
+                held = held or v.carry.any({ q -> overlap(q, p) })
+            }
+        }
+        return CostLent(p, param, body.exprs[e].ty, text(e), held)
+    }
+}
+
+// Either of these.
+fun merged(all: List<CostGiven>): CostGiven {
+    if all.count == 1 {
+        return all[0]
+    }
+    if all.isEmpty {
+        return newGiven(FRESH_NO)
+    }
+    var carry: List<CostPlace> = []
+    var parts: List<CostFresh> = []
+    for v in all {
+        for p in v.carry {
+            if not carry.any({ q -> q.local == p.local and q.path == p.path }) {
+                carry.add(p)
+            }
+        }
+        parts.add(v.fresh)
+    }
+    return CostGiven(carry, null, CostFresh(FRESH_BOTH, [], [], parts))
+}

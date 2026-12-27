@@ -141,6 +141,10 @@ pub class Layout {
     // `dovy check --effects NAME` (chapter 18.2): the functions whose
     // effects the lock proofs report, or "".
     pub var effectsOf: String = ""
+    // `dovy check --costs NAME` (chapter 33.1): the functions whose costs
+    // are reported, or "", and whether with those of what they call.
+    pub var costsOf: String = ""
+    pub var costsDeep: Bool = false
     // The bytes of `Simd<T, auto>` (27.5): 16 unless `--cpu` names a
     // processor with wider vectors.
     pub var vectorBytes: Int = 16

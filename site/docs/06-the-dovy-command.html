@@ -205,7 +205,9 @@ hello, Dana</code></pre></div>
 <ul>
 <li>A <code>//! dep:</code> line among the comments at the top declares a dependency, written as in <code>[dependencies]</code> of <code>dovy.toml</code>: a version (<code>//! dep: http = "2.1"</code>), a path, a Git repository. The exact versions are locked in <code>hi.dovy.lock</code> beside the script: commit it.</li>
 <li>The first run builds the script; the next ones start the build that was kept, in a few milliseconds, until the script, a dependency or an option changes. <code>dovy cache clean</code> removes the kept builds.</li>
-<li>With <code>#!/usr/bin/env dovy</code> as its first line and the executable bit, the file runs as <code>./hi.dovy Dana</code>: the words after it are the script's, unless the first starts with <code>-</code> (<code>./hi.dovy -- --verbose</code>). <code>#!/usr/bin/env -S dovy run</code> works too, but not <code>#!/usr/bin/env dovy run</code>, which Linux's <code>env</code> reads as a program named <code>dovy run</code>.</li>
+<li>With <code>#!/usr/bin/env dovy</code> as its first line and the executable bit, the file runs as <code>./hi.dovy Dana</code>: the words after it are the script's, unless the first starts with <code>-</code> (<code>./hi.dovy -- --verbose</code>).<details class="more"><summary>Read more</summary>
+<p><code>#!/usr/bin/env -S dovy run</code> works too, but not <code>#!/usr/bin/env dovy run</code>, which Linux's <code>env</code> reads as a program named <code>dovy run</code>.</p>
+</details></li>
 <li><code>dovy fmt</code>, <code>dovy check</code> and <code>dovy build</code> take a script like any file, and a task runs one: <code>seed = "run tools/seed.dovy"</code>.</li>
 </ul>
 <h2 id="test-format-and-document">Test, format and document</h2>
@@ -239,7 +241,11 @@ hello, Dana</code></pre></div>
 </table></div>
 <p>The <a href="../tutorials/10-dependencies.html">dependencies tutorial</a> walks through them.</p>
 <h3 id="the-registry">The registry</h3>
-<p>The default registry's index is <a href="https://github.com/nassimus26/dovy-index">github.com/nassimus26/dovy-index</a>, with a <a href="https://nassimus26.github.io/dovy-index/">search page</a>. It holds no code: each entry points to a package's repository, tag, commit and checksum, so a registry package locks exactly as a Git one does. First published: <code>ui</code>, <code>postgres</code>, <code>mysql</code>, <code>sqlite</code>, <code>mongo</code>, <code>migrate</code>, <code>kafka</code>, <code>xgboost</code>, <code>lightgbm</code>, <code>onnxruntime</code>, <code>keystore_java</code>; then <code>dovy3d</code>, <code>jobs</code>, and the windows of Dovy-UI, <code>uishellmac</code>, <code>uishellwindows</code> and <code>uishelllinux</code> (<a href="../dovy-ui/getting-started.html">Getting started</a>). Dovy 0.4.0 and later read it by default; with 0.3.0, set <code>DOVY_REGISTRY=https://github.com/nassimus26/dovy-index</code>.</p>
+<p>The default registry's index is <a href="https://github.com/nassimus26/dovy-index">github.com/nassimus26/dovy-index</a>, with a <a href="https://nassimus26.github.io/dovy-index/">search page</a>. It holds no code: each entry points to a package's repository, tag, commit and checksum, so a registry package locks exactly as a Git one does.</p>
+<details class="more"><summary>Read more</summary>
+<p>First published: <code>ui</code>, <code>postgres</code>, <code>mysql</code>, <code>sqlite</code>, <code>mongo</code>, <code>migrate</code>, <code>kafka</code>, <code>xgboost</code>, <code>lightgbm</code>, <code>onnxruntime</code>, <code>keystore_java</code>; then <code>dovy3d</code>, <code>jobs</code>, and the windows of Dovy-UI, <code>uishellmac</code>, <code>uishellwindows</code> and <code>uishelllinux</code> (<a href="../dovy-ui/getting-started.html">Getting started</a>).</p>
+<p>Dovy 0.4.0 and later read it by default; with 0.3.0, set <code>DOVY_REGISTRY=https://github.com/nassimus26/dovy-index</code>.</p>
+</details>
 <p>To publish a package: <code>dovy release 1.0.0 --push</code> tags and pushes the version, then <code>dovy publish</code> checks the tag and opens the pull request that adds its entry to the index (<a href="../spec/12-modules-and-packages.html#the-registry">spec 12.4</a>).</p>
 <h2 id="release-and-operations">Release and operations</h2>
 <div class="table"><table>
@@ -304,7 +310,7 @@ dev = "run --watch"</code></pre></div>
 <tr><td><code>[features]</code></td><td>Optional parts of the package and what each enables</td></tr>
 <tr><td><code>[patch]</code></td><td>Replaces a package everywhere in the graph, for example with a local checkout</td></tr>
 <tr><td><code>[profile.release]</code></td><td>Release build settings</td></tr>
-<tr><td><code>[profile] flight-recorder</code></td><td><code>false</code> turns the flight recorder off in this program; <code>{ rate = 50, size = "8 MB" }</code> sets how many times a second it looks at the stacks (1 to 100, usually 20) and how much it keeps (1 MB to 64 MB, usually 2 MB). A program that never waits and starts no task has no recorder</td></tr>
+<tr><td><code>[profile] flight-recorder</code></td><td><code>false</code> turns the flight recorder off in this program; <code>{ rate = 50, size = "8 MB" }</code> sets how many times a second it looks at the stacks (1 to 100, usually 20) and how much it keeps (1 MB to 64 MB, usually 2 MB).<details class="more"><summary>Read more</summary><ul><li>A program that never waits and starts no task has no recorder</li></ul></details></td></tr>
 <tr><td><code>[workspace]</code></td><td>Several projects built together, with one <code>dovy.lock</code> at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; <code>[workspace.groups]</code> names sets of members</td></tr>
 <tr><td><code>[c-dependencies]</code></td><td>C and C++ libraries from vcpkg, Conan, Git or the system</td></tr>
 <tr><td><code>[python-dependencies]</code>, <code>[python]</code></td><td>PyPI packages, and the pinned Python they run on</td></tr>

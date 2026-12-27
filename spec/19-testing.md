@@ -160,9 +160,15 @@ softly {
 A test body may use `?`. An `Err` that reaches the end fails the test and prints the error with its cause chain.
 
 ```kotlin dovy
+import config
+import config.{Sources}
+
+value ServerConfig(pub port: Int = 0)
+
+// testdata/app.toml contains the line `port = 8080`.
 test "config loads" {
-    let config = Config.load("testdata/app.toml")?
-    assert config.port == 8080
+    let settings = config.load<ServerConfig>(Sources(dir = "testdata", env = [:], args = []))?
+    assert settings.port == 8080
 }
 ```
 
@@ -298,7 +304,7 @@ test "sorting is idempotent" for list in arbitrary<List<Int>>() {
 
 - `async`, `await`, channels and `shared class` work in tests as anywhere else, and every fiber a test starts belongs to the test: it is cancelled and awaited when the test ends, and its failure fails the test.
 - `test.clock` is virtual: `sleep(1h)` returns at once and timers fire in order, so time-dependent code is tested without waiting.
-- `test.disk` is a simulated file system that `fs` uses inside the test, on one node or each node of `test.cluster` ([29.11](29-distributed-execution.md#2911-observability-debugging-and-testing)). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by `fs.syncDir` undone, read errors, a full disk, and slow devices. `test.fs.crash()` drops everything not synced, so recovery code is tested against what a real crash leaves.
+- `test.disk` is a simulated file system that `fs` uses inside the test, on one node or each node of `test.cluster` ([29.11](29-distributed-execution.md#2911-observability-debugging-and-testing)). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by `fs.syncDir` undone, read errors, a full disk, and slow devices. `test.disk.crash()` drops everything not synced, so recovery code is tested against what a real crash leaves.
 - `dovy test --race` runs with a scheduler that explores different interleavings, and reports deadlocks and failures with the schedule that produced them, which `--schedule` replays.
 
 **Status (2026-12-11).** `deterministic(seed, explore) { ... }` is in the prelude.
@@ -407,13 +413,13 @@ What JMH gives a Java project for benchmarks, and what a Java team builds by han
 @Param("size", [100, 10_000, 1_000_000])
 bench "sorting" { size: Int ->
     let items = randomList(size, seed = 1)
-    measure(warmup = 1.s, time = 3.s) { consume(items.sorted()) }
+    measure(warmup = 1s, time = 3s) { consume(items.sorted()) }
 }
 
 bench "map lookups" {
-    let m = HashMap<String, Int>.of(...)
-    measure("HashMap") { consume(m["key-500"]) }
-    measure("TreeMap") { consume(tree["key-500"]) }   // compared in one table
+    let m = ["key-500": 500]
+    measure("hit") { consume(m["key-500"]) }
+    measure("miss") { consume(m["key-501"]) }
 }
 ```
 
@@ -428,12 +434,14 @@ bench "map lookups" {
 A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run. Times depend on the machine, so time limits are checked only in release builds (`dovy test --release`, or `@Release` on the test) and are reported as skipped in dev builds.
 
 ```kotlin dovy
+import perf.{measure, measureFibers, assertNoAllocation, memoryDelta}
+
 test "parsing stays fast and lean" {
     let text = embed("testdata/order.json")
     let r = measure(runs = 200) { Json.parse(text) }
-    assert(r.median < 200.us)
-    assert(r.p99 < 1.ms)
-    assert(r.allocatedBytesPerRun <= 16.kib)
+    assert(r.median < 200us)
+    assert(r.p99 < 1ms)
+    assert(r.allocatedBytesPerRun <= 16 * 1024)
 }
 
 test "the hot path does not allocate" {
@@ -443,13 +451,13 @@ test "the hot path does not allocate" {
 
 test "a thousand requests leak nothing" {
     let d = memoryDelta { repeat(1000) { app.handle(request) } }
-    assert(d.liveBytes < 1.kib)            // after a cycle collection
+    assert(d.liveBytes < 1024)            // after a cycle collection
     assert(d.fibers == 0)                  // every task finished
 }
 
 test "no lock waits under load" {
     let r = measureFibers(64, runs = 10_000) { cache.get(key) }
-    assert(r.lockWaitTime < 1.ms)
+    assert(r.lockWaitTime < 1ms)
 }
 ```
 

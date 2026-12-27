@@ -86,8 +86,8 @@ pub value ClusterConfig(
     // cancelled where it runs.
     pub taskTimeout: Duration = Duration(3600000000000),
     // How long a remote task's lease lasts without a renewal from the node
-    // that started it (29.4): past it the task stops where it runs, and
-    // its caller counts it as stopped.
+    // that started it (29.4). Expiry settles the caller’s wait without
+    // confirming that the remote task stopped.
     pub leaseTtl: Duration = Duration(10000000000),
     // When no seed answers, start anyway and keep asking the seeds until
     // one answers or a member finds this node: how every node of a cluster
@@ -692,8 +692,8 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
 
     // Waits until remote task `token`, whose caller stopped waiting, is
     // settled (29.4): "acknowledged" once its node says it stopped, or
-    // "lease expired" once its lease ran out unrenewed, after which its
-    // node has stopped it. Its renewals stop at once.
+    // "lease expired" once its lease ran out unrenewed. Renewals stop
+    // at once. The remote task may continue after expiry.
     internal fun settle(target: Node, token: String, seen: RemoteTask? = null): String {
         let first = leasesOut[token] ?? return "acknowledged"
         leasesOut[token] = LeaseOut(first.node, first.renewed, true)
@@ -701,8 +701,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         while not state.isClosed() {
             let out = leasesOut[token] ?? return "acknowledged"
             if seen != null and (stateOf(target) ?? MemberState.Lost) == MemberState.Lost {
-                // Lost before it answered: whether it stopped is known only
-                // once the lease runs out.
+                // Lost before it answered. Expiry cannot confirm termination.
                 seen.mark(RemoteTaskState.CompletionUnknown)
             }
             let asked = call(target, "cluster.taskState", token.bytes(), config.probeTimeout)
@@ -759,9 +758,8 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         _ = leasesIn.remove(token)
     }
 
-    // Whether remote task `token` must stop for want of renewals: at half
-    // its lease, so that it has stopped well before its caller counts the
-    // lease as run out, renewals coming every quarter of it.
+    // Request cancellation halfway through an unrenewed lease. Renewals
+    // normally arrive every quarter of the lease. Stopping is cooperative.
     internal fun leaseLapsed(token: String): Bool {
         let at = leasesIn[token] ?? return false
         return __monotonicNanos() > at + config.leaseTtl.nanos / 2

@@ -217,9 +217,16 @@ fun follow(db: Database, cfg: BillingConfig): Result&lt;Replications&gt; {
 <p>The user in the URL is the name the owner gave this database (<code>billing</code>), and the password is the one the owner configured for it. <code>replicationHealth(db, billingCustomerReplication())</code> is an error while the copy is not streaming or is more than <code>maxLag</code> behind, for a <code>/ready</code> endpoint.</p>
 <h2 id="what-is-enforced-and-where">What is enforced, and where</h2>
 <ul>
-<li><strong>On the wire, not only in code.</strong> A publication version holds the roles it is published to. The owner's server serves it only to a client that proved, by SCRAM-SHA-256, that it is one of them. A server started without users authenticates nobody, so it serves only publications granted to <code>public</code> in SQL, and says why it refuses the others: "publication customers version 1 is granted to "billing", but this server does not authenticate its clients".</li>
-<li><strong>Others are refused, and told why.</strong> <code>audit</code>, which the owner did not name, gets "role "audit" may not subscribe to publication customers version 1, which is published to billing, shipping"; its subscription stops in state <code>failed</code> with that error. The catalog queries a PostgreSQL subscriber or Debezium send see only the publications their role may read.</li>
-<li><strong>Revocation is immediate.</strong> Removing a database from <code>to</code> (or <code>revoke subscribe on publication customers version 1 from shipping</code> in SQL) ends its stream before the next batch, and within a second when nothing changes; its slot on the owner is dropped, so the owner stops keeping changes for it. Its copy stays as it was, read-only, in state <code>failed</code> with "may not subscribe". Granted again, <code>alter subscription ... resume</code> refills it.</li>
+<li><strong>On the wire, not only in code.</strong> A publication version holds the roles it is published to.<details class="more"><summary>Read more</summary>
+<p>The owner's server serves it only to a client that proved, by SCRAM-SHA-256, that it is one of them.</p>
+<p>A server started without users authenticates nobody, so it serves only publications granted to <code>public</code> in SQL, and says why it refuses the others: "publication customers version 1 is granted to "billing", but this server does not authenticate its clients".</p>
+</details></li>
+<li><strong>Others are refused, and told why.</strong> <code>audit</code>, which the owner did not name, gets "role "audit" may not subscribe to publication customers version 1, which is published to billing, shipping"; its subscription stops in state <code>failed</code> with that error.<details class="more"><summary>Read more</summary>
+<p>The catalog queries a PostgreSQL subscriber or Debezium send see only the publications their role may read.</p>
+</details></li>
+<li><strong>Revocation is immediate.</strong> Removing a database from <code>to</code> (or <code>revoke subscribe on publication customers version 1 from shipping</code> in SQL) ends its stream before the next batch, and within a second when nothing changes; its slot on the owner is dropped, so the owner stops keeping changes for it.<details class="more"><summary>Read more</summary>
+<p>Its copy stays as it was, read-only, in state <code>failed</code> with "may not subscribe". Granted again, <code>alter subscription ... resume</code> refills it.</p>
+</details></li>
 <li><strong>Per version.</strong> <code>to</code> belongs to one version: version 2 can go to fewer or more databases than version 1.</li>
 <li><strong>Names are not secrets, passwords are.</strong> <code>to</code> and <code>[subscribers]</code> hold names, which ship in the contracts package. Passwords come from <code>${env:...}</code> or <code>${file:...}</code> and are never in the catalog; the server keeps only their SCRAM keys.</li>
 </ul>
@@ -227,7 +234,9 @@ fun follow(db: Database, cfg: BillingConfig): Result&lt;Replications&gt; {
 <ul>
 <li><strong>On the owner:</strong> <code>select name, version, grants from dovy_publications</code> lists each version and the databases it goes to; <code>pg_replication_slots</code> the copies being kept; each refusal and each cut-off is logged with the role, the publication and the reason.</li>
 <li><strong>On the consumer:</strong> <code>dovy_replications</code> gives each subscription's state, lag and last error; metrics <code>dovy_replication_state</code> and <code>dovy_replication_lag_ms</code>.</li>
-<li><strong>The whole system, drawn:</strong> <code>dovy doc --data --with ../billing --with ../shipping -o datamap.html</code> writes one HTML page, with zoom and pan, of every service's database: its tables, what it publishes and to whom, what it copies and from where, and the arrows between them. A copy whose owner does not publish to it, or of a publication that does not exist, is drawn dashed in red. Click a table, a publication or a copy to see its columns, filter, computed columns and readers.</li>
+<li><strong>The whole system, drawn:</strong> <code>dovy doc --data --with ../billing --with ../shipping -o datamap.html</code> writes one HTML page, with zoom and pan, of every service's database: its tables, what it publishes and to whom, what it copies and from where, and the arrows between them.<details class="more"><summary>Read more</summary>
+<p>A copy whose owner does not publish to it, or of a publication that does not exist, is drawn dashed in red. Click a table, a publication or a copy to see its columns, filter, computed columns and readers.</p>
+</details></li>
 </ul>
 <h2 id="when-something-fails">When something fails</h2>
 <div class="table"><table>
@@ -241,7 +250,11 @@ fun follow(db: Database, cfg: BillingConfig): Result&lt;Replications&gt; {
 </table></div>
 <p>The rest (crashes, partitions, restores from backups, schema changes, rows the copy refuses) is handled as <a href="cross-database-replication.html#when-things-fail">Replicating between databases</a> describes.</p>
 <h2 id="coming-from-grant-subscribe-in-sql">Coming from <code>grant subscribe</code> in SQL</h2>
-<p>Publications created in SQL keep working: <code>grant subscribe on publication customers to billing_sync</code> grants every version, <code>grant ... version 1 to billing, shipping</code> one version, <code>revoke ... from</code> takes it back. To move to the annotation, add <code>to</code> with the same names to the <code>@Published</code> type, list them in <code>[subscribers]</code>, and start the server with <code>users = subscriberUsers(...)</code>: from then on the annotation is the list, and a name removed from it is revoked at the next start. A <code>@Published</code> type without <code>to</code> changes no grant, so the two can live side by side while a team moves.</p>
+<p>Publications created in SQL keep working: <code>grant subscribe on publication customers to billing_sync</code> grants every version, <code>grant ... version 1 to billing, shipping</code> one version, <code>revoke ... from</code> takes it back.</p>
+<details class="more"><summary>Read more</summary>
+<p>To move to the annotation, add <code>to</code> with the same names to the <code>@Published</code> type, list them in <code>[subscribers]</code>, and start the server with <code>users = subscriberUsers(...)</code>: from then on the annotation is the list, and a name removed from it is revoked at the next start.</p>
+<p>A <code>@Published</code> type without <code>to</code> changes no grant, so the two can live side by side while a team moves.</p>
+</details>
 <h2 id="run-it">Run it</h2>
 <p><a href="https://github.com/nassimus26/dovy/tree/main/db/examples/microservices">db/examples/microservices</a> is the system above: <code>accounts</code>, <code>billing</code> and <code>shipping</code>, three programs with three databases, and <code>accounts_contracts</code>, the package of the owner's publication types that all three compile against. <code>./run.sh</code> builds and starts them, prints each copy as it changes, then writes the data map:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">accounts: publishes customers v1 to billing, shipping
