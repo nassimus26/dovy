@@ -80,6 +80,8 @@ shared class Member(internal id: Int, internal dir: String, internal port: Int, 
 
     internal fun serverPort(): Int = if stopped { 0 } else { pgAt }
 
+    // It may wait for the tasks of a server it lets go of.
+    @ParksLocked
     internal fun keepServer(server: PgServer, port: Int): Bool {
         if stopped or pgAt != 0 {
             return false
@@ -101,6 +103,8 @@ shared class Members() {
         live.add(m)
     }
 
+    // It may wait for the tasks of a member it lets go of.
+    @ParksLocked
     internal fun remove(id: Int): Member? {
         var out: Member? = null
         var kept = List<Member>()

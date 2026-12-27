@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A check of a private function is left out only where every way to run it
+// proves it (chapter 32.6): each function here fails at the one that does
+// not.
+
+type Digit = Int where it >= 0 and it <= 9
+
+trait Reader {
+    fun pick(i: Int): Int
+}
+
+value Cells(cells: List<Int>) : Reader {
+    fun pick(i: Int): Int = cells[i] + 10 / i
+
+    fun slot(i: Int): Int = 10 / i
+
+    pub fun known(): Int = pick(1) + slot(2)
+}
+
+extend Int {
+    fun over(n: Int): Int = self / n
+}
+
+pub fun digit(d: Int): Int requires d >= 0 and d <= 9 {
+    return d
+}
+
+fun tried(what: String, f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print("$what: $v")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+fun proved(xs: List<Int>, i: Int): Int = xs[i]
+
+fun dead(xs: List<Int>, i: Int): Int = xs[i]
+
+fun onlyOne(xs: List<Int>, i: Int): Int = xs[i]
+
+fun valued(n: Int): Int = 10 / n
+
+fun shown(n: Int): Digit = n
+
+fun asked(n: Int): Int = digit(n)
+
+fun standard(n: Int, by: Int = 0): Int = n / by
+
+fun raised(by: inout Int): Int {
+    by -= 1
+    return 6 / by
+}
+
+fun steps(xs: List<Int>, i: Int, n: Int): Int = if n == 0 then xs[i] else steps(xs, i + 1, n - 1)
+
+fun even(n: Int, k: Int): Int = if n == 0 then 100 / k else odd(n - 1, k)
+
+fun odd(n: Int, k: Int): Int = if n == 0 then 200 / k else even(n - 1, k)
+
+// The second reading rests on the first, which every call proves.
+fun both(xs: List<Int>, i: Int): Int {
+    let first = xs[i]
+    return first + xs[i] + proved(xs, i)
+}
+
+@NoFail
+fun safe(xs: List<Int>): Int {
+    if xs.count < 3 {
+        return 0
+    }
+    return proved(xs, 2)
+}
+
+fun main() {
+    let xs = [1, 2, 3]
+    let far = xs.count + 4
+    let zero = xs.count - 3
+    print("${proved(xs, 0)} ${both(xs, 2)} ${safe(xs)}")
+    if xs.count > 5 {
+        print(dead(xs, 5))
+    }
+    print(dead(xs, 1))
+    print(onlyOne(xs, 1))
+    tried("onlyOne") { onlyOne(xs, far) }
+    print([5, 2].map(valued))
+    print(valued(5))
+    tried("valued") { [zero].map(valued)[0] }
+    print(shown(4))
+    tried("shown") { shown(far * 3) }
+    print(asked(4))
+    tried("asked") { asked(far * 3) }
+    print(standard(9, 3))
+    tried("standard") { standard(9) }
+    var by = 3
+    print(raised(&by))
+    tried("raised") {
+        var one = 1
+        raised(&one)
+    }
+    print(steps(xs, 0, 2))
+    tried("steps") { steps(xs, 1, 2) }
+    print(even(3, 5))
+    tried("even") { even(2, zero) }
+    print(Cells(xs).known())
+    let r: any Reader = Cells(xs)
+    tried("pick") { r.pick(zero) }
+    print(12.over(4))
+    tried("over") { 12.over(zero) }
+}

@@ -8,6 +8,7 @@
 use dovy_syntax::SyntaxKind::{ANNOTATION, FUN_DECL, OPEN_KW, OVERRIDE_KW};
 
 use super::{BY_TYPE, Facts, Flow, Form, Key, Linear, Unnamed};
+use crate::check::contract::has_clause;
 use crate::check::{BodyCk, ensure_body};
 use crate::collect::{Cx, Progress, Source, Vis, modifiers, vis_of};
 use crate::{ExprId, FuncId, FuncKind, Ty};
@@ -19,9 +20,14 @@ const MOST_SAID: usize = 16;
 const MOST_DEPTH: usize = 128;
 
 /// Whether what `func` says of its result is inferred: a private function
-/// or method that states no `ensures`, has no annotation, and is neither
-/// written nor called by the compiler itself.
+/// or method that states no `ensures`.
 pub(crate) fn infers(cx: &Cx, func: FuncId) -> bool {
+    is_private(cx, func) && !has_clause(&cx.hir, func, true)
+}
+
+/// Whether `func` is a private function or method that has no annotation,
+/// and is neither written nor called by the compiler itself.
+pub(super) fn is_private(cx: &Cx, func: FuncId) -> bool {
     let Source::Fun { file, node } = &cx.sources[func.0 as usize] else { return false };
     let def = &cx.hir.funcs[func.0 as usize];
     let private = match def.kind {
@@ -42,7 +48,6 @@ pub(crate) fn infers(cx: &Cx, func: FuncId) -> bool {
         && !cx.synthetic.contains_key(&func)
         && !cx.reflect.is_template(func)
         && !cx.reflect.is_expansion(func)
-        && !cx.hir.contracts.get(&func).is_some_and(|c| c.iter().any(|c| c.ensures))
 }
 
 /// Whether what `func` says of its result can be read: its body is checked

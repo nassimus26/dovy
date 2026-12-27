@@ -6,7 +6,7 @@ listing.dovy
     16  proved   other: Port                        port <= 65535 (line 15), 1 <= other (line 16), other <= port and port <= other or 1 <= other and other <= 9 (line 16)
     17  proved   wire(port) + wire(other)           port <= 65535 (line 15), 1 <= other (line 17), port != other (line 16), other <= 65535 (line 17), other <= 0 or 10 <= other (line 16), wire(port) <= port (line 17), wire(other) == other (line 17)
     17  proved   port: Port                         1 <= port (line 15), port <= 65535 (line 15)
-    17  checked  other: Port                        needs 1 <= it and it <= 65535; known: port != other (line 16), other <= 0 or 10 <= other (line 16)
+    17  proved   other: Port                        the call (line 35)
   sort
     24  proved   lo + (hi - lo) / 2                 0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24)
     24  proved   hi - lo                            0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23)
@@ -37,7 +37,7 @@ listing.dovy
     73  checked  one + two                          needs -9223372036854775808 <= one + two and one + two <= 9223372036854775807; known: one == lowest(s.lo) (line 69), two == lowest(s.hi) (line 71)
     73  checked  one + two + lowest(s.hi)           needs -9223372036854775808 <= one + two + lowest(s.hi) and one + two + lowest(s.hi) <= 9223372036854775807; known: one == lowest(s.lo) (line 69), two == lowest(s.hi) (line 71), lowest(s.hi) == s.hi (line 73)
     73  checked  s.hi: Port                         needs 1 <= it and it <= 65535
-1 file: 28 conditions, 19 proved, 9 checked
+1 file: 28 conditions, 20 proved, 8 checked
 $ dovy check listing.dovy --facts sort
 listing.dovy
   sort

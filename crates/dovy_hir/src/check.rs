@@ -11,7 +11,7 @@ mod contract;
 mod dynamic;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
-mod flow;
+pub(crate) mod flow;
 mod infer;
 pub(crate) mod known;
 mod lanes;
@@ -57,6 +57,7 @@ pub(crate) fn check_bodies(cx: &mut Cx) {
         ensure_body(cx, FuncId(i as u32));
     }
     late::expand_late(cx);
+    flow::callers::settle_callers(cx);
     crate::inherit::settle_fields(cx);
     crate::collect::shared_fields(cx);
     crate::inherit::lint_open(cx);

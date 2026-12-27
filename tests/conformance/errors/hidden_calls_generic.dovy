@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: a call on a type parameter counts for the type it stands
+// for in each use: `larger` waits for a `Key`, and not for an `Int`.
+value Key(pub let n: Int) : Ord, Hash {
+    override fun compare(other: Key): Int {
+        sleep(1ms)
+        return n - other.n
+    }
+
+    override fun hash(): Int {
+        sleep(1ms)
+        return n
+    }
+}
+
+shared class Best {
+    var all: List<Key> = []
+    var names: Map<Key, Int> = [:]
+    var numbers: Map<Int, Int> = [:]
+
+    pub fun sort(): List<Key> = all.sorted()
+
+    pub fun name(k: Key): Int = names[k] ?? 0
+
+    pub fun number(n: Int): Int = numbers[n] ?? 0
+}
+
+fun larger<T: Ord>(a: T, b: T): T = if a > b then a else b
+
+@NoSuspend
+fun key(a: Key, b: Key): Key = larger(a, b)
+
+@NoSuspend
+fun int(a: Int, b: Int): Int = larger(a, b)
+
+fun main() {
+    let b = Best()
+    print(b.sort().count)
+    print(b.name(Key(1)))
+    print(b.number(1))
+    print(key(Key(1), Key(2)).n)
+    print(int(1, 2))
+}

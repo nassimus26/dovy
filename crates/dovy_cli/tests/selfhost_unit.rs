@@ -4048,6 +4048,13 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         settle.contains("Ledger.settle\n  holds the lock of `Ledger`\n  may park: Ledger.settle → `sleep`\n"),
         "{settle}"
     );
+    // A call that is not written, `show()` in a string, counts too.
+    let shown = include_str!("effects/shown.dovy");
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "shown.dovy", shown);
+    }
+    let shown = same(&["shown.dovy", "--effects", "label"]).1;
+    assert!(shown.starts_with("label\n  may park: label → Slow.show → `sleep`\n"), "{shown}");
     assert!(same(&["--effects", "plain"]).1.contains("plain\n  @NoSuspend\n  never parks\n  never allocates\n"));
     assert_eq!(same(&["--effects", "nope"]).1, "no function with a body is called `nope`\n");
     // With no name, a line for each function with a mark or taking one.
@@ -4097,8 +4104,15 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     // The same as data.
     for who in ["rust", "dovyc"] {
         write(&base.join(format!("by-{who}")), "data.dovy", include_str!("facts/data.dovy"));
+        write(&base.join(format!("by-{who}")), "limits.dovy", include_str!("facts/limits.dovy"));
+        write(&base.join(format!("by-{who}")), "callers.dovy", include_str!("facts/callers.dovy"));
     }
-    for args in [&["data.dovy", "--facts", "--json"][..], &["data.dovy", "--facts=half", "--json"]] {
+    for args in [
+        &["data.dovy", "--facts", "--json"][..],
+        &["data.dovy", "--facts=half", "--json"],
+        &["limits.dovy", "--facts", "--json"],
+        &["callers.dovy", "--facts"],
+    ] {
         assert_eq!(same(args).0, Some(0), "{args:?}");
     }
     // Each says in its own words how the command is used.
