@@ -1613,6 +1613,12 @@ fn check_and_lower(
         // program.
         let breaches = dovy_mir::effects::check(&program, dovy_hir::facts::bare_main());
         if breaches.is_empty() {
+            // Files, the network and other programs (chapter 23.8).
+            if dovy_hir::facts::os() == "none"
+                && chip_lacks(unit, &program, &sources, dovy_mir::reach::of_a_system(&program))
+            {
+                return Err(Failure::Reported);
+            }
             return Ok(program);
         }
         for b in &breaches {
@@ -2306,56 +2312,62 @@ fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
 /// to it, and otherwise what the linker said.
 fn not_on_a_chip(unit: &project::Unit, program: &dovy_mir::Program, e: board::Unlinked) -> Failure {
     let reach = dovy_mir::reach::reach(program);
+    let paths: Vec<_> = e.missing.iter().map(|s| (reach.path_to(s), format!("`{s}` of the runtime"))).collect();
+    let explained = paths.iter().all(|(path, _)| path.is_some());
+    let lacking = paths.into_iter().filter_map(|(path, what)| Some((path?, what))).collect();
+    let sources: Vec<diag::Source<'_>> =
+        unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
+    if chip_lacks(unit, program, &sources, lacking) && explained { Failure::Reported } else { e.message.into() }
+}
+
+/// Say of each function of the project that needs something a
+/// microcontroller has not, at the end of a path from an entry point, that
+/// it does. Whether there was one.
+fn chip_lacks(
+    unit: &project::Unit,
+    program: &dovy_mir::Program,
+    sources: &[diag::Source<'_>],
+    lacking: Vec<(Vec<dovy_mir::FuncId>, String)>,
+) -> bool {
     let own = |f: &dovy_mir::FuncId| {
         let loc = program.functions[f.0 as usize].loc;
         let display = &program.files.get(loc.file as usize)?.display;
-        let file = unit.files.iter().find(|u| u.display == *display && !u.display.starts_with('<'))?;
-        (loc.line > 0).then_some((file, loc))
+        let source = sources.iter().find(|s| s.path == *display && !s.path.starts_with('<'))?;
+        (loc.line > 0).then_some((source, loc))
     };
     let mut told = std::collections::HashSet::new();
-    let mut unexplained = false;
-    for symbol in &e.missing {
-        let Some(path) = reach.path_to(symbol) else {
-            unexplained = true;
-            continue;
-        };
-        let Some(at) = path.iter().rposition(|f| own(f).is_some()) else {
-            unexplained = true;
-            continue;
-        };
-        if !told.insert(path[at]) {
+    for (path, what) in lacking {
+        let Some(at) = path.iter().rposition(|f| own(f).is_some()) else { continue };
+        let (source, loc) = own(&path[at]).expect("a function of the project");
+        if !told.insert((loc, what.clone())) {
             continue;
         }
-        let (file, loc) = own(&path[at]).expect("a function of the project");
         let mut names: Vec<&str> = path[at..].iter().map(|f| program.functions[f.0 as usize].name.as_str()).collect();
         names.dedup();
-        let start = offset_of(&file.text, loc.line as usize, loc.col as usize);
+        let start = offset_of(source.text, loc.line as usize, loc.col as usize);
         let short = names[0].rsplit('.').next().unwrap_or(names[0]);
-        let named = file.text.get(start..start + short.len()) == Some(short);
+        let named = source.text.get(start..start + short.len()) == Some(short);
         let end = if named { start + short.len() } else { start };
         eprint!(
             "{}",
             diag::render(&diag::Diagnostic {
-                source: &diag::Source { path: &file.display, text: &file.text },
+                source,
                 range: dovy_syntax::TextRange::new((start as u32).into(), (end as u32).into()),
                 message: &format!(
-                    "`{}` needs what a microcontroller does not have: {} → `{symbol}` of the runtime",
+                    "`{}` needs {what}, which a microcontroller does not have: {}",
                     names[0],
                     names.join(" → ")
                 ),
-                help: Some(
-                    "files, the network and processes come from an operating system: keep this code \
-                     out of the chip's program with `@When(os != \"none\")`"
-                ),
+                help: Some("keep this code out of the chip's program, with `@When(os != \"none\")` on the function"),
             })
         );
     }
-    if told.is_empty() || unexplained {
-        return e.message.into();
+    if told.is_empty() {
+        return false;
     }
     let errors = told.len();
     eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
-    Failure::Reported
+    true
 }
 
 /// Generate code for `program` and link it into `exe`.

@@ -1083,6 +1083,7 @@ pub extern "C" fn dovy_rt_err_trace(out: W) {
 // --------------------------------------------------------- files and the rest
 
 /// The operations of `dovy_runtime`'s `fs.rs` a page has an answer to.
+const WRITE_FD: i64 = 13;
 const ENV: i64 = 21;
 const TERMINAL: i64 = 27;
 const TARGET: i64 = 29;
@@ -1093,7 +1094,7 @@ const NOT_FOUND: i64 = 1;
 const UNSUPPORTED: i64 = 8;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_fs(out: W, op: i64, _a: W, _b: W) {
+pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
     let f = fiber::current();
     f.fs_status = 0;
     let text: &[u8] = match op % 1000 {
@@ -1102,6 +1103,11 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, _a: W, _b: W) {
         #[cfg(not(target_arch = "wasm32"))]
         TARGET => env!("DOVY_TARGET").as_bytes(),
         CPU_COUNT => b"1",
+        // The two outputs, by their numbers: what `log` writes to.
+        WRITE_FD if matches!(Str::at(a).bytes(), b"1" | b"2") => {
+            host::write(if Str::at(a).bytes() == b"1" { 1 } else { 2 }, Str::at(b).bytes());
+            b""
+        }
         #[cfg(target_arch = "wasm32")]
         ENTROPY => {
             let mut bytes = [0u8; 8];

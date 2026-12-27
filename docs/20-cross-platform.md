@@ -111,7 +111,7 @@ heap = "32 KB"        # what the program may allocate, all the memory left other
 
 `dovy run --target thumbv7em-none` starts the program, and `dovy test --target thumbv7em-none` runs the project's tests on the chip. A real chip needs a debug probe and `probe-rs`, or the program you name as `runner` in the same table. With the chip `mps2-an386`, a board QEMU emulates, you need no hardware.
 
-The same project builds and runs its tests on your computer. A package says what it can run on with `runtime = ["embedded", "hosted"]` under `[package]`, and a build stops at one that does not run on its target.
+The same project builds and runs its tests on your computer. A package says what it can run on with `runtime = ["embedded", "hosted"]` under `[package]`, and a build stops at one that does not run on its target. It also stops at a function that needs files, the network or other programs, and shows how the program gets there; keep such a function for the computer with `@When(os != "none")`.
 
 The smallest programs need no heap and no tasks. With `runtime = "freestanding"`, the compiler proves that `main` neither allocates nor waits, and names what does. The scheduler and the heap then stay out of the program. `main` waits for its interrupt functions with `rest()`:
 

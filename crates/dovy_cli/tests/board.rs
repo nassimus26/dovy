@@ -513,8 +513,19 @@ fn what_a_board_lacks_is_named() {
     let o = build(&source, &dir.join("lacks"), "mps2-an386", false);
     let err = text(&o.stderr);
     assert!(!o.status.success() && !err.contains("linking failed"), "{err}");
-    assert!(err.contains("`load` needs what a microcontroller does not have: load → "), "{err}");
-    assert!(err.contains("`reaches` needs what a microcontroller does not have: reaches → "), "{err}");
+    assert!(err.contains("`load` needs files, which a microcontroller does not have: load → "), "{err}");
+    assert!(err.contains("`reaches` needs the network, which a microcontroller does not have: reaches → "), "{err}");
     assert!(err.contains("lacks.dovy:4:5") && err.contains("could not compile `lacks`: 2 errors"), "{err}");
-    println!("{err}");
+}
+
+/// `log` writes to the errors' output there too.
+#[test]
+fn a_board_logs() {
+    let Some(dir) = ready("board-log") else { return };
+    let source = dir.join("logs.dovy");
+    std::fs::write(&source, "import log\n\nfun main() {\n    log.warn(\"too hot\")\n    print(\"on\")\n}\n").unwrap();
+    let o = build(&source, &dir.join("logs"), "mps2-an386", false);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let (got, err, status) = emulate(&dir.join("logs"));
+    assert!(got == "on\n" && err.contains("too hot") && status == Some(0), "{status:?}\n{got}{err}");
 }

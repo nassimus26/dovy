@@ -27,15 +27,50 @@ impl Reach {
     /// The functions from an entry point to the first that uses `symbol`,
     /// a function of the runtime or a foreign one.
     pub fn path_to(&self, symbol: &str) -> Option<Vec<FuncId>> {
-        let mut at = self.runtime.get(symbol).or_else(|| self.foreigns.get(symbol)).copied();
+        let user = self.runtime.get(symbol).or_else(|| self.foreigns.get(symbol))?;
+        Some(self.path(*user))
+    }
+
+    /// The functions from an entry point to `f`.
+    pub fn path(&self, f: FuncId) -> Vec<FuncId> {
+        let mut at = Some(f);
         let mut path = Vec::new();
         while let Some(f) = at {
             path.push(f);
             at = self.parent.get(&f).copied().flatten();
         }
         path.reverse();
-        (!path.is_empty()).then_some(path)
+        path
     }
+}
+
+/// The files of the standard library through which every use of an
+/// operating system's files, network and programs goes.
+const OF_A_SYSTEM: [(&str, &str); 3] = [
+    ("<std>/fs/disk.dovy", "files"),
+    ("<std>/net/net.dovy", "the network"),
+    ("<std>/os/process.dovy", "other programs"),
+];
+
+/// The ways from an entry point to what only an operating system has, with
+/// what that is, in the order of the functions (chapter 23.8).
+pub fn of_a_system(program: &Program) -> Vec<(Vec<FuncId>, String)> {
+    let reached = reach(program);
+    let mut out = Vec::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        let id = FuncId(i as u32);
+        let Some(file) = program.files.get(f.loc.file as usize) else { continue };
+        let Some((_, what)) = OF_A_SYSTEM.iter().find(|(name, _)| *name == file.display) else { continue };
+        let asks = |s: &crate::Statement| match &s.kind {
+            Stmt::Call { callee: Callee::Func(g), .. } => program.functions[g.0 as usize].name == "__fs",
+            Stmt::Call { callee: Callee::Runtime(r), .. } => *r == crate::RuntimeFn::Fs,
+            _ => false,
+        };
+        if reached.parent.contains_key(&id) && f.blocks.iter().flat_map(|b| &b.stmts).any(asks) {
+            out.push((reached.path(id), what.to_string()));
+        }
+    }
+    out
 }
 
 pub fn reach(program: &Program) -> Reach {
