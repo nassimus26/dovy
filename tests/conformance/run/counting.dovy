@@ -13,7 +13,8 @@ class Tree(pub let left: Tree?, pub let right: Tree?, pub let label: String)
 class Link(pub name: String) : Closeable {
     pub var next: Link? = null
     fun close() {
-        print("close ${name}")
+        // Which of the two in a cycle closes first is not specified (10.12).
+        print("close one of ${name.byteCount} letter")
     }
 }
 
