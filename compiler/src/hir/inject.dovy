@@ -252,7 +252,12 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
             return have
         }
         let top = enterTop()
-        let name = adtName(adt)
+        let own = adtName(adt)
+        let name = qualified(homeOf(adt), own)
+        if failed != null {
+            leaveTop(top)
+            return ""
+        }
         beginLambda(life)
         let built = construct(adt, true)
         let body = endLambda(built)
@@ -262,7 +267,7 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         }
         let destroy = destroyer(adt)
         let slot = fresh()
-        lines.add("    let $slot = ScopedSlot<$name>(\"$name\", Scope.${lifeName(life)}, $destroy)")
+        lines.add("    let $slot = ScopedSlot<$name>(\"$own\", Scope.${lifeName(life)}, $destroy)")
         let g = fresh()
         lines.add("    let $g: shared () -> $name = { scoped($slot, $body) }")
         getters[adt] = g
@@ -538,28 +543,42 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         // is written under the name this file imports the package by.
         var shown = show(of)
         let adt = c.program.types.adtOf(of)
-        var home = c.files.count - 1
-        for s in c.syntax {
-            if s.id == adt {
-                home = s.file
+        if adt >= 0 {
+            shown = qualified(homeOf(adt), lastPart(adtName(adt)), chain())
+            if failed != null {
+                return ""
             }
-        }
-        let pkg = c.pkgs.pkgOf(home)
-        if adt >= 0 and pkg != c.pkgs.pkgOf(file) {
-            var alias = ""
-            for imp in c.pkgs.imports {
-                if imp.file == file and imp.kind == IMPORT_PACKAGE and imp.pkg == pkg {
-                    let _ = c.pkgs.alias(file, imp.bind)
-                    alias = imp.bind
-                }
-            }
-            if alias == "" {
-                return fail("`$shown` is in a package this file does not import; import it to wire it here${chain()}")
-            }
-            shown = "$alias.${lastPart(shown)}"
         }
         fallible = true
         return bind(want, "$config.$call<$shown>()?", false)
+    }
+
+    // The file declaring the type `adt`; the prelude's for a type no file
+    // declares.
+    fun homeOf(adt: Int): Int {
+        for s in c.syntax {
+            if s.id == adt {
+                return s.file
+            }
+        }
+        return c.files.count - 1
+    }
+
+    // The name this file calls `name` by, declared in the file `home`: as
+    // it is in its own package and the prelude's, and otherwise under the
+    // name this file imports the package by.
+    fun qualified(home: Int, name: String, why: String = ""): String {
+        let pkg = c.pkgs.pkgOf(home)
+        if pkg == c.pkgs.pkgOf(file) or pkg == c.pkgs.prelude {
+            return name
+        }
+        for imp in c.pkgs.imports {
+            if imp.file == file and imp.kind == IMPORT_PACKAGE and imp.pkg == pkg {
+                let _ = c.pkgs.alias(file, imp.bind)
+                return "${imp.bind}.$name"
+            }
+        }
+        return fail("`$name` is in a package this file does not import; import it to wire it here$why")
     }
 
     // An expression of the generated code giving a `want`.
@@ -674,8 +693,12 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
             if failed != null {
                 return ""
             }
+            let called = qualified(c.funcSpots[p.func]?.file ?? file, name)
+            if failed != null {
+                return ""
+            }
             fallible = fallible or p.fallible
-            let call = "$name($args)${if p.fallible then "?" else ""}"
+            let call = "$called($args)${if p.fallible then "?" else ""}"
             return bind(want, call, false)
         }
         if comps.count == 0 {
@@ -727,7 +750,11 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
                 var fwd = forward[def.name]
                 if fwd == null {
                     let f = "late${forward.count + 1}"
-                    decls.add("    var $f: ${def.name}? = null")
+                    let named = qualified(homeOf(adt), def.name)
+                    if failed != null {
+                        return ""
+                    }
+                    decls.add("    var $f: $named? = null")
                     forward[def.name] = f
                     fwd = f
                 }
@@ -777,7 +804,11 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         if failed != null {
             return ""
         }
-        let call = "${def.name}($args)"
+        let named = qualified(homeOf(adt), def.name)
+        if failed != null {
+            return ""
+        }
+        let call = "$named($args)"
         var inits: List<String> = []
         var fallibleInits: List<Bool> = []
         for f in marked(adt, "Init") {

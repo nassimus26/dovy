@@ -1599,6 +1599,7 @@ Contextual words, which are keywords only in the position where they are meaning
 value   type   shared   open   by   use   get   set   init   it
 lazy    test   bench    comptime    annotation    on    select    after    from
 seq     blocking    field    any    some    dyn    out     read
+requires    ensures
 ```
 
 `value` is contextual on purpose: it is one of the most common variable names in real code. There is no `interface` and no `abstract` keyword: `trait` covers both ([chapter 5](https://dovy.cc/spec/05-traits-and-inheritance.md)).
@@ -1709,7 +1710,8 @@ There are no semicolons. A line break ends a statement unless one of these holds
 
 - the line ends with a binary operator, a comma, `=`, `->` or an opening bracket;
 - the next line starts with `.`, `?.`, a closing bracket, or a binary operator that cannot also begin an expression or a pattern (so not `-`, `..`, `..<` or `is`);
-- the break is inside `()` or `[]`.
+- the break is inside `()` or `[]`;
+- the next line starts with `requires` or `ensures` after a function's signature or another such clause, or with the `{` or `=` of the body after the last clause ([32.6](https://dovy.cc/spec/32-facts.md#326-across-functions-requires-and-ensures); a design, not built).
 
 ```kotlin dovy
 let names = users
@@ -5224,7 +5226,7 @@ ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ Header ]
 TraitDecl     = "trait" Ident [ TypeParams ] [ Header ] [ Parents ] [ Where ] [ Body ] ;
 EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Member } "}" ;
 ExtendDecl    = "extend" [ TypeParams ] Type [ Parents ] [ Where ] Body ;
-TypeAlias     = "type" Ident [ TypeParams ] "=" Type ;
+TypeAlias     = "type" Ident [ TypeParams ] "=" Type [ "where" Expr ] ;   (* 32.2; `it` names the value *)
 AnnotationDecl= "annotation" Ident [ Header ] [ "on" Ident { "," Ident } ] [ Body ] ;
 FactDecl      = "fact" Ident [ Header ] "on" Type ;          (* 13.6; `fact` is a soft keyword *)
 
@@ -5251,7 +5253,8 @@ InitBlock     = "init" Block ;
 ```ebnf
 FunDecl       = { FunModifier } "fun" [ Type "." ] Ident [ TypeParams ]
                 "(" [ Param { "," Param } [ "," ] ] ")" [ ":" Type ] [ Where ]
-                [ "=" Expr | Block ] ;
+                { Contract } [ "=" Expr | Block ] ;
+Contract      = ( "requires" | "ensures" ) Expr ;            (* 32.6; a design, not built *)
 FunModifier   = "static" | "open" | "override" | "mut" | "unsafe" | "comptime" ;
 Param         = { Annotation } Ident ":" [ "inout" | "lazy" ] Type [ "..." ] [ "=" Expr ] ;
 
@@ -5370,7 +5373,7 @@ ListPattern   = Pattern | "..." [ Ident ] ;
 
 | Situation | Rule |
 |---|---|
-| `{` after an expression | A trailing lambda when it is on the same line, except in the head of `if`, `while`, `for` and `match`, where it starts the body |
+| `{` after an expression | A trailing lambda when it is on the same line, except in the head of `if`, `while`, `for` and `match` and in a `requires` or `ensures` clause, where it starts the body |
 | `{ ... }` without `->` | A lambda where a function type is expected (an argument, a trailing lambda, a typed binding, a `return`); a block evaluated on the spot elsewhere. `{ -> body }` is always a lambda ([3.6](https://dovy.cc/spec/03-bindings-and-functions.md#36-lambdas)) |
 | `(`, `[` or `?` at the start of a line | Begins a new statement: a call, an index and postfix `?` stay on the line of their operand |
 | `<` after an identifier | Type arguments if the matching `>` is followed by `(`, `.`, `{`, `)` or `,`; otherwise a comparison. So `pipe(json.decodeEach<Event>)` passes a generic function with its type argument |

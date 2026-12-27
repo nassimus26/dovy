@@ -177,7 +177,8 @@ weak      where     while</code></pre></div>
 <p>Contextual words, which are keywords only in the position where they are meaningful and are ordinary identifiers elsewhere:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>text</em></div><pre><code class="plain">value   type   shared   open   by   use   get   set   init   it
 lazy    test   bench    comptime    annotation    on    select    after    from
-seq     blocking    field    any    some    dyn    out     read</code></pre></div>
+seq     blocking    field    any    some    dyn    out     read
+requires    ensures</code></pre></div>
 <p><code>value</code> is contextual on purpose: it is one of the most common variable names in real code. There is no <code>interface</code> and no <code>abstract</code> keyword: <code>trait</code> covers both (<a href="05-traits-and-inheritance.html">chapter 5</a>).</p>
 <h2 id="15-literals">1.5 Literals</h2>
 <h3 id="integers">Integers</h3>
@@ -258,7 +259,8 @@ seq     blocking    field    any    some    dyn    out     read</code></pre></di
 <ul>
 <li>the line ends with a binary operator, a comma, <code>=</code>, <code>-&gt;</code> or an opening bracket;</li>
 <li>the next line starts with <code>.</code>, <code>?.</code>, a closing bracket, or a binary operator that cannot also begin an expression or a pattern (so not <code>-</code>, <code>..</code>, <code>..&lt;</code> or <code>is</code>);</li>
-<li>the break is inside <code>()</code> or <code>[]</code>.</li>
+<li>the break is inside <code>()</code> or <code>[]</code>;</li>
+<li>the next line starts with <code>requires</code> or <code>ensures</code> after a function's signature or another such clause, or with the <code>{</code> or <code>=</code> of the body after the last clause (<a href="32-facts.html#326-across-functions-requires-and-ensures">32.6</a>; a design, not built).</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let names = users
     .filter { it.active }

@@ -394,6 +394,18 @@ impl BodyCk<'_> {
                                     return self.alloc_pat(PatKind::Type { target: to, bind: None }, ty, range);
                                 }
                             }
+                            Some(Item::Alias(id))
+                                if {
+                                    self.cx.alias_type(id);
+                                    self.cx.aliases[id].cond.is_some()
+                                } =>
+                            {
+                                self.error_help(
+                                    nrange,
+                                    format!("`{name}` has a condition, which is not checked here yet"),
+                                    crate::conds::UNCHECKED,
+                                )
+                            }
                             Some(Item::Trait(_)) => self.error_help(
                                 nrange,
                                 format!("`{name}` is a trait: a value is tested for a type, not for a trait"),

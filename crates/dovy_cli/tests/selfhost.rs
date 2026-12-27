@@ -600,6 +600,18 @@ fn whole_projects(work: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     projects(&root(), &mut found);
     found.sort();
+    // A project that holds only test files (`tests/compared`) is not a
+    // package `dovy unit` reads: `dovy test` runs it (selfhost_test).
+    found.retain(|p| {
+        let mut files = Vec::new();
+        sources(p, &mut files);
+        let only_tests =
+            files.iter().all(|f| f.file_name().is_some_and(|n| n.to_string_lossy().ends_with("_test.dovy")));
+        if only_tests {
+            eprintln!("{}: SKIPPED, it holds only test files", p.display());
+        }
+        !only_tests
+    });
     // Go code cannot be linked on Windows yet (chapter 15.11), and
     // elsewhere takes Go.
     let why = if cfg!(windows) {

@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an early exit proves (32.3) holds for the rest of the block whose
+// statement the `if` is. An `if` in code that may not run, such as the
+// right side of `or` or `and`, teaches nothing after it: for null (2.9)
+// and for a type's condition (32.2) alike.
+
+type Port = Int where 1 <= it and it <= 65535
+
+fun wire(port: Port): Int = port
+
+fun skipped(s: String?, skip: Bool): Int {
+    let ok = skip or (if s == null then return -1 else true)
+    print(ok)
+    return s.byteCount
+}
+
+fun joined(s: String?, on: Bool): Int {
+    let ok = on and (if s == null then return -1 else true)
+    print(ok)
+    return s.byteCount
+}
+
+// The statement of a block: the rest of the block knows.
+fun stated(s: String?): Int {
+    if s == null then return -1
+    return s.byteCount
+}
+
+// Checked when the program runs: the `if` may not have run.
+fun maybe(n: Int, skip: Bool): Int {
+    let ok = skip or (if n >= 1 then return 0 else true)
+    print(ok)
+    return wire(n)
+}
+
+fun never(n: Int): Int {
+    if n >= 1 then return 0
+    return wire(n)
+}
+
+fun main() {
+    print(skipped(null, true) + joined(null, false) + stated(null) + maybe(0, true) + never(0))
+}

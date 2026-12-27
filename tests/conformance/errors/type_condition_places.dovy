@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types with a condition (32.2), first stage: where such a type is not
+// checked yet (32.16), default values that never meet it, functions used
+// as values, and tests that prove a value is never of the type.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+type Pair = List<Int> where it.count == 2
+type Index = Int where it in 0..<10
+type Huge = Int where it > 4611686018427387904
+type Fraction = Int where it < 1.5
+type Other = Int where 1 <= 2
+type Mixed = Int where it > 0 or it.count > 0
+
+trait Listener {
+    fun listen(port: Port)
+}
+
+class Server(let name: String) {
+    fun bind(port: Port) {}
+    fun port(): Port = 80
+    static fun standard(port: Port): Server = Server("s")
+}
+
+fun Int.asPort(): Port = self
+
+fun listen(port: Port = 0): Int = port
+
+fun low(port: Low = 1024): Int = port
+
+fun both(xs: Pair = [1]): Int = xs[0]
+
+fun later(port: inout Port) {}
+
+fun wire(port: Port): Int = port
+
+fun lowest(): Port = 1
+
+fun apply(f: (Int) -> Int, n: Int): Int = f(n)
+
+fun main() {
+    let f = wire
+    print(apply(wire, 80))
+    let g = lowest
+    let h = { p: Port -> p }
+    let n = "5".toInt() ?? 0
+    if n < 1 {
+        print(wire(n))
+    }
+    if n <= 1 {
+        print(wire(n))
+    }
+    if n >= 65535 {
+        print(wire(n))
+    }
+    // Not read as a fact yet: checked when the program runs.
+    if n == 0 or n == 65536 {
+        print(wire(n))
+    }
+    if not (n >= 1024) {
+        print(low(n))
+    } else {
+        print(low(n))
+    }
+    let xs = [n]
+    if xs.count != 2 {
+        print(both(xs))
+    }
+    if xs.count > 2 {
+        print(both(xs))
+    }
+    let i: Index = 10
+    let a: Low = 65535
+    let b: Pair = [1, 2, 3]
+    print("$i $a $b")
+}
