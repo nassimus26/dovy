@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A variable that holds several references, as a `Map` does, moves them
+// together at its last use, and so does one that holds an `any Trait` or a
+// function (10.15). The suite runs with the leak check on, so a missing or
+// extra count fails it.
+
+trait Shape {
+    fun area(): Int
+}
+
+class Square(let side: Int) : Shape {
+    fun area(): Int = side * side
+}
+
+value Dot(let size: Int) : Shape {
+    fun area(): Int = size
+}
+
+class T(pub let v: Int) : Closeable {
+    fun close() {
+        print("close $v")
+    }
+}
+
+value Two(pub a: T, pub b: T)
+
+class Drawn(pub let shape: any Shape, pub let scale: (Int) -> Int, pub let two: Two) {
+    pub let area: Int = scale(shape.area())
+    init { require(area > 0) }
+}
+
+// Made here, filled and returned.
+@NoCopy
+@NoCount
+fun byName(): Map<String, T> {
+    var m: Map<String, T> = [:]
+    m["a"] = T(1)
+    m["b"] = T(2)
+    return m
+}
+
+@NoCopy
+@NoCount
+fun shapes(): Map<String, any Shape> {
+    var m: Map<String, any Shape> = [:]
+    let s: any Shape = Square(3)
+    m["square"] = s
+    m["dot"] = Dot(5)
+    return m
+}
+
+@NoCopy
+@NoCount
+fun scales(k: Int): Map<String, (Int) -> Int> {
+    var m: Map<String, (Int) -> Int> = [:]
+    let f = { x: Int -> x * k }
+    m["times"] = f
+    return m
+}
+
+@NoCopy
+@NoCount
+fun pairs(): Map<String, Two> {
+    var m: Map<String, Two> = [:]
+    let two = Two(T(3), T(4))
+    m["a"] = two
+    return m
+}
+
+@NoCopy
+@NoCount
+fun list(): List<any Shape> {
+    var all: List<any Shape> = []
+    let s: any Shape = Square(4)
+    all.add(s)
+    return all
+}
+
+@NoCount
+fun drawn(k: Int): Drawn {
+    let s: any Shape = Square(2)
+    let f = { x: Int -> x + k }
+    let two = Two(T(5), T(6))
+    return Drawn(s, f, two)
+}
+
+class Named(pub let name: String?, pub let by: Result<T, String>) {
+    init { require(name != "") }
+}
+
+// What a value holds may depend on it: moved whole, whichever it is.
+@NoCount
+fun named(k: Int): Named {
+    let name: String? = "n$k"
+    let by: Result<T, String> = if k > 1 then Ok(T(k)) else Err("none$k")
+    return Named(name, by)
+}
+
+@NoCount
+fun found(k: Int): Result<T, String> {
+    let r: Result<T, String> = if k > 1 then Ok(T(k)) else Err("none$k")
+    return r
+}
+
+fun text(r: Result<T, String>): String = match r {
+    Ok(t)  -> "ok ${t.v}"
+    Err(e) -> e
+}
+
+// Kept twice: one of the two is counted.
+fun twice(k: Int): List<Result<T, String>> {
+    let r = found(k)
+    return [r, r]
+}
+
+// Moved in a loop, set again on each turn.
+fun turns(): List<String?> {
+    var all: List<String?> = []
+    var last: String? = null
+    for i in 0..<3 {
+        all.add(last)
+        last = if i % 2 == 0 then "t$i" else null
+    }
+    all.add(last)
+    return all
+}
+
+// Moved on one path only, and read again on the other.
+fun either(keep: Bool): Int {
+    var kept: List<Two> = []
+    let two = Two(T(7), T(8))
+    if keep {
+        kept.add(two)
+    } else {
+        kept.add(two)
+        print(two.a.v)
+    }
+    return kept.count
+}
+
+// The constructor fails: what it was given ends there.
+fun failing(): String {
+    let r = catchFailure {
+        let s: any Shape = Square(0)
+        Drawn(s, { x: Int -> x }, Two(T(9), T(10)))
+    }
+    return match r {
+        Ok(_)  -> "made"
+        Err(_) -> "failed"
+    }
+}
+
+fun main() {
+    let m = byName()
+    print(m.count)
+    print(shapes()["square"]?.area())
+    print(shapes()["dot"]?.area())
+    for (_, f) in scales(3) {
+        print(f(5))
+    }
+    print(pairs()["a"]?.b?.v)
+    print(list()[0].area())
+    let d = drawn(1)
+    print("${d.area} ${d.two.a.v}")
+    print(either(true))
+    print(either(false))
+    print(failing())
+    for k in 1..2 {
+        let n = named(k)
+        print("${n.name ?? "-"} ${text(n.by)} ${text(found(k + 10))}")
+        for r in twice(k) {
+            print(text(r))
+        }
+    }
+    print(turns())
+}
