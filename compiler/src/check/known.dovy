@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/known.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, intBits, intSigned, ERROR, NEVER, UNIT, BOOL, STR, INT}
-import hir.{NumSet, Span, Cond, LEAST, MOST, named, between, allNumbers}
+import hir.{NumSet, LEAST, MOST, named, between, allNumbers}
 
 // The least and greatest numbers of an integer type, held inside the
 // ends of a set.
@@ -256,7 +256,7 @@ extend BodyCk {
             while k < ops.count {
                 let read = readSubject(tmp, t, count, start, end)
                 let lit = alloc(E_LIT, number, start, end)
-                lit.lit = intLit(ends[k])
+                lit.lit = Lit(L_INT, ends[k], "")
                 let litId = body.exprs.count - 1
                 let one = alloc(E_BINARY, BOOL, start, end)
                 one.c = ops[k]

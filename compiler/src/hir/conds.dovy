@@ -20,19 +20,19 @@ pub const MOST: Int = 4611686018427387904
 // Whether a constant is one a set can name.
 pub fun named(n: Int): Bool = LEAST + 1 < n and n < MOST - 1
 
-pub value Span(pub lo: Int, pub hi: Int)
+pub value NumSpan(pub lo: Int, pub hi: Int)
 
 // A set of integers: closed intervals in order, none touching the next.
-pub value NumSet(pub spans: List<Span>) {
+pub value NumSet(pub spans: List<NumSpan>) {
     pub fun isEmpty(): Bool = spans.count == 0
 
     pub fun union(other: NumSet): NumSet {
         // Both are in order: take the lower start each time.
-        var out: List<Span> = []
+        var out: List<NumSpan> = []
         var i = 0
         var j = 0
         while i < spans.count or j < other.spans.count {
-            var next = Span(0, 0)
+            var next = NumSpan(0, 0)
             if j >= other.spans.count or (i < spans.count and (spans[i].lo < other.spans[j].lo or (spans[i].lo == other.spans[j].lo and spans[i].hi <= other.spans[j].hi))) {
                 next = spans[i]
                 i += 1
@@ -42,7 +42,7 @@ pub value NumSet(pub spans: List<Span>) {
             }
             if out.count > 0 and next.lo <= out[out.count - 1].hi + 1 {
                 let last = out[out.count - 1]
-                out[out.count - 1] = Span(last.lo, if next.hi > last.hi then next.hi else last.hi)
+                out[out.count - 1] = NumSpan(last.lo, if next.hi > last.hi then next.hi else last.hi)
             } else {
                 out.add(next)
             }
@@ -51,13 +51,13 @@ pub value NumSet(pub spans: List<Span>) {
     }
 
     pub fun intersect(other: NumSet): NumSet {
-        var out: List<Span> = []
+        var out: List<NumSpan> = []
         for a in spans {
             for b in other.spans {
                 let lo = if a.lo > b.lo then a.lo else b.lo
                 let hi = if a.hi < b.hi then a.hi else b.hi
                 if lo <= hi {
-                    out.add(Span(lo, hi))
+                    out.add(NumSpan(lo, hi))
                 }
             }
         }
@@ -65,16 +65,16 @@ pub value NumSet(pub spans: List<Span>) {
     }
 
     pub fun complement(): NumSet {
-        var out: List<Span> = []
+        var out: List<NumSpan> = []
         var next = LEAST
         for s in spans {
             if next < s.lo {
-                out.add(Span(next, s.lo - 1))
+                out.add(NumSpan(next, s.lo - 1))
             }
             next = s.hi + 1
         }
         if next <= MOST {
-            out.add(Span(next, MOST))
+            out.add(NumSpan(next, MOST))
         }
         return NumSet(out)
     }
@@ -83,10 +83,10 @@ pub value NumSet(pub spans: List<Span>) {
     pub fun within(other: NumSet): Bool = intersect(other.complement()).isEmpty()
 }
 
-pub fun allNumbers(): NumSet = NumSet([Span(LEAST, MOST)])
+pub fun allNumbers(): NumSet = NumSet([NumSpan(LEAST, MOST)])
 
 pub fun noNumbers(): NumSet {
-    let none: List<Span> = []
+    let none: List<NumSpan> = []
     return NumSet(none)
 }
 
@@ -96,13 +96,13 @@ pub fun between(lo: Int, hi: Int): NumSet {
     if a > b {
         return noNumbers()
     }
-    return NumSet([Span(a, b)])
+    return NumSet([NumSpan(a, b)])
 }
 
 // The condition of a type alias: its name as messages give it, the
 // condition as written, whether it speaks of `it.count` (of a list) and
 // not of `it` (an integer), and the numbers that meet it.
-pub class Cond(pub name: String, pub text: String, pub count: Bool, pub set: NumSet)
+pub class TypeCond(pub name: String, pub text: String, pub count: Bool, pub set: NumSet)
 
 // What a condition that this stage does not read is told.
 pub const UNREAD: String = "for now a type's condition compares `it`, an integer, or `it.count`, of a list, with integer constants, joined by `and`, `or` and `not` (32.16)"

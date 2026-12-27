@@ -249,7 +249,7 @@ pub class Program {
     // The conditions of type aliases (32.2), and the parameters and
     // results whose written type has one: by function and position
     // (`func * 4096 + position`), and by function.
-    pub var conds: List<Cond> = []
+    pub var conds: List<TypeCond> = []
     pub var paramConds: Map<Int, Int> = [:]
     pub var retConds: Map<Int, Int> = [:]
     pub var params: List<GenericParam> = []

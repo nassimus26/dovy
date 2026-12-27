@@ -188,7 +188,7 @@ extend Collector {
         if set.isEmpty() {
             problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
         }
-        program.conds.add(Cond(a.name, text, count, set))
+        program.conds.add(TypeCond(a.name, text, count, set))
         return program.conds.count - 1
     }
 
