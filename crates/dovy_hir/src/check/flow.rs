@@ -923,10 +923,12 @@ impl Flow<'_, '_> {
         if self.trying > 0 {
             return;
         }
-        let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        let proof = goal.as_ref().map(|g| self.st.facts.prove(g)).filter(|p| p.proved);
+        let proved = proof.is_some();
         // Read more than once, it is proved where every reading is.
         *self.proofs.entry(e).or_insert(true) &= proved;
-        if facts_report::asked() && goal.as_ref().is_none_or(|g| !g.places().is_empty()) {
+        // What needs no fact, as `n / 2`, is not listed.
+        if facts_report::asked() && proof.is_none_or(|p| !p.used.is_empty()) {
             let (_, facts) = self.reasons(goal.as_ref());
             let needs = match &goal {
                 None => words.into(),

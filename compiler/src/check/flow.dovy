@@ -1133,9 +1133,11 @@ class FactFlow(ck: BodyCk) {
             return
         }
         // Read more than once, it is proved where every reading is.
-        let proved = goal != null and st.facts.prove(goal).proved
+        let proof = if goal != null then st.facts.prove(goal) else null
+        let proved = proof != null and proof.proved
         proofs[e] = proved and (proofs[e] ?? true)
-        if ck.isListed() and (goal == null or not placesIn(goal).isEmpty) {
+        // What needs no fact, as `n / 2`, is not listed.
+        if ck.isListed() and not (proof != null and proof.proved and proof.used.isEmpty) {
             let (_, facts) = reasons(goal)
             let needs = if goal == null then words else if proved then shown(goal) else missing(goal, body.exprs[e])
             ck.listed(body.exprs[e], "", needs, proved, facts)

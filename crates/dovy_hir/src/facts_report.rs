@@ -81,10 +81,10 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
     found.dedup_by(|a, b| a.file == b.file && a.range == b.range && a.name == b.name && a.needs == b.needs);
     if found.is_empty() {
         return Some(if name.is_empty() {
-            "nothing to prove: no index, no clause of a function, and no value of a type with a condition\n".into()
+            "nothing to prove: no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition\n".into()
         } else {
             format!(
-                "no index, no clause of a function, and no value of a type with a condition, in a function called `{name}`\n"
+                "no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition, in a function called `{name}`\n"
             )
         });
     }
