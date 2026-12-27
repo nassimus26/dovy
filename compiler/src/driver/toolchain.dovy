@@ -118,6 +118,20 @@ pub class Toolchain(pub triple: String) {
         return isFile(out.stdout.trim())
     }
 
+    // An LLVM tool for the target: the one beside its `clang`, as in the
+    // Android NDK, else `llvmTool`.
+    pub fun llvm(name: String): Result<String, String> {
+        let exe = if WINDOWS then "$name.exe" else name
+        let slash = clang.lastIndexOf("/")?.byte ?? -1
+        if slash >= 0 and isFile(clang.__slice(0, slash + 1) + exe) {
+            return Ok(clang.__slice(0, slash + 1) + exe)
+        }
+        return match llvmTool(name) {
+            null -> Err(missingTool(name, targetNameOf(triple)))
+            t -> Ok(t)
+        }
+    }
+
     // The archiver: `ar` for the host, `llvm-ar` otherwise.
     pub fun ar(): String {
         let a = os.env("DOVY_AR")

@@ -7,6 +7,7 @@
 import runtime
 import fs
 import os
+import sync.{Atomic}
 
 class Node(pub name: String, pub var next: Node? = null)
 
@@ -74,10 +75,40 @@ fun main() {
     print("read ${text.byteCount}: ${filed.io.bytesRead - tasked.io.bytesRead >= 4000}")
     print("written: ${filed.io.bytesWritten - tasked.io.bytesWritten >= 4000}")
 
+    // Waits by kind: the receiver waits on the channel, and `main` for a
+    // task that sleeps.
+    let quiet = Channel<Int>()
+    let late = async {
+        sleep(20ms)
+        quiet.send(1)
+    }
+    _ = quiet.receive()
+    await late
+    await (async { sleep(20ms) })
+    let waited = runtime.stats()
+    print("channel waits: ${waited.locks.channels.waits > filed.locks.channels.waits}")
+    print("task waits: ${waited.locks.tasks.waits > filed.locks.tasks.waits}")
+    print("conditions add up: ${waited.locks.channels.waits + waited.locks.conditions.waits == waited.locks.conditionWaits}")
+
+    // An `Atomic` changed from inside its own `update` is one retry.
+    let n = Atomic(0)
+    var inner = true
+    n.update {
+        if inner {
+            inner = false
+            n.store(10)
+        }
+        it + 1
+    }
+    let retried = runtime.stats()
+    print("n: ${n.load()}, retries: ${retried.locks.atomicRetries - waited.locks.atomicRetries}")
+
     // The scheduler, the process and the build.
     print("carriers: ${filed.scheduler.carriers >= 1 and filed.scheduler.runQueues.count == filed.scheduler.carriers}")
     print("cpu time: ${filed.process.cpuTime.nanos > 0}")
     print("started: ${filed.process.startWallNanos > 0 and filed.process.startWallNanos <= __wallNanos()}")
     print("version: ${filed.build.version != ""}")
     print("target: ${filed.build.target.contains("-")}")
+    print("profile: ${["dev", "release"].contains(filed.build.profile)}")
+    print("backend: ${filed.build.backend != ""}")
 }

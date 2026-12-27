@@ -211,7 +211,10 @@ fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), 
         .map_err(|e| format!("cannot write {}: {e}", live.display()))?;
     // A program built for another system runs under the program that runs
     // its tests there (19.12): Wine for Windows.
-    let runner = crate::test::runner_program(&[])?;
+    let runner = match crate::STARTED_BY.get() {
+        Some(words) => words.clone(),
+        None => crate::test::runner_program(&[])?,
+    };
     let mut command = match runner.split_first() {
         Some((program, words)) => {
             let mut c = std::process::Command::new(program);

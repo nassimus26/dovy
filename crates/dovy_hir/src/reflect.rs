@@ -45,12 +45,19 @@ pub(crate) struct Expansion {
     pub site: Site,
     /// Checking it reported errors.
     pub failed: bool,
+    /// What the prelude's own function refuses these types with, and what
+    /// to do about it: said at the call, which the program can read.
+    pub refused: Option<(String, Option<String>)>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Reflect {
     /// Generic functions expanded per type.
     pub reflective: HashSet<FuncId>,
+    /// Those a call finds through a trait or a class's method table, by the
+    /// type of a value: calls keep the member, and `Hir::late` gives the
+    /// expansion (`check/late.rs`).
+    pub late: HashSet<FuncId>,
     /// Each expansion, by what it was made for.
     pub made: HashMap<(FuncId, Vec<Ty>, Site), FuncId>,
     pub expansions: HashMap<FuncId, Expansion>,
@@ -76,8 +83,13 @@ impl Reflect {
 pub(crate) fn detect(cx: &mut Cx) {
     let mut candidates: Vec<(FuncId, SyntaxNode, Vec<String>, usize)> = Vec::new();
     for (i, source) in cx.sources.iter().enumerate() {
-        let Source::Fun { node, file } = source else { continue };
         let f = FuncId(i as u32);
+        // `__dynCall`, made for a type, calls the type's own methods.
+        let (node, file) = match source {
+            Source::Fun { node, file } => (node, file),
+            Source::Generated { node, file, .. } if short(&cx.hir.funcs[i].name) == "__dynCall" => (node, file),
+            _ => continue,
+        };
         // An extension's type parameters may be its receiver's or its
         // block's, `extend<T> Box<T> { ... }`, and a method's its type's.
         if is_extension(cx, f) || of_generic_type(cx, f) {
@@ -90,6 +102,21 @@ pub(crate) fn detect(cx: &mut Cx) {
                 .collect();
             // An operator's method is picked by the operator, not called.
             if !names.is_empty() && !cx.primitive_impls.iter().any(|(_, _, g, _)| *g == f) {
+                candidates.push((f, node.clone(), names, *file));
+            }
+            continue;
+        }
+        // The default of a trait's member sees the trait's type parameters,
+        // the type that has the member as `Self`, and its own.
+        if let FuncKind::Trait { .. } = cx.hir.funcs[i].kind {
+            if child(node, FUN_BODY).is_some() {
+                let names = cx.hir.funcs[i]
+                    .generics
+                    .iter()
+                    .map(|p| &cx.hir.params[p.0 as usize])
+                    .filter(|p| !p.size)
+                    .map(|p| p.name.clone())
+                    .collect();
                 candidates.push((f, node.clone(), names, *file));
             }
             continue;
@@ -115,10 +142,16 @@ pub(crate) fn detect(cx: &mut Cx) {
         .flat_map(|t| t.members.iter().filter(|m| m.getter && m.is_static).map(|m| m.name.clone()))
         .collect();
     // The generic functions around a wrap were found when it was made.
-    let mut found: HashSet<FuncId> =
-        cx.reflect.reflective.iter().copied().filter(|f| cx.hir.wrappers.iter().any(|(g, _)| g == f)).collect();
+    let mut found: HashSet<FuncId> = cx
+        .reflect
+        .reflective
+        .iter()
+        .copied()
+        .filter(|f| cx.hir.wrappers.iter().any(|(g, _)| g == f) && !cx.hir.switched_off.contains(f))
+        .collect();
     for (f, node, names, _) in &candidates {
-        if reflects(node, names, &props) {
+        let in_trait = matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Trait { .. });
+        if reflects(node, names, &props, in_trait) {
             found.insert(*f);
         }
     }
@@ -129,8 +162,9 @@ pub(crate) fn detect(cx: &mut Cx) {
         // package, of the prelude, or of a package it names.
         // An extension is called on a value, `x.name(...)`, or by its name
         // alone from another extension; a method, from what names its type.
+        // One found as the program runs is called as it is, for any type.
         let (methods, others): (Vec<FuncId>, Vec<FuncId>) =
-            found.iter().copied().partition(|f| owner_of(cx, *f).is_some());
+            found.iter().copied().filter(|f| !is_late(cx, *f)).partition(|f| owner_of(cx, *f).is_some());
         let methods: Vec<(crate::AdtId, String, String)> = methods
             .iter()
             .filter_map(|f| {
@@ -152,9 +186,10 @@ pub(crate) fn detect(cx: &mut Cx) {
         let (names, on_values) = (named(&plain), named(&extensions));
         let before = found.len();
         for (f, node, own, file) in &candidates {
-            // A method the program finds as it runs is one function for every
-            // type: it stays so when it only calls a reflective one.
-            let stays = owner_of(cx, *f).is_some_and(|adt| of_generic_type(cx, *f) && dispatched(cx, adt, *f));
+            // One the program finds as it runs is expanded for every type
+            // that has it, not for its calls: without a written result type
+            // it stays one function, as when it calls nothing reflective.
+            let stays = is_late(cx, *f) && cx.ret_state[f.0 as usize] != RetState::Known;
             if !found.contains(f)
                 && !stays
                 && (calls_any(cx, *file, node, own, &names)
@@ -175,40 +210,42 @@ pub(crate) fn detect(cx: &mut Cx) {
             Source::Fun { file, node } => {
                 (*file, node.children().find(|n| n.kind() == NAME).map_or(def.span.range, |n| n.text_range()))
             }
+            Source::Generated { file, .. } => (*file, def.span.range),
             _ => continue,
         };
-        // A method is expanded for the types of its own and of the type it
-        // is called on, unless a call of it may find another when the
-        // program runs.
-        let expandable = match def.kind {
-            FuncKind::Free => true,
-            FuncKind::Method { adt, .. } | FuncKind::Static { adt } => {
-                cx.hir.adts[adt.0 as usize].generics.is_empty() || !dispatched(cx, adt, f)
-            }
-            FuncKind::Extension { .. } => true,
-            _ => false,
-        };
-        match expandable {
-            true => {
-                if cx.ret_state[f.0 as usize] == RetState::Infer {
-                    let name = def.name.clone();
-                    cx.error(
-                        file,
-                        range,
-                        format!("`{name}` reflects on its types, so its result type must be written"),
-                        Some(format!("write it after the parameters: `fun {name}<...>(...): Type = ...`")),
-                    );
-                    cx.ret_state[f.0 as usize] = RetState::Known;
-                    cx.hir.funcs[f.0 as usize].ret = Ty::Error;
-                }
-                cx.reflect.reflective.insert(f);
-            }
-            false => cx.not_yet(
+        if cx.ret_state[f.0 as usize] == RetState::Infer {
+            let name = def.name.clone();
+            // A member is written by its own name.
+            let member = name.contains('.');
+            cx.error(
                 file,
                 range,
-                "compile-time reflection in a trait member, or in a method that implements one for a generic type",
-            ),
+                format!("`{name}` reflects on its types, so its result type must be written"),
+                Some(match member {
+                    true => format!("write it after the parameters: `fun {}(...): Type = ...`", short(&name)),
+                    false => format!("write it after the parameters: `fun {name}<...>(...): Type = ...`"),
+                }),
+            );
+            cx.ret_state[f.0 as usize] = RetState::Known;
+            cx.hir.funcs[f.0 as usize].ret = Ty::Error;
         }
+        cx.reflect.reflective.insert(f);
+        if is_late(cx, f) {
+            cx.reflect.late.insert(f);
+        }
+    }
+    crate::inherit::late_slots(cx);
+}
+
+/// Whether a call of the generic member `f` may find another function when
+/// the program runs, or finds it by a type known only then: a trait's
+/// default, or a method that implements a trait's or that an open class
+/// has.
+fn is_late(cx: &Cx, f: FuncId) -> bool {
+    match cx.hir.funcs[f.0 as usize].kind {
+        FuncKind::Trait { .. } => true,
+        FuncKind::Method { adt, .. } | FuncKind::Static { adt } => dispatched(cx, adt, f),
+        _ => false,
     }
 }
 
@@ -261,9 +298,11 @@ fn calls_method(cx: &Cx, f: FuncId, decl: &SyntaxNode, methods: &[(crate::AdtId,
 }
 
 /// Whether a call of the method `f` of `adt` may find its function when the
-/// program runs: it implements a trait's member, or an open class has it.
+/// program runs: it implements a trait's member, or an open class has it,
+/// or it is the `show()` of its type, which implements `Show` unsaid.
 fn dispatched(cx: &Cx, adt: crate::AdtId, f: FuncId) -> bool {
     cx.hir.adts[adt.0 as usize].impls.iter().any(|i| i.funcs.contains(&f))
+        || cx.hir.show_methods.get(&adt) == Some(&f)
         || cx.hir.virtuals.contains(&f)
         || cx.hir.overrides.contains_key(&f)
 }
@@ -289,18 +328,35 @@ fn short(name: &str) -> String {
 
 /// `comptime for`, `comptime if`, or a type parameter used as a value
 /// (`T.fields`, `T.name`).
-fn reflects(decl: &SyntaxNode, params: &[String], props: &HashSet<String>) -> bool {
+/// In a trait, whose `Self.NAME` may also be one of its static values, only
+/// what reflection reads counts.
+fn reflects(decl: &SyntaxNode, params: &[String], props: &HashSet<String>, in_trait: bool) -> bool {
     decl.descendants().any(|n| match n.kind() {
         COMPTIME_EXPR => n.children().any(|c| matches!(c.kind(), FOR_STMT | IF_EXPR)),
         PATH_EXPR => {
-            params.contains(&n.text().to_string()) && !static_call_base(&n) && !static_property_base(&n, props)
+            params.contains(&n.text().to_string())
+                && !static_call_base(&n)
+                && !static_property_base(&n, props)
+                && (!in_trait || reads_meta(&n))
         }
         _ => false,
     })
 }
 
+/// Whether `n` is `T` in `T.name` or `T.implements<A>()`, a name reflection
+/// gives.
+fn reads_meta(n: &SyntaxNode) -> bool {
+    n.parent().filter(|f| f.kind() == FIELD_EXPR).and_then(|f| child(&f, NAME_REF)).is_some_and(|r| {
+        let name = r.text().to_string();
+        let name = name.as_str();
+        META_PROPS.contains(&name)
+            || META_CALLS.contains(&name)
+            || matches!(name, "annotations" | "isNullable" | "isResult" | "layers")
+    })
+}
+
 /// What reflection reads on a type, `T.name` (13.4).
-pub(crate) const META_PROPS: [&str; 17] = [
+pub(crate) const META_PROPS: [&str; 18] = [
     "name",
     "qualifiedName",
     "kind",
@@ -318,6 +374,7 @@ pub(crate) const META_PROPS: [&str; 17] = [
     "asText",
     "typeArgs",
     "implementations",
+    "isReflected",
 ];
 
 /// Whether `n` is `T` in `T.name` where `name` is a static property of a

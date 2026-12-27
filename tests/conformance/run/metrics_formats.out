@@ -1,0 +1,49 @@
+# TYPE shop_build info
+# HELP shop_build What runs.
+shop_build_info{version="1.2"} 1
+# TYPE orders counter
+# HELP orders Orders taken.
+orders_total 3 exemplar true 1
+# TYPE latency_seconds histogram
+# HELP latency_seconds How long.
+latency_seconds_bucket{le="0.1"} 1
+latency_seconds_bucket{le="1.0"} 2 exemplar true 0.5
+latency_seconds_bucket{le="+Inf"} 3 exemplar true 3
+latency_seconds_sum 3.55
+latency_seconds_count 3
+# TYPE depth gauge
+depth 4
+# EOF
+
+-- text
+# HELP shop_build_info What runs.
+# TYPE shop_build_info gauge
+shop_build_info{version="1.2"} 1
+# HELP orders_total Orders taken.
+# TYPE orders_total counter
+orders_total 3
+# HELP latency_seconds How long.
+# TYPE latency_seconds histogram
+latency_seconds_bucket{le="0.1"} 1
+latency_seconds_bucket{le="1"} 2
+latency_seconds_bucket{le="+Inf"} 3
+latency_seconds_sum 3.55
+latency_seconds_count 3
+# TYPE depth gauge
+depth 4
+
+empty: size_bytes{quantile="0.5"} NaN
+quantiles: true true true, count 1000, sum 500500
+signed: true 0 true
+forgotten: true, count 1
+schema 3, zeros 1, positive [(0, 1), (8, 2), (16, 1)], negative [(0, 1)]
+joined: schema 1, at most 160: true, all kept: true
+whole: true
+1:#1 2:#1 3:4 4:{7:{1:4 2:double 5:6 6:double 7:0 12:{1:0 2:1} 12:{1:14 2:1} 12:{1:14 2:1} 13:2 13:2 13:1}}
+1:#7 3:0 4:{1:#6 3:#9}
+application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited
+application/openmetrics-text; version=1.0.0; charset=utf-8
+text/plain; version=0.0.4; charset=utf-8
+PUT /metrics/job/nightly/path@base64/YS9i, application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited, true bytes
+not supported: the Pushgateway answered 500: gone
+http://g/metrics/job@base64/=/x/1.5/y@base64/w6k

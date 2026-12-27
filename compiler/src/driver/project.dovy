@@ -42,6 +42,9 @@ pub class Scope(pub prefix: String, pub name: String) {
     pub var off: List<String> = []
     // `[modules]` of its manifest (12.3).
     pub var modules: List<(String, List<String>)> = []
+    // What it says of Dovy's own libraries in place of Python packages
+    // (15.10).
+    pub var native: List<String> = []
     // What the bill of materials lists of a package (chapter 18.12): its
     // name as its manifest writes it, its version and license, and its
     // entry of the lock file. `listed` is false for the scopes that are no
@@ -86,6 +89,9 @@ pub class BuildUnit(pub name: String) {
     pub var migrationTexts: List<String> = []
     // The features the build enables, sorted (chapter 12.7).
     pub var features: List<String> = []
+    // The annotations the configuration switches on or off, with the file
+    // that does (13.6).
+    pub var switches: List<(String, Bool, String)> = []
     // What the C libraries of `[c-dependencies]` and the shims of
     // `import c` add to the compiler and the linker.
     pub var cLibs: CLibs = CLibs()
@@ -113,6 +119,8 @@ pub class BuildUnit(pub name: String) {
     pub var embedSbom: Bool = false
     // `[profile.release] size-budget`, in bytes (chapter 23.7).
     pub var sizeBudget: Int? = null
+    // `[profile] runtime` (chapter 23.8), or "" when it does not say.
+    pub var runtime: String = ""
     // `--offline`: Go modules come from Go's module cache only (15.11).
     pub var offline: Bool = false
 
@@ -181,6 +189,17 @@ pub fun findRoot(path: String): Result<String, String> {
         at = parentOf(at) ?? break
     }
     return Err("no dovy.toml in $path or above it; create a project with `dovy new <name>`, or pass a .dovy file")
+}
+
+// The root of the project whose `src/` holds the file `path`, or null for
+// a file by itself.
+pub fun projectOf(path: String): String? {
+    let whole = absolute(path)
+    let dir = parentOf(whole) ?? return null
+    let root = findRoot(dir).ok() ?? return null
+    let src = joinPath(root, "src")
+    let inside = dir == src or dir.startsWith("$src/") or dir.startsWith("$src\\")
+    return if inside then root else null
 }
 
 // Whether `dir` holds a `.dovy` file, at any depth.
@@ -330,10 +349,30 @@ pub class Fetching {
     // `.dovy-build` there, so that builds of one file to two places
     // never share them. Empty: the temporary directory.
     pub var singleOut: String = ""
+    // The profile when neither `DOVY_PROFILE` nor the manifest names one:
+    // `dev` to run or test a program (24.3).
+    pub var profile: String = ""
 
     // The triple built for.
     pub get triple: String = if target == "" then os.target() else target
     pub get cross: Bool = target != "" and target != os.target()
+}
+
+// Whether each package runs on what the program is built for (chapter
+// 23.8). A microcontroller's program is built here for the computer, to
+// test it: its packages are still those the microcontroller can have.
+fun runsOnTarget(graph: Graph): Result<Unit, String> {
+    let own = graph.packages[0].manifest.runtime ?? "hosted"
+    let needs = if own == "hosted" then ["hosted"] else [own, "hosted"]
+    for p in graph.packages {
+        let can = p.manifest.runtimes ?? continue
+        for need in needs {
+            if not can.contains(need) {
+                return Err("package `${p.manifest.name}` does not run on what this program is built for: it needs `$need`, and the `runtime` of the package's dovy.toml lists ${can.map { "`$it`" }.join(", ")}")
+            }
+        }
+    }
+    return Ok(Unit)
 }
 
 // Find the project or file to build: a `.dovy` file, or a directory in a
@@ -377,6 +416,9 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.runners = top.runners
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
+    unit.runtime = top.runtime ?? ""
+    runsOnTarget(graph)?
+    unit.switches = switchesOf(root, top.injectProfile, how.profile)?
     loadMigrations(unit)?
     let asked = askedFeatures()
     let taken = takenGraph(graph, asked.names, asked.noDefault)?
@@ -420,6 +462,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         scope.knownFeatures = declaredFeatures(p.manifest)
         scope.off = taken.off[i]
         scope.modules = p.manifest.modules
+        scope.native = nativeChoices(taken.graph, i)
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }
@@ -452,8 +495,13 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     // The environment of `[python-dependencies]` and the pinned
     // interpreter, for the machine this compiler runs on.
     let host = targetNameOf(how.triple)
-    let python = pyEnvironment(root, graph, how.offline, how.update, host)?
-    unit.pythonHome = pinnedPython(root, graph, how.offline, null, host)?
+    // Dovy's own libraries may serve every Python package of the program:
+    // nothing of Python's is installed then (15.10).
+    let served = pyReplaced(graph)? and withoutPython(unit, std)?
+    let python = if served then null else pyEnvironment(root, graph, how.offline, how.update, host)?
+    if not served {
+        unit.pythonHome = pinnedPython(root, graph, how.offline, null, host)?
+    }
     unit.offline = how.offline
     if unit.pythonModule {
         addPythonExtension(unit)?
@@ -546,6 +594,7 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
         scope.knownFeatures = if i > 0 then declaredFeatures(p.manifest) else null
         scope.off = taken.off[i]
         scope.modules = p.manifest.modules
+        scope.native = nativeChoices(taken.graph, i)
         for d in p.deps {
             scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }

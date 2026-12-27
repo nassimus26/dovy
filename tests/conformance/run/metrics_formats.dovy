@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The formats of `metrics` (20.10): OpenMetrics with exemplars that name
+// the trace, summaries with quantiles, native histograms, the protobuf
+// format, what `/metrics` answers to each `Accept`, and the Pushgateway.
+
+import http.{Server, Router, Response, HttpError}
+import metrics.push
+import metrics.{Registry, scrape}
+import trace
+
+fun lines(text: String, start: String): List<String> =
+    text.split("\n").filter { it.startsWith(start) }
+
+// The text without the ids and times of exemplars, which change.
+fun masked(line: String): String {
+    let at = line.__find(" # {", 0)
+    if at < 0 {
+        return line
+    }
+    let ids = line.__slice(at, line.byteCount)
+    let named = ids.contains("trace_id=\"") and ids.contains("span_id=\"")
+    return "${line.__slice(0, at)} exemplar $named ${ids.split(" ")[3]}"
+}
+
+fun near(v: f64, want: f64): Bool = (v - want).abs() <= want * 0.0101
+
+// Reads one varint of `b` at `at`: its value, and where it ends.
+fun varintAt(b: Bytes, at: Int): (Int, Int) {
+    var (v, shift, i) = (0, 0, at)
+    while true {
+        let x = Int(b[i])
+        v += (x % 128) << shift
+        shift += 7
+        i += 1
+        if x < 128 {
+            return (v, i)
+        }
+    }
+}
+
+// The fields of a protobuf message, as `number:value`, the ones of `into`
+// opened as messages themselves.
+fun fields(b: Bytes, into: List<Int>): String {
+    var out: List<String> = []
+    var at = 0
+    while at < b.count {
+        let (tag, next) = varintAt(b, at)
+        at = next
+        match tag % 8 {
+            0 -> {
+                let (v, end) = varintAt(b, at)
+                out.add("${tag / 8}:$v")
+                at = end
+            }
+            1 -> {
+                out.add("${tag / 8}:double")
+                at += 8
+            }
+            _ -> {
+                let (n, start) = varintAt(b, at)
+                at = start + n
+                let inner = b.slice(start, at)
+                out.add(
+                    if into.contains(tag / 8) { "${tag / 8}:{${fields(inner, into)}}" } else { "${tag / 8}:#$n" },
+                )
+            }
+        }
+    }
+    return out.join(" ")
+}
+
+fun main(): Result<Unit, HttpError> {
+    let r = Registry()
+    r.info("shop_build_info", [("version", "1.2")], help = "What runs.")
+    let orders = r.counter("orders_total", "Orders taken.")
+    orders.add(2)
+    let latency = r.histogram("latency_seconds", "How long.", buckets = [0.1, 1.0])
+    latency.observe(0.05)
+    trace.span("checkout") { _ ->
+        orders.addTraced()
+        latency.observe(0.5)
+        latency.observe(3.0)
+    }
+    r.gauge("depth").set(4.0)
+    for line in r.renderOpenMetrics().split("\n") {
+        print(masked(line))
+    }
+    print("-- text")
+    print(r.render())
+
+    // A summary: each quantile within 1%.
+    let s = r.summary("size_bytes", "Sizes.", quantiles = [0.5, 0.99, 1.0])
+    print("empty: ${lines(r.render(), "size_bytes{quantile=\"0.5\"}")[0]}")
+    for i in 1..1000 {
+        s.observe(f64(i))
+    }
+    let q = s.values()
+    print("quantiles: ${near(q[0].1, 500.0)} ${near(q[1].1, 990.0)} ${near(q[2].1, 1000.0)}, count ${s.count}, sum ${s.sumOfValues}")
+    let signed = r.summary("signed", quantiles = [0.0, 0.5, 1.0])
+    for v in [-100.0, 0.0, 100.0] {
+        signed.observe(v)
+    }
+    let ends = signed.values()
+    print("signed: ${near(-ends[0].1, 100.0)} ${ends[1].1} ${near(ends[2].1, 100.0)}")
+    let brief = r.summary("brief", quantiles = [0.5], maxAge = 50ms)
+    brief.observe(1.0)
+    sleep(80ms)
+    print("forgotten: ${brief.values()[0].1 != brief.values()[0].1}, count ${brief.count}")
+
+    // A native histogram: powers of two at the ends of their buckets.
+    let n = r.nativeHistogram("native_seconds", "Native.")
+    for v in [1.0, 2.0, 2.0, 4.0, 0.0, -1.0] {
+        n.observe(v)
+    }
+    let b = n.buckets()
+    print("schema ${b.schema}, zeros ${b.zeros}, positive ${b.positive}, negative ${b.negative}")
+    let wide = r.nativeHistogram("wide")
+    for i in 0..<1000 {
+        wide.observe(1.05.pow(f64(i)))
+    }
+    let joined = wide.buckets()
+    var kept = 0
+    for (_, c) in joined.positive {
+        kept += c
+    }
+    print("joined: schema ${joined.schema}, at most 160: ${joined.positive.count <= 160}, all kept: ${kept == 1000}")
+
+    // The protobuf format of one native histogram: name 1, help 2, type 3,
+    // metric 4 with its histogram 7, whose spans are 12 and deltas 13.
+    let one = Registry()
+    let h = one.nativeHistogram("n", "h")
+    for v in [1.0, 2.0, 2.0, 4.0] {
+        h.observe(v)
+    }
+    let message = one.renderProtobuf()
+    let (length, start) = varintAt(message, 0)
+    print("whole: ${start + length == message.count}")
+    print(fields(message.slice(start, message.count), [4, 7, 12]))
+    let two = Registry()
+    two.counter("c_total", labels = [("a", "b")]).add(300)
+    let counter = two.renderProtobuf()
+    print(fields(counter.slice(1, counter.count), [4, 3, 1].filter { it != 1 and it != 3 }))
+
+    // What a scraper gets, by its `Accept`.
+    for accept in [
+        "application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;encoding=delimited;q=0.6,application/openmetrics-text;q=0.5",
+        "application/openmetrics-text;version=1.0.0;q=0.5,text/plain;version=0.0.4;q=0.4",
+        "*/*",
+    ] {
+        print(scrape(accept, r).0)
+    }
+
+    // A gateway that says what it is sent.
+    let router = Router()
+        .put("/metrics/job/{job}/{label}/{value}") { q ->
+            print("${q.method} ${q.path}, ${q.headers.get("Content-Type") ?? ""}, ${q.body.count == message.count} bytes")
+            Response(202)
+        }
+        .delete("/metrics/job/{job}") { q -> Response.text("gone", status = 500) }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 1).bind()?
+    let gateway = "http://127.0.0.1:${server.port}"
+    let serving = async { server.serve(router, connections = 2) }
+    push.push(gateway, "nightly", grouping = [("path", "a/b")], registry = one)?
+    match push.delete(gateway, "nightly") {
+        Ok(_)  -> print("deleted")
+        Err(e) -> print(e.message)
+    }
+    (await serving)?
+    print(push.pushUrl("http://g/", "", [("x", "1.5"), ("y", "é")]))
+    return Ok(Unit)
+}

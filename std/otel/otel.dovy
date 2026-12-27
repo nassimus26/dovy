@@ -20,7 +20,7 @@ import http.{Client, Headers}
 import trace
 import trace.{SpanRecord}
 import metrics
-import metrics.{Registry, MetricKind, MetricSnapshot}
+import metrics.{Exemplar, Registry, MetricKind, MetricSnapshot}
 import log
 import log.{Record, Level}
 import json.{JsonValue}
@@ -274,8 +274,10 @@ pub fun metricsJson(points: List<MetricSnapshot>, resource: List<(String, String
         }
         match head.kind {
             MetricKind.Counter -> out.append(",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[")
-            MetricKind.Gauge -> out.append(",\"gauge\":{\"dataPoints\":[")
             MetricKind.Histogram -> out.append(",\"histogram\":{\"aggregationTemporality\":2,\"dataPoints\":[")
+            MetricKind.Summary -> out.append(",\"summary\":{\"dataPoints\":[")
+            MetricKind.Native -> out.append(",\"exponentialHistogram\":{\"aggregationTemporality\":2,\"dataPoints\":[")
+            _ -> out.append(",\"gauge\":{\"dataPoints\":[")
         }
         var firstPoint = true
         for p in group {
@@ -287,8 +289,24 @@ pub fun metricsJson(points: List<MetricSnapshot>, resource: List<(String, String
             attributesJson(p.labels, out)
             out.append(",\"startTimeUnixNano\":\"$start\",\"timeUnixNano\":\"$now\"")
             match p.kind {
-                MetricKind.Counter -> out.append(",\"asInt\":\"${p.count}\"}")
-                MetricKind.Gauge -> out.append(",\"asDouble\":${number(p.value)}}")
+                // A total of seconds has a fraction, others are whole.
+                MetricKind.Counter -> {
+                    out.append(if p.value != 0.0 { ",\"asDouble\":${number(p.value)}" } else { ",\"asInt\":\"${p.count}\"" })
+                    exemplarsJson(p.exemplars, out)
+                    out.append("}")
+                }
+                MetricKind.Summary -> {
+                    out.append(",\"count\":\"${p.count}\",\"sum\":${number(p.value)},\"quantileValues\":[")
+                    out.append(p.quantiles.filter { it.1 == it.1 }.map { "{\"quantile\":${number(it.0)},\"value\":${number(it.1)}}" }.join(","))
+                    out.append("]}")
+                }
+                MetricKind.Native -> {
+                    let b = p.native ?? continue
+                    out.append(",\"count\":\"${p.count}\",\"sum\":${number(p.value)},\"scale\":${b.schema},\"zeroCount\":\"${b.zeros}\"")
+                    out.append(",\"positive\":${exponentialJson(b.positive)},\"negative\":${exponentialJson(b.negative)}")
+                    exemplarsJson(p.exemplars, out)
+                    out.append("}")
+                }
                 MetricKind.Histogram -> {
                     out.append(",\"count\":\"${p.count}\",\"sum\":${number(p.value)},\"bucketCounts\":[")
                     // OTLP counts each bucket on its own, with one more
@@ -300,14 +318,49 @@ pub fun metricsJson(points: List<MetricSnapshot>, resource: List<(String, String
                     }
                     out.append("\"${p.count - below}\"],\"explicitBounds\":[")
                     out.append(p.bounds.map { number(it) }.join(","))
-                    out.append("]}")
+                    out.append("]")
+                    exemplarsJson(p.exemplars, out)
+                    out.append("}")
                 }
+                _ -> out.append(",\"asDouble\":${number(p.value)}}")
             }
         }
         out.append("]}}")
     }
     out.append("]}]}]}")
     return out.build()
+}
+
+// The buckets of an exponential histogram: every count from the first
+// bucket to the last. OTLP's bucket `i` ends where Prometheus' `i + 1`
+// does.
+fun exponentialJson(buckets: List<(Int, Int)>): String {
+    if buckets.isEmpty {
+        return "{\"offset\":0,\"bucketCounts\":[]}"
+    }
+    var counts: List<String> = []
+    var at = buckets[0].0
+    for (i, n) in buckets {
+        while at < i {
+            counts.add("\"0\"")
+            at += 1
+        }
+        counts.add("\"$n\"")
+        at += 1
+    }
+    return "{\"offset\":${buckets[0].0 - 1},\"bucketCounts\":[${counts.join(",")}]}"
+}
+
+fun exemplarsJson(exemplars: List<Exemplar?>, out: StringBuilder) {
+    var texts: List<String> = []
+    for e in exemplars {
+        if e != null {
+            texts.add("{\"timeUnixNano\":\"${e.at}\",\"asDouble\":${number(e.value)},\"traceId\":\"${e.traceId}\",\"spanId\":\"${e.spanId}\"}")
+        }
+    }
+    if not texts.isEmpty {
+        out.append(",\"exemplars\":[${texts.join(",")}]")
+    }
 }
 
 // The OTLP JSON document of log `records`.

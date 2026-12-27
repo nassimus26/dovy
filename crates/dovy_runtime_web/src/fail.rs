@@ -164,8 +164,12 @@ pub extern "C" fn dovy_rt_fail_value(message: W, site: W, len: i64, _fp: W, _ind
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_trap_value(kind: u32, site: W, len: i64, _fp: W, _index: u32) -> W {
-    // `dovy_mir::TrapKind`.
-    let message: &[u8] = match kind {
+    failed_at(trap_text(kind), bytes_at(site, len))
+}
+
+/// What a failed check says, by its `dovy_mir::TrapKind`.
+pub fn trap_text(kind: u32) -> &'static [u8] {
+    match kind {
         1 => b"integer overflow",
         2 => b"division by zero",
         3 => b"shift amount out of range",
@@ -175,8 +179,7 @@ pub extern "C" fn dovy_rt_trap_value(kind: u32, site: W, len: i64, _fp: W, _inde
         7 => b"assertion failed",
         8 => b"index out of range",
         _ => b"check failed",
-    };
-    failed_at(message, bytes_at(site, len))
+    }
 }
 
 #[unsafe(no_mangle)]

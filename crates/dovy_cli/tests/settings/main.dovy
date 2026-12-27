@@ -4,6 +4,7 @@
 import config
 import http.{Url}
 import memory.{ByteSize}
+import sql.{DbError}
 import time.{Date, Instant}
 
 enum Mode {
@@ -67,6 +68,10 @@ value AppConfig(
 @Derive(Config)
 @ConfigRoot("audit.log")
 value Audit(pub enabled: Bool = false, pub level: Mode = Mode.Normal)
+
+// `sql` has a configuration type of its own, `[datasource]`, which a
+// program that only imports it need not set.
+pub fun reason(e: DbError): String = "$e"
 
 fun main() {
     print(config.load<AppConfig>())

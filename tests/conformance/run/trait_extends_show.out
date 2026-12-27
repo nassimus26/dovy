@@ -1,0 +1,14 @@
+Tag(t=a) Tag(t=a) a
+pet b pet b b
+cat c cat c c
+[Tag(t=a), pet b, cat c]
+Red Blue
+Tag(t=a) Tag(t=a) a
+cat c cat c c
+Plain(x=3)
+Plain(x=4) Plain(x=4)
+cat c cat c
+pet b
+Shelf(first=Tag(t=z), others=[Tag(t=a), pet b, cat c], none=null)
+gone 7
+Tag(t=a)

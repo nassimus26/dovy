@@ -3,8 +3,8 @@
 
 //! `List<T>` (chapter 28.3).
 //!
-//! A list is the address of a heap block, or null when it has never held
-//! an element: the block header, the length, the capacity, then the
+//! A list is the address of a heap block, or, when it has never held an
+//! element, null or a constant empty block: the block header, the length, the capacity, then the
 //! elements, stored inline. Copies of a list share the block, counted like
 //! any other; a change first makes the block unique (copy on write). The
 //! prelude declares `List`; the members whose body is `intrinsic()` are
@@ -24,8 +24,8 @@ impl FnLower<'_, '_> {
     /// `[a, b, c]`.
     pub(super) fn list_lit(&mut self, elems: &[ExprId], ty: Ty) -> Val {
         let slot = self.temp(MTy::Ptr);
-        let null = self.int(0, MTy::Ptr);
-        self.assign(slot, Rvalue::Use(null));
+        let empty = if elems.is_empty() { self.empty_list() } else { self.int(0, MTy::Ptr) };
+        self.assign(slot, Rvalue::Use(empty));
         if !elems.is_empty() {
             let elem = self.l.list_elem(ty).unwrap();
             let vals = self.eval_list(elems);
@@ -53,6 +53,19 @@ impl FnLower<'_, '_> {
             self.assign(Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 }, Rvalue::Use(n));
         }
         self.own(Val::Op(Operand::Copy(slot)), ty)
+    }
+
+    /// A new empty list: one constant block that is never counted, with no
+    /// element and no room, which the first change copies. It is empty as
+    /// null is, but a loop that adds to the list then has no null to look
+    /// for at each step, and LLVM keeps the list's length in a register.
+    fn empty_list(&mut self) -> Operand {
+        if self.l.program.ptr_bytes != 8 {
+            return self.int(0, MTy::Ptr);
+        }
+        let mut data = crate::IMMORTAL.to_le_bytes().to_vec();
+        data.resize(LIST_ELEMS as usize, 0);
+        Operand::Const(Const::DataAt(self.l.program.add_data(data), 0))
     }
 
     /// `for x in source` written for a type parameter with an
@@ -590,6 +603,20 @@ impl FnLower<'_, '_> {
                 });
                 Val::None
             }
+            // `bytes.__addBytes(v, size)` on a `List<u8>` with room: the low
+            // `size` bytes of `v` added at the end (`ByteBuffer.addI64`).
+            "__addBytes" => {
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let v = Operand::Copy(param(self, 0));
+                let size = Operand::Copy(param(self, 1));
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::AddBytes),
+                    args: vec![p, v, size],
+                });
+                Val::None
+            }
             // `out.__appendWords(src, at, count)` on a `List<Int>` with room:
             // `count` little-endian 8-byte integers of the bytes `src` from
             // `at` added at the end (`Bytes.readI64s`).
@@ -786,6 +813,7 @@ impl FnLower<'_, '_> {
                 self.reserve(slot, lt, 1);
                 let p = current(self);
                 let block = self.ptr_local(p);
+                self.func.list_blocks.insert(block);
                 let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
                 let n = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
                 if let Some(place) = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), n, elem) {
@@ -812,6 +840,7 @@ impl FnLower<'_, '_> {
                 self.reserve(slot, lt, 0);
                 let p = current(self);
                 let block = self.ptr_local(p);
+                self.func.list_blocks.insert(block);
                 let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
                 let one = self.int(1, MTy::I64);
                 let last = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, num, n, one, site));

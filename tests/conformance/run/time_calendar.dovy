@@ -4,7 +4,7 @@
 // Durations, instants, dates, times and periods, with ISO 8601 text
 // (chapter 17.6).
 
-import time.{Instant, Date, Time, DateTime, Period}
+import time.{Instant, Date, Time, DateTime, ZonedDateTime, Period}
 
 fun main() {
     let d = 90min + 250ms
@@ -30,5 +30,9 @@ fun main() {
     print("${dt + 2s} ${dt - 1h} ${dt.plus(Period(months = 2))}")
     print(Instant(0) + 1s - Instant(0))
     print("${Period(1, 2, 3)} ${Period()} ${Period(days = 3) + Period(months = 1)}")
+    // Years an `Instant` does not hold (1677 to 2262) are null, not a failure.
+    print("${Instant.parse("2262-04-01T00:00:00Z")} ${Instant.parse("9999-12-31T23:59:59Z")} ${Instant.parse("0001-01-01T00:00:00+02:00")}")
+    print("${ZonedDateTime.parse("9999-12-31T23:59:59Z")} ${ZonedDateTime.parse("9999-12-31T23:59:59[Europe/Paris]")} ${ZonedDateTime.parse("9999-12-31 23:59 +01:00", "yyyy-MM-dd HH:mm xxx")}")
+    print(DateTime.parse("9999-12-31T23:59:59"))
     print(Instant.now() > Instant.parse("2026-01-01T00:00:00Z") ?? Instant(0))
 }

@@ -48,6 +48,7 @@ The rules:
 - **Access is a property of the code that refers, not of the declaration.** Test access does not change any declaration's visibility. A private method stays private to the program, to the documentation, to the public API that `dovy release` checks ([12.4](12-modules-and-packages.md#commands)) and to every other package. Nothing is widened to be tested, and no annotation such as "visible for testing" exists or is needed.
 - **Visibility is relaxed, typing is not.** Test code cannot assign a `let` field, cannot call a `mut fun` on a `let` binding, and cannot construct a value that breaks an `init` block: construction from a test still runs `init`, guards and `require`. Tests see the program as its own code does, not a way around its rules.
 - **The project, not its dependencies.** Test access covers every package of the project and its workspace. A dependency is tested in its own repository; its private members are not reachable, so a dependency can change its internals without breaking its users' tests.
+- **By name too.** `test.reflect(x)` gives a `Reflected` handle ([13.5](13-annotations-and-comptime.md#135-reflection)) that reaches every member of a type of the project, whether or not it is marked `@Derive(Reflect)`; `reflect(x)` reaches what the type's author chose, in tests as elsewhere.
 - **Integration tests that must prove the public API.** A file under `tests/` marked `@PublicApiOnly` at its top is checked with normal visibility, so it fails to compile if it needs anything that is not `pub`. (Done, in both compilers: the annotation sits on the file's first declaration; `crates/dovy_cli/tests/build.rs`, `public_api_only_tests_see_only_the_public_api`.)
 - **It cannot leak.** A non-test file that refers to a declaration of test code, or to the `test` module, is a compile error, so no release binary, library or exported symbol can contain test code or depend on it. Dead-code elimination in test builds keeps private declarations that only tests use.
 
@@ -344,7 +345,7 @@ bench "parsing a large document" {
 
 - **`--target NAME`** builds the tests for another target ([23.4](23-targets-and-execution.md#234-cross-compilation)) and runs them there.
   - A target with this machine's system and processor runs directly (`linux-x64-musl` on `linux-x64`, Intel macOS programs on Apple silicon).
-  - Any other runs through a *runner program*, which gets the test runner's path as its last argument. It is, in order: `DOVY_TEST_RUNNER`; the target's `runner` in `dovy.toml`; or an emulator on the `PATH` (`qemu-aarch64` or `qemu-x86_64` for Linux, `wine64` or `wine` for Windows). Without one, the run stops before building and says how to name one.
+  - Any other runs through a *runner program*, which gets the test runner's path as its last argument. It is, in order: `DOVY_TEST_RUNNER`; the target's `runner` in `dovy.toml`; or an emulator on the `PATH` (`qemu-aarch64` or `qemu-x86_64` for Linux, `wine64` or `wine` for Windows, what starts a microcontroller's program ([23.8](23-targets-and-execution.md#238-embedded-and-freestanding-programs))). Without one, the run stops before building and says how to name one.
   - Reports (`junit.xml`, `lcov.info`) go in `target/test/NAME`. A runner can also copy the tests to a device, as long as it passes the results back on its standard output.
 
   ```toml

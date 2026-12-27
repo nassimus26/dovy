@@ -347,7 +347,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
         k += 1
     }
     let coff = triple.__find("windows", 0) >= 0
-    let table = traceTable(program, info, darwin, coff, tableSymbol(options.partIndex), if options.primary then tables else null)
+    let table = traceTable(program, info, darwin, coff, tableSymbol(options.partIndex), if options.primary then tables else null, builtAs(BUILT_LLVM, release))
     // The table in an object of its own, joined to the code's: the code is
     // compiled once, not again with the table (split.dovy `joinedTable`).
     if joinedTable(clang, triple, firstObject, info, dir, table, obj) {
@@ -467,29 +467,38 @@ internal fun quotedSymbol(symbol: String, darwin: Bool): String {
 // its code, if any.
 internal value TraceEntry(pub nameOff: Int, pub nameLen: Int, pub code: Code?)
 
+// How an object was built, in the last word of its trace table's header,
+// for `runtime.stats()` (chapter 20.10): the backend (1 Cranelift, 2 LLVM,
+// 3 the native code generator), and 16 more in a release build.
+internal const BUILT_LLVM: Int = 2
+internal const BUILT_NATIVE: Int = 3
+
+internal fun builtAs(backend: Int, release: Bool): Int = backend + (if release then 16 else 0)
+
 // The trace table, as assembly.
-pub fun traceTable(program: Program, info: DebugInfo, darwin: Bool, coff: Bool, symbol: String, list: List<String>?): String {
+pub fun traceTable(program: Program, info: DebugInfo, darwin: Bool, coff: Bool, symbol: String, list: List<String>?, built: Int): String {
     var out = TableSink(false, darwin, coff)
-    writeTraceTable(program, info, &out, symbol, list)
+    writeTraceTable(program, info, &out, symbol, list, built)
     return out.text.build()
 }
 
 // The trace table, written to `out`: as assembly, or as bytes for the
 // object the quick code generator writes itself.
-internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout TableSink, symbol: String, list: List<String>?) {
+internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout TableSink, symbol: String, list: List<String>?, built: Int) {
     let HEADER = 32
     let FUNCTION = 40
     let FILE = 8
     let ROW = 16
     let INLINE = 16
     var names = StringBuilder()
-    // Glue the runtime calls has no name, so traces leave it out.
+    // Glue the runtime calls has no name, so traces leave it out; a drop
+    // function's tells the runtime which type it is of.
     var funcNames: List<(Int, Int)> = []
     for f in program.functions {
-        if f.abi == Abi.C {
+        let name = textOf(f.name)
+        if f.abi == Abi.C and not name.startsWith("drop ") {
             funcNames.add((0, 0))
         } else {
-            let name = textOf(f.name)
             funcNames.add((names.byteCount, name.byteCount))
             names.append(name)
         }
@@ -544,7 +553,7 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
 
     out.section()
     out.label(symbol)
-    for v in [n, fileNames.count, filesOff, rowsOff, namesOff, handlersOff, inlinesOff, 0] {
+    for v in [n, fileNames.count, filesOff, rowsOff, namesOff, handlersOff, inlinesOff, built] {
         out.long(v)
     }
     var firstRow = 0
@@ -692,5 +701,5 @@ fun octal3(b: Int): String = "${b / 64}${(b / 8) % 8}${b % 8}"
 pub fun objectTraceTable(program: Program, bytes: Bytes, triple: String): Result<String, String> {
     let obj = readObject(bytes)?
     let info = readDebugInfo(program, obj)?
-    return Ok(traceTable(program, info, isDarwin(triple), triple.__find("windows", 0) >= 0, TRACE_TABLE_SYMBOL, [TRACE_TABLE_SYMBOL]))
+    return Ok(traceTable(program, info, isDarwin(triple), triple.__find("windows", 0) >= 0, TRACE_TABLE_SYMBOL, [TRACE_TABLE_SYMBOL], builtAs(BUILT_LLVM, true)))
 }

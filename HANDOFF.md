@@ -2896,10 +2896,28 @@ that compares their dumps.
    a request costs PHP ~96 ms vs Dovy ~134 ms TTFB; a one-line shell CGI probe at demo/probe/cgi/sh.cgi costs the same ~127 ms, so the gap is OVH starting CGI processes; OVH has no mod_fcgid for uploaded programs, probed 18 Dec). Logs (`[log]`, `--access-log`), the
    playground (`[playground]`, dovy.cc/playground.html) and Run buttons on the
    site's Dovy blocks (common.js reads `site/run-snippets.json`; regenerate
-   it with `dovy-serve --runnable site > site/run-snippets.json` after the
-   site's pages or the interpreter change). Only the blocks the script
-   subset runs get a button (few today: classes, traits, tuples, chars,
-   annotations and generics in scripts would add most). OVH letter drafted,
+   them with `dovy-serve --runnable site > site/run-snippets.json` (no
+   worker: what the server runs alone, the list the pages use) and
+   `DOVY_SCRIPT_WORKER=path/to/dovy dovy-serve --runnable site > site/run-snippets-full.json`
+   (with the full engine) after the site's pages or the interpreter change;
+   `--runnable-report` prints why each other block does not run, `--play
+   FILE` runs one file. 26 Dec: the playground passes what the compact
+   interpreter does not read to the full engine (`dovy script-worker`);
+   102 of 686 site blocks run that way (11 alone), every block of tutorials
+   1 to 8. The rest are fragments, declarations that print nothing, or need
+   what a sandbox does not give (http, sql, gpu, ui, other languages,
+   projects of several files). The pages use the full list only when
+   `www/run-snippets-live.json` exists on the host: pilot-serve.yml puts it
+   there after a full-engine run on the live site and removes it when that
+   run fails, so `./deploy.sh` is safe at any time. The worker is
+   `dovy-script-worker` (crates/dovy_worker: `dovy`'s script_worker.rs,
+   script_fast.rs, confine.rs, diag.rs and stdlib.rs by `#[path]`, with a
+   front end for one script; change `frontend` there when main.rs's
+   check_and_lower changes what a script's check does), uploaded as
+   `cgi-bin/dovy-script-worker` (denied to the web) only when it is
+   under 20 MB: the host is OVH's free plan, 100 MB in all. pilot-serve.yml
+   fails when a transfer or the live check fails, and uploads under a
+   temporary name. OVH letter drafted,
    not sent: the owner sends it only once the demo is ready.
    PHP migration (owner, 18 Dec: "dovy script must support all php
    scripting features like session"): pages have file imports, uploads,
@@ -3568,12 +3586,13 @@ that compares their dumps.
    the generator `compiler/src/driver/rustbridge_gen.rs` both compilers
    embed and build with `rustc` into `target/<profile>/rust/gen`,
    `std/rustbridge/rustbridge.dovy`, test `crates/dovy_cli/tests/selfhost_rust.rs`).
-   Roadmap: Phase 7 row 15.4 at 10% (its weight 13% also covers JavaScript
+   Roadmap: Phase 7 row 15.4 at 60% (its weight 8% also covers JavaScript
    interop for `wasm32-web`). Done, the same in both compilers:
    `[rust-dependencies]` (Cargo's keys, copied into the bridge crate's
    `Cargo.toml` with paths made absolute) and `[rust] version` (`system`,
-   the installed release, or rustup's for now: see the decision of
-   2026-12-20); `dovy add --rust` / `rust:<crate>` (`cargo add` in a
+   the installed release, or one in `~/.dovy/cache/rust`, which
+   `fetched`/`rsFetched` downloads: rustc, cargo and rust-std, pinned by
+   the hash of the release's index; rustup is not used); `dovy add --rust` / `rust:<crate>` (`cargo add` in a
    scratch crate finds the version, the entry is written in a fixed key
    order, the toolchain pinned, the graph resolved) and `dovy remove
    --rust`; `Cargo.lock` kept as `rust` entries of `dovy.lock`; the
@@ -3589,23 +3608,70 @@ that compares their dumps.
    failing the fiber with message and place; a stamp so nothing reruns.
    ABI: `dovyrs_<package>_<n>(params, ret: *mut i64) -> i32`, results in
    8-byte slots, status 0/1 (Err: text at slots 0-1, type at 2-3)/2
-   (panic: message 0-1, place 2-3). Next, in order: structs and enums as
-   handles (a `RustValue`-like class with drop on release, `Copy` structs
-   as values) and methods; slices and `Vec`; maps; generic `RustError<E>`;
-   128-bit numbers; generics instantiated at their uses (needs the
-   checker's uses, 21.3); traits; closures; iterators as `Seq`; `async fn`;
-   bridging only the items used; the toolchain downloaded into `dovy`'s
-   cache (static.rust-lang.org components: rustc, cargo, rust-std per
-   target); build scripts in the 12.11 sandbox; macOS (`ld -r` with
-   `-exported_symbols_list`), Windows, WebAssembly and cross targets
-   (`clang -r` + `llvm-objcopy` is written but untested); LTO; `dovy bind
-   rust`. The older `import rust "serde"` line of the errors test
+   (panic: message 0-1, place 2-3)/3 (a failure of the bridge or of a
+   Dovy callback: message only).
+   Second slice, 26 Dec (branch `claude/eco-security-a9ccbe`): everything
+   else a crate's API holds. Lists, handles and callbacks go through a
+   buffer of words (`Writer`, `Reader` in `std/rustbridge`, `DovyIn`,
+   `DovyOut` in the generator's PRELUDE and RUNTIME); a handle is a
+   `DovyObj` with a borrow flag, its thread, and a lease on what it
+   borrows. `[rust-instances]` names generic instances. When `rustc`
+   refuses a bridge function, the driver runs the generator again with
+   `-refused errors.txt` (at most 8 times), which leaves it out and
+   lists it. macOS prelinks with `cc -r -exported_symbol`. Test crate and
+   program: `crates/dovy_cli/tests/rustkit/`. To try real crates, make a
+   project with them and read the `Not bound yet` list at the end of
+   `target/dev/rust/__rust_<crate>.dovy`. Dovy types cross
+   to serde as `DovyDoc<N>` (`SERDE` in the generator): their JSON, and
+   the shape of the type that `std/rustbridge/serde.dovy` writes. Next, in
+   order: iterators that borrow from a generic
+   type; how generics work: `template_of` in the generator writes a generic
+   Dovy function, `emit_group` a generic class of them, `generics.txt` says which instances exist, and `with_uses`
+   (`rsBridgeAgain`) compares it with the lowered program and builds again;
+   `crates.txt` beside it lists the crates linked, for the bill of
+   materials (`linked_crates`/`rsLinkedCrates`);
+   on musl the bridge links Rust's own `self-contained/libunwind.a`, copied
+   beside it. To test on Linux from the Mac: `rust:1-alpine`, offline, with
+   the Cargo registry mounted and a writable copy of the sources (no
+   `clang` there, so no release builds);
+   Left: WebAssembly. On Windows the bridge is Cargo's archive
+   (`dovyrs.lib`), with `rust_eh_personality` renamed for MinGW (the
+   runtime has none with MSVC);
+   `native-libs.txt` holds one linker argument a line, the `-L` of crates'
+   build scripts included. Check it with a CI probe on windows-x64
+   (`selfhost_rust`; for MinGW, `DOVY_TEST_CROSS=windows-x64-gnu` with
+   `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu`). To link for MinGW on the
+   Mac, `zig cc -target x86_64-windows-gnu` serves as `DOVY_LINKER`.
+   A simple function is called through its
+   `dovyrs_leaf_*` twin: the generator runs again after the build with
+   `-built bridge.ll` and picks those that call nothing, have no loop and
+   no `alloca` (`leaves`); lowering calls them with no thunk. Methods and
+   functions that may panic still cost 30 to 75 ns. Linux from macOS works (both
+   compilers, musl and glibc, dev and release): the test
+   `both_compilers_build_rust_for_another_machine` runs where
+   `DOVY_TEST_CROSS=linux-arm64-musl` is set, with a `dovy` built with
+   `DOVY_RUNTIME_TARGETS`, LLVM's `clang`, `ld.lld` and `llvm-objcopy` on
+   the PATH, a Rust that has the target's standard library, and
+   `DOVY_SYSROOT_LINUX_ARM64_MUSL` (its files and Rust's std can be copied
+   out of the `rust:1-alpine` image).
+   The older `import rust "serde"` line of the errors test
    `c_import` became an `import java` line, as Rust is now imported.
-   State: paused on 20 Dec at this first slice, which is complete and
-   tested (selfhost_rust, the errors suite, the conformance programs that
-   use foreign imports). The lane moved to Dovy-AI (5.4) at the
-   coordinator's request; whoever takes 15.4 up again starts from "Next"
-   above.
+   State: the second slice is complete and tested (selfhost_rust, on macOS
+   and in both build modes); start from "Next" above.
+
+   **Python packages in one step, spec 15.3** (same branch, 26 Dec; Phase 7
+   row at 85%): `crates/dovy_cli/src/python.rs` (`add`, `remove`, `run`,
+   `uv*`) and `pystubs.rs`; `compiler/src/driver/pyadd.dovy`,
+   `pyuv.dovy`, `pyenv.dovy`, `pystubs.dovy`; both run
+   `compiler/src/driver/pystubs_gen.py`, which writes stubs from a
+   package's source and answers `dovy add`'s questions about types.
+   `dovy check --python-types` is `report` of `pystubs.rs` and
+   `pytypes.dovy`; packages from Git are `git_wheel` of `python.rs` and
+   `pygit.dovy` (`DOVY_UV=<uv>` runs their test through uv);
+   `typed = true` is `typed_module` of `native.rs`. Tests:
+   `selfhost_python`. `dovy add --c` is `cadd.rs` and `cadd.dovy`, tested
+   in `selfhost_cbuild`; the choice of Dovy's own library (15.10) is
+   `add_native` of `python.rs` and `pyAddNative`. What is left is in the roadmap row.
 
 19. **Dovy-AI: data science bindings, then `gpu`** (cloud thread, 20 Dec,
    the Rust lane's thread, branch `claude/upbeat-tesla-kdxfpj`; the
@@ -3701,6 +3767,35 @@ that compares their dumps.
    memory returned to the system, live arenas, foreign-call time, Atomic
    retries, waits by kind, build profile and backend; the interpreter
    answers op 80 with the build info only.
+   (26 Dec: item 2 done, the interpreter counts too; row 7.3 at 75%.)
+   Items 4 to 10, 26 Dec (monitoring lane, `claude/dovy-jobs-93d646`):
+   - `std/metrics/formats.dovy` (OpenMetrics, protobuf, `scrape(accept)`),
+     `std/metrics/push`, test `run/metrics_formats`. Not tried with a real
+     Prometheus, Grafana or protoc: none is on the Mac.
+   - Runtime: `diag.rs` (attach by `SIGURG` + `/tmp/dovy-UID/PID.attach`,
+     socket `PID.sock`, one request line, answer = length line + text;
+     thread started at the first idle carrier, poll or long wait),
+     `sampler.rs` (CPU samples by `SIGPROF`, every fiber's stack),
+     `watch.rs` (waits, allocations: `Worker::no_pool` makes compiled code
+     call the runtime), `flight.rs` (the ring). Requests: `stats`,
+     `stacks`, `cpu start HZ|stop|read`, `waits start|read|stop`,
+     `memory start RATE|read|stop`, `flight`.
+   - The trace tables now name the drop functions (`drop Type`), hidden
+     from traces: the runtime reads a block's type there. Same in dovyc.
+   - Tool: `tools/monitor` -> `dovy-monitor`, run by `dovy monitor` and
+     `dovy profile` (and dovyc's) from beside the program, or
+     `DOVY_MONITOR`; release archives of macOS and Linux, not the deb/rpm.
+     Test `cargo test -p dovy_cli --test monitor`.
+   - `profile wall` is the tool's own (it asks `stacks` again and again);
+     `waits` also records `carrier` (ready to running) and `holder`.
+   - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
+     takes a `shared` lock again at once starves the one that waits (no
+     hand-over after a time).
+   - The scheduler's ticker wakes the sleepers of a carrier whose fiber
+     computes (`run/sleep_beside_work`): before, `sleep(2ms)` on such a
+     carrier lasted until that fiber parked. A carrier waits on the stack
+     of the fiber that parked last; `idle_sp` lets `stacks` and the lock
+     profile see that fiber.
    Item 3 at 90%: `metrics.runtime()` (a flag on `Registry`; `render`
    and `snapshot` are `@ParksLocked` because they read `runtime.stats()`
    under the registry's lock) and `runtimePoints`/`renderPoints` in
@@ -3724,10 +3819,10 @@ that compares their dumps.
    test. Left: see the roadmap row.
    Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
-   `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
-   of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
-   cannot run in methods of generic types, so `assertThat` (a free
-   function) builds the field-by-field comparer (`__recurse`) as a
+   `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
+   of dovyc). Checks are extensions of `Subject<T>` by type. When
+   this was written reflection could not run in methods of generic types,
+   so `assertThat` (a free function) builds the field-by-field comparer (`__recurse`) as a
    closure the subject carries; subjects made by checks compare by text.
    `softly` uses a `ContextKey`. Test `run/assert_that`.
    26 Dec: `__walk` compares two types by field name, `__Comparing` holds
@@ -3736,7 +3831,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 65% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 78% on 26 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3746,13 +3841,50 @@ that compares their dumps.
    (test `emitted`). Snapshots (19.10): the runner wraps each test in
    `__snapshotTest(dir, stem, name)` when a file of the unit names
    `assertSnapshot` or `assertExpands`; the rest is in `assertions.dovy`,
-   shared by both compilers (test `snapshots`).
+   shared by both compilers (test `snapshots`). A check on a generic type
+   is a generic caller that nothing calls: only a check's template is
+   expanded for unknown types (`check_templates`, dovyc `checkCallers`).
+   Bless one program with a filter (`DOVY_CONFORMANCE_ONLY`) and the
+   inventory loses its other rows: rerun `programs_name_existing_sections`
+   alone with `DOVY_BLESS=1` and no filter.
+   `cargo test -p dovy_hir --test incremental` takes about 20 minutes when
+   it passes: it stops at the first program that differs.
+   `@Switchable` (13.6, test `switches`): the command reads `[annotations]`
+   (`config::switches`, `driver/switches.dovy`) and hands it to
+   `hir/switches`; `generate` / `generateWraps` leave out what is off but
+   keep it in `wrappers` for `explain` and the editor. `dovy explain
+   annotations` is `annotation_list` / `annotationList` there. `dovy explain` and
+   `dovy expand` read a file of a project with its project.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`
    and `diff` do. Reflection reaches extensions and methods of generic
    types; a call with concrete type arguments does not make its caller
-   reflective, and a method found at run time never becomes so by calling.
+   reflective.
+   "Late" members (26 Dec: reflective defaults of traits, methods that
+   implement a trait's or that a subclass may replace, a type's own
+   `show`): the call keeps the member, and once every body is checked
+   `check/late.rs` / `check/late.dovy` walk the program's instances as
+   lowering will and make an expansion per type (`Hir::late`,
+   `Checker.lateMade`), which lowering, the compile-time interpreter,
+   effects and init cycles look up. Whatever finds a function to run must
+   ask there (`expanded` in `lower.rs`, `expansionOf` in dovyc). They see
+   the members visible where they are written. A reflective default on an
+   open class has a slot per class (`inherit::late_slots`,
+   `check/lines.dovy`). `break` in `comptime for` unrolls it inside two
+   loops marked `unrolled`. A default argument that itself reflects
+   (`n: String = T.name`) is still an ordinary error.
+   Run-time reflection (26 Dec, `@Derive(Reflect)`): all of it is Dovy in
+   `crates/dovy_hir/src/reflection.dovy`, a fifth file of the prelude, on
+   compile-time reflection. The compilers only add `Reflectable` to marked
+   types and the classes below them (`derive::reflectable`,
+   `members.dovy`), and let the prelude's functions named `__reflect...`
+   see what the author chose (`at_run_time`, `reach_of`; `atRunTime`,
+   `reachOf`). Write `Dynamic` there, never `dyn`: a `dyn` type anywhere
+   turns on `__dynCall` for every program. An error inside the prelude's
+   expansion is reported at the call (`Expansion::refused`).
+   A dev build of `dovy` verifies the MIR of all it lowers: checking or
+   building `compiler/` takes minutes unless `DOVY_VERIFY_MIR=0`.
    Since 21 Dec:
    the reflection of 13.5 left undone (`T.methods`, `T.constructor`,
    `T.traits`, `T.supertype`, `x.set`, `x.call`; Rust `Meta::{Trait,
@@ -4600,8 +4732,10 @@ Seen, not of this lane: "a replica cut off while the log is compacted"
   `phone.dovy`. The test `the_validators_package_passes_its_tests` runs it.
 - A composed constraint on a type is kept as the layers of a field numbered
   `WHOLE` (65535), which no type has: `T.layers` gives them to `std/validation`.
-- Left: publishing `validators`
-  in the public index (`dovy publish --index`), which is the owner's to do.
+- `validators` 0.1.0 is published (26 Dec, on the owner's word): tag
+  `packages/validators/v0.1.0`, dovy-index commit 68aa038, `tools/index.py
+  check` ok; `dovy search iban` and `dovy add validators` work from an empty
+  project. Row 7.4 is at 100%.
 
 ### Context values (spec 11.9, done 25 Dec)
 
@@ -4657,9 +4791,17 @@ each land on their own.
   the key is read.
 - A new file of `std/` goes in two lists: `crates/dovy_cli/src/stdlib.rs`
   and `compiler/src/driver/stdlib.dovy`.
+- Done, the last step: `packages/security-ldap`, `packages/security-saml`
+  and `packages/security-kerberos` (`security_ldap`... in `dovy.toml`),
+  tested by `crates/dovy_cli/tests/security_packages.rs` under both
+  compilers. `live/run.sh [DOVY]` of each asks a real server in Docker
+  (OpenLDAP; pysaml2 with xmlsec1; two MIT realms); run it by hand after a
+  change. Run on macOS only so far. They are ready to be published, and not
+  published. `security_kerberos` links with MIT Kerberos, `gssapi_krb5`:
+  Homebrew keeps it out of pkg-config's way, so the package names the library
+  and not its `.pc` file.
 - Left: Argon2id (AWS-LC has none, and no primitive is written here);
-  packages `security-ldap`, `security-saml`, `security-kerberos`, each
-  needing a real server to test against; client certificates over HTTP/3 and
+  client certificates over HTTP/3 and
   TLS 1.2, and revocation.
 - `@TenantId` and `@Owned` go through the same `Scope` in relation loads,
   `history(id)` and aggregates (`run/orm_tenants.dovy`).
@@ -5194,6 +5336,70 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   and `dovy.asc`.
 - Replacing the key means every apt and dnf user must fetch the new public
   key, and `site/apt.sh` and the docs must get the new fingerprint.
+
+### Security review lane (26 Dec), roadmap Phase 7 "Stable APIs; security review"
+
+- Method: feed damaged input to each reader (`run/damaged_input`, a few
+  hundred ways each at every run; a longer run in release finds more), then
+  read the code for sizes taken from the input, unchecked calls and state
+  that a peer can grow. Every std function that turns outside bytes into a
+  list must reserve no more than the bytes can give.
+- `List.__appendBytes` and `__appendWords` need room reserved first; the
+  runtime now ends the program (`a list written past its room`) instead of
+  overwriting the next block. `__string` takes bytes nobody checked: use
+  `decodeUtf8` for bytes from outside.
+- A recursive reader counts its depth (`DEEPEST`), and a decompressor takes a
+  `limit`: keep both for a new format.
+- Anyone can write a QUIC Initial packet (its keys come from the packet), so
+  whatever `QuicConnection.frames` does before the handshake is over is done
+  for a stranger. `run/quic_hostile` forges such packets.
+- A server's writes go through `Connection.write`, which times each 64 KiB: a
+  new way to answer must use it.
+- 27 December: a text read (`File.read`, `readLine`, `readAt`, the standard
+  input) of bytes that each look like the start of a character wrote past its
+  buffer, as far as the file went. A first reading of `fs.rs` had missed it.
+  `text_end` now ends every such loop within three bytes; the same loop of
+  `process.rs` ended the program. Releases before this one have the fault.
+- Left: the runtime's `fiber.rs`; `sys.rs` was read. `fs.rs` and `process.rs` were
+  read, Windows included: a new way to start a program there goes through
+  `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
+  Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`
+  compares `std/` with `crates/dovy_cli/tests/stable-api.txt`; when it fails,
+  keep the old API or bless with `DOVY_BLESS=1` and note why in
+  spec/decisions.md. A new API that is not settled takes
+  `@Experimental("feature")`. Read through and
+  sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
+  the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
+
+Embedded (23.8), row at 88%: `crates/dovy_cli/src/board.rs` (chips and the
+linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
+console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
+`rustup target add thumbv7em-none-eabi` (and `thumbv6m-none-eabi`,
+`thumbv7m-none-eabi`, `thumbv8m.main-none-eabi`,
+`riscv32imac-unknown-none-elf`),
+`DOVY_RUNTIME_TARGETS` with the same five, separated by commas, `ld.lld`, `qemu-system-arm` and
+`qemu-system-riscv32`;
+without them they are skipped, unless `DOVY_BOARD_REQUIRED` is set. Neither
+ci.yml nor release.yml carries the target: run the tests with a probe on
+linux-x64 after a change there. Fibers switch in `dovy_board_switch`, called
+by `others`, the scheduler. `std/board` has registers and interrupt lines
+(`dovy_board_line`, the one handler). A blinking light takes 13 KB (the test
+`a_small_program_stays_small`); the target is 4 KB. What is left in it:
+`rc::release`, `memmove`, `memcpy`, 64-bit division, the scheduler. The
+profile, the chip and the stacks come from `dovy.toml` (`board::of`, `Board` in
+the manifest), and so does the heap's size. What only a system has is refused
+in `chip_lacks` (`main.rs`), from `reach::of_a_system`. An
+`@Interrupt(n)` function is exported as `dovy_board_irq_n`, which replaces the
+weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
+`compiler/src/driver/svd.dovy`, which write the same text (`tests/svd.rs`, and
+`dovyc_binds_a_chip_as_dovy_does`). `runtime = "freestanding"`
+(`facts::bare_main`, `dovy_board_bare`, the `__wrap_` functions of
+`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 2.2 KB,
+1 KB of it the vector table. `cortex.rs` and `riscv.rs` hold what depends on
+the processor, and `cfg(cortex)` of `dovy_runtime_web/build.rs` tells the
+Cortex-M apart. `dovy run` and `dovy test`
+start a chip's program with `board::runner`; `probe-rs` was never tried. Next:
+the ESP32-C3, a real board.
 
 ### homebrew-core
 

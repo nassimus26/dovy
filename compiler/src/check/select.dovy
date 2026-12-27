@@ -51,7 +51,24 @@ extend BodyCk {
     // type `rty`, a member of `adt`.
     internal fun selectCall(adt: Int, recv: Int, rty: Type, name: String, args: List<Int>, t: Type, start: Int, end: Int): Int {
         let m = ck.cx.member(adt, name)
-        let func = if m != null then m.id else -1
+        var func = if m != null then m.id else -1
+        var targs = types.argsOf(rty)
+        // A method that reflects on its type's parameters has a body only
+        // in its expansion for them: a channel across machines.
+        if func >= 0 and ck.reflective[func] != null {
+            let x = self.expandFor(func, targs, start, end)
+            if x == -1 {
+                return errorExpr(start, end)
+            }
+            if x >= 0 {
+                let why = ck.leftOut(x)
+                if why != null {
+                    return notPorted("a `select` on an expansion not ported ($why)")
+                }
+                func = x
+                targs = []
+            }
+        }
         let r = alloc(E_LOCAL, rty, start, end)
         r.a = recv
         let rid = body.exprs.count - 1
@@ -66,7 +83,7 @@ extend BodyCk {
             i += 1
         }
         c.places = places
-        c.tys = types.argsOf(rty)
+        c.tys = targs
         return body.exprs.count - 1
     }
 

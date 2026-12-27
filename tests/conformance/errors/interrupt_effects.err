@@ -1,0 +1,15 @@
+error: `waits` is `@NoSuspend`, but may park: waits → `sleep`
+  --> interrupt_effects.dovy:20:5
+   |
+20 | fun waits() {
+   |     ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `locks` is `@Interrupt`, but may take the lock of `Count`: locks → note → Count.add
+  --> interrupt_effects.dovy:25:5
+   |
+25 | fun locks() {
+   |     ^^^^^
+   |
+help: the code it interrupts may hold that lock: share a `SharedInt` of `board`, or wake a task
+error: could not compile `interrupt_effects`: 2 errors

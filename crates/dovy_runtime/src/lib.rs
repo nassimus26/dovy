@@ -20,9 +20,13 @@ mod counters;
 mod cover;
 mod crypto;
 mod cycles;
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+mod diag;
 mod epoch;
 mod ffi;
 mod fiber;
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+mod flight;
 mod fs;
 mod half;
 mod io;
@@ -30,12 +34,15 @@ mod leaks;
 mod live;
 mod net;
 mod pool;
-mod search;
 mod process;
 mod profile;
+mod sampler;
+mod search;
 mod stats;
 mod sys;
 mod unwind;
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+mod watch;
 
 use core::ffi::{c_char, c_int};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -57,6 +64,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     fiber::init();
     io::init();
     sys::fault_init(stack_overflow);
+    diag::init();
     // Where compiled code checks its stack, `main` and what the end of
     // the program releases run on a stack laid out for the check, as deep
     // as the system's own usually is.
@@ -83,7 +91,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         // SAFETY: the stack is new, and no one else's.
         stack if fiber::CHECKED && !stack.is_null() => unsafe {
             let here = 0u8;
-            fiber::main_c_stack(&raw const here as usize);
+            fiber::main_c_stack(&raw const here as usize, stack as usize);
             ffi::on_stack(run, entry as *mut u8, stack.add(fiber::STACK_SIZE))
         },
         _ => run(entry as *mut u8),
@@ -298,6 +306,19 @@ pub unsafe extern "C" fn dovy_rt_is_a(obj: *mut u8, target: *const TypeInfo) -> 
 
 // SAFETY: type information is never written after the program starts.
 unsafe impl Sync for TypeInfo {}
+
+/// The name of the type `info` describes, as the program writes it: that
+/// of its drop function in the trace tables, without the word `drop`.
+/// Empty when its blocks hold nothing to release.
+///
+/// # Safety
+/// `info` must be type information.
+pub(crate) unsafe fn type_name(info: *const TypeInfo) -> &'static [u8] {
+    // SAFETY: guaranteed by the caller.
+    let Some(drop) = (unsafe { (*info).drop }) else { return b"" };
+    let name = trace::name_of(drop as usize);
+    name.strip_prefix(b"drop ").unwrap_or(name)
+}
 
 const CYCLIC: usize = 1;
 
@@ -940,6 +961,15 @@ fn out_of_memory() -> ! {
     sys::exit(FAILURE_STATUS)
 }
 
+/// A list was asked to take more than its block has room for, by library
+/// code that counted wrong. Its neighbours would be overwritten: the
+/// program ends instead.
+#[cold]
+fn no_room() -> ! {
+    sys::write_stderr(b"error: a list written past its room\n");
+    sys::exit(FAILURE_STATUS)
+}
+
 /// `Ptr.prefetch`: fetch the cache line at `p` ahead of its reads, where
 /// the processor has an instruction for it. A hint: it never faults.
 /// Optimized code emits the instruction inline instead of calling this.
@@ -1161,6 +1191,21 @@ impl Str {
 /// Exit status of a program that fails.
 const FAILURE_STATUS: i32 = 70;
 
+/// Held while a line is written: a system keeps only a short write to a
+/// pipe in one piece (512 bytes on macOS), so without it a long line of one
+/// thread could hold a line of another.
+static PRINTING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Wait for [`PRINTING`], and take it. The thread that holds it may wait
+/// for a slow reader of the output, so this sleeps rather than spin.
+fn printing() {
+    let mut turns = 0u32;
+    while PRINTING.swap(true, Ordering::Acquire) {
+        turns += 1;
+        if turns < 32 { sys::yield_thread() } else { sys::nap() }
+    }
+}
+
 /// `print(text)`: write the text and a line break to standard output.
 ///
 /// # Safety
@@ -1170,9 +1215,9 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
     // SAFETY: guaranteed by the caller.
     let text = unsafe { (*s).bytes() };
     let len = text.len();
-    // One write for the common case, so lines from concurrent writers do
-    // not interleave mid-line.
+    // One write for the common case.
     let mut line = [0u8; 1024];
+    printing();
     if len < line.len() {
         line[..len].copy_from_slice(text);
         line[len] = b'\n';
@@ -1181,6 +1226,7 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
         sys::write_stdout(text);
         sys::write_stdout(b"\n");
     }
+    PRINTING.store(false, Ordering::Release);
 }
 
 /// `dovy_rt_alloc` for a size the compiler knows, as its size class
@@ -1190,6 +1236,9 @@ pub extern "C" fn dovy_rt_alloc_class(class: usize) -> *mut u8 {
     let p = pool::alloc_class(class);
     if p.is_null() {
         out_of_memory();
+    }
+    if watch::heap_on() {
+        watch::allocated(p, pool::class_size(class));
     }
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_add(1, Ordering::Relaxed);
@@ -1207,6 +1256,9 @@ pub extern "C" fn dovy_rt_alloc(size: usize, _align: usize) -> *mut u8 {
     let p = pool::alloc(size);
     if p.is_null() {
         out_of_memory();
+    }
+    if watch::heap_on() {
+        watch::allocated(p, size);
     }
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_add(1, Ordering::Relaxed);
@@ -1707,7 +1759,7 @@ fn crc32c_hw_available() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc32c_sse42(c: u32, bytes: &[u8]) -> u32 {
-    use core::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
+    use core::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
     let mut c = c as u64;
     let mut chunks = bytes.chunks_exact(8);
     for w in &mut chunks {
@@ -1802,6 +1854,36 @@ pub unsafe extern "C" fn dovy_rt_read_bytes(block: *const u8, at: i64, size: i64
     }
 }
 
+/// Add the low `|size|` bytes of `v` at the end of the list of bytes `out`,
+/// which has room for them: little-endian, or big-endian when `size` is
+/// negative.
+///
+/// # Safety
+/// `out` is a list block of `u8` that nothing else uses, with room for
+/// `|size|` more, and `|size| <= 8`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_add_bytes(out: *mut u8, v: i64, size: i64) {
+    let n = size.unsigned_abs() as usize;
+    if n == 0 || out.is_null() {
+        return;
+    }
+    let little = v.to_le_bytes();
+    let big = v.to_be_bytes();
+    let from = if size > 0 { little.as_ptr() } else { big[8 - n..].as_ptr() };
+    // SAFETY: guaranteed by the caller: a count at 16, then the bytes.
+    unsafe {
+        let len = out.add(16) as *mut i64;
+        let at = out.add(32 + *len as usize);
+        // A copy of a known size is one store.
+        match n {
+            8 => core::ptr::copy_nonoverlapping(from, at, 8),
+            4 => core::ptr::copy_nonoverlapping(from, at, 4),
+            _ => core::ptr::copy_nonoverlapping(from, at, n),
+        }
+        *len += n as i64;
+    }
+}
+
 /// Add the bytes `from..<until` of the list `src` at the end of the list
 /// block `out`, which has room for them.
 ///
@@ -1818,6 +1900,10 @@ pub unsafe extern "C" fn dovy_rt_append_bytes(out: *mut u8, src: *const u8, from
     // SAFETY: guaranteed by the caller: a count at 16, then the bytes.
     unsafe {
         let len = out.add(16) as *mut i64;
+        // Checked all the same: bytes from outside are copied here.
+        if until < from || until - from > *(out.add(24) as *const i64) - *len {
+            no_room();
+        }
         core::ptr::copy_nonoverlapping(src.add(32 + from as usize), out.add(32 + *len as usize), n);
         *len += n as i64;
     }
@@ -1840,6 +1926,9 @@ pub unsafe extern "C" fn dovy_rt_append_words(out: *mut u8, src: *const u8, at: 
     // SAFETY: guaranteed by the caller: a count at 16, then the elements.
     unsafe {
         let len = out.add(16) as *mut i64;
+        if count < 0 || count > *(out.add(24) as *const i64) - *len {
+            no_room();
+        }
         let dst = out.add(32 + 8 * *len as usize);
         let from = src.add(32 + at as usize);
         if cfg!(target_endian = "little") {
@@ -2347,7 +2436,14 @@ mod trace {
             unsafe { core::slice::from_raw_parts(self.0.add(self.u32_at(16) + off), len) }
         }
 
+        /// The name of entry `f`, empty for glue: also for a drop function,
+        /// whose name ([`Table::name_from`]) no trace shows.
         fn function_name(self, f: usize) -> &'static [u8] {
+            let name = self.any_name(f);
+            if name.starts_with(b"drop ") { b"" } else { name }
+        }
+
+        fn any_name(self, f: usize) -> &'static [u8] {
             let at = HEADER + f * FUNCTION;
             self.bytes(self.u32_at(at + 12), self.u32_at(at + 16))
         }
@@ -2370,6 +2466,11 @@ mod trace {
             None
         }
 
+        /// The name of the function that starts at `start`, empty for none.
+        fn name_from(self, start: usize) -> &'static [u8] {
+            (0..self.u32_at(0)).find(|f| self.u64_at(HEADER + f * FUNCTION) == start).map_or(b"", |f| self.any_name(f))
+        }
+
         /// Whether entry `f` is code LLVM split off its function as cold
         /// (`f.cold.1`): it runs in a frame of its own, called from that
         /// function, at the place it stands for.
@@ -2383,6 +2484,61 @@ mod trace {
             let at = self.u32_at(24) + (k - 1) * INLINE;
             (self.u32_at(at), self.u32_at(at + 4), self.u32_at(at + 8), self.u32_at(at + 12))
         }
+    }
+
+    /// The name of the function whose code starts at `start`, empty when
+    /// no table names it.
+    pub fn name_of(start: usize) -> &'static [u8] {
+        tables().map(|t| t.name_from(start)).find(|n| !n.is_empty()).unwrap_or(b"")
+    }
+
+    /// How the objects were built (`dovy_codegen::built`): a bit for each
+    /// backend that made one, and bit 0 when all are release builds'. A dev
+    /// build may hold a part compiled as a release build's (`@Optimize`).
+    pub fn built() -> usize {
+        let backends = tables().map(|t| 1 << (t.u32_at(28) & 15)).fold(0, |all, b| all | b);
+        backends & !1 | usize::from(tables().all(|t| t.u32_at(28) & 16 != 0))
+    }
+
+    /// The addresses Dovy code lies between, as [`find_code`] left them.
+    static CODE: [core::sync::atomic::AtomicUsize; 2] = [const { core::sync::atomic::AtomicUsize::new(0) }; 2];
+
+    /// The lowest address of Dovy code and the highest: what lies between
+    /// may also be the runtime's or C's. Safe in a signal handler.
+    pub fn code() -> (usize, usize) {
+        use core::sync::atomic::Ordering::Relaxed;
+        (CODE[0].load(Relaxed), CODE[1].load(Relaxed))
+    }
+
+    /// Find what [`code`] answers, before the first stack is walked.
+    pub fn find_code() {
+        let (mut low, mut high) = (usize::MAX, 0);
+        for t in tables() {
+            for f in 0..t.u32_at(0) {
+                let at = HEADER + f * FUNCTION;
+                let start = t.u64_at(at);
+                if start != 0 {
+                    low = low.min(start);
+                    high = high.max(start + t.u32_at(at + 8));
+                }
+            }
+        }
+        CODE[0].store(low, core::sync::atomic::Ordering::Relaxed);
+        CODE[1].store(high, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Call `f` with the name, file and line of each frame at the return
+    /// address `ret`, the inlined ones first; false when it is not in Dovy
+    /// code. Glue, such as the start of a task, has an empty name.
+    pub fn frames_at(ret: usize, f: &mut dyn FnMut(&[u8], &[u8], usize)) -> bool {
+        let Some((t, function, mut file, mut line, mut k)) = lookup(ret) else { return false };
+        while k != 0 {
+            let (inner, at_file, at_line, parent) = t.inlined(k);
+            f(t.function_name(inner), t.file_name(file), line);
+            (file, line, k) = (at_file, at_line, parent);
+        }
+        f(t.function_name(function), t.file_name(file), line);
+        true
     }
 
     /// Where a return address is: its table, its function, and the row its
@@ -2721,6 +2877,7 @@ fn stack_overflow(pc: usize, fp: usize) -> ! {
     out(b"failure: stack overflow\n");
     trace::print_interrupted(pc, fp, &mut out);
     sys::write_stderr(&text[..len]);
+    flight::ended();
     sys::exit_now(FAILURE_STATUS)
 }
 
@@ -2827,6 +2984,8 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 /// The prebuilt `core` library is compiled with unwinding and refers to
 /// this symbol from code the runtime never calls. The runtime aborts on
 /// panic, so the personality routine is never invoked; this definition
-/// only satisfies the linker.
+/// only satisfies the linker. MSVC's code unwinds without it, and a Rust
+/// crate linked into the program brings its own (chapter 15.4).
+#[cfg(not(target_env = "msvc"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}

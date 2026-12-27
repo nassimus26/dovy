@@ -187,7 +187,10 @@ pub fun info(data: Bytes): Result<FileInfo, ParquetError> {
 
 // The columns named in `columns` (every flat column when null), in that
 // order, from the row groups numbered in `rowGroups` (every one when null).
-pub fun read(data: Bytes, columns: List<String>? = null, rowGroups: List<Int>? = null): Result<Table, ParquetError> {
+//
+// `limit` is the most bytes to decode, pages unpacked and 8 for each value,
+// for a file from outside: a few bytes may stand for a billion values.
+pub fun read(data: Bytes, columns: List<String>? = null, rowGroups: List<Int>? = null, limit: Int? = null): Result<Table, ParquetError> {
     let m = footer(data)?
     var picked: List<Int> = []
     if columns == null {
@@ -233,6 +236,8 @@ pub fun read(data: Bytes, columns: List<String>? = null, rowGroups: List<Int>? =
             }
         }
     }
+    let most = limit ?? UNLIMITED
+    let room = Room(most, most)
     var out: List<Column> = []
     for k in picked {
         let leaf = m.leaves[k]
@@ -242,7 +247,7 @@ pub fun read(data: Bytes, columns: List<String>? = null, rowGroups: List<Int>? =
             if k >= group.chunks.count {
                 return Err(ParquetError("row group $g has ${group.chunks.count} columns, not ${m.leaves.count}"))
             }
-            readChunk(data, leaf, group.chunks[k], b)?
+            readChunk(data, leaf, group.chunks[k], b, room)?
         }
         out.add(b.column())
     }
@@ -256,8 +261,8 @@ pub fun read(data: Bytes, columns: List<String>? = null, rowGroups: List<Int>? =
 // field without a column takes its default, or null; an `Int` reads an
 // Int32 or Int64 column, an `f64` a Float32 or Float64 one, a `String` a
 // text or binary one, an enum its variant's name and a value of one field
-// what that field reads.
-pub fun decode<T>(data: Bytes, rowGroups: List<Int>? = null): Result<List<T>, ParquetError> {
+// what that field reads. `limit` is that of `read`.
+pub fun decode<T>(data: Bytes, rowGroups: List<Int>? = null, limit: Int? = null): Result<List<T>, ParquetError> {
     let wanted = fieldNames<T>()
     let tops = topNames<T>()
     let fi = info(data)?
@@ -274,7 +279,7 @@ pub fun decode<T>(data: Bytes, rowGroups: List<Int>? = null): Result<List<T>, Pa
             present.add(f.name)
         }
     }
-    let table = read(data, present, rowGroups)?
+    let table = read(data, present, rowGroups, limit)?
     return rows(table)
 }
 
@@ -1180,7 +1185,21 @@ fun leafField(e: Map<Int, Thrift>, name: String, optional: Bool, repeated: Bool,
 // ---------------------------------------------------------------------
 // Pages
 
-fun readChunk(data: Bytes, leaf: Leaf, chunk: Chunk, into: Builder): Result<Unit, ParquetError> {
+const UNLIMITED: Int = 0x7FFFFFFFFFFFFFFF
+
+// What a read may still decode, in bytes.
+class Room(limit: Int, var left: Int) {
+    // Takes `n` things of `size` bytes, before they are made.
+    internal fun take(n: Int, size: Int): Result<Unit, ParquetError> {
+        if n < 0 or n > left / size {
+            return Err(ParquetError(if n < 0 { "a page of $n" } else { "the file gives more than $limit bytes" }))
+        }
+        left -= n * size
+        return Ok(Unit)
+    }
+}
+
+fun readChunk(data: Bytes, leaf: Leaf, chunk: Chunk, into: Builder, room: Room): Result<Unit, ParquetError> {
     var at = chunk.dataOffset
     if chunk.dictionaryOffset > 0 and chunk.dictionaryOffset < at {
         at = chunk.dictionaryOffset
@@ -1204,6 +1223,8 @@ fun readChunk(data: Bytes, leaf: Leaf, chunk: Chunk, into: Builder): Result<Unit
         at = start + size
         if kind == 2 {
             let h = tstruct(header[7] ?? return Err(ParquetError("a dictionary page has no header")))
+            room.take(rawSize, 1)?
+            room.take(tint(h, 1) ?? 0, 8)?
             let page = decompress(body, chunk.codec, rawSize)?
             let d = Builder(leaf.field)
             let pr = Cursor(page, 0, page.count)
@@ -1211,8 +1232,10 @@ fun readChunk(data: Bytes, leaf: Leaf, chunk: Chunk, into: Builder): Result<Unit
             dictionary = d
         } else if kind == 0 {
             let h = tstruct(header[5] ?? return Err(ParquetError("a data page has no header")))
-            let page = decompress(body, chunk.codec, rawSize)?
             let n = tint(h, 1) ?? 0
+            room.take(rawSize, 1)?
+            room.take(n, 8)?
+            let page = decompress(body, chunk.codec, rawSize)?
             let pr = Cursor(page, 0, page.count)
             var reps: List<Int> = []
             if leaf.maxRep > 0 {
@@ -1236,6 +1259,8 @@ fun readChunk(data: Bytes, leaf: Leaf, chunk: Chunk, into: Builder): Result<Unit
             let defLength = tint(h, 5) ?? 0
             let repLength = tint(h, 6) ?? 0
             let compressed = tbool(h, 7) ?? true
+            room.take(rawSize, 1)?
+            room.take(n, 8)?
             if defLength < 0 or repLength < 0 or defLength + repLength > body.count {
                 return Err(ParquetError("a page of `${leaf.field.name}` has levels longer than the page"))
             }
@@ -1515,8 +1540,12 @@ fun hybrid(r: Cursor, end: Int, width: Int, n: Int): Result<List<Int>, ParquetEr
     if width < 0 or width > 32 {
         return Err(ParquetError("a bit width of $width"))
     }
+    if n < 0 or n > 0x7FFFFFFF {
+        return Err(ParquetError("a page of $n values"))
+    }
     var out: List<Int> = []
-    out.reserve(n)
+    // The page says how many, which a damaged one may overstate.
+    out.reserve(min(n, 65536))
     let bytes = (width + 7) / 8
     while out.count < n {
         if r.at >= end {
@@ -1597,12 +1626,18 @@ fun deltas(r: Cursor, n: Int): Result<List<Int>, ParquetError> {
     let miniblocks = r.varint()?
     let total = r.varint()?
     var last = unzigzag(r.varint()?)
+    if total < 0 or total > 0x7FFFFFFF {
+        return Err(ParquetError("a page of $total values"))
+    }
+    if total > n {
+        return Err(ParquetError("delta encoding has $total values, not $n"))
+    }
     if miniblocks <= 0 or blockSize <= 0 or blockSize % miniblocks != 0 or (blockSize / miniblocks) % 8 != 0 {
         return Err(ParquetError("a delta block of $blockSize values in $miniblocks miniblocks"))
     }
     let perMini = blockSize / miniblocks
     var out: List<Int> = []
-    out.reserve(total)
+    out.reserve(min(total, 65536))
     if total > 0 {
         out.add(last)
     }
@@ -1646,7 +1681,7 @@ fun decompress(body: Bytes, codec: Int, size: Int): Result<Bytes, ParquetError> 
         return Ok(out)
     }
     if codec == 2 or codec == 6 {
-        let out = match if codec == 2 { compress.gunzip(body) } else { compress.unzstd(body) } {
+        let out = match if codec == 2 { compress.gunzip(body, size) } else { compress.unzstd(body, size) } {
             Ok(b) -> b
             Err(e) -> return Err(ParquetError(e.message))
         }

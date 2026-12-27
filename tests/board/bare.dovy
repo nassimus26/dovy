@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program with no heap and no tasks, `[profile] runtime = "freestanding"`
+// (chapter 23.8), on the second timer of the board QEMU emulates: it waits
+// for an interrupt function, runs a block with interrupts masked, and
+// calls its `@PanicHandler` when it fails.
+
+import board.{SharedInt, Volatile, critical, rest}
+
+const TIMER: Int = 0x4000_1000
+const TICKS: SharedInt = SharedInt(0)
+
+@Interrupt(9) @NoAlloc @NoSuspend
+fun tick() {
+    unsafe { Volatile<u32>(TIMER + 12).write(1) }
+    _ = TICKS.add(1)
+}
+
+@PanicHandler @NoAlloc @NoSuspend
+fun stopped() {
+    print("the lamp is on")
+    unsafe { Volatile<u32>(TIMER).write(0) }
+}
+
+fun main() {
+    print("on")
+    unsafe {
+        Volatile<u32>(TIMER + 8).write(25_000)
+        Volatile<u32>(TIMER + 4).write(25_000)
+        Volatile<u32>(TIMER).modify { it | 9 }
+    }
+    while TICKS.load() < 10 {
+        rest()
+    }
+    let still = critical {
+        let before = TICKS.load()
+        var x = 1
+        for i in 0..<100_000 {
+            x = x.wrappingMul(31) + i % 7
+        }
+        x != 0 and TICKS.load() == before
+    }
+    print(if still then "still" else "moved")
+    let left = if TICKS.load() >= 10 then 0 else 1
+    print(if 100 / left > 0 then "no" else "not here")
+}

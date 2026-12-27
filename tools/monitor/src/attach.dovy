@@ -1,0 +1,179 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The running Dovy programs, and the connection to one.
+
+import fs
+import net.{TcpStream, StreamReader}
+import os
+
+pub value ToolError(text: String) : Error {
+    get message = text
+}
+
+// A Dovy program that runs: its process id and executable.
+pub value Running(pub pid: Int, pub program: String)
+
+// What a system tool prints, or null when it fails.
+fun output(program: String, args: List<String>): String? {
+    let out = os.run(program, args).ok() ?? return null
+    return if out.status == 0 { out.stdout } else { null }
+}
+
+fun userId(): String = (output("id", ["-u"]) ?? "").trim()
+
+// The Dovy programs of this user.
+pub fun running(): List<Running> {
+    let me = userId()
+    let linux = os.target().contains("linux")
+    var known: Map<String, Bool> = Map()
+    var out: List<Running> = []
+    for line in (output("ps", ["-axo", "pid=,uid=,comm="]) ?? "").split("\n") {
+        let words = line.trim().split(" ").filter { not it.isEmpty }
+        if words.count < 3 or words[1] != me {
+            continue
+        }
+        let pid = words[0].toInt() ?? continue
+        // Linux cuts the name short; `/proc` has the whole path.
+        var program = if linux { (
+            output("readlink", ["/proc/$pid/exe"]) ?? ""
+        ).trim() } else { words.drop(2).join(" ") }
+        // macOS gives it as it was typed: `lsof` knows where it is.
+        if not program.startsWith("/") {
+            program = pathOf(pid)
+        }
+        let dovy = known.get(program) ?? marked(program)
+        known[program] = dovy
+        if dovy {
+            out.add(Running(pid, program))
+        }
+    }
+    return out
+}
+
+fun pathOf(pid: Int): String {
+    for line in (output("lsof", ["-a", "-d", "txt", "-Fn", "-p", "$pid"]) ?? "").split("\n") {
+        if line.startsWith("n/") {
+            return line.drop(1)
+        }
+    }
+    return ""
+}
+
+// Whether the executable at `path` holds the runtime's mark: a section
+// named `__dovy` in a Mach-O's load commands, or an ELF note of `Dovy`.
+fun marked(path: String): Bool {
+    if not path.startsWith("/") {
+        return false
+    }
+    let file = fs.File.open(path).ok() ?? return false
+    use f = file
+    let head = f.readBytes(65536).ok() ?? return false
+    let note = ByteBuffer()
+    for n in [5, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0] {
+        note.add(u8(n))
+    }
+    note.addText("Dovy")
+    return has(head, "__dovy".bytes()) or has(head, note.toBytes())
+}
+
+fun has(bytes: Bytes, part: Bytes): Bool {
+    for i in 0..(bytes.count - part.count) {
+        var n = 0
+        while n < part.count and bytes[i + n] == part[n] {
+            n += 1
+        }
+        if n == part.count {
+            return true
+        }
+    }
+    return false
+}
+
+// A connection to the runtime of a program.
+pub class Attached(pub pid: Int, stream: TcpStream) {
+    let reader: StreamReader = stream.reader()
+
+    // Sends a request and gives its answer.
+    pub fun ask(request: String): Result<String, any Error> {
+        stream.writeLine(request)?
+        let head = reader.readLine()? ?? return Err(ToolError("process $pid has ended"))
+        let count = head.trim().toInt() ?? return Err(
+            ToolError("process $pid gave an answer this version does not know"),
+        )
+        let body = ByteBuffer()
+        while body.count < count {
+            let part = reader.read(count - body.count)?
+            if part.isEmpty {
+                return Err(ToolError("process $pid has ended"))
+            }
+            body.addBytes(part)
+        }
+        let text = __string(body.toBytes().toList())
+        if text == "?" {
+            return Err(
+                ToolError("process $pid was built with a Dovy that does not know `$request`"),
+            )
+        }
+        if text.startsWith("!") {
+            return Err(ToolError("process $pid: ${text.drop(1).trim()}"))
+        }
+        return Ok(text)
+    }
+
+    pub fun close() {
+        stream.close()
+    }
+}
+
+// Removes what programs that were killed left in `dir`.
+fun sweep(dir: String) {
+    var alive: Map<String, Bool> = [:]
+    for line in (output("ps", ["-axo", "pid="]) ?? return).split("\n") {
+        alive[line.trim()] = true
+    }
+    for name in fs.list(dir).ok() ?? [] {
+        let pid = name.replace(".sock", "").replace(".attach", "")
+        if pid != name and pid.toInt() != null and alive.get(pid) == null {
+            let _ = fs.remove("$dir/$name")
+        }
+    }
+}
+
+// Attaches to the program `pid`: leaves word that a tool wants its socket,
+// and sends it `SIGURG`, which a program that is not a Dovy one ignores.
+pub fun attach(pid: Int): Result<Attached, any Error> {
+    let dir = "/tmp/dovy-${userId()}"
+    let socket = "$dir/$pid.sock"
+    if output("mkdir", ["-p", "-m", "700", dir]) == null or output("test", ["-O", dir]) == null {
+        return Err(ToolError("$dir is not a directory of yours"))
+    }
+    sweep(dir)
+    // It may listen already, for a tool before this one.
+    let open = TcpStream.connectUnix(socket).ok()
+    if open != null {
+        return Ok(Attached(pid, open))
+    }
+    fs.writeText("$dir/$pid.attach", "")?
+    if output("kill", ["-URG", "$pid"]) == null {
+        fs.remove("$dir/$pid.attach")?
+        return Err(ToolError("no process $pid of yours runs"))
+    }
+    for i in 1..100 {
+        sleep(20ms)
+        // A program that was only starting did not hear it.
+        if i % 25 == 0 {
+            let _ = output("kill", ["-URG", "$pid"])
+        }
+        let stream = TcpStream.connectUnix(socket).ok()
+        if stream != null {
+            return Ok(Attached(pid, stream))
+        }
+    }
+    let _ = fs.remove("$dir/$pid.attach")
+    return Err(
+        ToolError(
+            "process $pid does not answer: it is not a Dovy program, was built before Dovy had a diagnostics socket, runs with DOVY_DIAGNOSTICS=off, or is in a long call to C",
+        ),
+    )
+}

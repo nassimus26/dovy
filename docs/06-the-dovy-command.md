@@ -150,6 +150,8 @@ To publish a package: `dovy release 1.0.0 --push` tags and pushes the version, t
 | Command | What it does |
 |---|---|
 | `dovy sbom <program>` | Prints the bill of materials of a built program |
+| `dovy explain wrappers <file>` | Lists every wrapped function of the file with the annotations around it, those switched off included |
+| `dovy explain annotations` | Lists the annotations that stand for a standard one, the switches of the configuration by profile, and the methods left out of an annotation of their type |
 | `dovy explain security <file>` | Lists every route of the program and who may call it |
 | `dovy security key new` | Makes an API key and the record to store |
 | `dovy sign` / `dovy verify` | Signs a build with ML-DSA-65 and Ed25519, and checks the signature |
@@ -165,6 +167,16 @@ To publish a package: `dovy release 1.0.0 --push` tags and pushes the version, t
 | `dovy dap` | The debug adapter, on top of LLVM's `lldb-dap` |
 
 The VS Code and IntelliJ extensions start both for you.
+
+## A running program
+
+| Command | What it does |
+|---|---|
+| `dovy monitor` | The Dovy programs that run on this machine (macOS and Linux) |
+| `dovy monitor PID` | What one of them does, live: processor, memory, fibers, scheduler, waits; `--once`, `--stacks` for the stack of every fiber, `--web` for a page |
+| `dovy profile cpu PID` | Where its time goes, with a flame graph; `wall` for where every fiber is, waiting ones too, `locks` for what fibers wait for and who held the locks, `memory` for what allocates and stays live (two such recordings compare with `dovy profile diff`) |
+| `dovy profile dump PID` | What the flight recorder kept of its last moments |
+| `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof or folded stacks |
 
 ## The manifest: dovy.toml
 

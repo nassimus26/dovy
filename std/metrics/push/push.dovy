@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Prometheus' Pushgateway (chapter 20.10), for a program that ends before
+// it would be scraped, such as a batch job:
+//
+//     push.push("http://pushgateway:9091", job = "nightly-import")?
+//
+// The gateway keeps what was pushed last under each job and `grouping`
+// until it is deleted.
+
+import http
+import http.{Headers, HttpError, HttpErrorKind}
+import metrics
+import metrics.{Registry}
+
+// Replaces what the gateway holds under `job` and `grouping` by the
+// metrics of `registry`.
+pub fun push(
+    gateway: String,
+    job: String,
+    grouping: List<(String, String)> = [],
+    registry: Registry = metrics.global(),
+): Result<Unit, HttpError> =
+    send("PUT", gateway, job, grouping, registry.renderProtobuf())
+
+// Replaces only the metrics of the same names there.
+pub fun pushAdd(
+    gateway: String,
+    job: String,
+    grouping: List<(String, String)> = [],
+    registry: Registry = metrics.global(),
+): Result<Unit, HttpError> =
+    send("POST", gateway, job, grouping, registry.renderProtobuf())
+
+// Deletes what the gateway holds under `job` and `grouping`.
+pub fun delete(
+    gateway: String,
+    job: String,
+    grouping: List<(String, String)> = [],
+): Result<Unit, HttpError> =
+    send("DELETE", gateway, job, grouping, Bytes.empty())
+
+fun send(
+    method: String,
+    gateway: String,
+    job: String,
+    grouping: List<(String, String)>,
+    body: Bytes,
+): Result<Unit, HttpError> {
+    let url = pushUrl(gateway, job, grouping)
+    let headers = Headers().with(
+        "Content-Type",
+        "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited",
+    )
+    let answer = http.send(method, url, body, headers)?
+    if answer.status / 100 != 2 {
+        return Err(HttpError(HttpErrorKind.Unsupported, "the Pushgateway answered ${answer.status}: ${(answer.bodyText().ok() ?? "").trim()}"))
+    }
+    return Ok(Unit)
+}
+
+// `GATEWAY/metrics/job/JOB/LABEL/VALUE...`; a value that is empty or has a
+// slash or another character of URLs goes in base64, as the gateway reads
+// it after `LABEL@base64`.
+pub fun pushUrl(gateway: String, job: String, grouping: List<(String, String)> = []): String {
+    var url = "${if gateway.endsWith("/") { gateway.dropLast(1) } else { gateway }}/metrics"
+    var parts = [("job", job)]
+    parts.addAll(grouping)
+    for (name, value) in parts {
+        var plain = true
+        for c in value.chars() {
+            plain = plain and ((c.isAlphanumeric and Int(c) < 128) or c == '-' or c == '_' or c == '.')
+        }
+        if value.isEmpty {
+            url += "/$name@base64/="
+        } else if plain {
+            url += "/$name/$value"
+        } else {
+            url += "/$name@base64/${value.bytes().base64(url = true)}"
+        }
+    }
+    return url
+}

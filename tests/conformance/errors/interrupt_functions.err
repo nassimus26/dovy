@@ -1,0 +1,30 @@
+error: `good` is the function of the interrupt line 1 already
+  --> interrupt_functions.dovy:11:5
+   |
+11 | fun twice() {}
+   |     ^^^^^
+error: `unproved` is `@Interrupt`, so it must be `@NoAlloc` and `@NoSuspend`
+  --> interrupt_functions.dovy:14:5
+   |
+14 | fun unproved() {}
+   |     ^^^^^^^^
+   |
+help: it runs in the middle of any other code: write both, and the compiler proves them
+error: an interrupt line is a number from 0 to 239
+  --> interrupt_functions.dovy:17:5
+   |
+17 | fun far() {}
+   |     ^^^
+   |
+help: write it as the chip's manual numbers it, like `@Interrupt(28)`
+error: only a top-level function written in Dovy, with no parameter and no result, can be `@Interrupt`
+  --> interrupt_functions.dovy:20:5
+   |
+20 | fun given(x: Int) {}
+   |     ^^^^^
+error: only a top-level function written in Dovy, with no parameter and no result, can be `@Interrupt`
+  --> interrupt_functions.dovy:23:5
+   |
+23 | fun gives(): Int = 4
+   |     ^^^^^
+error: could not compile `interrupt_functions`: 5 errors

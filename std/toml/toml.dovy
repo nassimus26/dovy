@@ -145,7 +145,12 @@ internal class Node(internal var members: List<NodeMember>, internal let array: 
 
 internal class NodeMember(internal let key: String, internal var value: JsonValue?, internal var node: Node?, internal var nodes: List<Node>)
 
+// How deep a document may nest, as in JSON: each level takes stack, and a
+// text of a few kilobytes could ask for thousands.
+const DEEPEST: Int = 512
+
 internal class Reader(text: String) {
+    var depth: Int = 0
     internal let bytes: Bytes = text.bytes()
     internal var i: Int = 0
     internal var line: Int = 1
@@ -274,6 +279,9 @@ internal class Reader(text: String) {
 
     // The table a header opens, made on the way.
     fun header(path: List<String>, array: Bool): Result<Node, DecodeError> {
+        if path.count > DEEPEST {
+            return Err(fail("nested more than $DEEPEST deep"))
+        }
         var node = root
         var k = 0
         for part in path {
@@ -317,6 +325,9 @@ internal class Reader(text: String) {
     }
 
     fun put(start: Node, path: List<String>, v: JsonValue): Result<Unit, DecodeError> {
+        if path.count > DEEPEST {
+            return Err(fail("nested more than $DEEPEST deep"))
+        }
         var node = start
         var k = 0
         for part in path {
@@ -360,6 +371,16 @@ internal class Reader(text: String) {
     }
 
     fun value(): Result<JsonValue, DecodeError> {
+        if depth >= DEEPEST {
+            return Err(fail("nested more than $DEEPEST deep"))
+        }
+        depth += 1
+        let r = valueHere()
+        depth -= 1
+        return r
+    }
+
+    fun valueHere(): Result<JsonValue, DecodeError> {
         if i >= bytes.count {
             return Err(fail("expected a value"))
         }
@@ -564,6 +585,9 @@ internal class Reader(text: String) {
                         v = v * 16 + d
                         i += 1
                         k += 1
+                    }
+                    if v > 0x10FFFF or (v >= 0xD800 and v <= 0xDFFF) {
+                        return Err(fail("an escape `\\u` names no character"))
                     }
                     out.addText("${Char(v)}")
                 } else if multi and (e == 10 or e == 32 or e == 13 or e == 9) {

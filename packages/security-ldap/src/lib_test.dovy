@@ -1,0 +1,277 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Against a directory written here, which answers what each test tells it
+// to: wrong, hostile or none. `live/run.sh` asks a real OpenLDAP.
+
+import encoding.der.{DerReader, DerWriter, ENUMERATED, contextPrimitive, contextTag}
+import http.{Headers, Request}
+import net.{TcpListener, TcpStream}
+import security.{Authentication, memorySessions}
+
+// A message with `code` as its result.
+fun answered(id: Int, tag: Int, code: Int, controls: Bytes = Bytes.empty()): Bytes {
+    let w = DerWriter()
+    w.sequence { m ->
+        m.smallInteger(id)
+        m.nested(tag) { r ->
+            r.element(ENUMERATED, Bytes.of([u8(code)]))
+            r.octetString(Bytes.empty())
+            r.octetString(Bytes.empty())
+        }
+        m.raw(controls)
+    }
+    return w.bytes()
+}
+
+fun entry(id: Int, dn: String, attributes: List<(String, List<String>)>): Bytes {
+    let w = DerWriter()
+    w.sequence { m ->
+        m.smallInteger(id)
+        m.nested(0x64) { r ->
+            r.octetString(dn.bytes())
+            r.sequence { all ->
+                for (name, values) in attributes {
+                    all.sequence { one ->
+                        one.octetString(name.bytes())
+                        one.nested(0x31) { vs ->
+                            for v in values {
+                                vs.octetString(v.bytes())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return w.bytes()
+}
+
+// What a bind sent as its password, in a request `b`.
+fun passwordOf(b: Bytes): String {
+    let m = DerReader(b).sequence().orFail("a message")
+    let _ = m.smallInteger()
+    let r = m.nested(0x60).orFail("a bind")
+    let _ = r.smallInteger()
+    let _ = r.octetString()
+    let p = r.next().orFail("a password")
+    return r.contents(p).decodeUtf8() ?? ""
+}
+
+// Runs `body` with a directory that gives each request, by its number on
+// its connection and its tag, the bytes of `answer`; empty hangs up.
+fun with(answer: shared (Int, Int, Bytes) -> Bytes, body: (LdapServer) -> Unit) {
+    let listener = TcpListener.bind("127.0.0.1", 0).orFail("a port")
+    let port = listener.localAddress().orFail("its address").port
+    let serving = async { serve(listener, answer) }
+    body(LdapServer("127.0.0.1", port, LdapSecurity.Unencrypted, timeout = 300ms))
+    serving.cancel()
+}
+
+fun serve(listener: TcpListener, answer: shared (Int, Int, Bytes) -> Bytes) {
+    use l = listener
+    var talks: List<Task<Unit>> = []
+    while true {
+        let tcp = l.accept().ok() ?? return
+        talks.add(async { talk(tcp, answer) })
+    }
+}
+
+fun talk(tcp: TcpStream, answer: shared (Int, Int, Bytes) -> Bytes) {
+    use c = tcp
+    while true {
+        let b = c.read().ok() ?? Bytes.empty()
+        // The first byte of a TLS handshake is 22.
+        if b.isEmpty or b[0] == u8(22) {
+            return
+        }
+        let m = DerReader(b).sequence().orFail("a message")
+        let id = m.smallInteger().orFail("its number")
+        let out = answer(id, m.peekTag() ?? 0, b)
+        if out.isEmpty {
+            return
+        }
+        let _ = c.write(out)
+    }
+}
+
+const ANA = "uid=ana,ou=people"
+
+// A directory that behaves: one person, whose password is `right`.
+fun good(id: Int, tag: Int, b: Bytes): Bytes = match tag {
+    0x60 -> answered(id, 0x61, if passwordOf(b) == "right" { 0 } else { 49 })
+    0x63 -> entry(id, ANA, [("uid", ["ana"]), ("cn", ["Ana"])]) + answered(id, 0x65, 0)
+    _    -> Bytes.empty()
+}
+
+fun signIn(server: LdapServer): LdapSignIn =
+    LdapSignIn(server, "ou=people", memorySessions(), attempts = 3, onEvent = { _ -> {} })
+
+fun said(a: LdapAnswer): String = match a {
+    LdapAnswer.Accepted(p)    -> "accepted ${p.id}"
+    LdapAnswer.Wrong          -> "wrong"
+    LdapAnswer.Locked         -> "locked"
+    LdapAnswer.Unavailable(e) -> e
+}
+
+test "a right password signs in, and wrong ones lock the entry" {
+    with(good) { server ->
+        let d = signIn(server)
+        assert said(d.check("ana", "right")) == "accepted ana"
+        for login in ["ana", "ANA", " ana"] {
+            assert said(d.check(login, "no")) == "wrong"
+        }
+        assert said(d.check("ana", "right")) == "locked"
+    }
+}
+
+test "an empty password never reaches the directory" {
+    with({ _, _, _ -> fail("asked") }) { server ->
+        assert said(signIn(server).check("ana", "")) == "wrong"
+        assert said(signIn(server).check("", "x")) == "wrong"
+        use c = LdapConnection.open(server).orFail("a connection")
+        assert c.bind(ANA, "").err()?.kind == LdapErrorKind.Invalid
+        assert c.bind("", "x").err()?.kind == LdapErrorKind.Invalid
+    }
+}
+
+fun found(id: Int): Bytes = entry(id, ANA, [("uid", ["ana"])]) + answered(id, 0x65, 0)
+
+test "what a directory should not answer lets nobody in" {
+    let cases: List<(String, shared (Int, Int, Bytes) -> Bytes)> = [
+        (
+            "an answer to another request",
+            { id, tag, _ -> if tag == 0x60 { answered(id + 1, 0x61, 0) } else { found(id) } }
+        ),
+        (
+            "it ends the connection",
+            { id, tag, _ -> if tag == 0x60 { answered(0, 0x78, 0) } else { found(id) } }
+        ),
+        (
+            "another answer than a sign-in's",
+            { id, tag, _ -> if tag == 0x60 { answered(id, 0x65, 0) } else { found(id) } }
+        ),
+        (
+            "not a message",
+            { id, tag, _ -> if tag == 0x60 { "HTTP/1.1 200 OK".bytes() } else { found(id) } }
+        ),
+        (
+            "a message of 2147483647 bytes",
+            { id, tag, _ -> if tag == 0x60 { Bytes.of(
+                [u8(0x30), u8(0x84), u8(0x7F), u8(0xFF), u8(0xFF), u8(0xFF)],
+            ) } else { found(id) } }
+        ),
+        (
+            "it closed the connection",
+            { id, tag, _ -> if tag == 0x60 { Bytes.empty() } else { found(id) } }
+        ),
+        (
+            "a sign-in took too long",
+            { id, tag, _ -> if tag == 0x60 { Bytes.of([u8(0x30)]) } else { found(id) } }
+        ),
+        ("busy", { id, tag, _ -> if tag == 0x60 { answered(id, 0x61, 51) } else { found(id) } }),
+        (
+            "more entries than asked for",
+            { id, _, _ -> entry(id, "a", []) + entry(id, "b", []) + entry(id, "c", []) }
+        ),
+        ("ask another server", { id, _, _ -> answered(id, 0x65, 10) }),
+    ]
+    for (reason, answer) in cases {
+        with(answer) { server ->
+            let got = said(signIn(server).check("ana", "right"))
+            assert got.contains(reason), "$reason: $got"
+        }
+    }
+}
+
+test "entries that do not name one account let nobody in" {
+    let cases: List<List<(String, List<String>)>> =
+        [[], [("uid", [])], [("uid", [""])], [("uid", ["ana", "root"])], [("cn", ["ana"])]]
+    for attributes in cases {
+        with(
+            { id, tag, _ -> if tag == 0x60 { answered(id, 0x61, 0) } else { entry(id, ANA, attributes) + answered(id, 0x65, 0) } },
+        ) { server ->
+            assert said(signIn(server).check("ana", "right")) == "wrong"
+        }
+    }
+    // Nobody found, a directory that says yes to any password, and an entry
+    // without a name.
+    with({ id, tag, _ -> if tag == 0x60 { answered(id, 0x61, 0) } else { answered(id, 0x65, 0) } }) { server ->
+        assert said(signIn(server).check("ana", "right")) == "wrong"
+    }
+    with({ id, tag, _ -> if tag == 0x60 { answered(id, 0x61, 0) } else { entry(id, "", [("uid", ["ana"])]) + answered(id, 0x65, 0) } }) { server ->
+        assert not said(signIn(server).check("ana", "right")).startsWith("accepted")
+    }
+}
+
+test "a password that must be changed first does not sign in" {
+    let controls = DerWriter()
+    let policy = DerWriter()
+    policy.sequence { p -> p.element(contextPrimitive(1), Bytes.of([u8(2)])) }
+    controls.nested(contextTag(0)) { all ->
+        all.sequence { one ->
+            one.octetString("1.3.6.1.4.1.42.2.27.8.5.1".bytes())
+            one.octetString(policy.bytes())
+        }
+    }
+    let said2 = controls.bytes()
+    with({ id, tag, b -> if tag == 0x60 { answered(id, 0x61, 0, said2) } else { good(id, tag, b) } }) { server ->
+        assert said(signIn(server).check("ana", "right")) == "wrong"
+    }
+}
+
+test "passwords wait for TLS" {
+    let refused = LdapConnection.open(LdapServer("ldap.example.org", security = LdapSecurity.Unencrypted))
+    assert refused.err()?.kind == LdapErrorKind.Invalid
+    // A server that refuses StartTLS, one that says yes and speaks on in
+    // the clear, and one that slips an answer in before TLS begins.
+    let cases: List<shared (Int, Int, Bytes) -> Bytes> = [
+        { id, _, _ -> answered(id, 0x78, 2) },
+        { id, _, _ -> answered(if id == 1 { 1 } else { fail("spoken to in the clear") }, 0x78, 0) },
+        { id, _, _ -> answered(id, 0x78, 0) + answered(2, 0x61, 0) },
+    ]
+    for answer in cases {
+        with({ id, tag, b -> if tag == 0x60 { fail("a password in the clear") } else if tag == 0x77 { answer(id, tag, b) } else { Bytes.empty() } }) { server ->
+            assert LdapConnection.open(server.copy(security = LdapSecurity.StartTls)).ok() == null
+        }
+    }
+}
+
+test "names and filters stay what they are" {
+    assert escapedDn("Lee, Bo") == "Lee\\, Bo"
+    assert escapedDn(" #a+b\"c\\d<e>f;g=h ") == "\\ #a\\+b\\\"c\\\\d\\<e\\>f\\;g\\=h\\ "
+    assert escapedDn("#a") == "\\#a"
+    assert escapedDn("a\u{0}b\nc") == "a\\00b\\0ac"
+    assert dnOf("uid", "a,ou=admins", "ou=people").ok() == "uid=a\\,ou\\=admins,ou=people"
+    assert dnOf("uid", "", "ou=people").ok() == null
+    assert dnOf("uid=root,cn", "a", "ou=people").ok() == null
+    for bad in [Filter.Equal("uid=*)(cn", "a"), Filter.Present(""), Filter.All([]), Filter.Equal("1 2", "a")] {
+        assert bad.encoded().ok() == null
+    }
+    // RFC 4511's Equal: [3] { "uid", "*" }, the star a value and no more.
+    assert Filter.Equal("uid", "*").encoded().ok()?.hex() == "a30804037569640401" + "2a"
+}
+
+test "HTTP Basic asks for HTTPS, and says when the directory is down" {
+    with(good) { server ->
+        let ask = { host: String, credential: String, overHttps: Bool ->
+            let headers = Headers().with("Host", host).with("Authorization", credential)
+            match (signIn(server).basic(overHttps = overHttps).check)(Request("GET", "/", headers = headers)) {
+                Authentication.Nobody         -> "nobody"
+                Authentication.Known(p)       -> "known ${p.id}"
+                Authentication.Refused(r)     -> "refused: $r"
+                Authentication.Unavailable(_) -> "unavailable"
+            }
+        }
+        let right = "Basic ${"ana:right".bytes().base64()}"
+        assert ask("localhost:8080", right, false) == "known ana"
+        assert ask("example.org", right, true) == "known ana"
+        assert ask("example.org", right, false).startsWith("refused")
+        assert ask("localhost", "Basic ${"ana:no".bytes().base64()}", false) == "refused: a wrong name or password"
+        assert ask("localhost", "Basic !", false).startsWith("refused")
+        assert ask("localhost", "Bearer x", false) == "nobody"
+        let down = signIn(server.copy(port = 1)).basic()
+        let answer = (down.check)(Request("GET", "/", headers = Headers().with("Host", "localhost").with("Authorization", right)))
+        assert answer is Authentication.Unavailable
+    }
+}

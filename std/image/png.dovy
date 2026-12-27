@@ -54,7 +54,7 @@ pub fun decodePng(bytes: Bytes): Result<Image, ImageError> {
                 if not validDepth(h.color, h.depth) {
                     return Err(ImageError("color type ${h.color} with ${h.depth}-bit samples is not PNG"))
                 }
-                if h.width <= 0 or h.height <= 0 {
+                if h.width <= 0 or h.height <= 0 or h.width > 0x7FFFFFFF or h.height > 0x7FFFFFFF {
                     return Err(ImageError("an image of ${h.width} × ${h.height} pixels"))
                 }
                 header = h
@@ -88,13 +88,22 @@ pub fun decodePng(bytes: Bytes): Result<Image, ImageError> {
     if h.color == 3 and palette.count == 0 {
         return Err(ImageError("a palette image without PLTE"))
     }
-    let raw = (unzlib(compressed.toBytes()).ok() ?? return Err(ImageError("the image data does not inflate"))).toList()
+    // The rows of the picture, those of the seven passes of an interlaced
+    // one at most: what is past them is not unpacked.
+    let row = 1 + (h.width * samplesPerPixel(h.color) * h.depth + 7) / 8
+    let most = (2 * h.height + 7) * min(row, 1073741824)
+    let raw = (unzlib(compressed.toBytes(), most).ok() ?? return Err(ImageError("the image data does not inflate"))).toList()
     let samples = samplesPerPixel(h.color)
     let bits = samples * h.depth
     let bpp = max(1, bits / 8)
     // Channels out: alpha when the file has it or a tRNS.
     let hasAlpha = h.color == 4 or h.color == 6 or (h.color == 3 and alphas.count > 0) or ((h.color == 0 or h.color == 2) and key.count > 0)
     let channels = (if h.color == 2 or h.color == 3 or h.color == 6 then 3 else 1) + (if hasAlpha then 1 else 0)
+    // The rows must be there before the picture is made: a file of a few
+    // bytes may claim any size.
+    if h.height > raw.count / (1 + (h.width * bits + 7) / 8) and not (h.interlaced and h.height <= raw.count * 8 / (h.width * bits)) {
+        return Err(ImageError("the image data is cut short"))
+    }
     var image = Image.blank(h.width, h.height, channels)
     var pos = 0
     let passes: List<(Int, Int, Int, Int)> = if h.interlaced

@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an HTTP/1 server refuses of a request whose end two programs could
+// read differently (chapter 17.5; RFC 9112, 6): each is answered with 400,
+// and what follows it on the connection is never taken for a request.
+
+import http.{Server, Router, Response, HttpError}
+import net.{TcpStream, NetError}
+
+const HIDDEN: String = "GET /hidden HTTP/1.1\r\nHost: x\r\n\r\n"
+
+fun answers(port: Int, head: String, body: String): Result<String, NetError> {
+    let conn = TcpStream.connect("127.0.0.1", port)?
+    conn.writeText("POST /echo HTTP/1.1\r\nHost: x\r\n$head\r\n\r\n$body")?
+    let text = conn.readText()?
+    conn.close()
+    let first = text.split("\r\n")[0]
+    return Ok(if text.contains("hidden page") { "$first, and the hidden request" } else { first })
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let router = Router()
+        .post("/echo") { req -> Response.text("${req.body.count} bytes") }
+        .get("/hidden") { req -> Response.text("hidden page") }
+    let close = "Connection: close"
+    let cases = [
+        ("one length", "Content-Length: 3\r\n$close", "abc"),
+        ("the same length twice", "Content-Length: 3\r\nContent-Length: 3\r\n$close", "abc"),
+        ("chunked", "Transfer-Encoding: Chunked\r\n$close", "3\r\nabc\r\n0\r\n\r\n"),
+        ("two lengths", "Content-Length: 0\r\nContent-Length: ${HIDDEN.byteCount}", HIDDEN),
+        ("a length and a coding", "Content-Length: ${HIDDEN.byteCount + 5}\r\nTransfer-Encoding: chunked", "0\r\n\r\n$HIDDEN"),
+        ("an unknown coding", "Transfer-Encoding: xchunked", "0\r\n\r\n$HIDDEN"),
+        ("a second coding", "Transfer-Encoding: chunked\r\nTransfer-Encoding: identity", "0\r\n\r\n$HIDDEN"),
+        ("a length in hexadecimal", "Content-Length: 0x3", "abc$HIDDEN"),
+        ("a length with a sign", "Content-Length: +3", "abc$HIDDEN"),
+        ("a length with an underscore", "Content-Length: 1_0", "abc$HIDDEN"),
+        ("a space before the colon", "Content-Length : ${HIDDEN.byteCount}", HIDDEN),
+        ("a folded line", "X-A: 1\r\n Content-Length: 3", "abc$HIDDEN"),
+        ("a carriage return in a value", "X-A: 1\rContent-Length: 3", "abc$HIDDEN"),
+        ("two hosts", "Host: y\r\nContent-Length: 0", HIDDEN)
+    ]
+    let serving = async { server.serve(router, connections = cases.count) }
+    for (name, head, body) in cases {
+        match answers(port, head, body) {
+            Ok(a) -> print("$name: $a")
+            Err(e) -> print("$name: ${e.message}")
+        }
+    }
+    (await serving)?
+    return Ok(Unit)
+}

@@ -27,8 +27,8 @@
 //! and blocks allocated before the workers start, come from `malloc` and
 //! go back to `free`.
 
-use crate::sys;
 use crate::counters::{self, C};
+use crate::sys;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 /// Blocks of up to this many bytes are carved from pages.
@@ -490,6 +490,7 @@ unsafe fn big_release(p: *mut u8) {
         if p.cast::<usize>().sub(1).read() & 1 == 1 {
             let (start, len) = big_extent(p);
             sys::unmap(start, len);
+            counters::add(C::ReturnedBytes, len as u64);
         } else {
             sys::dealloc(big_extent(p).0);
         }
@@ -544,6 +545,9 @@ unsafe fn grow_mapped(p: *mut u8, room: usize, size: usize) -> *mut u8 {
 /// As for `dealloc`; `class` is the block's size class.
 #[inline]
 pub(crate) unsafe fn dealloc_class(p: *mut u8, class: usize) {
+    if crate::watch::heap_on() {
+        crate::watch::freed(p);
+    }
     let pool = crate::fiber::pool();
     // SAFETY: `p` is a free block of `class`, at least a word long; the
     // pool is this thread's own.
@@ -583,6 +587,9 @@ unsafe fn orphan(p: *mut u8, class: usize) {
 /// `p` came from `alloc` and nothing uses it any more.
 #[inline]
 pub(crate) unsafe fn dealloc(p: *mut u8) {
+    if crate::watch::heap_on() {
+        crate::watch::freed(p);
+    }
     // Looked up here, never passed in: a caller that kept it over a park
     // could be on another carrier by now.
     let pool = crate::fiber::pool();
@@ -799,16 +806,15 @@ struct Huge {
 }
 
 static HUGE_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-static mut HUGE: Huge =
-    Huge {
-        heads: [core::ptr::null_mut(); HUGE_BINS],
-        used: [0; HUGE_BINS],
-        hit: [0; HUGE_BINS],
-        sizes: [0; HUGE_BINS],
-        bytes: 0,
-        turn: 0,
-        idle: 0,
-    };
+static mut HUGE: Huge = Huge {
+    heads: [core::ptr::null_mut(); HUGE_BINS],
+    used: [0; HUGE_BINS],
+    hit: [0; HUGE_BINS],
+    sizes: [0; HUGE_BINS],
+    bytes: 0,
+    turn: 0,
+    idle: 0,
+};
 
 /// The list of a block of `room` bytes, `HUGE_FROM` or more.
 fn huge_bin(room: usize) -> usize {
@@ -1076,12 +1082,34 @@ pub(crate) unsafe fn room(p: *mut u8) -> usize {
     }
 }
 
+/// The bytes of a block of `class`.
+pub(crate) fn class_size(class: usize) -> usize {
+    class * STEP
+}
+
+/// [`resize`], seen by the profiler of allocations.
+///
+/// # Safety
+/// As for `resize`.
+pub(crate) unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
+    let on = crate::watch::heap_on();
+    if on {
+        crate::watch::freed(p);
+    }
+    // SAFETY: guaranteed by the caller.
+    let q = unsafe { resize(p, size) };
+    if on && !q.is_null() {
+        crate::watch::allocated(q, size);
+    }
+    q
+}
+
 /// Resize a block that `alloc` made, keeping its first `size` bytes or
 /// all of it; null if there is no memory.
 ///
 /// # Safety
 /// `p` came from `alloc`, and nothing else uses it.
-pub(crate) unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
+unsafe fn resize(p: *mut u8, size: usize) -> *mut u8 {
     let Some(class) = class_of(p) else {
         // SAFETY: a block not carved from a chunk came from `big_alloc`:
         // what `malloc` gave is resized where it is when the system can,

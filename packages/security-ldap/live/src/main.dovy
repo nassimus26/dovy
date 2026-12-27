@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// security_ldap against a real OpenLDAP; `run.sh` starts it.
+
+import fs
+import net.tls.{TrustStore}
+import os
+import security.{memorySessions}
+import security_ldap.{Filter, LdapAnswer, LdapConnection, LdapGroups, LdapReader, LdapSecurity, LdapServer, LdapSignIn, escapedDn}
+
+const PEOPLE = "ou=people,dc=example,dc=org"
+
+fun setting(name: String): String = os.env(name) ?? fail("$name is not set")
+
+fun trust(name: String): TrustStore = TrustStore.fromPem(fs.readText(setting(name)).orFail("the authority's certificate"))
+
+fun said(a: LdapAnswer): String = match a {
+    LdapAnswer.Accepted(p)    -> "accepted ${p.id}, ${p.name}, ${p.roles.toList().sorted()}, by ${p.method}, in ${(p.claims["groups"] ?? "").lines()}"
+    LdapAnswer.Wrong          -> "wrong"
+    LdapAnswer.Locked         -> "locked"
+    LdapAnswer.Unavailable(e) -> "unavailable: ${e.replace(setting("LDAPS_PORT"), "PORT").replace(setting("LDAP_PORT"), "PORT")}"
+}
+
+fun main() {
+    let tls = LdapServer("localhost", setting("LDAPS_PORT").toInt() ?? 0, trust = trust("LDAP_CA"))
+    let start = LdapServer("localhost", setting("LDAP_PORT").toInt() ?? 0, LdapSecurity.StartTls, trust("LDAP_CA"))
+    let reader = LdapReader("cn=app,dc=example,dc=org", "app-test")
+    let signIn = { server: LdapServer, r: LdapReader? ->
+        LdapSignIn(
+            server,
+            PEOPLE,
+            memorySessions(),
+            reader = r,
+            groups = LdapGroups("ou=groups,dc=example,dc=org"),
+            roles = ["admins": ["admin"], "ops": ["support"]],
+            attempts = 3,
+            onEvent = { e -> print("  ${e.kind} ${e.principal ?? ""}: ${e.reason.replace(setting("LDAPS_PORT"), "PORT").replace(setting("LDAP_PORT"), "PORT")}") },
+        )
+    }
+    for server in [tls, start] {
+        let directory = signIn(server, reader)
+        print("-- ${server.security}")
+        for (login, password) in [
+            ("ana", "ana-test"),
+            ("ANA", "ana-test"),
+            ("bo", "bo-test"),
+            ("ana", "bo-test"),
+            ("ana", ""),
+            ("nobody", "x"),
+            // Filters and names typed as a login.
+            ("*", "ana-test"),
+            ("an*", "ana-test"),
+            ("ana)(uid=*", "ana-test"),
+            ("*)(|(uid=*", "ana-test"),
+            ("ana,ou=people", "ana-test"),
+            // Two entries with one name, and a password to change first.
+            ("twin", "twin-test"),
+            ("new", "new-test"),
+        ] {
+            print("$login: ${said(directory.check(login, password))}")
+        }
+    }
+
+    print("-- locked, however the name is written")
+    let directory = signIn(tls, reader)
+    for login in ["ana", "ANA", " ana ", "ana"] {
+        print(said(directory.check(login, "no")))
+    }
+    print(said(directory.check("ana", "ana-test")))
+
+    print("-- nobody may read, a wrong reader, another authority, another port")
+    print(said(signIn(tls, null).check("ana", "ana-test")))
+    print(said(signIn(tls, LdapReader("cn=app,dc=example,dc=org", "no")).check("ana", "ana-test")))
+    print(said(signIn(tls.copy(trust = trust("LDAP_OTHER_CA")), reader).check("ana", "ana-test")))
+    print(said(signIn(start.copy(trust = trust("LDAP_OTHER_CA")), reader).check("ana", "ana-test")))
+    print(said(signIn(tls.copy(host = "127.0.0.1"), reader).check("ana", "ana-test")))
+    print(said(signIn(tls.copy(port = 1), reader).check("ana", "ana-test")))
+
+    print("-- searches")
+    use c = LdapConnection.open(tls).orFail("the server")
+    c.bind(reader.dn, reader.password).orFail("the reader")
+    let find = { f: Filter ->
+        match c.search(PEOPLE, f, ["uid"]) {
+            Ok(all) -> print(all.map { "${it.dn} ${it.all("uid")}" }.sorted().join("; "))
+            Err(e)  -> print(e)
+        }
+    }
+    find(Filter.Like("cn", "Lee", ["Bo"], ")"))
+    find(Filter.Equal("cn", "Lee, Bo (ops)"))
+    find(Filter.All([Filter.Present("uid"), Filter.Not(Filter.Any([Filter.Equal("uid", "twin"), Filter.Equal("uid", "new")]))]))
+    find(Filter.Equal("uid", "*"))
+    print(c.search(PEOPLE, Filter.Present("uid"), limit = 2).err())
+    print(c.bind("cn=${escapedDn("Lee, Bo (ops)")},$PEOPLE", "bo-test"))
+    print(c.bind("cn=${escapedDn("Lee, Bo (ops)")},$PEOPLE", ""))
+}

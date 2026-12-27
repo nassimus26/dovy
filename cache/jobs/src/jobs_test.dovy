@@ -46,7 +46,7 @@ shared class Seen() {
 lazy let seen: Seen = Seen()
 
 internal fun Result<T>.must<T>(): T = match self {
-    Ok(v) -> v
+    Ok(v)  -> v
     Err(e) -> fail(e.message)
 }
 
@@ -187,9 +187,11 @@ test "a dead worker's job is taken over, and its late end is refused" {
 test "a handler longer than the lease keeps its job" {
     let s = server()
     let b = backend(client(s))
-    _ = jobs.enqueue(b, Task1("slow", 900), slow).must()
-    let one = Workers(b, queues = ["slow"], lease = 200ms)
-    let two = Workers(b, queues = ["slow"], lease = 200ms)
+    // The lease is renewed at each third of it: a machine that stands still
+    // for two of them loses the job, so it is not a short one.
+    _ = jobs.enqueue(b, Task1("slow", 2500), slow).must()
+    let one = Workers(b, queues = ["slow"], lease = 1s)
+    let two = Workers(b, queues = ["slow"], lease = 1s)
     let first = async { one.run() }
     let second = async { two.run() }
     seen.until("slow", 2)
@@ -318,10 +320,10 @@ test "a queue takes by priority, then time, keeps one job per key, and leaves no
     let key = "jobs:{q}:j".bytes()
     match send(c, ["HLEN".bytes(), key], key) {
         Reply.Integer(left) -> require(left == 1, "$left jobs are left")
-        else -> fail("HLEN")
+        else                -> fail("HLEN")
     }
     match add(NewJob("a{b}", "x", raw)) {
-        Ok(_) -> fail("a queue name with braces")
+        Ok(_)  -> fail("a queue name with braces")
         Err(_) -> {}
     }
     s.close()

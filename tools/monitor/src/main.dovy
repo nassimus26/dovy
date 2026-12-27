@@ -1,0 +1,503 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy-monitor`: `dovy monitor` and `dovy profile`.
+
+import fs
+import http.{Server, Router, Response, Request}
+import runtime
+import runtime.{RuntimeStats}
+import term
+import time.{Instant}
+
+const USAGE: String = """
+usage:
+  dovy monitor                      the Dovy programs that run on this machine
+  dovy monitor PID                  what one does, refreshed every second
+  dovy monitor PID --once           the same, once
+  dovy monitor PID --stacks         the stack of every fiber
+  dovy monitor PID --web [--port N] the same as a page, for this machine only
+  dovy profile cpu PID [--for 30s] [--hz 99] [-o NAME.dovyrec]
+                                    record where the processor's time goes
+  dovy profile wall PID [--for 30s] [--hz 10] [-o NAME.dovyrec]
+                                    record where every fiber is, waiting ones too
+  dovy profile locks PID [--for 30s] [-o NAME.html]
+                                    record what fibers wait for, and where
+  dovy profile memory PID [--for 30s] [--all] [-o NAME.html]
+                                    record what allocates, and what stays live
+  dovy profile dump PID [-o NAME.dovyrec]
+                                    write down what the flight recorder kept
+  dovy profile show FILE [--top N]  the functions and lines of a recording
+  dovy profile diff BEFORE AFTER    what changed between two of one kind
+  dovy profile export FILE --format html|folded|pprof [-o FILE]
+"""
+
+// The words of a command line: those that are no option, and the options.
+value Args(pub words: List<String>, pub options: Map<String, String>) {
+    pub fun has(name: String): Bool = options.containsKey(name)
+}
+
+fun parseArgs(
+    args: List<String>,
+    flags: List<String>,
+    valued: List<String>,
+): Result<Args, any Error> {
+    var words: List<String> = []
+    var options: Map<String, String> = Map()
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        if flags.contains(a) {
+            options[a] = ""
+        } else if valued.contains(a) {
+            if i + 1 >= args.count {
+                return Err(ToolError("$a needs a value"))
+            }
+            i += 1
+            options[a] = args[i]
+        } else if a.startsWith("-") {
+            return Err(ToolError("unknown option $a\n$USAGE"))
+        } else {
+            words.add(a)
+        }
+        i += 1
+    }
+    return Ok(Args(words, options))
+}
+
+fun pidOf(text: String): Result<Int, any Error> {
+    let pid = text.toInt() ?? 0
+    return if pid > 0 { Ok(pid) } else { Err(
+        ToolError("`$text` is not a process id; `dovy monitor` lists the Dovy programs"),
+    ) }
+}
+
+fun numberOf(a: Args, name: String, otherwise: Int, most: Int): Result<Int, any Error> {
+    let text = a.options.get(name) ?? return Ok(otherwise)
+    let n = text.toInt() ?? 0
+    return if n >= 1 and n <= most { Ok(n) } else { Err(
+        ToolError("$name takes a number from 1 to $most, not `$text`"),
+    ) }
+}
+
+fun main(args: List<String>): Int {
+    let done = match if args.isEmpty { "" } else { args[0] } {
+        "monitor" -> monitor(args.drop(1))
+        "profile" -> profile(args.drop(1))
+        _         -> Err(ToolError(USAGE))
+    }
+    match done {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            printError("error: ${e.message}")
+            return 1
+        }
+    }
+}
+
+fun monitor(args: List<String>): Result<Unit, any Error> {
+    let a = parseArgs(args, ["--once", "--stacks", "--web"], ["--port"])?
+    if a.words.isEmpty {
+        for p in running() {
+            print("${"${p.pid}".padStart(7)}  ${p.program}")
+        }
+        return Ok(Unit)
+    }
+    let pid = pidOf(a.words[0])?
+    let program = attach(pid)?
+    if a.has("--stacks") {
+        let text = program.ask("stacks")?
+        print(text.trimEnd())
+        return Ok(Unit)
+    }
+    if a.has("--web") {
+        program.close()
+        return web(pid, numberOf(a, "--port", 0, 65535)?)
+    }
+    var before = runtime.parseStats(program.ask("stats")?)
+    var at = Instant.now()
+    let live = term.isTerminal() and not a.has("--once")
+    while true {
+        sleep(if a.has("--once") { 200ms } else { 1s })
+        let now = runtime.parseStats(program.ask("stats")?)
+        let moment = Instant.now()
+        let screen = overview(pid, before, now, moment - at)
+        // Home, the text with each line's end cleared, and what is below.
+        print(if live { "\u{1b}[H${screen.replace("\n", "\u{1b}[K\n")}\u{1b}[J" } else { screen })
+        if a.has("--once") {
+            return Ok(Unit)
+        }
+        (before, at) = (now, moment)
+    }
+}
+
+// `500ms`, `30s`, `5min`, `1h`.
+fun timeOf(text: String): Result<Duration, any Error> {
+    for (unit, nanos) in [
+        ("ms", 1000000),
+        ("min", 60000000000),
+        ("s", 1000000000),
+        ("h", 3600000000000),
+    ] {
+        if text.endsWith(unit) {
+            let n = text.dropLast(unit.byteCount).toInt() ?? 0
+            if n >= 1 and n <= 100000 {
+                return Ok(Duration(n * nanos))
+            }
+        }
+    }
+    return Err(ToolError("--for takes a time such as 500ms, 30s or 5min, not `$text`"))
+}
+
+fun brief(nanos: Int): String {
+    if nanos < 1000 {
+        return "$nanos ns"
+    }
+    let v = f64(nanos)
+    return if nanos < 1000000 { "${tenth(v / 1.0e3)} µs" } else if nanos < 1000000000 { "${tenth(v / 1.0e6)} ms" } else { "${tenth(v / 1.0e9)} s" }
+}
+
+fun size(bytes: Int): String {
+    if bytes < 1024 {
+        return "$bytes B"
+    }
+    var v = f64(bytes) / 1024.0
+    var unit = "KiB"
+    for next in ["MiB", "GiB", "TiB"] {
+        if v < 1024.0 {
+            break
+        }
+        v /= 1024.0
+        unit = next
+    }
+    return "${tenth(v)} $unit"
+}
+
+// The text of one look at a program, with the rates since the one before.
+fun overview(pid: Int, a: RuntimeStats, b: RuntimeStats, passed: Duration): String {
+    let seconds = max(passed.toSeconds(), 0.001)
+    let rate = { x: Int, y: Int -> "${Int((f64(y - x) / seconds).round())}/s" }
+    // A part of one processor's time, as `top` shows it.
+    let share = { x: Duration, y: Duration -> percent(y.nanos - x.nanos, max(passed.nanos, 1)) }
+    let (pa, pb) = (a.process, b.process)
+    var rows: List<List<String>> = []
+    rows.add(["Processor", "${share(pa.userTime, pb.userTime)} user, ${share(pa.systemTime, pb.systemTime)} system"])
+    rows.add(["Memory", "${size(pb.residentBytes)} resident, ${size(b.memory.allocatedBytes - b.memory.freedBytes)} live, ${size(b.memory.chunkBytes)} in the allocator's chunks"])
+    rows.add(["Allocations", "${rate(a.memory.allocatedBlocks, b.memory.allocatedBlocks)}, ${size(Int((f64(b.memory.allocatedBytes - a.memory.allocatedBytes) / seconds).round()))}/s"])
+    rows.add(["Cycle collector", "${b.cycles.runs} runs, ${b.cycles.freed} objects freed, longest pause ${brief(b.cycles.longestPause.nanos)}"])
+    rows.add(["Fibers", "${b.fibers.started - b.fibers.finished} live (${b.fibers.ready} ready, ${b.fibers.sleeping} sleeping), ${rate(a.fibers.started, b.fibers.started)} started"])
+    rows.add(["Scheduler", "${b.scheduler.carriers} carriers, run queues ${b.scheduler.runQueues}, ${rate(a.scheduler.switches, b.scheduler.switches)} switches, ${rate(a.scheduler.steals, b.scheduler.steals)} steals"])
+    rows.add(["Foreign calls", "${rate(a.scheduler.foreignCalls, b.scheduler.foreignCalls)}, ${share(a.scheduler.foreignTime, b.scheduler.foreignTime)} of a processor"])
+    rows.add(["Waits for locks", "${rate(a.locks.waits, b.locks.waits)}, ${share(a.locks.waitTime, b.locks.waitTime)} of the time"])
+    rows.add(["I/O", "${size(Int((f64(b.io.bytesRead - a.io.bytesRead) / seconds).round()))}/s read, ${size(Int((f64(b.io.bytesWritten - a.io.bytesWritten) / seconds).round()))}/s written, ${b.io.openFiles} open files"])
+    let build = "Dovy ${b.build.version}, ${b.build.profile} ${b.build.backend}, ${b.build.target}"
+    return "Process $pid ($build)\n${term.table(rows, border = term.Border.None)}\n"
+}
+
+fun profile(args: List<String>): Result<Unit, any Error> {
+    let a = parseArgs(args, ["--all"], ["--for", "--hz", "-o", "--top", "--format"])?
+    let what = if a.words.isEmpty { "" } else { a.words[0] }
+    if what == "cpu" and a.words.count == 2 {
+        let pid = pidOf(a.words[1])?
+        let hz = numberOf(a, "--hz", 99, 10000)?
+        let time = timeOf(a.options.get("--for") ?? "30s")?
+        let program = attach(pid)?
+        program.ask("cpu start $hz")?
+        print("recording process $pid for ${brief(time.nanos)}")
+        sleep(time)
+        program.ask("cpu stop")?
+        let text = program.ask("cpu read")?
+        program.close()
+        let path = a.options.get("-o") ?? "profile-$pid.dovyrec"
+        save(path, text, hz)?
+        let r = parseRecording(text, hz)?
+        let page = pageOf(path)
+        fs.writeText(page, flameGraph(r, "Process $pid, ${r.samples} samples in ${brief(time.nanos)}"))?
+        report(r, 15)
+        print("\nrecording: $path\nflame graph: $page")
+        return Ok(Unit)
+    }
+    if what == "wall" and a.words.count == 2 {
+        let pid = pidOf(a.words[1])?
+        let hz = numberOf(a, "--hz", 10, 100)?
+        let time = timeOf(a.options.get("--for") ?? "30s")?
+        let program = attach(pid)?
+        print("recording process $pid for ${brief(time.nanos)}")
+        let start = Instant.now()
+        var looks: List<String> = []
+        while Instant.now() - start < time {
+            looks.add(program.ask("stacks")?)
+            // From one look to the next, however long a look takes.
+            let next = Duration(looks.count * 1000000000 / hz) - (Instant.now() - start)
+            if next.nanos > 0 {
+                sleep(next)
+            }
+        }
+        program.close()
+        let text = wallText(looks, (Instant.now() - start).nanos)
+        let path = a.options.get("-o") ?? "wall-$pid.dovyrec"
+        save(path, text, hz)?
+        let r = parseRecording(text, hz)?
+        let page = pageOf(path)
+        fs.writeText(page, flameGraph(r, "Every fiber of process $pid, ${looks.count} looks in ${brief(time.nanos)}"))?
+        report(r, 15)
+        print("\nrecording: $path\nflame graph: $page")
+        return Ok(Unit)
+    }
+    if (what == "locks" or what == "memory") and a.words.count == 2 {
+        let pid = pidOf(a.words[1])?
+        let time = timeOf(a.options.get("--for") ?? "30s")?
+        let program = attach(pid)?
+        let topic = if what == "locks" { "waits" } else { "memory" }
+        program.ask("$topic start${if a.has("--all") { " 1" } else { "" }}")?
+        print("recording process $pid for ${brief(time.nanos)}")
+        sleep(time)
+        // Read before it stops: afterwards blocks are freed unseen.
+        let text = program.ask("$topic read")?
+        program.ask("$topic stop")?
+        program.close()
+        let top = numberOf(a, "--top", 15, 100000)?
+        let page = a.options.get("-o") ?? "$what-$pid.html"
+        if what == "locks" {
+            let recorded = parseWaits(text)
+            let waits = recorded.filter { it.what != "holder" }
+            events(waits, "waits for", { it.what }, top) { n -> brief(n) }
+            events(waits, "where", { "${it.what}: ${it.site}" }, top) { n -> brief(n) }
+            events(recorded.filter { it.what == "holder" }, "lock held by", { it.site }, top) { n -> brief(n) }
+            fs.writeText(page, flameGraph(weighed(waits), "Waits of process $pid in ${brief(time.nanos)}, in nanoseconds"))?
+        } else {
+            let (made, live) = parseMemory(text)
+            memory(made, live, top)
+            let kept = "${if page.endsWith(".html") { page.dropLast(5) } else { page }}.dovyrec"
+            fs.writeText(kept, text)?
+            print("recording: $kept")
+            fs.writeText(page, flameGraph(weighed(made), "Bytes allocated by process $pid in ${brief(time.nanos)}"))?
+        }
+        print("flame graph: $page")
+        return Ok(Unit)
+    }
+    if what == "dump" and a.words.count == 2 {
+        let pid = pidOf(a.words[1])?
+        let program = attach(pid)?
+        let text = program.ask("flight")?
+        program.close()
+        let path = a.options.get("-o") ?? "flight-$pid.dovyrec"
+        fs.writeText(path, text)?
+        flight(parseFlight(text)?, numberOf(a, "--top", 15, 100000)?)
+        print("\nrecording: $path")
+        return Ok(Unit)
+    }
+    if what == "show" and a.words.count == 2 {
+        let text = fs.readText(a.words[1])?
+        if isFlight(text) {
+            flight(parseFlight(text)?, numberOf(a, "--top", 15, 100000)?)
+            return Ok(Unit)
+        }
+        if isMemory(text) {
+            let (made, live) = parseMemory(text)
+            memory(made, live, numberOf(a, "--top", 15, 100000)?)
+            return Ok(Unit)
+        }
+        report(load(a.words[1])?, numberOf(a, "--top", 30, 100000)?)
+        return Ok(Unit)
+    }
+    if what == "diff" and a.words.count == 3 {
+        let (before, after) = (fs.readText(a.words[1])?, fs.readText(a.words[2])?)
+        if isMemory(before) != isMemory(after) {
+            return Err(ToolError("a recording of the memory compares only with another"))
+        }
+        if isMemory(before) {
+            let top = numberOf(a, "--top", 15, 100000)?
+            let (_, x) = parseMemory(before)
+            let (_, y) = parseMemory(after)
+            changes(x, y, "still live, by type", { it.what }, top)
+            changes(x, y, "still live, by site", { it.site }, top)
+            return Ok(Unit)
+        }
+        var rows: List<List<String>> = []
+        for (name, x, y) in difference(load(a.words[1])?, load(a.words[2])?).take(numberOf(a, "--top", 30, 100000)?) {
+            rows.add([signed(y - x), "${tenth(x)}%", "${tenth(y)}%", name])
+        }
+        print(term.table(rows, header = ["change", "before", "after", "function"], border = term.Border.None))
+        return Ok(Unit)
+    }
+    if what == "export" and a.words.count == 2 {
+        let r = load(a.words[1])?
+        let format = a.options.get("--format") ?? "html"
+        let bytes = match format {
+            "html"   -> flameGraph(r, a.words[1]).bytes()
+            "folded" -> folded(r).bytes()
+            "pprof"  -> pprof(r)
+            _        -> return Err(ToolError("unknown format `$format`: html, folded or pprof"))
+        }
+        let path = a.options.get("-o") ?? "${a.words[1]}.${if format == "pprof" { "pb" } else { format }}"
+        fs.writeBytes(path, bytes)?
+        print(path)
+        return Ok(Unit)
+    }
+    return Err(ToolError(USAGE))
+}
+
+// The page beside a recording.
+fun pageOf(path: String): String = "${if path.endsWith(".dovyrec") { path.dropLast(8) } else { path }}.html"
+
+fun memory(made: List<Event>, live: List<Event>, top: Int) {
+    events(made, "allocated at", { it.site }, top) { n -> size(n) }
+    events(live, "still live, by type", { it.what }, top) { n -> size(n) }
+    events(live, "still live, by site", { it.site }, top) { n -> size(n) }
+}
+
+// What two recordings of the memory hold by `key`, the largest change first.
+fun changes(before: List<Event>, after: List<Event>, title: String, key: (Event) -> String, top: Int) {
+    var held: Map<String, Int> = Map()
+    var rows: List<(Int, Int, String)> = []
+    for (name, _, amount) in grouped(before, key) {
+        held[name] = amount
+    }
+    for (name, _, amount) in grouped(after, key) {
+        let was = held.get(name) ?? 0
+        rows.add((was, amount, name))
+        held[name] = -1
+    }
+    for (name, was) in held {
+        if was >= 0 {
+            rows.add((was, 0, name))
+        }
+    }
+    var shown: List<List<String>> = []
+    let largest = rows.sortedBy { it.2 }.sortedBy { -max(it.1 - it.0, it.0 - it.1) }.take(top)
+    for (was, amount, name) in largest {
+        let change = amount - was
+        shown.add(["${if change < 0 { "-" } else { "+" }}${size(if change < 0 { -change } else { change })}", size(was), size(amount), name])
+    }
+    print(term.table(shown, header = ["change", "before", "after", title], border = term.Border.None))
+}
+
+fun events(list: List<Event>, title: String, key: (Event) -> String, top: Int, show: (Int) -> String) {
+    var rows: List<List<String>> = []
+    for (name, count, amount) in grouped(list, key).take(top) {
+        rows.add([show(amount), "$count", name])
+    }
+    print(term.table(rows, header = ["total", "count", title], border = term.Border.None))
+}
+
+// What the flight recorder kept.
+fun flight(f: Flight, top: Int) {
+    print("the last ${brief(f.span)} of ${brief(f.ran)}\n")
+    if not f.figures.isEmpty {
+        var rows: List<List<String>> = []
+        let first = f.figures[0]
+        let last = f.figures[f.figures.count - 1]
+        let least = { k: Int -> f.figures.map { it[k] }.min() ?? 0 }
+        let most = { k: Int -> f.figures.map { it[k] }.max() ?? 0 }
+        rows.add(["live memory", size(least(0)), size(most(0)), size(last[0])])
+        rows.add(["fibers", "${least(1)}", "${most(1)}", "${last[1]}"])
+        rows.add(["ready fibers", "${least(2)}", "${most(2)}", "${last[2]}"])
+        print(term.table(rows, header = ["each second", "least", "most", "last"], border = term.Border.None))
+        print("allocated meanwhile: ${size(last[3] - first[3])}\n")
+    }
+    if not f.cycles.isEmpty {
+        let longest = f.cycles.map { it.amount }.max() ?? 0
+        print("cycle collector: ${f.cycles.count} runs, ${f.cycles.map { it.count }.sum()} objects freed, longest ${brief(longest)}\n")
+    }
+    if f.dropped > 0 {
+        print("${f.dropped} waits more than were kept\n")
+    }
+    if not f.waits.isEmpty {
+        events(f.waits, "waits of 1 ms or more", { "${it.what}: ${it.site}" }, top) { n -> brief(n) }
+    }
+    report(f.cpu, top)
+}
+
+fun tenth(v: f64): String {
+    let n = Int((v.abs() * 10.0).round())
+    return "${n / 10}.${n % 10}"
+}
+
+fun signed(v: f64): String = "${if v < 0.0 { "-" } else { "+" }}${tenth(v)}%"
+
+// The functions that take the most time, then the lines.
+fun report(r: Recording, top: Int) {
+    print("${r.samples} samples in ${brief(r.nanos)}${if r.lost > 0 { ", ${r.lost} of them without room for their stacks" } else { "" }}\n")
+    for (title, key) in [("function", { f: Frame -> f.name }), ("line", { f: Frame -> f.place })] {
+        var rows: List<List<String>> = []
+        for s in shares(r, key).take(top) {
+            rows.add([percent(s.own, r.kept), percent(s.total, r.kept), s.name])
+        }
+        print(term.table(rows, header = ["own", "total", title], border = term.Border.None))
+    }
+}
+
+// `--web`: a page on this machine that reads the numbers every second.
+fun web(pid: Int, port: Int): Result<Unit, any Error> {
+    // Only pages this server gave may ask: a site open in the same browser
+    // could otherwise name this address as its own (DNS rebinding).
+    let router = Router()
+        .get("/") { _ -> Response.html(WEB.replace("@PID@", "$pid")) }
+        .get("/stats") { r -> asked(pid, r, "stats") }
+        .get("/stacks") { r -> asked(pid, r, "stacks") }
+    let server = Server(host = "127.0.0.1", port = port).bind()?
+    print("http://127.0.0.1:${server.port}")
+    server.serve(router)?
+    return Ok(Unit)
+}
+
+fun asked(pid: Int, r: Request, what: String): Response {
+    let host = r.headers.get("Host") ?? ""
+    if not (host.startsWith("127.0.0.1:") or host.startsWith("localhost:")) {
+        return Response.text("not from here", status = 403)
+    }
+    return match answer(pid, what) {
+        Ok(t)  -> Response.text(t)
+        Err(e) -> Response.text(e.message, status = 502)
+    }
+}
+
+fun answer(pid: Int, what: String): Result<String, any Error> {
+    let program = attach(pid)?
+    let text = program.ask(what)
+    program.close()
+    return text
+}
+
+const WEB: String = r"""
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Process @PID@</title>
+<style>
+:root{color-scheme:light dark;--bg:#fcfcfb;--ink:#1c1c1a;--dim:#6b6a65;--line:#2a78d6;--rule:#e4e3dd}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f1f0ec;--dim:#a3a29b;--line:#3987e5;--rule:#383835}}
+body{margin:24px;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif}
+h1{font-size:18px}#c{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px}
+h2{font-size:13px;color:var(--dim);font-weight:500;margin:0}.v{font-size:22px;margin:2px 0 6px}
+svg{width:100%;height:80px;border-bottom:1px solid var(--rule)}pre{overflow:auto;font-size:12px}
+</style></head><body><h1>Process @PID@</h1><div id="c"></div>
+<p><button id="b">Stack of every fiber</button></p><pre id="s"></pre>
+<script>
+const mb=v=>(v/1048576).toFixed(1)+' MiB',n=v=>Math.round(v).toLocaleString(),pc=v=>(v*100).toFixed(1)+'%';
+const charts=[
+['Processor (1 = one core)',(a,b,t)=>(b['process.userNanos']+b['process.systemNanos']-a['process.userNanos']-a['process.systemNanos'])/t/1e9,pc],
+['Resident memory',(a,b)=>b['process.residentBytes'],mb],
+['Live memory',(a,b)=>b['memory.allocatedBytes']-b['memory.freedBytes'],mb],
+['Allocations per second',(a,b,t)=>(b['memory.allocatedBlocks']-a['memory.allocatedBlocks'])/t,n],
+['Live fibers',(a,b)=>b['fibers.started']-b['fibers.finished'],n],
+['Fibers ready to run',(a,b)=>b['scheduler.ready'],n],
+['Switches per second',(a,b,t)=>(b['scheduler.switches']-a['scheduler.switches'])/t,n],
+['Time waiting for locks, per second',(a,b,t)=>(b['locks.waitNanos']-a['locks.waitNanos'])/t/1e9,v=>v.toFixed(3)+' s'],
+['Bytes read per second',(a,b,t)=>(b['io.bytesRead']-a['io.bytesRead'])/t,mb],
+].map(([t,f,show])=>{const d=document.createElement('div');d.innerHTML='<h2></h2><div class="v">…</div><svg viewBox="0 0 300 80" preserveAspectRatio="none"><path fill="none" stroke="var(--line)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>';
+d.querySelector('h2').textContent=t;document.getElementById('c').append(d);return{f,show,d,p:[]}});
+let last=null,when=0;
+async function look(){
+ try{const r=await fetch('/stats');const text=await r.text();if(!r.ok)throw Error(text);
+  const s={};for(const l of text.split('\n')){const w=l.split(' ');if(w.length==2)s[w[0]]=+w[1]}
+  const now=performance.now();
+  if(last)for(const c of charts){const v=c.f(last,s,(now-when)/1000);c.p.push(v);if(c.p.length>120)c.p.shift();
+   const m=Math.max(...c.p,1e-9);c.d.querySelector('.v').textContent=c.show(v);
+   c.d.querySelector('path').setAttribute('d',c.p.map((y,i)=>(i?'L':'M')+(300-(c.p.length-1-i)*2.5)+' '+(78-74*y/m)).join(''))}
+  last=s;when=now;setTimeout(look,1000)}
+ catch(e){document.getElementById('s').textContent=e.message}
+}
+document.getElementById('b').onclick=async()=>{document.getElementById('s').textContent=await(await fetch('/stacks')).text()};
+look();
+</script></body></html>
+"""

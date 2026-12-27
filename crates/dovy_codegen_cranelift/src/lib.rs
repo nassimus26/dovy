@@ -624,7 +624,17 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
         (0..options.part.as_ref().map_or(1, |p| p.count)).map(dovy_codegen::table_symbol).collect();
     let symbol = options.table_symbol();
     let spare = if *hot == dovy_codegen::Hot::Exports { dovy_codegen::HOT_TABLE_SLOTS } else { 0 };
-    trace::define_table(&mut cx.module, program, &cx.funcs, &compiled, &symbol, primary.then_some(&tables[..]), spare)?;
+    let built = dovy_codegen::built(dovy_codegen::BUILT_CRANELIFT, options.opt);
+    trace::define_table(
+        &mut cx.module,
+        program,
+        &cx.funcs,
+        &compiled,
+        &symbol,
+        primary.then_some(&tables[..]),
+        spare,
+        built,
+    )?;
 
     // `dovy_entry`, called by the runtime, runs `fun main`.
     if let Some(entry) = program.entry.filter(|_| primary) {

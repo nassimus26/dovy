@@ -150,14 +150,19 @@ pub unsafe extern "C" fn dovy_rt_word_ref(w: i64) -> *mut u8 {
 }
 
 /// Give up a word's reference now: the collection is being destroyed, so
-/// no reader can still reach the block through it.
+/// no reader can still reach the block through it. A negative word is the
+/// object an `Atomic` could not publish, another fiber having changed the
+/// value first: its reference is given up and the retry counted (20.10).
 ///
 /// # Safety
 /// As for `dovy_rt_word_ref`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_word_release(w: i64) {
     // SAFETY: guaranteed by the caller.
-    unsafe { crate::dovy_rt_release(w as usize as *mut u8) }
+    unsafe { crate::dovy_rt_release(w.unsigned_abs() as usize as *mut u8) }
+    if w < 0 {
+        crate::counters::count(crate::counters::C::AtomicRetries);
+    }
 }
 
 /// Which stripe of a striped counter this thread adds to.

@@ -540,6 +540,8 @@ slow: true
 200 slow
 ```
 
+A client has `Server(requestTimeout = 60s)` to send its request, counted from its connection or from the last answer, with a second more for each KiB of the body that arrives. A slower client is disconnected, so connections that send nothing do not hold the server's workers; `null` removes the limit. A client that stops reading what it is sent, an answer, an event stream or a WebSocket, is disconnected after the same time; one that reads slowly is not. How long a handler takes is not limited by it. A route that streams its body gives the client this long for each piece instead.
+
 On the server side, wrap a handler's slow parts in `timeout(d) { }`, and use the `resilience` package (`retry`, `Breaker`, `Bulkhead`) around calls to other services ([Application services](11-application-services.md#resilience)).
 
 ## Streamed bodies
@@ -664,7 +666,7 @@ last id 9
 
 ## TLS, HTTP/2 and HTTP/3
 
-`Server(..., tls = TlsServerConfig(chain, key))` serves HTTPS, and `http.get(url, tls = config)` chooses which roots a client trusts. The server offers HTTP/2 through ALPN and the client uses it when offered; `serveHttp3` serves HTTP/3 over QUIC, which is written in Dovy. TLS 1.3 and 1.2 use AWS-LC for the cryptography, with certificate checks, OCSP and certificate transparency on the client side.
+`Server(..., tls = TlsServerConfig(chain, key))` serves HTTPS, and `http.get(url, tls = config)` chooses which roots a client trusts. The server offers HTTP/2 through ALPN and the client uses it when offered; `serveHttp3` serves HTTP/3 over QUIC, which is written in Dovy, with requests of `maxBody` bytes at most (16 MiB unless told otherwise). TLS 1.3 and 1.2 use AWS-LC for the cryptography, with certificate checks, OCSP and certificate transparency on the client side.
 
 ## gRPC
 
@@ -728,7 +730,7 @@ shared class Shop() : shop.Shop {
 
 fun main(): Result<Unit, HttpError> {
     let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
-    let serving = async { server.serve(shop.shopRouter(Shop()), connections = 6) }
+    let serving = async { server.serve(shop.shopRouter(Shop()), connections = 7) }
     let pooled = shop.ShopClient("http://127.0.0.1:${server.port}", timeout = 5s)
     let client: any shop.Shop = pooled
     match client.place(shop.Order(lines = [shop.OrderLine("tea", 2)])) {
@@ -774,6 +776,10 @@ fun main(): Result<Unit, HttpError> {
     // A streaming call over gRPC-Web is answered whole.
     let webEcho = http.send("POST", "http://127.0.0.1:${server.port}/shop.v1.Shop/Echo", grpc.frameAll([shop.Test1(a = 4).encode(), shop.Test1(a = 5).encode()]), http.Headers().with("content-type", "application/grpc-web+proto"))?
     print("${webEcho.status} ${webEcho.body.count}")
+    // A message that says it is longer than the server takes is refused
+    // before it is gathered.
+    let long = http.send("POST", "http://127.0.0.1:${server.port}/shop.v1.Shop/Echo", Bytes.fromHex("007fffffff0801") ?? Bytes.empty(), http.Headers().with("content-type", "application/grpc-web+proto"))?
+    print((long.body.drop(5).decodeUtf8() ?? "").trim().replace("\r\n", " "))
     // Reflection, as grpcurl asks it: the services, then the file that
     // declares one.
     let reflection = http.Client(priorKnowledge = true)
@@ -807,6 +813,7 @@ Err(GrpcStatus(code=12, details=HTTP status 404))
 200 application/grpc-web+proto 46
 grpc-status:0
 200 34
+grpc-status:8 grpc-message:a message of more than 16777216 bytes
 reflection: 2 answers, 23 and 903 bytes
 0801
 opened 1

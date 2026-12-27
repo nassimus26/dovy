@@ -12,6 +12,8 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use dovy_hir::native;
+
 use crate::project::{File, Unit};
 
 /// Every file of the standard library: its package under `std`, and its
@@ -110,6 +112,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("http", "http/message.dovy", include_str!("../../../std/http/message.dovy")),
     ("http", "http/server.dovy", include_str!("../../../std/http/server.dovy")),
     ("http", "http/websocket.dovy", include_str!("../../../std/http/websocket.dovy")),
+    ("http.compat.httpx", "http/compat/httpx.dovy", include_str!("../../../std/http/compat/httpx.dovy")),
+    ("http.compat.requests", "http/compat/requests.dovy", include_str!("../../../std/http/compat/requests.dovy")),
     ("json", "json/json.dovy", include_str!("../../../std/json/json.dovy")),
     ("json", "json/patch.dovy", include_str!("../../../std/json/patch.dovy")),
     ("json", "json/assertions.dovy", include_str!("../../../std/json/assertions.dovy")),
@@ -124,6 +128,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
     ("uuid", "uuid/uuid.dovy", include_str!("../../../std/uuid/uuid.dovy")),
+    ("board", "board/board.dovy", include_str!("../../../std/board/board.dovy")),
     ("cli", "cli/cli.dovy", include_str!("../../../std/cli/cli.dovy")),
     ("mail", "mail/mail.dovy", include_str!("../../../std/mail/mail.dovy")),
     ("term", "term/term.dovy", include_str!("../../../std/term/term.dovy")),
@@ -168,6 +173,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("script", "script/vm.dovy", include_str!("../../../std/script/vm.dovy")),
     ("script", "script/builtins.dovy", include_str!("../../../std/script/builtins.dovy")),
     ("script", "script/check.dovy", include_str!("../../../std/script/check.dovy")),
+    ("script", "script/complete.dovy", include_str!("../../../std/script/complete.dovy")),
     ("script", "script/host.dovy", include_str!("../../../std/script/host.dovy")),
     ("script", "script/full.dovy", include_str!("../../../std/script/full.dovy")),
     ("script", "script/fast.dovy", include_str!("../../../std/script/fast.dovy")),
@@ -181,6 +187,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("os", "os/shutdown.dovy", include_str!("../../../std/os/shutdown.dovy")),
     ("os", "os/signals.dovy", include_str!("../../../std/os/signals.dovy")),
     ("metrics", "metrics/metrics.dovy", include_str!("../../../std/metrics/metrics.dovy")),
+    ("metrics", "metrics/formats.dovy", include_str!("../../../std/metrics/formats.dovy")),
+    ("metrics.push", "metrics/push/push.dovy", include_str!("../../../std/metrics/push/push.dovy")),
     ("otel", "otel/otel.dovy", include_str!("../../../std/otel/otel.dovy")),
     ("trace", "trace/trace.dovy", include_str!("../../../std/trace/trace.dovy")),
     ("data", "data/data.dovy", include_str!("../../../std/data/data.dovy")),
@@ -220,10 +228,12 @@ const FILES: &[(&str, &str, &str)] = &[
     ("learn", "learn/tree.dovy", include_str!("../../../std/learn/tree.dovy")),
     ("learn", "learn/cluster.dovy", include_str!("../../../std/learn/cluster.dovy")),
     ("learn", "learn/select.dovy", include_str!("../../../std/learn/select.dovy")),
+    ("learn.compat.sklearn", "learn/compat/sklearn.dovy", include_str!("../../../std/learn/compat/sklearn.dovy")),
     ("golang", "golang/golang.dovy", include_str!("../../../std/golang/golang.dovy")),
     ("javalib", "javalib/javalib.dovy", include_str!("../../../std/javalib/javalib.dovy")),
     ("cppbridge", "cppbridge/cppbridge.dovy", include_str!("../../../std/cppbridge/cppbridge.dovy")),
     ("rustbridge", "rustbridge/rustbridge.dovy", include_str!("../../../std/rustbridge/rustbridge.dovy")),
+    ("rustbridge", "rustbridge/serde.dovy", include_str!("../../../std/rustbridge/serde.dovy")),
     ("python", "python/python.dovy", include_str!("../../../std/python/python.dovy")),
     ("python.numpy", "python/numpy.dovy", include_str!("../../../std/python/numpy.dovy")),
     ("python.pandas", "python/pandas.dovy", include_str!("../../../std/python/pandas.dovy")),
@@ -273,7 +283,9 @@ const FILES: &[(&str, &str, &str)] = &[
     ("tensor", "tensor/npy.dovy", include_str!("../../../std/tensor/npy.dovy")),
     ("tensor", "tensor/ragged.dovy", include_str!("../../../std/tensor/ragged.dovy")),
     ("text", "text/align.dovy", include_str!("../../../std/text/align.dovy")),
+    ("text.compat.re", "text/compat/re.dovy", include_str!("../../../std/text/compat/re.dovy")),
     ("net.tls", "net/tls/x509.dovy", include_str!("../../../std/net/tls/x509.dovy")),
+    ("net.tls", "net/tls/windows.dovy", include_str!("../../../std/net/tls/windows.dovy")),
     ("net.tls", "net/tls/tls.dovy", include_str!("../../../std/net/tls/tls.dovy")),
     ("net.tls", "net/tls/quic_handshake.dovy", include_str!("../../../std/net/tls/quic_handshake.dovy")),
     ("net.quic", "net/quic/quic.dovy", include_str!("../../../std/net/quic/quic.dovy")),
@@ -304,6 +316,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("sql", "sql/memory.dovy", include_str!("../../../std/sql/memory.dovy")),
     ("sql", "sql/datasource.dovy", include_str!("../../../std/sql/datasource.dovy")),
     ("toml", "toml/toml.dovy", include_str!("../../../std/toml/toml.dovy")),
+    ("toml.compat.tomllib", "toml/compat/tomllib.dovy", include_str!("../../../std/toml/compat/tomllib.dovy")),
     ("validation", "validation/rules.dovy", include_str!("../../../std/validation/rules.dovy")),
     ("validation", "validation/translations.dovy", include_str!("../../../std/validation/translations.dovy")),
     ("validation", "validation/validation.dovy", include_str!("../../../std/validation/validation.dovy")),
@@ -353,6 +366,108 @@ pub(crate) fn constrains(text: &str) -> bool {
         || (text.contains("annotation ") && text.contains("= ["))
 }
 
+/// What `text`, of a project that chooses `choices` and hides the modules
+/// `hides`, imports: as [`imported`], with a Python module that a library
+/// of Dovy's own replaces as that library's facade, and `python` only when
+/// something still needs it (15.10).
+fn imported_native<'a>(
+    text: &'a str,
+    choices: &'a [String],
+    hides: Option<&BTreeSet<String>>,
+    names: &dyn Fn(&native::Native) -> Vec<&'a str>,
+) -> Vec<&'a str> {
+    let modules = native::imports(text);
+    if modules.is_empty() {
+        return imported(text);
+    }
+    // `import python` itself stays; the modules are looked at one by one.
+    let mut out: Vec<&str> = imported(text);
+    if !imports_python(text) {
+        out.retain(|p| *p != "python");
+    }
+    for i in &modules {
+        let n = native::of_module(i.target, choices)
+            .filter(|n| !native::kept(choices, n))
+            .filter(|n| n.provided || !hides.is_some_and(|h| h.contains(n.library)));
+        match n {
+            Some(n) => {
+                out.push(n.facade);
+                if !native::only(choices, &n) && !native::gaps(text, i, &names(&n)).is_empty() {
+                    out.push("python");
+                }
+            }
+            None => {
+                out.push("python");
+                if !hides.is_some_and(|h| h.contains("python")) {
+                    out.extend(native::typed_module(i.target, choices));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `text` imports the package `python` by its name.
+fn imports_python(text: &str) -> bool {
+    text.lines().any(|l| {
+        let l = l.trim_start();
+        l.strip_prefix("pub ").unwrap_or(l).trim_start().strip_prefix("import ").is_some_and(|r| {
+            let r = r.trim_start();
+            r.strip_prefix("python").is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        })
+    })
+}
+
+/// The names of `n`'s facade.
+/// `files` and `deps` are the project's: a dependency may have the facade.
+pub(crate) fn facade_names<'a>(n: &native::Native, files: &'a [File], deps: &[(String, String)]) -> Vec<&'a str> {
+    if n.provided {
+        let (key, rest) = n.facade.split_once('.').map_or((n.facade, ""), |(k, r)| (k, r));
+        let Some((_, prefix)) = deps.iter().find(|(k, _)| k == key) else { return Vec::new() };
+        let package = if rest.is_empty() { prefix.clone() } else { format!("{prefix}.{rest}") };
+        return files.iter().filter(|f| f.package == package).flat_map(|f| native::declared(&f.text)).collect();
+    }
+    FILES.iter().filter(|(p, _, _)| *p == n.facade).flat_map(|(_, _, t)| native::declared(t)).collect()
+}
+
+/// Whether nothing in `files` needs Python: they import no module of it,
+/// or only names that Dovy's own libraries have (15.10).
+pub fn without_python(files: &[File], file_scope: &[usize], scopes: &[dovy_hir::ProjectScope]) -> bool {
+    let hidden = hidden(files, file_scope, scopes);
+    files.iter().zip(file_scope).all(|(f, s)| {
+        let choices = scopes.get(*s).map_or(&[][..], |s| &s.native);
+        let deps = scopes.get(*s).map_or(&[][..], |s| &s.deps);
+        !imported_native(&f.text, choices, hidden.get(*s), &|n| facade_names(n, files, deps)).contains(&"python")
+    })
+}
+
+/// The modules of the standard library each project hides from itself: a
+/// package of its own, or a dependency, of that name. A dependency's
+/// imports never see the root's packages (12.4).
+fn hidden(files: &[File], file_scope: &[usize], scopes: &[dovy_hir::ProjectScope]) -> Vec<BTreeSet<String>> {
+    scopes
+        .iter()
+        .enumerate()
+        .map(|(s, scope)| {
+            let mut out: BTreeSet<String> = scope.deps.iter().map(|(d, _)| d.clone()).collect();
+            for (f, file) in files.iter().enumerate() {
+                if file_scope.get(f) != Some(&s) {
+                    continue;
+                }
+                let own = if scope.prefix.is_empty() {
+                    Some(file.package.as_str())
+                } else {
+                    file.package.strip_prefix(&format!("{}.", scope.prefix))
+                };
+                if let Some(own) = own.filter(|o| !o.is_empty()) {
+                    out.insert(own.split('.').next().unwrap_or(own).to_string());
+                }
+            }
+            out
+        })
+        .collect()
+}
+
 /// The standard library package an import path names, or whose
 /// declaration it names: the longest package that is the path or starts
 /// it (`net.tls` for `net.tls.TlsConfig`).
@@ -375,31 +490,7 @@ pub fn add(unit: &mut Unit) {
         unit.scopes.push(dovy_hir::ProjectScope { prefix: String::new(), deps: Vec::new(), ..Default::default() });
         unit.file_scope = vec![0; unit.files.len()];
     }
-    // A package of a project's own, or a dependency of a module's name,
-    // hides that module from that project only: a dependency's imports
-    // never see the root's packages (12.4).
-    let hidden: Vec<BTreeSet<String>> = unit
-        .scopes
-        .iter()
-        .enumerate()
-        .map(|(s, scope)| {
-            let mut out: BTreeSet<String> = scope.deps.iter().map(|(d, _)| d.clone()).collect();
-            for (f, file) in unit.files.iter().enumerate() {
-                if unit.file_scope.get(f) != Some(&s) {
-                    continue;
-                }
-                let own = if scope.prefix.is_empty() {
-                    Some(file.package.as_str())
-                } else {
-                    file.package.strip_prefix(&format!("{}.", scope.prefix))
-                };
-                if let Some(own) = own.filter(|o| !o.is_empty()) {
-                    out.insert(own.split('.').next().unwrap_or(own).to_string());
-                }
-            }
-            out
-        })
-        .collect();
+    let hidden = hidden(&unit.files, &unit.file_scope, &unit.scopes);
     let all: BTreeSet<&str> = modules().into_iter().collect();
     let first = |path: &str| path.split('.').next().unwrap_or(path).to_string();
     let mut wanted: BTreeSet<&str> = BTreeSet::new();
@@ -410,8 +501,10 @@ pub fn add(unit: &mut Unit) {
         if constrains(&text) {
             queue.push("validation");
         }
+        let choices = unit.file_scope.get(f).and_then(|s| unit.scopes.get(*s)).map_or(&[][..], |s| &s.native);
+        let deps = unit.file_scope.get(f).and_then(|s| unit.scopes.get(*s)).map_or(&[][..], |s| &s.deps);
         queue.extend(
-            imported(&text)
+            imported_native(&text, choices, hides, &|n| facade_names(n, &unit.files, deps))
                 .into_iter()
                 .filter(|p| all.contains(first(p).as_str()) && !hides.is_some_and(|h| h.contains(&first(p))))
                 .filter_map(package_of),

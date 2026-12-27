@@ -83,7 +83,7 @@ internal fun addCBindings(unit: BuildUnit): Result<Unit, String> {
 }
 
 // `DOVY_CLANG`, LLVM's own `clang` for another target, or the system's.
-fun clang(cross: Bool = false): String {
+internal fun clang(cross: Bool = false): String {
     let named = os.env("DOVY_CLANG")
     if named != null {
         return named
@@ -97,7 +97,7 @@ fun clang(cross: Bool = false): String {
     return "clang"
 }
 
-fun noClang(e: String): String =
+internal fun noClang(e: String): String =
     "`import c` reads C headers with clang, which could not be run ($e); install it: `xcode-select --install` on macOS, `sudo apt install clang` on Debian and Ubuntu, or from llvm.org"
 
 // The bindings of a header, with the object of their shims when they

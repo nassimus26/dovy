@@ -47,6 +47,7 @@ internal fun dumpChecked(cx: Collected, packages: List<String>, project: Bool, i
         }
         f += 1
     }
+    expandLate(ck)
     sharedFields(ck)
     // As `after_bodies`: a single file is a library, with no `main`.
     let needsMain = project and not cx.library
@@ -447,7 +448,7 @@ fun impureName(name: String): String = match name {
     "nowNanos" | "__clockWallNanos" | "__wallNanos" | "__cpuNanos" -> "reads the clock"
     "__sleepFor" -> "waits"
     "__cancelTask" -> "cancels a task"
-    "readLine" | "__readBytes" -> "reads the input"
+    "readLine" -> "reads the input"
     "__printError" -> "prints"
     "__fs" | "__fsStatus" -> "reads or writes files"
     "__argAt" | "__argCount" -> "reads the command line"

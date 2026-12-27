@@ -10,6 +10,7 @@
 import fs
 import os
 import toml
+import hir.{Native, nativeModule, nativePackage, nativeKept, nativeOnly, nativeGaps, nativeUsed, pyModulesOf}
 
 // How the tree names package `i`: its key, what the lock file pins and
 // where it comes from.
@@ -102,6 +103,94 @@ pub fun dependencyTree(start: String, json: Bool, offline: Bool): Result<String,
     w.out = "${treeLabel(g, 0)}\n"
     w.walk(0, "")
     return Ok(w.out)
+}
+
+class NativeRow(pub package: String, pub own: Native?, pub kept: Bool) {
+    pub var native: List<String> = []
+    pub var python: List<String> = []
+    pub var missing: List<String> = []
+}
+
+fun rowOf(rows: List<NativeRow>, package: String): NativeRow? {
+    for r in rows {
+        if r.package == package {
+            return r
+        }
+    }
+    return null
+}
+
+// `dovyc tree --native` (15.10): each Python package the project declares
+// or imports natively, the library of Dovy's own that replaces it, and
+// the names the sources take from each.
+pub fun nativeTree(start: String, std: String, offline: Bool): Result<String, String> {
+    let g = projectGraph(start, offline)?
+    let _ = pyReplaced(g)?
+    var rows: List<NativeRow> = []
+    for (i, p) in g.packages.indexed() {
+        let choices = nativeChoices(g, i)
+        var deps: List<(String, String)> = []
+        for d in p.deps {
+            deps.add((d.0, g.packages[d.1].name))
+        }
+        for d in p.manifest.pythonDependencies {
+            let name = pyNormalize(d.name)
+            if rowOf(rows, name) == null {
+                let own = nativePackage(name, choices)
+                rows.add(NativeRow(name, own, if own == null then false else nativeKept(choices, own)))
+            }
+        }
+        for f in sourcesIn(joinPath(p.root, "src"), p.name, i == 0)? {
+            for m in pyModulesOf(f.text) {
+                let n = nativeModule(m.0, choices) ?? continue
+                let kept = nativeKept(choices, n)
+                let known = rowOf(rows, n.package)
+                let row = known ?? NativeRow(n.package, n, kept)
+                if known == null {
+                    rows.add(row)
+                }
+                var theirs: List<SourceFile> = []
+                for d in p.deps {
+                    if n.provided and d.0 == n.library {
+                        theirs = sourcesIn(joinPath(g.packages[d.1].root, "src"), g.packages[d.1].name, false)?
+                    }
+                }
+                let gaps = nativeGaps(f.text, m.1, facadeNames(n, std, theirs, deps)?)
+                for name in nativeUsed(f.text, m.1) {
+                    let shown = if name == "" then m.0 else name
+                    let gap = gaps.contains(name)
+                    let list = if kept or (gap and not nativeOnly(choices, n)) then "python" else if gap then "missing" else "native"
+                    if list == "python" and not row.python.contains(shown) {
+                        row.python.add(shown)
+                    } else if list == "missing" and not row.missing.contains(shown) {
+                        row.missing.add(shown)
+                    } else if list == "native" and not row.native.contains(shown) {
+                        row.native.add(shown)
+                    }
+                }
+            }
+        }
+    }
+    if rows.count == 0 {
+        return Ok("no Python packages\n")
+    }
+    var out = ""
+    for r in rows {
+        let own = r.own
+        if own == null {
+            out += "${r.package}: no library of Dovy's own\n"
+        } else if r.kept {
+            out += "${r.package}: kept in Python; `${own.library}` would replace it\n"
+        } else {
+            out += "${r.package}: `${own.library}`, as ${own.facade}\n"
+        }
+        for (what, names) in [("native ", r.native), ("python ", r.python), ("missing", r.missing)] {
+            if names.count > 0 {
+                out += "    $what  ${names.sortedWith({ a, b -> compareBytes(a, b) }).join(", ")}\n"
+            }
+        }
+    }
+    return Ok(out)
 }
 
 class PathSearch(g: Graph, target: Int) {
@@ -204,6 +293,20 @@ pub class AddRequest {
     pub var rust: Bool = false
     pub var git: String? = null
     pub var noDefaultFeatures: Bool = false
+    // A package of `[python-dependencies]` (15.3), with its optional parts
+    // and an index other than PyPI.
+    pub var python: Bool = false
+    pub var extras: List<String> = []
+    pub var index: String? = null
+    // With Dovy's typed binding of it.
+    pub var typed: Bool = false
+    // The Python package, even where a library of Dovy's own replaces it.
+    pub var noNative: Bool = false
+    // A library of `[c-dependencies]` (15.2), maybe a port of vcpkg, and
+    // the header to import when it is not named as the library.
+    pub var c: Bool = false
+    pub var vcpkg: Bool = false
+    pub var header: String? = null
 }
 
 // The default key of a repository: its last path segment, as an
@@ -235,7 +338,7 @@ fun defaultKey(repo: String): String {
     return if out.byteCount > 0 and out.__byte(0) >= 48 and out.__byte(0) <= 57 then "_$out" else out
 }
 
-fun inlineTable(members: List<(String, String)>): String {
+internal fun inlineTable(members: List<(String, String)>): String {
     var parts: List<String> = []
     for m in members {
         parts.add("${m.0} = ${m.1}")
@@ -243,7 +346,7 @@ fun inlineTable(members: List<(String, String)>): String {
     return "{ ${parts.join(", ")} }"
 }
 
-fun stringArray(items: List<String>): String {
+internal fun stringArray(items: List<String>): String {
     var parts: List<String> = []
     for i in items {
         parts.add(tomlString(i))
@@ -479,11 +582,23 @@ fun repositoryEntry(a: AddRequest, repo: String, offline: Bool): Result<(String,
 // around `start`, resolve, and lock; what to say. The manifest is left
 // as it was when the graph cannot be resolved.
 pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    if a.c or (a.repo ?? "").startsWith("c:") {
+        return addCDependency(start, a, offline)
+    }
+    if a.vcpkg or a.header != null {
+        return Err("--vcpkg and --header describe a C library; add it with --c")
+    }
     if a.go {
         return addGoDependency(start, a, offline)
     }
     if a.rust or (a.repo ?? "").startsWith("rust:") {
         return addRustDependency(start, a, offline)
+    }
+    if a.python or (a.repo ?? "").startsWith("py:") {
+        return addPythonDependency(start, a, offline)
+    }
+    if not a.extras.isEmpty or a.index != null or a.typed or a.noNative {
+        return Err("--extras, --index, --typed and --no-native describe a Python package; add it with --python")
     }
     let root = findRoot(start)?
     let tomlPath = joinPath(root, "dovy.toml")

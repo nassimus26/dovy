@@ -1,0 +1,606 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A recording of the CPU profiler, and what is made of it: a table of
+// functions, the source lines, folded stacks, a flame graph, pprof, and
+// the difference of two.
+
+import fs
+
+// One frame: a function, and where in it; `place` is empty for code that
+// is not Dovy's.
+pub value Frame(pub name: String, pub place: String)
+
+// A stack, innermost frame first, and how many samples had it.
+pub value Stack(pub count: Int, pub frames: List<Frame>)
+
+pub value Recording(
+    pub nanos: Int,
+    pub samples: Int,
+    pub lost: Int,
+    pub hz: Int,
+    pub stacks: List<Stack>,
+) {
+    // The samples whose stacks are here.
+    pub get kept: Int = samples - lost
+}
+
+const HEAD: String = "dovyrec 1"
+
+// Reads what the runtime answers to `cpu read`.
+pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
+    let lines = text.split("\n")
+    let head = lines[0].split(" ")
+    if head.count < 4 or head[0] != "cpu" {
+        return Err(ToolError("not a recording of the CPU profiler"))
+    }
+    var stacks: List<Stack> = []
+    for i in 1..<lines.count {
+        let parts = lines[i].split("\t")
+        let count = parts[0].toInt() ?? continue
+        let frames = framesOf(parts)
+        if frames.count > 0 {
+            stacks.add(Stack(count, frames))
+        }
+    }
+    return Ok(
+        Recording(head[1].toInt() ?? 0, head[2].toInt() ?? 0, head[3].toInt() ?? 0, hz, stacks),
+    )
+}
+
+// A Rust symbol of the runtime (`_RNvNtCs8rZ_12dovy_runtime4pool7dealloc`)
+// as `dovy_runtime::pool::dealloc`: the words after their lengths.
+pub fun plain(symbol: String): String {
+    if not symbol.startsWith("_RNv") {
+        return symbol
+    }
+    var words: List<String> = []
+    var at = 4
+    let n = symbol.byteCount
+    while at < n {
+        let b = Int(symbol.__byte(at))
+        // `Cs`, digits of base 62 and `_`: which crate it is.
+        if b == 0x43 and at + 1 < n and Int(symbol.__byte(at + 1)) == 0x73 {
+            while at < n and Int(symbol.__byte(at)) != 0x5F {
+                at += 1
+            }
+            at += 1
+            continue
+        }
+        if b < 0x31 or b > 0x39 {
+            at += 1
+            continue
+        }
+        var size = 0
+        while at < n and Int(symbol.__byte(at)) >= 0x30 and Int(symbol.__byte(at)) <= 0x39 {
+            size = size * 10 + Int(symbol.__byte(at)) - 0x30
+            at += 1
+        }
+        if at < n and Int(symbol.__byte(at)) == 0x5F {
+            at += 1
+        }
+        if size == 0 or at + size > n {
+            return symbol
+        }
+        words.add(symbol.__slice(at, at + size))
+        at += size
+    }
+    return if words.isEmpty { symbol } else { words.join("::") }
+}
+
+// The frames of a line, after its first part.
+fun framesOf(parts: List<String>): List<Frame> {
+    var frames: List<Frame> = []
+    for k in 1..<parts.count {
+        // The place follows the last space: names hold spaces.
+        let cut = parts[k].lastIndexOf(" ")?.byte ?? -1
+        let place = if cut < 0 { "" } else { parts[k].__slice(cut + 1, parts[k].byteCount) }
+        let isPlace = place.contains(":")
+        // Without a line, the place is the file and a colon.
+        frames.add(
+            Frame(
+                if isPlace { parts[k].__slice(0, cut) } else { plain(parts[k]) },
+                if not isPlace { "" } else if place.endsWith(
+                    ":",
+                ) { place.dropLast(1) } else { place },
+            ),
+        )
+    }
+    return frames
+}
+
+// A stack that waited or allocated: `what` it waited for, or the type of a
+// live block; how many times; and the nanoseconds or the bytes.
+pub value Event(pub what: String, pub count: Int, pub amount: Int, pub frames: List<Frame>) {
+    // Where in the program it was: past the frames of the library's
+    // functions every program shares.
+    pub get site: String {
+        for f in frames {
+            if not f.place.isEmpty and not f.place.startsWith("<prelude>") {
+                return "${f.name} (${f.place})"
+            }
+        }
+        return if frames.isEmpty { "(outside Dovy code)" } else { frames[0].name }
+    }
+}
+
+// Reads what the runtime answers to `waits read`.
+pub fun parseWaits(text: String): List<Event> {
+    var out: List<Event> = []
+    for line in text.split("\n").drop(1) {
+        let parts = line.split("\t")
+        let words = parts[0].split(" ")
+        if words.count == 3 {
+            out.add(Event(words[0], words[1].toInt() ?? 0, words[2].toInt() ?? 0, framesOf(parts)))
+        }
+    }
+    return out
+}
+
+// Looks at every fiber's stack (the answers to `stacks`) as a recording of
+// the CPU profiler: what a fiber that does not run waits for is its
+// innermost frame, `(sleeping)`.
+pub fun wallText(looks: List<String>, nanos: Int): String {
+    var counts: Map<String, Int> = Map()
+    var fibers = 0
+    for look in looks {
+        var state = ""
+        var frames = StringBuilder()
+        // One more line without a stack ends the last.
+        for line in "$look\n.".split("\n") {
+            if line.startsWith("  at ") {
+                let cut = line.lastIndexOf("  ")?.byte ?? line.byteCount
+                frames.append(
+                    "\t${line.__slice(5, max(cut, 5))} ${line.__slice(min(cut + 2, line.byteCount), line.byteCount)}",
+                )
+                continue
+            }
+            if not state.isEmpty {
+                let stack = "${if state == "(running)" { "" } else { "\t$state" }}${frames.build()}"
+                fibers += 1
+                counts[stack] = (counts.get(stack) ?? 0) + 1
+            }
+            let open = line.lastIndexOf(" (")?.byte ?? -1
+            state = if line.endsWith(")") and open > 0 { line.__slice(open + 1, line.byteCount) } else { "" }
+            frames = StringBuilder()
+        }
+    }
+    let out = StringBuilder()
+    out.append("cpu $nanos $fibers 0\n")
+    for (stack, n) in counts {
+        out.append("$n$stack\n")
+    }
+    return out.build()
+}
+
+pub fun isMemory(text: String): Bool = text.startsWith("memory ")
+
+// The allocations and the live blocks of `memory read`. A live block
+// stands for as many of its size as its bytes hold.
+pub fun parseMemory(text: String): (List<Event>, List<Event>) {
+    var made: List<Event> = []
+    var live: List<Event> = []
+    for line in text.split("\n").drop(1) {
+        let parts = line.split("\t")
+        let words = parts[0].split(" ")
+        if words.count == 3 and words[0] == "made" {
+            made.add(Event("", words[1].toInt() ?? 0, words[2].toInt() ?? 0, framesOf(parts)))
+        } else if words.count == 4 and words[0] == "live" {
+            let size = max(words[1].toInt() ?? 1, 1)
+            let bytes = words[2].toInt() ?? 0
+            live.add(
+                Event(
+                    if words[3] == "-" { "(text or numbers)" } else { words[3] },
+                    max(bytes / size, 1),
+                    bytes,
+                    framesOf(parts),
+                ),
+            )
+        }
+    }
+    return (made, live)
+}
+
+// The counts and amounts of `events` added up by `key`, the largest
+// amount first.
+pub fun grouped(events: List<Event>, key: (Event) -> String): List<(String, Int, Int)> {
+    var counts: Map<String, Int> = Map()
+    var amounts: Map<String, Int> = Map()
+    for e in events {
+        let k = key(e)
+        counts[k] = (counts.get(k) ?? 0) + e.count
+        amounts[k] = (amounts.get(k) ?? 0) + e.amount
+    }
+    var out: List<(String, Int, Int)> = []
+    for (k, n) in counts {
+        out.add((k, n, amounts.get(k) ?? 0))
+    }
+    return out.sortedBy { it.0 }.sortedBy { -it.2 }
+}
+
+// The events as a recording, for a flame graph of their amounts.
+pub fun weighed(events: List<Event>): Recording {
+    var stacks: List<Stack> = []
+    var total = 0
+    for e in events {
+        var frames = e.frames
+        if not e.what.isEmpty {
+            frames.add(Frame(e.what, ""))
+        }
+        stacks.add(Stack(e.amount, frames))
+        total += e.amount
+    }
+    return Recording(0, total, 0, 1, stacks)
+}
+
+// Writes a `.dovyrec` file: a line `dovyrec 1 HZ`, then the runtime's text.
+pub fun save(path: String, text: String, hz: Int): Result<Unit, any Error> {
+    fs.writeText(path, "$HEAD $hz\n$text")?
+    return Ok(Unit)
+}
+
+pub fun load(path: String): Result<Recording, any Error> {
+    let text = fs.readText(path)?
+    if isFlight(text) {
+        let kept = parseFlight(text)?
+        return Ok(kept.cpu)
+    }
+    let end = text.__find("\n", 0)
+    if not text.startsWith("$HEAD ") or end < 0 {
+        return Err(ToolError("$path is not a recording this version reads"))
+    }
+    let hz = text.__slice(HEAD.byteCount + 1, end).toInt() ?? 99
+    return parseRecording(text.__slice(end + 1, text.byteCount), hz)
+}
+
+// Of a function or a line: the samples it was running in, and those it
+// was anywhere on the stack of.
+pub value Share(pub name: String, pub own: Int, pub total: Int)
+
+// The shares by what `key` gives of a frame, the largest own first; a
+// frame whose key is empty counts for nothing.
+pub fun shares(r: Recording, key: (Frame) -> String): List<Share> {
+    var own: Map<String, Int> = Map()
+    var total: Map<String, Int> = Map()
+    for s in r.stacks {
+        var seen: Map<String, Bool> = Map()
+        for i in 0..<s.frames.count {
+            let k = key(s.frames[i])
+            if k.isEmpty {
+                continue
+            }
+            if i == 0 {
+                own[k] = (own.get(k) ?? 0) + s.count
+            }
+            // A recursive function counts once in a stack.
+            if not seen.containsKey(k) {
+                seen[k] = true
+                total[k] = (total.get(k) ?? 0) + s.count
+            }
+        }
+    }
+    var out: List<Share> = []
+    for (name, n) in total {
+        out.add(Share(name, own.get(name) ?? 0, n))
+    }
+    return out.sortedBy { it.name }.sortedBy { -it.total }.sortedBy { -it.own }
+}
+
+pub fun percent(n: Int, of: Int): String {
+    let tenths = if of > 0 { (n * 1000 + of / 2) / of } else { 0 }
+    return "${tenths / 10}.${tenths % 10}%"
+}
+
+// The stacks as folded text, outermost frame first: `a;b;c COUNT`.
+pub fun folded(r: Recording): String {
+    var counts: Map<String, Int> = Map()
+    for s in r.stacks {
+        let key = s.frames.map { it.name.replace(";", ",") }.reversed().join(";")
+        counts[key] = (counts.get(key) ?? 0) + s.count
+    }
+    let out = StringBuilder()
+    for key in counts.keys.sorted() {
+        out.append("$key ${counts.get(key) ?? 0}\n")
+    }
+    return out.build()
+}
+
+// Each function's share of two recordings, the largest change first.
+pub fun difference(before: Recording, after: Recording): List<(String, f64, f64)> {
+    var a: Map<String, f64> = Map()
+    var b: Map<String, f64> = Map()
+    for s in shares(before, { it.name }) {
+        a[s.name] = 100.0 * f64(s.own) / f64(max(before.kept, 1))
+    }
+    for s in shares(after, { it.name }) {
+        b[s.name] = 100.0 * f64(s.own) / f64(max(after.kept, 1))
+    }
+    var out: List<(String, f64, f64)> = []
+    for (name, share) in a {
+        out.add((name, share, b.get(name) ?? 0.0))
+    }
+    for (name, share) in b {
+        if not a.containsKey(name) {
+            out.add((name, 0.0, share))
+        }
+    }
+    return out.sortedBy { -(it.2 - it.1).abs() }
+}
+
+// The recording as pprof's `Profile` message, not compressed, which
+// `go tool pprof`, Pyroscope and speedscope read.
+pub fun pprof(r: Recording): Bytes {
+    let strings = Table()
+    let functions = Table()
+    let locations = Table()
+    _ = strings.id("")
+    let out = ByteBuffer()
+    let period = 1000000000 / max(r.hz, 1)
+    for (kind, unit) in [("samples", "count"), ("cpu", "nanoseconds")] {
+        message(out, 1) { m ->
+            number(m, 1, strings.id(kind))
+            number(m, 2, strings.id(unit))
+        }
+    }
+    let functionText = ByteBuffer()
+    let locationText = ByteBuffer()
+    for s in r.stacks {
+        message(out, 2) { m ->
+            for f in s.frames {
+                let cut = f.place.lastIndexOf(":")?.byte ?? -1
+                let file = if cut < 0 { "" } else { f.place.__slice(0, cut) }
+                let line = if cut < 0 { 0 } else { f.place.__slice(
+                    cut + 1,
+                    f.place.byteCount,
+                ).toInt() ?? 0 }
+                let known = functions.count
+                let function = functions.id("${f.name}\t$file") + 1
+                if functions.count > known {
+                    message(functionText, 5) { w ->
+                        number(w, 1, function)
+                        number(w, 2, strings.id(f.name))
+                        number(w, 3, strings.id(f.name))
+                        number(w, 4, strings.id(file))
+                    }
+                }
+                let placed = locations.count
+                let location = locations.id("$function:$line") + 1
+                if locations.count > placed {
+                    message(locationText, 4) { w ->
+                        number(w, 1, location)
+                        message(w, 4) { l ->
+                            number(l, 1, function)
+                            number(l, 2, line)
+                        }
+                    }
+                }
+                number(m, 1, location)
+            }
+            number(m, 2, s.count)
+            number(m, 2, s.count * period)
+        }
+    }
+    out.addBytes(locationText.toBytes())
+    out.addBytes(functionText.toBytes())
+    number(out, 10, r.nanos)
+    message(out, 11) { m ->
+        number(m, 1, strings.id("cpu"))
+        number(m, 2, strings.id("nanoseconds"))
+    }
+    number(out, 12, period)
+    for text in strings.names {
+        let bytes = text.bytes()
+        varint(out, 6 * 8 + 2)
+        varint(out, bytes.count)
+        out.addBytes(bytes)
+    }
+    return out.toBytes()
+}
+
+// Numbers for texts, in the order they came.
+class Table() {
+    pub var names: List<String> = []
+    var ids: Map<String, Int> = Map()
+
+    pub get count: Int = names.count
+
+    pub fun id(name: String): Int {
+        let known = ids.get(name)
+        if known != null {
+            return known
+        }
+        ids[name] = names.count
+        names.add(name)
+        return names.count - 1
+    }
+}
+
+fun varint(out: ByteBuffer, n: Int) {
+    var rest = n
+    while rest >= 128 {
+        out.add(u8(rest % 128 + 128))
+        rest /= 128
+    }
+    out.add(u8(rest))
+}
+
+fun number(out: ByteBuffer, field: Int, n: Int) {
+    varint(out, field * 8)
+    varint(out, n)
+}
+
+fun message(out: ByteBuffer, field: Int, body: (ByteBuffer) -> Unit) {
+    let inner = ByteBuffer()
+    body(inner)
+    let bytes = inner.toBytes()
+    varint(out, field * 8 + 2)
+    varint(out, bytes.count)
+    out.addBytes(bytes)
+}
+
+// The tree of a flame graph: a function called from its parent's.
+class Node(name: String) {
+    pub var count = 0
+    var children: Map<String, Node> = Map()
+
+    pub fun child(name: String): Node {
+        let known = children.get(name)
+        if known != null {
+            return known
+        }
+        let made = Node(name)
+        children[name] = made
+        return made
+    }
+
+    pub fun json(out: StringBuilder) {
+        out.append("{\"n\":${quoted(name)},\"v\":$count,\"c\":[")
+        var first = true
+        for key in children.keys.sorted() {
+            if not first {
+                out.append(",")
+            }
+            first = false
+            children.get(key)?.json(out)
+        }
+        out.append("]}")
+    }
+}
+
+fun quoted(text: String): String {
+    let out = StringBuilder()
+    out.append("\"")
+    for c in text.chars() {
+        match c {
+            '"'  -> out.append("\\\"")
+            '\\' -> out.append("\\\\")
+            // Not to end the page's script.
+            '<'  -> out.append("\\u003c")
+            _    -> if Int(c) >= 32 { out.append("$c") }
+        }
+    }
+    out.append("\"")
+    return out.build()
+}
+
+// A page of its own with the flame graph: a click opens a frame, the
+// field finds functions.
+pub fun flameGraph(r: Recording, title: String): String {
+    let root = Node("all")
+    for s in r.stacks {
+        root.count += s.count
+        var at = root
+        for f in s.frames.reversed() {
+            at = at.child(f.name)
+            at.count += s.count
+        }
+    }
+    let tree = StringBuilder()
+    root.json(tree)
+    let safe = title.replace("&", "&amp;").replace("<", "&lt;")
+    return PAGE.replace("@TITLE@", safe).replace("@TREE@", tree.build())
+}
+
+const PAGE: String = r"""
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>@TITLE@</title>
+<style>
+:root{color-scheme:light dark;--bg:#fcfcfb;--ink:#1c1c1a;--dim:#6b6a65}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f1f0ec;--dim:#a3a29b}}
+body{margin:16px;background:var(--bg);color:var(--ink);font:13px system-ui,sans-serif}
+h1{font-size:16px;margin:0 0 8px}#info{color:var(--dim);height:1.5em;margin:6px 0;overflow:hidden}
+#g{position:relative;overflow:hidden}
+#g div{position:absolute;height:18px;box-sizing:border-box;border:1px solid var(--bg);border-radius:3px;padding:0 4px;font:11px/16px ui-monospace,monospace;color:#1c1c1a;white-space:nowrap;overflow:hidden;cursor:pointer}
+#g div:hover{outline:2px solid var(--ink);z-index:1}#g div.off{opacity:.3}
+</style></head><body>
+<h1>@TITLE@</h1>
+<label>Find <input id="q" type="search"></label> <button id="r">Whole graph</button>
+<div id="info"></div><div id="g"></div>
+<script>
+const tree=@TREE@,g=document.getElementById('g'),info=document.getElementById('info'),q=document.getElementById('q');
+let top_=tree;
+const parents=new Map();(function link(n){for(const c of n.c){parents.set(c,n);link(c)}})(tree);
+function shade(s){let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))>>>0;return `hsl(${20+h%30} 85% ${66+h%12}%)`}
+function say(n){info.textContent=`${n.n}: ${n.v} samples, ${(100*n.v/Math.max(tree.v,1)).toFixed(1)}%`}
+function draw(){
+ g.textContent='';const w=g.clientWidth,find=q.value.toLowerCase();let deep=0;
+ function box(n,x,width,y){
+  if(width<1)return;deep=Math.max(deep,y);
+  const d=document.createElement('div');d.textContent=width>30?n.n:'';d.title=`${n.n} (${n.v})`;
+  d.style.cssText=`left:${x}px;width:${width}px;top:${y*18}px;background:${shade(n.n)}`;
+  if(find&&!n.n.toLowerCase().includes(find))d.className='off';
+  d.onmouseenter=()=>say(n);d.onclick=()=>{top_=n;draw()};g.append(d);
+ }
+ const up=[];for(let p=parents.get(top_);p;p=parents.get(p))up.unshift(p);
+ up.forEach((n,i)=>box(n,0,w,i));
+ (function lay(n,x,width,y){box(n,x,width,y);if(width<1)return;let at=x;for(const c of n.c){const cw=width*c.v/Math.max(n.v,1);lay(c,at,cw,y+1);at+=cw}})(top_,0,w,up.length);
+ g.style.height=(deep+1)*18+'px';
+}
+q.oninput=draw;onresize=draw;document.getElementById('r').onclick=()=>{top_=tree;draw()};say(tree);draw();
+</script></body></html>
+"""
+
+// What the flight recorder kept (`dovy profile dump`, or the file a program
+// that failed left): the last looks at the stacks, the waits of a
+// millisecond or more, the runs of the cycle collector and the figures of
+// each second.
+pub value Flight(
+    pub ran: Int,
+    // The waits that were only counted.
+    pub dropped: Int,
+    // How long ago the oldest event is.
+    pub span: Int,
+    pub cpu: Recording,
+    pub waits: List<Event>,
+    pub cycles: List<Event>,
+    // For each second, oldest first: live bytes, fibers, ready fibers, and
+    // bytes allocated since the start.
+    pub figures: List<List<Int>>,
+)
+
+pub fun isFlight(text: String): Bool = text.startsWith("flight ")
+
+pub fun parseFlight(text: String): Result<Flight, any Error> {
+    let lines = text.split("\n")
+    let head = lines[0].split(" ")
+    if head.count < 3 or head[0] != "flight" {
+        return Err(ToolError("not a flight recording"))
+    }
+    var span = 0
+    var samples = 0
+    var seen: Map<String, Int> = [:]
+    var waits: List<Event> = []
+    var cycles: List<Event> = []
+    var figures: List<List<Int>> = []
+    for i in 1..<lines.count {
+        let parts = lines[i].split("\t")
+        let words = parts[0].split(" ")
+        if words.count < 3 {
+            continue
+        }
+        span = max(span, words[1].toInt() ?? 0)
+        let value = words[2].toInt() ?? 0
+        if words[0] == "cpu" {
+            samples += 1
+            let stack = lines[i].drop(parts[0].byteCount)
+            seen[stack] = (seen.get(stack) ?? 0) + 1
+        } else if words[0] == "cycles" {
+            cycles.add(
+                Event("cycles", if words.count > 3 { words[3].toInt() ?? 0 } else { 0 }, value, []),
+            )
+        } else if words[0] == "figures" {
+            figures.add(words.drop(2).map { it.toInt() ?? 0 })
+        } else {
+            waits.add(Event(words[0], 1, value, framesOf(parts)))
+        }
+    }
+    var stacks: List<Stack> = []
+    for (stack, count) in seen {
+        let frames = framesOf(stack.split("\t"))
+        if frames.count > 0 {
+            stacks.add(Stack(count, frames))
+        }
+    }
+    let cpu = Recording(span, samples, 0, 20, stacks)
+    return Ok(Flight(head[1].toInt() ?? 0, head[2].toInt() ?? 0, span, cpu, waits, cycles, figures))
+}

@@ -720,6 +720,24 @@ extend FnLower {
             }
             k += 1
         }
+        // A leaf of a Rust bridge calls nothing and keeps nothing on the
+        // stack: it needs no other than the fiber's, so no thunk either.
+        if c.symbol.startsWith(hexOf("dovyrs_leaf_")) {
+            var given: List<Operand> = []
+            for o in ops {
+                if o != null {
+                    given.add(o)
+                }
+            }
+            let r = c.ret
+            if r == null {
+                push(Stmt.Call(null, Callee.Foreign(made.id), given))
+                return Val.None
+            }
+            let dest = temp(r.ty)
+            push(Stmt.Call(dest, Callee.Foreign(made.id), given))
+            return Val.Op(Operand.Copy(dest))
+        }
         let pack = temp(MTy.Agg(made.layout))
         var i = 0
         while i < ops.count {

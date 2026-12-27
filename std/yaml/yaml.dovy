@@ -116,7 +116,12 @@ fun scalar(text: String, quoted: Bool): JsonValue {
     return JsonValue.Str(t)
 }
 
+// How deep a document may nest, as in JSON: each level takes stack, and a
+// text of a few kilobytes could ask for thousands.
+const DEEPEST: Int = 512
+
 internal class Reader(var lines: List<Line>) {
+    var depth: Int = 0
     internal var k: Int = 0
 
     internal fun skipBlank() {
@@ -132,6 +137,16 @@ internal class Reader(var lines: List<Line>) {
 
     // The node whose lines start at the current one, indented `indent`.
     internal fun node(indent: Int): Result<JsonValue, DecodeError> {
+        if depth >= DEEPEST {
+            return Err(fail("nested more than $DEEPEST deep"))
+        }
+        depth += 1
+        let r = nodeHere(indent)
+        depth -= 1
+        return r
+    }
+
+    fun nodeHere(indent: Int): Result<JsonValue, DecodeError> {
         skipBlank()
         let content = lines[k].text.drop(indent)
         if content == "-" or content.startsWith("- ") {
@@ -292,6 +307,7 @@ internal class Reader(var lines: List<Line>) {
 
 // A flow node: `[a, b]`, `{k: v}`, a quoted or a plain scalar.
 internal class Flow(text: String, line: Int) {
+    var depth: Int = 0
     internal let cs: List<Char> = text.chars().toList()
     internal var i: Int = 0
 
@@ -304,6 +320,16 @@ internal class Flow(text: String, line: Int) {
     }
 
     internal fun value(): Result<JsonValue, DecodeError> {
+        if depth >= DEEPEST {
+            return Err(fail("nested more than $DEEPEST deep"))
+        }
+        depth += 1
+        let r = valueHere()
+        depth -= 1
+        return r
+    }
+
+    fun valueHere(): Result<JsonValue, DecodeError> {
         space()
         if i >= cs.count {
             return Ok(JsonValue.Null)

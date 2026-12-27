@@ -405,7 +405,7 @@ pub(crate) fn open_shows(cx: &mut Cx, adts: &[AdtSyntax]) {
 
 /// The method table of each class in a line, and the calls that go
 /// through one.
-fn tables(cx: &mut Cx, adts: &[AdtSyntax]) {
+pub(crate) fn tables(cx: &mut Cx, adts: &[AdtSyntax]) {
     cx.hir.dispatch.clear();
     cx.hir.trait_entries.clear();
     let classes: Vec<AdtId> = adts
@@ -488,6 +488,26 @@ fn tables(cx: &mut Cx, adts: &[AdtSyntax]) {
                 }
             }
             at = p;
+        }
+    }
+}
+
+/// The default of a trait that reflects on `Self` is another function for
+/// each class of a line (chapter 13.5): a call of it on an open class goes
+/// through the table, though no subclass writes its own.
+pub(crate) fn late_slots(cx: &mut Cx) {
+    let parent_of = |cx: &Cx, id: AdtId| cx.hir.adts[id.0 as usize].parent.and_then(|t| cx.hir.adt_of(t)).map(|x| x.0);
+    let mut parents: Vec<AdtId> = cx.hir.method_tables.keys().filter_map(|id| parent_of(cx, *id)).collect();
+    parents.sort_by_key(|p| p.0);
+    parents.dedup();
+    for p in parents {
+        for (i, e) in cx.hir.method_tables.get(&p).cloned().unwrap_or_default().into_iter().enumerate() {
+            if let TableEntry::Func(g) = e
+                && cx.reflect.late.contains(&g)
+                && matches!(cx.hir.funcs[g.0 as usize].kind, FuncKind::Trait { .. })
+            {
+                cx.hir.dispatch.insert((p, g), i);
+            }
         }
     }
 }

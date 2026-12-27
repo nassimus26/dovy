@@ -178,6 +178,10 @@ pub fun huffmanEncode(data: Bytes): Bytes {
     return Bytes(out)
 }
 
+// The most bytes the headers of one message take, decoded, as RFC 9113
+// counts them (6.5.2): 32 and the text of each.
+internal const MAX_HEADER_BYTES: Int = 262144
+
 // A failure to decode a header block: a connection error of HTTP/2.
 pub value HpackError(pub message: String)
 
@@ -195,7 +199,18 @@ pub class HpackDecoder(pub var maxSize: Int = 4096) {
         var out = List<Header>()
         var at = 0
         var started = false
+        // What the headers come to: a byte may stand for a header of the
+        // table's whole size.
+        var total = 0
+        var counted = 0
         while at < block.count {
+            while counted < out.count {
+                total += out[counted].name.byteCount + out[counted].value.byteCount + 32
+                counted += 1
+            }
+            if total > MAX_HEADER_BYTES {
+                return Err(HpackError("headers of more than $MAX_HEADER_BYTES bytes"))
+            }
             let b = Int(block[at])
             if b & 0x80 != 0 {
                 let (index, next) = integer(block, at, 7)?

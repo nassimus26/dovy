@@ -78,6 +78,28 @@ pub fn release() -> bool {
     *RELEASE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `[profile] runtime` of the project (chapter 23.8), and whether the
+/// program built is the project's own, not its tests.
+static RUNTIME: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
+
+/// Build for `runtime`, as the project says or by default; `program` when
+/// its `main` is what starts.
+pub fn set_runtime(runtime: Option<String>, program: bool) {
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = (runtime, program);
+}
+
+/// `Target.runtime()`: `hosted`, `embedded` or `freestanding`. It is the
+/// project's, whichever target it is built for.
+pub fn runtime() -> String {
+    let said = RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).0.clone();
+    said.unwrap_or_else(|| if os() == "none" { "embedded" } else { "hosted" }.into())
+}
+
+/// Whether `main` starts a program with no heap and no tasks.
+pub fn bare_main() -> bool {
+    RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).1 && runtime() == "freestanding"
+}
+
 /// The features enabled, sorted.
 pub fn features() -> Vec<String> {
     FEATURES.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -146,7 +168,7 @@ pub(crate) fn unknown_feature(known: &[String], name: &str) -> Option<String> {
 }
 
 /// Whether the feature `name` is enabled in `file`: in its package.
-fn feature_in(file: usize, name: &str) -> bool {
+pub(crate) fn feature_in(file: usize, name: &str) -> bool {
     match FILE_FEATURES.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
         Some(Some(own)) => own.iter().any(|f| f == name),
         _ => feature(name),
@@ -170,8 +192,8 @@ fn target() -> String {
     TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(host)
 }
 
-/// The target's operating system: `linux`, `macos`, `ios`, `android`, `windows`, `wasi` or
-/// `web`.
+/// The target's operating system: `linux`, `macos`, `ios`, `android`, `windows`, `wasi`,
+/// `web`, or `none` on a microcontroller.
 pub fn os() -> String {
     let t = target();
     let os = t.split('-').next().unwrap_or("");
@@ -179,15 +201,26 @@ pub fn os() -> String {
         // By its name (`wasm32-web`) or its triple.
         "wasm32" if t.contains("wasi") => "wasi".into(),
         "wasm32" => "web".into(),
+        t if t.starts_with("thumb") || t.starts_with("riscv32") => "none".into(),
         _ => os.to_string(),
     }
 }
 
-/// The target's architecture: `x64`, `arm64` or `wasm32`.
+/// The target's architecture: `x64`, `arm64`, `wasm32`, or that of a
+/// microcontroller: `thumbv6m`, `thumbv7m`, `thumbv7em`, `thumbv8m` or
+/// `riscv32`.
 pub fn arch() -> String {
     let t = target();
     if t.starts_with("wasm32") {
         return "wasm32".into();
+    }
+    // `riscv32imac-none`: the extensions are the target's.
+    if t.starts_with("riscv32") {
+        return "riscv32".into();
+    }
+    // `thumbv8m-none`, or its triple `thumbv8m.main-none-eabi`.
+    if t.starts_with("thumb") {
+        return t.split(['-', '.']).next().unwrap_or("").into();
     }
     t.split('-').nth(1).unwrap_or("").to_string()
 }

@@ -1,0 +1,6 @@
+a block without an end: resets [:], GOAWAY 11, a header block of more than 262144 bytes
+headers that grow: resets [:], GOAWAY 9, headers of more than 262144 bytes
+too many streams: resets [7: 3], GOAWAY 1, a PUSH_PROMISE, though push is off
+a line break in a value: resets [1: 1], GOAWAY 1, a PUSH_PROMISE, though push is off
+a space in a name: resets [1: 1], GOAWAY 1, a PUSH_PROMISE, though push is off
+a plain request: resets [:], GOAWAY 1, a PUSH_PROMISE, though push is off

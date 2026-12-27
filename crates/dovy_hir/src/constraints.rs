@@ -499,7 +499,6 @@ const IMPURE: &[(&str, &str)] = &[
     ("__sleepFor", "waits"),
     ("__cancelTask", "cancels a task"),
     ("readLine", "reads the input"),
-    ("__readBytes", "reads the input"),
     ("__printError", "prints"),
     ("__fs", "reads or writes files"),
     ("__fsStatus", "reads or writes files"),

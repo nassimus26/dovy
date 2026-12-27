@@ -136,6 +136,7 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_sort_strs core",
     "dovy_rt_crc32c core",
     "dovy_rt_read_bytes core",
+    "dovy_rt_add_bytes core",
     "dovy_rt_append_bytes core",
     "dovy_rt_append_words core",
     "dovy_rt_compare_bytes core",

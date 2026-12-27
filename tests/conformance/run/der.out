@@ -12,3 +12,6 @@
 127
 030207ff: at byte 3: a BIT STRING whose unused bits are not zero
 060188: at byte 2: an OBJECT IDENTIFIER that ends inside an arc
+true
+true
+170139: at byte 2: the time `9`

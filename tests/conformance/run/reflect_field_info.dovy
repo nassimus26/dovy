@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What reflection tells of a field and of a trait (chapter 13.5), and
+// `break` and `continue` in `comptime for`.
+
+annotation Column(name: String) on Field
+annotation Indexed on Field
+annotation Table(name: String) on Type
+
+@Table("people")
+class Person(
+    @Column("person_id") @Indexed pub id: Int,
+    @Column("full_name") pub name: String,
+    pub(read) var age: Int,
+    internal note: String,
+    secret: String,
+) {
+    pub fun seen(): String = visibilities<Person>()
+}
+
+fun visibilities<T>(): String {
+    var out = T.name
+    comptime for f in T.fields {
+        let v = f.visibility
+        out = "$out ${f.name}:$v"
+        comptime if f.visibility == Internal { out = out + "!" }
+    }
+    return out
+}
+
+fun annotated<T>(): String {
+    var out = "${T.annotations.count}"
+    comptime for a in T.annotations { out = "$out @${a.name}" }
+    comptime for f in T.fields {
+        out = "$out ${f.name}(${f.annotations.count}"
+        comptime for a in f.annotations { out = "$out @${a.name}" }
+        out = out + ")"
+    }
+    return out
+}
+
+trait Source<T> { fun next(): T }
+trait Pairing<A, B> { fun pair(): (A, B) }
+trait Show2 { fun show2(): String }
+
+class Ints(pub n: Int) : Source<Int>, Show2 {
+    pub fun next(): Int = n
+    pub fun show2(): String = "ints"
+}
+class Both<T>(pub it: T) : Source<T>, Pairing<T, Int> {
+    pub fun next(): T = it
+    pub fun pair(): (T, Int) = (it, 1)
+}
+
+fun implemented<T, U>(): String {
+    let any = T.implements<Source>()
+    let ints = T.implements<Source<Int>>()
+    let of = T.implements<Source<U>>()
+    let pair = T.implements<Pairing<U, Int>>()
+    let show = T.implements<Show2>()
+    return "$any $ints $of $pair $show"
+}
+
+// The first field of a type, by name: the ones after it are not read.
+fun upTo<T>(name: String): String {
+    var out = ""
+    comptime for f in T.fields {
+        if f.name == name { break }
+        out = "$out${f.name};"
+    }
+    return out
+}
+
+fun without<T>(name: String): String {
+    var out = ""
+    comptime for f in T.fields {
+        if f.name == name { continue }
+        out = "$out${f.name};"
+    }
+    return out
+}
+
+// Left while compiling: `byteCount` is asked of the first field only.
+fun firstText<T>(x: T): Int {
+    var n = 0
+    comptime for f in T.fields {
+        n += x.get(f).byteCount
+        comptime if f.name == "text" { break }
+    }
+    return n
+}
+
+fun numbers<T>(x: T): Int {
+    var n = 0
+    comptime for f in T.fields {
+        comptime if f.type.kind != Primitive { continue }
+        comptime if f.name == "text" { continue } else { n += x.get(f) }
+    }
+    return n
+}
+
+value Doc(pub text: String, pub size: Int, pub pages: Int)
+
+// Labels, and loops of the running program inside and around it.
+fun nested<T>(rows: Int): String {
+    var out = ""
+    rows: for i in 0..<rows {
+        comptime for f in T.fields {
+            for j in 0..<5 {
+                if j == 2 { break }
+                out = "$out$j"
+            }
+            if i == 1 { continue rows }
+            if i == 2 and f.index == 1 { break rows }
+            out = "$out${f.name} "
+        }
+        out = out + "| "
+    }
+    return out
+}
+
+enum Figure { Circle(r: Float), Square(side: Float), Empty }
+
+fun built<T>(): String {
+    var out = ""
+    comptime for v in T.variants {
+        comptime if v.hasFields {
+            let made = v.construct { f -> 1.5 }
+            out = "$out$made "
+        } else {
+            out = "$out${v.value} "
+        }
+    }
+    return out
+}
+
+fun main() {
+    print(visibilities<Person>())
+    print(Person(1, "Ada", 36, "n", "s").seen())
+    print(visibilities<Doc>())
+    print(annotated<Person>())
+    print(annotated<Doc>())
+    print(implemented<Ints, Int>())
+    print(implemented<Both<Int>, Int>())
+    print(implemented<Both<String>, String>())
+    print(implemented<Doc, Int>())
+    print(upTo<Doc>("pages"))
+    print(upTo<Doc>("none"))
+    print(without<Doc>("size"))
+    print(firstText(Doc("four", 1, 2)))
+    print(numbers(Doc("four", 10, 20)))
+    print(nested<Doc>(4))
+    print(built<Figure>())
+}

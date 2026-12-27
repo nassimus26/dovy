@@ -42,7 +42,20 @@ fun fieldText(b: Bytes, at: Int, length: Int): String {
     while end < at + length and b.readU8(end) != 0 {
         end += 1
     }
-    return __string(b.slice(at, end).toList())
+    return textOf(b.slice(at, end))
+}
+
+// Bytes as text: UTF-8, else each byte as Latin-1, as old archives have.
+fun textOf(b: Bytes): String {
+    let text = b.decodeUtf8()
+    if text != null {
+        return text
+    }
+    let out = StringBuilder(b.count)
+    for byte in b {
+        out.appendChar(Char(Int(byte)))
+    }
+    return out.build()
 }
 
 // The number of a field: octal digits between spaces and NULs, or, with
@@ -112,11 +125,11 @@ fun paxRecords(data: Bytes): Map<String, String> {
         while space < data.count and data.readU8(space) != 32 {
             space += 1
         }
-        let length = __string(data.slice(at, space).toList()).toInt() ?? 0
-        if length <= space - at + 1 or at + length > data.count {
+        let length = textOf(data.slice(at, space)).toInt() ?? 0
+        if length <= space - at + 1 or length > data.count - at {
             break
         }
-        let record = __string(data.slice(space + 1, at + length - 1).toList())
+        let record = textOf(data.slice(space + 1, at + length - 1))
         let eq = record.__find("=", 0)
         if eq > 0 {
             out[record.__slice(0, eq)] = record.__slice(eq + 1, record.byteCount)
@@ -412,16 +425,20 @@ fun linkStaysInside(parts: List<String>, target: String): Bool {
         return false
     }
     var depth = parts.count - 1
+    var named = false
     for part in target.replace("\\", "/").split("/") {
         if part == "" or part == "." {
             continue
         }
         if part == ".." {
+            // After a name, `..` goes up from wherever that name leads,
+            // which may be a link: only at the start is it counted.
             depth -= 1
-            if depth < 0 {
+            if named or depth < 0 {
                 return false
             }
         } else {
+            named = true
             depth += 1
         }
     }
@@ -547,7 +564,8 @@ pub fun unpack(
                 return Err(ArchiveError("the archive holds a link that leads outside its directory: ${e.path} -> ${e.linkTarget}"))
             }
             match fs.symlink(e.linkTarget, out) {
-                Ok(_)  -> {}
+                // A directory seen before may have another name here.
+                Ok(_)  -> { made = Set() }
                 Err(x) -> {
                     if x.kind != fs.IoErrorKind.PermissionDenied and x.kind != fs.IoErrorKind.Unsupported {
                         return Err(failed(out, x))

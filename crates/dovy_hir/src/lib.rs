@@ -17,6 +17,7 @@
 mod annotations;
 mod bodies;
 mod check;
+pub use check::{PythonUsed, request_python_used, take_python_used};
 mod codecs;
 mod collect;
 pub mod comptime;
@@ -46,6 +47,7 @@ pub mod live;
 pub mod manifest;
 mod mapper;
 mod names;
+pub mod native;
 mod packages;
 mod quote;
 mod reflect;
@@ -57,6 +59,7 @@ mod scriptapi;
 mod security;
 mod sharing;
 mod signatures;
+pub mod switches;
 pub mod testing;
 mod tx;
 pub mod ty;
@@ -73,6 +76,7 @@ use dovy_syntax::Parse;
 /// then has its positions in that file, where a debugger shows it and
 /// steps through it, and no longer the one position of its type.
 pub static GENERATED_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub use annotations::EXPERIMENTAL;
 pub use constraints::is_constraint;
 pub use dovy_syntax::{TextRange, TextSize};
 pub use effects::children as expr_children;
@@ -108,6 +112,8 @@ pub struct Derived {
 /// `annotation Name(params) on targets` (chapter 13.3).
 #[derive(Debug, Clone)]
 pub struct AnnotationDef {
+    /// `@Runtime`: run-time reflection tells its uses (13.5).
+    pub runtime: bool,
     pub name: String,
     pub span: Span,
     pub params: Vec<AnnParam>,
@@ -128,6 +134,21 @@ pub struct AnnotationDef {
     pub message: Option<FuncId>,
     pub field: Option<FuncId>,
     pub apply: Option<FuncId>,
+    /// `@Switchable`: whether its uses are on when the configuration does
+    /// not say (13.6).
+    pub switch: Option<bool>,
+    /// The keys of `[annotations]` that name it, when it has a switch.
+    pub switch_names: Vec<String>,
+}
+
+/// The members run-time reflection reaches, chosen by the author of the
+/// type with `@Derive(Reflect(include = ...))` (13.5): each reach has those
+/// of the ones before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    Pub,
+    Internal,
+    All,
 }
 
 /// What a constraint declared as `Constraint<T>` checks: a `T`, or any
@@ -424,6 +445,10 @@ pub struct Hir {
     pub cfn: Option<AdtId>,
     /// `@Export` functions (chapter 15.2).
     pub exports: Vec<FuncId>,
+    /// `@Interrupt(line)` functions, by line (chapter 23.8).
+    pub interrupts: std::collections::BTreeMap<u32, FuncId>,
+    /// The `@PanicHandler` function (chapter 23.8).
+    pub panic_handler: Option<FuncId>,
     /// `@Layout` and `@Align` of value types (chapter 10.5).
     pub reprs: std::collections::HashMap<AdtId, Repr>,
     /// Enums with a backing value, `enum Level: Int` (chapter 2.6).
@@ -461,6 +486,9 @@ pub struct Hir {
     /// writes it, and reflection there sees every field, as the author
     /// asked (chapter 13.5).
     pub derive_formats: Vec<(AdtId, String)>,
+    /// The types marked `@Derive(Reflect)`, which tell their members while
+    /// the program runs, and which of them (chapter 13.5).
+    pub reflected: Vec<(AdtId, Reach)>,
     /// The Dovy text of each member and type the compiler wrote for a
     /// type's annotations (`@Data`, `@Derive`, `@Builder`, enum members),
     /// in the order written, for the editor to show (chapter 18.5).
@@ -483,6 +511,17 @@ pub struct Hir {
     /// each annotation is written, and whether it is written on the type
     /// (13.6), for `dovy explain wrappers`.
     pub wrappers: Vec<(FuncId, Vec<(Span, String)>)>,
+    /// The functions of `wrappers` that nothing wraps in this build: every
+    /// annotation on them is switched off (13.6).
+    pub switched_off: Vec<FuncId>,
+    /// What is wrong in `[annotations]` of the configuration, which is not
+    /// a source file: the command reports it.
+    pub switch_problems: Vec<String>,
+    /// The methods left out of an annotation of their type, and by what:
+    /// `@Unwrapped`, or `only` or `except` of the annotation (13.6).
+    pub exempt: Vec<(FuncId, AnnId, &'static str)>,
+    /// The files of the standard library, the prelude's among them.
+    pub std_files: Vec<usize>,
     /// Every route of the program's controllers and who may call it
     /// (24.12), for `dovy explain security`.
     pub ruled_routes: Vec<RuledRoute>,
@@ -498,6 +537,10 @@ pub struct Hir {
     pub eq_methods: std::collections::HashMap<AdtId, (FuncId, FuncId)>,
     /// The generated `compare(other)` of each type with `@Derive(Ord)`.
     pub ord_methods: std::collections::HashMap<AdtId, FuncId>,
+    /// The expansions of the reflective members a call finds through a
+    /// trait or a method table (chapter 13.5), by the member and the types
+    /// it is expanded for: what runs in place of that instance.
+    pub late: std::collections::HashMap<(FuncId, Vec<Ty>), FuncId>,
     /// The types with `@Derive(Default)`: they get `static fun default()`.
     pub derive_default: Vec<(AdtId, Span)>,
     /// Warnings, such as unused imports: they do not stop the build.
@@ -1286,6 +1329,25 @@ impl Hir {
         out
     }
 
+    /// The member that gives the text of a value held as a trait type of
+    /// `tr`, by its place in the method table: `message()` of an error,
+    /// `show()` of a trait that extends `Show`; `None` for the others.
+    pub fn text_slot(&self, tr: &TraitRef) -> Option<usize> {
+        let all = Self::supers_in(&self.traits, tr, None, &mut |t, _| t);
+        let slot = |found: &dyn Fn(&TraitDef, TraitId) -> bool, name: &str| {
+            let mut at = 0;
+            for t in &all {
+                let def = self.trait_def(t.trait_);
+                if found(def, t.trait_) {
+                    return def.members.iter().position(|m| m.name == name).map(|i| at + i);
+                }
+                at += def.members.len();
+            }
+            None
+        };
+        slot(&|def, _| def.name == "Error", "message").or_else(|| slot(&|_, id| Some(id) == self.show_trait, "show"))
+    }
+
     /// The implementation of `trait_` by the declared type of `ty`, with its
     /// trait arguments for `ty`.
     pub fn impl_of(&mut self, ty: Ty, trait_: TraitId) -> Option<(Impl, Vec<Ty>)> {
@@ -1892,7 +1954,9 @@ pub const PRELUDE: &str = concat!(
     "\n",
     include_str!("seq.dovy"),
     "\n",
-    include_str!("assertions.dovy")
+    include_str!("assertions.dovy"),
+    "\n",
+    include_str!("reflection.dovy")
 );
 
 /// The statements that bring the schema of `migrations` to the `@Table`
@@ -1959,6 +2023,9 @@ pub struct ProjectScope {
     /// `[modules]` of its manifest (12.3): each module, by its package's
     /// name in the project, and the packages it may import.
     pub modules: Vec<(String, Vec<String>)>,
+    /// What it says of Dovy's own libraries in place of Python packages
+    /// (15.10, [`native`]).
+    pub native: Vec<String>,
 }
 
 /// Check a project with its dependencies: `packages` gives each file's
@@ -2595,6 +2662,7 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
     let named = |p: &usize| if *p == cx.pkgs.prelude { "std".to_string() } else { cx.pkgs.names[*p].clone() };
     cx.hir.adt_packages = cx.adt_pkg.iter().map(named).collect();
     annotations::must_use(&cx.hir, diags);
+    annotations::experimental(cx, diags);
     consume::check(&cx.hir, diags);
     requires::check(cx, diags);
     kernel::check_backends(&cx.hir, diags);
@@ -2644,6 +2712,7 @@ pub(crate) fn check_parses(
 ) -> (Hir, Vec<Diagnostic>, incremental::Incr) {
     let mut cx = collect::collect_with(all, layout, tys);
     cx.incr = incr;
+    incremental::keep_or_drop(&mut cx);
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);

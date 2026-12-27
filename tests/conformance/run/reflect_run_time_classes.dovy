@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Objects met while the program runs (chapter 13.5): fields read and set,
+// methods called with the arguments checked, annotations kept with
+// `@Runtime`, and the members of the value's own class.
+
+@Runtime
+annotation Column(name: String, width: Int = 10) on Field, Type, Function
+annotation Quiet on Field
+
+@Derive(Reflect(include = Internal))
+@Column("accounts")
+pub class Account(@Column("n", width = 3) @Quiet pub number: String, internal var owner: String = "nobody", var secret: Int = 7) {
+    pub(read) var used: Int = 0
+    lazy let big: Int = 40 + 2
+    pub get double: Int = used * 2
+    @Column("touch")
+    pub fun touch(by: Int, note: String?): Int {
+        used += by
+        return used
+    }
+    internal fun hush(): String = "hush $owner"
+    fun hidden(): Int = secret
+    pub fun pick<K>(k: K): K = k
+    pub fun fill(out: inout Int) { out = 3 }
+    pub static fun make(n: Int): Account = Account("$n")
+    pub fun nothing() {}
+    pub fun each(f: (Int) -> Int): Int = f(2)
+    pub fun total(xs: List<Int>, by: Map<String, Int>): Int = xs.sum() + by.count
+}
+
+@Derive(Reflect(include = All))
+class Vault(var code: Int, pub(read) var opened: Int) {
+    init { require(code > 0, "a code is above zero") }
+    fun open(c: Int): Bool = c == code
+}
+
+@Derive(Reflect)
+open class Animal(pub name: String) {
+    pub open fun sound(): String = "..."
+}
+class Dog(name: String, pub age: Int) : Animal(name) {
+    pub override fun sound(): String = "woof"
+}
+@Derive(Reflect)
+class Cat(name: String, pub lives: Int) : Animal(name) {
+    pub override fun sound(): String = "miaow"
+    pub fun climb(): Int = lives
+}
+
+fun shown(r: Result<dyn, ReflectError>): String = match r { Ok(v) -> "$v", Err(e) -> "error: ${e.message}" }
+fun done(r: Result<Unit, ReflectError>): String = match r { Ok(_) -> "set", Err(e) -> "error: ${e.message}" }
+
+fun account() {
+    let a = Account("A-1")
+    let h = reflect(a)
+    print(shown(h.get("owner")))
+    print(shown(h.get("secret")))
+    print(shown(h.get("used")))
+    print(done(h.set("used", 3)))
+    print(done(h.set("number", "x")))
+    print(done(h.set("owner", "Ann")))
+    print(shown(h.invoke("hush")))
+    print(shown(h.invoke("hidden")))
+    print(shown(h.invoke("touch", [4, null])))
+    print(shown(h.invoke("touch", [4])))
+    print(shown(h.invoke("touch", ["a", "b"])))
+    print(shown(h.invoke("pick", [4])))
+    print(shown(h.invoke("fill", [4])))
+    print(shown(h.invoke("make", [4])).startsWith("Account@"))
+    print(shown(h.invoke("nothing")))
+    print(shown(h.invoke("total", [[1, 2], ["a": 1]])))
+    let twice = { n: Int -> n * 2 }
+    print(shown(h.invoke("each", [twice])))
+}
+
+fun annotations() {
+    let h = reflect(Account("A-1"))
+    for x in h.type.annotations { print("${x.name} ${x.arguments}") }
+    let number = h.type.field("number") ?? return
+    let touch = h.type.method("touch") ?? return
+    for x in number.annotations { print("${x.name} ${x.arguments}") }
+    for x in touch.annotations { print("${x.name} ${x.arguments["name"]}") }
+}
+
+fun vault() {
+    let v = reflect(Vault(5, 0))
+    print(shown(v.get("code")))
+    print(done(v.set("opened", 2)))
+    print(shown(v.invoke("open", [5])))
+    match v.type.construct(["code": 3, "opened": 1]) { Ok(x) -> print((x as Vault).opened), Err(e) -> print(e.message) }
+}
+
+fun animals() {
+    let animals: List<Animal> = [Animal("a"), Dog("d", 3), Cat("c", 9)]
+    for x in animals {
+        let q = reflect(x)
+        print("${q.type.name} ${q.type.fields.map { it.name }} ${shown(q.invoke("sound"))}")
+        print(shown(q.get("lives")))
+    }
+}
+
+fun held() {
+    let a = Account("A-1")
+    let d: dyn = Cat("e", 1)
+    print(Reflected.of(d)?.type?.name)
+    print(Reflected.of(4) == null)
+    let anys: List<any Reflectable> = [a, Dog("z", 1)]
+    for x in anys { print(reflect(x).type.name) }
+}
+
+fun main() {
+    account()
+    annotations()
+    vault()
+    animals()
+    held()
+}

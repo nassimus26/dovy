@@ -1,4 +1,4 @@
-in process: fib, sumTo, ranged, even, odd, pick, power, nested, deep, spin
+in process: fib, sumTo, ranged, even, odd, pick, power, nested, deep, spin, mean, root, interest, whole, share, between
 in the worker's host: false
 fib: 610
 sumTo: 59997
@@ -16,5 +16,19 @@ nested: integer overflow
 deep: 20
 deep: the script's calls nested deeper than its limit (40)
 greet: n is 3
+mean: 2.75
+root: 1.414213562373095
+root: 12
+interest: 1410.598760621121
+whole: -42
+whole: the number does not fit in the type it is converted to: it is outside its range or has a fraction
+  at whole (numbers.dovy:67)
+whole: the number does not fit in the type it is converted to: it is outside its range or has a fraction
+  at whole (numbers.dovy:67)
+share: 12.5
+share: null
+wrapped: -1.5
+between: true
+between: false
 -- a loop that never ends stops at the time limit
 the script ran past its time limit (100ms)

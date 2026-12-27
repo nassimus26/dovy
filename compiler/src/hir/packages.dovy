@@ -61,6 +61,9 @@ pub value ProjectScope(
     // `[modules]` of its manifest (12.3): each module, by its package's name
     // in the project, and the packages it may import.
     modules: List<(String, List<String>)> = [],
+    // What its manifest says of Dovy's own libraries in place of Python
+    // packages (15.10, native.dovy).
+    native: List<String> = [],
 )
 
 // The system and processor this compiler was built for.
@@ -71,7 +74,9 @@ const HOST_ARCH: String = Target.arch()
 fun moduleAt(modules: List<(String, List<String>)>, name: String): Int {
     var found = -1
     for (i, m) in modules.indexed() {
-        if (name == m.0 or name.startsWith("${m.0}.")) and (found < 0 or m.0.byteCount > modules[found].0.byteCount) {
+        if (name == m.0 or name.startsWith("${m.0}.")) and (
+            found < 0 or m.0.byteCount > modules[found].0.byteCount
+        ) {
             found = i
         }
     }
@@ -112,6 +117,9 @@ pub class Layout {
         return if known.count == 0 then "`$name` is not a feature of this package: declare it in [features] of dovy.toml" else if known.count == 1 then "`$name` is not a feature of this package: its only one is $list" else "`$name` is not a feature of this package: it is one of $list"
     }
 
+    // `[annotations]` of the program's configuration, for the profile of
+    // the build (13.6).
+    pub var switches: List<Switch> = []
     // A library has no `fun main`.
     pub var library: Bool = false
     // As `dovy test` checks it (chapter 19): each `test` block is a
@@ -140,6 +148,8 @@ pub class Layout {
     // `Target.arch()`, this machine's unless `--target` names another.
     pub var targetOs: String = HOST_OS
     pub var targetArch: String = HOST_ARCH
+    // `Target.runtime()` (chapter 23.8): the project's `[profile] runtime`.
+    pub var runtime: String = "hosted"
     // The instruction-set features of optimized code (`Target.cpuHas`,
     // chapter 23.4): empty in dev builds.
     pub var cpuFeatures: List<String> = []
@@ -177,11 +187,21 @@ internal class Packages {
     // `import py "module" as name` (chapter 15.3), by `file:name`: the
     // module, and the `python` package that imports it when used.
     internal var pythonModules: Map<String, PyModule> = [:]
+    // The Python modules that a facade of Dovy's own library stands for
+    // (15.10), by `file:name`, with the facade's package.
+    internal var facades: Map<String, PyModule> = [:]
     // The packages whose use of `dyn` was warned about.
     internal var dynWarned: List<Int> = []
     internal var foreignShown: List<String> = []
 
     internal fun pkgOf(file: Int): Int = filePkg[file]
+
+    // The typed wrapper of the class `name` of the Python module `file`
+    // imports under `module`, when its stub declares it (15.3).
+    internal fun pythonClass(file: Int, module: String, name: String): Item? {
+        let m = pythonModules["$file:$module"] ?? return null
+        return declared[m.pkg].items["__PyStub_${m.target.replace(".", "__")}_$name"]
+    }
 
     // Whether `file` works with Python, whose values are `dyn` by design:
     // it imports a Python module or the `python` package.
@@ -392,6 +412,9 @@ internal class Packages {
         return null
     }
 
+    // Whether the packages `a` and `b` are of one project, not the prelude.
+    internal fun oneProject(a: Int, b: Int): Bool = b != prelude and (fileScope.count == 0 or scopeOf(a) == scopeOf(b))
+
     // Whether `pkg` belongs to the project of `file`.
     internal fun sameProject(file: Int, pkg: Int): Bool =
         pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))
@@ -496,6 +519,42 @@ internal class Packages {
         }
         return null
     }
+
+    // What the project of `file` says of Dovy's own libraries in place of
+    // Python packages (15.10).
+    internal fun nativeChoices(file: Int): List<String> {
+        if file < 0 or file >= fileScope.count or fileScope[file] >= scopes.count {
+            return []
+        }
+        return scopes[fileScope[file]].native
+    }
+
+    // `name` of package `pkg`, as `exported`; of a facade (15.10), as
+    // written or in Dovy's shape: `accuracyScore` for `accuracy_score`.
+    internal fun facadeItem(pkg: Int, name: String): Item? {
+        let found = self.exported(pkg, name)
+        if found != null {
+            return found
+        }
+        for f in facades.values {
+            if f.pkg == pkg {
+                return self.exported(pkg, nativeName(name))
+            }
+        }
+        return null
+    }
+
+    // The Python module that has `name` when `file` writes `bind.name` and
+    // `bind` is a facade without it, or "".
+    internal fun nativeGap(file: Int, bind: String, name: String): String {
+        let key = "$file:$bind"
+        let f = facades[key] ?? return ""
+        return if pythonModules.containsKey(key) and self.facadeItem(f.pkg, name) == null then f.target else ""
+    }
+
+    // Whether the Python module `target` has a typed binding in `file`
+    // (15.3), not a library in its place.
+    internal fun typedBinding(file: Int, target: String): Bool = typedModule(target, self.nativeChoices(file)) != null
 
     // The package `file` imports under `name`, or -1.
     internal fun alias(file: Int, name: String): Int {
@@ -861,12 +920,49 @@ extend Collector {
             problem(file, tree, lit, "`$target` does not give a name to import it as", "name it: `import py \"...\" as name`")
             return
         }
-        let python = pkgs.findFrom(file, "python")
+        var python = pkgs.findFrom(file, "python")
+        // Dovy's own library first (15.10): its facade is bound, and Python
+        // has the names it lacks, when the build has Python.
+        let choices = pkgs.nativeChoices(file)
+        let native = nativeModule(target, choices)
+        if native != null and not nativeKept(choices, native) {
+            let facade = pkgs.findFrom(file, native.facade)
+            if facade >= 0 {
+                if not pkgs.foreignPkgs.contains(facade) {
+                    pkgs.foreignPkgs.add(facade)
+                    pkgs.foreignShown.add("Dovy's own `${native.module}`")
+                }
+                pkgs.facades["$file:$bind"] = PyModule(target, facade)
+                pushImport(file, IMPORT_PACKAGE, facade, "", bind, false, tree, decl)
+                // `native = "only"`: what the facade lacks is an error.
+                if python >= 0 and not nativeOnly(choices, native) {
+                    pkgs.pythonModules["$file:$bind"] = PyModule(target, python)
+                }
+                return
+            }
+        }
         if python < 0 {
             problem(file, tree, decl, "Python modules are imported through the standard library's `python` package, which is not available", "`import py` is compiled by the `dovy` command, which adds the package")
             return
         }
         pkgs.pythonModules["$file:$bind"] = PyModule(target, python)
+        // The typed binding a project asks for (15.3), Python having the rest.
+        let typed = typedModule(target, choices)
+        let binding = if typed == null then -1 else pkgs.findFrom(file, typed)
+        if binding >= 0 {
+            pkgs.facades["$file:$bind"] = PyModule(target, binding)
+            pushImport(file, IMPORT_PACKAGE, binding, "", bind, false, tree, decl)
+        }
+    }
+
+    // The help for a name of a facade that only Python has (15.10).
+    internal fun facadeHelp(pkg: Int): String {
+        for f in pkgs.facades.values {
+            if f.pkg == pkg {
+                return "the Python package has it: `native = false` on its line in [python-dependencies] uses that one"
+            }
+        }
+        return ""
     }
 
     // Why a package of C bindings does not bind `name`, which its header
@@ -874,6 +970,10 @@ extend Collector {
     internal fun unboundHelp(pkg: Int, name: String): String {
         if not pkgs.foreignPkgs.contains(pkg) {
             return ""
+        }
+        let facade = facadeHelp(pkg)
+        if facade != "" {
+            return facade
         }
         var first = 0
         while first < pkgs.filePkg.count and pkgs.filePkg[first] != pkg {
@@ -912,7 +1012,7 @@ extend Collector {
     // `pkg.name`, written in `file` with `pkg` an imported package,
     // recording a problem when the package has no such public declaration.
     internal fun qualifiedItem(file: Int, tree: Tree, at: Int, pkg: Int, name: String): Item? {
-        let found = pkgs.exported(pkg, name)
+        let found = pkgs.facadeItem(pkg, name)
         if found != null {
             return found
         }

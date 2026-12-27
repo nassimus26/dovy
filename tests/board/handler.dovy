@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function of the program inside an interrupt (chapter 23.8), on the
+// second timer of the board QEMU emulates: it counts each tick, wakes a
+// task every tenth, and leaves alone what runs in `critical`.
+
+import board.{Interrupt, SharedInt, Volatile, critical}
+
+const TIMER: Int = 0x4000_1000
+
+const TICKS: SharedInt = SharedInt(0)
+
+@Interrupt(9) @NoAlloc @NoSuspend
+fun tick() {
+    unsafe { Volatile<u32>(TIMER + 12).write(1) }
+    if TICKS.add(1) % 10 == 0 {
+        Interrupt(9).wake()
+    }
+}
+
+fun main() {
+    print(TICKS.load())
+    unsafe {
+        Volatile<u32>(TIMER + 8).write(25_000)
+        Volatile<u32>(TIMER + 4).write(25_000)
+        Volatile<u32>(TIMER).write(9)
+    }
+    var tens = 0
+    while tens < 3 {
+        Interrupt(9).wait()
+        tens += 1
+    }
+    print("$tens times ten, ${TICKS.load() >= 30}")
+    // Three ticks' worth of steps, with none in the middle of them.
+    let still = critical {
+        let before = TICKS.load()
+        var x = 1
+        for i in 0..<100_000 {
+            x = x.wrappingMul(31) + i % 7
+        }
+        x != 0 and TICKS.load() == before
+    }
+    print(still)
+    // The interrupts go on after it, and after one that fails.
+    let failed = catchFailure<Int> { critical<Int> { fail("inside") } }
+    print(failed.err()?.message ?? "no failure")
+    let seen = TICKS.load()
+    sleep(20ms)
+    print(TICKS.load() > seen + 10)
+    unsafe { Volatile<u32>(TIMER).write(0) }
+    critical { sleep(1ms) }
+}

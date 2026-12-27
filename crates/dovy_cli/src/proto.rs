@@ -786,7 +786,7 @@ impl Gen {
             if let Some(key) = &f.key {
                 let (kt, kw, kr, ..) = scalar(key).ok_or_else(|| format!("a map key of type `{key}`"))?;
                 let (vt, vw, vr) = match scalar(&f.ty) {
-                    Some((t, w, r, ..)) => (t.to_string(), format!("e.{w}(2, value)"), format!("v = er.{r}(t)?")),
+                    Some((t, w, r, ..)) => (t.to_string(), format!("e.{w}(2, value, true)"), format!("v = er.{r}(t)?")),
                     None => match self.kind(&f.ty, scope)? {
                         Kind::Message(t) => (
                             t.clone(),
@@ -795,7 +795,11 @@ impl Gen {
                         ),
                         Kind::Enum(t, first) => {
                             let _ = &first;
-                            (t.clone(), "e.int(2, value.raw)".into(), format!("v = {t}.fromRaw(er.int32(t)?) ?? v"))
+                            (
+                                t.clone(),
+                                "e.int(2, value.raw, true)".into(),
+                                format!("v = {t}.fromRaw(er.int32(t)?) ?? v"),
+                            )
                         }
                     },
                 };
@@ -810,7 +814,7 @@ impl Gen {
                 params.push(format!("    {modifier} {fname}: Map<{kt}, {vt}> = Map()"));
                 locals.push(format!("        var {fname} = Map<{kt}, {vt}>()"));
                 writes.push(format!(
-                    "        for (key, value) in {fname}.entries {{\n            let e = grpc.ProtoWriter()\n            e.{kw}(1, key)\n            {vw}\n            w.message({n}, e.toBytes())\n        }}\n"
+                    "        for (key, value) in {fname}.entries {{\n            let e = grpc.ProtoWriter()\n            e.{kw}(1, key, true)\n            {vw}\n            w.message({n}, e.toBytes())\n        }}\n"
                 ));
                 reads.push(format!(
                     "        }} else if field == {n} {{\n            let er = grpc.ProtoReader(r.message(tag)?)\n            var k = {kdefault}\n            var v = {vdefault}\n            while er.more() {{\n                let t = er.next()?\n                if t >> 3 == 1 {{\n                    k = er.{kr}(t)?\n                }} else if t >> 3 == 2 {{\n                    {vr}\n                }} else {{\n                    er.skip(t)?\n                }}\n            }}\n            {fname}.set(k, v)\n"

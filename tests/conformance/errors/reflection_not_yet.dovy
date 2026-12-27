@@ -1,54 +1,49 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// What compile-time reflection (chapter 13.5) does not do yet is refused
-// by name, and a reflective method that implements a trait's for a generic
-// type is refused, its body checked as any other. A type named through reflection
-// inside another type (`List<f.type>`) is resolved.
-
-value Pair(pub x: Int, pub y: String)
+// What compile-time reflection (chapter 13.5) cannot do says why, and what
+// to write instead: the value of a variant with fields, and members of a
+// trait or of a generic type that do not compile for a type they are used
+// with.
 
 enum Shape { Circle(r: Float), Empty }
 
-trait Source<T> { fun next(): T }
-
-fun counts<T>(x: T): Int {
-    var n = 0
-    comptime for f in T.fields {
-        let xs: List<f.type> = [x.get(f)]
-        n += xs.count
-    }
-    n
-}
-
-fun refused<T>(x: T): Int {
-    comptime for f in T.fields {
-        let v = f.visibility
-    }
-    let s = T.implements<Source>()
-    0
-}
-
 fun values<T>(): Int {
+    var n = 0
     comptime for v in T.variants {
         let w = v.value
+        n += 1
     }
-    0
+    return n
 }
 
-trait Named { fun names(): String }
+trait Summed {
+    fun sum(): Int {
+        var n = 0
+        comptime for f in Self.fields { n += self.get(f) }
+        return n
+    }
+    fun untyped() = Self.name
+}
+
+value Numbers(pub x: Int) : Summed
+value Words(pub x: String) : Summed
+
+trait Named { fun names(): Int }
 
 class Holder<T>(pub u: T) : Named {
-    pub fun names(): String {
-        var out = ""
-        comptime for f in T.fields { out = out + f.name }
-        out
+    pub fun names(): Int {
+        var n = 0
+        comptime for f in T.fields { n += f.size }
+        return n
     }
 }
 
+fun total<S: Summed>(s: S): Int = s.sum()
+
 fun main() {
-    print(counts(Pair(1, "a")))
-    print(refused(Pair(1, "a")))
     print(values<Shape>())
-    print(Holder(Pair(1, "a")).names())
+    print(Numbers(1).sum())
+    print(total(Words("a")))
+    print(Holder(Numbers(1)).names())
 }

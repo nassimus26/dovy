@@ -193,6 +193,13 @@ pub fun currentTraceparent(): String? {
     return "00-${c.traceId}-${c.spanId}-01"
 }
 
+// The trace and span ids of the span the caller is in; null outside any
+// span.
+pub fun currentIds(): (String, String)? {
+    let c = currentSpan.get() ?? return null
+    return (c.traceId, c.spanId)
+}
+
 // A span around `body` continuing the trace of a `traceparent` header,
 // or starting a new one when the header is missing or malformed.
 pub fun continued<T>(traceparent: String?, name: String, body: (Span) -> T): T {

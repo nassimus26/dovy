@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The default of a trait's member that reflects on `Self` (chapter 13.5):
+// through subclasses, traits of traits, generic code and the language's own
+// calls.
+
+trait Listed {
+    fun keys(): List<String> {
+        var out: List<String> = []
+        comptime for f in Self.fields { out.add(f.name) }
+        return out
+    }
+    fun size(): Int = Self.fields.count
+}
+
+trait Deeper : Listed {
+    fun joined(): String = keys().join("+")
+}
+
+open class Animal(pub name: String) : Listed
+class Dog(name: String, pub age: Int, secret: Int) : Animal(name)
+
+value V<T>(pub a: T, pub b: Int) : Deeper
+
+enum Shade : Listed { Dark, Light(level: Int) }
+
+// A default that only calls a reflective function, with `self`.
+fun toText<T>(x: T): String {
+    var out = ""
+    comptime for f in T.fields { out = "$out${f.name}=${x.get(f)};" }
+    return out
+}
+
+trait Texted { fun text(): String = toText(self) }
+value P(pub x: Int, pub y: V<Int>) : Texted
+class Q<T>(pub z: T) : Texted, Deeper
+
+// A type met only inside generic code.
+fun wrap<T>(t: T): String = Q(V(t, 2)).text() + Q(Q(t)).joined()
+
+// A static default.
+trait Kinded { static fun kindName(): String = "k:${Self.name}" }
+value K(pub i: Int) : Kinded
+fun kn<T: Kinded>(): String = T.kindName()
+
+// Members the language itself calls: `for`, `use`.
+value Sq<T>(pub a: T) : Iterable<String> {
+    pub fun iterator(): any Iterator<String> {
+        var out: List<String> = []
+        comptime for f in T.fields { out.add(f.name) }
+        return out.iterator()
+    }
+}
+
+class Res<T>(pub t: T) : Closeable {
+    pub fun close() {
+        comptime for f in T.fields { print("close ${f.name}") }
+    }
+}
+
+// Computed while compiling.
+const KEYS: String = comptime { V(1, 2).joined() }
+
+fun main() {
+    print(Animal("a").keys())
+    print(Dog("d", 3, 4).keys())
+    let l: List<Animal> = [Animal("a"), Dog("d", 3, 4)]
+    for a in l { print("${a.keys()} ${a.size()}") }
+    print(V("s", 1).joined())
+    let ds: List<any Deeper> = [V(1, 1), Q(true)]
+    for d in ds { print("${d.joined()} ${d.size()} ${d.keys()}") }
+    print(Shade.Dark.keys())
+    print(P(1, V(1, 2)).text())
+    print(wrap("w"))
+    print(kn<K>())
+    print(K.kindName())
+    for s in Sq(P(1, V(1, 2))) { print(s) }
+    {
+        use r = Res(P(1, V(1, 2)))
+        print("in")
+    }
+    print(KEYS)
+}

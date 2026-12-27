@@ -200,6 +200,7 @@ fun snippetProblems(files: List<Tree>): (List<Problem>, List<Problem>, Program) 
         }
         f += 1
     }
+    expandLate(ck)
     lintOpen(ck)
     var errors: List<Problem> = []
     for p in cx.program.problems {

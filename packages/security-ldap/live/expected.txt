@@ -1,0 +1,86 @@
+-- Tls
+  SignedIn ana: ldap
+ana: accepted ana, Ana Lima, [admin, support], by ldap, in [Admins, ops]
+  SignedIn ana: ldap
+ANA: accepted ana, Ana Lima, [admin, support], by ldap, in [Admins, ops]
+  SignedIn bo: ldap
+bo: accepted bo, Lee, Bo (ops), [support], by ldap, in [ops]
+  SignInFailed ana: the directory answered 49: a wrong name or password
+ana: wrong
+  SignInFailed ana: an empty or oversized name or password
+ana: wrong
+  SignInFailed nobody: no such entry
+nobody: wrong
+  SignInFailed *: no such entry
+*: wrong
+  SignInFailed an*: no such entry
+an*: wrong
+  SignInFailed ana)(uid=*: no such entry
+ana)(uid=*: wrong
+  SignInFailed *)(|(uid=*: no such entry
+*)(|(uid=*: wrong
+  SignInFailed ana,ou=people: no such entry
+ana,ou=people: wrong
+  SignInFailed twin: several entries have this name
+twin: wrong
+  SignInFailed new: the directory answered 53: the password must be changed first
+new: wrong
+-- StartTls
+  SignedIn ana: ldap
+ana: accepted ana, Ana Lima, [admin, support], by ldap, in [Admins, ops]
+  SignedIn ana: ldap
+ANA: accepted ana, Ana Lima, [admin, support], by ldap, in [Admins, ops]
+  SignedIn bo: ldap
+bo: accepted bo, Lee, Bo (ops), [support], by ldap, in [ops]
+  SignInFailed ana: the directory answered 49: a wrong name or password
+ana: wrong
+  SignInFailed ana: an empty or oversized name or password
+ana: wrong
+  SignInFailed nobody: no such entry
+nobody: wrong
+  SignInFailed *: no such entry
+*: wrong
+  SignInFailed an*: no such entry
+an*: wrong
+  SignInFailed ana)(uid=*: no such entry
+ana)(uid=*: wrong
+  SignInFailed *)(|(uid=*: no such entry
+*)(|(uid=*: wrong
+  SignInFailed ana,ou=people: no such entry
+ana,ou=people: wrong
+  SignInFailed twin: several entries have this name
+twin: wrong
+  SignInFailed new: the directory answered 53: the password must be changed first
+new: wrong
+-- locked, however the name is written
+  SignInFailed ana: the directory answered 49: a wrong name or password
+wrong
+  SignInFailed ANA: the directory answered 49: a wrong name or password
+wrong
+  SignInFailed  ana : the directory answered 49: a wrong name or password
+wrong
+  Locked ana: 3 wrong passwords
+locked
+  Locked ana: 3 wrong passwords
+locked
+-- nobody may read, a wrong reader, another authority, another port
+  SignInFailed ana: looking for the entry: the directory answered 32: no such entry
+unavailable: looking for the entry: the directory answered 32: no such entry
+  SignInFailed ana: the account that reads the directory: the directory answered 49: a wrong name or password
+unavailable: the account that reads the directory: the directory answered 49: a wrong name or password
+  SignInFailed ana: the directory: TLS certificate: the chain does not lead to a trusted root
+unavailable: the directory: TLS certificate: the chain does not lead to a trusted root
+  SignInFailed ana: the directory: TLS certificate: the chain does not lead to a trusted root
+unavailable: the directory: TLS certificate: the chain does not lead to a trusted root
+  SignInFailed ana: the directory: TLS certificate: certificate 0 of the chain: the certificate is not for `127.0.0.1`
+unavailable: the directory: TLS certificate: certificate 0 of the chain: the certificate is not for `127.0.0.1`
+  SignInFailed ana: the directory: localhost:1: connection refused
+unavailable: the directory: localhost:1: connection refused
+-- searches
+cn=Lee\2C Bo (ops),ou=people,dc=example,dc=org [bo]
+cn=Lee\2C Bo (ops),ou=people,dc=example,dc=org [bo]
+cn=Lee\2C Bo (ops),ou=people,dc=example,dc=org [bo]; uid=ana,ou=people,dc=example,dc=org [ana]
+
+the directory answered 4: more entries than asked for
+Ok(())
+Err(signing in to a directory needs a name and a password)

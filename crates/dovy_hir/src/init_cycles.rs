@@ -42,6 +42,12 @@ fn calls(cx: &Cx) -> Vec<Vec<(FuncId, Span)>> {
             }
         }
     }
+    // A reflective member runs as one of its expansions (13.5).
+    let mut late: Vec<_> = cx.hir.late.iter().map(|((f, _), x)| (*f, *x)).collect();
+    late.sort_by_key(|(_, x)| x.0);
+    for (f, x) in late {
+        out[f.0 as usize].push((x, cx.hir.funcs[f.0 as usize].span));
+    }
     out
 }
 

@@ -253,6 +253,12 @@ extend Lower {
                 }
                 i += 1
             }
+            // The expansion of a default takes the type it is for.
+            let body = if targs.count == 0 then ck.bodies[f] else null
+            if body != null and body.params.count > 0 and body.locals[body.params[0]].isSelf {
+                let a = adtOf(body.locals[body.params[0]].ty)
+                return a >= 0 and hir.adts[a].kind != AdtKind.Class
+            }
         }
         return false
     }

@@ -1,0 +1,36 @@
+error: `text` is `@NoAlloc`, but may allocate: text → text.<lambda:19> → a new string (no_alloc_given.dovy:19)
+  --> no_alloc_given.dovy:19:5
+   |
+19 | fun text(): Int = Cell(1).change { "$it".byteCount }
+   |     ^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: `fails` is `@NoFail`, but may fail: fails → fails.<lambda:22> → an integer overflow (no_alloc_given.dovy:22)
+  --> no_alloc_given.dovy:22:5
+   |
+22 | fun fails(): Int = twice(1) { it + 1 }
+   |     ^^^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+error: `captures` is `@NoAlloc`, but may allocate: captures → a new block (no_alloc_given.dovy:25)
+  --> no_alloc_given.dovy:25:5
+   |
+25 | fun captures(k: Int): Int = twice(1) { it.wrappingAdd(k) }
+   |     ^^^^^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: `chosen` is `@NoAlloc`, but may allocate: chosen → twice → a call through a function value or method table (no_alloc_given.dovy:12)
+  --> no_alloc_given.dovy:28:5
+   |
+28 | fun chosen(first: Bool): Int {
+   |     ^^^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: `forwards` is `@NoAlloc`, but may allocate: forwards → Cell.change → twice → a call through a function value or method table (no_alloc_given.dovy:12)
+  --> no_alloc_given.dovy:37:5
+   |
+37 | fun forwards(f: (Int) -> Int): Int = Cell(2).change(f)
+   |     ^^^^^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: could not compile `no_alloc_given`: 5 errors

@@ -152,6 +152,9 @@ pub fun qpackDecode(block: Bytes): Result<List<Header>, HpackError> {
 // A string literal whose length has an `n`-bit prefix, the Huffman flag
 // the bit above it.
 fun qpackString(block: Bytes, at: Int, n: Int): Result<(String, Int), HpackError> {
+    if at >= block.count {
+        return Err(HpackError("a field section that ends before a string"))
+    }
     let huffman = (Int(block[at]) & (1 << n)) != 0
     let (length, start) = integer(block, at, n)?
     if start + length > block.count {
@@ -324,13 +327,16 @@ fun requestOf(fields: List<Header>, body: Bytes): Result<Request, HttpError> {
             out.add(f)
         }
     }
+    if not wellFormed(fields) {
+        return Err(HttpError(HttpErrorKind.Malformed, "a header with a line break or no name"))
+    }
     if method.isEmpty or target.isEmpty {
         return Err(HttpError(HttpErrorKind.Malformed, "a request without :method or :path"))
     }
     let q = target.__find("?", 0)
     let path = if q < 0 { target } else { target.__slice(0, q) }
     let query = if q < 0 { "" } else { target.__slice(q + 1, target.byteCount) }
-    return Ok(Request(method, path, query, Headers(out), body, version = "HTTP/3"))
+    return Ok(Request(method, percentDecode(path), query, Headers(out), body, version = "HTTP/3"))
 }
 
 // The response's frames, a HEAD response without its body.
@@ -347,8 +353,9 @@ fun responseStream(response: Response, head: Bool): Bytes {
 
 // Serve `router` over HTTP/3 on UDP `port` of `host` with `tls`, sending
 // the port bound to `ready`; after `connections` connections have
-// closed, when given, it returns.
-pub fun serveHttp3(router: Router, tls: TlsServerConfig, host: String = "0.0.0.0", port: Int = 443, ready: Channel<Int>? = null, connections: Int? = null): Result<Unit, HttpError> {
+// closed, when given, it returns. A client that sends a request of more
+// than `maxBody` bytes and its headers is disconnected.
+pub fun serveHttp3(router: Router, tls: TlsServerConfig, host: String = "0.0.0.0", port: Int = 443, ready: Channel<Int>? = null, connections: Int? = null, maxBody: Int = 16777216): Result<Unit, HttpError> {
     if tls.clients != null {
         fail("HTTP/3 does not ask clients for a certificate: serve `clients` over HTTP/2")
     }
@@ -360,14 +367,12 @@ pub fun serveHttp3(router: Router, tls: TlsServerConfig, host: String = "0.0.0.0
         }
     }
     ready?.send(server.port())
-    var done = Map<String, Bool>()
-    var answered = Map<String, Bool>()
     while true {
         let limit = connections
         if limit != null {
-            var ended = 0
+            var ended = server.ended
             for c in server.connectionList {
-                if c.closed != null {
+                if c.closed != null and not c.isCounted {
                     ended += 1
                 }
             }
@@ -385,9 +390,7 @@ pub fun serveHttp3(router: Router, tls: TlsServerConfig, host: String = "0.0.0.0
         if not conn.isEstablished {
             continue
         }
-        let key = "${conn.peerHost} ${conn.peerPort}"
-        if not answered.containsKey(key) {
-            answered.set(key, true)
+        if not conn.hasOpenedUni {
             let control = conn.openUniStream()
             conn.write(control, controlStream())
         }
@@ -402,11 +405,15 @@ pub fun serveHttp3(router: Router, tls: TlsServerConfig, host: String = "0.0.0.0
                 _ = conn.take(id)
                 continue
             }
-            let streamKey = "$key $id"
-            if not conn.isFinished(id) or done.containsKey(streamKey) {
+            if conn.arrivedOn(id) > maxBody + MAX_HEADER_BYTES {
+                // H3_EXCESSIVE_LOAD.
+                conn.close(0x0107, "a request of more than $maxBody bytes")
+                break
+            }
+            // A request broken off is not one that ended early.
+            if not conn.isFinished(id) or conn.isEnded(id) or conn.isReset(id) {
                 continue
             }
-            done.set(streamKey, true)
             let response = match decodeMessage(conn.take(id)) {
                 Ok(m) -> {
                     let (fields, body) = m
