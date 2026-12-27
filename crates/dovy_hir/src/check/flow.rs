@@ -130,7 +130,7 @@ struct Flow<'c, 'a> {
 /// Settles every value of the body that must meet a condition.
 pub(super) fn settle(ck: &mut BodyCk) {
     let asks = std::mem::take(&mut ck.asks);
-    let Some(root) = ck.body.root.filter(|_| !asks.is_empty()) else { return };
+    let Some(root) = ck.body.root.filter(|_| !asks.is_empty() || facts_report::asked()) else { return };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
     changed_by_lambdas(ck, root, &mut shared);
     let mut flow = Flow {
@@ -160,7 +160,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
     for value in order {
         for a in left.remove(&value).unwrap_or_default() {
             if facts_report::asked() {
-                facts_report::record(ck.entry(a, false, Vec::new()));
+                let cond = &ck.cx.hir.conds[a.cond as usize];
+                facts_report::record(ck.entry(ck.range(a.value), &cond.name, cond.text.clone(), false, Vec::new()));
             }
             ck.check_here(a);
         }
@@ -622,6 +623,9 @@ impl Flow<'_, '_> {
                 let parts: Vec<ExprId> = receiver.into_iter().chain(args.iter().map(|a| a.1)).collect();
                 let on_list = receiver.is_some_and(|r| self.is_list(self.ck.ty(r)));
                 let mut v = self.values(&parts);
+                if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
+                    self.index(e, v[0].clone(), v[1].clone());
+                }
                 self.after_call(e);
                 (on_list && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
             }
@@ -793,6 +797,22 @@ impl Flow<'_, '_> {
             facts.add(&f);
         }
         Some(if op == BinOp::Div { q } else { r })
+    }
+
+    /// `xs[i]`, read or written: once it ran, `i` is an index of the list.
+    fn index(&mut self, e: ExprId, count: Option<Linear>, at: Option<Linear>) {
+        self.here(self.ck.body.expr(e).span);
+        let within = count
+            .zip(at)
+            .and_then(|(n, i)| Some(Form::All(vec![Linear::default().at_most(&i, 0)?, i.at_most(&n, -1)?])));
+        if self.trying == 0 && facts_report::asked() {
+            let (proved, facts) = self.reasons(within.as_ref());
+            let needs = within.as_ref().map_or("an index of the list".into(), |f| self.shown(f));
+            facts_report::record(self.ck.entry(self.ck.range(e), "", needs, proved, facts));
+        }
+        if let Some(f) = within {
+            self.st.facts.add(&f);
+        }
     }
 
     /// What the call `e` changed in place.
@@ -1115,9 +1135,17 @@ impl Flow<'_, '_> {
 
     // ------------------------------------------------------------- listing
 
-    /// The entry of `ask` in `dovy check --facts` (32.12): the facts of the
-    /// proof, or those that are known where there is none.
+    /// The entry of `ask` in `dovy check --facts` (32.12).
     fn list(&self, ask: Ask, goal: Option<&Form>) {
+        let (proved, facts) = self.reasons(goal);
+        let cond = &self.ck.cx.hir.conds[ask.cond as usize];
+        let entry = self.ck.entry(self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
+        facts_report::record(entry);
+    }
+
+    /// Whether `goal` is proved, with the facts of the proof, or those
+    /// that are known where there is none, and where each was learned.
+    fn reasons(&self, goal: Option<&Form>) -> (bool, Vec<(String, u32)>) {
         let facts = &self.st.facts;
         let proof = goal.map(|g| facts.prove(g)).filter(|p| p.proved);
         let shown: Vec<&Rc<Fact>> = match (&proof, goal) {
@@ -1143,7 +1171,7 @@ impl Flow<'_, '_> {
             }
             said.push((same.unwrap_or_else(|| self.shown(&f.form)), f.at));
         }
-        facts_report::record(self.ck.entry(ask, proof.is_some(), said));
+        (proof.is_some(), said)
     }
 
     fn shown(&self, f: &Form) -> String {

@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `dovy check --facts` (chapter 32.12): each place where a value must meet
-//! the condition of a type, whether it is proved or checked, and the facts
+//! `dovy check --facts` (chapter 32.12): each index, and each place where a
+//! value must meet the condition of a type, whether it is proved or checked, and the facts
 //! that decide it.
 
 use std::sync::Mutex;
@@ -15,7 +15,7 @@ pub(crate) struct Entry {
     pub func: String,
     /// The value.
     pub range: TextRange,
-    /// The type, and its condition as it is written.
+    /// The type, empty for an index, and what is needed.
     pub name: String,
     pub needs: String,
     pub proved: bool,
@@ -54,14 +54,15 @@ pub(crate) fn record(entry: Entry) {
 /// names and the texts of the program's files, by number.
 pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
     let (name, mut found) = REPORT.lock().unwrap().take()?;
-    found.retain(|e| e.file < files.len());
+    // The standard library is not the program's.
+    found.retain(|e| files.get(e.file).is_some_and(|f| !f.0.starts_with('<')));
     found.sort_by_key(|e| (e.file, e.range.start(), e.range.end()));
     found.dedup_by(|a, b| a.file == b.file && a.range == b.range && a.name == b.name);
     if found.is_empty() {
         return Some(if name.is_empty() {
-            "no value has to meet the condition of a type\n".into()
+            "nothing to prove: no index, and no value of a type with a condition\n".into()
         } else {
-            format!("no value has to meet the condition of a type in a function called `{name}`\n")
+            format!("no index, and no value of a type with a condition, in a function called `{name}`\n")
         });
     }
     let line = |e: &Entry, at: usize| files[e.file].1[..at].matches('\n').count() + 1;
@@ -70,7 +71,10 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
         let short: String = text.chars().take(30).collect();
         if short.len() < text.len() { format!("{short}...") } else { text }
     };
-    let what = |e: &Entry| format!("{}: {}", short(&files[e.file].1[e.range]), e.name);
+    let what = |e: &Entry| {
+        let text = short(&files[e.file].1[e.range]);
+        if e.name.is_empty() { text } else { format!("{text}: {}", e.name) }
+    };
     // Every other part is a range of the file.
     let filled = |e: &Entry, text: &str| -> String {
         let part = |(n, part): (usize, &str)| match part.split_once('-').filter(|_| n % 2 == 1) {
@@ -100,8 +104,8 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
         let why = match (e.proved, facts.is_empty()) {
             (true, true) => "known while compiling".into(),
             (true, false) => facts.join(", "),
-            (false, true) => format!("needs {}", e.needs),
-            (false, false) => format!("needs {}; known: {}", e.needs, facts.join(", ")),
+            (false, true) => format!("needs {}", filled(e, &e.needs)),
+            (false, false) => format!("needs {}; known: {}", filled(e, &e.needs), facts.join(", ")),
         };
         let how = if e.proved { "proved " } else { "checked" };
         out += &format!("  {:>4}  {how}  {:<width$}  {why}\n", line(e, e.range.start().into()), what(e));

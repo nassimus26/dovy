@@ -1,5 +1,7 @@
 $ dovy check listing.dovy --facts
 listing.dovy
+  head
+    10  proved   xs[0]         1 <= xs.count (line 10)
   bind
     13  proved   other: Port   port <= 65535 (line 12), 1 <= other (line 13), other <= port and port <= other or 1 <= other and other <= 9 (line 13)
     14  proved   port: Port    1 <= port (line 12), port <= 65535 (line 12)
@@ -12,7 +14,7 @@ listing.dovy
     32  proved   80: Port      known while compiling
     35  checked  given: Low    needs 1 <= it and it <= 65535 and it < 1024
     36  proved   low: Port     1 <= given (line 35), given <= 1023 (line 35), low == given (line 35)
-1 file: 9 conditions, 7 proved, 2 checked
+1 file: 10 conditions, 8 proved, 2 checked
 $ dovy check listing.dovy --facts sort
 listing.dovy
   sort
@@ -21,4 +23,4 @@ listing.dovy
     28  proved   xs: NonEmpty  1 <= xs.count or xs.count <= -1 (line 28)
 1 file: 3 conditions, 3 proved, 0 checked
 $ dovy check listing.dovy --facts nope
-no value has to meet the condition of a type in a function called `nope`
+no index, and no value of a type with a condition, in a function called `nope`
