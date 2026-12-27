@@ -4097,8 +4097,13 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     // The same as data.
     for who in ["rust", "dovyc"] {
         write(&base.join(format!("by-{who}")), "data.dovy", include_str!("facts/data.dovy"));
+        write(&base.join(format!("by-{who}")), "limits.dovy", include_str!("facts/limits.dovy"));
     }
-    for args in [&["data.dovy", "--facts", "--json"][..], &["data.dovy", "--facts=half", "--json"]] {
+    for args in [
+        &["data.dovy", "--facts", "--json"][..],
+        &["data.dovy", "--facts=half", "--json"],
+        &["limits.dovy", "--facts", "--json"],
+    ] {
         assert_eq!(same(args).0, Some(0), "{args:?}");
     }
     // Each says in its own words how the command is used.

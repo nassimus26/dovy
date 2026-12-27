@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The limits of a proof (chapter 32.9), each from both sides, and the
+// shapes of code the facts pass through: see limits.txt. A condition past a
+// limit is checked as the program runs.
+
+fun ordered(a: Int, b: Int): Int
+    requires a <= b
+= b
+
+fun three(n: Int): Int
+    requires n == 3
+= n
+
+fun four(n: Int): Int
+    requires n == 4
+= n
+
+// 12 places, and 13.
+fun twelvePlaces(
+    p0: Int,
+    p1: Int,
+    p2: Int,
+    p3: Int,
+    p4: Int,
+    p5: Int,
+    p6: Int,
+    p7: Int,
+    p8: Int,
+    p9: Int,
+    p10: Int,
+    p11: Int,
+): Int {
+    if p0 <= p1 and p1 <= p2 and p2 <= p3 and p3 <= p4 and p4 <= p5 and p5 <= p6 and p6 <= p7 and p7 <= p8 and p8 <= p9 and p9 <= p10 and p10 <= p11 {
+        return ordered(p0, p11)
+    }
+    return 0
+}
+
+fun thirteenPlaces(p0: Int, p1: Int, p2: Int, p3: Int, p4: Int, p5: Int, p6: Int, p7: Int, p8: Int, p9: Int, p10: Int, p11: Int, p12: Int): Int {
+    if p0 <= p1 and p1 <= p2 and p2 <= p3 and p3 <= p4 and p4 <= p5 and p5 <= p6 and p6 <= p7 and p7 <= p8 and p8 <= p9 and p9 <= p10 and p10 <= p11 and p11 <= p12 {
+        return ordered(p0, p12)
+    }
+    return 0
+}
+
+fun sumOfTwelve(p0: Int, p1: Int, p2: Int, p3: Int, p4: Int, p5: Int, p6: Int, p7: Int, p8: Int, p9: Int, p10: Int, p11: Int): Int
+    requires p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 <= 0
+= 0
+
+fun sums(p0: Int, p1: Int, p2: Int, p3: Int, p4: Int, p5: Int, p6: Int, p7: Int, p8: Int, p9: Int, p10: Int, p11: Int, p12: Int): Int =
+    sumOfTwelve(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11) + sumOfTwelve(p0 + p12, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11)
+
+// 8 cases in the facts, and 16.
+fun eightCases(n: Int): Int {
+    if 0 <= n and n <= 3 and n != 0 and n != 1 and n != 2 {
+        return three(n)
+    }
+    return 0
+}
+
+fun sixteenCases(n: Int): Int {
+    if 0 <= n and n <= 4 and n != 0 and n != 1 and n != 2 and n != 3 {
+        return four(n)
+    }
+    return 0
+}
+
+// 8 cases in the condition, and 9.
+fun eight(z: Int, p0: Int, p1: Int, p2: Int, p3: Int, p4: Int, p5: Int, p6: Int, p7: Int): Int
+    requires z > 0 or (p0 <= 0 and p1 <= 1 and p2 <= 2 and p3 <= 3 and p4 <= 4 and p5 <= 5 and p6 <= 6 and p7 <= 7)
+= z
+
+fun nine(z: Int, p0: Int, p1: Int, p2: Int, p3: Int, p4: Int, p5: Int, p6: Int, p7: Int, p8: Int): Int
+    requires z > 0 or (p0 <= 0 and p1 <= 1 and p2 <= 2 and p3 <= 3 and p4 <= 4 and p5 <= 5 and p6 <= 6 and p7 <= 7 and p8 <= 8)
+= z
+
+fun parts(z: Int, p0: Int, p1: Int, p2: Int, p3: Int, p4: Int, p5: Int, p6: Int, p7: Int, p8: Int): Int = eight(z, p0, p1, p2, p3, p4, p5, p6, p7) + nine(z, p0, p1, p2, p3, p4, p5, p6, p7, p8)
+
+// An elimination that leaves 64 inequalities, and one that leaves more.
+fun narrow(a: Int, b: Int, c: Int, d: Int): Int {
+    if 1 * a + c + d <= 0 and 2 * a + c + d <= 0 and 3 * a + c + d <= 0 and 4 * a + c + d <= 0 and 5 * a + c + d <= 0 and 6 * a + c + d <= 0 and 7 * a + c + d <= 0 and 8 * a + c + d <= 0 and 10 * b <= d and 20 * b <= d and 30 * b <= d and 40 * b <= d and 50 * b <= d and 60 * b <= d {
+        return ordered(0, a)
+    }
+    return 0
+}
+
+fun wide(a: Int, b: Int, c: Int, d: Int): Int {
+    if 1 * a + c + d <= 0 and 2 * a + c + d <= 0 and 3 * a + c + d <= 0 and 4 * a + c + d <= 0 and 5 * a + c + d <= 0 and 6 * a + c + d <= 0 and 7 * a + c + d <= 0 and 8 * a + c + d <= 0 and 10 * b <= d and 20 * b <= d and 30 * b <= d and 40 * b <= d and 50 * b <= d and 60 * b <= d and 70 * b <= d {
+        return ordered(0, a)
+    }
+    return 0
+}
+
+// A division by 2^31 - 1, and by 2^31.
+fun under(n: Int): Int = ordered(2 * (n / 2147483647), 2 * (n / 2147483647) + 1)
+
+fun small(n: Int): Int {
+    if n < 0 then return 0
+    return ordered(n / 2147483647, n)
+}
+
+fun large(n: Int): Int {
+    if n < 0 then return 0
+    return ordered(n / 2147483648, n)
+}
+
+// `or` inside `and` inside `or`.
+fun nested(a: Int, b: Int, xs: List<Int>): Int {
+    if (a == 0 or (a == 1 and (b < 0 or b > 5))) and xs.count > 1 {
+        return xs[a]
+    }
+    return 0
+}
+
+// The end of a loop that its body changes.
+fun shrinking(xs: List<Int>): Int {
+    var end = xs.count
+    var i = 0
+    var total = 0
+    while i < end {
+        total += xs[i]
+        if xs[i] < 0 { end -= 1 }
+        i += 1
+    }
+    return total
+}
+
+fun growing(xs: List<Int>): Int {
+    var end = xs.count
+    var i = 0
+    var total = 0
+    while i < end {
+        total += xs[i]
+        if xs[i] < 0 { end += 1 }
+        i += 1
+    }
+    return total
+}
+
+// One fact of the loop leans on the other: `x >= 0` holds for as long as
+// `y >= 0` does.
+fun leaning(xs: List<Int>, turns: Int) {
+    var x = 0
+    var y = 0
+    for _ in 0..<turns {
+        if x < xs.count { print(xs[x]) }
+        x = y
+        y = 1
+    }
+}
+
+fun struck(xs: List<Int>, turns: Int) {
+    var x = 0
+    var y = 0
+    for _ in 0..<turns {
+        if x < xs.count { print(xs[x]) }
+        x = y
+        y = -1
+    }
+}
+
+// What an early exit rules out.
+fun exits(xs: List<Int>, i: Int): Int {
+    if i < 0 then return 0
+    for x in xs {
+        if x == i { break }
+    }
+    if i >= xs.count then return 0
+    return xs[i]
+}
+
+// The middle of two ends.
+fun search(xs: List<Int>, target: Int): Int {
+    var lo = 0
+    var hi = xs.count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < target { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+}
+
+fun main() {
+    print(search([1, 2, 3], 2))
+}
