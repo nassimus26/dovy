@@ -16,7 +16,7 @@
 import check.{Body, Expr}
 import check.{E_LAMBDA}
 import hir.{FuncKind}
-import types.{Type, TypeKind, Bind, UNIT}
+import types.{Type, TypeKind, Bind, UNIT, BOOL}
 import mir.{Abi, Block, Callee, Const, Function, Loc, MTy, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TypeInfo}
 import mir.{localPlace, runtimeSymbol, hexOf, OBJECT_HEADER}
 
@@ -152,8 +152,18 @@ extend Lower {
         let info = TypeInfo(hexOf(if slots.count == 1 and not slots[0].cell then "cell" else "closure"))
         info.drop = dropFn
         info.trace = traceFn
-        // A closure can capture what holds it.
-        info.cyclic = traceFn != null
+        // A closure can capture what holds it: a `var`, or a value that
+        // reaches a function, a trait value or an open class, one of which
+        // every reference to a closure is behind. Nothing else makes a
+        // cycle. No class is `Bool`, so nothing ends the search but those.
+        var cycle = false
+        for s in slots {
+            var seen: List<Reached> = []
+            if s.cell or reaches(s.ty, BOOL, false, &seen) {
+                cycle = true
+            }
+        }
+        info.cyclic = traceFn != null and cycle
         program.typeInfos.add(info)
         let id = program.typeInfos.count - 1
         envs[key] = id

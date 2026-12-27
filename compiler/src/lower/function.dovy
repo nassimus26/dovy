@@ -879,15 +879,36 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let p = localPlace(local, func.locals[local])
         if inHandler and l.isTask(t) {
             // A failing scope cancels its tasks before waiting for them
-            // (chapter 11.3).
+            // (chapter 11.3), even one something else holds as well.
             push(Stmt.Call(null, rt(RuntimeFn.TaskCancel), [Operand.Copy(p), intOp(TASK_FIBER_AT, MTy.Ptr)]))
         }
+        let failing = tasksFailing(t)
         if cellLocals[local] ?? false {
             push(Stmt.Call(null, rt(RuntimeFn.Release), [Operand.Copy(p)]))
         } else {
             release(at(p), t)
         }
+        tasksFailed(failing)
         zero(p)
+    }
+
+    // In a handler, before a `t` that may hold tasks is let go of: a
+    // failing block cancels its tasks before waiting for them, those in a
+    // list or an object too (chapter 11.3). The local `tasksFailed` puts
+    // back, or -1.
+    fun tasksFailing(t: Type): Int {
+        if not inHandler or not l.holdsTask(t) {
+            return -1
+        }
+        let was = newLocal(MTy.I64)
+        push(Stmt.Call(localPlace(was, MTy.I64), rt(RuntimeFn.TasksFailing), [intOp(-1, MTy.I64)]))
+        return was
+    }
+
+    fun tasksFailed(was: Int) {
+        if was >= 0 {
+            push(Stmt.Call(null, rt(RuntimeFn.TasksFailing), [Operand.Copy(localPlace(was, MTy.I64))]))
+        }
     }
 
     // Release the temporaries and variables of the scopes from these
@@ -1023,7 +1044,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                     releaseVar(keptVars[k - 1].local, keptVars[k - 1].ty)
                 } else {
                     let o = keptOwned[k - 1 - keptVars.count]
+                    let failing = tasksFailing(o.ty)
                     release(at(o.place), o.ty)
+                    tasksFailed(failing)
                 }
                 setTerm(Terminator.Goto(below))
             }

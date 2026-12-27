@@ -21,6 +21,7 @@
 
 use crate::{W, fail, heap, host, rc};
 use alloc::boxed::Box;
+#[cfg(target_arch = "wasm32")]
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::ptr::null_mut;
@@ -91,6 +92,9 @@ pub struct Fiber {
     held: u64,
     shield: u32,
     shield_from: u64,
+    /// As in the native runtime: `shield` plus 1 while a handler lets go
+    /// of a value that may hold tasks, else 0.
+    failing: i64,
     /// The fiber whose call started this one as a task, in which catch
     /// region, and the tasks it started itself.
     owner: *mut Fiber,
@@ -127,6 +131,7 @@ impl Fiber {
             held: 0,
             shield: 0,
             shield_from: 0,
+            failing: 0,
             owner: null_mut(),
             owner_region: 0,
             tasks: Vec::new(),
@@ -142,7 +147,19 @@ impl Fiber {
 }
 
 /// What runs outside any fiber: code the page calls that does not park.
+#[cfg(target_arch = "wasm32")]
 static mut PAGE: Fiber = Fiber::new();
+/// Zeros until `ready`: what it starts with would be 200 bytes of the flash.
+#[cfg(not(target_arch = "wasm32"))]
+static mut PAGE: core::mem::MaybeUninit<Fiber> = core::mem::MaybeUninit::zeroed();
+
+/// On a microcontroller, before anything else runs.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ready() {
+    // SAFETY: nothing else runs yet.
+    unsafe { (&raw mut PAGE).cast::<Fiber>().write(Fiber::new()) };
+}
+
 static mut CURRENT: *mut Fiber = null_mut();
 /// Fibers asleep, and timeouts: the fiber, when, and the number.
 static mut SLEEPERS: Vec<*mut Fiber> = Vec::new();
@@ -152,7 +169,7 @@ static mut SPARE: [usize; SPARES] = [0; SPARES];
 
 fn me() -> *mut Fiber {
     // SAFETY: one thread.
-    unsafe { if CURRENT.is_null() { &raw mut PAGE } else { CURRENT } }
+    unsafe { if CURRENT.is_null() { (&raw mut PAGE).cast() } else { CURRENT } }
 }
 
 /// Where the stack pointer of the fiber `f` is kept while it is parked.
@@ -224,7 +241,7 @@ fn nest(f: *mut Fiber) -> bool {
             if (*f).parked == Park::None {
                 break;
             }
-            if let Some(&next) = fresh().front() {
+            if let Some(&next) = fresh().iter().next() {
                 run_here(next);
                 continue;
             }
@@ -624,10 +641,17 @@ pub extern "C" fn dovy_web_begin(f: *mut Fiber) -> usize {
     dovy_web_enter(f)
 }
 
-/// Tasks that did not start yet.
-static mut FRESH: VecDeque<*mut Fiber> = VecDeque::new();
+/// Tasks in turn. A microcontroller has few, and the code of a `Vec` is a
+/// third of a `VecDeque`'s.
+#[cfg(target_arch = "wasm32")]
+type Queue = VecDeque<*mut Fiber>;
+#[cfg(not(target_arch = "wasm32"))]
+type Queue = Vec<*mut Fiber>;
 
-fn fresh() -> &'static mut VecDeque<*mut Fiber> {
+/// Tasks that did not start yet.
+static mut FRESH: Queue = Queue::new();
+
+fn fresh() -> &'static mut Queue {
     // SAFETY: one thread, and never held across a call that uses it.
     unsafe { &mut *(&raw mut FRESH) }
 }
@@ -725,7 +749,10 @@ pub extern "C" fn dovy_rt_fiber_start(entry: W, arg: W, owned: W) -> W {
     } else {
         Box::into_raw(f)
     };
+    #[cfg(target_arch = "wasm32")]
     fresh().push_back(f);
+    #[cfg(not(target_arch = "wasm32"))]
+    fresh().push(f);
     others_wait();
     host::start(f as usize);
     f as usize as W
@@ -801,6 +828,10 @@ pub extern "C" fn dovy_rt_fiber_join(f: W) {
     let f = f as usize as *mut Fiber;
     if f.is_null() {
         return;
+    }
+    let me = current();
+    if me.failing == i64::from(me.shield) + 1 {
+        cancel(f, CANCELLED);
     }
     wait(f, true);
     // SAFETY: done, and nothing else names it but its owner.
@@ -879,6 +910,14 @@ pub fn drop_task_failure() {
     rc::dovy_rt_release(core::mem::take(&mut current().task_failure));
 }
 
+/// As the native runtime's.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_tasks_failing(v: i64) -> i64 {
+    let f = current();
+    let v = if v < 0 { i64::from(f.shield) + 1 } else { v };
+    core::mem::replace(&mut f.failing, v)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_catch_enter() -> i64 {
     let f = current();
@@ -937,7 +976,7 @@ pub extern "C" fn dovy_rt_sleep_value(nanos: i64) -> W {
     if nanos <= 0 {
         if host::can_park() {
             give_way();
-        } else if let Some(&next) = fresh().front() {
+        } else if let Some(&next) = fresh().iter().next() {
             run_here(next);
         }
         return cancelled();

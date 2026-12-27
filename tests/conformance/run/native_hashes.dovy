@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 15.10
+// The names of Python's `hashlib`, `hmac`, `secrets` and `base64` over
+// Dovy's own: what is printed is what Python 3 gives, but for data after
+// the padding (`YQ==YQ==`), refused here. Nothing here needs Python.
+
+import py "hashlib"
+import py "hmac"
+import py "secrets"
+import py "base64"
+
+fun text(b: Bytes): String = b.decodeUtf8() ?? "?"
+
+fun said(r: Result<Bytes, base64.Base64Error>): String = match r {
+    Ok(b) -> b.hex()
+    Err(e) -> e.message
+}
+
+fun main() {
+    let abc = "abc".bytes()
+    for name in ["md5", "sha1", "sha256", "sha384", "sha512", "sha3_256", "sha3_512"] {
+        let h = hashlib.new(name, abc)
+        print("${h.name} ${h.digestSize} ${h.blockSize} ${h.hexdigest()}")
+    }
+    let h = hashlib.sha256()
+    h.update("a".bytes())
+    let early = h.copy()
+    h.update("bc".bytes())
+    print("${h.hexdigest() == hashlib.sha256(abc).hexdigest()} ${early.digest() == hashlib.sha256("a".bytes()).digest()}")
+    print(hashlib.md5(abc, usedforsecurity = false).hexdigest())
+    print(hashlib.pbkdf2_hmac("sha256", "password".bytes(), "salt".bytes(), 1000).hex())
+    print(hashlib.pbkdf2Hmac("sha512", "password".bytes(), "salt".bytes(), 10, dklen = 20).hex())
+
+    let key = "key".bytes()
+    let long = Bytes.zeros(200)
+    for name in ["md5", "sha1", "sha256", "sha512", "sha3_256"] {
+        print("${hmac.new(key, abc, name).hexdigest()} ${hmac.new(long, abc, name).hexdigest().take(16)}")
+    }
+    let m = hmac.new(key, digestmod = hashlib.sha256)
+    m.update("a".bytes())
+    let half = m.copy()
+    m.update("bc".bytes())
+    print("${m.name} ${m.digestSize} ${m.hexdigest() == hmac.new(key, abc, "sha256").hexdigest()} ${half.hexdigest().take(16)}")
+    print("${hmac.digest(key, abc, "sha1").hex()} ${hmac.compare_digest("a", "a")} ${hmac.compareDigest(abc, key)}")
+
+    print("${secrets.token_bytes(5).count} ${secrets.tokenHex(8).charCount()} ${secrets.token_urlsafe(16).charCount()} ${secrets.tokenHex() == secrets.tokenHex()}")
+    var seen = Set<Int>()
+    for _ in 0..<400 {
+        seen.add(secrets.randbelow(5))
+    }
+    print("${seen.toList().sorted()} ${secrets.randbelow(1)} ${secrets.randbits(3) < 8} ${secrets.randbits(63) >= 0} ${["a", "b"].contains(secrets.choice(["a", "b"]))}")
+
+    for n in 0..<6 {
+        let b = Bytes([u8(251), u8(255), u8(0), u8(62), u8(7)]).take(n)
+        print("${text(base64.b64encode(b))} ${text(base64.urlsafe_b64encode(b))} ${text(base64.b32encode(b))} ${text(base64.b16encode(b))}")
+        assert(base64.b64decode(base64.b64encode(b)).ok() == b)
+        assert(base64.urlsafe_b64decode(base64.urlsafeB64encode(b)).ok() == b)
+        assert(base64.b32decode(base64.b32encode(b)).ok() == b)
+        assert(base64.b16decode(base64.b16encode(b)).ok() == b)
+    }
+    print(text(base64.encodebytes(Bytes.zeros(60))))
+    print(said(base64.b64decode("YW\nJj!")))
+    print(said(base64.b64decode("YWJj!", validate = true)))
+    for bad in ["YWJ", "YWJjY", "YQ=", "YQ==YQ=="] {
+        print("$bad: ${said(base64.b64decode(bad))}")
+    }
+    print("${said(base64.b16decode("ff"))}, ${said(base64.b16decode("ff", casefold = true))}, ${said(base64.b32decode("MFRGG==="))}, ${said(base64.b32decode("mfrgg===", casefold = true))}, ${said(base64.b32decode("MFRGG"))}")
+}

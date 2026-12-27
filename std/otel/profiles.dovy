@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Profiles over OTLP (chapter 20.9): what the flight recorder kept, as the
+// `v1development` profiles of OpenTelemetry in the JSON encoding. One
+// document holds up to three profiles: `cpu`, the time the functions ran,
+// from the recorder's looks at the stacks; `off_cpu`, the waits of a
+// millisecond or more, each with what it waited for in the attribute
+// `dovy.wait`; and `allocated_space`, the sampled allocations.
+
+import runtime
+
+// Where the recorder's text ended, and the document, null when nothing was
+// recorded meanwhile.
+internal value Recorded(internal ran: Int, internal document: String?)
+
+// A table of the document's dictionary: each item once, the first one the
+// zero value the format asks for.
+class Table(zero: String) {
+    var ids: Map<String, Int> = [zero: 0]
+    var items: List<String> = [zero]
+
+    internal fun id(item: String): Int {
+        let known = ids.get(item)
+        if known != null {
+            return known
+        }
+        let n = items.count
+        ids[item] = n
+        items.add(item)
+        return n
+    }
+
+    internal fun json(): String = "[${items.join(",")}]"
+}
+
+// The samples of one profile: the amount of each stack, by the fields that
+// make a sample's identity.
+class Samples(internal let kind: String, internal let unit: String) {
+    internal var amounts: Map<String, Int> = [:]
+
+    internal fun add(identity: String, amount: Int) {
+        amounts[identity] = (amounts.get(identity) ?? 0) + amount
+    }
+}
+
+class Dictionary {
+    let strings: Table = Table("\"\"")
+    let functions: Table = Table("{}")
+    let locations: Table = Table("{}")
+    let stacks: Table = Table("{}")
+    let attributes: Table = Table("{}")
+
+    internal fun string(s: String): Int = strings.id(quote(s))
+
+    // The stack of the frames after the first part of a line, innermost
+    // first: `function` or `function file:line` each.
+    internal fun stack(parts: List<String>): Int {
+        var at: List<Int> = []
+        for k in 1..<parts.count {
+            at.add(location(parts[k]))
+        }
+        return stacks.id("{\"locationIndices\":[${at.join(",")}]}")
+    }
+
+    internal fun location(frame: String): Int {
+        // The place follows the last space: names hold spaces.
+        let cut = frame.lastIndexOf(" ")?.byte ?? -1
+        let place = if cut < 0 { "" } else { frame.__slice(cut + 1, frame.byteCount) }
+        let colon = place.lastIndexOf(":")?.byte ?? -1
+        if colon < 0 {
+            let f = functions.id("{\"nameStrindex\":${string(runtime.symbolName(frame))}}")
+            return locations.id("{\"lines\":[{\"functionIndex\":$f}]}")
+        }
+        let name = string(frame.__slice(0, cut))
+        let file = string(place.__slice(0, colon))
+        let f = functions.id("{\"nameStrindex\":$name,\"filenameStrindex\":$file}")
+        // Without a line, the place is the file and a colon.
+        let line = place.__slice(colon + 1, place.byteCount).toInt() ?? 0
+        return locations.id("{\"lines\":[{\"functionIndex\":$f,\"line\":\"$line\"}]}")
+    }
+
+    internal fun attribute(key: String, value: String): Int =
+        attributes.id("{\"keyStrindex\":${string(key)},\"value\":{\"stringValue\":${quote(value)}}}")
+
+    internal fun typeJson(kind: String, unit: String): String =
+        "{\"typeStrindex\":${string(kind)},\"unitStrindex\":${string(unit)}}"
+
+    internal fun json(): String =
+        "{\"mappingTable\":[{}],\"locationTable\":${locations.json()},\"functionTable\":${functions.json()},\"linkTable\":[{}],\"stringTable\":${strings.json()},\"attributeTable\":${attributes.json()},\"stackTable\":${stacks.json()}}"
+}
+
+// The profiles in the recorder's `text`, as of `now` on the wall clock.
+internal fun recorded(text: String, resource: List<(String, String)>, now: Int): Recorded {
+    let lines = text.split("\n")
+    let head = lines[0].split(" ")
+    let ran = head[1].toInt() ?? 0
+    let every = head[3].toInt() ?? 0
+    let words = Dictionary()
+    let cpu = Samples("cpu", "nanoseconds")
+    let waits = Samples("off_cpu", "nanoseconds")
+    let memory = Samples("allocated_space", "bytes")
+    // How long ago the oldest event ended: the recorder forgets.
+    var span = 0
+    for i in 1..<lines.count {
+        let parts = lines[i].split("\t")
+        let event = parts[0].split(" ")
+        if event.count < 3 or parts.count < 2 {
+            continue
+        }
+        span = max(span, event[1].toInt() ?? 0)
+        let amount = event[2].toInt() ?? 0
+        let stack = words.stack(parts)
+        if event[0] == "cpu" {
+            cpu.add("\"stackIndex\":$stack", every)
+        } else if event[0] == "memory" {
+            memory.add("\"stackIndex\":$stack", amount)
+        } else {
+            let what = words.attribute("dovy.wait", event[0])
+            waits.add("\"stackIndex\":$stack,\"attributeIndices\":[$what]", amount)
+        }
+    }
+    var profiles: List<String> = []
+    for p in [cpu, waits, memory] {
+        if p.amounts.isEmpty {
+            continue
+        }
+        let out = StringBuilder()
+        out.append("{\"sampleType\":${words.typeJson(p.kind, p.unit)}")
+        out.append(",\"timeUnixNano\":\"${now - span}\",\"durationNano\":\"$span\"")
+        if p.kind == "cpu" {
+            out.append(",\"periodType\":${words.typeJson(p.kind, p.unit)},\"period\":\"$every\"")
+        }
+        out.append(",\"samples\":[")
+        var first = true
+        for (identity, amount) in p.amounts {
+            if not first {
+                out.append(",")
+            }
+            first = false
+            out.append("{$identity,\"values\":[\"$amount\"]}")
+        }
+        out.append("]}")
+        profiles.add(out.build())
+    }
+    if profiles.isEmpty {
+        return Recorded(ran, null)
+    }
+    let out = StringBuilder()
+    out.append("{\"resourceProfiles\":[{\"resource\":")
+    resourceJson(resource, out)
+    out.append(",\"scopeProfiles\":[{\"scope\":{\"name\":\"dovy.profile\"},\"profiles\":[${profiles.join(",")}]}]}]")
+    out.append(",\"dictionary\":${words.json()}}")
+    return Recorded(ran, out.build())
+}

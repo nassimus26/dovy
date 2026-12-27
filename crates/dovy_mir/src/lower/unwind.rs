@@ -141,7 +141,7 @@ impl FnLower<'_, '_> {
                         self.release_var(l, ty);
                     } else {
                         let (p, ty) = owned[k - 1 - vars.len()];
-                        self.release(super::rc::at(p), ty);
+                        self.release_failing(p, ty);
                     }
                     self.set_term(Terminator::Goto(next));
                 }

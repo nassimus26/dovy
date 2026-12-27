@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program that serves HTTP and fails ends with its failure: the server's
+// tasks, which it keeps in a list, are cancelled with it, and so is a
+// client that waits for an answer (chapter 11.3).
+
+import http.{Server, Router, Response, Client}
+
+fun serving(path: String) {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind().orFail("bind")
+    let port = server.port
+    let router = Router()
+        .get("/a") { _ -> Response.text("a") }
+        .get("/never") { _ ->
+            sleep(1h)
+            Response.text("b")
+        }
+    async { server.serve(router) }
+    async {
+        use c = Client()
+        while true {
+            let _ = c.send("GET", "http://127.0.0.1:$port$path")
+            sleep(5ms)
+        }
+    }
+    sleep(100ms)
+    fail("end of $path")
+}
+
+fun main() {
+    for path in ["/a", "/never"] {
+        match catchFailure({ serving(path) }) {
+            Ok(_) -> print("no failure")
+            Err(e) -> print(e.message)
+        }
+    }
+}

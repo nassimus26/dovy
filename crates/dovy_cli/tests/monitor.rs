@@ -7,6 +7,7 @@
 
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
+use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -41,7 +42,7 @@ fun build(kept: List<Item>): List<Item> {
     for i in 0..<2000 {
         items.add(Item("item number $i of the list", i))
     }
-    return if items.count > 100000 { [] } else { items }
+    return if items.count > 100000 { items.drop(items.count - 2000) } else { items }
 }
 
 fun compete(box: Box, n: Int) {
@@ -155,7 +156,10 @@ fn a_running_program_is_watched_and_profiled() {
     // What the flight recorder kept since the start.
     let flight = tmp.join("flight.dovyrec");
     let flight = flight.to_str().unwrap();
-    ok(&["profile", "dump", &pid, "-o", flight], &["live memory", "hot", "lock: Box."]);
+    ok(
+        &["profile", "dump", &pid, "-o", flight],
+        &["live memory", "hot", "lock: Box.", "allocated, from samples", "build"],
+    );
     ok(&["profile", "show", flight], &["samples", "hot"]);
     drop(watched);
 
@@ -177,7 +181,7 @@ fn the_flight_recorder_follows_the_manifest() {
     std::fs::create_dir_all(app.join("src")).unwrap();
     std::fs::write(
         app.join("src/main.dovy"),
-        "fun main() {\n    async { sleep(60s) }\n    let end = Instant.now() + 60s\n    var x = 1\n    \
+        "fun main() {\n    print(\"started\")\n    async { sleep(60s) }\n    let end = Instant.now() + 60s\n    var x = 1\n    \
          while Instant.now() < end {\n        for i in 0..<100000 {\n            x = (x * 31 + i) % 1000003\n        }\n    }\n    \
          print(x)\n}\n"
             .replace("fun main", "import time.Instant\n\nfun main"),
@@ -194,12 +198,17 @@ fn the_flight_recorder_follows_the_manifest() {
         let built = dovy().args(["build", "-o", "looked"]).current_dir(&app).output().unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         let mut c = Command::new(app.join("looked"));
-        c.env_remove("DOVY_FLIGHT_RECORDER").stdout(Stdio::null());
+        c.env_remove("DOVY_FLIGHT_RECORDER").stdout(Stdio::piped());
         if let Some(v) = env {
             c.env("DOVY_FLIGHT_RECORDER", v);
         }
-        let child = Running(c.spawn().unwrap());
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let mut child = Running(c.spawn().unwrap());
+        // The time counts from when it runs: macOS may hold back the first
+        // start of a new executable for seconds.
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "started\n");
+        std::thread::sleep(std::time::Duration::from_millis(1600));
         let to = app.join("looked.dovyrec");
         let _ = std::fs::remove_file(&to);
         let out = dovy()

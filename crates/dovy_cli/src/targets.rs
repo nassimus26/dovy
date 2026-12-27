@@ -30,6 +30,7 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("thumbv7em-none", "thumbv7em-none-eabi"),
     ("thumbv8m-none", "thumbv8m.main-none-eabi"),
     ("riscv32imac-none", "riscv32imac-unknown-none-elf"),
+    ("riscv32imc-none", "riscv32imc-unknown-none-elf"),
 ];
 
 /// The runtime library built for each target this `dovy` carries: the

@@ -26,6 +26,9 @@ const FFI_STACK: usize = 8 * 1024 * 1024;
 /// `thunk` must be the thunk of a C call and `data` its slots.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_ffi_call(thunk: extern "C" fn(*mut u8), data: *mut u8) {
+    if crate::record::on() {
+        crate::record::outside(b"a foreign call (recorded from stage 4, when declared to write no Dovy memory)");
+    }
     match fiber::ffi_enter(FFI_STACK) {
         // SAFETY: `top` is the top of a stack no one else uses now.
         Some(top) => unsafe { arch::call_on_stack(thunk, data, top) },

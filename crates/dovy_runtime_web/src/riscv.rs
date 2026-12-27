@@ -2,27 +2,31 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! What depends on the processor, for a 32-bit RISC-V in machine mode: the
-//! start of the program and its one trap handler, the machine timer, the
-//! change of task, and the platform's interrupt controller (PLIC). The
-//! timer and the controller are where SiFive's chips have them.
+//! start of the program and its one trap handler, and the change of task.
+//! The timer and the interrupt controller are the chip's: `sifive.rs` for a
+//! processor with atomic instructions, `esp32c3.rs` for one without.
 
 use core::arch::{asm, global_asm};
 
-/// The interrupt lines the controller has room for here.
-pub(super) const LINES: usize = 128;
+#[cfg_attr(target_feature = "a", path = "sifive.rs")]
+#[cfg_attr(not(target_feature = "a"), path = "esp32c3.rs")]
+mod chip;
+
+pub(super) use chip::{LINES, line_off, line_on, start_clock};
 
 // The program starts at the first address of the flash. The stack stands at
 // the start of the memory, below the data, so that one that overflows faults
 // instead of writing over the data.
 global_asm!(
-    ".attribute arch, \"rv32imac_zicsr\"",
+    chip::arch!(),
     ".section .vectors, \"ax\"",
     ".global dovy_board_reset",
     ".type dovy_board_reset, @function",
     "dovy_board_reset:",
-    "csrw mie, zero",
+    "csrci mstatus, 8",
     "la sp, __stack_top",
-    "la t0, dovy_board_trap_entry",
+    "la t0, {traps}",
+    "addi t0, t0, {vectored}",
     "csrw mtvec, t0",
     // The program is read and run, and never written: a stack that leaves
     // the memory for it faults too, where both are in one memory.
@@ -85,10 +89,16 @@ global_asm!(
     "ret",
     ".section .text.dovy_board_quiet, \"ax\"",
     ".type dovy_board_quiet, @function",
+    ".global dovy_board_quiet",
     "dovy_board_quiet:",
     "ret",
     ".weak dovy_board_panic",
     ".set dovy_board_panic, dovy_board_quiet",
+    // As do its `@Allocate` and its `@Deallocate`.
+    ".weak dovy_board_allocate",
+    ".set dovy_board_allocate, dovy_board_quiet",
+    ".weak dovy_board_deallocate",
+    ".set dovy_board_deallocate, dovy_board_quiet",
     // Every interrupt and every fault, on the stack of what it comes in the
     // middle of, unless that one is at its end.
     ".section .text.dovy_board_trap_entry, \"ax\"",
@@ -211,6 +221,8 @@ global_asm!(
     "addi sp, sp, 64",
     "ret",
     lines = const LINES,
+    traps = sym chip::traps,
+    vectored = const chip::VECTORED,
 );
 
 /// The words `dovy_board_switch` leaves on a stack, the address it goes on
@@ -230,8 +242,6 @@ unsafe extern "C" {
     static dovy_board_ask_at: u8;
 }
 
-const TIMER: u32 = 1 << 31 | 7;
-const DEVICE: u32 = 1 << 31 | 11;
 const BREAKPOINT: u32 = 3;
 
 /// What stopped the program at `at`: where it goes on. `kept` is where the
@@ -239,8 +249,7 @@ const BREAKPOINT: u32 = 3;
 #[unsafe(no_mangle)]
 unsafe extern "C" fn dovy_board_trap(cause: u32, at: usize, kept: *mut u32) -> usize {
     match cause {
-        TIMER => next_tick(),
-        DEVICE => device(),
+        cause if cause >> 31 != 0 && chip::interrupt(cause & 31) => {}
         // With no debugger attached, the breakpoint that asks for the
         // console comes here: it answers -1, and the program goes on.
         // SAFETY: the address of an instruction, and the kept `a0`.
@@ -298,122 +307,23 @@ pub fn may_wait() -> bool {
 
 // -------------------------------------------------------------------- clock
 
-const TIME: *const u32 = 0x0200_bff8 as *const u32;
-const TIME_NEXT: *mut u32 = 0x0200_4000 as *mut u32;
-
 /// The speed of the timer in hertz, which is not the processor's.
 fn speed() -> u32 {
     &raw const super::__dovy_clock as u32
 }
 
-/// The timer's count, in two halves the processor reads one by one.
-fn count() -> u64 {
-    // SAFETY: the timer's registers.
-    unsafe {
-        loop {
-            let high = TIME.add(1).read_volatile();
-            let low = TIME.read_volatile();
-            if TIME.add(1).read_volatile() == high {
-                return u64::from(high) << 32 | u64::from(low);
-            }
-        }
-    }
-}
-
-/// Ask for the timer's interrupt in a millisecond.
-fn next_tick() {
-    let at = count() + u64::from((speed() / 1000).max(1));
-    // SAFETY: as above; the first write puts the time out of reach while the
-    // two halves do not go together.
-    unsafe {
-        TIME_NEXT.write_volatile(u32::MAX);
-        TIME_NEXT.add(1).write_volatile((at >> 32) as u32);
-        TIME_NEXT.write_volatile(at as u32);
-    }
-}
-
 /// Nanoseconds since the start.
 pub fn now() -> u64 {
-    let (count, speed) = (count(), u64::from(speed()));
+    let (count, speed) = (chip::count(), u64::from(speed()));
     count / speed * 1_000_000_000 + count % speed * 1_000_000_000 / speed
 }
 
-/// The timer and the interrupt controller, from now on.
-pub(super) fn start_clock() {
-    next_tick();
-    // SAFETY: the controller's registers, before anything else runs: every
-    // line is off, and one that is on goes through.
-    unsafe {
-        for k in 0..LINES / 32 {
-            LINE_ON.add(k).write_volatile(0);
-        }
-        LEAST.write_volatile(0);
-        asm!("csrw mie, {}", "csrsi mstatus, 8", in(reg) 1u32 << 11 | 1 << 7, options(nostack));
+/// Run the program's function for the line `n`: whether it has one.
+fn serve(n: usize) -> bool {
+    let own = super::served(n);
+    if own {
+        // SAFETY: a constant table of that many functions.
+        unsafe { (&raw const super::dovy_board_lines).cast::<extern "C" fn()>().add(n).read_volatile()() };
     }
-}
-
-// --------------------------------------------------------------- interrupts
-
-const RANK: *mut u32 = 0x0c00_0000 as *mut u32;
-const LINE_ON: *mut u32 = 0x0c00_2000 as *mut u32;
-const LEAST: *mut u32 = 0x0c20_0000 as *mut u32;
-/// Read, the line that asks; written, the line that was answered.
-const TURN: *mut u32 = 0x0c20_0004 as *mut u32;
-
-/// The lines that asked and were not answered: the controller keeps each
-/// quiet until it is, which is when a fiber waits for it again.
-static mut OWED: [u32; LINES / 32] = [0; LINES / 32];
-
-pub(super) fn line_on(n: usize) {
-    if n == 0 || n >= LINES {
-        return;
-    }
-    // SAFETY: the registers of the interrupt controller, whose handler does
-    // not come in between.
-    critical(|| unsafe {
-        let on = LINE_ON.add(n / 32);
-        on.write_volatile(on.read_volatile() | 1 << (n % 32));
-        let owed = (&raw mut OWED).cast::<u32>().add(n / 32);
-        if owed.read_volatile() >> (n % 32) & 1 != 0 {
-            owed.write_volatile(owed.read_volatile() & !(1 << (n % 32)));
-            TURN.write_volatile(n as u32);
-        }
-        // Last: for QEMU, a line that already asked is seen at this write,
-        // not when it is put on.
-        RANK.add(n).write_volatile(1);
-    });
-}
-
-pub(super) fn line_off(n: usize) {
-    if n == 0 || n >= LINES {
-        return;
-    }
-    // SAFETY: as above.
-    critical(|| unsafe {
-        let on = LINE_ON.add(n / 32);
-        on.write_volatile(on.read_volatile() & !(1 << (n % 32)));
-    });
-}
-
-/// A device asks: run the program's function for its line, or note it for
-/// the fiber that waits.
-fn device() {
-    // SAFETY: the registers of the interrupt controller, and the table of
-    // the program's functions.
-    unsafe {
-        let n = TURN.read_volatile() as usize;
-        if n == 0 || n >= LINES {
-            return;
-        }
-        if super::served(n) {
-            let f = (&raw const super::dovy_board_lines).cast::<extern "C" fn()>().add(n).read_volatile();
-            f();
-            TURN.write_volatile(n as u32);
-        } else {
-            let owed = (&raw mut OWED).cast::<u32>().add(n / 32);
-            owed.write_volatile(owed.read_volatile() | 1 << (n % 32));
-            line_off(n);
-            super::asked(n);
-        }
-    }
+    own
 }

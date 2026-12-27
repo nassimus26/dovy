@@ -90,6 +90,8 @@ pub(crate) struct Fiber {
     owner_region: u64,
     region: u64,
     regions: u64,
+    /// A handler lets go of a value that may hold tasks.
+    failing: bool,
     pub task_failure: u64,
     task_failure_region: u64,
     /// Its error return trace (chapter 9.3), as in the runtime: the
@@ -538,6 +540,11 @@ impl Machine<'_> {
         if h == 0 {
             return Ok(());
         }
+        let me = &self.sched.fibers[self.sched.cur];
+        if me.failing {
+            let f = self.fiber_of(h)?;
+            self.cancel_fiber(f, CANCELLED);
+        }
         self.fiber_wait(h, false)?;
         let f = self.fiber_of(h)?;
         if let Some(t) = self.sched.fibers[f].thread.take() {
@@ -663,6 +670,12 @@ impl Machine<'_> {
             self.release(f)?;
         }
         Ok(())
+    }
+
+    /// As the runtime's `dovy_rt_tasks_failing`: whether the tasks let go
+    /// of are cancelled, from now on; what it was.
+    pub(crate) fn tasks_failing(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.sched.fibers[self.sched.cur].failing, on)
     }
 
     pub(crate) fn catch_enter(&mut self) -> u64 {

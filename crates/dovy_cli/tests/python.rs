@@ -611,7 +611,7 @@ fn buffers_are_lent_without_copies_and_read_back() {
         tmp.path(),
         "buffers.dovy",
         r#"import python
-import py "hashlib"
+import py "binascii"
 
 fun main() {
     var values: List<f64> = [1.5, 2.5, 4.0]
@@ -627,7 +627,7 @@ fun main() {
     print(python.view(ints).orFail("view").toDyn().tolist())
     let small: List<u8> = [1, 2, 255]
     print(python.view(small).orFail("view").toDyn().tolist())
-    print(hashlib.sha256(python.viewBytes("hello".bytes()).orFail("view").toDyn()).hexdigest())
+    print(binascii.crc32(python.viewBytes("hello".bytes()).orFail("view").toDyn()))
     let empty: List<f64> = []
     print(python.view(empty).orFail("view").toDyn().tolist())
     let names = ["a"]
@@ -638,15 +638,15 @@ fun main() {
     print(q.toInts())
     print(q.toBytes())
     print(a.toInts().ok() == null)
-    let digest = hashlib.sha256("abc".bytes()).digest() as Bytes
-    print(digest.count)
+    let three = binascii.unhexlify("616263") as Bytes
+    print(three.count)
 }
 "#,
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "d\ntrue\n[1.5, 2.5, 4.0]\n[1.5, 2.5, 4.0]\n[100, 2.5, 4]\n[1, -2, 3000000000]\n[1, 2, 255]\n2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n[]\ntrue\nOk([0.25, 0.5])\nOk([-3, 7])\nOk(Bytes(fdff0700))\ntrue\n32\n"
+        "d\ntrue\n[1.5, 2.5, 4.0]\n[1.5, 2.5, 4.0]\n[100, 2.5, 4]\n[1, -2, 3000000000]\n[1, 2, 255]\n907060870\n[]\ntrue\nOk([0.25, 0.5])\nOk([-3, 7])\nOk(Bytes(fdff0700))\ntrue\n3\n"
     );
 }
 

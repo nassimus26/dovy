@@ -66,6 +66,8 @@ sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}
 platform=$(ls -d "$sdk"/platforms/android-* | sort -V | tail -1)
 tools=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
 api=${platform##*android-}
+# A platform is named android-37.0 since API 37; the manifest takes 37.
+api=${api%%.*}
 ndk=${DOVY_ANDROID_NDK:-${ANDROID_NDK_HOME:-}}
 if [ -z "$ndk" ] && [ -d "$sdk/ndk" ]; then
     ndk=$(ls -d "$sdk"/ndk/* | sort -V | tail -1)

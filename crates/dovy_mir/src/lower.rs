@@ -117,6 +117,7 @@ pub fn lower_for(
         ffi_vars: HashMap::new(),
         retains: HashMap::new(),
         traces: HashMap::new(),
+        tasks_held: HashMap::new(),
         infos: HashMap::new(),
         cyclic: HashMap::new(),
         symbols: HashMap::new(),
@@ -230,10 +231,14 @@ pub fn lower_for(
     if !raw {
         crate::opt::components(&mut l.program);
         crate::opt::lambda_inline(&mut l.program);
+        crate::opt::entry_polls(&mut l.program);
         if crate::opt::chunks_polls() {
             for f in &mut l.program.functions {
                 crate::opt::inlined_polls(f);
-                crate::opt::chunk_polls(f);
+                // Two loops for one, which a small flash has no room for.
+                if dovy_hir::facts::os() != "none" {
+                    crate::opt::chunk_polls(f);
+                }
             }
         }
     }
@@ -385,6 +390,8 @@ struct Lower<'a> {
     /// The function retaining the elements of each list type.
     retains: HashMap<Ty, Option<FuncId>>,
     traces: HashMap<Ty, Option<FuncId>>,
+    /// Whether a value of the type may hold a task (`Lower::holds_task`).
+    tasks_held: HashMap<Ty, bool>,
     /// The type information of each type stored in a heap block.
     infos: HashMap<Ty, Option<crate::TypeInfoId>>,
     /// Whether each class can be part of a cycle.

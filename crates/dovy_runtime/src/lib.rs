@@ -36,6 +36,7 @@ mod net;
 mod pool;
 mod process;
 mod profile;
+mod record;
 mod sampler;
 mod search;
 mod stats;
@@ -61,6 +62,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     hash_init();
     ARGC.store(argc.max(0) as usize, Ordering::Relaxed);
     ARGV.store(argv as *mut *const c_char, Ordering::Relaxed);
+    record::init();
     fiber::init();
     io::init();
     sys::fault_init(stack_overflow);
@@ -97,6 +99,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         _ => run(entry as *mut u8),
     }
     check_leaks();
+    record::ended(EXIT_STATUS.load(Ordering::Relaxed) as i32, false);
     stats::report();
     EXIT_STATUS.load(Ordering::Relaxed) as c_int
 }
@@ -109,6 +112,11 @@ static EXIT_STATUS: AtomicU64 = AtomicU64::new(0);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_arg_count() -> i64 {
+    if record::on()
+        && let Some(n) = record::arg_count()
+    {
+        return n as i64;
+    }
     ARGC.load(Ordering::Relaxed) as i64
 }
 
@@ -116,6 +124,13 @@ pub extern "C" fn dovy_rt_arg_count() -> i64 {
 /// `out` is writable, and `index` is below [`dovy_rt_arg_count`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_arg_at(out: *mut Str, index: i64) {
+    if record::on()
+        && let Some(arg) = record::arg(index.max(0) as usize)
+    {
+        // SAFETY: `out` is writable.
+        unsafe { out.write(new_str(arg.len(), |dst| dst.copy_from_slice(arg))) };
+        return;
+    }
     let argv = ARGV.load(Ordering::Relaxed);
     let ok = !argv.is_null() && index >= 0 && (index as usize) < ARGC.load(Ordering::Relaxed);
     // SAFETY: argv holds argc C strings, by the C start-up code.
@@ -136,8 +151,18 @@ pub extern "C" fn dovy_rt_set_exit_status(code: i64) {
 pub unsafe extern "C" fn dovy_rt_print_error(s: *const Str) {
     // SAFETY: guaranteed by the caller.
     let text = unsafe { (*s).bytes() };
+    // In a recorded run, a line printed is an ordered operation.
+    let recorded = record::on();
+    let want = if recorded { record::turn(record::OUTPUT, 2) } else { 0 };
+    if recorded {
+        printing();
+        record::result(record::OUTPUT, 2, record::line(text), want);
+    }
     sys::write_stderr(text);
     sys::write_stderr(b"\n");
+    if recorded {
+        PRINTING.store(false, Ordering::Release);
+    }
 }
 
 // ---------------------------------------------------- error return traces
@@ -606,6 +631,10 @@ pub unsafe extern "C" fn dovy_rt_release_exact(
 /// `block` is a heap block nothing refers to, strongly or weakly.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_free_dead(block: *mut u8) {
+    if record::on() {
+        // The number it had in a recorded run goes with its memory.
+        record::forget(block);
+    }
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_sub(1, Ordering::Relaxed);
         if leaks::listing() {
@@ -623,6 +652,10 @@ pub unsafe extern "C" fn dovy_rt_free_dead(block: *mut u8) {
 /// As for `dovy_rt_free_dead`; `class` is the size class of `block`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_free_class(block: *mut u8, class: usize) {
+    if record::on() {
+        // The number it had in a recorded run goes with its memory.
+        record::forget(block);
+    }
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_sub(1, Ordering::Relaxed);
         if leaks::listing() {
@@ -783,6 +816,10 @@ unsafe fn weak_release(block: *mut u8) {
         (c - WEAK_ONE) & (STRONG | WEAK) == 0
     };
     if gone {
+        if record::on() {
+            // The number it had in a recorded run goes with its memory.
+            record::forget(block);
+        }
         if COUNT_LIVE.load(Ordering::Relaxed) {
             LIVE.fetch_sub(1, Ordering::Relaxed);
             if leaks::listing() {
@@ -807,6 +844,9 @@ pub unsafe extern "C" fn dovy_rt_weak_load(block: *mut u8) -> *mut u8 {
     }
     let mut c = load(h);
     if c & ATOMIC != 0 {
+        if record::on() {
+            record::outside(b"reading a weak reference to an object shared between fibers (not recorded yet)");
+        }
         loop {
             if c & STRONG == 0 {
                 return core::ptr::null_mut();
@@ -1217,7 +1257,14 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
     let len = text.len();
     // One write for the common case.
     let mut line = [0u8; 1024];
+    // In a recorded run, a line printed is an ordered operation: written
+    // in the recording while the output is this fiber's.
+    let recorded = record::on();
+    let want = if recorded { record::turn(record::OUTPUT, 1) } else { 0 };
     printing();
+    if recorded {
+        record::result(record::OUTPUT, 1, record::line(text), want);
+    }
     if len < line.len() {
         line[..len].copy_from_slice(text);
         line[len] = b'\n';
@@ -1237,7 +1284,7 @@ pub extern "C" fn dovy_rt_alloc_class(class: usize) -> *mut u8 {
     if p.is_null() {
         out_of_memory();
     }
-    if watch::heap_on() {
+    if watch::sees_allocations() {
         watch::allocated(p, pool::class_size(class));
     }
     if COUNT_LIVE.load(Ordering::Relaxed) {
@@ -1257,7 +1304,7 @@ pub extern "C" fn dovy_rt_alloc(size: usize, _align: usize) -> *mut u8 {
     if p.is_null() {
         out_of_memory();
     }
-    if watch::heap_on() {
+    if watch::sees_allocations() {
         watch::allocated(p, size);
     }
     if COUNT_LIVE.load(Ordering::Relaxed) {

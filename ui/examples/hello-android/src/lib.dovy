@@ -47,11 +47,19 @@ fun Hello() {
 // lifecycle counts.
 class Check(pub var step: Int = 0, pub var ok: Bool = true, pub var resumed: Int = 0, pub var lost: Int = 0) {}
 
+// Gives how far the frame is from the reference rasterizer's, or 255 when
+// too many pixels are past two levels. The card's shadow is up to eight
+// faint layers: the GPU blends them in one, the reference one by one,
+// rounding to a level each time, which adds up to three levels at seven
+// layers. Everything else is within two.
 fun measure(app: AppWindow): Int {
     let shot = app.screenshot()
     let cpu = app.window.drawn(app.scale)
     var most = 0
     var differ = 0
+    // The pixels past two levels: how many, and the box they are in.
+    var past = 0
+    var box = (shot.width, shot.height, 0, 0)
     let a = shot.rgba()
     let b = cpu.rgba()
     if a.count != b.count {
@@ -68,12 +76,26 @@ fun measure(app: AppWindow): Int {
         if worst > 0 {
             differ += 1
             most = max(most, worst)
+            if worst > 2 {
+                let (x, y) = (i / 4 % shot.width, i / 4 / shot.width)
+                if past < 4 {
+                    print("dovy-ui-test: at $x, $y: ${a[i]} ${a[i + 1]} ${a[i + 2]} against ${b[i]} ${b[i + 1]} ${b[i + 2]}")
+                }
+                past += 1
+                box = (min(box.0, x), min(box.1, y), max(box.2, x), max(box.3, y))
+            }
         }
         i += 4
     }
     let safe = app.insets.safeArea(app.scale)
     print("dovy-ui-test: renderer ${app.renderer}, ${app.presented} frames, ${app.beats} beats, ${shot.width}x${shot.height} px at scale ${app.scale}, safe area top ${safe.top} bottom ${safe.bottom}")
     print("dovy-ui-test: against the reference rasterizer: $differ pixels differ, by at most $most")
+    if past > 0 {
+        print("dovy-ui-test: $past pixels by more than 2, from ${box.0}, ${box.1} to ${box.2}, ${box.3}")
+    }
+    if past * 100 > shot.width * shot.height {
+        return 255
+    }
     return most
 }
 
@@ -91,7 +113,7 @@ fun step(app: AppWindow, c: Check) {
             if app.presented < 1 or app.beats < 10 {
                 return
             }
-            c.ok = measure(app) <= 2
+            c.ok = measure(app) <= 4
             let (x, y) = center(app, byText("Click")) ?? (f32(-1), f32(-1))
             app.tap(x, y)
             let reached = screen.find(byText("Clicked 1 times")).all().count == 1

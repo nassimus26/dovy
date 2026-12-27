@@ -6,7 +6,8 @@
 //! ([`crate::diag`]) looks at the running fibers' stacks twenty times a
 //! second, less and less often down to once a second while the program only
 //! waits, and at the counters once a second, waits of a millisecond or more
-//! are noted by the fibers that waited, and runs of the cycle collector as
+//! are noted by the fibers that waited, one allocation for each 512 KiB or
+//! more with what it stands for, and runs of the cycle collector as
 //! they end. What is oldest gives way to what is new. The record is read by
 //! `dovy profile dump`, and written to a file when a program that ran for a
 //! while ends with a failure or a crash.
@@ -17,7 +18,7 @@
 
 use crate::diag::{DEPTH, Text};
 use crate::{fiber, sys};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// Nanoseconds between two looks at the stacks, unless `rate` says another
 /// number of looks a second.
@@ -41,7 +42,9 @@ pub(crate) const CPU: usize = 0;
 pub(crate) const FIRST_WAIT: usize = 1;
 const CYCLES: usize = 6;
 const FIGURES: usize = 7;
-const KINDS: [&[u8]; 8] = [b"cpu", b"lock", b"channel", b"condition", b"task", b"foreign", b"cycles", b"figures"];
+const MEMORY: usize = 8;
+const KINDS: [&[u8]; 9] =
+    [b"cpu", b"lock", b"channel", b"condition", b"task", b"foreign", b"cycles", b"figures", b"memory"];
 
 static ON: AtomicBool = AtomicBool::new(false);
 /// Guards the ring; held for a few hundred instructions.
@@ -159,15 +162,66 @@ pub(crate) fn cycle_run(freed: u64, nanos: u64) {
     }
 }
 
+/// One allocation is noted for each this many bytes, at the most one at each
+/// look.
+const MEMORY_EVERY: u64 = 512 * 1024;
+/// The allocations until the one to note; 0 when none is waited for.
+static PICK: AtomicUsize = AtomicUsize::new(0);
+/// The bytes it stands for.
+static PICK_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the next allocations are watched for the one to note.
+#[inline]
+pub(crate) fn picking() -> bool {
+    PICK.load(Ordering::Relaxed) != 0
+}
+
+/// The running fiber allocated while [`picking`]: note its stack when this is
+/// the allocation waited for, and let compiled code use its pool again.
+#[cold]
+pub(crate) fn pick() {
+    let last = PICK.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    if last != Ok(1) {
+        return;
+    }
+    fiber::tell_mode();
+    if on() {
+        let mut stack = [0; DEPTH];
+        let n = fiber::own_frames(&mut stack, 0);
+        note(MEMORY, PICK_BYTES.load(Ordering::Relaxed), &stack[..n]);
+    }
+}
+
+/// Ask for the stack of an allocation when enough was allocated since the
+/// last one. Compiled code allocates without a call, so it is only told to
+/// come through the runtime until then; which allocation it is changes, so
+/// that a loop does not always show the same one.
+fn ask_for_allocation(c: &mut Clock) {
+    let bytes = crate::pool::totals().bytes();
+    let more = bytes.wrapping_sub(c.bytes);
+    if more < MEMORY_EVERY || picking() {
+        return;
+    }
+    c.bytes = bytes;
+    PICK_BYTES.store(more, Ordering::Relaxed);
+    c.turn = c.turn.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(0x1234_5678_9abc_def1);
+    PICK.store(1 + (c.turn >> 58) as usize, Ordering::Relaxed);
+    fiber::tell_mode();
+}
+
 /// When the diagnostics thread last looked, and is to look again.
 struct Clock {
     next: u64,
+    /// The bytes allocated when an allocation was last asked for.
+    bytes: u64,
+    /// Which allocation is asked for next, at random.
+    turn: u64,
     figures: u64,
     /// The looks in a row that found every carrier idle.
     idle: u32,
 }
 
-static mut CLOCK: Clock = Clock { next: 0, figures: 0, idle: 0 };
+static mut CLOCK: Clock = Clock { next: 0, bytes: 0, turn: 0, figures: 0, idle: 0 };
 
 /// When the diagnostics thread is to call [`tick`] next.
 pub(crate) fn due() -> Option<u64> {
@@ -193,6 +247,7 @@ pub(crate) fn tick(now: u64, stacks: bool) {
         // Not a carrier in C: a library may not expect the signal.
         busy = fiber::interrupt_carriers(false);
     }
+    ask_for_allocation(c);
     c.idle = if busy > 0 { 0 } else { c.idle.saturating_add(1) };
     // A program that waits is soon left alone: each look that finds it
     // idle, after the first two, doubles the time to the next, up to a
@@ -209,15 +264,12 @@ pub(crate) fn tick(now: u64, stacks: bool) {
     }
 }
 
-/// `flight NANOS DROPPED`, how long the program ran and how many waits were
-/// only counted, then a line for each event, oldest first: its kind, how
-/// many nanoseconds ago it ended, its value, and its frames after tabs, or
-/// its figures after spaces.
+/// `flight NANOS DROPPED EVERY`, how long the program ran, how many waits
+/// were only counted and the nanoseconds between two looks, then a line for
+/// each event, oldest first: its kind, how many nanoseconds ago it ended,
+/// its value, and its frames after tabs, or its figures after spaces.
 pub(crate) fn read(out: &mut Text) {
-    if on() {
-        fiber::short_lock(&BUSY);
-        write(out);
-        BUSY.store(false, Ordering::Release);
+    if since(0, out) {
         // The waits for a lock that go on, as if they ended now. Not in a
         // file written at a crash: finding them allocates.
         crate::watch::unfinished(0, WAIT, &mut |stack, nanos| {
@@ -232,14 +284,54 @@ pub(crate) fn read(out: &mut Text) {
     }
 }
 
-fn write(out: &mut Text) {
+/// The record of what ended more than `after` nanoseconds after the start,
+/// as [`read`] writes it; false when the recorder is off. The events are
+/// copied under the lock and named after it, so that a program that exports
+/// its profile all the time does not hold up the fibers that note.
+pub(crate) fn since(after: u64, out: &mut Text) -> bool {
+    if !on() {
+        return false;
+    }
+    let after = STARTED.load(Ordering::Relaxed).saturating_add(after);
+    fiber::short_lock(&BUSY);
     let now = sys::now();
-    // SAFETY: `BUSY` is held, or the program crashed.
+    // SAFETY: `BUSY` is held.
     let ring = unsafe { &*(&raw const RING) };
+    let mut first = ring.first;
+    while first < ring.end && ring.word(first + 1) <= after {
+        first += (ring.word(first) >> 8) as usize;
+    }
+    let len = ring.end - first;
+    let room = len.next_power_of_two();
+    let words: *mut u64 = if len == 0 { core::ptr::null_mut() } else { sys::alloc(room * 8).cast() };
+    let mut copy = Ring { words, room, first, end: first, dropped: ring.dropped };
+    if !words.is_null() {
+        for at in first..ring.end {
+            copy.set(at, ring.word(at));
+        }
+        copy.end = ring.end;
+    }
+    BUSY.store(false, Ordering::Release);
+    write_ring(&copy, now, out);
+    if !words.is_null() {
+        // SAFETY: from `sys::alloc`, and no longer used.
+        unsafe { sys::dealloc(words.cast()) };
+    }
+    true
+}
+
+fn write(out: &mut Text) {
+    // SAFETY: the program crashed or fails: nothing else is written.
+    write_ring(unsafe { &*(&raw const RING) }, sys::now(), out);
+}
+
+fn write_ring(ring: &Ring, now: u64, out: &mut Text) {
     out.push(b"flight ");
     out.int(now - STARTED.load(Ordering::Relaxed));
     out.push(b" ");
     out.int(ring.dropped);
+    out.push(b" ");
+    out.int(EVERY.load(Ordering::Relaxed));
     out.push(b"\n");
     let mut at = ring.first;
     while at < ring.end {

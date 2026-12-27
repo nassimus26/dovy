@@ -175,6 +175,12 @@ fn is_c(symbol: &str) -> bool {
         && !name.starts_with("_D")
 }
 
+/// The word that says how a load or a store is made, and the rest.
+fn how(rest: &str) -> (&str, &str) {
+    let end = ["atomic ", "volatile "].iter().find(|w| rest.starts_with(**w)).map_or(0, |w| w.len());
+    rest.split_at(end)
+}
+
 impl Pass {
     fn line(&mut self, text: &str) {
         self.out.push_str("  ");
@@ -330,10 +336,7 @@ impl Pass {
                 self.known.insert(d.into());
             }
             "load" => {
-                let (atomic, rest) = match rest.strip_prefix("atomic ") {
-                    Some(r) => ("atomic ", r),
-                    None => ("", rest),
-                };
+                let (atomic, rest) = how(rest);
                 let (t, rest) = take_type(rest);
                 let rest = rest.trim_start_matches(", ").strip_prefix("ptr ").expect("an address");
                 let (at, more) = operand(rest);
@@ -341,10 +344,7 @@ impl Pass {
                 self.line(&format!("{d} = load {atomic}{}, ptr {at}{more}{tail}", wide(t)));
             }
             "store" => {
-                let (atomic, rest) = match rest.strip_prefix("atomic ") {
-                    Some(r) => ("atomic ", r),
-                    None => ("", rest),
-                };
+                let (atomic, rest) = how(rest);
                 let (t, rest) = take_type(rest);
                 let n = value_end(rest);
                 let v = if t == "ptr" { word(&rest[..n]) } else { rest[..n].to_string() };

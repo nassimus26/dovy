@@ -34,7 +34,7 @@ internal unsafe fun close(fd: c.Int): c.Int
 @Foreign
 internal unsafe fun setenv(name: c.Str, value: c.Str, overwrite: c.Int): c.Int
 
-@Foreign("exit")
+@Foreign("_exit")
 internal unsafe fun cexit(code: c.Int)
 
 @Foreign
@@ -42,7 +42,9 @@ internal unsafe fun usleep(micros: c.UInt): c.Int
 
 /// Ends the application with `code` (tests). Standard output and error are
 /// closed first and the Java side given a moment to copy what is left in
-/// the pipe into the log, so the last lines printed are not lost.
+/// the pipe into the log, so the last lines printed are not lost. It ends
+/// without the C library's exit handlers, which destroy what the system's
+/// drawing threads still use.
 pub fun exitNow(code: Int) {
     unsafe {
         let _ = close(1)

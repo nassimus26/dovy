@@ -19,7 +19,7 @@ This guide covers the targets, building for another platform, what the language 
 | iOS, Android | Mobile, with Dovy-UI | 🎯 Planned |
 | `thumbv6m-none`, `thumbv7m-none`, `thumbv7em-none`, `thumbv8m-none` | Cortex-M0, M3, M4 and M33 microcontrollers, with no operating system | 🔄 Runs in QEMU, from a `dovy` built with its runtime |
 | `riscv32imac-none` | RISC-V microcontrollers such as SiFive's FE310 | 🔄 Runs in QEMU, from a `dovy` built with its runtime |
-| Other embedded targets | The ESP32-C3 and C6 | 🎯 Planned |
+| `riscv32imc-none` | The ESP32-C3, with no operating system | 🔄 Runs in its maker's version of QEMU, from a `dovy` built with its runtime |
 
 ## Building for another platform
 
@@ -45,7 +45,7 @@ A `dovy` built from source carries the runtime of the machine it was built on; b
 
 ## A program for a microcontroller
 
-`dovy build --target thumbv7em-none --chip stm32f405` writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. Each processor has its target: `thumbv6m-none` for a Cortex-M0 (`stm32g071`), `thumbv7m-none` for an M3 (`stm32f103`), `thumbv7em-none` for an M4, `thumbv8m-none` for an M33 (`stm32u575`), and `riscv32imac-none` for a RISC-V (`fe310`). A wrong pair is an error that names the right target. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.
+`dovy build --target thumbv7em-none --chip stm32f405` writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. Each processor has its target: `thumbv6m-none` for a Cortex-M0 (`stm32g071`), `thumbv7m-none` for an M3 (`stm32f103`), `thumbv7em-none` for an M4, `thumbv8m-none` for an M33 (`stm32u575`), `riscv32imac-none` for a RISC-V (`fe310`), and `riscv32imc-none` for the ESP32-C3 (`esp32c3`). A wrong pair is an error that names the right target. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.
 
 The `board` package reaches the hardware. `Volatile<u32>(address)` is a register: each `read` and `write` reaches the device once, in order, and is `unsafe`, since only the chip's manual says what an address does. `Interrupt(line).wait()` parks a task until the device asks, while the others go on:
 
@@ -107,7 +107,10 @@ chip = "stm32f405"
 stack = "8 KB"        # of `main`
 task-stack = "4 KB"   # of each task, a multiple of 2 KB
 heap = "32 KB"        # what the program may allocate, all the memory left otherwise
+pools = { 32 = 64 }   # 64 blocks of 32 bytes for small objects, before the heap
 ```
+
+A block of a pool is found and given back in the same few steps each time, and small objects no longer break up the heap. A program can also give its own memory, with one function marked `@Allocate` and one marked `@Deallocate`; `board.spare()` is the memory its `heap` leaves to it.
 
 `dovy run --target thumbv7em-none` starts the program, and `dovy test --target thumbv7em-none` runs the project's tests on the chip. A real chip needs a debug probe and `probe-rs`, or the program you name as `runner` in the same table. With the chip `mps2-an386`, a board QEMU emulates, you need no hardware.
 

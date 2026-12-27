@@ -3893,6 +3893,19 @@ that compares their dumps.
    - `[profile] flight-recorder` (27 Dec) is packed by both manifests
     (`Manifest.recorder`), carried in the last header word of every trace
     table and read by `trace::recorder()`; it is in dovyc's cache keys.
+   - 27 Dec: the recorder samples allocations (`flight::pick`: carriers
+     leave the inline pool until one of the next 64 is noted) and a program
+     reads its own record (`__fs` op 82, `flight::since(after)`), which
+     `otel.install(..., profiles = true)` sends (`std/otel/profiles.dovy`,
+     `run/otel_profiles`); never tried against a real collector.
+   - A failing block cancels the tasks its collections hold: handlers put
+     `dovy_rt_tasks_failing(-1)` and back around the release of a value
+     whose type can hold a task (`Lower::holds_task`; dovyc `holdsTask`);
+     `dovy_rt_fiber_join` then cancels first (`run/failing_holder_cancels`,
+     `run/http_failing_owner`).
+   - PAUSED 27 Dec by the owner's decision (language work first). Next when
+     it resumes: remote access to the diagnostics (item 5: endpoint with
+     mTLS or a token, `--remote`), then what the rows leave open.
   - Left: what the item rows of 7.3 say. Seen on the way: a fiber that
      takes a `shared` lock again at once starves the one that waits (no
      hand-over after a time).
@@ -4334,7 +4347,14 @@ that compares their dumps.
    DOVY_UI_TEST=1 check to "passed"); `gradle test` in
    editors/gradle-android (TestKit, offline, Gradle 8.14 in /opt);
    `cargo test -p dovy_cli --test android` (NDK builds skip with a reason).
-   LEFT: a link with a real NDK and a run on an emulator or phone. The
+   RUN ON THE EMULATOR (27 Dec, on the Mac: NDK 28.2, AVD Small_Tablet,
+   arm64, Android 15): `apk.sh -a arm64-v8a`, then `emulator-check.sh`,
+   passes on the CPU and on Vulkan, also with DOVY_UI_INSTRUMENT=1. Start
+   it with `-gpu swiftshader -no-window -read-only -no-snapshot` to leave
+   the GPU and the image alone. On arm64 `malloc`'s addresses carry a tag
+   in the top byte: `address` is negative, so convert with `u64.wrapping`,
+   and the runtime's pool takes chunks from `mmap` (`alloc_aligned`).
+   LEFT: a run on a phone, and x64 on an emulator. In the cloud the
    NDK and SDK come from dl.google.com, which the Default cloud
    environment's proxy refuses (maven.google.com, Maven Central work);
    moving to the "dovy" environment and adding dl.google.com was asked and
@@ -4945,8 +4965,10 @@ Tests: `run/config_values.dovy`, `run/inject_config.dovy` (with
 `.args`), `errors/inject_config*.dovy`, the `tests/settings` fixtures of
 `selfhost_test`, `db-drivers/postgres/checks/postgres_datasource.dovy`.
 
-Left: `Path` and `Regex` settings (no `Path` type; a `Regex` has no text
-form), `datasource.migrate` acted on by the `migrate` package, and
+27 December: `fs.Path` (`std/fs/path.dovy`, `run/fs_path.dovy`) and `Regex`
+are settings, and the PostgreSQL and MySQL drivers apply the pending
+migrations when `datasource.migrate` asks for it (`applied` in their
+`lib.dovy`, tested in `db/server/src/pgwire_test.dovy`). Left:
 `whenConfig` components in a `List<any T>` or of a scope other than
 `Shared`. Known and not from this lane: in a development build the Rust
 compiler prints "the MIR verifier stopped after N states" for
@@ -4954,8 +4976,11 @@ compiler prints "the MIR verifier stopped after N states" for
 `dovyc` does not, so `selfhost_test` on the settings fixtures passes only
 with `DOVY_VERIFY_MIR=0`, as CI runs it.
 
-The same lane holds next: "Scripts in a running program" (chapter 31),
-then "Dovy as a Java library" (15.5).
+Native Dovy libraries first (15.10), row at 62%: a facade is a file of
+`std/*/compat/`, listed in both `stdlib` tables and in `native.rs` and
+`native.dovy`. `yaml` and `json` stay in Python on purpose
+(spec/decisions.md). Left: the drivers' facades, which need `[provides]` in
+their manifests, `tensor` and `ml`, Dovy-DB, and the registry's checks.
 
 ### GPU lane (22 Dec): tensors and training on a device
 
@@ -5505,6 +5530,9 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   A loop over a program that connects uses up the Mac's 16,384 ports (30 s
   each): `connect` then fails, and a program that waits for a client hangs.
 - The runtime was read to its end. Not built on a Windows machine: CI does.
+- A connection is never closed on bytes unread: it is reset, and Windows drops
+  what the other side had not read yet. The HTTP server reads on for 2 seconds
+  at most (`Connection.drain`); a test's own server must read the request too.
   `fs.rs` and `process.rs` were read, Windows included: a new way to start a program
   there goes through `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
   Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`
@@ -5515,7 +5543,11 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
   the unchecked loads of `std/tensor` and `std/ml`.
 
-Embedded (23.8), row at 88%: `crates/dovy_cli/src/board.rs` (chips and the
+Embedded (23.8), row at 91%. Where a program's blocks come from:
+`crates/dovy_runtime_web/src/blocks.rs` (`@Allocate` and `@Deallocate`, or
+`pools` of dovy.toml). `dovy_cli`'s `board.rs` links it in with `--wrap` only
+for a program that has either; the runtime allocates objects through
+`blocks::`, and stacks and its own records through `heap::`. Files: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
 console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
 `rustup target add thumbv7em-none-eabi` (and `thumbv6m-none-eabi`,
@@ -5527,10 +5559,16 @@ without them they are skipped, unless `DOVY_BOARD_REQUIRED` is set. Neither
 ci.yml nor release.yml carries the target: run the tests with a probe on
 linux-x64 after a change there. Fibers switch in `dovy_board_switch`, called
 by `others`, the scheduler. `std/board` has registers and interrupt lines
-(`dovy_board_line`, the one handler). A blinking light takes 13 KB (the test
-`a_small_program_stays_small`); the target is 4 KB. What is left in it:
-`rc::release`, `memmove`, `memcpy`, 64-bit division, the scheduler. The
-profile, the chip and the stacks come from `dovy.toml` (`board::of`, `Board` in
+(`dovy_board_line`, the one handler). `tests/board/serial.dovy`, with tasks, the clock and a
+serial log, takes 15.8 KB, under the 16 KB of the target, and a blinking light
+8.6 KB (the test `a_small_program_stays_small` holds both, with 182 bytes to
+spare for the first). What a release does for size, all in the Rust compiler:
+`small` in the LLVM backend (`minsize`, counting by calls, `dovy.trap`,
+registers as plain loads and stores), `opt::entry_polls`, no lambda inlined by
+force, `dovy_runtime_web`'s `memory.rs` (functions with C's names call `copy`
+and `fill`, never each other: LLVM would make them call themselves), and the
+interrupt table in sixteens, as many as the chip's `lines`. `nm --size-sort`
+of the program shows what is left. The profile, the chip and the stacks come from `dovy.toml` (`board::of`, `Board` in
 the manifest), and so does the heap's size. What only a system has is refused
 in `chip_lacks` (`main.rs`), from `reach::of_a_system`. An
 `@Interrupt(n)` function is exported as `dovy_board_irq_n`, which replaces the
@@ -5538,12 +5576,21 @@ weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
 `compiler/src/driver/svd.dovy`, which write the same text (`tests/svd.rs`, and
 `dovyc_binds_a_chip_as_dovy_does`). `runtime = "freestanding"`
 (`facts::bare_main`, `dovy_board_bare`, the `__wrap_` functions of
-`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 2.2 KB,
-1 KB of it the vector table. `cortex.rs` and `riscv.rs` hold what depends on
+`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 1.3 KB. `cortex.rs` and `riscv.rs` hold what depends on
 the processor, and `cfg(cortex)` of `dovy_runtime_web/build.rs` tells the
 Cortex-M apart. `dovy run` and `dovy test`
 start a chip's program with `board::runner`; `probe-rs` was never tried. Next:
-the ESP32-C3, a real board.
+a real board.
+
+The ESP32-C3 is `riscv32imc-none`: `esp32c3.rs` has its system timer and its
+interrupt matrix, `sifive.rs` those of the other RISC-V, and `riscv.rs` what
+they share; `target_feature = "a"` chooses. Its flash is laid out apart in
+`script` of `crates/dovy_cli/src/board.rs`: the two words that make the ROM
+start it, the code at `0x4200_0000`, the constants read at `0x3c00_0000`, and
+the addresses of the flash itself from 0. `a_program_runs_on_an_esp32c3` builds
+it, and runs it when `DOVY_ESP_QEMU` names Espressif's `qemu-system-riscv32`
+(github.com/espressif/qemu, releases), with
+`DOVY_RUNTIME_TARGETS=riscv32imc-unknown-none-elf` among the others.
 
 ### Replacement carriers (27 Dec), spec 11.11, 15.8
 
