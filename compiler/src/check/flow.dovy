@@ -165,7 +165,9 @@ extend BodyCk {
         }
         let flow = FactFlow(self)
         for a in asks {
-            flow.asks[a.target] = a
+            var here = flow.asks[a.target] ?? []
+            here.add(a)
+            flow.asks[a.target] = here
         }
         flow.changedByLambdas(body.root)
         for p in body.params {
@@ -175,9 +177,10 @@ extend BodyCk {
         // Code kept beside the body, which was not read, is checked as it
         // runs.
         for a in asks {
-            if flow.asks[a.target] != null {
-                flow.asks.remove(a.target)
-                checkHere(a)
+            let left = flow.asks[a.target] ?? continue
+            flow.asks.remove(a.target)
+            for b in left {
+                checkHere(b)
             }
         }
         asks = []
@@ -192,7 +195,9 @@ class FactFlow(ck: BodyCk) {
     var stamp = 0
     // The values of the compiler's own temporaries.
     var temps: Map<Int, StampedSum> = [:]
-    pub var asks: Map<Int, Ask> = [:]
+    // What each value must still meet: `n as Low` given to a parameter of
+    // another type is asked twice.
+    pub var asks: Map<Int, List<Ask>> = [:]
     // The variables a lambda changes: never a place (32.5).
     var captured: List<Int> = []
     // The first local of the innermost lambda: a variable declared before
@@ -568,6 +573,14 @@ class FactFlow(ck: BodyCk) {
             }
             return test(x.a)
         }
+        if x.kind == E_MATCHES {
+            let v = valueOf(x.a)
+            let says = pattern(x.b, v)
+            let form = says.form
+            let other = if form != null and says.whole then contraryOf(form) else null
+            let here = leave()
+            return Tested(here.knowing(form), here.knowing(other), form, other)
+        }
         let holds = comparison(e)
         let fails = if holds == null then null else contraryOf(holds)
         let here = leave()
@@ -654,10 +667,20 @@ class FactFlow(ck: BodyCk) {
     // Evaluates `e`: the integer it gives, or the count of the list, as a
     // sum of places, where it is one.
     pub fun valueOf(e: Int): Linear? {
-        let v = computed(e)
-        let ask = asks[e]
-        if ask != null {
-            settle(ask, v)
+        var v = computed(e)
+        let here = asks[e]
+        if here != null {
+            // While a loop is read for its candidates nothing is settled.
+            if trying == 0 {
+                asks.remove(e)
+            }
+            for ask in here {
+                v = settle(ask, v)
+                // It cannot meet this one: that is said once.
+                if v == null {
+                    break
+                }
+            }
         }
         if body.exprs[e].ty == NEVER {
             st.live = false
@@ -1200,8 +1223,10 @@ class FactFlow(ck: BodyCk) {
     // The condition `c` said of `what`.
     fun asked(c: Int, what: Linear): Form? = saidOf(ck.program.conds[c].form, what)
 
-    // The value of `ask` was just computed; `v` is its number or count.
-    fun settle(ask: Ask, v: Linear?) {
+    // The value of `ask` was just computed; `v` is its number or count,
+    // where it is known. Gives the sum it is known by from here on, or null
+    // when it cannot meet the condition.
+    fun settle(ask: Ask, v: Linear?): Linear? {
         let count = ck.program.conds[ask.cond].count
         let t = if count then UNIT else body.exprs[ask.target].ty
         let what = v ?? ownPlace(ask, count, t)
@@ -1209,7 +1234,6 @@ class FactFlow(ck: BodyCk) {
         let proved = goal != null and st.facts.prove(goal).proved
         let never = goal != null and not proved and st.facts.prove(contraryOf(goal)).proved
         if trying == 0 {
-            asks.remove(ask.target)
             if never {
                 ck.neverMeets(ask.target, ask.cond, knownOf(t, what, ask.cond))
             } else if not proved {
@@ -1220,6 +1244,7 @@ class FactFlow(ck: BodyCk) {
         if not proved and not never {
             learn(goal)
         }
+        return if never then null else what
     }
 
     // A value that is no sum of places is one of its own, with what a

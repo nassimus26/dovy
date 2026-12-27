@@ -49,6 +49,63 @@ extend BodyCk {
         }
     }
 
+    // `target is Port`: whether it meets the condition.
+    internal fun meetsTest(target: Int, c: Int, start: Int, end: Int): Int {
+        let tmp = temp(ty(target))
+        let test = keptTest(tmp, target, c, start, end)
+        let whole = alloc(E_BLOCK, BOOL, start, end)
+        whole.stmts = [Stmt(S_LET, tmp, target, -1)]
+        whole.a = test
+        return body.exprs.count - 1
+    }
+
+    // `target as? Port`: the value where it meets the condition, or null.
+    internal fun metOrNull(target: Int, c: Int, start: Int, end: Int): Int {
+        let t = ty(target)
+        let tmp = temp(t)
+        let test = keptTest(tmp, target, c, start, end)
+        let given = types.nullable(t)
+        let read = alloc(E_LOCAL, t, start, end)
+        read.a = tmp
+        let lifted = alloc(E_LIFT, given, start, end)
+        lifted.a = body.exprs.count - 2
+        let none = alloc(E_LIT, given, start, end)
+        none.lit = NULL_LIT
+        let choice = alloc(E_IF, given, start, end)
+        choice.a = test
+        choice.b = body.exprs.count - 3
+        choice.c = body.exprs.count - 2
+        let whole = alloc(E_BLOCK, given, start, end)
+        whole.stmts = [Stmt(S_LET, tmp, target, -1)]
+        whole.a = body.exprs.count - 2
+        return body.exprs.count - 1
+    }
+
+    // The test that `tmp`, which holds `target`, meets the condition.
+    fun keptTest(tmp: Int, target: Int, c: Int, start: Int, end: Int): Int {
+        let cond = program.conds[c]
+        return testOf(tmp, ty(target), cond.set, cond.count, start, end)
+    }
+
+    // Whether a value of the type `from` can be tested for the condition
+    // `c` of a type `to`: it has the base type itself. Reports why not.
+    internal fun conditionFits(from: Type, to: Type, c: Int, start: Int, end: Int): Bool {
+        if from.kind == TypeKind.Error or to.kind == TypeKind.Error {
+            return false
+        }
+        if from != to {
+            let fs = show(from)
+            let ts = show(to)
+            error(
+                start,
+                "`${program.conds[c].name}` is a condition on `$ts`, and this is ${article(fs)} `$fs`",
+                end,
+                "test a value of the type `$ts`",
+            )
+        }
+        return from == to
+    }
+
     // `target` cannot meet the condition: `why` says what is known.
     internal fun neverMeets(target: Int, c: Int, why: String) {
         let cond = program.conds[c]
