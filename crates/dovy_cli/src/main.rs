@@ -744,8 +744,14 @@ fn start() -> ExitCode {
     dovy_hir::inject::set_profile(cli.profile.clone());
     // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
     // (24.3).
-    if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..) | Command::Explain { .. } | Command::Audit { .. })
-    {
+    if matches!(
+        cli.command,
+        Command::Run { .. }
+            | Command::Replay { .. }
+            | Command::Test(..)
+            | Command::Explain { .. }
+            | Command::Audit { .. }
+    ) {
         dovy_hir::inject::set_command_profile(Some("dev".into()));
     }
     if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..)) {

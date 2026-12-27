@@ -358,6 +358,7 @@ extend BodyCk {
             }
         }
         body.tested = flow.tests.found
+        flow.keepAnswers()
     }
 
     // The changes in place of the variables and fields whose types have a
