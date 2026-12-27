@@ -1435,7 +1435,7 @@ fun functionNames(program: Program): List<(String, String)> {
 
 // What `dovyc check` is asked to say of the functions of a name:
 // `--effects NAME`, `--costs NAME` with `--deep` and `--counts`, and `--facts [NAME]`.
-internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false, internal counts: Bool = false, internal factsOf: String? = null)
+internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false, internal counts: Bool = false, internal factsOf: String? = null, internal json: Bool = false)
 
 // Check `unit` without lowering it, printing what checking found, as
 // `dovy test` checks the program without its tests first.
@@ -1499,7 +1499,8 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
         for f in unit.files {
             names.add(shownOf(f))
         }
-        let _ = fs.stdout().write(factsText(checked.checker?.factsListed ?? [], names, texts, factsOf))
+        let found = checked.checker?.factsListed ?? []
+        let _ = fs.stdout().write(if asked.json then factsJson(found, names, texts) else factsText(found, names, texts, factsOf))
     }
     if types {
         var texts: List<(String, String)> = []
@@ -1690,6 +1691,11 @@ internal fun checkCommand(args: List<String>): Int {
             i += 1
             continue
         }
+        if a == "--json" {
+            asked.json = true
+            i += 1
+            continue
+        }
         if a == "--deep" {
             asked.deep = true
             i += 1
@@ -1726,7 +1732,7 @@ internal fun checkCommand(args: List<String>): Int {
                 name = "*"
             }
             if name == "" {
-                printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep] [--counts]] [--facts [NAME]]")
+                printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep] [--counts]] [--facts [NAME] [--json]]")
                 return 2
             }
             if costs {
@@ -1793,8 +1799,8 @@ internal fun checkCommand(args: List<String>): Int {
         let all = members
         if all.count == 1 {
             request.path = all[0]
-        } else if watching {
-            printError("error: `dovy check --watch` follows one program; choose a member of the workspace with `-p`")
+        } else if watching or asked.json {
+            printError("error: `dovy check ${if watching then "--watch" else "--json"}` follows one program; choose a member of the workspace with `-p`")
             return 1
         } else {
             settleWorkspace(all, fetching(request.offline, request.target))

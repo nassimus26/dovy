@@ -54,10 +54,10 @@ error: `parent` is `@NoCount`, but may count a reference: it reads a `weak` refe
    |     ^^^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
-error: `part` is `@NoCount`, but must count a reference: it keeps `n`, which something else still holds (no_count.dovy:75)
+error: `part` is `@NoCount`, but must count a reference: it gives `b.node`, which something else still holds (no_count.dovy:75)
   --> no_count.dovy:73:5
    |
-73 | fun part(v: Int): Node? {
+73 | fun part(v: Int): Node {
    |     ^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`

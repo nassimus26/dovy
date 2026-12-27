@@ -321,7 +321,7 @@ fun heldBy(of: Surface, path: String, signature: String, depth: Int): NumSet? {
     if base == "f64" or base == "f32" {
         return allRanks()
     }
-    if base == "u64" or base == "String" or base.startsWith("List <") {
+    if base == "u64" or base == "String" or base.startsWith("List <") or base.startsWith("Map <") or base.startsWith("Set <") {
         return between(0, most)
     }
     for bits in [8, 16, 32] {

@@ -25,7 +25,7 @@ use crate::{AdtId, BinOp, FloatTy, FuncId, Hir, Param, Ty};
 /// check adds two halves of 32 bits in an `Int` each.
 const COEFF_END: i128 = 1 << 30;
 
-const HELP: &str = "for now a clause compares sums of the function's integers, of the counts of its lists and of the \
+const HELP: &str = "for now a clause compares sums of the function's integers, of the counts of its collections and of the \
                     `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)";
 
 /// What a comparison of a float that is not a bound is told (32.1).
@@ -74,12 +74,15 @@ pub(crate) struct Clause {
     pub form: Form,
 }
 
+/// The types of the prelude whose count a condition can name.
+pub(crate) const COUNTED: [&str; 3] = ["List", "Map", "Set"];
+
 /// Why a clause is refused, and where: the message, then its help.
 type Refused = (TextRange, String, String);
 
 struct Reader<'a> {
     hir: &'a Hir,
-    list: Option<AdtId>,
+    counted: &'a [Option<AdtId>],
     params: &'a [Param],
     /// The type of the result, in an `ensures`.
     result: Option<Ty>,
@@ -92,16 +95,16 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(hir: &'a Hir, list: Option<AdtId>, params: &'a [Param], result: Option<Ty>, ensures: bool) -> Self {
-        Reader { hir, list, params, result, ensures, old: false, entry: false, named: Vec::new() }
+    fn new(hir: &'a Hir, counted: &'a [Option<AdtId>], params: &'a [Param], result: Option<Ty>, ensures: bool) -> Self {
+        Reader { hir, counted, params, result, ensures, old: false, entry: false, named: Vec::new() }
     }
 }
 
 /// The clause `node` of a function with these parameters. `ret` is its
-/// result type, when it is written, and `list` the type of lists.
+/// result type, when it is written, and `counted` the types of [`COUNTED`].
 pub(crate) fn read(
     hir: &Hir,
-    list: Option<AdtId>,
+    counted: &[Option<AdtId>],
     node: &SyntaxNode,
     params: &[Param],
     ret: Option<Ty>,
@@ -121,7 +124,7 @@ pub(crate) fn read(
         (true, ret) => ret,
         (false, _) => None,
     };
-    let mut r = Reader::new(hir, list, params, result, ensures);
+    let mut r = Reader::new(hir, counted, params, result, ensures);
     let said = r.condition(&cond)?;
     // A float counts for two.
     let floats = r.named.iter().filter(|n| n.float.is_some()).count();
@@ -476,12 +479,11 @@ impl Reader<'_> {
                 return refuse(what, HELP);
             }
         };
-        let list = self.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.list);
+        let kind = self.hir.adt_of(ty).and_then(|(a, _)| self.counted.iter().position(|c| *c == Some(a)));
         // The member that is the count of a value of this type.
         let counted = match ty {
             Ty::Str => Some("byteCount"),
-            _ if list => Some("count"),
-            _ => None,
+            _ => kind.map(|_| "count"),
         };
         // `isEmpty` compares the count.
         let member = member.map(|m| match m {
@@ -493,10 +495,12 @@ impl Reader<'_> {
             (Ty::Float(_), None) if bound => {}
             (Ty::Float(_), None) => return refuse(format!("`{name}` is a float"), NOT_BOUNDS),
             (_, Some(m)) if Some(m) == counted => {}
-            (_, Some("count")) => return refuse(format!("`{name}` is not a list"), HELP),
+            (_, Some("count")) => return refuse(format!("`{name}` is not a list, a map or a set"), HELP),
             (_, Some(_)) => return refuse(format!("`{name}` is not a string"), HELP),
-            (Ty::Str, None) => return refuse(format!("`{name}` is a string"), "compare its count: `s.byteCount`"),
-            (_, None) if list => return refuse(format!("`{name}` is a list"), "compare its count: `xs.count`"),
+            (_, None) if let Some(m) = counted => {
+                let what = kind.map_or("string".into(), |k| COUNTED[k].to_lowercase());
+                return refuse(format!("`{name}` is a {what}"), &format!("compare its count: `{name}.{m}`"));
+            }
             (_, None) => return refuse(format!("`{name}` is not an integer"), HELP),
         }
         let name = member.map_or(name.clone(), |m| format!("{name}.{m}"));

@@ -135,15 +135,23 @@ covered in full. By case number:
 - **In part.** 12 compares the whole message, which does not name the fibers yet.
 
 The first stage of chapter 32 is on `main` in both compilers, and of the second the
-facts along a body, the tests of a value and `dovy check --facts`
-(`run/type_condition*`, `errors/type_condition*`, `tests/facts`). The proofs are in
-`check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). Not built:
-the lint `unproved-condition`, `--facts --json`,
-the messages of 32.13, conditions on fields, `var`s and `inout` parameters. Of the third stage, `requires` and
+facts along a body and about fields, conditions on `var`s and `inout` parameters, the
+tests of a value, `dovy check --facts` with `--json`, and the checks a proof removes
+(32.10: `Flow.needed` fills `body.proved`, which lowering reads). Programs:
+`run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
+`check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
+leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
+`@NoFail`. Written and not yet merged: conditions on fields and the lint
+`unproved-condition`. Not built: the messages of 32.13. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
+A float is known by its *rank*, its bits as a signed ordinal, and is two places, one for
+`<` and `<=` and the next for `>` and `>=` (32.9, rule 11; `check/flow/measured.rs`,
+`check/measured.dovy`): NaN is above every rank in the first and below every one in the
+second, so no test that is false for NaN proves anything of it. They are kept only in a
+program that has a condition or a clause on a float. A string is known by its `byteCount`.
 A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
 Recorded runs, where things are: the format and the replay in

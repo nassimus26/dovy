@@ -15,9 +15,9 @@ import types.{Type, TypeKind, STR, I8, I16, I32, I64, U8, U16, U32, U64}
 const MOST_TRIED: Int = 4096
 
 // A parameter or the result, as the public surface gives it. `base` is
-// `Int`, another integer type, `List` or `String`; anything else is a type
-// whose clauses are not decided here. `conds` are the conditions of its
-// type, as written, and an `inout` parameter can end with another value.
+// `Int`, another integer type, `String` or one of `COUNTED`; anything else is
+// a type whose clauses are not decided here. `conds` are the conditions of
+// its type, as written, and an `inout` parameter can end with another value.
 pub value Whole(
     pub name: String,
     pub base: String,
@@ -69,8 +69,10 @@ fun wholeNumbers(base: String): WholeNumbers? = match base {
 }
 
 fun typeNamed(base: String): Type? {
-    if base == "List" {
-        return Type(TypeKind.Adt, 0)
+    for i in 0..<COUNTED.count {
+        if COUNTED[i] == base {
+            return Type(TypeKind.Adt, i)
+        }
     }
     if base == "String" {
         return STR
@@ -96,7 +98,7 @@ class ClauseTexts(params: List<Param>, result: Type?, ensures: Bool = false) {
                 let reader = ClauseReader(
                     tree,
                     params,
-                    0,
+                    [0, 1, 2],
                     { t: Type -> if t.kind == TypeKind.Adt then t.id else -1 },
                 )
                 reader.result = result

@@ -163,11 +163,11 @@ extend Collector {
             return inherited
         }
         let adt = program.types.adtOf(t)
-        let isList = adt >= 0 and adt == preludeAdt("List")
+        let isCounted = adt >= 0 and countedTypes().contains(adt)
         let base = match {
             t.kind == TypeKind.Str   -> CondBase(BASE_STRING)
             t.kind == TypeKind.Float -> CondBase(BASE_FLOAT, t.id)
-            isList                   -> CondBase(BASE_LIST)
+            isCounted                -> CondBase(BASE_LIST)
             else                     -> CondBase(BASE_OTHER)
         }
         let reader = CondReader(a.tree, base)
@@ -183,7 +183,7 @@ extend Collector {
         }
         let subject = reader.subject
         let fits = match subject {
-            OF_COUNT -> isList
+            OF_COUNT -> isCounted
             OF_BYTES -> t.kind == TypeKind.Str
             else     -> t.kind == TypeKind.Int or t.kind == TypeKind.Float
         }
@@ -194,7 +194,7 @@ extend Collector {
                 else     -> "`it`"
             }
             let needs = match subject {
-                OF_COUNT -> "a `List`"
+                OF_COUNT -> "a `List`, a `Map` or a `Set`"
                 OF_BYTES -> "a `String`"
                 else     -> "a number"
             }

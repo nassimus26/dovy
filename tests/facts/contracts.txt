@@ -268,3 +268,15 @@
 + pub fun f(x: f64): f64 requires x >= 1.0 = x
 = not decided json/f: what it requires changed from `x >= 0.0` to `x >= 1.0`
 =     whether every call it accepted is still accepted is not decided
+
+# the count of a map
+- pub fun f(m: Map<String, Int>): Int requires m.count > 0 = 1
++ pub fun f(m: Map<String, Int>): Int requires m.count > 1 = 1
+= breaking json/f: what it requires changed from `m.count > 0` to `m.count > 1`
+=     a call with `m.count` = 1 was accepted and is now refused
+
+# the count of a set
+- pub fun f(s: Set<Int>): Int requires s.count > 1 = 1
++ pub fun f(s: Set<Int>): Int requires s.count > 0 = 1
+= compatible json/f: what it requires changed from `s.count > 1` to `s.count > 0`
+=     every call it accepted is still accepted

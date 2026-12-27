@@ -4,28 +4,28 @@ error: `a * b` multiplies two places
 8 | fun product(a: Int, b: Int): Int requires a * b > 0 = a
   |                                           ^^^^^
   |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: `size(a)` is a call, which a clause cannot make
   --> contract_clause.dovy:10:34
    |
 10 | fun called(a: Int): Int requires size(a) > 0 = a
    |                                  ^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: a clause names the function's parameters, and `limit` is not one
   --> contract_clause.dovy:12:39
    |
 12 | fun unknown(a: Int): Int requires a > limit = a
    |                                       ^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
-error: `s` is not a list
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+error: `s` is not a list, a map or a set
   --> contract_clause.dovy:14:35
    |
 14 | fun text(s: String): Int requires s.count > 0 = 1
    |                                   ^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: `xs` is a list
   --> contract_clause.dovy:16:39
    |
@@ -33,116 +33,123 @@ error: `xs` is a list
    |                                       ^^
    |
 help: compare its count: `xs.count`
-error: `x` is a float
-  --> contract_clause.dovy:18:33
+error: `m` is a map
+  --> contract_clause.dovy:18:44
    |
-18 | fun float(x: f64): f64 requires x + 1.0 > 0.0 = x
+18 | fun map(m: Map<String, Int>): Int requires m == 0 = 1
+   |                                            ^
+   |
+help: compare its count: `m.count`
+error: `x` is a float
+  --> contract_clause.dovy:20:33
+   |
+20 | fun float(x: f64): f64 requires x + 1.0 > 0.0 = x
    |                                 ^
    |
 help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
 error: `result` is what the function gives, which a `requires` cannot name
-  --> contract_clause.dovy:20:33
+  --> contract_clause.dovy:22:33
    |
-20 | fun early(a: Int): Int requires result > a = a + 1
+22 | fun early(a: Int): Int requires result > a = a + 1
    |                                 ^^^^^^
    |
 help: state it in an `ensures`
 error: a function with an `ensures` spells out its result type
-  --> contract_clause.dovy:22:23
+  --> contract_clause.dovy:24:23
    |
-22 | fun unwritten(a: Int) ensures result > a = a + 1
+24 | fun unwritten(a: Int) ensures result > a = a + 1
    |                       ^^^^^^^^^^^^^^^^^^
    |
 help: write it after the parameters: `(...): Type`
 error: a function with an `ensures` has no parameter named `result`
-  --> contract_clause.dovy:24:29
+  --> contract_clause.dovy:26:29
    |
-24 | fun named(result: Int): Int ensures result > 0 = result
+26 | fun named(result: Int): Int ensures result > 0 = result
    |                             ^^^^^^^^^^^^^^^^^^
    |
 help: give the parameter another name
 error: `a` is `lazy`: a clause that names it would evaluate it
-  --> contract_clause.dovy:26:38
+  --> contract_clause.dovy:28:38
    |
-26 | fun later(a: lazy Int): Int requires a > 0 = 1
+28 | fun later(a: lazy Int): Int requires a > 0 = 1
    |                                      ^
    |
 help: name a parameter that is not `lazy`
 error: a clause divides by a positive constant only
-  --> contract_clause.dovy:28:35
-   |
-28 | fun divided(a: Int): Int requires 8 / a > 0 = a
-   |                                   ^^^^^
-   |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
-error: a clause divides by a positive constant only
   --> contract_clause.dovy:30:35
    |
-30 | fun nothing(a: Int): Int requires a % 0 == 0 = a
+30 | fun divided(a: Int): Int requires 8 / a > 0 = a
    |                                   ^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
-error: a clause divides one name, and this is a sum
-  --> contract_clause.dovy:32:40
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+error: a clause divides by a positive constant only
+  --> contract_clause.dovy:32:35
    |
-32 | fun sums(a: Int, b: Int): Int requires (a + b) / 2 > 0 = a
+32 | fun nothing(a: Int): Int requires a % 0 == 0 = a
+   |                                   ^^^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+error: a clause divides one name, and this is a sum
+  --> contract_clause.dovy:34:40
+   |
+34 | fun sums(a: Int, b: Int): Int requires (a + b) / 2 > 0 = a
    |                                        ^^^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: a clause divides a name once
-  --> contract_clause.dovy:34:33
+  --> contract_clause.dovy:36:33
    |
-34 | fun twice(a: Int): Int requires a / 2 / 2 > 0 = a
+36 | fun twice(a: Int): Int requires a / 2 / 2 > 0 = a
    |                                 ^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: a number of this clause is too large
-  --> contract_clause.dovy:36:30
+  --> contract_clause.dovy:38:30
    |
-36 | fun byte(a: u8): u8 requires a / 300 == 0 = a
+38 | fun byte(a: u8): u8 requires a / 300 == 0 = a
    |                              ^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: a number of this clause is too large
-  --> contract_clause.dovy:38:33
+  --> contract_clause.dovy:40:33
    |
-38 | fun large(a: Int): Int requires a * 2000000000 > 0 = a
+40 | fun large(a: Int): Int requires a * 2000000000 > 0 = a
    |                                 ^^^^^^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: a number of this clause is too large
-  --> contract_clause.dovy:40:31
+  --> contract_clause.dovy:42:31
    |
-40 | fun far(a: Int): Int requires a > 3 * 4000000000000000000 = a
+42 | fun far(a: Int): Int requires a > 3 * 4000000000000000000 = a
    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: `a` is not a condition a clause can state
-  --> contract_clause.dovy:42:33
+  --> contract_clause.dovy:44:33
    |
-42 | fun plain(a: Int): Int requires a = a
+44 | fun plain(a: Int): Int requires a = a
    |                                 ^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: a clause names the function's parameters, and `x` is not one
-  --> contract_clause.dovy:47:40
+  --> contract_clause.dovy:49:40
    |
-47 |     fun up(by: Int): Int requires by > x = x + by
+49 |     fun up(by: Int): Int requires by > x = x + by
    |                                        ^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: `requires` is checked for now only on a function with a body and no annotation
-  --> contract_clause.dovy:51:25
+  --> contract_clause.dovy:53:25
    |
-51 | fun marked(a: Int): Int requires a > 0 = a
+53 | fun marked(a: Int): Int requires a > 0 = a
    |                         ^^^^^^^^^^^^^^
    |
 help: write `require(...)` in the body (32.16)
 error: a local function cannot have a `requires` or an `ensures`
-  --> contract_clause.dovy:54:28
+  --> contract_clause.dovy:56:28
    |
-54 |     fun inner(a: Int): Int requires a > 0 = a
+56 |     fun inner(a: Int): Int requires a > 0 = a
    |                            ^^^^^^^^^^^^^^
    |
 help: declare it at the top level of the file
-error: could not compile `contract_clause`: 21 errors
+error: could not compile `contract_clause`: 22 errors

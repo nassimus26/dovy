@@ -175,8 +175,8 @@ pub(crate) struct Read {
 }
 
 /// What a condition that this stage does not read is told.
-pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, a number, `it.count`, of a list, or `it.byteCount`, \
-     of a `String`, with constants, joined by `and`, `or` and `not` (32.16)";
+pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, a number, `it.count`, of a collection, or \
+     `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)";
 
 /// What a condition on a float that is not made of bounds is told (32.1).
 pub(crate) const NOT_BOUNDS: &str = "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: \
@@ -220,7 +220,7 @@ pub fn written(text: &str, base: &str) -> Option<(Subject, Set)> {
         "String" => Base::Str,
         "f64" => Base::Float(FloatTy::F64),
         "f32" => Base::Float(FloatTy::F32),
-        _ if base.starts_with("List <") => Base::List,
+        _ if ["List <", "Map <", "Set <"].iter().any(|t| base.starts_with(t)) => Base::List,
         _ => Base::Other,
     };
     read(&clause.children().next()?, base).ok().map(|r| (r.subject, r.set))

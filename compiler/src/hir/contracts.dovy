@@ -17,7 +17,7 @@ import types.{Type, TypeKind, STR, intBits}
 const SIZE_END: Int = 1073741824
 
 const CLAUSE_HELP: String =
-    "for now a clause compares sums of the function's integers, of the counts of its lists and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)"
+    "for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)"
 
 // What a comparison of a float that is not a bound is told (32.1).
 const CLAUSE_BOUNDS: String =
@@ -116,12 +116,15 @@ value SizedSum(sum: Linear, size: Int)
 
 fun zeroSum(): Linear = constantSum(exact(0))
 
-// Reads the clauses of a function with these parameters. `list` is the
-// type of lists, and `adtOf` gives the declaration of a type.
+// The types of the prelude whose count a condition can name.
+internal const COUNTED: List<String> = ["List", "Map", "Set"]
+
+// Reads the clauses of a function with these parameters. `counted` holds
+// the types of `COUNTED`, and `adtOf` gives the declaration of a type.
 internal class ClauseReader(
     tree: Tree,
     params: List<Param>,
-    list: Int,
+    counted: List<Int>,
     adtOf: (Type) -> Int,
 ) {
     // Why the clause is refused, and where: the first reason found.
@@ -552,19 +555,28 @@ internal class ClauseReader(
             ty = result
         }
         let t = ty ?? return notPlace(whole, "a clause names the function's parameters, and `$name` is not one")
-        let isList = list >= 0 and adtOf(t) == list
+        let adt = adtOf(t)
+        var kind = -1
+        for i in 0..<counted.count {
+            if adt >= 0 and counted[i] == adt {
+                kind = i
+            }
+        }
         // The member that is the count of a value of this type.
-        let counted = if t == STR then "byteCount" else if isList then "count" else ""
+        let itsCount = if t == STR then "byteCount" else if kind >= 0 then "count" else ""
         // `isEmpty` compares the count.
         let its =
-            if not member.startsWith("is") then member else if counted == "" then "count" else counted
+            if not member.startsWith("is") then member else if itsCount == "" then "count" else itsCount
         if t.kind != TypeKind.Error {
-            if its != "" and its != counted {
-                return notPlace(whole, if its == "count" then "`$name` is not a list" else "`$name` is not a string")
+            if its != "" and its != itsCount {
+                return notPlace(
+                    whole,
+                    if its == "count" then "`$name` is not a list, a map or a set" else "`$name` is not a string",
+                )
             }
-            if its == "" and counted != "" {
-                let how = if isList then "compare its count: `xs.count`" else "compare its count: `s.byteCount`"
-                return notPlace(whole, if isList then "`$name` is a list" else "`$name` is a string", how)
+            if its == "" and itsCount != "" {
+                let what = if kind >= 0 then COUNTED[kind].lower() else "string"
+                return notPlace(whole, "`$name` is a $what", "compare its count: `$name.$itsCount`")
             }
             if its == "" and t.kind == TypeKind.Float and not bound {
                 return notPlace(whole, "`$name` is a float", CLAUSE_BOUNDS)
@@ -588,6 +600,9 @@ internal class ClauseReader(
 }
 
 extend Collector {
+    // The types whose count a condition can name.
+    internal fun countedTypes(): List<Int> = COUNTED.map { name -> preludeAdt(name) }
+
     // The `requires` and `ensures` written after a signature. `checked` is
     // a function whose calls are checked: one with a body, or a member of
     // a trait, and no annotation. `ret` is its result type, when written.
@@ -612,7 +627,7 @@ extend Collector {
                 }
             }
             let types = program.types
-            let reader = ClauseReader(tree, params, preludeAdt("List"), { t: Type -> types.adtOf(t) })
+            let reader = ClauseReader(tree, params, countedTypes(), { t: Type -> types.adtOf(t) })
             let clause = reader.read(node, ensures, ret)
             if clause != null {
                 out.add(clause)

@@ -1,0 +1,12 @@
+36
+1
+41
+`oldest` requires `ages.count > 0`: ages.count is 0
+this is not a `Known`, which meets `it.count > 0`: its count is 0
+2
+2
+6
+this is not a `Few`, which meets `it.count in 1..3`: its count is 0
+this is not a `Few`, which meets `it.count in 1..3`: its count is 4
+3
+true

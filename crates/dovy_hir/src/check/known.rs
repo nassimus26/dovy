@@ -287,6 +287,8 @@ impl BodyCk<'_> {
             needs,
             proved,
             facts,
+            kind: if name.is_empty() { "index" } else { "type" },
+            limit: "",
         }
     }
 

@@ -211,7 +211,7 @@ fn held(of: &Surface, path: &str, signature: &str, depth: usize) -> Option<Set> 
         "u32" => Set::between(0, end(32) - 1),
         "f64" | "f32" => ranks(),
         "String" => Set::between(0, i128::MAX),
-        _ if base.starts_with("List <") => Set::between(0, i128::MAX),
+        _ if ["List <", "Map <", "Set <"].iter().any(|t| base.starts_with(t)) => Set::between(0, i128::MAX),
         // Another type of the package, with a condition of its own or not.
         _ => {
             let package = path.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));

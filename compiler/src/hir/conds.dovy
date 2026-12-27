@@ -229,7 +229,7 @@ internal fun turned(op: Kind): Kind = match op {
 
 // What a condition that this stage does not read is told.
 pub const UNREAD: String =
-    "for now a type's condition compares `it`, a number, `it.count`, of a list, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)"
+    "for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)"
 
 // What a condition on a float that is not made of bounds is told (32.1).
 pub const NOT_BOUNDS: String =
@@ -586,7 +586,7 @@ pub fun writtenCond(text: String, base: String): (Int, NumSet)? {
         base == "String"          -> CondBase(BASE_STRING)
         base == "f64"             -> CondBase(BASE_FLOAT, F64)
         base == "f32"             -> CondBase(BASE_FLOAT, F32)
-        base.startsWith("List <") -> CondBase(BASE_LIST)
+        base.startsWith("List <") or base.startsWith("Map <") or base.startsWith("Set <") -> CondBase(BASE_LIST)
         else                      -> CondBase(BASE_OTHER)
     }
     let tree = parse("type T = Int where $text\n")

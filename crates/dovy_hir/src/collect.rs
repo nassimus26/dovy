@@ -908,10 +908,8 @@ impl Cx {
         if t == Ty::Error {
             return inherited;
         }
-        // Read from the prelude: an alias can be resolved before `Hir::list` is set.
-        let list = self.prelude_item("List");
-        let is_list = self.hir.adt_of(t).is_some_and(|(a, _)| matches!(list, Some(Item::Adt(l)) if l == a));
-        let base = base_of(t, is_list);
+        let is_counted = self.hir.adt_of(t).is_some_and(|(a, _)| self.counted().contains(&Some(a)));
+        let base = base_of(t, is_counted);
         let Read { subject, set, form, bounds } = match read(&expr, base) {
             Ok(found) => found,
             Err(range) => {
@@ -926,7 +924,7 @@ impl Cx {
         };
         let (fits, what, needs) = match subject {
             Subject::It | Subject::Float => (matches!(t, Ty::Int(_) | Ty::Float(_)), "`it`", "a number"),
-            Subject::Count => (is_list, "`it.count`", "a `List`"),
+            Subject::Count => (is_counted, "`it.count`", "a `List`, a `Map` or a `Set`"),
             Subject::Bytes => (t == Ty::Str, "`it.byteCount`", "a `String`"),
         };
         if !fits {
@@ -3985,6 +3983,17 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
     cx.scope.clear();
 }
 
+impl Cx {
+    /// The types whose count a condition can name, read from the prelude:
+    /// an alias can be resolved before `Hir::list` is set.
+    fn counted(&self) -> [Option<AdtId>; 3] {
+        crate::contracts::COUNTED.map(|name| match self.prelude_item(name) {
+            Some(Item::Adt(a)) => Some(a),
+            _ => None,
+        })
+    }
+}
+
 /// The `requires` and `ensures` written after a signature (32.6).
 /// `checked` is a function whose calls are checked: one with a body, or a
 /// member of a trait, and no annotation. `ret` is its result type, when written.
@@ -3997,10 +4006,7 @@ fn contract_of(
     ret: Option<Ty>,
 ) -> Vec<crate::contracts::Clause> {
     let mut out = Vec::new();
-    let list = match cx.prelude_item("List") {
-        Some(Item::Adt(a)) => Some(a),
-        _ => None,
-    };
+    let counted = cx.counted();
     for node in decl.children().filter(|n| n.kind() == CONTRACT) {
         let ensures = node.first_token().is_some_and(|t| t.kind() == ENSURES_KW);
         if !checked {
@@ -4018,7 +4024,7 @@ fn contract_of(
             cx.error(file, node.text_range(), what, Some("give the parameter another name".into()));
             return Vec::new();
         }
-        match crate::contracts::read(&cx.hir, list, &node, params, ret) {
+        match crate::contracts::read(&cx.hir, &counted, &node, params, ret) {
             Ok(c) => out.push(c),
             Err((range, message, help)) => cx.error(file, range, message, Some(help)),
         }
