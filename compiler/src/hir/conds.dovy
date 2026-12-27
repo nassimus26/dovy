@@ -247,12 +247,19 @@ pub const NOT_BOUNDS: String =
 // The annotations that change nothing of the fields of the type, or of the
 // field, that they are on.
 const SAYING: List<String> = [
+    "AsObject",
     "Data",
     "Deprecated",
+    "Derive",
     "Experimental",
     "Hidden",
+    "Id",
     "Key",
     "MustUse",
+    "Name",
+    "Positional",
+    "Skip",
+    "Strict",
     "Suppress",
     "When",
 ]

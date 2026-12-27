@@ -28,6 +28,7 @@ mod sqlq;
 mod supers;
 mod tuple;
 mod typetest;
+mod unmet;
 mod unsafe_code;
 
 pub(crate) use enforce::Constrained;
@@ -627,6 +628,10 @@ struct BodyCk<'a> {
     /// The values that must meet a type's condition, and the locals that
     /// do (32.8): `flow.rs` settles them once the body is checked.
     asks: Vec<known::Ask>,
+    /// The field that a part of a value being made is for, by the part.
+    parts: std::collections::HashMap<ExprId, String>,
+    /// The arguments that `T.checked` tests before it makes the value.
+    settled: std::collections::HashSet<ExprId>,
     met: Vec<(LocalId, u32)>,
     /// The statements that check what a callee requires, and the values
     /// that must meet what the function ensures (32.6), each with the
@@ -839,6 +844,8 @@ impl<'a> BodyCk<'a> {
             kept: Vec::new(),
             narrow: Vec::new(),
             asks: Vec::new(),
+            parts: Default::default(),
+            settled: Default::default(),
             pledges: std::collections::HashMap::new(),
             ends: std::collections::HashMap::new(),
             gives: std::collections::HashSet::new(),
@@ -2746,6 +2753,8 @@ impl<'a> BodyCk<'a> {
                         if let Some(c) = self.cx.hir.adts[adt.0 as usize].fields[next_field].cond {
                             self.meets(l, c);
                             if let Some(e) = init {
+                                let name = self.cx.hir.adts[adt.0 as usize].fields[next_field].name.clone();
+                                self.part_of(e, name);
                                 self.hold(e, c);
                             }
                         }

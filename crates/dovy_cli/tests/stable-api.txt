@@ -1122,6 +1122,7 @@ core/FunctionName	pub annotation FunctionName on Parameter
 core/Future	pub annotation Future ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
 core/FutureOrPresent	pub annotation FutureOrPresent ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
 core/Get	pub annotation Get ( path : String = " " ) on Function
+core/Gives	pub annotation Gives on Function
 core/GraphQL	pub annotation GraphQL on Type
 core/GraphQLClient	pub annotation GraphQLClient ( schema : String ) on Type
 core/Group	pub value Group ( pub name : String )
@@ -1702,6 +1703,7 @@ core/Visibility.Private	Private
 core/Visibility.Protected	Protected
 core/Visibility.Pub	Pub
 core/Visibility.PubRead	PubRead
+core/WhenMissing	pub annotation WhenMissing ( help : String ) on Fact
 core/Wired	pub class Wired < T > ( pub value : T , closers : List < ( ) -> Unit > ) : Closeable
 core/Wired.close	pub fun close ( )
 core/WrapTarget	pub value WrapTarget ( pub name : String , pub qualifiedName : String , pub params : List < String > )
@@ -4204,6 +4206,7 @@ sql/Grouped.count	pub fun count ( ) : Result < Map < String , Int > >
 sql/Grouped.max	pub fun max ( c : Column < T > ) : Result < Map < String , f64 > >
 sql/Grouped.min	pub fun min ( c : Column < T > ) : Result < Map < String , f64 > >
 sql/Grouped.sum	pub fun sum ( c : Column < T > ) : Result < Map < String , f64 > >
+sql/Loaded	@ WhenMissing ( " add `@Load({path})` to the repository method that read it, call `repo.load(x, {path})`, or mark the parameter `@Loaded({path})` " ) pub fact Loaded ( path : String ) depends path
 sql/MemoryDriver	pub class MemoryDriver ( ) : Driver
 sql/MemoryDriver.execute	pub fun execute ( text : String , params : List < SqlValue > ) : Result < Exec , DbError >
 sql/MemoryDriver.query	pub fun query ( text : String , params : List < SqlValue > ) : Result < Rows , DbError >
@@ -4758,6 +4761,7 @@ validation/Violation.show	pub fun show ( ) : String
 validation/Violation.showIn	pub fun showIn ( locale : Locale ) : String
 validation/checked	pub fun checked < T > ( groups : List < Group > , body : ( ) -> T ) : Result < T , ValidationErrors >
 validation/collecting	pub fun collecting < R > ( body : ( ) -> R ) : R
+validation/decode	pub fun decode < T , E > ( refused : ( List < Violation > ) -> E , body : ( ) -> Result < T , E > ) : Result < T , E >
 validation/decoded	pub fun decoded < T , E > ( body : ( ) -> Result < T , E > ) : Result < ( T , List < Violation > ) , E >
 validation/isEmail	pub fun isEmail ( s : String ) : Bool
 validation/isHostname	pub fun isHostname ( s : String ) : Bool

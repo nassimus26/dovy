@@ -300,10 +300,10 @@ pub fun rows<T>(table: Table): Result<List<T>, ParquetError> {
     out.reserve(table.rowCount)
     var r = 0
     while r < table.rowCount {
-        let (item, found) = validation.decoded<T, ParquetError> { topRow(table, index, nest, r) }?
-        if found.count > 0 {
-            return Err(ParquetError("row $r: ${ValidationErrors(found).message}"))
-        }
+        let row = r
+        let item = validation.decode<T, ParquetError>({ found ->
+            ParquetError("row $row: ${ValidationErrors(found).message}")
+        }) { topRow(table, index, nest, row) }?
         out.add(item)
         r += 1
     }
