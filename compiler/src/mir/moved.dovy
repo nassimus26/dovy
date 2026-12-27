@@ -53,7 +53,7 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
         return false
     }
     let held = heldBy(program, f, l)
-    let owned = held.all { h -> seen.owns.contains(h.place) }
+    let owned = held.all { h -> seen.owns.contains(slotAt(h.place)) }
     if held.isEmpty or not owned {
         return false
     }
@@ -245,8 +245,8 @@ fun countedBy(s: Stmt, one: String, text: String, dynamic: String): Place? = mat
 
 // What is known of the locals of a function as a whole.
 class SeenLocals {
-    // The places released somewhere: their locals own what they hold.
-    internal var owns: List<Place> = []
+    // The places released somewhere (`slotAt`): their locals own what they hold.
+    internal var owns: Set<Int> = Set()
     // The locals whose address is kept in another.
     internal var addressed: Set<Int> = Set()
     // The locals that are only ever set and released.
@@ -272,7 +272,7 @@ fun seenIn(f: Function): SeenLocals {
         for s in b.stmts {
             let p = releasedBy(s.kind)
             if p != null {
-                seen.owns.add(p)
+                seen.owns.add(slotAt(p))
                 if p.deref {
                     read.add(p.local)
                 } else {

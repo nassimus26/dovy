@@ -334,6 +334,22 @@ Two instances of the same class form a cycle with themselves (`a.transferTo(b)` 
 
 **Hidden calls count.** The call graph the proofs read includes every call the language makes for the program, not only those written: releasing the last reference to an object runs its `close()` and drop ([10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction)), so assigning a field, ending a scope or a last use under a lock is a call to the `close()` of every `Closeable` type the released value can hold; reading a `lazy let` may run its initializer or wait for another fiber running it; a failed constructor runs the cleanup of the fields already built; a block that started tasks joins them at its end; and annotation wrappers (`@Cached`, `@Transactional`) are calls of their own. The optimizer may move a release earlier only within the same lock region: it never moves one from outside a locked method to inside it, or across a lock taken or freed. A type whose `close()` the compiler cannot see (it comes through `any Closeable`, a plugin or a foreign callback) counts as parking and as taking an unknown lock.
 
+Letting go of a reference that something else still holds ends no object, so it is no such call. This is why a method can hand back what a field held, and leave the closing to its caller, outside the lock:
+
+```kotlin dovy
+shared class Pool {
+    var idle: List<Conn> = []
+
+    pub fun drain(): List<Conn> {
+        let all = idle
+        idle = []          // ends nothing: `all` still holds the list
+        return all
+    }
+}
+```
+
+Closing a socket or a listener never waits, so it does not count as parking.
+
 **Code the build cannot see.** The proofs are compositional: each function's summary (whether it may park, which classes' locks it may take, in what order) is part of its package's metadata, beside its signature, and a library built separately ships the summaries of its public functions. A change to a summary is a change to the library's interface, so `dovy release` treats a newly parking or newly locking public function as a breaking change ([12.4](12-modules-and-packages.md#124-dependencies-versions-and-resolution)). Where a call leads to code with no summary, it is treated as parking and as taking every lock:
 
 - a plugin's methods ([23.9](23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)) carry the summaries declared in their plugin interface, which the loader checks against the plugin's own metadata and refuses on a mismatch; an interface that declares none is unknown;

@@ -98,19 +98,10 @@ impl Lower<'_> {
         }
     }
 
-    /// A lambda of type `ty` holds `slots`.
-    pub(super) fn know_closure(&mut self, ty: Ty, slots: &[Slot]) {
-        let Some(info) = self.env_info(slots) else { return };
-        let ty = self.tys.fn_with_marks(ty, FnMarks::default());
-        if !self.closures.contains(&(ty, info)) {
-            self.closures.push((ty, info));
-        }
-    }
-
     /// Once every type is known: what letting go of each kind of value may
-    /// run. A function value may be any lambda of its type, an `any Trait`
-    /// whatever the program puts in one, and an instance of an `open`
-    /// class one of a subclass.
+    /// run. An `any Trait` may be whatever the program puts in one, and an
+    /// instance of an `open` class one of a subclass. What a lambda holds is
+    /// not known from its type.
     pub(super) fn find_let_go(&mut self) {
         let infos: Vec<(Ty, TypeInfoId)> = self.infos.iter().filter_map(|(t, i)| Some((*t, (*i)?))).collect();
         for what in self.let_go.clone() {
@@ -119,7 +110,6 @@ impl Lower<'_> {
                 LetGo::Value(ty) => {
                     let ty = self.tys.inner(ty).unwrap_or(ty);
                     match ty {
-                        // What a lambda holds is not known from its type.
                         Ty::Fn(_) => Vec::new(),
                         Ty::Dyn(_) => {
                             let held = self.vtables.keys().filter(|(_, t)| *t == ty).map(|(c, _)| *c);

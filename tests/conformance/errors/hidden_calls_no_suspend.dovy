@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapters 11.6 and 34.1: a `@NoSuspend` function makes no call that parks,
+// also where the call is not written.
+class Slow(pub let n: Int = 0) : Show {
+    override fun show(): String {
+        sleep(1ms)
+        return "slow $n"
+    }
+}
+
+value Pair(let a: Slow, let b: Int)
+
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+lazy let LIMIT: Int = load()
+
+fun load(): Int {
+    sleep(1ms)
+    return 3
+}
+
+@NoSuspend
+fun text(q: Slow): String = "$q"
+
+@NoSuspend
+fun printed(q: Slow) {
+    print(q)
+}
+
+@NoSuspend
+fun joined(all: List<Slow>): String = all.join(", ")
+
+@NoSuspend
+fun listed(all: List<Slow>): String = all.show()
+
+@NoSuspend
+fun field(p: Pair): String = "$p"
+
+@NoSuspend
+fun asTrait(q: any Show): String = "$q"
+
+@NoSuspend
+fun limit(): Int = LIMIT
+
+@NoSuspend
+fun cleared(all: inout List<Line>) {
+    all.clear()
+}
+
+@NoSuspend
+fun ended(): Int {
+    let s = Line(2)
+    return s.n
+}
+
+fun run(f: @NoSuspend () -> String): String = f()
+
+fun main() {
+    let q = Slow()
+    print(text(q))
+    printed(q)
+    print(joined([q]))
+    print(listed([q]))
+    print(field(Pair(q, 1)))
+    print(asTrait(q))
+    print(limit())
+    var all = [Line(1)]
+    cleared(&all)
+    print(ended())
+    print(run { "$q" })
+}

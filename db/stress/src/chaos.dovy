@@ -69,9 +69,7 @@ shared class Member(internal id: Int, internal dir: String, internal port: Int, 
     var pg: PgServer? = null
     var pgAt = 0
 
-    // Stop, giving the SQL server to close (outside the lock). As
-    // `keepServer`, it may wait for the tasks of one it lets go of.
-    @ParksLocked
+    // Stop, giving the SQL server to close (outside the lock).
     internal fun stop(): PgServer? {
         stopped = true
         let server = pg
@@ -82,6 +80,7 @@ shared class Member(internal id: Int, internal dir: String, internal port: Int, 
 
     internal fun serverPort(): Int = if stopped { 0 } else { pgAt }
 
+    // It may wait for the tasks of a server it lets go of.
     @ParksLocked
     internal fun keepServer(server: PgServer, port: Int): Bool {
         if stopped or pgAt != 0 {

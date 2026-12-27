@@ -480,8 +480,10 @@ struct Listed {
     name: String,
     /// `@NoSuspend @NoAlloc`.
     marks: String,
-    /// Before those two, and after them.
+    /// Before those two; `after` them.
     before: Vec<String>,
+    /// How it parks in a call that is not written, for the summaries.
+    parks: Option<String>,
     lowered: Vec<String>,
     after: Vec<String>,
     body: bool,
@@ -499,7 +501,7 @@ pub fn request_report(name: &str) {
 pub const SUMMARIES: &str = "=";
 
 /// Adds to the report what the lowered program says of allocating and
-/// failing: `says` is given the functions with a body and answers for each,
+/// failing, and of parking in calls that are not written: `says` is given the functions with a body and answers for each,
 /// with the paths unless the report is for the whole project, or `None`
 /// for one the program holds no code of.
 pub fn complete_report(says: impl Fn(&[u32], bool) -> Vec<Option<Vec<String>>>) {
@@ -509,7 +511,17 @@ pub fn complete_report(says: impl Fn(&[u32], bool) -> Vec<Option<Vec<String>>>) 
     let (project, summed) = (report.project, report.summaries.is_some());
     for (l, lines) in report.of.iter_mut().filter(|l| l.body).zip(says(&asked, !project)) {
         l.lowered = match lines {
-            Some(lines) => lines,
+            Some(mut lines) => {
+                if lines.first().is_some_and(|line| line.starts_with("may park")) {
+                    let parks = lines.remove(0);
+                    match l.before.last_mut() {
+                        Some(line) if !line.starts_with("may park") => *line = parks,
+                        None => l.parks = parks.strip_prefix("may park: ").map(String::from),
+                        _ => {}
+                    }
+                }
+                lines
+            }
             None if project || summed => Vec::new(),
             None => vec!["allocating and failing are known once the program calls it".into()],
         };
@@ -534,6 +546,7 @@ pub fn take_report() -> Option<String> {
     if let Some(mut text) = report.summaries {
         for l in &report.of {
             text += &format!("{}\n", l.name);
+            l.parks.iter().for_each(|path| text += &format!("parks\t{path}\n"));
             l.lowered.iter().chain(&l.after).for_each(|line| text += &format!("does\t{line}\n"));
         }
         return Some(text);
@@ -591,6 +604,7 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> Report {
             name: full.clone(),
             marks: text(f),
             before: lock.into_iter().chain([marks.line(f)]).collect(),
+            parks: None,
             lowered: Vec::new(),
             after: takes
                 .map(|a| format!("takes the lock of `{}`: {}", hir.adts[a.0 as usize].name, pass.take_path(n, *a)))
@@ -644,6 +658,7 @@ fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> 
             name,
             marks: String::new(),
             before: Vec::new(),
+            parks: None,
             lowered: Vec::new(),
             after: Vec::new(),
             body: true,
@@ -708,6 +723,7 @@ fn report_all(hir: &Hir, pass: &Pass<'_>, own: &dyn Fn(usize) -> bool) -> Report
             name: def.name.clone(),
             marks: mine,
             before: short.into_iter().collect(),
+            parks: None,
             lowered: Vec::new(),
             after: Vec::new(),
             body: def.body.is_some(),

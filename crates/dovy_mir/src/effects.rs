@@ -341,7 +341,8 @@ fn param(f: &crate::Function, k: usize) -> &str {
 
 /// What `dovy check --effects` says of allocating and failing for each of
 /// `asked`, functions of the checked program: `may allocate: f → g → what`,
-/// without the path unless `paths`. `None` for a function the program has
+/// without the path unless `paths`. Before them `may park: …` for one that
+/// may, also in calls that are not written. `None` for a function the program has
 /// no code of: a generic one that nothing calls.
 pub fn says(program: &Program, asked: &[u32], paths: bool) -> Vec<Option<Vec<String>>> {
     let mut out: Vec<Option<Vec<String>>> = vec![None; asked.len()];
@@ -349,7 +350,7 @@ pub fn says(program: &Program, asked: &[u32], paths: bool) -> Vec<Option<Vec<Str
         return out;
     }
     let ends = LetGo::new(program);
-    for effect in [Effect::Alloc, Effect::Fail] {
+    for effect in [Effect::Park, Effect::Alloc, Effect::Fail] {
         let found = solve(program, &ends, effect, true, None, None);
         let does = if effect == Effect::Alloc { "allocates" } else { "fails" };
         for (of, lines) in asked.iter().zip(&mut out) {
@@ -361,6 +362,10 @@ pub fn says(program: &Program, asked: &[u32], paths: bool) -> Vec<Option<Vec<Str
             let line = if let Some(f) = instances.iter().find(|f| found.why.contains_key(f)) {
                 let path = path(program, &found, *f).filter(|_| paths);
                 format!("may {}{}", effect.verb(), path.map_or(String::new(), |p| format!(": {p}")))
+            } else if effect == Effect::Park {
+                // What the checked program says holds.
+                lines.get_or_insert_default();
+                continue;
             } else if let Some(open) = instances.iter().find_map(|f| found.open.get(f)) {
                 let func = &program.functions[first.0 as usize];
                 let names: Vec<String> = open.keys().map(|(_, k)| format!("`{}`", param(func, *k))).collect();

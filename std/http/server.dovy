@@ -494,8 +494,6 @@ internal shared class Passage() {
     var request: Request? = null
     var context: ContextSnapshot? = null
 
-    // It may wait for what the context before it held to close.
-    @ParksLocked
     internal fun open(r: Request, c: ContextSnapshot) {
         request = r
         context = c

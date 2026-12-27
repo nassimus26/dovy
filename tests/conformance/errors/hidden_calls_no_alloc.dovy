@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: letting the last reference to an object go runs its
+// `close()`, which counts for `@NoAlloc`.
+class Slot(pub let n: Int) : Closeable {
+    pub fun close() {
+        print("closed $n")
+    }
+}
+
+@NoAlloc
+fun drop(all: inout List<Slot>) {
+    all.clear()
+}
+
+@NoAlloc
+fun taken(all: inout List<Slot>): Int {
+    let last = all.removeLast() ?? return 0
+    return last.n
+}
+
+fun main() {
+    var all = [Slot(1)]
+    print(taken(&all))
+    drop(&all)
+}

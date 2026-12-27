@@ -165,7 +165,6 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let env = if stored {
             let shared = self.l.tys.fn_is_shared(ty);
             let (ptr, offsets) = self.alloc_env_shared(&slots, shared);
-            self.l.know_closure(ty, &slots);
             let Base::Local(pl) = ptr.base else { unreachable!() };
             for ((c, slot), off) in captures.iter().zip(&slots).zip(offsets) {
                 let Some((off, mty)) = off else { continue };

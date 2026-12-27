@@ -89,7 +89,6 @@ pub fn lower_for(
         no_suspend: hir::marked(hir, "NoSuspend"),
         let_go: Vec::new(),
         let_go_ids: HashMap::new(),
-        closures: Vec::new(),
         recognised: &recognised,
         session,
         tys: hir.tys.clone(),
@@ -379,8 +378,6 @@ struct Lower<'a> {
     /// have for them ([`crate::Program::let_go`]).
     let_go: Vec<marks::LetGo>,
     let_go_ids: HashMap<marks::LetGo, u32>,
-    /// The type of each lambda made, with what its environment holds.
-    closures: Vec<(Ty, crate::TypeInfoId)>,
     /// Functions lowered from another body than their own
     /// (`idiom::recognise`).
     recognised: &'a HashMap<hir::FuncId, hir::Body>,

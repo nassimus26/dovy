@@ -23,6 +23,9 @@ import syntax.{Kind}
 import types.{Type, TypeKind, TypeTable, NO_SUSPEND}
 import hir.{Program, FuncKind, AdtKind, Collected, SOURCE_FUN, SOURCE_GENERATED, ITEM_ANNOTATION}
 
+// The functions of the prelude that park by themselves.
+pub lazy let PARKS: List<String> = ["sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"]
+
 // A node is a function body, numbered as the function, or a lambda in
 // one: these sort after every function, by function then expression, as
 // the Rust pass orders them.
@@ -444,7 +447,7 @@ internal class LockPass(internal ck: Checker) {
 
     internal fun preludeCall(f: Int): Bool {
         let name = program.funcs[f].name
-        return inPrelude(f) and (name == "sleep" or name == "__sleepFor" or name == "__clockSettle" or name == "readLine" or name == "__fs")
+        return inPrelude(f) and PARKS.contains(name)
     }
 
     // The facts of `e` and everything under it, into `into`; lambdas get
@@ -1539,7 +1542,11 @@ internal class LockPass(internal ck: Checker) {
         cycles()
         f = 0
         while f < program.funcs.count {
-            if parksLocked(f) and lockOf(f) < 0 {
+            let marked = parksLocked(f)
+            if marked {
+                program.parksLocked.add(f)
+            }
+            if marked and lockOf(f) < 0 {
                 errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` holds no lock, so `@ParksLocked` says nothing", help = "only a method of a `shared class` with a `var` field holds its object's lock"))
             }
             f += 1
