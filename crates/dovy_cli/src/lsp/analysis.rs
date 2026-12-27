@@ -779,6 +779,7 @@ impl Analysis {
                     | LET_DECL
                     | TYPE_ALIAS
                     | ANNOTATION_DECL
+                    | FACT_DECL
             )
         })?;
         let mut lines = Vec::new();
@@ -1270,6 +1271,7 @@ fn walk_decls(node: &SyntaxNode, parent: Option<usize>, out: &mut Vec<Decl>) {
                 | EXTEND_DECL
                 | TYPE_ALIAS
                 | ANNOTATION_DECL
+                | FACT_DECL
                 | CONST_DECL
                 | LET_DECL
                 | FIELD

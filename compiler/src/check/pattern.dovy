@@ -127,6 +127,9 @@ extend BodyCk {
                     // while its type is resolved.
                     let errors = ck.errors.count + ck.cx.problemCount()
                     pat = topPattern(kids[0], sty, nullSeen)
+                    if scrutinee >= 0 {
+                        self.tagPattern(pat, self.tagsOf(scrutinee))
+                    }
                     if ck.errors.count + ck.cx.problemCount() > errors {
                         bad.add(arms.count)
                     }

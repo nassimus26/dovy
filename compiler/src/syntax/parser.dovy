@@ -111,6 +111,9 @@ internal class Parser(internal text: String, internal lexed: Lexed) {
     // When parsing a function receiver type, the position of the
     // function's name: path types stop before it. -1 for none.
     internal var typeStop: Int = -1
+    // The type after `as` is parsed: a `[` after it reads an element, and
+    // does not begin its facts.
+    internal var testedType: Bool = false
     // How deeply the constructs being parsed nest, and whether the limit
     // was reported (once per file).
     var nesting: Int = 0

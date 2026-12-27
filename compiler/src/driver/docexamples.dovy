@@ -23,6 +23,7 @@ const DECLARING: List<String> = [
     "type",
     "extend",
     "annotation",
+    "fact",
     "get",
     "set",
     "init",
