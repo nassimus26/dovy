@@ -454,6 +454,9 @@ fn the_dovy_compiler_builds_programs_that_run() {
         let args = std::fs::read_to_string(program.with_extension("args")).unwrap_or_default();
         let mut command = Command::new(&output);
         command.args(args.lines()).current_dir(&run).env("DOVY_PROFILE", "dev");
+        // The full engine of `script` (chapter 31.10) runs scripts in this
+        // `dovy`.
+        command.env("DOVY_SCRIPT_WORKER", env!("CARGO_BIN_EXE_dovy"));
         command.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() });
         command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         let mut child = command.spawn().expect("the program starts");

@@ -50,5 +50,15 @@ fun main(): Result<Unit, DerError> {
         Ok(v) -> print(v)
         Err(e) -> print("060188: $e")
     }
+    // A certificate that never expires says the year 9999, after the last
+    // an `Instant` holds; the year 0 is before its first.
+    let never = "39393939313233313233353935395a"
+    let first = "30303030303130313030303030305a"
+    print(DerReader(Bytes.fromHex("180f$never") ?? Bytes.empty()).time()? > Instant.now())
+    print(DerReader(Bytes.fromHex("180f$first") ?? Bytes.empty()).time()? < Instant.now())
+    match DerReader(Bytes.fromHex("170139") ?? Bytes.empty(), lenient = true).time() {
+        Ok(t) -> print(t)
+        Err(e) -> print("170139: $e")
+    }
     return Ok(Unit)
 }

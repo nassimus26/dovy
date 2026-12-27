@@ -358,6 +358,25 @@ internal fun describedRoots(store: TrustStore): List<described.Certificate> {
     return out
 }
 
+// `x509.verify` against the roots given, or the system's. Windows fetches
+// a root the first time one is needed: when none of those it holds is the
+// chain's, it is asked for it, and the chain is verified again with what
+// its store then holds.
+internal fun verifyFor(chain: List<described.Certificate>, given: TrustStore?, host: String): Result<described.VerifiedChain, described.VerifyError> {
+    if given != null {
+        return described.verify(chain, describedRoots(given), host = host)
+    }
+    let first = described.verify(chain, systemRootsDescribed, host = host)
+    let unknown = match first {
+        Ok(_) -> false
+        Err(e) -> e.reason == "the chain does not lead to a trusted root"
+    }
+    if not WINDOWS or not unknown or not fetchRoot(chain.map { it.raw }) {
+        return first
+    }
+    return described.verify(chain, describedRoots(TrustStore.system()), host = host)
+}
+
 // Record content types and handshake message types.
 const CHANGE_CIPHER_SPEC: Int = 20
 const ALERT: Int = 21
@@ -375,6 +394,10 @@ internal const FINISHED: Int = 20
 const KEY_UPDATE: Int = 24
 
 const MAX_RECORD: Int = 16384
+
+// The longest handshake message read: chains of certificates are far
+// shorter, and the peer is not known yet.
+internal const HANDSHAKE_MOST: Int = 131072
 
 // A cipher suite: its code, AEAD and hash.
 internal value Suite(code: Int, aead: Aead, hash: Hash)
@@ -675,6 +698,10 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     var transcript = List<u8>()
     var closed = false
     var peerClosed = false
+    // The peer said it was done, rather than the connection just ending.
+    var peerSaidSo = false
+    // The TLS 1.3 handshake is over, both ways.
+    var established = false
     var plain = List<u8>()
     pub var alpn: String? = null
     pub var peerCertificates: List<Certificate> = []
@@ -849,9 +876,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
                 }
             }
         }
-        let given = config.roots
-        let roots = if given == null { systemRootsDescribed } else { describedRoots(given) }
-        return match described.verify(chain, roots, host = serverName) {
+        return match verifyFor(chain, config.roots, serverName) {
             Ok(v) -> Ok(v)
             Err(e) -> Err(TlsError(TlsErrorKind.Certificate, e.message))
         }
@@ -1029,8 +1054,10 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         }
         let r = reader
         // A change_cipher_spec is never encrypted; a peer that fails before
-        // it has keys sends its alert in the clear.
-        if r == null or kind == CHANGE_CIPHER_SPEC or kind == ALERT {
+        // it has keys sends its alert in the clear. Once the handshake is
+        // over neither is the peer's: anyone on the way could write one, and
+        // end an answer early with it.
+        if r == null or not established and (kind == CHANGE_CIPHER_SPEC or kind == ALERT) {
             return Ok((kind, Bytes(body)))
         }
         if kind != APPLICATION_DATA {
@@ -1108,6 +1135,9 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         while true {
             if handshakeBuffer.count >= 4 {
                 let n = Int(handshakeBuffer[1]) * 65536 + Int(handshakeBuffer[2]) * 256 + Int(handshakeBuffer[3])
+                if n > HANDSHAKE_MOST {
+                    return Err(protocol("a handshake message of $n bytes"))
+                }
                 if handshakeBuffer.count >= 4 + n {
                     let kind = Int(handshakeBuffer[0])
                     var body = List<u8>()
@@ -1130,6 +1160,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             } else if kind == CHANGE_CIPHER_SPEC {
                 let pending = pendingReader12
                 if pending != null {
+                    wholeMessages()?
                     reader12 = pending
                     pendingReader12 = null
                 }
@@ -1148,6 +1179,19 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         transcript.addAll(message.toList())
         return sendRecord(HANDSHAKE, message)
     }
+
+    // The keys change here: a message that began under the old ones may not
+    // go on under the new (RFC 8446, 5.1).
+    fun wholeMessages(): Result<Unit, TlsError> {
+        if not handshakeBuffer.isEmpty {
+            return Err(protocol("a handshake message across a change of keys"))
+        }
+        return Ok(Unit)
+    }
+
+    // Whether the data ended because the connection did, without the word
+    // TLS ends it with: there may have been more.
+    pub get isCutShort: Bool = peerClosed and not peerSaidSo
 
     fun transcriptBytes(): Bytes = Bytes(transcript)
 
@@ -1284,9 +1328,9 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             let legacyVersion = sh.get16()
             let serverRandom = sh.take(32)
             let retry = serverRandom.hex() == RETRY_RANDOM
-            sh.vec8()
+            let echoed = sh.vec8()
             let code = sh.get16()
-            sh.get8()
+            let compression = sh.get8()
             if not retry and legacyVersion == 0x0303 and selectedVersion(body) == 0 {
                 let s12 = suites12().find { it.code == code }
                 if s12 != null and config.versions.contains("TLS 1.2") and not retried {
@@ -1311,7 +1355,14 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
                     return clientHandshake12(random, serverRandom, s12, config)
                 }
             }
-            let s = suites().find { it.code == code } ?? return Err(protocol("the server chose cipher suite $code"))
+            if not config.versions.contains("TLS 1.3") {
+                return Err(protocol("the server chose TLS 1.3, which the client did not offer"))
+            }
+            if echoed != sessionId or compression != 0 {
+                return Err(protocol("a ServerHello that does not answer this ClientHello"))
+            }
+            let s = suites().find { it.code == code and (config.suites.isEmpty or config.suites.contains(code)) }
+                ?? return Err(protocol("the server chose cipher suite $code"))
             let earlier = agreed
             if earlier != null and earlier.code != code {
                 return Err(protocol("the server changed its cipher suite after a HelloRetryRequest"))
@@ -1364,6 +1415,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
                 groupCode = group
             }
         }
+        wholeMessages()?
         let exchange = chosen ?? return Err(protocol("unreachable"))
         let shared = exchange.finish(peerShare)?
         let found = agreed ?? return Err(protocol("unreachable"))
@@ -1390,6 +1442,9 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             if t == 16 {
                 let list = In(data.vec16())
                 alpn = list.vec8().decodeUtf8()
+                if not config.alpn.contains(alpn ?? "") {
+                    return Err(protocol("the server chose an application protocol the client did not offer"))
+                }
             }
         }
         var message = readHandshake()?
@@ -1457,6 +1512,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         if k4 != FINISHED or not crypto.equal(fin, expected) {
             return Err(protocol("the server's Finished does not verify"))
         }
+        wholeMessages()?
         let master = crypto.hkdfExtract(deriveSecret(hash, handshakeSecret, "derived", Bytes.empty()), zeros, hash)
         let clientAp = deriveSecret(hash, master, "c ap traffic", transcriptBytes())
         let serverAp = deriveSecret(hash, master, "s ap traffic", transcriptBytes())
@@ -1474,6 +1530,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         sendHandshake(FINISHED, finishedData(hash, clientHs))?
         writer = Protection(found, clientAp)
         reader = Protection(found, serverAp)
+        established = true
         return Ok(Unit)
     }
 
@@ -1552,6 +1609,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             group = wanted
             theirs = sent.1
         }
+        wholeMessages()?
         let g = group ?? return Err(protocol("unreachable"))
         let (share, shared) = respond(g, theirs)?
         groupCode = g.code
@@ -1625,8 +1683,10 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         if k != FINISHED or not crypto.equal(fin, expected) {
             return Err(protocol("the client's Finished does not verify"))
         }
+        wholeMessages()?
         writer = Protection(found, serverAp)
         reader = Protection(found, clientAp)
+        established = true
         return Ok(Unit)
     }
 
@@ -1720,7 +1780,8 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         while plain.isEmpty and not peerClosed {
             let record = readRecord()?
             if record == null {
-                // A close without close_notify ends the data all the same.
+                // A close without close_notify ends the data all the same,
+                // and `isCutShort` tells.
                 peerClosed = true
                 break
             }
@@ -1730,6 +1791,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             } else if kind == ALERT {
                 if data.count >= 2 and Int(data[1]) == 0 {
                     peerClosed = true
+                    peerSaidSo = true
                 } else {
                     return Err(alertError(data))
                 }
@@ -1749,6 +1811,9 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     fun postHandshake() : Result<Unit, TlsError> {
         while handshakeBuffer.count >= 4 {
             let n = Int(handshakeBuffer[1]) * 65536 + Int(handshakeBuffer[2]) * 256 + Int(handshakeBuffer[3])
+            if n > HANDSHAKE_MOST {
+                return Err(protocol("a handshake message of $n bytes"))
+            }
             if handshakeBuffer.count < 4 + n {
                 break
             }
@@ -1756,6 +1821,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             let request = if n >= 1 { Int(handshakeBuffer[4]) } else { 0 }
             handshakeBuffer = handshakeBuffer.drop(4 + n)
             if kind == KEY_UPDATE {
+                wholeMessages()?
                 let s = suite ?? return Err(protocol("a key update before the handshake"))
                 let r = reader ?? return Err(protocol("a key update before the handshake"))
                 reader = Protection(s, expandLabel(s.hash, r.trafficSecret, "traffic upd", Bytes.empty(), s.hash.length))

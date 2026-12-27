@@ -56,7 +56,9 @@ import collections.{ListCursor}
 // another thread.
 
 const STRIPES: Int = 16
-const LOAD: Int = 8
+// Few entries a bin: a read goes through half of them, and a write copies
+// them all. Fewer still cost more in bins than they save.
+const LOAD: Int = 2
 const MOVED: Int = 1
 
 // The bits of a hash that pick its bin: its low bits folded with higher

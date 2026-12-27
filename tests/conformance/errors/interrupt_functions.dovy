@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Interrupt(line)` (23.8): the function a microcontroller runs in the
+// middle of any other code, so it neither allocates, waits nor locks.
+
+@Interrupt(1) @NoAlloc @NoSuspend
+fun good() {}
+
+@Interrupt(1) @NoAlloc @NoSuspend
+fun twice() {}
+
+@Interrupt(2)
+fun unproved() {}
+
+@Interrupt(240) @NoAlloc @NoSuspend
+fun far() {}
+
+@Interrupt(3) @NoAlloc @NoSuspend
+fun given(x: Int) {}
+
+@Interrupt(4) @NoAlloc @NoSuspend
+fun gives(): Int = 4
+
+fun main() {
+    good()
+}

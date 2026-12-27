@@ -207,13 +207,22 @@ fn run(dir: &Path, file: &str, release: bool) -> Output {
 }
 
 fn dovy(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_dovy"))
+    let mut out = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
         .env("DOVY_CHECK_LEAKS", "1")
         .output()
-        .expect("dovy runs")
+        .expect("dovy runs");
+    // That the system's linker crashed and another took over (GNU ld on Arm
+    // does) says nothing of the program.
+    let kept: Vec<&[u8]> = out
+        .stderr
+        .split_inclusive(|b| *b == b'\n')
+        .filter(|l| !l.starts_with(b"warning: the linker crashed (signal "))
+        .collect();
+    out.stderr = kept.concat();
+    out
 }
 
 fn kept() -> PathBuf {

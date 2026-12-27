@@ -83,6 +83,35 @@ pub(crate) struct Incr {
     /// declarations are collected, the old id of each new one.
     pub prior_ids: Vec<String>,
     pub old_of: Option<HashMap<FuncId, FuncId>>,
+    /// What the declarations gave before any body was checked: of the
+    /// previous check, then of this one.
+    pub collected: Collected,
+    /// The ids moved when they were to hold: nothing was reused.
+    pub moved: bool,
+}
+
+/// The functions and the types a check declared before it read a body.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Collected {
+    funcs: Vec<String>,
+    types: Vec<String>,
+}
+
+/// Drop what the previous check left when this one's declarations did not
+/// keep its ids: a kept body names types and functions by id, and what
+/// goes through the bodies would look one up that is another now, or none.
+pub(crate) fn keep_or_drop(cx: &mut crate::collect::Cx) {
+    if !cx.incr.enabled {
+        return;
+    }
+    let now = Collected { funcs: declared(&cx.hir), types: types(&cx.hir) };
+    let before = std::mem::take(&mut cx.incr.collected);
+    // With `prior_ids`, bodies are moved to the new ids of functions.
+    let held = now.types == before.types && (!cx.incr.prior_ids.is_empty() || now.funcs == before.funcs);
+    if !held && !cx.incr.prior.is_empty() {
+        cx.incr = Incr { enabled: true, moved: true, ..Incr::default() };
+    }
+    cx.incr.collected = now;
 }
 
 /// How much work the last check did.
@@ -128,6 +157,7 @@ pub struct Session {
     /// The functions of the last check, by name in order: a check after a
     /// signature-only change must declare the same ones.
     funcs: Vec<String>,
+    collected: Collected,
     /// The types and traits of the last check, in the order of their ids.
     types: Vec<String>,
     cache: HashMap<FuncId, Cached>,
@@ -296,6 +326,7 @@ impl Session {
             prior_effects: std::mem::take(&mut self.effects),
             prior_solved: self.solved.take(),
             prior_ids: if remap { self.funcs.clone() } else { Vec::new() },
+            collected: std::mem::take(&mut self.collected),
             ..Incr::default()
         };
         let tys = std::mem::take(&mut self.tys);
@@ -315,7 +346,11 @@ impl Session {
         // `@Repository` trait, come and go as what they are written from
         // parses or not.
         let moved = if remap { types != self.types } else { funcs != self.funcs };
-        if moved && !stats.items_changed {
+        if incr.moved {
+            stats.signatures_changed = 0;
+            stats.declarations_changed = 0;
+            stats.items_changed = true;
+        } else if moved && !stats.items_changed {
             // The declarations did not keep their ids after all, so the
             // bodies kept were read under the wrong ids: check from
             // scratch. Items the check writes itself move ids too: the
@@ -333,6 +368,7 @@ impl Session {
         self.cache = incr.produced;
         self.effects = incr.effects;
         self.solved = incr.solved;
+        self.collected = incr.collected;
         stats.checked = incr.stats.checked;
         stats.reused = incr.stats.reused;
         stats.effects = incr.stats.effects;

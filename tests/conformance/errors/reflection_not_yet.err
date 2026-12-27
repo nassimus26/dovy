@@ -1,50 +1,55 @@
-error: reflection's `visibility` is not compiled yet
-  --> reflection_not_yet.dovy:26:19
+error: the variant `Circle` has fields, so it has no value until each is given one
+  --> reflection_not_yet.dovy:14:17
    |
-26 |         let v = f.visibility
-   |                   ^^^^^^^^^^
-   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
-error: `implements` with a generic trait is not compiled yet
-  --> reflection_not_yet.dovy:28:13
-   |
-28 |     let s = T.implements<Source>()
-   |             ^^^^^^^^^^^^^^^^^^^^^^
-   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
-error: the value of the variant `Circle`, which has fields is not compiled yet
-  --> reflection_not_yet.dovy:34:17
-   |
-34 |         let w = v.value
+14 |         let w = v.value
    |                 ^^^^^^^
    |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
-error: compile-time reflection in a trait member, or in a method that implements one for a generic type is not compiled yet
-  --> reflection_not_yet.dovy:42:13
+help: build it with `variant.construct { field -> value }`, and ask first with `comptime if variant.hasFields`
+error: `+=` cannot combine `Int` and `String`
+  --> reflection_not_yet.dovy:23:43
    |
-42 |     pub fun names(): String {
-   |             ^^^^^
+23 |         comptime for f in Self.fields { n += self.get(f) }
+   |                                           ^^
    |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
-error: `comptime for` goes over what reflection lists
-  --> reflection_not_yet.dovy:44:27
+help: `+=` needs two operands of the same type
+error: expected `Int`, found `String`
+  --> reflection_not_yet.dovy:23:46
    |
-44 |         comptime for f in T.fields { out = out + f.name }
-   |                           ^^^^^^^^
+23 |         comptime for f in Self.fields { n += self.get(f) }
+   |                                              ^^^^^^^^^^^
+error: `Summed.untyped` reflects on its types, so its result type must be written
+  --> reflection_not_yet.dovy:26:9
    |
-help: use `T.fields`, `T.constructor`, `T.methods`, `T.variants`, `T.traits` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`
-error: `refused` does not compile for `Pair`
-  --> reflection_not_yet.dovy:51:11
+26 |     fun untyped() = Self.name
+   |         ^^^^^^^
    |
-51 |     print(refused(Pair(1, "a")))
-   |           ^^^^^^^^^^^^^^^^^^^^^
+help: write it after the parameters: `fun untyped(...): Type = ...`
+error: a field has no `size` at compile time
+  --> reflection_not_yet.dovy:37:45
    |
-help: its body, expanded for these types, has the errors reported with it
+37 |         comptime for f in T.fields { n += f.size }
+   |                                             ^^^^
+   |
+help: a field gives `name`, `type`, `isVar`, `visibility`, `annotations`, `hasDefault` and `default`; read its value with `x.get(field)` and set it with `x.set(field, value)`
 error: `values` does not compile for `Shape`
-  --> reflection_not_yet.dovy:52:11
+  --> reflection_not_yet.dovy:45:11
    |
-52 |     print(values<Shape>())
+45 |     print(values<Shape>())
    |           ^^^^^^^^^^^^^^^
    |
 help: its body, expanded for these types, has the errors reported with it
-error: could not compile `reflection_not_yet`: 7 errors
+error: `Summed.sum` does not compile for `Words`
+  --> reflection_not_yet.dovy:47:17
+   |
+47 |     print(total(Words("a")))
+   |                 ^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `Holder.names` does not compile for `Numbers`
+  --> reflection_not_yet.dovy:48:11
+   |
+48 |     print(Holder(Numbers(1)).names())
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: could not compile `reflection_not_yet`: 8 errors

@@ -261,8 +261,13 @@ fn cpu() -> &'static mut Cpu {
 /// until the next sample is due, or for good (-1).
 pub(crate) fn wait_millis() -> i32 {
     let c = cpu();
-    let next = if c.every != 0 { Some(c.next) } else { crate::flight::due() };
-    next.map_or(-1, |t| (t.saturating_sub(sys::now()) / 1_000_000) as i32)
+    if c.every != 0 {
+        // The rest, less than a millisecond, is waited in `tick`.
+        return (c.next.saturating_sub(sys::now()) / 1_000_000) as i32;
+    }
+    // Rounded up: `poll` would else return at once, again and again, for
+    // the last millisecond.
+    crate::flight::due().map_or(-1, |t| t.saturating_sub(sys::now()).div_ceil(1_000_000) as i32)
 }
 
 /// Take the samples that are due.

@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The light of a board, on and off each second: the smallest useful program
+// of a microcontroller, which the tests build to watch its size (23.8).
+
+import board.{Volatile}
+
+fun main() {
+    let pin = Volatile<u32>(0x4002_0014)
+    while true {
+        unsafe { pin.modify { if it == 0 { 32 } else { 0 } } }
+        sleep(500ms)
+    }
+}

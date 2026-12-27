@@ -8,9 +8,11 @@ mod assigned;
 mod autoshard;
 mod compiles;
 mod dynamic;
+pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 mod infer;
 mod lanes;
+mod late;
 mod loaded;
 mod pattern;
 mod reflect;
@@ -50,6 +52,7 @@ pub(crate) fn check_bodies(cx: &mut Cx) {
     for i in 0..cx.hir.funcs.len() {
         ensure_body(cx, FuncId(i as u32));
     }
+    late::expand_late(cx);
     crate::inherit::settle_fields(cx);
     crate::collect::shared_fields(cx);
     crate::inherit::lint_open(cx);
@@ -273,7 +276,7 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
             || body
                 .exprs
                 .iter()
-                .any(|e| matches!(e.kind, ExprKind::Call { func, .. } if cx.reflect.is_expansion(func)));
+                .any(|e| matches!(e.kind, ExprKind::Call { func, .. } if cx.reflect.is_expansion(func) || cx.reflect.late.contains(&func)));
         // The members of a generated type (`@Builder`) come from a tree of
         // their own, whose positions say nothing of where they are.
         let synthetic = cx.synthetic.contains_key(&id)
@@ -546,6 +549,9 @@ struct Loop {
     has_break: bool,
     /// Its label: `outer` of `outer: for ...`.
     label: Option<String>,
+    /// A `comptime for`, or one of its unrolled turns: `break` and
+    /// `continue` leave the one or the other (chapter 13.5).
+    unrolled: bool,
 }
 
 /// An argument of a call, for the exclusivity check: its position, the
@@ -697,8 +703,6 @@ struct BodyCk<'a> {
     guard: Option<usize>,
     /// The variables of `comptime for` being unrolled (chapter 13.5).
     metas: Vec<(String, reflect::Meta)>,
-    /// For each `comptime for` being unrolled, how many loops were open.
-    unrolled: Vec<usize>,
     /// For each `unsafe` block around, whether it made a C string with
     /// `toC()` (chapter 15.2).
     unsafe_blocks: Vec<bool>,
@@ -804,7 +808,6 @@ impl<'a> BodyCk<'a> {
             returns: Vec::new(),
             open_inf: None,
             metas: Vec::new(),
-            unrolled: Vec::new(),
             unsafe_blocks: Vec::new(),
             inout_roots: Vec::new(),
             loaded: Vec::new(),
@@ -817,7 +820,7 @@ impl<'a> BodyCk<'a> {
             let self_ty = match (self_adt, self_trait, ext_recv) {
                 // In an expansion, the type with its parameters filled in.
                 (Some(adt), _, _) => ck.own_ty(adt),
-                (_, Some(t), _) => Ty::Param(ck.cx.hir.trait_def(t).self_param),
+                (_, Some(t), _) => ck.own_self(t),
                 (_, _, Some(recv)) => recv,
                 _ => unreachable!("a method belongs to a type or a trait"),
             };
@@ -1952,7 +1955,7 @@ impl<'a> BodyCk<'a> {
     ) -> ExprId {
         match self.bound_member(p, name) {
             Some((f, false)) if self.is_static_member(f) => {
-                self.type_targs = self.static_targs(f, Ty::Param(p));
+                self.type_targs = self.static_targs(f, self.bound_param(p));
                 self.finish_call(f, None, args, range, expect)
             }
             Some(_) => {
@@ -2178,6 +2181,18 @@ impl<'a> BodyCk<'a> {
             Some(b) => self.cx.hir.subst(ty, &b),
             None => ty,
         }
+    }
+
+    /// The type that has the trait's member the body is: `Self`, or the
+    /// type it stands for in the expansion of a reflective default.
+    fn own_self(&self, t: TraitId) -> Ty {
+        self.bound_param(self.cx.hir.trait_def(t).self_param)
+    }
+
+    /// The type parameter `p`, or what it stands for in the expansion being
+    /// checked (chapter 13.5).
+    fn bound_param(&self, p: ParamId) -> Ty {
+        self.cx.reflect.bindings.iter().find(|(q, _)| *q == p).map_or(Ty::Param(p), |(_, t)| *t)
     }
 
     fn field_ty(&mut self, adt: AdtId, index: usize) -> Ty {
@@ -3188,7 +3203,7 @@ impl<'a> BodyCk<'a> {
                 // A task started in a loop's body and left there belongs to
                 // the turn (11.3): the turn ends when the task has, so the
                 // tasks run one after another.
-                if matches!(self.kind(e), ExprKind::Async(_)) && !self.loops.is_empty() {
+                if matches!(self.kind(e), ExprKind::Async(_)) && self.loops.iter().any(|l| !l.unrolled) {
                     let (file, range) = (self.file, self.range(e));
                     self.cx.hir.warnings.push(crate::Diagnostic {
                         file,
@@ -4163,7 +4178,18 @@ impl<'a> BodyCk<'a> {
     /// A loop begins: it takes the label just read, if any.
     fn push_loop(&mut self) {
         let label = self.loop_label.take();
-        self.loops.push(Loop { has_break: false, label });
+        self.loops.push(Loop { has_break: false, label, unrolled: false });
+    }
+
+    /// `break` or `continue` of the open loop `at`. A `comptime for` is a
+    /// loop of one turn around another for each item, so both leave one.
+    fn jump(&mut self, at: usize, is_break: bool, range: TextRange) -> ExprId {
+        let unrolled = self.loops[at].unrolled;
+        let at = if unrolled && !is_break { at + 1 } else { at };
+        let leaves = is_break || unrolled;
+        self.loops[at].has_break |= leaves;
+        let depth = (self.loops.len() - 1 - at) as u32;
+        self.alloc(if leaves { ExprKind::Break(depth) } else { ExprKind::Continue(depth) }, Ty::Never, range)
     }
 
     /// The label of a loop about to be checked (`outer` of `outer: for`),
@@ -5099,10 +5125,6 @@ impl<'a> BodyCk<'a> {
                 if let Some(label) = child(node, NAME_REF) {
                     let name = label.text().to_string();
                     let word = if is_break { "break" } else { "continue" };
-                    if self.jump_out_of_unrolled() {
-                        self.not_yet(range, "`break` or `continue` in `comptime for`");
-                        return self.error_expr(range);
-                    }
                     let Some(at) = self.loops.iter().rposition(|l| l.label.as_deref() == Some(name.as_str())) else {
                         let known: Vec<String> = self.loops.iter().filter_map(|l| l.label.clone()).collect();
                         let help = if known.is_empty() {
@@ -5120,16 +5142,14 @@ impl<'a> BodyCk<'a> {
                         );
                         return self.error_expr(range);
                     };
-                    self.loops[at].has_break |= is_break;
-                    let depth = (self.loops.len() - 1 - at) as u32;
-                    let kind = if is_break { ExprKind::Break(depth) } else { ExprKind::Continue(depth) };
-                    return self.alloc(kind, Ty::Never, range);
-                }
-                if self.jump_out_of_unrolled() {
-                    self.not_yet(range, "`break` or `continue` in `comptime for`");
-                    return self.error_expr(range);
+                    return self.jump(at, is_break, range);
                 }
                 match self.loops.last_mut() {
+                    // The turn of a `comptime for`, inside the loop itself.
+                    Some(l) if l.unrolled => {
+                        let at = self.loops.len() - 2;
+                        self.jump(at, is_break, range)
+                    }
                     Some(l) => {
                         l.has_break |= is_break;
                         let kind = if is_break { ExprKind::Break(0) } else { ExprKind::Continue(0) };
@@ -5712,8 +5732,9 @@ impl<'a> BodyCk<'a> {
             Ty::Adt(_) | Ty::App(_) => {
                 self.cx.hir.adt_of(t).is_some_and(|(adt, _)| self.cx.hir.show_methods.contains_key(&adt))
             }
-            // An error shows its message.
-            _ if let Some(tr) = self.cx.hir.dyn_of(t) => self.cx.hir.trait_def(tr.trait_).name == "Error",
+            // An error shows its message, and a trait that extends `Show`
+            // has the value's own `show()`.
+            _ if let Some(tr) = self.cx.hir.dyn_of(t) => self.cx.hir.text_slot(tr).is_some(),
             _ => false,
         }
     }
@@ -5735,7 +5756,12 @@ impl<'a> BodyCk<'a> {
             }
             t if self.cx.hir.dyn_of(t).is_some() => {
                 let range = self.range(e);
-                self.not_yet(range, "showing a trait type as text");
+                let t = self.show(t);
+                self.error_help(
+                    range,
+                    format!("a value held as `{t}` cannot be shown as text: the trait does not extend `Show`"),
+                    "declare the trait with it, `trait Name : Show`, or show one of its members",
+                );
             }
             t => {
                 let range = self.range(e);
@@ -6005,7 +6031,7 @@ impl<'a> BodyCk<'a> {
             Member::StaticGetter(f) => {
                 // A trait's static property (5.2), read on the type at hand.
                 let on = match (self.self_trait, self.self_adt) {
-                    (Some(t), _) => Ty::Param(self.cx.hir.trait_def(t).self_param),
+                    (Some(t), _) => self.own_self(t),
                     (_, Some(adt)) => self.own_ty(adt),
                     _ => Ty::Error,
                 };
@@ -7228,6 +7254,12 @@ impl<'a> BodyCk<'a> {
             return e;
         }
         if callee.kind() == FIELD_EXPR
+            && let Some(lambda) = trailing.as_ref()
+            && let Some(e) = self.reflect_call_block(&callee, &args, lambda, range)
+        {
+            return e;
+        }
+        if callee.kind() == FIELD_EXPR
             && trailing.is_none()
             && let Some(e) = self.reflect_call(&callee, node, &args, range)
         {
@@ -7350,7 +7382,7 @@ impl<'a> BodyCk<'a> {
                         }
                         Member::Static(f) => {
                             let on = match (self.self_trait, self.self_adt) {
-                                (Some(t), _) => Ty::Param(self.cx.hir.trait_def(t).self_param),
+                                (Some(t), _) => self.own_self(t),
                                 (_, Some(adt)) => self.own_ty(adt),
                                 _ => Ty::Error,
                             };
@@ -7492,7 +7524,9 @@ impl<'a> BodyCk<'a> {
         if base.kind() == SUPER_EXPR {
             return self.super_member(&base, &name, name_range, Some(args), range, expect);
         }
-        if let Some(pkg) = self.package_base(&base) {
+        if let Some(pkg) = self.package_base(&base)
+            && !self.native_gap(&base, &name, name_range)
+        {
             let found = self.cx.qualified_item(self.file, pkg, &name, name_range);
             return self.item_call(found, &name, name_range, args, range, expect, true);
         }
@@ -7527,6 +7561,9 @@ impl<'a> BodyCk<'a> {
         }
         if let Some(p) = self.type_param_base(&base) {
             return self.param_static_call(p, &name, name_range, args, range, expect);
+        }
+        if let Some((adt, targs)) = self.alias_base(&base) {
+            return self.static_call_at(adt, targs, base.text_range(), &name, name_range, args, range, expect);
         }
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
@@ -8089,6 +8126,52 @@ impl<'a> BodyCk<'a> {
             self.error(trange, format!("`{adt_name}` takes {want} type argument{s}, and {} {verb} given", targs.len()));
             return self.error_expr(range);
         }
+        self.static_call_at(adt, targs, trange, name, name_range, args, range, expect)
+    }
+
+    /// The type and the type arguments of the alias `base` names, as the
+    /// base of `Names.new()` with `type Names = Stack<String>` (2.12).
+    fn alias_base(&mut self, base: &SyntaxNode) -> Option<(AdtId, Vec<Ty>)> {
+        let item = match base.kind() {
+            PATH_EXPR => {
+                let name = base.text().to_string();
+                if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
+                    return None;
+                }
+                self.cx.lookup(self.file, &name)?
+            }
+            FIELD_EXPR => {
+                let pkg = self.package_base(&base.children().next()?)?;
+                self.cx.pkgs.exported(pkg, &child(base, NAME_REF)?.text().to_string())?
+            }
+            _ => return None,
+        };
+        let Item::Alias(id) = item else { return None };
+        if !self.cx.aliases[id].generics.is_empty() {
+            return None;
+        }
+        let t = self.cx.alias_type(id);
+        let (adt, targs) = self.cx.hir.adt_of(t).map(|(a, targs)| (a, targs.to_vec()))?;
+        if base.kind() == PATH_EXPR {
+            self.cx.item(self.file, &base.text().to_string(), base.text_range());
+        }
+        Some((adt, targs))
+    }
+
+    /// `name(args)`, a static member of `adt` with its type arguments.
+    #[allow(clippy::too_many_arguments)]
+    fn static_call_at(
+        &mut self,
+        adt: AdtId,
+        targs: Vec<Ty>,
+        trange: TextRange,
+        name: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
         match self.cx.members[adt.0 as usize].get(name).copied() {
             Some(Member::Static(f)) => {
                 self.check_vis(adt, name, name_range);
@@ -8221,6 +8304,30 @@ impl<'a> BodyCk<'a> {
             return None;
         }
         self.cx.pkgs.alias(self.file, &name)
+    }
+
+    /// Whether `base.name` goes to Python because Dovy's own library does
+    /// not have `name` (15.10), with a warning; or a typed binding of the
+    /// module (15.3), with none.
+    fn native_gap(&mut self, base: &SyntaxNode, name: &str, range: TextRange) -> bool {
+        let Some((module, typed)) = self.cx.pkgs.native_gap(self.file, &base.text().to_string(), name) else {
+            return false;
+        };
+        if typed {
+            return true;
+        }
+        let file = self.file;
+        if !self.cx.hir.warnings.iter().any(|w| w.file == file && w.range == range) {
+            self.cx.hir.warnings.push(crate::Diagnostic {
+                file,
+                range,
+                message: format!("Dovy's own `{module}` has no `{name}`: it comes from the Python package"),
+                help: Some(
+                    "the program then needs Python; `native = \"only\"` on the package in [python-dependencies] refuses that".into(),
+                ),
+            });
+        }
+        true
     }
 
     /// `base?.member`: `access` builds the member on the `T` inside.
@@ -8570,8 +8677,14 @@ impl<'a> BodyCk<'a> {
         self.check_ptr_elem(func, &targs, range);
         self.dependent_defaults(func, &mut written, &inf, range);
         let defaults = (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect();
+        // A reflective member found by the type of a value: the call names
+        // it, and its expansion is made now when the types are known.
+        if self.found_late(func) {
+            if !self.expand_member(func, &targs, range) {
+                return self.error_expr(range);
+            }
         // A reflective function: its expansion for these types.
-        if let Some(found) = self.expand(func, &targs, range) {
+        } else if let Some(found) = self.expand(func, &targs, range) {
             let Some(x) = found else { return self.error_expr(range) };
             return self.alloc(
                 ExprKind::Call { func: x, receiver, args: written, defaults, targs: Vec::new() },
@@ -9971,7 +10084,9 @@ impl<'a> BodyCk<'a> {
         {
             return e;
         }
-        if let Some(pkg) = self.package_base(&base) {
+        if let Some(pkg) = self.package_base(&base)
+            && !self.native_gap(&base, &name, name_range)
+        {
             let found = self.cx.qualified_item(self.file, pkg, &name, name_range);
             return self.item_value(found, &name, range, expect, true);
         }
@@ -10000,7 +10115,7 @@ impl<'a> BodyCk<'a> {
         if let Some(p) = self.type_param_base(&base) {
             match self.bound_member(p, &name) {
                 Some((f, true)) if self.is_static_member(f) => {
-                    self.type_targs = self.static_targs(f, Ty::Param(p));
+                    self.type_targs = self.static_targs(f, self.bound_param(p));
                     return self.finish_call(f, None, &[], range, expect);
                 }
                 Some(_) => {

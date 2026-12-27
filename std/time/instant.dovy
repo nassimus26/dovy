@@ -10,7 +10,8 @@ pub value Instant(pub nanos: Int) : Add<Duration, Instant>, Sub<Duration, Instan
     pub static fun now(): Instant = Instant(__clockWallNanos())
 
     // The instant written in ISO 8601 with a zone: `2026-12-09T10:15:30Z`,
-    // `2026-12-09T11:15:30.5+01:00`; null for anything else.
+    // `2026-12-09T11:15:30.5+01:00`; null for anything else, and for a
+    // year an `Instant` does not hold.
     pub static fun parse(text: String): Instant? {
         let n = text.byteCount
         if n < 20 {
@@ -35,7 +36,7 @@ pub value Instant(pub nanos: Int) : Add<Duration, Instant>, Sub<Duration, Instan
             end = n - 6
         }
         let local = DateTime.parse(text.__slice(0, end)) ?? return null
-        return Instant(local.atUtc().nanos - offsetSeconds * 1000000000)
+        return Instant(local.nanosAt(offsetSeconds) ?? return null)
     }
 
     fun add(d: Duration): Instant = Instant(nanos + d.nanos)

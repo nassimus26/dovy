@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Compile-time reflection (chapter 13.5) in the members a call finds by
+// the type of a value: a method of a generic type that implements a
+// trait's, the default of a trait's member, on `Self` and on the trait's
+// type parameters, and a method an open class has.
+
+value Pair(pub x: Int, pub y: String)
+value Point(pub lat: Float, pub lon: Float)
+
+fun shape<T>(): String {
+    var out = T.name
+    comptime for f in T.fields { out = "$out ${f.name}" }
+    return out
+}
+
+trait Named { fun names(): String }
+
+class Holder<T>(pub u: T) : Named {
+    pub fun names(): String {
+        var out = ""
+        comptime for f in T.fields { out = out + f.name + " " }
+        return out
+    }
+    pub fun twice(): String = names() + names()
+}
+
+// A method that only calls a reflective function.
+value Wrapped<T>(pub item: T) : Named {
+    pub fun names(): String = "[${shape<T>()}]"
+}
+
+value Plain(pub n: Int) : Named {
+    pub fun names(): String = "plain $n"
+}
+
+// From generic code, on a type it makes itself.
+fun describe<N: Named>(n: N): String = "<${n.names()}>"
+fun held<U>(u: U): String = describe(Holder(u))
+fun boxed<U>(u: U): any Named = Holder(u)
+
+// The default of a trait's member, for each type that has it.
+trait Shaped {
+    fun tag(): String = "#"
+    fun fields(): String {
+        var out = tag() + Self.name
+        comptime for f in Self.fields { out = "$out ${f.name}=${self.get(f)}" }
+        return out
+    }
+}
+
+value Spot(pub a: Int, pub b: Bool) : Shaped
+class Room<T>(pub what: T) : Shaped {
+    pub override fun tag(): String = "@"
+}
+value Own(pub k: Int) : Shaped {
+    pub override fun fields(): String = "own $k"
+}
+extend Int : Shaped {}
+
+fun fieldsOf<S: Shaped>(s: S): String = s.fields()
+
+// On the trait's type parameters, and on the member's own.
+trait Source<T> {
+    fun next(): T
+    fun item(): String = "${T.name}: ${next()}"
+    fun compare<U>(other: U): String = "${T.name} and ${U.name}"
+}
+
+class Ones(pub n: Int) : Source<Int> {
+    pub fun next(): Int = n
+}
+class Same<T>(pub it: T) : Source<T> {
+    pub fun next(): T = it
+}
+
+fun compared<T, S: Source<T>>(s: S): String = s.compare("text")
+
+// A `mut fun` of a value, through the trait.
+trait Adding {
+    mut fun add(n: Int)
+    mut fun addAll(): Int {
+        comptime for f in Self.fields { add(f.index + 1) }
+        return Self.fields.count
+    }
+}
+
+value Tally(pub count: Int, pub extra: Int) : Adding {
+    pub mut fun add(n: Int) { count += n }
+}
+
+// A method of an open class, replaced by one of its subclasses.
+open class Shelf<T>(pub first: T) {
+    pub open fun label(): String = "shelf of ${T.name}"
+}
+class Fixed<T>(first: T) : Shelf<T>(first)
+class Moving<T>(first: T) : Shelf<T>(first) {
+    pub override fun label(): String = "moving ${T.name} ${T.fields.count}"
+}
+
+fun labelOf<T>(s: Shelf<T>): String = s.label()
+
+// Text written through reflection, shown in a line.
+value Card<T>(pub of: T) {
+    pub fun show(): String {
+        var out = "Card"
+        comptime for f in T.fields { out = "$out.${f.name}" }
+        return out
+    }
+}
+
+// A default may read an earlier parameter of a function that reflects.
+fun change<T>(old: T, new: T = old, sep: String = ";"): String {
+    var out = ""
+    comptime for f in T.fields { out = "$out${f.name}:${old.get(f)}>${new.get(f)}$sep" }
+    return out
+}
+
+class Before<T>(pub start: T) {
+    pub fun after(a: T, b: T = a): String {
+        var out = ""
+        comptime for f in T.fields { out = "$out${start.get(f)}${a.get(f)}${b.get(f)};" }
+        return out
+    }
+}
+
+fun main() {
+    let h = Holder(Pair(1, "a"))
+    print(h.names())
+    print(h.twice())
+    let all: List<any Named> =
+        [h, Holder(Point(1.0, 2.0)), Wrapped(3), Wrapped(Pair(2, "b")), Plain(7)]
+    for n in all { print(n.names()) }
+    print(describe(h))
+    print(describe(Wrapped(Point(0.0, 0.5))))
+    print(held(Point(3.0, 4.0)))
+    print(boxed(Pair(5, "c")).names())
+
+    print(Spot(1, true).fields())
+    print(Room(Pair(1, "z")).fields())
+    print(Own(4).fields())
+    print(fieldsOf(Spot(2, false)))
+    print(fieldsOf(Room(5)))
+    print(9.fields())
+    let shaped: List<any Shaped> = [Spot(3, true), Room("x"), Own(6), 12]
+    for s in shaped { print(s.fields()) }
+
+    print(Ones(1).item())
+    print(Same("s").item())
+    print(compared<Bool, Same<Bool>>(Same(true)))
+    let sources: List<any Named> = []
+    print(sources.count)
+
+    var t = Tally(1, 2)
+    print(t.addAll())
+    print(t.count)
+
+    let shelves: List<Shelf<Pair>> =
+        [Shelf(Pair(1, "a")), Fixed(Pair(2, "b")), Moving(Pair(3, "c"))]
+    for s in shelves { print(s.label()) }
+    print(labelOf<Int>(Moving(1)))
+
+    print(Card(Pair(1, "a")))
+    print("${[Card(Point(1.0, 1.0))]}")
+
+    print(change(Pair(1, "q")))
+    print(change(Pair(1, "q"), Pair(2, "r"), "|"))
+    print(Before(Pair(7, "z")).after(Pair(1, "a")))
+}

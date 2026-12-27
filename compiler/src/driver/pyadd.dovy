@@ -8,6 +8,7 @@
 import fs
 import os
 import toml
+import hir.{nativeKept, nativePackage, Native}
 import json.{JsonValue}
 
 const PY_VERSION: String = "import sys; print('%d.%d' % sys.version_info[:2])"
@@ -27,7 +28,7 @@ fun projectPython(root: String, graph: Graph, offline: Bool): Result<String, Str
     return toolPython(python, joinPath(joinPath(joinPath(root, "target"), "python"), version))
 }
 
-fun pyFetching(offline: Bool): Fetching {
+internal fun pyFetching(offline: Bool): Fetching {
     let how = Fetching()
     how.offline = offline
     return how
@@ -111,21 +112,86 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
         Ok(t) -> t
         Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
     }
+    let (name, asked) = pySpecOf(a)?
+    var offered = ""
+    if not a.noNative and a.git == null and a.index == null and a.extras.isEmpty {
+        let graph = resolveGraph(root, false, pyFetching(offline))?
+        let choices = nativeChoices(graph, 0)
+        let own = nativePackage(pyNormalize(name), choices)
+        if own != null and not nativeKept(choices, own) {
+            if not a.typed {
+                return pyAddNative(tomlPath, text, name, asked, own)
+            }
+            // Its typed binding is of the Python package.
+            a.noNative = true
+        }
+        // A package that says so itself is offered, not chosen.
+        for k in graph.packages[0].deps {
+            if offered == "" and graph.packages[k.1].manifest.provides.any({ g -> g.package == pyNormalize(name) }) {
+                offered = "\n  native   `native = \"${k.0}\"` on its line takes ${k.0}, which replaces it"
+            }
+        }
+    }
     let lockBefore = readLockOf(root)
     let said = match pyAddEntry(root, tomlPath, text, a, offline) {
-        Ok(s) -> s
+        Ok(s) -> "$s$offered"
         Err(e) -> {
             pyUndo(root, tomlPath, text, lockBefore)
             return Err(e)
         }
     }
     // The types: its own, else typeshed's when it has some.
-    let (name, _) = pySpecOf(a)?
+    let binding = pyTypedBinding(name).ok()
+    if a.typed and binding != null {
+        return Ok("$said\n  types    $binding, Dovy's typed binding")
+    }
+    let types = pyTypesOf(root, tomlPath, name, a, offline)?
+    let more = if binding == null then "" else "\n           `typed = true` on its line takes $binding, Dovy's typed binding, instead"
+    return Ok("$said$types$more")
+}
+
+// The package `name` where a library of Dovy's own replaces it (15.10):
+// the entry that says so, and nothing installed.
+fun pyAddNative(tomlPath: String, text: String, name: String, asked: String, own: Native): Result<String, String> {
+    let taken = pyKeyOf(text, name)?
+    if taken != null {
+        return Err(pyAlready(taken))
+    }
+    var members: List<(String, String)> = []
+    if asked != "" {
+        members.add(("version", tomlString(asked)))
+    }
+    members.add(("native", tomlString(own.library)))
+    let entry = inlineTable(members)
+    let _ = pyEntryOf(name, entry)?
+    pyWrite(tomlPath, pyManifestWith(text, rsTomlKey(name), entry, null)?)?
+    return Ok("Added python $name, served by Dovy's own ${own.library}\n  native   ${own.facade}; the Python package is installed only for a name it lacks\n  use      import py \"${own.module}\"\n           `--no-native` takes the Python package instead")
+}
+
+fun pyAlready(key: String): String = "`$key` is already a Python dependency; remove it first with `dovy remove --python $key`"
+
+// An entry, checked as the manifest parser checks it.
+fun pyEntryOf(name: String, entry: String): Result<PyDep, String> {
+    let parsed = match toml.parse("x = $entry") {
+        Ok(t) -> t
+        Err(e) -> return Err(e.message)
+    }
+    let value = memberOf(tableOf(parsed) ?? return Err(UNREADABLE), "x") ?? return Err(UNREADABLE)
+    return parsePyDep(name, value)
+}
+
+// Where the types of the package `name`, just added, come from; its stubs
+// from typeshed are added too.
+fun pyTypesOf(root: String, tomlPath: String, name: String, a: AddRequest, offline: Bool): Result<String, String> {
     if pyAsk(root, "--typed", name, offline)? {
-        return Ok("$said\n  types    its own")
+        return Ok("\n  types    its own")
+    }
+    if a.git != null {
+        // Its name says nothing of a package of PyPI's.
+        return Ok("\n  types    read from its source, where it can be")
     }
     if pyNormalize(name).startsWith("types-") {
-        return Ok(said)
+        return Ok("")
     }
     let now = match fs.readText(tomlPath) {
         Ok(t) -> t
@@ -138,10 +204,10 @@ pub fun addPythonDependency(start: String, a: AddRequest, offline: Bool): Result
     more.index = a.index
     let found = pyAddEntry(root, tomlPath, now, more, offline) is Ok and (pyAsk(root, "--only-stubs", stubs, offline).ok() ?? false)
     if found {
-        return Ok("$said\n  types    $stubs, from typeshed")
+        return Ok("\n  types    $stubs, from typeshed")
     }
     pyUndo(root, tomlPath, now, lockNow)
-    return Ok("$said\n  types    read from its source, where it can be")
+    return Ok("\n  types    read from its source, where it can be")
 }
 
 fun pyUndo(root: String, tomlPath: String, text: String, lock: String?) {
@@ -160,7 +226,8 @@ fun pyAsk(root: String, what: String, name: String, offline: Bool): Result<Bool,
 
 // `pandas@2.2` or `py:pandas>=2`: the name, and the requirement.
 fun pySpecOf(a: AddRequest): Result<(String, String), String> {
-    var spec = a.repo ?? return Err("name a Python package, such as `dovy add --python pandas`")
+    // A repository given alone is most often named as its package.
+    var spec = a.repo ?? repoName(a.git) ?? return Err("name a Python package, such as `dovy add --python pandas`")
     if spec.startsWith("py:") {
         spec = spec.__slice(3, spec.byteCount)
     }
@@ -175,6 +242,18 @@ fun pySpecOf(a: AddRequest): Result<(String, String), String> {
     return Ok((spec.__slice(0, at), asked.trim()))
 }
 
+internal fun repoName(git: String?): String? {
+    var g = git ?? return null
+    while g.endsWith("/") {
+        g = g.__slice(0, g.byteCount - 1)
+    }
+    if g.endsWith(".git") {
+        g = g.__slice(0, g.byteCount - 4)
+    }
+    let at = max(g.lastIndexOf("/")?.byte ?? -1, g.lastIndexOf(":")?.byte ?? -1)
+    return g.__slice(at + 1, g.byteCount)
+}
+
 fun pyWrite(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
     Ok(_) -> Ok(Unit)
     Err(e) -> Err("cannot write dovy.toml: ${e.message}")
@@ -184,10 +263,49 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
     let (name, asked) = pySpecOf(a)?
     let taken = pyKeyOf(text, name)?
     if taken != null {
-        return Err("`$taken` is already a Python dependency; remove it first with `dovy remove --python $taken`")
+        return Err(pyAlready(taken))
+    }
+    if a.typed {
+        let _ = pyTypedBinding(name)?
+    }
+    if a.git != null and asked != "" {
+        return Err("a package from Git takes `--tag`, `--branch` or `--rev`, not a version")
     }
     let entry = { version: String ->
-        if a.extras.isEmpty and a.index == null {
+        let git = a.git
+        if git != null {
+            var members = [("git", tomlString(git))]
+            let tag = a.tag
+            let branch = a.branch
+            let rev = a.rev
+            if tag != null {
+                members.add(("tag", tomlString(tag)))
+            }
+            if branch != null {
+                members.add(("branch", tomlString(branch)))
+            }
+            if rev != null {
+                members.add(("rev", tomlString(rev)))
+            }
+            // None given: the newest version tag, which is then written.
+            if tag == null and branch == null and rev == null and version != "*" {
+                members.add(("tag", tomlString(version)))
+            }
+            if not a.extras.isEmpty {
+                members.add(("extras", stringArray(a.extras)))
+            }
+            let i = a.index
+            if i != null {
+                members.add(("index", tomlString(i)))
+            }
+            if a.typed {
+                members.add(("typed", "true"))
+            }
+            if a.noNative {
+                members.add(("native", "false"))
+            }
+            inlineTable(members)
+        } else if a.extras.isEmpty and a.index == null and not a.typed and not a.noNative {
             tomlString(version)
         } else {
             var members = [("version", tomlString(version))]
@@ -198,17 +316,16 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
             if i != null {
                 members.add(("index", tomlString(i)))
             }
+            if a.typed {
+                members.add(("typed", "true"))
+            }
+            if a.noNative {
+                members.add(("native", "false"))
+            }
             inlineTable(members)
         }
     }
-    // The entry is checked as the manifest parser checks it.
-    let first = entry(if asked == "" then "*" else asked)
-    let parsed = match toml.parse("x = $first") {
-        Ok(t) -> t
-        Err(e) -> return Err(e.message)
-    }
-    let value = memberOf(tableOf(parsed) ?? return Err(UNREADABLE), "x") ?? return Err(UNREADABLE)
-    let dep = parsePyDep(name, value)?
+    let dep = pyEntryOf(name, entry(if asked == "" then "*" else asked))?
     let pinNow = not pyHasVersion(text)
     let newest = upToDots(STANDALONE_VERSIONS[0], 2)
     let edited = { version: String ->
@@ -235,7 +352,31 @@ fun pyAddEntry(root: String, tomlPath: String, text: String, a: AddRequest, offl
     // None asked for: from the version found on, in the manifest and in
     // what the lock file says was asked.
     var shown = asked
-    if shown == "" and version != "" {
+    if a.git != null {
+        var own = Foreign("python", "", "")
+        for f in foreign {
+            if f.kind == "python" and f.name == pyNormalize(name) {
+                own = f
+            }
+        }
+        let tag = own.tag
+        if dep.select == "" and tag != null {
+            let was = pyRequested(dep)
+            let next = dep.copied()
+            next.select = "tag"
+            next.selectValue = tag
+            let now = pyRequested(next)
+            for f in foreign {
+                if f.kind == "python" {
+                    f.requires = f.requires.map { if it == was then now else it }
+                }
+            }
+            pyWrite(tomlPath, edited(tag)?)?
+            writeLockOf(root, writeLock(parseLock(lock)?, writeForeign(foreign)))?
+        }
+        let commit = own.commit ?? ""
+        shown = "$version from Git, commit ${commit.__slice(0, min(12, commit.byteCount))}"
+    } else if shown == "" and version != "" {
         shown = ">=${upToDots(version, 2)}"
         let was = pyRequested(dep)
         let next = PyDep(name, shown)
@@ -312,7 +453,8 @@ pub fun removePythonDependency(start: String, name: String, offline: Bool): Resu
     }
     let had = pyLockedNames(root)?
     pyWrite(tomlPath, edited)?
-    let done = pyDropped(root, offline)
+    // With nothing installed, Dovy's own libraries served them all.
+    let done: Result<Unit, String> = if had.isEmpty then Ok(Unit) else pyDropped(root, offline)
     if done is Err {
         let _ = fs.writeText(tomlPath, text)
     }

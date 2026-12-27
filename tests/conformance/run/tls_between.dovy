@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// TLS with someone on the way (chapter 17.8): a proxy between the client
+// and the server that cannot read what passes, but can write to the
+// connection or end it. A closing alert it writes in the clear is refused,
+// an end without the closing alert is told apart, and an HTTPS answer
+// whose length is not given is an error when it ends so.
+
+import http
+import net.{TcpListener, TcpStream}
+import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TrustStore, Certificate}
+import crypto.{SigningKey, SignatureAlgorithm}
+
+fun hex(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()
+
+const CA = "308201643082010aa00302010202144e56b323d5edd56de0cec785a066d867f7a0df3d300a06082a8648ce3d04030230173115301306035504030c0c446f767920546573742043413020170d3236313230393138333235365a180f32313236313131353138333235365a30173115301306035504030c0c446f767920546573742043413059301306072a8648ce3d020106082a8648ce3d03010703420004113458ab8865e1d063e75d4ad63a6b7660bd5aacb8f2073eedd0c66589b1752ade409b8f5d0dba91a6963bfd4ed01d123dbb262f25cad6d7055c18ce54c23043a3323030301d0603551d0e0416041451afc21db204322607f9320b3fa59bfb4e597486300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020348003045022100ee0eff8108b8e87e661cdd77e8055482da7f855f76bb2e67ab626f0cc3ca99890220248fd9b1d17763153791515fa1f4d46eade13f615ae6620d4718b832f9833710"
+const LEAF = "308201653082010ba0030201020214547451ef44cc9faa338bcfd7d7e42c24aa547c91300a06082a8648ce3d04030230173115301306035504030c0c446f767920546573742043413020170d3236313230393138333235365a180f32313236313131353138333235365a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d030107034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321a336303430090603551d130402300030270603551d110420301e82096c6f63616c686f7374820b2a2e646f76792e7465737487047f000001300a06082a8648ce3d04030203480030450221008f133f73925d2caf94730249107e99878269392c3c40b235218e8dc005df5103022020f9608b8525f4b553c07a434ebac8fbc0fa0b9d4418d11d24095dc9c715eef5"
+const LEAF_KEY = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b020101042081533b2526444487bb208372178aa458b9984c47fe576041cb23970f5d4f645ea144034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321"
+
+// Pass on what each side sends until the server has said its part, then
+// write `last` to the client and end the connection.
+fun between(listener: TcpListener, server: Int, last: Bytes) {
+    let client = listener.accept().orFail("accept")
+    let origin = TcpStream.connect("127.0.0.1", server).orFail("connect")
+    let up = async {
+        while true {
+            let piece = client.read().ok() ?? break
+            if piece.isEmpty or origin.write(piece).ok() == null {
+                break
+            }
+        }
+    }
+    while true {
+        let piece = timeout(300ms) { origin.read() } ?? break
+        let bytes = piece.ok() ?? break
+        if bytes.isEmpty or client.write(bytes).ok() == null {
+            break
+        }
+    }
+    _ = client.write(last)
+    client.close()
+    origin.close()
+    await up
+}
+
+// A server that sends `text` on a connection and leaves it open until the
+// other side ends it; `ends` when it closes it as TLS asks.
+fun say(listener: TcpListener, config: TlsServerConfig, text: String, ends: Bool) {
+    let conn = TlsStream.accept(listener.accept().orFail("accept"), config).orFail("handshake")
+    conn.writeText(text).orFail("write")
+    if ends {
+        conn.close()
+    } else {
+        while (conn.read().ok()?.count ?? 0) > 0 {}
+    }
+}
+
+fun main() {
+    let ca = Certificate.parse(hex(CA)).orFail("ca")
+    let key = SigningKey.fromDer(SignatureAlgorithm.EcdsaSha256, hex(LEAF_KEY)).orFail("key")
+    let config = TlsServerConfig([hex(LEAF), hex(CA)], key)
+    let trusted = TlsConfig(roots = TrustStore([ca]))
+    let alert = hex("15030300020100")
+    let answer = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhalf of it"
+
+    for (name, last, ends) in [("a clear alert", alert, false), ("a cut", Bytes.empty(), false), ("the true end", Bytes.empty(), true)] {
+        let origin = TcpListener.bind("127.0.0.1", 0).orFail("bind")
+        let proxy = TcpListener.bind("127.0.0.1", 0).orFail("bind")
+        let port = proxy.localAddress().orFail("port").port
+        let to = origin.localAddress().orFail("port").port
+        let served = async {
+            say(origin, config, answer, ends)
+            say(origin, config, answer, ends)
+        }
+        let passed = async {
+            between(proxy, to, last)
+            between(proxy, to, last)
+        }
+        let conn = TlsStream.connect("localhost", port, trusted).orFail("connect")
+        match conn.readAll() {
+            Ok(b)  -> print("$name: ${b.count == answer.byteCount}, cut short ${conn.isCutShort}")
+            Err(e) -> print("$name: ${e.message}")
+        }
+        conn.close()
+        match http.send("GET", "https://localhost:$port/", tls = trusted) {
+            Ok(r)  -> print("  https: ${r.status} ${r.bodyText().ok() ?? "?"}")
+            Err(e) -> print("  https: ${e.message}")
+        }
+        await passed
+        await served
+    }
+}

@@ -16,14 +16,67 @@ pub struct Reach {
     pub parent: HashMap<FuncId, Option<FuncId>>,
     /// The first function to call each runtime symbol.
     pub runtime: HashMap<&'static str, FuncId>,
+    /// As `runtime`, for the foreign functions, by their symbols.
+    pub foreigns: HashMap<String, FuncId>,
     /// The type information the reached code names: the types of the
     /// blocks it can make.
     pub type_infos: HashSet<TypeInfoId>,
 }
 
+impl Reach {
+    /// The functions from an entry point to the first that uses `symbol`,
+    /// a function of the runtime or a foreign one.
+    pub fn path_to(&self, symbol: &str) -> Option<Vec<FuncId>> {
+        let user = self.runtime.get(symbol).or_else(|| self.foreigns.get(symbol))?;
+        Some(self.path(*user))
+    }
+
+    /// The functions from an entry point to `f`.
+    pub fn path(&self, f: FuncId) -> Vec<FuncId> {
+        let mut at = Some(f);
+        let mut path = Vec::new();
+        while let Some(f) = at {
+            path.push(f);
+            at = self.parent.get(&f).copied().flatten();
+        }
+        path.reverse();
+        path
+    }
+}
+
+/// The files of the standard library through which every use of an
+/// operating system's files, network and programs goes.
+const OF_A_SYSTEM: [(&str, &str); 3] = [
+    ("<std>/fs/disk.dovy", "files"),
+    ("<std>/net/net.dovy", "the network"),
+    ("<std>/os/process.dovy", "other programs"),
+];
+
+/// The ways from an entry point to what only an operating system has, with
+/// what that is, in the order of the functions (chapter 23.8).
+pub fn of_a_system(program: &Program) -> Vec<(Vec<FuncId>, String)> {
+    let reached = reach(program);
+    let mut out = Vec::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        let id = FuncId(i as u32);
+        let Some(file) = program.files.get(f.loc.file as usize) else { continue };
+        let Some((_, what)) = OF_A_SYSTEM.iter().find(|(name, _)| *name == file.display) else { continue };
+        let asks = |s: &crate::Statement| match &s.kind {
+            Stmt::Call { callee: Callee::Func(g), .. } => program.functions[g.0 as usize].name == "__fs",
+            Stmt::Call { callee: Callee::Runtime(r), .. } => *r == crate::RuntimeFn::Fs,
+            _ => false,
+        };
+        if reached.parent.contains_key(&id) && f.blocks.iter().flat_map(|b| &b.stmts).any(asks) {
+            out.push((reached.path(id), what.to_string()));
+        }
+    }
+    out
+}
+
 pub fn reach(program: &Program) -> Reach {
     let mut parent: HashMap<FuncId, Option<FuncId>> = HashMap::new();
     let mut runtime = HashMap::new();
+    let mut foreigns = HashMap::new();
     let mut type_infos = HashSet::new();
     let mut queue = VecDeque::new();
     let roots = program.entry.into_iter().chain(program.exports.iter().map(|e| e.func));
@@ -34,10 +87,14 @@ pub fn reach(program: &Program) -> Reach {
     }
     while let Some(f) = queue.pop_front() {
         let mut found: Vec<FuncId> = Vec::new();
+        let mut foreign = |id: crate::ForeignId| {
+            foreigns.entry(program.foreigns[id.0 as usize].symbol.clone()).or_insert(f);
+        };
         let mut operand = |o: &Operand, found: &mut Vec<FuncId>| {
             if let Operand::Const(c) = o {
                 match c {
                     Const::FuncAddr(g) => found.push(*g),
+                    Const::ForeignAddr(id) => foreign(*id),
                     Const::VTable(v) => found.extend(program.vtables[v.0 as usize].funcs.iter().copied()),
                     Const::TypeInfo(t) => {
                         type_infos.insert(*t);
@@ -56,6 +113,7 @@ pub fn reach(program: &Program) -> Reach {
                 }
             }
         };
+        let mut called = Vec::new();
         for block in &program.functions[f.0 as usize].blocks {
             for s in &block.stmts {
                 match &s.kind {
@@ -80,6 +138,10 @@ pub fn reach(program: &Program) -> Reach {
                             Callee::Runtime(r) => {
                                 runtime.entry(r.symbol()).or_insert(f);
                             }
+                            Callee::Foreign(id) => {
+                                let symbol = program.foreigns[id.0 as usize].symbol.clone();
+                                called.push((symbol, f));
+                            }
                             _ => {}
                         }
                         for a in args {
@@ -92,6 +154,9 @@ pub fn reach(program: &Program) -> Reach {
                 operand(cond, &mut found);
             }
         }
+        for (symbol, f) in called {
+            foreigns.entry(symbol).or_insert(f);
+        }
         for g in found {
             if let std::collections::hash_map::Entry::Vacant(e) = parent.entry(g) {
                 e.insert(Some(f));
@@ -99,5 +164,5 @@ pub fn reach(program: &Program) -> Reach {
             }
         }
     }
-    Reach { parent, runtime, type_infos }
+    Reach { parent, runtime, foreigns, type_infos }
 }

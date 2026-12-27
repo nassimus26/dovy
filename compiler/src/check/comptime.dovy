@@ -703,6 +703,8 @@ internal class Interp(internal ck: Checker) {
                 let adt = types.adtOf(st)
                 if adt >= 0 {
                     let adtArgs = types.argsOf(st)
+                    // The type arguments `target` runs with.
+                    var own = adtArgs
                     var target = -1
                     if tr == showTrait and showMethod(adt) >= 0 {
                         target = showMethod(adt)
@@ -712,6 +714,17 @@ internal class Interp(internal ck: Checker) {
                         for imp in program.adts[adt].impls {
                             if imp.traitRef.id == tr {
                                 target = imp.funcs[def0.index]
+                                if target == f {
+                                    // The trait's default, for this `Self`.
+                                    own = []
+                                    for a in imp.traitRef.args {
+                                        own.add(types.subst(a, adtSubst(st)))
+                                    }
+                                    own.add(st)
+                                    for a in targs.drop(g + 1) {
+                                        own.add(a)
+                                    }
+                                }
                                 break
                             }
                         }
@@ -729,10 +742,16 @@ internal class Interp(internal ck: Checker) {
                     }
                     if target >= 0 {
                         f = target
-                        targs = adtArgs
+                        targs = own
                     }
                 }
             }
+        }
+        // A reflective member found by the type of a value (13.5).
+        let made = ck.expansionOf(f, targs)
+        if made >= 0 {
+            f = made
+            targs = []
         }
         resolved = f
         let constant = isConst[f] ?? false
@@ -1020,6 +1039,9 @@ internal class Interp(internal ck: Checker) {
             if owner == "Target" and short == "arch" {
                 return vStr(cx.targetArch)
             }
+            if owner == "Target" and short == "runtime" {
+                return vStr(cx.runtime)
+            }
             if owner == "Target" and short == "cpuHas" and args.count > 0 and args[0].kind == V_STR {
                 return vBool(cx.cpuHas(args[0].text))
             }
@@ -1125,6 +1147,17 @@ internal class Interp(internal ck: Checker) {
                 k += 1
             }
             result = vInt(v, I64)
+        } else if short == "__addBytes" {
+            let v = index(arg1)
+            let size = if arg2 != null then index(arg2) else 0
+            let n = if size < 0 then -size else size
+            var k = 0
+            while k < n {
+                let i = if size > 0 then k else n - 1 - k
+                list.add(vInt((v >> (8 * i)) & 255, U8))
+                k += 1
+            }
+            changed = true
         } else if short == "__appendWords" {
             let from = if args.count > 2 then index(args[2]) else 0
             let count = if args.count > 3 then index(args[3]) else 0

@@ -87,7 +87,11 @@ pub fn start(fiber: usize) {
     unsafe { import::start(fiber) }
 }
 
-pub fn alarm(ms: f64) {
+/// Call `dovy_web_tick` at `at`, on the clock of [`now`], instead of when
+/// it was asked for before; never for `None`.
+pub fn alarm(at: Option<u64>) {
+    // A little late rather than a little early, which would only ask again.
+    let ms = at.map_or(-1.0, |at| at.saturating_sub(now()) as f64 / 1e6 + 0.01);
     // SAFETY: the loader sets a timer.
     unsafe { import::alarm(ms) }
 }

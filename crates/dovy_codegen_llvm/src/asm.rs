@@ -206,6 +206,29 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         } else {
             &[]
         };
+        if super::is_board(triple) {
+            // As for a page: no trace table, and size first. Floats are
+            // computed by functions, so the code runs with or without a
+            // floating-point unit.
+            let level = if release { "-Oz" } else { "-O1" };
+            // A Cortex-M0 reads and writes 32 bits in one step, which LLVM
+            // calls a function for unless told.
+            let own: &[&str] = if target.starts_with("riscv32") {
+                &["-march=rv32imac", "-mabi=ilp32"]
+            } else if target.starts_with("thumbv6m") {
+                &["-mfloat-abi=soft", "-Xclang", "-target-feature", "-Xclang", "+atomics-32"]
+            } else {
+                &["-mfloat-abi=soft"]
+            };
+            run(Command::new(&clang)
+                .args(["-target", &target, "-ffunction-sections", "-fdata-sections"])
+                .args(own)
+                .args(["-x", "ir", "-c", level])
+                .arg(&ll)
+                .arg("-o")
+                .arg(&obj))?;
+            return std::fs::read(&obj).map_err(|e| Error(format!("cannot read {}: {e}", obj.display())));
+        }
         if super::is_wasm(triple) {
             // No frames to walk, so no trace table: the object as clang
             // gives it. A page is downloaded before it runs, so a release

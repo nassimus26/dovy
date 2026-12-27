@@ -1,0 +1,452 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A connection to a directory (RFC 4511): bind and search, one request at a
+// time, over TLS. Referrals are not followed: another server's word is not
+// this one's.
+
+import encoding.der.{DerReader, DerWriter, DerError, ENUMERATED, SEQUENCE, contextPrimitive, contextTag}
+import net.tls.{TlsStream, TlsConfig, TrustStore}
+import net.{TcpStream}
+
+pub enum LdapErrorKind {
+    // The server cannot be reached, or not in time, or its certificate is
+    // not trusted.
+    Unreachable
+    // It answered, and the answer is no: `code` says why (RFC 4511, 4.1.9).
+    Refused
+    // It answered what the protocol does not allow.
+    Protocol
+    // The program asked for what cannot be sent.
+    Invalid
+    // The program's own account or its settings: not the caller's fault.
+    Setup
+}
+
+pub value LdapError(pub kind: LdapErrorKind, pub detail: String, pub code: Int = 0) : Error {
+    override get kindName: String = "$kind"
+
+    pub get message: String = match kind {
+        LdapErrorKind.Unreachable -> "the directory: $detail"
+        LdapErrorKind.Refused     -> "the directory answered $code: $detail"
+        LdapErrorKind.Protocol    -> "the directory broke the protocol: $detail"
+        LdapErrorKind.Invalid     -> detail
+        LdapErrorKind.Setup       -> detail
+    }
+
+    // Whether the server could not say, as opposed to saying no.
+    pub get isUnavailable: Bool = match kind {
+        LdapErrorKind.Refused -> code == 1 or code == 3 or code == 51 or code == 52 or code == 80
+        _                     -> true
+    }
+
+    pub fun show(): String = message
+}
+
+pub enum LdapSecurity {
+    // TLS from the first byte, `ldaps`.
+    Tls
+    // TLS asked for on the ordinary port, before anything else is said. A
+    // server that will not have it is not spoken to.
+    StartTls
+    // Nothing: only to this machine, for tests and local proxies.
+    Unencrypted
+}
+
+pub value LdapServer(
+    pub host: String,
+    // 636 with `Tls`, 389 otherwise, unless it is given.
+    pub port: Int = 0,
+    pub security: LdapSecurity = LdapSecurity.Tls,
+    // The authorities that may sign the server's certificate; the system's
+    // when null.
+    pub trust: TrustStore? = null,
+    // The longest wait for each step: connecting, a bind, a search.
+    pub timeout: Duration = 10s,
+) {
+    internal get at: Int = if port != 0 { port } else if security == LdapSecurity.Tls { 636 } else { 389 }
+}
+
+// An entry found: its name and its attributes, whose names are in lower case.
+pub value LdapEntry(pub dn: String, pub attributes: Map<String, List<Bytes>>) {
+    // The values of an attribute that are text.
+    pub fun all(attribute: String): List<String> {
+        var out: List<String> = []
+        for v in attributes[attribute.lower()] ?? [] {
+            let text = v.decodeUtf8()
+            if text != null {
+                out.add(text)
+            }
+        }
+        return out
+    }
+
+    // The value of an attribute that has exactly one, as text.
+    pub fun one(attribute: String): String? {
+        let values = attributes[attribute.lower()] ?? return null
+        return if values.count == 1 { values[0].decodeUtf8() } else { null }
+    }
+}
+
+pub enum LdapScope { Base, OneLevel, Subtree }
+
+const BIND_ANSWER = 0x61
+const ENTRY = 0x64
+const SEARCH_DONE = 0x65
+const REFERENCE = 0x73
+const EXTENDED_ANSWER = 0x78
+const START_TLS = "1.3.6.1.4.1.1466.20037"
+const PASSWORD_POLICY = "1.3.6.1.4.1.42.2.27.8.5.1"
+const MAX_MESSAGE = 8_388_608
+
+pub class LdapConnection(server: LdapServer, tcp: TcpStream) : Closeable {
+    var tls: TlsStream? = null
+    var held: Bytes = Bytes.empty()
+    var lastId: Int = 0
+    var broken: Bool = false
+
+    pub static fun open(server: LdapServer): Result<LdapConnection, LdapError> {
+        if server.security == LdapSecurity.Unencrypted and not isThisMachine(server.host) {
+            return Err(LdapError(LdapErrorKind.Invalid, "passwords go to ${server.host} over TLS only"))
+        }
+        return timeout(server.timeout) { opened(server) } ?? Err(late("connecting"))
+    }
+
+    static fun opened(server: LdapServer): Result<LdapConnection, LdapError> {
+        let tcp = TcpStream.connect(server.host, server.at).mapErr { e -> LdapError(LdapErrorKind.Unreachable, e.message) }?
+        let c = LdapConnection(server, tcp)
+        match server.security {
+            LdapSecurity.Tls         -> c.secure()?
+            LdapSecurity.StartTls    -> {
+                c.startTls()?
+                c.secure()?
+            }
+            LdapSecurity.Unencrypted -> {}
+        }
+        return Ok(c)
+    }
+
+    fun secure(): Result<Unit, LdapError> {
+        let s = TlsStream.over(tcp, server.host, TlsConfig(roots = server.trust)).mapErr { e -> LdapError(LdapErrorKind.Unreachable, e.message) }?
+        tls = s
+        return Ok(())
+    }
+
+    fun startTls(): Result<Unit, LdapError> {
+        let w = DerWriter()
+        w.nested(0x77) { r -> r.element(contextPrimitive(0), START_TLS.bytes()) }
+        let id = send(w.bytes())?
+        let answer = next(id)?
+        if answer.tag != EXTENDED_ANSWER {
+            return Err(self.wrong("another answer than StartTLS's"))
+        }
+        success(answer.body)?
+        // What came before the encryption was not from the server's holder.
+        if held.count > 0 {
+            return Err(self.wrong("data before TLS began"))
+        }
+        return Ok(())
+    }
+
+    // Signs in as the entry `dn`. An empty password is refused here: to a
+    // server it would mean "nobody", and many answer that with a yes.
+    pub fun bind(dn: String, password: String): Result<Unit, LdapError> {
+        if dn == "" or password == "" {
+            return Err(LdapError(LdapErrorKind.Invalid, "signing in to a directory needs a name and a password"))
+        }
+        return timed("a sign-in") { self.bound(dn, password) }
+    }
+
+    fun bound(dn: String, password: String): Result<Unit, LdapError> {
+        let w = DerWriter()
+        w.nested(0x60) { r ->
+            r.smallInteger(3)
+            r.octetString(dn.bytes())
+            r.element(contextPrimitive(0), password.bytes())
+        }
+        // Asks to be told when the password is right and has expired.
+        let controls = DerWriter()
+        controls.nested(contextTag(0)) { all -> all.sequence { one -> one.octetString(PASSWORD_POLICY.bytes()) } }
+        let id = send(w.bytes(), controls.bytes())?
+        let answer = next(id)?
+        if answer.tag != BIND_ANSWER {
+            return Err(self.wrong("another answer than a sign-in's"))
+        }
+        success(answer.body)?
+        let policy = answer.policy ?? return Ok(())
+        let refuses = policyRefuses(policy).mapErr { e -> self.wrong(e.message) }?
+        if refuses {
+            return Err(LdapError(LdapErrorKind.Refused, "the password must be changed first", 53))
+        }
+        return Ok(())
+    }
+
+    // The entries under `base` that `filter` keeps, with the attributes
+    // named. More than `limit` is an error, not a part of the answer.
+    pub fun search(base: String, filter: Filter, attributes: List<String> = [], scope: LdapScope = LdapScope.Subtree, limit: Int = 1000): Result<List<LdapEntry>, LdapError> {
+        if limit < 1 {
+            return Err(LdapError(LdapErrorKind.Invalid, "a search for at least one entry"))
+        }
+        let wanted = filter.encoded()?
+        for a in attributes {
+            attributeName(a)?
+        }
+        return timed("a search") { self.found(base, wanted, attributes, scope, limit) }
+    }
+
+    fun found(base: String, filter: Bytes, attributes: List<String>, scope: LdapScope, limit: Int): Result<List<LdapEntry>, LdapError> {
+        let w = DerWriter()
+        w.nested(0x63) { r ->
+            r.octetString(base.bytes())
+            r.element(ENUMERATED, Bytes.of([u8(match scope {
+                LdapScope.Base     -> 0
+                LdapScope.OneLevel -> 1
+                LdapScope.Subtree  -> 2
+            })]))
+            // Aliases are not followed.
+            r.element(ENUMERATED, Bytes.of([u8(0)]))
+            r.smallInteger(limit)
+            r.smallInteger((server.timeout.nanos + 999_999_999) / 1_000_000_000)
+            r.boolean(false)
+            r.raw(filter)
+            r.sequence { names ->
+                // "1.1" asks for no attribute, where none would ask for all.
+                for a in if attributes.isEmpty { ["1.1"] } else { attributes } {
+                    names.octetString(a.bytes())
+                }
+            }
+        }
+        let id = send(w.bytes())?
+        var out: List<LdapEntry> = []
+        while true {
+            let answer = next(id)?
+            if answer.tag == ENTRY {
+                if out.count == limit {
+                    return Err(self.wrong("more entries than asked for"))
+                }
+                out.add(entryOf(answer.body).mapErr { e -> self.wrong(e.message) }?)
+            } else if answer.tag == SEARCH_DONE {
+                success(answer.body)?
+                return Ok(out)
+            } else if answer.tag != REFERENCE {
+                return Err(self.wrong("another answer than a search's"))
+            }
+        }
+        return Ok(out)
+    }
+
+    fun timed<T>(what: String, body: () -> Result<T, LdapError>): Result<T, LdapError> {
+        if broken {
+            return Err(LdapError(LdapErrorKind.Unreachable, "the connection was given up"))
+        }
+        // An answer that comes after its time would be read as the next one's.
+        broken = true
+        let answer = timeout(server.timeout) { body() } ?? return Err(late(what))
+        broken = match answer {
+            Ok(_)  -> false
+            Err(e) -> e.kind != LdapErrorKind.Refused
+        }
+        return answer
+    }
+
+    fun wrong(detail: String): LdapError = LdapError(LdapErrorKind.Protocol, detail)
+
+    fun success(body: DerReader): Result<Unit, LdapError> {
+        let (code, said) = resultOf(body).mapErr { e -> self.wrong(e.message) }?
+        if code != 0 {
+            return Err(LdapError(LdapErrorKind.Refused, if said == "" { meaning(code) } else { said }, code))
+        }
+        return Ok(())
+    }
+
+    fun send(request: Bytes, controls: Bytes = Bytes.empty()): Result<Int, LdapError> {
+        lastId += 1
+        let w = DerWriter()
+        w.sequence { m ->
+            m.smallInteger(lastId)
+            m.raw(request)
+            m.raw(controls)
+        }
+        let bytes = w.bytes()
+        let s = tls
+        if s != null {
+            s.write(bytes).mapErr { e -> LdapError(LdapErrorKind.Unreachable, e.message) }?
+        } else {
+            tcp.write(bytes).mapErr { e -> LdapError(LdapErrorKind.Unreachable, e.message) }?
+        }
+        return Ok(lastId)
+    }
+
+    fun more(): Result<Unit, LdapError> {
+        let s = tls
+        let got = if s != null {
+            s.read().mapErr { e -> LdapError(LdapErrorKind.Unreachable, e.message) }?
+        } else {
+            tcp.read().mapErr { e -> LdapError(LdapErrorKind.Unreachable, e.message) }?
+        }
+        if got.isEmpty {
+            return Err(LdapError(LdapErrorKind.Unreachable, "it closed the connection"))
+        }
+        held = held + got
+        return Ok(())
+    }
+
+    // The next message, which must answer request `id`.
+    fun next(id: Int): Result<Message, LdapError> {
+        while true {
+            let whole = sizeOf(held).mapErr { e -> self.wrong(e) }?
+            if whole != null and held.count >= whole {
+                let one = held.take(whole)
+                held = held.drop(whole)
+                let m = messageOf(one).mapErr { e -> self.wrong(e.message) }?
+                if m.id != id {
+                    // Number 0 is the server saying that it hangs up.
+                    return Err(self.wrong(if m.id == 0 { "it ends the connection" } else { "an answer to another request" }))
+                }
+                return Ok(m)
+            }
+            more()?
+        }
+        return Err(self.wrong("no answer"))
+    }
+
+    pub fun close() {
+        let s = tls
+        if s != null {
+            s.close()
+        }
+        tcp.close()
+    }
+}
+
+value Message(id: Int, tag: Int, body: DerReader, policy: Bytes?)
+
+// How long the message that begins `b` is, or null when too little is there
+// to say.
+internal fun sizeOf(b: Bytes): Result<Int?, String> {
+    if b.count < 2 {
+        return Ok(null)
+    }
+    if Int(b[0]) != SEQUENCE {
+        return Err("not a message")
+    }
+    let first = Int(b[1])
+    if first < 0x80 {
+        return Ok(first + 2)
+    }
+    let count = first - 0x80
+    if count == 0 or count > 4 {
+        return Err("a message without a proper length")
+    }
+    if b.count < 2 + count {
+        return Ok(null)
+    }
+    var n = 0
+    for i in 0..<count {
+        n = n * 256 + Int(b[2 + i])
+    }
+    if n > MAX_MESSAGE {
+        return Err("a message of $n bytes")
+    }
+    return Ok(n + 2 + count)
+}
+
+// LDAP is written in BER, and Active Directory uses its long lengths.
+internal fun messageOf(b: Bytes): Result<Message, DerError> {
+    let all = DerReader(b, lenient = true)
+    let m = all.sequence()?
+    all.finish()?
+    let id = m.smallInteger()?
+    let op = m.next()?
+    var policy: Bytes? = null
+    if not m.done {
+        let controls = m.explicit(0)?
+        m.finish()?
+        while not controls.done {
+            let c = controls.sequence()?
+            let name = c.octetString()?
+            if c.peekTag() == 1 {
+                c.boolean()?
+            }
+            if not c.done {
+                let v = c.octetString()?
+                if name.decodeUtf8() == PASSWORD_POLICY {
+                    policy = v
+                }
+            }
+            c.finish()?
+        }
+    }
+    return Ok(Message(id, op.tag, m.inside(op), policy))
+}
+
+// The code and the text of an LDAPResult.
+fun resultOf(r: DerReader): Result<(Int, String), DerError> {
+    let e = r.expect(ENUMERATED)?
+    if e.length < 1 or e.length > 2 {
+        return Err(DerError(e.headerStart, "a result code of ${e.length} bytes"))
+    }
+    var code = 0
+    for b in r.contents(e) {
+        code = code * 256 + Int(b)
+    }
+    r.octetString()?
+    let text = r.octetString()?
+    let said = text.decodeUtf8() ?? ""
+    return Ok((code, said))
+}
+
+// Whether the answer about the password says that it has expired or must be
+// changed (draft-behera-ldap-password-policy).
+internal fun policyRefuses(v: Bytes): Result<Bool, DerError> {
+    let all = DerReader(v, lenient = true)
+    let r = all.sequence()?
+    all.finish()?
+    var refuses = false
+    while not r.done {
+        let e = r.next()?
+        // [1] is the error; [0] only warns.
+        if e.tag == 0x81 {
+            refuses = true
+        }
+    }
+    return Ok(refuses)
+}
+
+fun entryOf(r: DerReader): Result<LdapEntry, DerError> {
+    let called = r.octetString()?
+    let dn = called.decodeUtf8() ?? return Err(DerError(0, "a name that is not UTF-8"))
+    let list = r.sequence()?
+    r.finish()?
+    var attributes: Map<String, List<Bytes>> = Map()
+    while not list.done {
+        let one = list.sequence()?
+        let written = one.octetString()?
+        let name = (written.decodeUtf8() ?? "").lower()
+        let values = one.set()?
+        one.finish()?
+        var all = attributes[name] ?? []
+        while not values.done {
+            all.add(values.octetString()?)
+        }
+        attributes[name] = all
+    }
+    return Ok(LdapEntry(dn, attributes))
+}
+
+fun late(what: String): LdapError = LdapError(LdapErrorKind.Unreachable, "$what took too long")
+
+fun isThisMachine(host: String): Bool = ["localhost", "127.0.0.1", "::1"].contains(host.lower())
+
+fun meaning(code: Int): String = match code {
+    4  -> "more entries than asked for"
+    10 -> "ask another server"
+    13 -> "TLS is required"
+    32 -> "no such entry"
+    49 -> "a wrong name or password"
+    50 -> "not allowed"
+    51 -> "busy"
+    52 -> "unavailable"
+    53 -> "not willing"
+    _  -> "refused"
+}

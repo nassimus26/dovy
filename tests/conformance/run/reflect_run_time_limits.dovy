@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What run-time reflection (chapter 13.5) does by name with variants, shared
+// classes, `unsafe` methods and classes that are not marked themselves.
+
+@Derive(Reflect)
+pub enum Shape { Circle(r: Float), Empty }
+@Derive(Reflect)
+pub shared class Counter(pub label: String) { pub(read) var n: Int = 0 }
+@Derive(Reflect)
+pub value P(pub x: Int, pub list: List<Int?>) { pub unsafe fun raw(): Int = 1 }
+@Derive(Reflect)
+open class Animal(pub name: String) { pub open fun sound(): String = "..." }
+class Dog(name: String) : Animal(name) { pub override fun sound(): String = "woof" }
+fun main() {
+    let t = TypeInfo.of<Shape>()
+    match t.variant("Circle")?.construct(["r": 2.0]) { null -> print("none"), Ok(v) -> print("$v"), Err(e) -> print(e.message) }
+    let c = reflect(Counter("a"))
+    match c.set("n", 3) { Ok(_) -> print("set"), Err(e) -> print(e.message) }
+    let p = reflect(P(1, [2]))
+    match p.invoke("raw") { Ok(v) -> print("$v"), Err(e) -> print(e.message) }
+    let f = p.type.field("list")
+    print("${f?.type} ${f?.type?.inner} ${f?.type?.inner?.inner} ${f?.type?.isReflectable} ${p.type.isReflectable}")
+    let d = reflect(Dog("d"))
+    match d.invoke("sound") { Ok(v) -> print("${d.type.name} $v"), Err(e) -> print(e.message) }
+    print(TypeInfo.all().map { it.qualifiedName })
+}

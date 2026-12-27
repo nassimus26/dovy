@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an `@Interrupt` function (23.8) may not do through its calls: wait,
+// and take a lock, which the code it interrupts may hold.
+
+shared class Count(var n: Int = 0) {
+    pub fun add() {
+        n = n.wrappingAdd(1)
+    }
+}
+
+fun note(c: Count) {
+    c.add()
+}
+
+lazy let seen: Count = Count()
+
+@Interrupt(1) @NoAlloc @NoSuspend
+fun waits() {
+    sleep(1ms)
+}
+
+@Interrupt(line = 2) @NoAlloc @NoSuspend
+fun locks() {
+    note(seen)
+}
+
+fun main() {}

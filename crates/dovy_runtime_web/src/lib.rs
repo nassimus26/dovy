@@ -11,6 +11,10 @@
 //! [`W`] here, whose value is an address of the module's memory, or for a
 //! string's first word the bytes of a short text.
 //!
+//! The same runtime serves a microcontroller with no operating system
+//! (`thumbv7em-none`, chapter 23.8), whose addresses have 32 bits too: what
+//! it asks of the board is in `board.rs`, in place of `host.rs`.
+//!
 //! There is one thread. Files, sockets, processes and the environment do
 //! not exist: `fs` answers that they are not supported.
 
@@ -26,6 +30,7 @@ mod fiber;
 #[path = "../../dovy_runtime/src/half.rs"]
 mod half;
 mod heap;
+#[cfg_attr(any(target_arch = "arm", target_arch = "riscv32"), path = "board.rs")]
 mod host;
 mod rc;
 #[path = "../../dovy_runtime/src/search.rs"]
@@ -66,7 +71,12 @@ pub extern "C" fn dovy_rt_main_closed(argc: i32, argv: W, entry: W) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_init() {
     let mut bytes = [0u8; 32];
+    #[cfg(target_arch = "wasm32")]
     host::random(&mut bytes);
+    // A microcontroller has nothing random that every one of them shares:
+    // its hashes are the same each time.
+    #[cfg(not(target_arch = "wasm32"))]
+    bytes.iter_mut().zip(1u8..).for_each(|(b, i)| *b = i.wrapping_mul(0x9d) ^ 0x5a);
     for (i, b) in bytes.chunks_exact(8).enumerate() {
         // Odd, so that no key multiplies a hash to zero.
         // SAFETY: one thread.
@@ -703,6 +713,22 @@ pub extern "C" fn dovy_rt_read_bytes(block: W, at: i64, size: i64) -> i64 {
     }
 }
 
+/// The low `|size|` bytes of `v` added at the end, little-endian, or
+/// big-endian when `size` is negative.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_add_bytes(out: W, v: i64, size: i64) {
+    let n = size.unsigned_abs() as usize;
+    if n == 0 || out == 0 {
+        return;
+    }
+    let l = list(out);
+    let word = if size > 0 { v.to_le_bytes() } else { v.to_be_bytes() };
+    let from = if size > 0 { 0 } else { 8 - n };
+    // SAFETY: compiled code has reserved room for the bytes.
+    unsafe { copy_short((out as usize + LIST_HEAD + l.len as usize) as *mut u8, word[from..].as_ptr(), n) };
+    l.len += n as u64;
+}
+
 fn append(out: W, src: W, at: i64, count: i64, size: u64) {
     if count <= 0 || out == 0 || src == 0 {
         return;
@@ -1057,21 +1083,32 @@ pub extern "C" fn dovy_rt_err_trace(out: W) {
 // --------------------------------------------------------- files and the rest
 
 /// The operations of `dovy_runtime`'s `fs.rs` a page has an answer to.
+const WRITE_FD: i64 = 13;
 const ENV: i64 = 21;
 const TERMINAL: i64 = 27;
 const TARGET: i64 = 29;
 const CPU_COUNT: i64 = 30;
+#[cfg(target_arch = "wasm32")]
 const ENTROPY: i64 = 56;
 const NOT_FOUND: i64 = 1;
 const UNSUPPORTED: i64 = 8;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_fs(out: W, op: i64, _a: W, _b: W) {
+pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
     let f = fiber::current();
     f.fs_status = 0;
     let text: &[u8] = match op % 1000 {
+        #[cfg(target_arch = "wasm32")]
         TARGET => b"wasm32-unknown-unknown",
+        #[cfg(not(target_arch = "wasm32"))]
+        TARGET => env!("DOVY_TARGET").as_bytes(),
         CPU_COUNT => b"1",
+        // The two outputs, by their numbers: what `log` writes to.
+        WRITE_FD if matches!(Str::at(a).bytes(), b"1" | b"2") => {
+            host::write(if Str::at(a).bytes() == b"1" { 1 } else { 2 }, Str::at(b).bytes());
+            b""
+        }
+        #[cfg(target_arch = "wasm32")]
         ENTROPY => {
             let mut bytes = [0u8; 8];
             host::random(&mut bytes);
@@ -1093,5 +1130,8 @@ pub extern "C" fn dovy_rt_fs_status() -> i64 {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     host::write(2, b"fatal error in the Dovy runtime\n");
-    core::arch::wasm32::unreachable()
+    #[cfg(target_arch = "wasm32")]
+    core::arch::wasm32::unreachable();
+    #[cfg(not(target_arch = "wasm32"))]
+    host::exit(FAILURE_STATUS)
 }

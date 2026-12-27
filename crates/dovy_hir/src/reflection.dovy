@@ -1,0 +1,578 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Run-time reflection (chapter 13.5), part of the prelude: what a type
+// marked `@Derive(Reflect)` tells about itself while the program runs. It
+// is written with compile-time reflection, so each member reached by its
+// name is a plain access in a function made for its type; a program that
+// asks for none of it compiles none of it.
+//
+//     let r = reflect(customer)
+//     for f in r.type.fields { print("${f.name}: ${f.type.name} = ${r.get(f.name)?}") }
+//     r.set("name", "Grace")?
+//     let other = TypeInfo.find("shop.Customer")?.construct(["id": 2, "name": "Alan"])?
+//
+// The functions named `__reflect...` see the members the author of the type
+// chose with `@Derive(Reflect(include = ...))`, whoever calls them, and
+// every member when their second type is `__ReflectEvery`, in a test.
+
+/// The types marked `@Derive(Reflect)`, and the classes that extend one: a
+/// value of any of them can be held as `any Reflectable` and given to
+/// `reflect`.
+pub trait Reflectable {
+    fun __reflected(): Reflected = __reflectHandle(self)
+}
+
+value __ReflectChosen()
+value __ReflectEvery()
+
+class __ReflectCell<T>(pub var value: T)
+
+/// Why run-time reflection could not do what it was asked.
+pub enum ReflectError : Error {
+    /// The type has no such field or method, or its author did not include it.
+    NoMember(owner: String, name: String)
+    /// A value that is not of the type the field or the parameter takes.
+    WrongType(name: String, expected: String, given: String)
+    /// `construct` was not given a field that has no default.
+    MissingArgument(owner: String, name: String)
+    /// `construct` was given a name that is not one of its parameters.
+    UnknownArgument(owner: String, name: String)
+    /// `invoke` was given more or fewer arguments than the method takes.
+    ArgumentCount(name: String, expected: Int, given: Int)
+    /// The field is a `let`, or only its own type may set it.
+    ReadOnly(owner: String, name: String)
+    /// The method cannot be called with arguments known only at run time.
+    NotCallable(owner: String, name: String)
+    /// The type is not made by a constructor that reflection may call.
+    NotConstructible(owner: String)
+
+    pub get message: String = match self {
+        NoMember(owner, name) -> "`$owner` has no member `$name` that reflection reaches"
+        WrongType(name, expected, given) -> "`$name` takes `$expected`, and was given $given"
+        MissingArgument(owner, name) -> "`$owner` needs `$name`, which has no default"
+        UnknownArgument(owner, name) -> "`$owner` is not made from a `$name`"
+        ArgumentCount(name, expected, given) -> if expected == 1 { "`$name` takes 1 argument, and was given $given" } else { "`$name` takes $expected arguments, and was given $given" }
+        ReadOnly(owner, name) -> "`$name` of `$owner` cannot be set"
+        NotCallable(owner, name) -> "`$name` of `$owner` cannot be called by its name: it has type parameters, or an `inout`, `lazy` or variadic parameter, or is `unsafe`"
+        NotConstructible(owner) -> "`$owner` has no constructor that reflection may call"
+    }
+}
+
+/// An annotation declared `@Runtime`, as it is written on a declaration.
+pub shared class AnnotationInfo(pub name: String, read: shared () -> Map<String, Dynamic>) {
+    /// Its arguments by name, defaults included.
+    pub get arguments: Map<String, Dynamic> {
+        let f = read
+        return f()
+    }
+}
+
+/// A field of a type, or of a variant.
+pub shared class FieldInfo(
+    pub name: String,
+    pub visibility: Visibility,
+    pub isVar: Bool,
+    pub hasDefault: Bool,
+    pub annotations: List<AnnotationInfo>,
+    of: shared () -> TypeInfo,
+) {
+    pub get type: TypeInfo {
+        let f = of
+        return f()
+    }
+}
+
+/// A parameter of a constructor or a method.
+pub shared class ParameterInfo(pub name: String, pub hasDefault: Bool, of: shared () -> TypeInfo) {
+    pub get type: TypeInfo {
+        let f = of
+        return f()
+    }
+}
+
+/// A method of a type, or a static function.
+pub shared class MethodInfo(
+    pub name: String,
+    pub visibility: Visibility,
+    pub isMut: Bool,
+    pub isStatic: Bool,
+    pub parameters: List<ParameterInfo>,
+    pub annotations: List<AnnotationInfo>,
+    of: shared () -> TypeInfo,
+) {
+    pub get returnType: TypeInfo {
+        let f = of
+        return f()
+    }
+}
+
+/// A variant of an enum.
+pub shared class VariantInfo(
+    pub name: String,
+    pub fields: List<FieldInfo>,
+    pub annotations: List<AnnotationInfo>,
+    make: shared (Map<String, Dynamic>) -> Result<Dynamic, ReflectError>,
+) {
+    /// The variant with these fields.
+    pub fun construct(args: Map<String, Dynamic> = [:]): Result<Dynamic, ReflectError> {
+        let f = make
+        return f(args)
+    }
+}
+
+/// What a type is, while the program runs. Every type has a name, a kind
+/// and type arguments; one marked `@Derive(Reflect)` tells its members too.
+pub shared class TypeInfo(
+    /// The type's name alone, `Customer`.
+    pub name: String,
+    /// Its name with its package, `shop.Customer`.
+    pub qualifiedName: String,
+    pub kind: TypeKind,
+    /// Whether it is marked `@Derive(Reflect)`: the lists below are empty
+    /// for any other type.
+    pub isReflectable: Bool,
+    pub typeArgs: List<TypeInfo>,
+    /// For `T?`, the type `T`.
+    pub inner: TypeInfo?,
+    pub fields: List<FieldInfo>,
+    /// The constructor's parameters.
+    pub constructor: List<ParameterInfo>,
+    pub methods: List<MethodInfo>,
+    pub variants: List<VariantInfo>,
+    /// The traits it implements, by name.
+    pub traits: List<String>,
+    pub annotations: List<AnnotationInfo>,
+    make: shared (Map<String, Dynamic>) -> Result<Dynamic, ReflectError>,
+) {
+    /// A new instance, made by the constructor from its arguments by name:
+    /// `init` blocks and guards run, and a field left out takes its default.
+    pub fun construct(args: Map<String, Dynamic>): Result<Dynamic, ReflectError> {
+        let f = make
+        return f(args)
+    }
+
+    /// The field of this name, or null.
+    pub fun field(name: String): FieldInfo? {
+        for f in fields {
+            if f.name == name {
+                return f
+            }
+        }
+        return null
+    }
+
+    /// The method of this name, or null.
+    pub fun method(name: String): MethodInfo? {
+        for m in methods {
+            if m.name == name {
+                return m
+            }
+        }
+        return null
+    }
+
+    /// The variant of this name, or null.
+    pub fun variant(name: String): VariantInfo? {
+        for v in variants {
+            if v.name == name {
+                return v
+            }
+        }
+        return null
+    }
+
+    /// Whether both describe the same type.
+    pub fun isSame(other: TypeInfo): Bool = fullName() == other.fullName()
+
+    /// The type as it is written, `Page<User>`.
+    pub fun show(): String = written(false)
+
+    fun fullName(): String = written(true)
+
+    internal fun written(qualified: Bool): String {
+        let of = inner
+        if of != null {
+            return "${of.written(qualified)}?"
+        }
+        let base = if qualified { qualifiedName } else { name }
+        if typeArgs.isEmpty or kind == TypeKind.Tuple {
+            return base
+        }
+        var args: List<String> = []
+        for a in typeArgs {
+            args.add(a.written(qualified))
+        }
+        return "$base<${args.join(", ")}>"
+    }
+
+    /// Every type of the program marked `@Derive(Reflect)`, in the order
+    /// they are declared, but those with type parameters, which are types
+    /// only once they are given: `TypeInfo.of<Page<User>>()`.
+    pub static fun all(): List<TypeInfo> = __reflectAll<any Reflectable>()
+
+    /// The type of `all()` with this qualified name, or null.
+    pub static fun find(qualifiedName: String): TypeInfo? = __reflectFind<any Reflectable>(qualifiedName)
+
+    /// The description of `T`.
+    pub static fun of<T>(): TypeInfo = __reflectInfo<T, __ReflectChosen>()
+}
+
+/// A value reached by the names of its members (`reflect(x)`). An object is
+/// the one given, so `set` changes it; of a value, this holds a copy, which
+/// `value()` gives back.
+pub class Reflected(
+    info: () -> TypeInfo,
+    held: () -> Dynamic,
+    read: (String) -> Result<Dynamic, ReflectError>,
+    write: (String, Dynamic) -> Result<Unit, ReflectError>,
+    call: (String, List<Dynamic>) -> Result<Dynamic, ReflectError>,
+    now: () -> String,
+) {
+    pub get type: TypeInfo {
+        let f = info
+        return f()
+    }
+
+    /// The object, or the copy of the value with its changes:
+    /// `r.value() as Customer`.
+    pub fun value(): Dynamic {
+        let f = held
+        return f()
+    }
+
+    /// The value of a field. Of an enum, a field of the variant it is.
+    pub fun get(name: String): Result<Dynamic, ReflectError> {
+        let f = read
+        return f(name)
+    }
+
+    /// Changes a field to a value of its type.
+    pub fun set(name: String, value: Dynamic): Result<Unit, ReflectError> {
+        let f = write
+        return f(name, value)
+    }
+
+    /// Calls a method, with every argument in order, and gives its result.
+    pub fun invoke(name: String, args: List<Dynamic> = []): Result<Dynamic, ReflectError> {
+        let f = call
+        return f(name, args)
+    }
+
+    /// Of an enum, the name of the variant it is; empty for other types.
+    pub get variant: String {
+        let f = now
+        return f()
+    }
+
+    /// The handle of what a `dyn` holds, or null when that is not of a type
+    /// marked `@Derive(Reflect)`.
+    pub static fun of(value: Dynamic): Reflected? {
+        let f = value.call
+        let handle = f("__reflected__", []) ?? return null
+        return handle.value as? Reflected
+    }
+}
+
+// What a `dyn` answers `Reflected.of` with.
+fun __dynHandle(r: Reflected): Dynamic = Dynamic(r, { "" }, { name -> null }, { key -> null }, { name, args -> null })
+
+/// A handle on `x`, whose type is marked `@Derive(Reflect)`, that reaches
+/// its members by name while the program runs (chapter 13.5).
+pub fun reflect<T>(x: T): Reflected {
+    comptime if T.implements<Reflectable>() {
+        return x.__reflected()
+    } else {
+        compileError("`${T.name}` cannot be reflected on while the program runs: mark it `@Derive(Reflect)`, or call `Reflected.of(x)` for a value known only then")
+    }
+}
+
+extend TestKit {
+    /// A handle on `x` that reaches every member of a type of the project,
+    /// whatever its visibility and whether or not it is marked
+    /// `@Derive(Reflect)`.
+    pub fun reflect<T>(x: T): Reflected {
+        return __reflectTest<T, __ReflectEvery>(x)
+    }
+}
+
+fun __reflectTest<T, E>(x: T): Reflected {
+    comptime if T.isReflected {
+        return __reflectOn<T, E>(x)
+    } else {
+        compileError("`test.reflect` reaches the members of the types of the project under test, in its tests; `${T.name}` is not one of them")
+    }
+}
+
+fun __reflectHandle<T>(x: T): Reflected {
+    comptime if T.isReflected {
+        return __reflectOn<T, __ReflectChosen>(x)
+    } else {
+        comptime if T.hasSupertype {
+            return __reflectHandle<T.supertype>(x)
+        } else {
+            comptime if T.kind == Trait {
+                // A value held as a trait answers as what it is.
+                fail("unreachable")
+            } else {
+                compileError("`${T.name}` implements `Reflectable`, which `@Derive(Reflect)` writes: mark it so")
+            }
+        }
+    }
+}
+
+fun __reflectOn<T, E>(x: T): Reflected {
+    let cell = __ReflectCell(x)
+    return Reflected(
+        { __reflectInfo<T, E>() },
+        { __toDyn(cell.value) },
+        { name -> __reflectGet<T, E>(cell.value, name) },
+        { name, v -> __reflectSet<T, E>(cell, name, v) },
+        { name, args -> __reflectInvoke<T, E>(cell, name, args) },
+        { __reflectVariant(cell.value) },
+    )
+}
+
+// A `dyn` as a `P`, for the field or the parameter `name`.
+fun __reflectTo<P>(d: Dynamic, name: String): Result<P, ReflectError> {
+    comptime if P.name == "dyn" {
+        return Ok(d)
+    } else {
+        comptime if P.kind == Nullable {
+            if d.value == null {
+                return Ok(null)
+            }
+            let some: P.inner = __reflectTo<P.inner>(d, name)?
+            return Ok(some)
+        } else {
+            let v = __cast<P>(__dynConvert<P>(d))
+            if v == null {
+                return Err(ReflectError.WrongType(name, "${__reflectInfo<P, __ReflectChosen>()}", d.show()))
+            }
+            return Ok(v)
+        }
+    }
+}
+
+fun __reflectGet<T, E>(x: T, name: String): Result<Dynamic, ReflectError> {
+    comptime for v in T.variants {
+        if x.isVariant(v) {
+            comptime for f in v.fields {
+                if name == f.name {
+                    return Ok(__toDyn(x.get(f)))
+                }
+            }
+        }
+    }
+    comptime for f in T.fields {
+        if name == f.name {
+            return Ok(__toDyn(x.get(f)))
+        }
+    }
+    return Err(ReflectError.NoMember(T.name, name))
+}
+
+fun __reflectSet<T, E>(cell: __ReflectCell<T>, name: String, value: Dynamic): Result<Unit, ReflectError> {
+    comptime for f in T.fields {
+        if name == f.name {
+            comptime if f.__settable {
+                cell.value.set(f, __reflectTo<f.type>(value, name)?)
+                return Ok(())
+            } else {
+                return Err(ReflectError.ReadOnly(T.name, name))
+            }
+        }
+    }
+    return Err(ReflectError.NoMember(T.name, name))
+}
+
+fun __reflectInvoke<T, E>(cell: __ReflectCell<T>, name: String, args: List<Dynamic>): Result<Dynamic, ReflectError> {
+    comptime for m in T.methods {
+        if name == m.name {
+            comptime if m.__callable {
+                if args.count != m.params.count {
+                    return Err(ReflectError.ArgumentCount(name, m.params.count, args.count))
+                }
+                comptime if m.returnType.name == "Unit" or m.returnType.name == "Never" {
+                    cell.value.call(m) { p -> __reflectTo<p.type>(args[p.index], p.name)? }
+                    return Ok(__nullDyn())
+                } else {
+                    return Ok(__toDyn(cell.value.call(m) { p -> __reflectTo<p.type>(args[p.index], p.name)? }))
+                }
+            } else {
+                return Err(ReflectError.NotCallable(T.name, name))
+            }
+        }
+    }
+    return Err(ReflectError.NoMember(T.name, name))
+}
+
+fun __reflectVariant<T>(x: T): String {
+    comptime for v in T.variants {
+        if x.isVariant(v) {
+            return v.name
+        }
+    }
+    return ""
+}
+
+fun __reflectConstruct<T, E>(args: Map<String, Dynamic>): Result<Dynamic, ReflectError> {
+    comptime if T.__constructible {
+        for given in args.keys {
+            var known = false
+            comptime for p in T.constructor {
+                if given == p.name {
+                    known = true
+                }
+            }
+            if not known {
+                return Err(ReflectError.UnknownArgument(T.name, given))
+            }
+        }
+        return Ok(__toDyn(T.construct { p ->
+            let given = args.get(p.name)
+            if given != null {
+                __reflectTo<p.type>(given, p.name)?
+            } else {
+                comptime if p.hasDefault { p.default } else { return Err(ReflectError.MissingArgument(T.name, p.name)) }
+            }
+        }))
+    } else {
+        return Err(ReflectError.NotConstructible(T.name))
+    }
+}
+
+fun __reflectInfo<T, E>(): TypeInfo {
+    var typeArgs: List<TypeInfo> = []
+    comptime for a in T.typeArgs {
+        typeArgs.add(__reflectInfo<a, __ReflectChosen>())
+    }
+    var inner: TypeInfo? = null
+    comptime if T.kind == Nullable {
+        inner = __reflectInfo<T.inner, __ReflectChosen>()
+    }
+    var fields: List<FieldInfo> = []
+    var constructor: List<ParameterInfo> = []
+    var methods: List<MethodInfo> = []
+    var variants: List<VariantInfo> = []
+    var traits: List<String> = []
+    var annotations: List<AnnotationInfo> = []
+    comptime if T.isReflected {
+        comptime for f in T.fields {
+            var on: List<AnnotationInfo> = []
+            comptime for a in f.annotations {
+                comptime if a.isRuntime {
+                    on.add(AnnotationInfo(a.name, { a.arguments }))
+                }
+            }
+            fields.add(FieldInfo(f.name, f.visibility, f.isVar, f.hasDefault, on, { __reflectInfo<f.type, __ReflectChosen>() }))
+        }
+        comptime if T.__constructible {
+            comptime for p in T.constructor {
+                constructor.add(ParameterInfo(p.name, p.hasDefault, { __reflectInfo<p.type, __ReflectChosen>() }))
+            }
+        }
+        comptime for m in T.methods {
+            var parameters: List<ParameterInfo> = []
+            var on: List<AnnotationInfo> = []
+            comptime for a in m.annotations {
+                comptime if a.isRuntime {
+                    on.add(AnnotationInfo(a.name, { a.arguments }))
+                }
+            }
+            comptime if m.isGeneric {
+                methods.add(MethodInfo(m.name, m.visibility, m.isMut, m.isStatic, [], on, { __reflectInfo<Unit, __ReflectChosen>() }))
+            } else {
+                comptime for p in m.params {
+                    parameters.add(ParameterInfo(p.name, p.hasDefault, { __reflectInfo<p.type, __ReflectChosen>() }))
+                }
+                methods.add(MethodInfo(m.name, m.visibility, m.isMut, m.isStatic, parameters, on, { __reflectInfo<m.returnType, __ReflectChosen>() }))
+            }
+        }
+        comptime for v in T.variants {
+            var parts: List<FieldInfo> = []
+            comptime for f in v.fields {
+                parts.add(FieldInfo(f.name, Visibility.Pub, false, false, [], { __reflectInfo<f.type, __ReflectChosen>() }))
+            }
+            var on: List<AnnotationInfo> = []
+            comptime for a in v.annotations {
+                comptime if a.isRuntime {
+                    on.add(AnnotationInfo(a.name, { a.arguments }))
+                }
+            }
+            variants.add(VariantInfo(v.name, parts, on, { args ->
+                for given in args.keys {
+                    var known = false
+                    comptime for f in v.fields {
+                        if given == f.name {
+                            known = true
+                        }
+                    }
+                    if not known {
+                        return Err(ReflectError.UnknownArgument(v.name, given))
+                    }
+                }
+                let made: T = v.construct { f ->
+                    let given = args.get(f.name) ?? return Err(ReflectError.MissingArgument(v.name, f.name))
+                    __reflectTo<f.type>(given, f.name)?
+                }
+                Ok(__toDyn(made))
+            }))
+        }
+        comptime for t in T.traits {
+            if t.name != "Reflectable" and t.name != "DynCalls" {
+                traits.add(t.name)
+            }
+        }
+        comptime for a in T.annotations {
+            comptime if a.isRuntime {
+                annotations.add(AnnotationInfo(a.name, { a.arguments }))
+            }
+        }
+    }
+    return TypeInfo(
+        T.name,
+        T.qualifiedName,
+        T.kind,
+        T.isReflected,
+        typeArgs,
+        inner,
+        fields,
+        constructor,
+        methods,
+        variants,
+        traits,
+        annotations,
+        { args -> __reflectConstruct<T, E>(args) },
+    )
+}
+
+fun __reflectAll<R>(): List<TypeInfo> {
+    var all: List<TypeInfo> = []
+    comptime for t in R.implementations {
+        comptime if t.isReflected {
+            all.add(__reflectInfo<t, __ReflectChosen>())
+        }
+    }
+    return all
+}
+
+fun __reflectFind<R>(name: String): TypeInfo? {
+    comptime for t in R.implementations {
+        comptime if t.isReflected {
+            if name == t.qualifiedName {
+                return __reflectInfo<t, __ReflectChosen>()
+            }
+        }
+    }
+    return null
+}
+
+// The arguments of an annotation, `a.arguments` (13.5).
+fun __noDynArgs(): Map<String, Dynamic> = [:]
+
+fun __withDynArg(args: Map<String, Dynamic>, name: String, value: Dynamic): Map<String, Dynamic> {
+    var out = args
+    out[name] = value
+    return out
+}

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 name: Mirror images
 
 # Copies the container images of an existing release from the GitHub

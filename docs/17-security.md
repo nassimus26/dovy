@@ -468,6 +468,91 @@ Routes()
 - **`/sign-in?to=/orders`** brings the browser back to `/orders`. Only a path of your own site is followed.
 - **Several instances** share the sign-ins under way through a shared store, as for sessions.
 
+### Signing in with an LDAP directory or Active Directory
+
+The `security_ldap` package (`packages/security-ldap`) checks a name and a password against the company's directory:
+
+```kotlin dovy preview
+import security.{memorySessions}
+import security_ldap.{LdapAnswer, LdapGroups, LdapReader, LdapServer, LdapSignIn}
+
+let directory = LdapSignIn(
+    LdapServer("ldap.example.org"),
+    base = "ou=people,dc=example,dc=org",
+    store = memorySessions(),
+    reader = LdapReader("cn=shop,dc=example,dc=org", settings.ldapPassword),
+    groups = LdapGroups("ou=groups,dc=example,dc=org"),
+    roles = ["admins": ["admin"], "support": ["support"]],
+)
+
+match directory.check(form.login, form.password) {
+    LdapAnswer.Accepted(who)  -> sessions.signIn(request, who, Response.redirect("/"))
+    LdapAnswer.Wrong          -> Response.text("wrong name or password", 401)
+    LdapAnswer.Locked         -> Response.text("too many attempts, try later", 429)
+    LdapAnswer.Unavailable(_) -> Response.text("try again later", 503)
+}
+```
+
+- **The connection is encrypted**, from the first byte or by StartTLS (`security = LdapSecurity.StartTls`), and the server's certificate is checked. Without encryption only this machine is spoken to.
+- **A filter is a value**, `Filter.Equal("uid", login)`, not text, so nothing typed as a login can change what is asked. `dnOf` and `escapedDn` do the same for names.
+- **An empty password never reaches the directory**, where it would mean "nobody" and be accepted.
+- **Wrong passwords are counted for the entry**, however its name was written. Keep `attempts` under the directory's own limit.
+- **Only the groups listed in `roles` give roles.** For Active Directory, use `login = "sAMAccountName"`, `id = "objectSid"` and `LdapGroups(base, nested = true)`.
+- For tools, `directory.basic(overHttps = true)` is HTTP Basic as a way in.
+
+### Signing in with SAML
+
+The `security_saml` package (`packages/security-saml`) signs people in at a SAML 2.0 identity provider. Give the provider the text of `company.metadata()`, and the program the provider's:
+
+```kotlin dovy preview
+import security.{CrossSite, Defences, Principal, Routes, Rule, Security, memorySessions}
+import security_saml.{SamlLogin, SamlProvider}
+
+let company = SamlLogin(
+    SamlProvider.fromMetadata(fs.readText("config/idp.xml")?)?,
+    entityId = "https://shop.example.com",
+    redirect = "https://shop.example.com/signed-in",
+    store = memorySessions(),
+)
+let routes = Routes()
+    .get("/sign-in", Rule.public()) { request -> company.begin(request) }
+    .post("/signed-in", Rule.public()) { request ->
+        match company.finish(request) {
+            Ok(back) -> sessions.signIn(request, Principal(back.id), Response.redirect(back.returnTo))
+            Err(_)   -> Response.redirect("/")
+        }
+    }
+Security([sessions.authenticator()], defences = Defences(CrossSite(trusted = [company.provider.origin]))).protect(routes)
+```
+
+- **The provider's page posts the answer**, so its origin goes in `CrossSite.trusted`.
+- **What is read is what was signed.** The signature must be of the assertion, or of the answer that holds it, by a key of the metadata, with SHA-256 or better. A document with two assertions, two equal IDs, a comment or a document type is refused.
+- **An assertion serves once**, for this program, this address and the browser that asked. One that nobody asked for is refused, so sign-ins begin at your site.
+- **`back.id`** is the provider and its name for the person; `back.all("groups")` and `back.one("mail")` read the attributes.
+- **Encrypted assertions** need `key`, an RSA key. They are read when they use AES-GCM; AES-CBC, which can be broken by asking many times, is refused.
+
+### Signing in with Kerberos
+
+The `security_kerberos` package (`packages/security-kerberos`) lets in the people whose computer already holds a ticket of the company's realm or Active Directory domain, with no page to fill in:
+
+```kotlin dovy preview
+import security.{Security, memorySessions}
+import security_kerberos.{KerberosSignIn}
+
+let company = KerberosSignIn(
+    "HTTP/intranet.example.org@EXAMPLE.ORG",
+    keytab = "/etc/intranet.keytab",
+    store = memorySessions(),
+    rolesOf = { who -> if admins.contains(who) { Set.of(["admin"]) } else { Set() } },
+)
+Security([company.negotiate(overHttps = true)]).protect(routes)
+```
+
+- **Tickets are opened by MIT Kerberos**, which the package links with: `brew install krb5`, or `libkrb5-dev` on Debian and Ubuntu.
+- **Only AES is accepted.** A ticket or a keytab with an RC4 or DES key is refused, and so is NTLM: ask the administrator for a keytab with AES keys only.
+- **The id is the whole name**, `ana@EXAMPLE.ORG`. People of a realm that yours trusts are let in only when `realms` names it.
+- A request serves once: share `store` between the instances of the program.
+
 ### Passkeys
 
 A passkey is a key that the person's phone or computer keeps and unlocks with a finger or a PIN. It works only for your domain, so a false site gets nothing.

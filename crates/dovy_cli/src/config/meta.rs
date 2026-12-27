@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 /// A source file as the metadata reads it.
 pub struct Source {
     pub root: SyntaxNode,
+    /// A file of the standard library.
+    pub library: bool,
 }
 
 /// The type of a setting.
@@ -106,6 +108,9 @@ pub struct Prop {
     pub field: Option<(AdtId, usize)>,
     /// The key is the field's own name (no `@Name`, no `@Naming`).
     pub follows_name: bool,
+    /// Declared by the standard library (`sql.DataSourceConfig`), which a
+    /// program may import without reading its table.
+    pub library: bool,
 }
 
 /// A table of settings: a nested configuration value.
@@ -653,6 +658,7 @@ impl Collect<'_> {
                 def: place,
                 field: field_id,
                 follows_name,
+                library: self.files[fi].library,
             });
         }
     }
@@ -735,6 +741,7 @@ pub fn collect(hir: &Hir, files: &[Source]) -> Meta {
             def: None,
             field: None,
             follows_name: false,
+            library: false,
         });
     }
     c.meta

@@ -789,6 +789,68 @@ fn dovyc_version_is_the_workspace_version() {
     }
 }
 
+/// `dovy bind svd` writes the same package from both compilers (23.8): the
+/// one recorded beside `chip.svd`, which `svd.rs` holds `dovy` to.
+#[test]
+fn dovyc_binds_a_chip_as_dovy_does() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("selfhost-svd");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dovyc(&dir);
+    let board = root().join("tests/board");
+    let out = Command::new(&exe)
+        .args(["bind", "svd"])
+        .arg(board.join("chip.svd"))
+        .arg("-o")
+        .arg(dir.join("chip"))
+        .output()
+        .expect("runs dovyc");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let made = std::fs::read_to_string(dir.join("chip/chip.dovy")).unwrap();
+    assert_eq!(made, std::fs::read_to_string(board.join("chip.dovy.expected")).unwrap());
+}
+
+/// A `freestanding` project (23.8) has no heap and no tasks: both compilers
+/// hold its `main` to that, naming the path, and leave its tests alone.
+#[test]
+fn both_compilers_hold_a_freestanding_program_to_it() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("selfhost-freestanding");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let exe = dovyc(&dir);
+    let top = root().canonicalize().unwrap();
+    let toml = |runtime: &str, rest: &str| {
+        format!("[package]\nname = \"bare\"\nversion = \"0.1.0\"\n\n[profile]\nruntime = \"{runtime}\"\n{rest}")
+    };
+    let board = |rest: &str| toml("freestanding", &format!("\n[target.thumbv7em-none]\nchip = \"stm32f405\"\n{rest}"));
+    let bare = std::fs::read_to_string(top.join("tests/board/bare.dovy")).unwrap();
+    let list = "fun main() {\n    print([1, 2].count)\n}\n";
+    let tests = "fun main() {}\n\ntest \"with a heap\" {\n    sleep(1ms)\n    assert([1, 2].count == 2)\n}\n";
+    for (toml, source, says) in [
+        (board("stack = \"8 KB\"\n"), bare.as_str(), ""),
+        (board(""), "fun main() {\n    sleep(1ms)\n}\n", "has no tasks, but `main` may park: main → `sleep`"),
+        (board(""), list, "has no heap, but `main` may allocate: main → "),
+        (board(""), tests, ""),
+        (toml("embedded", ""), list, ""),
+        (toml("board", ""), list, "[profile] runtime = \"board\": write \"hosted\""),
+        (board("stack = \"3 B\"\n"), list, "stack = \"3 B\": write a multiple of 1 KB up to 1024 KB"),
+    ] {
+        std::fs::write(dir.join("dovy.toml"), &toml).unwrap();
+        std::fs::write(dir.join("src/main.dovy"), source).unwrap();
+        let said = |mut c: Command| {
+            let o = c.arg(".").current_dir(&dir).env("NO_COLOR", "1").output().expect("the compiler runs");
+            (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
+        };
+        let mut rust = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        rust.arg("check");
+        let mut own = Command::new(&exe);
+        own.args(["check", "--std"]).arg(top.join("std")).arg("--prelude").arg(top.join("crates/dovy_hir/src"));
+        let got = said(rust);
+        assert!(got.0 == says.is_empty() && got.1.contains(says), "{toml}{source}\n{}", got.1);
+        assert_eq!(got, said(own), "dovy, then dovyc:\n{toml}{source}");
+    }
+}
+
 /// `dovyc` reads the standard library's files from `std/` in the order
 /// `dovy` lists them, which is the order a unit holds them in.
 #[test]
@@ -1399,6 +1461,19 @@ fn dovyc_updates_and_works_offline_as_dovy_does() {
     assert!(!refused.0 && refused.1.contains("offline"), "{refused:?}");
 }
 
+/// A program that takes two names from `learn` and one from scikit-learn.
+const SCIENCE: &str = r#"import py "sklearn" as sk
+import tensor.{tensor}
+
+fun main() {
+    let kinds = tensor([0.0, 1.0], [2])
+    let groups = sk.KMeans(nClusters = 2)
+    groups.fit(tensor([0.0, 5.0], [2, 1]))
+    print(sk.accuracy_score(kinds, kinds))
+    print(sk.SVC)
+}
+"#;
+
 /// `run`, `new`, `tree`, `why` and `targets` say and do the same in
 /// both compilers.
 #[test]
@@ -1486,6 +1561,92 @@ fn dovyc_runs_creates_and_describes_projects_as_dovy_does() {
     );
     let json = step(both, &["tree", "--json"]);
     assert!(json.1.starts_with("[{\"name\":\"lib\",\"root\":"), "{json:?}");
+    // Python packages and the libraries of Dovy's own in their place (15.10).
+    assert_eq!(step(both, &["tree", "--native"]).1, "no Python packages\n");
+    let science = base.join("science");
+    write(&science, "src/main.dovy", SCIENCE);
+    for (dependency, shown) in [
+        (
+            "\">=1.5\"",
+            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    python   SVC\n",
+        ),
+        (
+            "{ version = \"1.5\", native = \"learn\" }",
+            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    python   SVC\n",
+        ),
+        (
+            "{ native = \"only\" }",
+            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    missing  SVC\n",
+        ),
+        (
+            "{ native = false }",
+            "scikit-learn: kept in Python; `learn` would replace it\n    python   KMeans, SVC, accuracy_score\n",
+        ),
+    ] {
+        let manifest = format!(
+            "[package]\nname = \"science\"\nversion = \"0.1.0\"\n\n[python-dependencies]\nscikit-learn = {dependency}\n"
+        );
+        write(&science, "dovy.toml", &manifest);
+        let native = step([science.as_path(), science.as_path()], &["tree", "--native"]);
+        assert_eq!((native.0, native.1.as_str()), (Some(0), shown), "{native:?}");
+    }
+    for (dependency, why) in [
+        ("scikit-learn = { native = \"pandas\" }", "`pandas` does not replace it; `learn` does"),
+        ("greet = { native = \"only\" }", "no library of Dovy's own replaces it yet"),
+        ("scikit-learn = { native = true }", "`native` is \"only\", false, or the Dovy library"),
+    ] {
+        let manifest =
+            format!("[package]\nname = \"science\"\nversion = \"0.1.0\"\n\n[python-dependencies]\n{dependency}\n");
+        write(&science, "dovy.toml", &manifest);
+        let native = step([science.as_path(), science.as_path()], &["tree", "--native"]);
+        assert!(native.0 == Some(1) && native.2.contains(why), "{native:?}");
+    }
+    // `native = "only"`: nothing is installed, and what `learn` has runs.
+    write(
+        &science,
+        "dovy.toml",
+        "[package]\nname = \"science\"\nversion = \"0.1.0\"\n\n[python-dependencies]\nscikit-learn = { native = \"only\" }\n",
+    );
+    let gap = step([science.as_path(), science.as_path()], &["run"]);
+    assert!(gap.0 == Some(1) && gap.2.contains("Dovy's own `sklearn` has no `SVC`"), "{gap:?}");
+    write(&science, "src/main.dovy", &SCIENCE.replace("    print(sk.SVC)\n", ""));
+    let ran = step([science.as_path(), science.as_path()], &["run"]);
+    assert_eq!((ran.0, ran.1.as_str()), (Some(0), "1\n"), "{ran:?}");
+    assert!(!science.join("target/python").exists() && !science.join("dovy.lock").exists());
+    // A dependency whose `[provides]` names the Python package.
+    let slugs = base.join("slugs");
+    write(
+        &slugs,
+        "src/compat/slugify.dovy",
+        "pub fun slugify(text: String): String = text.lower().replace(\" \", \"-\")\n",
+    );
+    write(
+        &science,
+        "src/main.dovy",
+        "import py \"slugify\"\n\nfun main() {\n    print(slugify.slugify(\"Hello You\"))\n}\n",
+    );
+    let provides = "\n[provides]\npython = { package = \"python-slugify\", versions = \">=8\", module = \"slugify\", facade = \"compat\" }\n";
+    write(
+        &science,
+        "dovy.toml",
+        "[package]\nname = \"science\"\nversion = \"0.1.0\"\n\n[dependencies]\nslugs = { path = \"../slugs\" }\n\n[python-dependencies]\npython-slugify = { version = \">=8\", native = \"slugs\" }\n",
+    );
+    for (says, why) in [
+        ("", "`slugs` does not say that it replaces it, in [provides] of its dovy.toml"),
+        ("\n[provides]\nruby = 1\n", "unknown key `ruby`; it takes `python`"),
+        ("\n[provides]\npython = { module = \"slugify\" }\n", "[provides] says which Python packages it replaces"),
+        (provides, ""),
+    ] {
+        write(&slugs, "dovy.toml", &format!("[package]\nname = \"slugs\"\nversion = \"0.1.0\"\n{says}"));
+        let tree = step([science.as_path(), science.as_path()], &["tree", "--native"]);
+        match why {
+            "" => assert_eq!(tree.1, "python-slugify: `slugs`, as slugs.compat\n    native   slugify\n", "{tree:?}"),
+            _ => assert!(tree.0 == Some(1) && tree.2.contains(why), "{tree:?}"),
+        }
+    }
+    let ran = step([science.as_path(), science.as_path()], &["run"]);
+    assert_eq!((ran.0, ran.1.as_str()), (Some(0), "hello-you\n"), "{ran:?}");
+    assert!(!science.join("target/python").exists());
     let why = step(both, &["why", "lib"]);
     assert_eq!(why.1, "app -> lib\napp -> near -> lib\n");
     assert_eq!(step(both, &["why", "nothing"]).0, Some(1));

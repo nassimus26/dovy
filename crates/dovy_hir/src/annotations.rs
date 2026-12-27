@@ -16,12 +16,12 @@ use dovy_syntax::ast::{self, AstNode};
 use crate::collect::{Cx, Item, RetState, Source};
 use crate::{
     AdtId, AnnId, AnnParam, Annotated, AnnotationDef, AnnotationUse, Body, Diagnostic, ExprId, ExprKind, FuncDef,
-    FuncId, FuncKind, Hir, Lit, Span, Stmt, Target,
+    FuncId, FuncKind, Hir, Lit, Reach, Span, Stmt, Target,
 };
 
 /// Built-in annotations whose meaning arrives in a later step: reported
 /// as not compiled yet rather than as unknown.
-const LATER: &[&str] = &["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion"];
+const LATER: &[&str] = &["Convention", "Plugin", "FastMath", "MultiVersion"];
 
 /// A declaration with annotations, read once every name is known.
 pub(crate) struct Pending {
@@ -179,12 +179,18 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let parts = decl.children().find(|n| n.kind() == LIST_EXPR);
     let mut report = None;
     let mut switchable = None;
+    let mut runtime = false;
     for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
         let named = a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "ReportAs");
         if named && parts.is_some() {
             report = Some(a);
         } else if a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Switchable") {
             switchable = Some(a);
+        } else if a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Runtime") {
+            if a.children().any(|n| n.kind() == ARG_LIST) {
+                cx.error(file, a.text_range(), "`@Runtime` takes no arguments".to_string(), None);
+            }
+            runtime = true;
         } else if named {
             cx.error(
                 file,
@@ -261,6 +267,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let builtin = cx.pkgs.pkg_of(file) == cx.pkgs.prelude;
     let id = AnnId(cx.hir.annotation_defs.len() as u32);
     cx.hir.annotation_defs.push(AnnotationDef {
+        runtime,
         name: name.clone(),
         span: Span { file, range },
         params,
@@ -335,6 +342,7 @@ const BROUGHT: &[&str] = &[
     "Destroy",
     "Transactional",
     "Deprecated",
+    "Experimental",
     "MustUse",
     "MustConsume",
     "NoAlloc",
@@ -1053,6 +1061,34 @@ fn unwrapped(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     cx.unwrapped.entry(f).or_default().extend(names);
 }
 
+/// Whether `expr`, in the list of a `@Derive`, is `Reflect` or
+/// `Reflect(...)`, with the options given; a trait of the program's own by
+/// that name is not.
+fn reflect_entry(cx: &Cx, file: usize, expr: &SyntaxNode) -> Option<Option<SyntaxNode>> {
+    let (name, options) = match expr.kind() {
+        PATH_EXPR => (expr.clone(), None),
+        CALL_EXPR => (expr.children().next()?, expr.children().find(|n| n.kind() == ARG_LIST)),
+        _ => return None,
+    };
+    (name.kind() == PATH_EXPR && name.text() == "Reflect" && cx.lookup(file, "Reflect").is_none()).then_some(options)
+}
+
+/// The members `Reflect(include = ...)` reaches.
+fn reflect_reach(options: &SyntaxNode) -> Option<Reach> {
+    let list = ast::ArgList::cast(options.clone())?;
+    let args: Vec<_> = list.args().collect();
+    let [a] = args.as_slice() else { return None };
+    if a.name().is_none_or(|n| n.text() != "include") {
+        return None;
+    }
+    match a.expr()?.text().to_string().as_str() {
+        "Pub" => Some(Reach::Pub),
+        "Internal" => Some(Reach::Internal),
+        "All" => Some(Reach::All),
+        _ => None,
+    }
+}
+
 /// `@Derive(Trait, ...)` on a type (chapter 13.7).
 fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     let range = node.text_range();
@@ -1067,6 +1103,29 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
     for a in list.args() {
         let Some(expr) = a.expr() else { continue };
         let arange = expr.text_range();
+        // Run-time reflection (13.5): the name needs no import, and says
+        // which members it reaches.
+        if a.name().is_none()
+            && let Some(options) = reflect_entry(cx, file, &expr)
+        {
+            let reach = match options {
+                None => Some(Reach::Pub),
+                Some(list) => reflect_reach(&list),
+            };
+            match reach {
+                None => cx.error(
+                    file,
+                    arange,
+                    "`Reflect` takes `include`, the members it reaches: `Pub`, `Internal` or `All`".to_string(),
+                    Some("write `@Derive(Reflect)` for the `pub` members, or `@Derive(Reflect(include = All))` for every member".into()),
+                ),
+                Some(_) if cx.hir.reflected.iter().any(|(a, _)| *a == adt) => {
+                    cx.error(file, arange, "`Reflect` is listed twice".to_string(), None)
+                }
+                Some(reach) => cx.hir.reflected.push((adt, reach)),
+            }
+            continue;
+        }
         if a.name().is_some() || expr.kind() != PATH_EXPR {
             cx.not_yet(file, arange, "a derived trait with options");
             continue;
@@ -1105,7 +1164,7 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
         let Some(Item::Trait(t)) = found else {
             match found {
                 Some(_) => cx.error(file, arange, format!("`{tname}` is not a trait"), None),
-                None if matches!(tname.as_str(), "Proto" | "Row" | "Reflect") => {
+                None if matches!(tname.as_str(), "Proto" | "Row") => {
                     cx.not_yet(file, arange, &format!("`@Derive({tname})`"))
                 }
                 None => cx.error(file, arange, format!("there is no trait `{tname}`"), None),
@@ -1225,6 +1284,100 @@ pub(crate) fn must_use(hir: &Hir, diags: &mut Vec<Diagnostic>) {
     }
 }
 
+/// What a body uses that an annotation may be about: the functions it
+/// calls, with the types they belong to, the variants and the fields; each
+/// as messages name it, and where.
+fn uses_in(hir: &Hir, body: &Body) -> Vec<(Annotated, String, ExprId)> {
+    let mut out = Vec::new();
+    for (k, e) in body.exprs.iter().enumerate() {
+        let at = ExprId(k as u32);
+        match &e.kind {
+            ExprKind::Call { func, .. } => {
+                let f = &hir.funcs[func.0 as usize];
+                if f.name.contains('$') || f.name.starts_with('@') {
+                    continue;
+                }
+                out.push((Annotated::Func(*func), format!("`{}`", f.name), at));
+                if let Some(adt) = hir.func_adt(*func) {
+                    out.push((Annotated::Adt(adt), format!("`{}`", hir.adts[adt.0 as usize].name), at));
+                }
+            }
+            ExprKind::Variant { adt, variant, .. } => {
+                let d = &hir.adts[adt.0 as usize];
+                out.push((Annotated::Adt(*adt), format!("`{}`", d.name), at));
+                let v = format!("`{}.{}`", d.name, d.variants[*variant].name);
+                out.push((Annotated::Variant(*adt, *variant), v, at));
+            }
+            ExprKind::Field { base, index } => {
+                if let Some((adt, _)) = hir.adt_of(body.expr(*base).ty) {
+                    let d = &hir.adts[adt.0 as usize];
+                    if let Some(f) = d.fields.get(*index) {
+                        out.push((Annotated::Field(adt, *index), format!("`{}.{}`", d.name, f.name), at));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What `[experimental] features` of a manifest puts before each name in
+/// the features of its package: no feature of `[features]` has a colon.
+pub const EXPERIMENTAL: &str = "experimental:";
+
+/// `@Experimental("name")` (chapter 26.5): using the declaration is an
+/// error, except in the project that declares it, in a package whose
+/// `dovy.toml` lists `name` in `[experimental] features`, and inside a
+/// declaration that is experimental itself.
+pub(crate) fn experimental(cx: &Cx, diags: &mut Vec<Diagnostic>) {
+    let hir = &cx.hir;
+    if !hir.annotations.iter().any(|u| hir.builtin_name(u.ann) == Some("Experimental")) {
+        return;
+    }
+    let in_std = |file: usize| {
+        let pkg = cx.pkgs.pkg_of(file);
+        let name = &cx.pkgs.names[pkg];
+        pkg == cx.pkgs.prelude || name.starts_with("std.") || name.contains(".std.")
+    };
+    let marked = |owner: Annotated| hir.builtin_on(owner, "Experimental");
+    for (i, def) in hir.funcs.iter().enumerate() {
+        let here = FuncId(i as u32);
+        let Some(body) = &def.body else { continue };
+        let file = def.span.file;
+        if in_std(file)
+            || marked(Annotated::Func(here)).is_some()
+            || hir.func_adt(here).is_some_and(|a| marked(Annotated::Adt(a)).is_some())
+        {
+            continue;
+        }
+        let mut found: Vec<dovy_syntax::TextRange> = Vec::new();
+        for (owner, what, at) in uses_in(hir, body) {
+            let Some(u) = marked(owner) else { continue };
+            if !in_std(u.span.file) && cx.pkgs.file_scope.get(file) == cx.pkgs.file_scope.get(u.span.file) {
+                continue;
+            }
+            let name = hir.annotation_str(u, 0).unwrap_or_default();
+            if crate::facts::feature_in(file, &format!("{EXPERIMENTAL}{name}")) {
+                continue;
+            }
+            let range = body.expr(at).span.range;
+            if found.contains(&range) {
+                continue;
+            }
+            found.push(range);
+            diags.push(Diagnostic {
+                file,
+                range,
+                message: format!("{what} is experimental: it may change or go in any minor release"),
+                help: Some(format!(
+                    "to use it anyway, add `{name}` to `[experimental] features = [...]` of dovy.toml, or mark what uses it `@Experimental(\"{name}\")`"
+                )),
+            });
+        }
+    }
+}
+
 /// `@Deprecated`: a warning at every use in code, except inside the
 /// deprecated declaration itself and where `@Suppress("deprecation")`
 /// says otherwise.
@@ -1272,36 +1425,8 @@ pub(crate) fn deprecations(hir: &Hir) -> Vec<Diagnostic> {
                 });
             }
         };
-        for (k, e) in body.exprs.iter().enumerate() {
-            let at = ExprId(k as u32);
-            match &e.kind {
-                ExprKind::Call { func, .. } => {
-                    let f = &hir.funcs[func.0 as usize];
-                    if f.name.contains('$') || f.name.starts_with('@') {
-                        continue;
-                    }
-                    warn(Annotated::Func(*func), format!("`{}`", f.name), at, body);
-                    if let Some(adt) = hir.func_adt(*func) {
-                        let name = hir.adts[adt.0 as usize].name.clone();
-                        warn(Annotated::Adt(adt), format!("`{name}`"), at, body);
-                    }
-                }
-                ExprKind::Variant { adt, variant, .. } => {
-                    let d = &hir.adts[adt.0 as usize];
-                    warn(Annotated::Adt(*adt), format!("`{}`", d.name), at, body);
-                    let v = format!("`{}.{}`", d.name, d.variants[*variant].name);
-                    warn(Annotated::Variant(*adt, *variant), v, at, body);
-                }
-                ExprKind::Field { base, index } => {
-                    if let Some((adt, _)) = hir.adt_of(body.expr(*base).ty) {
-                        let d = &hir.adts[adt.0 as usize];
-                        if let Some(f) = d.fields.get(*index) {
-                            warn(Annotated::Field(adt, *index), format!("`{}.{}`", d.name, f.name), at, body);
-                        }
-                    }
-                }
-                _ => {}
-            }
+        for (owner, what, at) in uses_in(hir, body) {
+            warn(owner, what, at, body);
         }
     }
     out.sort_by_key(|d| (d.file, d.range.start()));

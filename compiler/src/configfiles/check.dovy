@@ -888,9 +888,21 @@ fun settingLine(p: Prop, format: Format): String? {
 // The problems of each file of a project, in the order given: those of
 // the file itself, and the required settings that neither the file nor
 // its base file set (a warning, since an environment variable may give
-// them).
+// them). The settings of a type of the standard library count when a file
+// has their table: a program that imports `sql` need not read
+// `[datasource]`.
 pub fun projectProblems(meta: Meta, files: List<(String, String)>): List<List<Problem>> {
     let known = keysOf(files)
+    var tables: Set<String> = Set()
+    for k in known {
+        if k.count > 0 {
+            tables.add(norm(k[0]))
+        }
+    }
+    var checked = false
+    for p in meta.props {
+        checked = checked or not p.library or tables.contains(norm(p.path[0]))
+    }
     var out: List<List<Problem>> = []
     for f in files {
         let format = formatOf(f.0)
@@ -899,7 +911,7 @@ pub fun projectProblems(meta: Meta, files: List<(String, String)>): List<List<Pr
             continue
         }
         let fmt = format
-        var problems = if meta.isEmpty then [] else check(meta, f.1, fmt, known)
+        var problems = if checked then check(meta, f.1, fmt, known) else []
         let stem = stemOf(f.0)
         let baseName = stem.split(".")[0]
         let isBase = not stem.contains(".")
@@ -926,7 +938,7 @@ pub fun projectProblems(meta: Meta, files: List<(String, String)>): List<List<Pr
                 }
             }
             for p in meta.props {
-                if not p.required {
+                if not p.required or (p.library and not tables.contains(norm(p.path[0]))) {
                     continue
                 }
                 if have.contains(normPath(p.path)) {

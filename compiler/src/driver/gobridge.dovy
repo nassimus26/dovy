@@ -671,7 +671,7 @@ internal fun addGoBindings(unit: BuildUnit): Result<Unit, String> {
     }
     let stampText = "${goHash(GO_GENERATOR)}\n$version $goos $goarch $triple\n$gomodText\n${goHash(sums)}\n${local.build()}\n${shownWanted.build()}\n$vendorState\n$insts\n"
     let stamp = joinPath(dir, "stamp")
-    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(archive)
+    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(archive) and isFile(joinPath(dir, GO_MODULES))
     for (_, p) in wanted {
         if not isFile(joinPath(dir, "$p.dovy")) {
             fresh = false
@@ -712,6 +712,18 @@ internal fun addGoBindings(unit: BuildUnit): Result<Unit, String> {
             Err(e) -> return Err("$shown: `import go`: $e")
             else -> {}
         }
+        // What the bill of materials lists (18.12).
+        let linked = match goRun(go, ["list", "-deps", "-f", GO_MODULE_LINE, "."], bridge, targetEnv, "`go list`") {
+            Ok(l) -> l
+            Err(e) -> return Err("$shown: `import go`: $e")
+        }
+        var modules: List<String> = []
+        for l in linked.lines() {
+            if l != "" and not modules.contains(l) {
+                modules.add(l)
+            }
+        }
+        goWriteIfChanged(joinPath(dir, GO_MODULES), modules.sorted().map { "$it\n" }.join(""))?
         // The checksums Go recorded, kept in the lock file.
         var sumsNow = sums
         if root != "" {
@@ -937,4 +949,21 @@ pub fun goPackageOfLibrary(root: String, name: String, written: List<String>, ou
         }
     }
     return Ok([joinPath(dir, "$name.go"), joinPath(dir, "go.mod")])
+}
+
+// The modules the program holds, for its bill of materials: `path version
+// source` by tabs, one a line.
+const GO_MODULES: String = "modules.txt"
+
+// What `go list` writes of each package the bridge links: its module, but
+// for the standard library and the bridge itself.
+const GO_MODULE_LINE: String = "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{if .Replace}}path{{else}}go{{end}}{{end}}{{end}}"
+
+// The Go modules the program of `unit` holds, as those lines; none when it
+// imports none (`modules`).
+internal fun goModules(unit: BuildUnit): List<String> {
+    if not unit.files.any({ f -> f.display.startsWith("<go \"") }) {
+        return []
+    }
+    return (fs.readText(joinPath(joinPath(unit.outDir, "go"), GO_MODULES)).ok() ?? "").lines().filter { it != "" }
 }

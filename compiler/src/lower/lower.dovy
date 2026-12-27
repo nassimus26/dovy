@@ -151,8 +151,6 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var taskEntries: Map<String, Int> = [:]
     // The tables of the classes in a line, once built.
     internal var linesBuilt: Bool = false
-    internal var lineSlotsOf: Map<Int, List<LineSlot>> = [:]
-    internal var lineTables: Map<Int, List<LineEntry>> = [:]
     internal var lineDispatch: Map<String, Int> = [:]
     internal var lineDispatched: Map<Int, Bool> = [:]
     internal var lineTraits: Map<String, Int> = [:]
@@ -432,7 +430,12 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         return -1
     }
 
-    internal fun funcId(f: Int, targs: List<Type>): Int {
+    internal fun funcId(f0: Int, targs0: List<Type>): Int {
+        // For a reflective member found by the type of a value, its
+        // expansion (chapter 13.5).
+        let made = ck.expansionOf(f0, targs0)
+        let f = if made >= 0 then made else f0
+        let targs = if made >= 0 then [] else targs0
         let key = fkey(f, targs)
         let known = funcs[key]
         if known != null {
@@ -455,7 +458,10 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
 
     // The version of the method `f` that returns null in place of
     // `self`, called where the result is dropped (chapter 10.4).
-    internal fun quietId(f: Int, targs: List<Type>): Int {
+    internal fun quietId(f0: Int, targs0: List<Type>): Int {
+        let made = ck.expansionOf(f0, targs0)
+        let f = if made >= 0 then made else f0
+        let targs = if made >= 0 then [] else targs0
         let key = fkey(f, targs)
         let known = quietFuncs[key]
         if known != null {

@@ -617,6 +617,7 @@ pub fun verify(chain: List<Certificate>, roots: List<Certificate>, at: Instant =
             }
         }
     }
+    // `net.tls` looks for this reason, to ask Windows for the root.
     return Err(VerifyError("the chain does not lead to a trusted root"))
 }
 

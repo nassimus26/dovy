@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Windows runs a batch file with cmd.exe, which reads the command line
+// before the file does (chapter 17.2): an argument stays an argument
+// there, whatever it holds. Other systems have no batch files: the lines
+// are what Windows prints.
+
+import fs
+import os
+
+const SYSTEM: String = Target.os()
+
+fun main() {
+    let args = ["plain", "two words", "a&echo injected", "x\" & echo injected & rem \"", "%OS%", "50%", "a|b>c<d^e", ""]
+    let path = "${os.tempDir()}/dovy-batch-${__monotonicNanos()}.cmd"
+    if SYSTEM == "windows" {
+        fs.writeText(path, "@echo %1\r\n").orFail("write")
+    }
+    for a in args {
+        if SYSTEM != "windows" {
+            print("\"${a.replace("\"", "\"\"")}\"")
+            continue
+        }
+        match os.run(path, [a]) {
+            Ok(r)  -> print(r.stdout.trim())
+            Err(e) -> print(e.message)
+        }
+    }
+    // A line break would end the command.
+    if SYSTEM == "windows" {
+        print(os.run(path, ["a\r\necho injected"]).ok() == null)
+        _ = fs.remove(path)
+    } else {
+        print(true)
+    }
+    // A name with no directory that nothing has.
+    print(os.run("dovy-no-such-program", []).ok() == null)
+}

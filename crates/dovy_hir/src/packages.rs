@@ -73,6 +73,9 @@ pub(crate) struct Packages {
     /// `import py "module" as name` (chapter 15.3), per file: the name, the
     /// module, and the `python` package that imports it when used.
     pub python: HashMap<(usize, String), (String, usize)>,
+    /// The Python modules that a facade of Dovy's own library stands for
+    /// (chapter 15.10), per file and name: the module and the facade.
+    pub facades: HashMap<(usize, String), (String, usize)>,
 }
 
 #[derive(Debug, Default)]
@@ -142,6 +145,30 @@ impl Packages {
         self.imports.get(file).is_some_and(|list| {
             list.iter().any(|i| self.names.get(i.pkg).is_some_and(|n| n == "std.python" || n.ends_with(".std.python")))
         })
+    }
+
+    /// What the project of `file` says of Dovy's own libraries in place of
+    /// Python packages (15.10).
+    pub fn native_choices(&self, file: usize) -> Vec<String> {
+        self.file_scope.get(file).and_then(|s| self.scopes.get(*s)).map(|s| s.native.clone()).unwrap_or_default()
+    }
+
+    /// `name` of the facade `pkg` (15.10), as written or in Dovy's shape:
+    /// `accuracyScore` for `accuracy_score`.
+    pub fn facade_item(&self, pkg: usize, name: &str) -> Option<Item> {
+        self.exported(pkg, name).or_else(|| {
+            self.facades.values().any(|(_, p)| *p == pkg).then(|| self.exported(pkg, &crate::native::camel(name)))?
+        })
+    }
+
+    /// The Python module that has `name` when `file` writes `bind.name` and
+    /// `bind` is a facade without it: the module, and whether the facade is
+    /// a typed binding of that module (15.3), not a library in its place.
+    pub fn native_gap(&self, file: usize, bind: &str, name: &str) -> Option<(String, bool)> {
+        let key = (file, bind.to_string());
+        let (target, pkg) = self.facades.get(&key)?;
+        (self.python.contains_key(&key) && self.facade_item(*pkg, name).is_none())
+            .then(|| (target.clone(), crate::native::typed_module(target, &self.native_choices(file)).is_some()))
     }
 
     /// Whether `file` is in a Python extension module (chapter 15.3).
@@ -343,6 +370,11 @@ impl Packages {
     /// Whether `pkg` belongs to the project of `file`.
     pub fn same_project(&self, file: usize, pkg: usize) -> bool {
         pkg != self.prelude && (self.file_scope.is_empty() || self.scope_of(pkg) == self.file_scope.get(file).copied())
+    }
+
+    /// Whether the packages `a` and `b` are of one project, not the prelude.
+    pub fn one_project(&self, a: usize, b: usize) -> bool {
+        b != self.prelude && (self.file_scope.is_empty() || self.scope_of(a) == self.scope_of(b))
     }
 
     /// A name `file` imports, marking the import used.
@@ -602,7 +634,50 @@ fn python_import(cx: &mut Cx, file: usize, f: &dovy_syntax::ast::ForeignImport, 
         );
         return;
     }
-    match cx.pkgs.find_from(file, "python") {
+    // Dovy's own library first (15.10): its facade is bound, and Python has
+    // the names it lacks, when the build has Python.
+    let choices = cx.pkgs.native_choices(file);
+    let facade = crate::native::of_module(&f.target, &choices)
+        .filter(|n| !crate::native::kept(&choices, n))
+        .and_then(|n| cx.pkgs.find_from(file, n.facade).map(|p| (n, p)));
+    let python = cx.pkgs.find_from(file, "python");
+    if let Some((n, pkg)) = facade {
+        // `native = "only"`: what the facade lacks is an error.
+        let python = python.filter(|_| !crate::native::only(&choices, &n));
+        cx.pkgs
+            .foreign
+            .entry(pkg)
+            .or_insert_with(|| Foreign { shown: format!("Dovy's own `{}`", n.module), unbound: HashMap::new() });
+        cx.pkgs.facades.insert((file, bind.clone()), (f.target.clone(), pkg));
+        cx.pkgs.imports[file].push(Import {
+            kind: ImportKind::Package,
+            pkg,
+            name: String::new(),
+            bind: bind.clone(),
+            range,
+            public: false,
+        });
+        if let Some(p) = python {
+            cx.pkgs.python.insert((file, bind), (f.target.clone(), p));
+        }
+        return;
+    }
+    // The typed binding a project asks for (15.3), Python having the rest.
+    let typed = crate::native::typed_module(&f.target, &choices).and_then(|t| cx.pkgs.find_from(file, t));
+    if let (Some(pkg), Some(python)) = (typed, python) {
+        cx.pkgs.facades.insert((file, bind.clone()), (f.target.clone(), pkg));
+        cx.pkgs.python.insert((file, bind.clone()), (f.target.clone(), python));
+        cx.pkgs.imports[file].push(Import {
+            kind: ImportKind::Package,
+            pkg,
+            name: String::new(),
+            bind,
+            range,
+            public: false,
+        });
+        return;
+    }
+    match python {
         Some(pkg) => {
             cx.pkgs.python.insert((file, bind), (f.target.clone(), pkg));
         }

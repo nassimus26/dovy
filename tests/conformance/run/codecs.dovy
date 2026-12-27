@@ -85,7 +85,8 @@ value MillisCodec() : Codec<Int> {
 
 // An annotation that is a codec, with arguments.
 annotation Masked(keep: Int = 4) on Field : Codec<String> {
-    fun encode(x: String, out: Writer) = out.text("*".repeat(x.byteCount - keep) + x.drop(x.byteCount - keep))
+    fun encode(x: String, out: Writer) =
+        out.text("*".repeat(x.byteCount - keep) + x.drop(x.byteCount - keep))
 
     fun decode(input: Reader): Result<String, CodecError> = input.text()
 }
@@ -96,12 +97,14 @@ annotation Packed on Field : Codec<List<Int>> {
 
     fun encode(x: List<Int>, out: Writer) = out.bytes(Bytes.of(x.map { u8(it) }))
 
-    fun decode(input: Reader): Result<List<Int>, CodecError> = Ok((input.bytes()?).toList().map { Int(it) })
+    fun decode(input: Reader): Result<List<Int>, CodecError> =
+        Ok((input.bytes()?).toList().map { Int(it) })
 }
 
 // A rule of the program's own: written to the formats of machines only.
 annotation Internal(everywhere: Bool = false) on Field : FieldRule {
-    fun include(format: Format, direction: Direction): Bool = everywhere or format == Format.Binary or format == Format.Avro
+    fun include(format: Format, direction: Direction): Bool =
+        everywhere or format == Format.Binary or format == Format.Avro
 }
 
 value Point3(a: Int, b: Int) {
@@ -132,7 +135,20 @@ value Order(
     @Id(12) @EncodedAs(String) place: Point3 = Point3(0, 0),
 )
 
-fun order(): Order = Order(7, Money(1250, "EUR"), [Money(5, "EUR"), Money(6, "USD")], null, Point(1.5, -2.0, ["a", "b"]), 3, "4111", "0612345678", [1, 2, 255], 9, 8, Point3(3, 4))
+fun order(): Order = Order(
+    7,
+    Money(1250, "EUR"),
+    [Money(5, "EUR"), Money(6, "USD")],
+    null,
+    Point(1.5, -2.0, ["a", "b"]),
+    3,
+    "4111",
+    "0612345678",
+    [1, 2, 255],
+    9,
+    8,
+    Point3(3, 4),
+)
 
 // Composed annotations bring what they list to the field.
 annotation AsMoneyText = [Codec(MoneyCodec)]
@@ -145,25 +161,40 @@ value UnitCodec(unit: String) : Codec<Int> {
 
     fun decode(input: Reader): Result<Int, CodecError> {
         let text = input.text()?
-        return Ok(text.replace(unit, "").toInt() ?? return Err(input.error("`$text` is not a number of `$unit`")))
+        return Ok(
+            text.replace(unit, "").toInt() ?? return Err(
+                input.error("`$text` is not a number of `$unit`"),
+            ),
+        )
     }
 }
 
-value Account(@AsMoneyText balance: Money, @Secret password: String = "", @Apart score: Int = 1, @Codec(UnitCodec("kg")) weight: Int?)
+value Account(
+    @AsMoneyText balance: Money,
+    @Secret password: String = "",
+    @Apart score: Int = 1,
+    @Codec(UnitCodec("kg")) weight: Int?,
+)
 
-value Row(name: String, price: Money, tip: Money?, @Packed key: List<Int>, @Masked(keep = 1) code: String?)
+value Row(
+    name: String,
+    price: Money,
+    tip: Money?,
+    @Packed key: List<Int>,
+    @Masked(keep = 1) code: String?,
+)
 
 value Wrapper(@Codec(MillisCodec) seconds: Int)
 
 value Prices(prices: Map<String, Money>)
 
 fun got<T, E: Error>(r: Result<T, E>): T = match r {
-    Ok(x) -> x
+    Ok(x)  -> x
     Err(e) -> fail(e.message)
 }
 
 fun told<T, E: Error>(r: Result<T, E>): String = match r {
-    Ok(_) -> "read"
+    Ok(_)  -> "read"
     Err(e) -> e.message
 }
 
@@ -172,7 +203,9 @@ fun main() {
     print(json.encode(x))
     print(json.encode(x, pretty = true).split("\n").count)
     let again = got(json.decode<Order>(json.encode(x)))
-    print("${again.total} ${again.refunds.count} ${again.tip == null} ${again.at} ${again.wait} ${again.card} ${again.phone ?? "none"} ${again.key} ${again.risk} ${again.kept} ${again.place}")
+    print(
+        "${again.total} ${again.refunds.count} ${again.tip == null} ${again.at} ${again.wait} ${again.card} ${again.phone ?? "none"} ${again.key} ${again.risk} ${again.kept} ${again.place}",
+    )
     print(got(json.decode<Wrapper>("4000")).seconds)
     print(json.encode(Wrapper(4)))
     print(json.encode(Prices(["a": Money(1, "EUR")])))

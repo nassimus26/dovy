@@ -1,0 +1,18 @@
+error: `unproved` is `@PanicHandler`, so it must be `@NoAlloc` and `@NoSuspend`
+ --> panic_handler.dovy:8:5
+  |
+8 | fun unproved() {}
+  |     ^^^^^^^^
+  |
+help: it runs when the program can no longer go on: write both, and the compiler proves them
+error: only a top-level function written in Dovy, with no parameter and no result, can be `@PanicHandler`
+  --> panic_handler.dovy:11:5
+   |
+11 | fun told(status: Int) {}
+   |     ^^^^
+error: `first` is the `@PanicHandler` of the program already
+  --> panic_handler.dovy:17:5
+   |
+17 | fun second() {}
+   |     ^^^^^^
+error: could not compile `panic_handler`: 3 errors

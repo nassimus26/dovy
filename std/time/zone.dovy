@@ -556,9 +556,10 @@ pub value ZonedDateTime(pub dateTime: DateTime, pub zone: TimeZone, internal off
         let zone = TimeZone.of(zoneId ?? (if end == n - 1 { "UTC" } else { offsetText(offset) })) ?? return null
         if end == n {
             // No offset: resolved in the zone.
+            let _ = local.nanosAt(0) ?? return null
             return local.inZone(zone)
         }
-        let instant = Instant(local.atUtc().nanos - offset * 1000000000)
+        let instant = Instant(local.nanosAt(offset) ?? return null)
         let z = ZonedDateTime.of(instant, zone)
         return if z.offsetSeconds == offset { z } else { null }
     }

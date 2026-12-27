@@ -1,0 +1,211 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// scikit-learn's names over `learn` (chapter 15.10): what `import py
+// "sklearn"`, or one of its modules such as `sklearn.linear_model`, binds
+// when Dovy's own library serves the program. Classes and functions have
+// scikit-learn's names, parameters and defaults, with `max_iter` written
+// `maxIter`; what a model has learned keeps its name, `coef_`. Samples and
+// targets are tensors. New code may as well use `learn` itself.
+//
+// `random_state` is `randomState`. Without one, scikit-learn draws
+// differently each time; here the seed is 0, so a run can be repeated.
+
+import learn
+import learn.{Estimator, Transformer}
+import tensor.Tensor
+
+// ------------------------------------------------------- linear_model
+
+pub class LinearRegression(pub fitIntercept: Bool = true) : Estimator {
+    let model = learn.LinearRegression(fitIntercept)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+}
+
+pub class Ridge(pub alpha: f64 = 1.0, pub fitIntercept: Bool = true) : Estimator {
+    let model = learn.Ridge(alpha, fitIntercept)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+}
+
+// `C` is the inverse of the penalty's strength, as in scikit-learn.
+pub class LogisticRegression(
+    pub C: f64 = 1.0,
+    pub maxIter: Int = 100,
+    pub tol: f64 = 1e-4,
+) : Estimator {
+    let model = learn.LogisticRegression(1.0 / C, maxIter, tol)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = model.predictProba(x)
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+
+    pub get classes_: List<Int> = model.classes
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: Tensor<f64> = model.intercept
+}
+
+// --------------------------------------------------- tree and ensemble
+
+pub class DecisionTreeClassifier(
+    pub maxDepth: Int? = null,
+    pub minSamplesSplit: Int = 2,
+    pub minSamplesLeaf: Int = 1,
+    pub randomState: Int = 0,
+) : Estimator {
+    let model =
+        learn.DecisionTreeClassifier(maxDepth, minSamplesSplit, minSamplesLeaf, seed = randomState)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = model.predictProba(x)
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+
+    pub get classes_: List<Int> = model.classes
+}
+
+pub class DecisionTreeRegressor(
+    pub maxDepth: Int? = null,
+    pub minSamplesSplit: Int = 2,
+    pub minSamplesLeaf: Int = 1,
+    pub randomState: Int = 0,
+) : Estimator {
+    let model =
+        learn.DecisionTreeRegressor(maxDepth, minSamplesSplit, minSamplesLeaf, seed = randomState)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+}
+
+pub class RandomForestClassifier(
+    pub nEstimators: Int = 100,
+    pub maxDepth: Int? = null,
+    pub minSamplesSplit: Int = 2,
+    pub minSamplesLeaf: Int = 1,
+    pub bootstrap: Bool = true,
+    pub randomState: Int = 0,
+) : Estimator {
+    let model = learn.RandomForestClassifier(
+        nEstimators,
+        maxDepth,
+        minSamplesSplit,
+        minSamplesLeaf,
+        bootstrap = bootstrap,
+        seed = randomState,
+    )
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = model.predictProba(x)
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+
+    pub get classes_: List<Int> = model.classes
+}
+
+pub class RandomForestRegressor(
+    pub nEstimators: Int = 100,
+    pub maxDepth: Int? = null,
+    pub minSamplesSplit: Int = 2,
+    pub minSamplesLeaf: Int = 1,
+    pub bootstrap: Bool = true,
+    pub randomState: Int = 0,
+) : Estimator {
+    let model = learn.RandomForestRegressor(
+        nEstimators,
+        maxDepth,
+        minSamplesSplit,
+        minSamplesLeaf,
+        bootstrap = bootstrap,
+        seed = randomState,
+    )
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+}
+
+// ------------------------------------------------------------- cluster
+
+pub class KMeans(
+    pub nClusters: Int = 8,
+    pub nInit: Int = 1,
+    pub maxIter: Int = 300,
+    pub tol: f64 = 1e-4,
+    pub randomState: Int = 0,
+) {
+    let model = learn.KMeans(nClusters, nInit, maxIter, tol, randomState)
+
+    pub fun fit(x: Tensor<f64>) { model.fit(x) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun fitPredict(x: Tensor<f64>): Tensor<f64> = model.fitPredict(x)
+
+    pub get labels_: List<Int> = model.labels
+    pub get clusterCenters_: Tensor<f64> = model.centres
+    pub get inertia_: f64 = model.inertia
+}
+
+// ------------------------------------------------------- preprocessing
+
+pub class StandardScaler(pub withMean: Bool = true, pub withStd: Bool = true) : Transformer {
+    let model = learn.StandardScaler(withMean, withStd)
+
+    pub fun fit(x: Tensor<f64>) { model.fit(x) }
+    pub fun transform(x: Tensor<f64>): Tensor<f64> = model.transform(x)
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+
+    pub get mean_: List<f64> = model.mean
+    pub get scale_: List<f64> = model.scale
+}
+
+pub class MinMaxScaler(pub featureRange: (f64, f64) = (0.0, 1.0)) : Transformer {
+    let model = learn.MinMaxScaler(featureRange.0, featureRange.1)
+
+    pub fun fit(x: Tensor<f64>) { model.fit(x) }
+    pub fun transform(x: Tensor<f64>): Tensor<f64> = model.transform(x)
+
+    pub get dataMin_: List<f64> = model.dataMin
+    pub get dataMax_: List<f64> = model.dataMax
+}
+
+// ------------------------------------------- pipeline and model_selection
+
+// `make_pipeline(StandardScaler(), LogisticRegression())`: the steps in a
+// list, then the model.
+pub fun makePipeline(steps: List<any Transformer>, model: any Estimator): learn.Pipeline =
+    learn.Pipeline(steps, model)
+
+pub fun trainTestSplit(
+    x: Tensor<f64>,
+    y: Tensor<f64>,
+    testSize: f64 = 0.25,
+    shuffle: Bool = true,
+    randomState: Int = 0,
+): (Tensor<f64>, Tensor<f64>, Tensor<f64>, Tensor<f64>) =
+    learn.trainTestSplit(x, y, testSize, shuffle, randomState)
+
+// ------------------------------------------------------------- metrics
+
+pub fun accuracyScore(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.accuracyScore(yTrue, yPred)
+pub fun meanSquaredError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.meanSquaredError(yTrue, yPred)
+pub fun meanAbsoluteError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.meanAbsoluteError(yTrue, yPred)
+pub fun r2Score(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = learn.r2Score(yTrue, yPred)
+pub fun confusionMatrix(yTrue: Tensor<f64>, yPred: Tensor<f64>): Tensor<Int> =
+    learn.confusionMatrix(yTrue, yPred)
+pub fun logLoss(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = learn.logLoss(yTrue, yPred)
+pub fun rocAucScore(yTrue: Tensor<f64>, yScore: Tensor<f64>): f64 = learn.rocAucScore(yTrue, yScore)

@@ -1,0 +1,321 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Signing in against an LDAP directory or Active Directory (chapter 24.12).
+//
+//     let directory = LdapSignIn(
+//         LdapServer("ldap.example.org"),
+//         base = "ou=people,dc=example,dc=org",
+//         store = memorySessions(),
+//         reader = LdapReader("cn=app,dc=example,dc=org", config.password),
+//         groups = LdapGroups("ou=groups,dc=example,dc=org"),
+//         roles = ["admins": ["admin"]],
+//     )
+//     match directory.check(form.login, form.password) {
+//         LdapAnswer.Accepted(who)  -> sessions.signIn(request, who, Response.redirect("/"))
+//         LdapAnswer.Wrong          -> Response.text("wrong name or password", 401)
+//         LdapAnswer.Locked         -> Response.text("too many attempts, try later", 429)
+//         LdapAnswer.Unavailable(_) -> Response.text("try again later", 503)
+//     }
+//
+// The entry whose `login` attribute is what was typed is looked up, then
+// the directory is asked whether the password is that entry's. Against
+// Active Directory, `login = "sAMAccountName"`, `id = "objectSid"` and
+// `groups = LdapGroups(base, nested = true)`.
+
+import cache.{CacheStore}
+import crypto
+import http.{Request}
+import log
+import security.{Authentication, Authenticator, EventKind, Principal, SecurityEvent}
+
+// The account the program reads the directory with.
+pub value LdapReader(pub dn: String, @Hidden pub password: String)
+
+// Where groups are, for the roles of who signs in.
+pub value LdapGroups(
+    pub base: String,
+    // The attribute of a group that holds its members' names.
+    pub member: String = "member",
+    // The attribute that names a group.
+    pub name: String = "cn",
+    // Groups inside groups too, as Active Directory finds them; other
+    // servers do not know how, and then nobody signs in.
+    pub nested: Bool = false,
+)
+
+pub enum LdapAnswer {
+    Accepted(principal: Principal)
+    // The name or the password: which one is not said.
+    Wrong
+    // Too many wrong passwords: none is looked at for now.
+    Locked
+    // The directory could not say.
+    Unavailable(reason: String)
+}
+
+const NESTED = "1.2.840.113556.1.4.1941"
+
+pub value LdapSignIn(
+    pub server: LdapServer,
+    // Where people are.
+    pub base: String,
+    // Where wrong passwords are counted: `memorySessions()`, or a shared
+    // store when there are several instances.
+    @Hidden store: CacheStore,
+    // The attribute people type.
+    pub login: String = "uid",
+    // The attribute that names an account in the program's data. One that
+    // never changes, such as `entryUUID`, survives a new login name.
+    pub id: String = "",
+    // The attribute that holds the person's name.
+    pub name: String = "cn",
+    // Without one the directory is read as nobody, where it allows that.
+    @Hidden pub reader: LdapReader? = null,
+    // What an entry must also be to sign in:
+    // `Filter.Equal("objectClass", "person")`.
+    pub only: Filter? = null,
+    pub groups: LdapGroups? = null,
+    // The roles each group gives, by the group's name. A group that is not
+    // here gives none.
+    pub roles: Map<String, List<String>> = Map(),
+    // After this many wrong passwords in a row for an entry, none is looked
+    // at for `lockout`. Keep it under the directory's own limit.
+    pub attempts: Int = 5,
+    pub lockout: Duration = 15min,
+    // Told of each sign-in and refusal; the log is without one.
+    @Hidden pub onEvent: (shared (SecurityEvent) -> Unit)? = null,
+    @Hidden internal turns: Turns = Turns(),
+) {
+    pub fun check(typed: String, password: String): LdapAnswer {
+        if attempts < 1 {
+            fail("signing in allows at least one attempt")
+        }
+        // To a directory an empty password means "nobody", and it says yes.
+        if typed == "" or password == "" or typed.byteCount > 256 or password.byteCount > 1024 {
+            tell(EventKind.SignInFailed, typed, "an empty or oversized name or password")
+            return LdapAnswer.Wrong
+        }
+        return match signedIn(typed, password) {
+            Ok(answer) -> answer
+            Err(e)     -> {
+                tell(EventKind.SignInFailed, typed, e.message)
+                LdapAnswer.Unavailable(e.message)
+            }
+        }
+    }
+
+    // An error is what kept the directory from being asked, or from saying.
+    fun signedIn(typed: String, password: String): Result<LdapAnswer, LdapError> {
+        use reading = LdapConnection.open(server)?
+        let r = reader
+        if r != null {
+            reading.bind(r.dn, r.password).mapErr { e -> ours(
+                "the account that reads the directory",
+                e,
+            ) }?
+        }
+        let named = Filter.Equal(login, typed)
+        let extra = only
+        let filter = if extra == null { named } else { Filter.All([named, extra]) }
+        let key = if id == "" { login } else { id }
+        let found = match reading.search(base, filter, [login, key, name], limit = 2) {
+            Ok(all) -> all
+            Err(e)  -> if e.code == 4 { return Ok(wrong(typed, "several entries have this name")) } else { return Err(ours("looking for the entry", e)) }
+        }
+        if found.count > 1 {
+            return Ok(wrong(typed, "several entries have this name"))
+        }
+        // Wrong passwords are counted for the entry, not for what was
+        // typed: a directory takes many spellings for one name.
+        let entry = found.first
+        let who = if entry == null { "?${typed.lower()}" } else { entry.dn.lower() }
+        turns.take(who)
+        use _turn = Turn(turns, who)
+        let tries = "security:ldap:${crypto.sha256(who.bytes()).hex()}".bytes()
+        let count = countOf((store.get)(tries))
+        if count >= attempts {
+            tell(EventKind.Locked, typed, "$count wrong passwords")
+            return Ok(LdapAnswer.Locked)
+        }
+        // Counted before the answer, so that one that never comes back to
+        // this program counts.
+        (store.put)(tries, "${count + 1}".bytes(), lockout)
+        use asking = LdapConnection.open(server)?
+        // An entry that does not exist takes the same work, so that the
+        // time does not say that there is none.
+        let dn = if entry == null { dnOf("cn", crypto.random(16).hex(), base)? } else { entry.dn }
+        match asking.bind(dn, password) {
+            Ok(_)  -> {}
+            Err(e) -> {
+                if not e.isUnavailable {
+                    return Ok(wrong(typed, if entry == null { "no such entry" } else { e.message }))
+                }
+                // A directory that is down is nobody's wrong password.
+                (store.put)(tries, "$count".bytes(), lockout)
+                return Err(e)
+            }
+        }
+        if entry == null or entry.dn == "" {
+            return Ok(wrong(typed, "no such entry"))
+        }
+        let _ = (store.remove)(tries)
+        let own = identity(entry, key) ?? return Ok(wrong(typed, "the entry has no single `$key`"))
+        // Read by the program's account when it has one, else by the
+        // caller's.
+        let member = groupsOf(if r == null { asking } else { reading }, entry.dn).mapErr { e -> ours("reading the groups", e) }?
+        let p = Principal(
+            own,
+            entry.all(name).first ?? "",
+            roles = rolesOf(member),
+            method = "ldap",
+            claims = ["dn": entry.dn, "groups": member.join("\n")],
+        )
+        tell(EventKind.SignedIn, own, "ldap")
+        return Ok(LdapAnswer.Accepted(p))
+    }
+
+    fun wrong(typed: String, reason: String): LdapAnswer {
+        tell(EventKind.SignInFailed, typed, reason)
+        return LdapAnswer.Wrong
+    }
+
+    fun groupsOf(by: LdapConnection, dn: String): Result<List<String>, LdapError> {
+        let g = groups ?? return Ok([])
+        let holds = if g.nested { Filter.ByRule(g.member, NESTED, dn) } else { Filter.Equal(g.member, dn) }
+        let all = by.search(g.base, holds, [g.name])?
+        var out: List<String> = []
+        for group in all {
+            let called = group.one(g.name)
+            if called != null {
+                out.add(called)
+            }
+        }
+        return Ok(out.sorted())
+    }
+
+    fun rolesOf(member: List<String>): Set<String> {
+        var out = Set<String>()
+        for (group, given) in roles {
+            let isIn = member.any { it.lower() == group.lower() }
+            if isIn {
+                for role in given {
+                    out.add(role)
+                }
+            }
+        }
+        return out
+    }
+
+    // HTTP Basic, for tools: the directory is asked at every request. The
+    // program says that callers reach it over HTTPS, `overHttps`; without
+    // that only requests to this machine's own name are looked at. Browsers
+    // send it of themselves once given: with `browsers`, a request that
+    // changes something must say that it comes from this site.
+    pub fun basic(realm: String = "api", overHttps: Bool = false, browsers: Bool = false): Authenticator {
+        for bad in ["\"", "\\", "\n", "\r"] {
+            if realm.contains(bad) {
+                fail("the realm of HTTP Basic has no quote and no line break")
+            }
+        }
+        let me = self
+        return Authenticator("ldap", { request -> me.basicCheck(request, overHttps) }, challenge = "Basic realm=\"$realm\", charset=\"UTF-8\"", ambient = browsers)
+    }
+
+    fun basicCheck(request: Request, overHttps: Bool): Authentication {
+        let given = request.headers.all("Authorization")
+        if given.count > 1 {
+            return Authentication.Refused("several credentials")
+        }
+        if given.isEmpty or given[0].take(6).lower() != "basic " {
+            return Authentication.Nobody
+        }
+        if not overHttps and not toThisMachine(request) {
+            return Authentication.Refused("a password over a connection not said to be HTTPS (`overHttps`)")
+        }
+        let text = Bytes.fromBase64(given[0].drop(6).trim())?.decodeUtf8() ?? return Authentication.Refused("not a name and a password")
+        let colon = text.indexOf(":") ?? return Authentication.Refused("not a name and a password")
+        return match check(text.slice(StrIndex(0), colon), text.slice(colon).drop(1)) {
+            LdapAnswer.Accepted(p)    -> Authentication.Known(p)
+            LdapAnswer.Wrong          -> Authentication.Refused("a wrong name or password")
+            LdapAnswer.Locked         -> Authentication.Refused("too many wrong passwords")
+            LdapAnswer.Unavailable(e) -> Authentication.Unavailable(e)
+        }
+    }
+
+    fun tell(kind: EventKind, who: String, reason: String) {
+        let event = SecurityEvent(kind, oneLine(who), "ldap", oneLine(reason))
+        let handler = onEvent
+        if handler != null {
+            let f: shared (SecurityEvent) -> Unit = handler
+            f(event)
+            return
+        }
+        log.logger("security").info("$kind", [log.field("on", event.on), log.field("by", event.principal ?? ""), log.field("reason", event.reason)])
+    }
+}
+
+// A refusal that is about the program and not about the caller.
+fun ours(what: String, e: LdapError): LdapError = LdapError(LdapErrorKind.Setup, "$what: ${e.message}")
+
+// Attributes of Active Directory that are not text, written in hexadecimal.
+fun identity(entry: LdapEntry, attribute: String): String? {
+    if attribute.lower() == "objectguid" or attribute.lower() == "objectsid" {
+        let values = entry.attributes[attribute.lower()] ?? return null
+        return if values.count == 1 and values[0].count > 0 { values[0].hex() } else { null }
+    }
+    let one = entry.one(attribute) ?? return null
+    return if one == "" { null } else { one }
+}
+
+fun toThisMachine(request: Request): Bool {
+    let host = request.header("Host") ?? return false
+    for name in ["localhost", "127.0.0.1", "[::1]"] {
+        if host == name or host.startsWith("$name:") {
+            return true
+        }
+    }
+    return false
+}
+
+// Text from a caller on one line, and not too much of it.
+fun oneLine(text: String): String {
+    let out = StringBuilder()
+    var left = 300
+    for c in text.chars() {
+        if left == 0 {
+            out.append("...")
+            break
+        }
+        left -= 1
+        out.append(if Int(c) < 32 or Int(c) == 127 { "?" } else { "$c" })
+    }
+    return out.build()
+}
+
+// Who is being checked now: one check at a time for each name, so that many
+// passwords tried at once are counted one by one.
+internal shared class Turns() {
+    var busy: Set<String> = Set()
+
+    internal fun take(id: String) {
+        waitUntil { not busy.contains(id) }
+        busy.add(id)
+    }
+
+    internal fun give(id: String) {
+        busy.remove(id)
+    }
+}
+
+class Turn(turns: Turns, id: String) : Closeable {
+    pub fun close() {
+        turns.give(id)
+    }
+}
+
+fun countOf(b: Bytes?): Int {
+    let kept = b ?? return 0
+    // What cannot be read counts as too many, not as none.
+    return kept.decodeUtf8()?.toInt() ?? 9_000_000_000_000_000_000
+}

@@ -118,6 +118,9 @@ pub class Prop(pub path: List<String>, pub kind: SettingKind, pub ty: String) {
     // Whether the key follows the field's name (no `@Name`, camel case),
     // so renaming the field renames the key.
     pub var follows: Bool = false
+    // Declared by the standard library (`sql.DataSourceConfig`), which a
+    // program may import without reading its table.
+    pub var library: Bool = false
 
     // The key as files are recommended to write it: `pool.max-size`.
     pub fun kebab(): String {

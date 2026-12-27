@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! A crate with one of everything the bridge binds.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;

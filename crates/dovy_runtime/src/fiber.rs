@@ -403,6 +403,10 @@ pub struct Fiber {
     /// frames are under C frames on this carrier's stacks, so the fiber
     /// stays on its carrier (chapter 15.8).
     pins: usize,
+    /// Foreign calls of this fiber that have not returned. Dovy code that
+    /// runs meanwhile is a callback's: it is not preempted (see
+    /// `dovy_rt_preempt_poll`).
+    foreign: usize,
     /// When it was last made ready, on `sys::now`'s clock.
     ready_at: u64,
     /// The same while waits are recorded, for the time until it runs; 0
@@ -936,6 +940,7 @@ const fn thread_fiber() -> Fiber {
         off_cpu: false,
         c_strings: null_mut(),
         pins: 0,
+        foreign: 0,
         ready_at: 0,
         woken_at: 0,
         fs_status: 0,
@@ -1910,6 +1915,9 @@ fn current() -> *mut Fiber {
 static MAIN_C_WORKER: AtomicUsize = AtomicUsize::new(0);
 static MAIN_C_TOP: AtomicUsize = AtomicUsize::new(0);
 
+/// The lowest address of the checked stack `main` runs on, 0 with none.
+static MAIN_STACK: AtomicUsize = AtomicUsize::new(0);
+
 /// `main` is about to run on a stack of the runtime's, called from the
 /// first thread's own stack at about `here`: the C calls it makes run on
 /// that thread's own stack, below `here`, as they did before stacks were
@@ -1921,13 +1929,14 @@ static MAIN_C_TOP: AtomicUsize = AtomicUsize::new(0);
 /// against the multiples of 8 MB as everywhere: the calls start at least
 /// 1 MB above one, or just under it, so that a callback is not taken for
 /// an overflow before it is that deep.
-pub(crate) fn main_c_stack(here: usize) {
+pub(crate) fn main_c_stack(here: usize, stack: usize) {
     const CLEAR: usize = 1 << 20;
     // Below the frames that wait for `main` to return.
     let top = here - (16 << 10);
     let under = top & !(STACK_SIZE - 1);
     let top = if top - under < CLEAR { under - 16 } else { top };
     MAIN_C_WORKER.store(worker() as usize, Ordering::Relaxed);
+    MAIN_STACK.store(stack, Ordering::Relaxed);
     MAIN_C_TOP.store(top & !15, Ordering::Relaxed);
 }
 
@@ -1946,6 +1955,7 @@ pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
             let here = 0u8;
             (&raw mut (*w).ffi_sp).write_volatile(&raw const here as usize);
         }
+        (*(*w).current).foreign += 1;
         (*w).ffi_depth += 1;
         if (*w).ffi_depth > 1 {
             return None;
@@ -2027,6 +2037,7 @@ pub(crate) fn ffi_leave() {
     if !w.is_null() {
         // SAFETY: this thread's worker.
         unsafe {
+            (*(*w).current).foreign -= 1;
             (*w).ffi_depth -= 1;
             if (*w).ffi_depth == 0 {
                 crate::counters::waited(C::ForeignCalls, C::ForeignTicks, (*w).ffi_since);
@@ -3232,6 +3243,12 @@ fn refresh_preempt() {
 
 /// The slow path of a preemption poll: yield if this carrier is marked.
 /// A fiber that holds locks keeps them while it waits (chapter 11.6).
+///
+/// A callback from foreign code does not yield: the code that called it may
+/// hold a lock of its own (a Rust `Mutex`, C's `pthread_once`), which the
+/// runtime cannot see. The fiber stays on its carrier, so the next fiber to
+/// want that lock there would block the carrier's thread, and with it the
+/// only one that can let the lock go.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_preempt_poll() {
     let w = worker();
@@ -3267,7 +3284,9 @@ pub extern "C" fn dovy_rt_preempt_poll() {
             (*w).preempt = false;
             refresh_preempt();
             let me = (*w).current;
-            if (*w).ready_len > 0 {
+            // In a callback the mark goes and the ticker sets it again at
+            // its next tick, so the polls until then stay fast.
+            if (*w).ready_len > 0 && (*me).foreign == 0 {
                 crate::counters::count(C::Preemptions);
                 make_ready(me);
                 park_locked();
@@ -5227,13 +5246,16 @@ unsafe fn bounds(w: *mut Worker, sp: usize, fp: usize) -> (usize, usize, usize, 
         // once `main_c_stack` was called; a carrier's own fiber runs no
         // Dovy code.
         let main = stack == 0 && !(*w).own_stack && MAIN_C_TOP.load(Ordering::Relaxed) != 0;
-        let on = |sp: usize| (stack != 0 && sp >= stack && sp < stack + STACK_SIZE) || main;
+        // Before and after `main`, its thread is on the system's stack,
+        // which may end anywhere: only the checked one is read to its end.
+        let base = if main { MAIN_STACK.load(Ordering::Relaxed) } else { stack };
+        let on = |sp: usize| base != 0 && sp >= base && sp < base + STACK_SIZE;
         let (mut sp, mut fp) = (sp, fp);
         if (&raw const (*w).ffi_depth).read_volatile() > 0 && (main || !on(sp)) {
             // In C, on another stack: the fiber's, from where it left.
             (sp, fp) = ((&raw const (*w).ffi_sp).read_volatile(), 0);
         }
-        let high = if on(sp) { (sp | (STACK_SIZE - 1)) + 1 } else { sp };
+        let high = if on(sp) { base + STACK_SIZE } else { sp };
         (sp, fp, high, (*me).id)
     }
 }

@@ -100,7 +100,7 @@ How values cross:
 
 ### Typed NumPy
 
-`import py "numpy" as np` works as it does for any module, with every value a `dyn`. The `python.numpy` package types NumPy instead, so the compiler checks each call and editors complete them (pandas, Polars, matplotlib, SciPy, XGBoost, LightGBM, ONNX, Hugging Face and OpenCV are typed the same way: see [Data science libraries](23-data-science-libraries.md)):
+`import py "numpy" as np` works as it does for any module, with every value a `dyn`. The `python.numpy` package types NumPy instead: import it by its name, or add NumPy with `dovy add --python numpy --typed`, which writes `typed = true` on its line, and `import py "numpy" as np` gives that package, with the names it lacks still taken from Python (`np.median(a.py)`). The compiler then checks each call and editors complete them (pandas, Polars, matplotlib, SciPy, XGBoost, LightGBM, ONNX, Hugging Face and OpenCV are typed the same way: see [Data science libraries](23-data-science-libraries.md)):
 
 - `NdArray` wraps a `numpy.ndarray`. It has `shape`, `dtype`, `reshaped`, `t`, `astype`, `rows`, `at`, `item`, the reductions `sum`, `mean`, `max`, `min`, `std` and `argmax` (whole array or along an `axis`), the element-wise `sqrt`, `exp`, `log`, `abs`, `tanh` and `clip`, and the operators `+ - * /` (with arrays or numbers), unary `-` and `@`.
 - `numpy.array(values, shape)` and `numpy.fromTensor(t)` lend Dovy's own buffer to NumPy without a copy. The array is read-only, and a later change on the Dovy side copies first, so NumPy never sees it change (`copy()` gives a writable array). `numpy.toTensor<T>(a)` brings an array back as a `Tensor` of `f64`, `f32` or `Int`, with one copy.
@@ -174,7 +174,7 @@ numpy = ">=2.0"
 
 Packages are installed into a private environment of the project, pinned with their hashes in `dovy.lock`, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed. `dovy python` runs the project's interpreter in that environment.
 
-Imports are typed whenever a source of types exists. A stub in the project's `stubs/` directory comes first, then the package's own stubs, typeshed's `types-*` package, which `dovy add` takes by itself, and last the package's source, which `dovy` reads without running it: annotations, `bool` and `str` defaults, and docstrings. What none of them types is `dyn`, as is a function whose source gives no type at all. A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: `generate-stubs = false` on the dependency leaves that package untyped. The bindings under `python.` (`import python.numpy`) are typed by hand and go further.
+Imports are typed whenever a source of types exists. A stub in the project's `stubs/` directory comes first, then the package's own stubs, typeshed's `types-*` package, which `dovy add` takes by itself, and last the package's source, which `dovy` reads without running it: annotations, `bool` and `str` defaults, docstrings, and the signatures that compiled functions hold as text. What none of them types is `dyn`, as is a function whose source gives no type at all. A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: `generate-stubs = false` on the dependency leaves that package untyped. The bindings under `python.` (`import python.numpy`) are typed by hand and go further.
 
 ## Writing Python modules in Dovy
 
@@ -435,6 +435,17 @@ duckdb  = { git = "github.com/duckdb/duckdb", tag = "v1.1.3", build = "cmake", h
 png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", dnf = "libpng-devel" } }
 ```
 
+`dovy add --c` writes such a line, finds or builds the library, and prints the import to use:
+
+```text
+$ dovy add --c libpng@1.6                        # installed on this machine
+$ dovy add --c sqlite3 --vcpkg                   # built by vcpkg
+$ dovy add --c zstd/1.5.6                        # from Conan
+$ dovy add --c --git https://github.com/madler/zlib --tag v1.3.1
+```
+
+`--header` names the header when it is not called after the library, and `dovy remove --c sqlite3` takes the library out again.
+
 C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in `dovy.lock`. Variadic functions (`printf`), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.
 
 ## Calling Rust
@@ -508,9 +519,17 @@ line 1: key must be a string at line 1 column 2
 - **Borrows are checked.** What Rust borrows stays alive as long as what borrows it. Changing an object while a view of it is held fails with a message, as does using one that was given away to Rust.
 - **Threads.** A type that is `Send` and `Sync` is a `shared` class. One that is not `Send` stays on the thread that made it.
 - **serde.** A function over `T: Serialize` or `T: Deserialize` takes any Dovy type that JSON writes and reads: `serde_json.to_string(order)`, `toml.from_str<Settings>(text)`. `@Name`, `@Skip`, `@Naming`, `@Strict` and the constraints hold, and an error is the crate's own, with its line and column.
-- **Generics.** Bounds such as `AsRef<str>`, `Into<T>`, `IntoIterator` and `Fn` need nothing. For the others, name the types in `[rust-instances]`: `"largest<i64>"` gives `largest_i64`, and `"Floats = Stack<f64>"` gives the class `Floats`.
+- **Generic functions and methods** are generic in Dovy too: `kit.largest([3, 9])`, `kit.parsed<Int>("41")`. The build makes them for the types you use: numbers, text, collections of them and the crate's own types. A new type runs Cargo once, for a few seconds. Bounds such as `AsRef<str>`, `Into<T>`, `IntoIterator` and `Fn` become the Dovy type that fits.
+- **Generic types** are generic classes: `indexmap.IndexMap<String, Int>.new()`, `kit.Stack<Float>.new()`. A Rust alias, `pub type Names = Stack<String>`, is that same type under another name. A type whose parameter needs a trait of its own crate, such as `DateTime<Tz>` of `chrono`, has a class for each instance instead: `DateTime_Utc`.
+- **Names of your own** go in `[rust-instances]`: `"Floats = Stack<f64>"` names a type `Floats`. A function listed there, `"largest<i64>"`, gets a name of its own, `largest_i64`.
 
-The generated package, in `target/<profile>/rust/`, ends with the list of what it leaves out, with the reason for each item. `"system"` uses the installed Rust; another release is fetched with rustup when rustup is installed.
+The generated package, in `target/<profile>/rust/`, ends with the list of what it leaves out, with the reason for each item; `dovy bind rust regex::bytes` writes it to `bindings/bytes/`, to read it or to start a wrapper from.
+
+### The Rust toolchain
+
+Rust does not have to be installed. `[rust] version = "1.100"` asks for a release: the installed Rust is used when it is that one, else `dovy` downloads it from Rust's own server, once, into `~/.dovy/cache/rust`, with the standard library of the target. Every archive is checked, and `dovy.lock` pins the exact release for every machine. Nothing else on the machine changes. `"system"` uses the installed Rust, and with no `[rust]` table the installed one is used when there is one. `RUSTUP_DIST_SERVER` names a mirror, as for rustup.
+
+`dovy build --target linux-x64-musl` builds the crates for that target too, and gives the C compiler of the target to the build scripts that compile C.
 
 ### Rust dependencies
 
@@ -524,7 +543,7 @@ tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
 ```
 
-Every crate of the graph is pinned in `dovy.lock`, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.
+Every crate of the graph is pinned in `dovy.lock`, those whose code the program holds are in its bill of materials with their licences, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.
 
 ## Calling Go
 
@@ -639,14 +658,116 @@ Dovy rewrites in Dovy the libraries its users rely on most, and a program gets t
 | `re`, Rust's `regex` | `regex` |
 | H2, SQLite through `sql` | Dovy-DB, embedded |
 
-```
-$ dovy add --python scikit-learn
-  native   learn 0.4 replaces scikit-learn for the names it covers (15.10)
-  use      import py "sklearn"    # the native facade, learn.compat.sklearn
-           import learn           # or Dovy's own API
+scikit-learn is served this way. Import it as you would from Python:
+
+```kotlin dovy
+import py "sklearn" as sk
+import tensor.{tensor}
+
+fun main() {
+    let size = tensor([50.0, 60.0, 80.0, 110.0], [4, 1])
+    let price = tensor([210.0, 250.0, 330.0, 450.0], [4])
+    let model = sk.LinearRegression()
+    model.fit(size, price)
+    print(sk.r2_score(price, model.predict(size)))
+}
 ```
 
-Code written against the Python API keeps its names and runs natively; a name the native library does not cover yet is reported with the warning `native-gap` and goes to the Python package, with tensors passed without a copy. A program with no gap ships no interpreter. `native = false` on the dependency keeps the foreign library, and `dovy tree --native` shows what goes where. The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
+`sk` is Dovy's own `learn` under scikit-learn's names, so this program is one executable with no Python beside it. Keyword parameters are camelCase (`max_iter` is `maxIter`), and functions work written either way.
+
+A name `learn` does not have goes to the Python package, and the compiler says so:
+
+```
+warning: Dovy's own `sklearn` has no `SVC`: it comes from the Python package
+```
+
+You decide how far this goes, for each package or for the whole project:
+
+```toml
+[package]
+name = "app"
+prefer-native = true        # false: always use the Python packages
+
+[python-dependencies]
+scikit-learn = { version = ">=1.5", native = "only" }   # a missing name is an error
+```
+
+A package of your own can replace a Python one. It says so in its `dovy.toml`, and has the module's names in one of its packages:
+
+```toml
+[package]
+name = "slugs"
+
+[provides]
+python = { package = "python-slugify", module = "slugify", facade = "compat" }
+```
+
+A project that depends on `slugs` then writes `python-slugify = { version = ">=8", native = "slugs" }`, and its `import py "slugify"` is `slugs.compat`.
+
+`dovy add --python` writes this for you, and installs nothing:
+
+```text
+$ dovy add --python scikit-learn
+Added python scikit-learn, served by Dovy's own learn
+  native   learn.compat.sklearn; the Python package is installed only for a name it lacks
+  use      import py "sklearn"
+           `--no-native` takes the Python package instead
+```
+
+With `native = false` a package stays in Python. `dovy tree --native` shows what goes where:
+
+```
+$ dovy tree --native
+scikit-learn: `learn`, as learn.compat.sklearn
+    native   KMeans, accuracy_score
+    python   SVC
+```
+
+`requests` works the same way, over Dovy's own `http`:
+
+```kotlin dovy
+import py "requests"
+import http.{Response, Router, Server}
+
+fun main(): Result<Unit> {
+    let router = Router().get("/api") { req -> Response.jsonText("{\"page\":${req.queryParam("page") ?? "1"}}") }
+    let server = Server(host = "127.0.0.1", port = 0).bind()?
+    let serving = async { server.serve(router) }
+
+    let r = requests.get("http://127.0.0.1:${server.port}/api", params = ["page": "2"], timeout = 5)?
+    r.raiseForStatus()?
+    let data = r.json()?
+    print("${r.statusCode} ${data.show()}")
+
+    server.close()
+    let _ = await serving
+    return Ok(Unit)
+}
+```
+
+```text
+200 {"page":2}
+```
+
+What `requests` raises in Python is an `Err` here, so a failed request cannot be missed. `httpx` runs on `http` too, with `httpx.Client(baseUrl = "...")` and redirects followed only when asked (`followRedirects = true`), and `tomllib.loads` runs on `toml`.
+
+`re` runs on Dovy's `Regex`, and a pattern means what it means in Python:
+
+```kotlin dovy
+import py "re"
+
+fun main() {
+    let date = re.compile("(?P<year>\\d{4})-(?P<month>\\d\\d)")
+    let m = date.search("due 2026-12") ?? return
+    print("${m.group("year")} ${m.group(2)} ${m.span()}")
+    print(date.sub("\\g<month>/\\1", "2026-12, 2027-01"))
+    print(re.subWith("[a-z]+", "ab 12 cd") { it.group().upper() })
+}
+```
+
+`match` is a keyword of Dovy, so `re.match` is `re.match_`, and `re.sub` given a function is `re.subWith`. A pattern with a back-reference (`\1` in the pattern itself) needs Python's `re`: in return, no pattern can take more than time linear in the text.
+
+The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
 
 ## Pitfalls
 

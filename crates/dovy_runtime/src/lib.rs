@@ -91,7 +91,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         // SAFETY: the stack is new, and no one else's.
         stack if fiber::CHECKED && !stack.is_null() => unsafe {
             let here = 0u8;
-            fiber::main_c_stack(&raw const here as usize);
+            fiber::main_c_stack(&raw const here as usize, stack as usize);
             ffi::on_stack(run, entry as *mut u8, stack.add(fiber::STACK_SIZE))
         },
         _ => run(entry as *mut u8),
@@ -958,6 +958,15 @@ fn new_list(size: usize, cap: usize, info: *const TypeInfo, atomic: u64) -> *mut
 
 fn out_of_memory() -> ! {
     sys::write_stderr(b"error: out of memory\n");
+    sys::exit(FAILURE_STATUS)
+}
+
+/// A list was asked to take more than its block has room for, by library
+/// code that counted wrong. Its neighbours would be overwritten: the
+/// program ends instead.
+#[cold]
+fn no_room() -> ! {
+    sys::write_stderr(b"error: a list written past its room\n");
     sys::exit(FAILURE_STATUS)
 }
 
@@ -1845,6 +1854,36 @@ pub unsafe extern "C" fn dovy_rt_read_bytes(block: *const u8, at: i64, size: i64
     }
 }
 
+/// Add the low `|size|` bytes of `v` at the end of the list of bytes `out`,
+/// which has room for them: little-endian, or big-endian when `size` is
+/// negative.
+///
+/// # Safety
+/// `out` is a list block of `u8` that nothing else uses, with room for
+/// `|size|` more, and `|size| <= 8`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_add_bytes(out: *mut u8, v: i64, size: i64) {
+    let n = size.unsigned_abs() as usize;
+    if n == 0 || out.is_null() {
+        return;
+    }
+    let little = v.to_le_bytes();
+    let big = v.to_be_bytes();
+    let from = if size > 0 { little.as_ptr() } else { big[8 - n..].as_ptr() };
+    // SAFETY: guaranteed by the caller: a count at 16, then the bytes.
+    unsafe {
+        let len = out.add(16) as *mut i64;
+        let at = out.add(32 + *len as usize);
+        // A copy of a known size is one store.
+        match n {
+            8 => core::ptr::copy_nonoverlapping(from, at, 8),
+            4 => core::ptr::copy_nonoverlapping(from, at, 4),
+            _ => core::ptr::copy_nonoverlapping(from, at, n),
+        }
+        *len += n as i64;
+    }
+}
+
 /// Add the bytes `from..<until` of the list `src` at the end of the list
 /// block `out`, which has room for them.
 ///
@@ -1861,6 +1900,10 @@ pub unsafe extern "C" fn dovy_rt_append_bytes(out: *mut u8, src: *const u8, from
     // SAFETY: guaranteed by the caller: a count at 16, then the bytes.
     unsafe {
         let len = out.add(16) as *mut i64;
+        // Checked all the same: bytes from outside are copied here.
+        if until < from || until - from > *(out.add(24) as *const i64) - *len {
+            no_room();
+        }
         core::ptr::copy_nonoverlapping(src.add(32 + from as usize), out.add(32 + *len as usize), n);
         *len += n as i64;
     }
@@ -1883,6 +1926,9 @@ pub unsafe extern "C" fn dovy_rt_append_words(out: *mut u8, src: *const u8, at: 
     // SAFETY: guaranteed by the caller: a count at 16, then the elements.
     unsafe {
         let len = out.add(16) as *mut i64;
+        if count < 0 || count > *(out.add(24) as *const i64) - *len {
+            no_room();
+        }
         let dst = out.add(32 + 8 * *len as usize);
         let from = src.add(32 + at as usize);
         if cfg!(target_endian = "little") {
@@ -2938,6 +2984,8 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 /// The prebuilt `core` library is compiled with unwinding and refers to
 /// this symbol from code the runtime never calls. The runtime aborts on
 /// panic, so the personality routine is never invoked; this definition
-/// only satisfies the linker.
+/// only satisfies the linker. MSVC's code unwinds without it, and a Rust
+/// crate linked into the program brings its own (chapter 15.4).
+#[cfg(not(target_env = "msvc"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}

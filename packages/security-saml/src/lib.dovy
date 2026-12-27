@@ -1,0 +1,559 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Signing in with a SAML 2.0 identity provider (chapter 24.12): the
+// browser goes to the provider with a request and comes back with a signed
+// statement of who it is (Web Browser SSO: HTTP-Redirect out, HTTP-POST
+// back).
+//
+//     let company = SamlLogin(
+//         SamlProvider.fromMetadata(fs.readText("config/idp.xml")?)?,
+//         entityId = "https://shop.example.com",
+//         redirect = "https://shop.example.com/signed-in",
+//         store = memorySessions(),
+//     )
+//     let routes = Routes()
+//         .get("/sign-in", Rule.public()) { r -> company.begin(r) }
+//         .post("/signed-in", Rule.public()) { r -> match company.finish(r) {
+//             Ok(back) -> sessions.signIn(r, Principal(back.id, roles = rolesOf(back.all("groups"))), Response.redirect(back.returnTo))
+//             Err(_)   -> Response.redirect("/")
+//         } }
+//     Security([...], defences = Defences(CrossSite(trusted = [company.provider.origin]))).protect(routes)
+//
+// The provider's page posts the answer, so its origin is one of
+// `CrossSite.trusted`. An answer nobody asked for is refused, which leaves
+// out sign-ins begun at the provider: they let anybody sign a browser in
+// as somebody else.
+
+import cache.{CacheStore}
+import compress.{deflate}
+import crypto
+import crypto.x509.{Certificate, PublicKey}
+import crypto.{SignatureAlgorithm, SigningKey}
+import http.{Request, Response, percentDecode, percentEncode}
+import json
+import log
+import time.{Instant}
+
+const ASSERTION = "urn:oasis:names:tc:SAML:2.0:assertion"
+const PROTOCOL = "urn:oasis:names:tc:SAML:2.0:protocol"
+const METADATA = "urn:oasis:names:tc:SAML:2.0:metadata"
+const REDIRECT = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
+const POST = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"
+const TRANSIENT = "urn:oasis:names:tc:SAML:2.0:nameid-format:transient"
+const DSIG = "http://www.w3.org/2000/09/xmldsig#"
+
+// Why nobody was signed in. `reason` is for the log, not for the browser.
+pub value SamlRefused(pub reason: String) : Error {
+    pub get message: String = "sign-in refused: $reason"
+}
+
+pub value SamlProvider(
+    pub entityId: String,
+    // Where the browser is sent, by HTTP-Redirect.
+    pub signIn: String,
+    // The certificates of the keys that sign, several while one replaces
+    // another. Their dates and who signed them say nothing here: they are
+    // trusted because the program was given them.
+    pub signers: List<Certificate>,
+) {
+    // From the metadata the provider publishes. Get it over HTTPS or from
+    // the provider's administrator: whoever writes it can sign anybody in.
+    pub static fun fromMetadata(
+        text: String,
+        now: Instant = Instant.now(),
+    ): Result<SamlProvider, SamlRefused> {
+        let root = parsed(text, comments = true)?
+        if not root.isNamed(METADATA, "EntityDescriptor") {
+            return Err(SamlRefused("not the metadata of one provider"))
+        }
+        let role = root.one(METADATA, "IDPSSODescriptor")?
+        for e in [root, role] {
+            let until = e.attribute("validUntil")
+            if until != null and not isBefore(now, until, 0s) {
+                return Err(SamlRefused("metadata that has expired"))
+            }
+        }
+        var signers: List<Certificate> = []
+        for k in role.all(METADATA, "KeyDescriptor") {
+            if (k.attribute("use") ?? "signing") != "signing" {
+                continue
+            }
+            let info = k.one(DSIG, "KeyInfo")?
+            for data in info.all(DSIG, "X509Data") {
+                for c in data.all(DSIG, "X509Certificate") {
+                    let der = binary(c)?
+                    signers.add(
+                        Certificate.parse(der, lenient = true).mapErr { e -> SamlRefused(
+                            "a certificate of the metadata: ${e.message}",
+                        ) }?,
+                    )
+                }
+            }
+        }
+        let doors =
+            role.all(METADATA, "SingleSignOnService").filter { it.attribute("Binding") == REDIRECT }
+        if doors.isEmpty {
+            return Err(SamlRefused("a provider without HTTP-Redirect"))
+        }
+        return Ok(
+            SamlProvider(
+                root.attribute("entityID") ?? "",
+                doors[0].attribute("Location") ?? "",
+                signers,
+            ),
+        )
+    }
+
+    // The origin of its pages, for `CrossSite.trusted`.
+    pub get origin: String {
+        let parts = signIn.split("/")
+        return if parts.count < 3 { signIn } else { "${parts[0]}//${parts[2]}" }
+    }
+}
+
+// Who came back from the provider.
+pub value SamlSignedIn(
+    pub provider: String,
+    // The provider's name for the person, and the kind of name it is.
+    pub subject: String,
+    pub format: String,
+    // What it says of the person: `one("mail")`, `all("groups")`.
+    pub attributes: Map<String, List<String>>,
+    // The path the browser asked for before it left.
+    pub returnTo: String,
+    // Until when the provider lets the session last, when it says so.
+    pub until: Instant? = null,
+) {
+    // The person, at this provider: two providers may give two people the
+    // same name. This is the id to keep.
+    pub get id: String = "$provider|$subject"
+
+    pub fun all(attribute: String): List<String> = attributes[attribute] ?? []
+
+    // The value of an attribute that has exactly one.
+    pub fun one(attribute: String): String? {
+        let values = all(attribute)
+        return if values.count == 1 { values[0] } else { null }
+    }
+}
+
+// A sign-in that has begun: kept until the browser comes back.
+@Derive(Json)
+internal value Pending(internal request: String, internal returnTo: String)
+
+pub value SamlLogin(
+    pub provider: SamlProvider,
+    // The program's name at the provider.
+    pub entityId: String,
+    // The address of the route that calls `finish`, as registered at the
+    // provider.
+    pub redirect: String,
+    // Where sign-ins that have begun and assertions already used are kept:
+    // `memorySessions()`, or a shared store when there are several
+    // instances.
+    @Hidden store: CacheStore,
+    // The attribute that names a person, where the provider's own name for
+    // them does not last.
+    pub subject: String = "",
+    // The program's RSA key, PKCS #8 in DER, for encrypted assertions.
+    @Hidden key: Bytes? = null,
+    // Whether an assertion that is not encrypted is refused.
+    pub onlyEncrypted: Bool = false,
+    // Signs the requests, for providers that ask for it.
+    @Hidden signer: SigningKey? = null,
+    // Asks for the password again though the provider knows the browser.
+    pub force: Bool = false,
+    // How long a person may take at the provider.
+    pub patience: Duration = 10min,
+    // How far the clocks may be apart.
+    pub skew: Duration = 1min,
+) {
+    // The answer that sends the browser to the provider. It comes back to
+    // the path in the parameter `to`, when that is one of this site.
+    pub fun begin(request: Request, now: Instant = Instant.now()): Response {
+        checked()
+        let to = request.queryParam("to") ?? "/"
+        // An XML ID does not begin with a digit.
+        let id = "_${crypto.random(20).hex()}"
+        let ticket = crypto.random(32).base64(url = true)
+        (store.put)(
+            keyFor("login", ticket),
+            json.encode(Pending(id, if isLocal(to) { to } else { "/" })).bytes(),
+            patience,
+        )
+        let asked =
+            "<samlp:AuthnRequest xmlns:samlp=\"$PROTOCOL\" xmlns:saml=\"$ASSERTION\" ID=\"$id\" Version=\"2.0\" IssueInstant=\"${seconds(now)}\" Destination=\"${inAttribute(provider.signIn)}\" AssertionConsumerServiceURL=\"${inAttribute(redirect)}\" ProtocolBinding=\"$POST\"${if force { " ForceAuthn=\"true\"" } else { "" }}><saml:Issuer>${inText(entityId)}</saml:Issuer></samlp:AuthnRequest>"
+        var query = "SAMLRequest=${percentEncode(deflate(asked.bytes()).base64())}"
+        let by = signer
+        if by != null {
+            let named = match by.algorithm {
+                SignatureAlgorithm.RsaPkcs1Sha256 -> "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
+                SignatureAlgorithm.RsaPkcs1Sha512 -> "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512"
+                _                                 -> fail("requests are signed with RSA and SHA-256 or SHA-512")
+            }
+            query = "$query&SigAlg=${percentEncode(named)}"
+            let signature = by.sign(query.bytes()).orFail("the key that signs requests")
+            query = "$query&Signature=${percentEncode(signature.base64())}"
+        }
+        let joint = if provider.signIn.contains("?") { "&" } else { "?" }
+        return Response.redirect("${provider.signIn}$joint$query", 303)
+        // `None`, since the provider's page posts the answer; the
+        // browser that comes back must be the one that left.
+            .withHeader("Set-Cookie", "$COOKIE=$ticket; Path=/; Max-Age=${patience.nanos / 1_000_000_000}; HttpOnly; Secure; SameSite=None")
+            .withHeader("Cache-Control", "no-store")
+    }
+
+    // Who came back. Call it once for each request to `redirect`: what
+    // `begin` kept serves once, whatever the outcome.
+    pub fun finish(request: Request, now: Instant = Instant.now()): Result<SamlSignedIn, SamlRefused> {
+        checked()
+        let outcome = finished(request, now)
+        match outcome {
+            Err(e) -> log.logger("security").info("SignInFailed", [log.field("on", oneLine(request.path)), log.field("by", "nobody"), log.field("reason", oneLine(e.reason))])
+            Ok(_)  -> {}
+        }
+        return outcome
+    }
+
+    fun finished(request: Request, now: Instant): Result<SamlSignedIn, SamlRefused> {
+        if request.method != "POST" {
+            return Err(SamlRefused("an answer that was not posted"))
+        }
+        let tickets = cookies(request)
+        if tickets.count != 1 {
+            return Err(SamlRefused("no sign-in was begun in this browser"))
+        }
+        let kept = keyFor("login", tickets[0])
+        let text = (store.get)(kept) ?? return Err(SamlRefused("the sign-in took too long, or was already finished"))
+        // Only who removes it goes on.
+        if not (store.remove)(kept) {
+            return Err(SamlRefused("the sign-in was already finished"))
+        }
+        let pending = json.decode<Pending>(text.decodeUtf8() ?? "").ok() ?? return Err(SamlRefused("what was kept of the sign-in cannot be read"))
+        let answers = fields(request, "SAMLResponse")
+        if answers.count != 1 {
+            return Err(SamlRefused("${answers.count} answers in the request"))
+        }
+        let xml = unwrapped(answers[0])?.decodeUtf8() ?? return Err(SamlRefused("an answer that is not in base64"))
+        return read(xml, pending, now)
+    }
+
+    internal fun read(xml: String, pending: Pending, now: Instant): Result<SamlSignedIn, SamlRefused> {
+        let response = parsed(xml)?
+        if not response.isNamed(PROTOCOL, "Response") {
+            return Err(SamlRefused("not a `Response`"))
+        }
+        sound(response, 1)?
+        let signedWhole = isSigned(response, provider.signers)?
+        if response.attribute("Version") != "2.0" {
+            return Err(SamlRefused("another version of SAML"))
+        }
+        // Whoever holds a signed answer meant for another place must not
+        // bring it here.
+        let to = response.attribute("Destination")
+        if to != redirect and (to != null or signedWhole) {
+            return Err(SamlRefused("an answer for another address"))
+        }
+        if response.attribute("InResponseTo") != pending.request {
+            return Err(SamlRefused("an answer to another request"))
+        }
+        let by = response.optional(ASSERTION, "Issuer")?
+        if by != null {
+            issued(by)?
+        }
+        let code = (response.one(PROTOCOL, "Status")?).one(PROTOCOL, "StatusCode")?
+        let status = code.attribute("Value") ?? ""
+        if status != "urn:oasis:names:tc:SAML:2.0:status:Success" {
+            let inner = code.optional(PROTOCOL, "StatusCode")?
+            return Err(SamlRefused("the provider answered `${inner?.attribute("Value") ?? status}`"))
+        }
+        let plain = response.all(ASSERTION, "Assertion")
+        let hidden = response.all(ASSERTION, "EncryptedAssertion")
+        if plain.count + hidden.count != 1 {
+            return Err(SamlRefused("${plain.count + hidden.count} assertions"))
+        }
+        if plain.count == 1 and onlyEncrypted {
+            return Err(SamlRefused("an assertion that is not encrypted"))
+        }
+        let assertion = if plain.count == 1 {
+            plain[0]
+        } else {
+            let own = key ?? return Err(SamlRefused("an encrypted assertion, and no key to open it"))
+            let e = opened(hidden[0], own)?
+            if not e.isNamed(ASSERTION, "Assertion") {
+                return Err(SamlRefused("something else than an assertion, encrypted"))
+            }
+            sound(e, 1)?
+            e
+        }
+        // From here on only this element is read, the one whose signature,
+        // or whose answer's, was checked.
+        let signedAlone = isSigned(assertion, provider.signers)?
+        if not signedAlone and not signedWhole {
+            return Err(SamlRefused("nobody signed the assertion"))
+        }
+        return stated(assertion, pending, now)
+    }
+
+    // Assertions are where they should be, and no two elements have one ID.
+    fun sound(root: Element, most: Int): Result<Unit, SamlRefused> {
+        var ids = Set<String>()
+        var assertions = 0
+        for e in root.everything() {
+            if e.isNamed(ASSERTION, "Assertion") {
+                assertions += 1
+            }
+            for a in e.attributes {
+                if a.local.lower() == "id" {
+                    if ids.contains(a.value) {
+                        return Err(SamlRefused("two elements with one ID"))
+                    }
+                    ids.add(a.value)
+                }
+            }
+        }
+        return if assertions > most { Err(SamlRefused("$assertions assertions")) } else { Ok(()) }
+    }
+
+    fun issued(by: Element): Result<Unit, SamlRefused> {
+        let who = by.text()?
+        return if who == provider.entityId { Ok(()) } else { Err(SamlRefused("issued by another provider")) }
+    }
+
+    fun stated(a: Element, pending: Pending, now: Instant): Result<SamlSignedIn, SamlRefused> {
+        if a.attribute("Version") != "2.0" {
+            return Err(SamlRefused("another version of SAML"))
+        }
+        issued(a.one(ASSERTION, "Issuer")?)?
+        let conditions = a.one(ASSERTION, "Conditions")?
+        inTime(conditions, now)?
+        var audiences = 0
+        for c in conditions.children() {
+            if c.isNamed(ASSERTION, "AudienceRestriction") {
+                audiences += 1
+                var mine = false
+                for audience in c.all(ASSERTION, "Audience") {
+                    let named = audience.text()?
+                    mine = mine or named == entityId
+                }
+                if not mine {
+                    return Err(SamlRefused("an assertion for another program"))
+                }
+            } else if not c.isNamed(ASSERTION, "OneTimeUse") and not c.isNamed(ASSERTION, "ProxyRestriction") {
+                return Err(SamlRefused("a condition this program does not know, `${c.local}`"))
+            }
+        }
+        if audiences == 0 {
+            return Err(SamlRefused("an assertion for no program in particular"))
+        }
+        let who = a.one(ASSERTION, "Subject")?
+        let last = confirmed(who, pending, now)?
+        // Kept until it could no longer be used, so that it serves once.
+        let id = a.attribute("ID") ?? ""
+        let used = keyFor("used", "${provider.entityId} $id")
+        if id == "" or (store.get)(used) != null {
+            return Err(SamlRefused("an assertion that has served already"))
+        }
+        (store.put)(used, "1".bytes(), last - now + skew + skew)
+        let logins = a.all(ASSERTION, "AuthnStatement")
+        if logins.isEmpty {
+            return Err(SamlRefused("an assertion that says nothing of a sign-in"))
+        }
+        var until: Instant? = null
+        for login in logins {
+            let end = login.attribute("SessionNotOnOrAfter")
+            if end != null {
+                if not isBefore(now, end, skew) {
+                    return Err(SamlRefused("the provider's session has ended"))
+                }
+                until = Instant.parse(end)
+            }
+        }
+        let attributes = attributesOf(a)?
+        let nameId = who.one(ASSERTION, "NameID")?
+        let format = nameId.attribute("Format") ?? "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified"
+        let name = if subject == "" {
+            if format == TRANSIENT {
+                return Err(SamlRefused("the provider gives a new name at each sign-in: ask it for a lasting one, or name an attribute in `subject`"))
+            }
+            nameId.text()?
+        } else {
+            let values = attributes[subject] ?? []
+            if values.count != 1 {
+                return Err(SamlRefused("${values.count} values of `$subject`"))
+            }
+            values[0]
+        }
+        if name == "" {
+            return Err(SamlRefused("a person without a name"))
+        }
+        return Ok(SamlSignedIn(provider.entityId, name, format, attributes, pending.returnTo, until))
+    }
+
+    // Whoever carries the assertion is its subject, here, for this request
+    // and until a time, which is the answer.
+    fun confirmed(who: Element, pending: Pending, now: Instant): Result<Instant, SamlRefused> {
+        var why = "a subject without a confirmation"
+        for c in who.all(ASSERTION, "SubjectConfirmation") {
+            if c.attribute("Method") != "urn:oasis:names:tc:SAML:2.0:cm:bearer" {
+                continue
+            }
+            let data = c.one(ASSERTION, "SubjectConfirmationData")?
+            let end = data.attribute("NotOnOrAfter") ?? ""
+            if data.attribute("Recipient") != redirect {
+                why = "an assertion for another address"
+            } else if data.attribute("InResponseTo") != pending.request {
+                why = "an assertion for another request"
+            } else if data.attribute("NotBefore") != null or not isBefore(now, end, skew) {
+                why = "an assertion that has expired"
+            } else {
+                return Ok(Instant.parse(end) ?? now)
+            }
+        }
+        return Err(SamlRefused(why))
+    }
+
+    fun inTime(e: Element, now: Instant): Result<Unit, SamlRefused> {
+        let from = e.attribute("NotBefore")
+        if from != null {
+            let start = Instant.parse(from) ?? return Err(SamlRefused("a time that is not one"))
+            if now + skew < start {
+                return Err(SamlRefused("an assertion of the future"))
+            }
+        }
+        let end = e.attribute("NotOnOrAfter")
+        if end != null and not isBefore(now, end, skew) {
+            return Err(SamlRefused("an assertion that has expired"))
+        }
+        return Ok(())
+    }
+
+    // What to give the provider to register this program: with the
+    // certificate of the key that signs requests, if one does, and of the
+    // key that opens assertions.
+    pub fun metadata(signing: Certificate? = null, encryption: Certificate? = null): String {
+        checked()
+        let keyOf = { use: String, c: Certificate? ->
+            if c == null { "" } else { "<md:KeyDescriptor use=\"$use\"><ds:KeyInfo xmlns:ds=\"$DSIG\"><ds:X509Data><ds:X509Certificate>${c.raw.base64()}</ds:X509Certificate></ds:X509Data></ds:KeyInfo>${if use == "encryption" { "<md:EncryptionMethod Algorithm=\"http://www.w3.org/2009/xmlenc11#aes256-gcm\"/><md:EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p\"/>" } else { "" }}</md:KeyDescriptor>" }
+        }
+        return "<md:EntityDescriptor xmlns:md=\"$METADATA\" entityID=\"${inAttribute(entityId)}\"><md:SPSSODescriptor AuthnRequestsSigned=\"${signer != null}\" WantAssertionsSigned=\"true\" protocolSupportEnumeration=\"$PROTOCOL\">${keyOf("signing", signing)}${keyOf("encryption", encryption)}<md:AssertionConsumerService Binding=\"$POST\" Location=\"${inAttribute(redirect)}\" index=\"0\" isDefault=\"true\"/></md:SPSSODescriptor></md:EntityDescriptor>"
+    }
+
+    // Settings that could let the wrong person in stop the program.
+    fun checked() {
+        if provider.entityId == "" or entityId == "" {
+            fail("`SamlLogin` needs the names of the provider and of the program")
+        }
+        if not isSafe(provider.signIn) or not isSafe(redirect) {
+            fail("the addresses of `SamlLogin` are `https`, or of this machine")
+        }
+        if provider.signers.isEmpty {
+            fail("`SamlLogin` needs the certificate the provider signs with")
+        }
+        for c in provider.signers {
+            match c.publicKey.key {
+                PublicKey.Rsa(_, _) -> if c.publicKey.bitLength < 2048 {
+                    fail("the provider signs with an RSA key of ${c.publicKey.bitLength} bits: 2048 at least")
+                }
+                PublicKey.Ec(_, _)  -> {}
+                _                   -> fail("the provider's key is neither RSA nor EC")
+            }
+        }
+        if skew < 0s or skew > 5min {
+            fail("`skew` is between 0 and 5 minutes")
+        }
+    }
+}
+
+const COOKIE = "__Host-saml"
+
+fun attributesOf(a: Element): Result<Map<String, List<String>>, SamlRefused> {
+    var out: Map<String, List<String>> = Map()
+    for statement in a.all(ASSERTION, "AttributeStatement") {
+        for one in statement.all(ASSERTION, "Attribute") {
+            let name = one.attribute("Name") ?? return Err(SamlRefused("an attribute without a name"))
+            var values = out[name] ?? []
+            for v in one.all(ASSERTION, "AttributeValue") {
+                // A value that is not text is left out.
+                if v.children().isEmpty {
+                    values.add(v.text()?)
+                }
+            }
+            out[name] = values
+        }
+    }
+    return Ok(out)
+}
+
+// Whether `now` is before the time written `end`, by clocks that may be
+// `skew` apart. A time that cannot be read has passed.
+fun isBefore(now: Instant, end: String, skew: Duration): Bool {
+    let t = Instant.parse(end) ?? return false
+    return now - skew < t
+}
+
+fun seconds(now: Instant): String = "${Instant(now.nanos / 1_000_000_000 * 1_000_000_000)}"
+
+fun inText(v: String): String = v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+fun keyFor(kind: String, word: String): Bytes = "security:saml:$kind:${crypto.sha256(word.bytes()).hex()}".bytes()
+
+fun cookies(request: Request): List<String> {
+    var out: List<String> = []
+    for line in request.headers.all("Cookie") {
+        for part in line.split(";") {
+            let p = part.trim()
+            if p.startsWith("$COOKIE=") {
+                out.add(p.drop(COOKIE.byteCount + 1))
+            }
+        }
+    }
+    return out
+}
+
+// The values of a field of the form posted.
+fun fields(request: Request, name: String): List<String> {
+    let text = request.body.decodeUtf8() ?? return []
+    var out: List<String> = []
+    for part in text.split("&") {
+        if part.startsWith("$name=") {
+            out.add(percentDecode(part.drop(name.byteCount + 1)))
+        }
+    }
+    return out
+}
+
+// Whether `to` is a path of this site: browsers read `//host` and `/\host`
+// as another's.
+fun isLocal(to: String): Bool = to.startsWith("/") and not to.startsWith("//") and not to.contains("\\") and to.bytes().toList().all({ Int(it) > 32 and Int(it) != 127 })
+
+fun isSafe(url: String): Bool {
+    if url.startsWith("https://") {
+        return true
+    }
+    for host in ["http://127.0.0.1:", "http://localhost:"] {
+        if url.startsWith(host) {
+            // Only a port may follow: `http://localhost:80@example.com` is
+            // example.com's.
+            let port = url.drop(host.byteCount).split("/")[0]
+            return port != "" and port.chars().toList().all({ it.isDigit })
+        }
+    }
+    return false
+}
+
+// Text from outside on one line, and not too much of it.
+fun oneLine(text: String): String {
+    let out = StringBuilder()
+    var left = 300
+    for c in text.chars() {
+        if left == 0 {
+            out.append("...")
+            break
+        }
+        left -= 1
+        out.append(if Int(c) < 32 or Int(c) == 127 { "?" } else { "$c" })
+    }
+    return out.build()
+}

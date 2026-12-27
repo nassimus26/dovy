@@ -626,8 +626,14 @@ impl Server {
         let analysis = Analysis::new(files, hir, diags);
         p.dirty = false;
         if !p.single {
-            let srcs: Vec<crate::config::meta::Source> =
-                analysis.files.iter().map(|f| crate::config::meta::Source { root: f.parse.syntax() }).collect();
+            let srcs: Vec<crate::config::meta::Source> = analysis
+                .files
+                .iter()
+                .map(|f| crate::config::meta::Source {
+                    root: f.parse.syntax(),
+                    library: f.display.starts_with("<std>/"),
+                })
+                .collect();
             let meta = crate::config::meta::collect(&analysis.hir, &srcs);
             // A program with errors keeps the settings it had.
             if !meta.is_empty() || analysis.diags.is_empty() {

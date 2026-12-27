@@ -2004,6 +2004,26 @@ internal class Interp(
                 Integer(n) -> ScriptValue.Number(f64(n))
                 else       -> null
             }
+            // The narrower numbers: a literal takes the declared type, as
+            // in compiled code, when it fits it.
+            "f32"                      -> return match v {
+                Number(x)  -> ScriptValue.Number(f64(f32(x)))
+                Integer(n) -> ScriptValue.Number(f64(f32(f64(n))))
+                else       -> null
+            }
+            "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" -> {
+                let n = v.asInt() ?? return null
+                let (low, high) = match t.name {
+                    "i8"  -> (-128, 127)
+                    "i16" -> (-32768, 32767)
+                    "i32" -> (-2147483648, 2147483647)
+                    "u8"  -> (0, 255)
+                    "u16" -> (0, 65535)
+                    "u32" -> (0, 4294967295)
+                    else  -> (0, 9223372036854775807)
+                }
+                return if n >= low and n <= high { v } else { null }
+            }
             "String"                   -> return if v.asString() != null { v } else { null }
             "Bool"                     -> return if v.asBool() != null { v } else { null }
             "List"                     -> {

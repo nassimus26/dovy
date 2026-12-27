@@ -1,0 +1,542 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `re` over `Regex` (chapter 15.10): what
+// `import py "re"` binds, and `import py "regex"`. `match` is `match_`,
+// since `match` is a keyword, and what a function builds from each match
+// goes to `subWith`. A pattern means what it means in Python: `\d`, `\w`,
+// `\s` and `\b` know every script, and `$` also comes before a last line
+// break. Positions count characters, as Python counts them. There are no
+// back-references: a pattern with one fails, where `Regex` gives its time
+// limit in return, linear in the text.
+
+import sync.{ConcurrentMap}
+
+pub const IGNORECASE: Int = 2
+pub const I: Int = 2
+pub const MULTILINE: Int = 8
+pub const M: Int = 8
+pub const DOTALL: Int = 16
+pub const S: Int = 16
+pub const UNICODE: Int = 32
+pub const U: Int = 32
+pub const VERBOSE: Int = 64
+pub const X: Int = 64
+pub const ASCII: Int = 256
+pub const A: Int = 256
+pub const NOFLAG: Int = 0
+
+// The patterns compiled so far, as Python keeps them: 512 at most.
+lazy let compiled: ConcurrentMap<String, Pattern> = ConcurrentMap()
+
+const KEPT: Int = 512
+
+pub fun compile(pattern: String, flags: Int = 0): Pattern {
+    let key = "$flags:$pattern"
+    let known = compiled.get(key)
+    if known != null {
+        return known
+    }
+    if compiled.count >= KEPT {
+        compiled.clear()
+    }
+    let made = Pattern(pattern, flags)
+    compiled.set(key, made)
+    return made
+}
+
+pub fun purge() {
+    compiled.clear()
+}
+
+pub fun search(pattern: String, string: String, flags: Int = 0): Match? = compile(pattern, flags).search(string)
+
+// `re.match`: a match at the start of the text.
+pub fun match_(pattern: String, string: String, flags: Int = 0): Match? = compile(pattern, flags).match_(string)
+
+pub fun fullmatch(pattern: String, string: String, flags: Int = 0): Match? = compile(pattern, flags).fullmatch(string)
+
+pub fun findall(pattern: String, string: String, flags: Int = 0): List<String> = compile(pattern, flags).findall(string)
+
+pub fun finditer(pattern: String, string: String, flags: Int = 0): List<Match> = compile(pattern, flags).finditer(string)
+
+pub fun split(pattern: String, string: String, maxsplit: Int = 0, flags: Int = 0): List<String?> =
+    compile(pattern, flags).split(string, maxsplit)
+
+pub fun sub(pattern: String, repl: String, string: String, count: Int = 0, flags: Int = 0): String =
+    compile(pattern, flags).sub(repl, string, count)
+
+pub fun subn(pattern: String, repl: String, string: String, count: Int = 0, flags: Int = 0): (String, Int) =
+    compile(pattern, flags).subn(repl, string, count)
+
+// `re.sub` with a function: `re.subWith("[a-z]+", text) { m -> m.group().upper() }`.
+pub fun subWith(pattern: String, string: String, count: Int = 0, flags: Int = 0, repl: (Match) -> String): String =
+    compile(pattern, flags).subWith(string, count, repl)
+
+// `pattern` with a `\` before each character that means something in one.
+pub fun escape(pattern: String): String {
+    let out = StringBuilder(pattern.byteCount)
+    for c in pattern.chars() {
+        if SPECIAL.contains("$c") {
+            out.append("\\")
+        }
+        out.append("$c")
+    }
+    return out.build()
+}
+
+const SPECIAL: String = "()[]{}?*+-|^\$\\.&~# \t\n\r\u{0B}\u{0C}"
+
+// What `re.compile` gives.
+pub shared class Pattern(pub pattern: String, pub flags: Int = 0) {
+    let text: String = translated(pattern, flags)
+    let anywhere: Regex = made(pattern, text)
+    let atStart: Regex = made(pattern, "\\A(?:$text)")
+    let whole: Regex = made(pattern, "\\A(?:$text)\\z")
+
+    // How many groups the pattern has.
+    pub get groups: Int = captures(pattern, flags).count
+
+    pub fun search(string: String): Match? = found(string, anywhere.find(string))
+
+    pub fun match_(string: String): Match? = found(string, atStart.find(string))
+
+    pub fun fullmatch(string: String): Match? = found(string, whole.find(string))
+
+    fun found(string: String, m: RegexMatch?): Match? = if m == null { null } else { Match(self, string, m) }
+
+    pub fun finditer(string: String): List<Match> {
+        var out: List<Match> = []
+        for m in anywhere.findAll(string) {
+            out.add(Match(self, string, m))
+        }
+        return out
+    }
+
+    // The text of each match, or of its group when the pattern has one.
+    // Python gives a tuple for several groups: `finditer` has them here.
+    pub fun findall(string: String): List<String> {
+        let n = groups
+        require(n < 2, "`findall` of a pattern with $n groups: use `finditer`, whose matches have `group(1)`, `group(2)`...")
+        var out: List<String> = []
+        for m in anywhere.findAll(string) {
+            out.add(m.group(n) ?? "")
+        }
+        return out
+    }
+
+    // The pieces between matches, with the groups of each match between
+    // them; a group that took no part is null.
+    pub fun split(string: String, maxsplit: Int = 0): List<String?> {
+        var out: List<String?> = []
+        var from = string.startIndex
+        var done = 0
+        for m in anywhere.findAll(string) {
+            if maxsplit > 0 and done == maxsplit {
+                break
+            }
+            out.add(string.slice(from, m.start))
+            for g in 1..m.groupCount {
+                out.add(m.group(g))
+            }
+            from = m.end
+            done += 1
+        }
+        out.add(string.slice(from))
+        return out
+    }
+
+    pub fun sub(repl: String, string: String, count: Int = 0): String = subn(repl, string, count).0
+
+    // The text with its matches replaced, and how many were. `repl` has
+    // `\1`, `\g<1>` and `\g<name>` for groups.
+    pub fun subn(repl: String, string: String, count: Int = 0): (String, Int) {
+        let parts = template(repl)
+        return replaced(string, count) { m -> filled(parts, m) }
+    }
+
+    pub fun subWith(string: String, count: Int = 0, repl: (Match) -> String): String = replaced(string, count, repl).0
+
+    fun replaced(string: String, count: Int, repl: (Match) -> String): (String, Int) {
+        let out = StringBuilder(string.byteCount)
+        var from = string.startIndex
+        var done = 0
+        for m in anywhere.findAll(string) {
+            if count > 0 and done == count {
+                break
+            }
+            out.append(string.slice(from, m.start))
+            out.append(repl(Match(self, string, m)))
+            from = m.end
+            done += 1
+        }
+        out.append(string.slice(from))
+        return (out.build(), done)
+    }
+
+    pub fun show(): String = "re.compile('$pattern')"
+}
+
+// What names a group: its number or its name.
+pub trait GroupKey {
+    internal fun of(m: RegexMatch): String?
+}
+
+extend Int : GroupKey {
+    internal fun of(m: RegexMatch): String? = m.group(self)
+}
+
+extend String : GroupKey {
+    internal fun of(m: RegexMatch): String? = m.named(self)
+}
+
+// One match.
+pub class Match(pub re: Pattern, pub string: String, found: RegexMatch) {
+    // What a group matched, by its number or its name; a group that took
+    // no part gives "", and `groups()` tells the two apart.
+    pub fun group(which: any GroupKey = 0): String = which.of(found) ?? ""
+
+    // Every group from the first, null for one that took no part.
+    pub fun groups(): List<String?> {
+        var out: List<String?> = []
+        for g in 1..found.groupCount {
+            out.add(found.group(g))
+        }
+        return out
+    }
+
+    // The named groups.
+    pub fun groupdict(): Map<String, String?> {
+        var out: Map<String, String?> = [:]
+        for name in namesOf(re.pattern, re.flags) {
+            out[name] = found.named(name)
+        }
+        return out
+    }
+
+    // Where the match starts and ends, in characters.
+    pub fun start(): Int = string.slice(string.startIndex, found.start).charCount()
+
+    pub fun end(): Int = string.slice(string.startIndex, found.end).charCount()
+
+    pub fun span(): (Int, Int) = (start(), end())
+
+    pub fun show(): String = "<re.Match object; span=(${start()}, ${end()}), match='${found.value}'>"
+}
+
+fun made(pattern: String, text: String): Regex {
+    let problem = Regex.problem(text)
+    if problem != null {
+        fail("`re` cannot use the pattern `$pattern`: $problem; Python's own `re` is used with `prefer-native = false` under [package]")
+    }
+    return Regex(text)
+}
+
+// How many bytes the character that starts with `b` takes.
+fun width(b: Int): Int = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+
+// The groups of a pattern that capture, given by the name of each, ""
+// for one without.
+fun captures(pattern: String, flags: Int): List<String> {
+    var out: List<String> = []
+    let n = pattern.byteCount
+    var i = 0
+    var inClass = -1
+    while i < n {
+        let b = pattern.__byte(i)
+        if b == 0x5C {
+            i += 2
+            continue
+        }
+        if inClass >= 0 {
+            if b == 0x5D and i > inClass {
+                inClass = -1
+            }
+        } else if b == 0x23 and (flags & VERBOSE) != 0 {
+            i = pattern.__find("\n", i)
+            if i < 0 {
+                break
+            }
+        } else if b == 0x5B {
+            // A `]` that comes first, or after `^`, is one of the class.
+            inClass = if i + 1 < n and pattern.__byte(i + 1) == 0x5E { i + 2 } else { i + 1 }
+            i = inClass - 1
+        } else if b == 0x28 {
+            if i + 1 >= n or pattern.__byte(i + 1) != 0x3F {
+                out.add("")
+            } else if i + 3 < n and pattern.__byte(i + 2) == 0x50 and pattern.__byte(i + 3) == 0x3C {
+                let close = pattern.__find(">", i)
+                out.add(if close < 0 { "" } else { pattern.__slice(i + 4, close) })
+            }
+        }
+        i += 1
+    }
+    return out
+}
+
+fun namesOf(pattern: String, flags: Int): List<String> = captures(pattern, flags).filter { it != "" }
+
+const WORD: String = "\\p{L}\\p{N}_"
+const SPACE: String = "\\t-\\r\\x1C-\\x20\\x{85}\\p{Z}"
+
+// A pattern of Python as `Regex` reads it.
+fun translated(pattern: String, flags: Int): String = Translation(pattern, flags).run()
+
+class Translation(source: String, flags: Int) {
+    var at: Int = 0
+    let ascii: Bool = (flags & ASCII) != 0
+    // Whether spaces and comments are left out (`re.X`).
+    let verbose: Bool = (flags & VERBOSE) != 0
+    // Whether `$` stops at each line, for each group that is open.
+    var lines: List<Bool> = [(flags & MULTILINE) != 0]
+    let out: StringBuilder = StringBuilder()
+
+    let word: String = if ascii { "0-9A-Za-z_" } else { WORD }
+    let space: String = if ascii { " \\t-\\r" } else { SPACE }
+    let digit: String = if ascii { "0-9" } else { "\\p{Nd}" }
+
+    fun byte(i: Int): Int = if i < source.byteCount { Int(source.__byte(i)) } else { -1 }
+
+    internal fun run(): String {
+        var set = ""
+        if (flags & IGNORECASE) != 0 {
+            set += "i"
+        }
+        if (flags & MULTILINE) != 0 {
+            set += "m"
+        }
+        if (flags & DOTALL) != 0 {
+            set += "s"
+        }
+        if set != "" {
+            out.append("(?$set)")
+        }
+        while at < source.byteCount {
+            self.step()
+        }
+        return out.build()
+    }
+
+    fun step() {
+        let b = byte(at)
+        if verbose and (b == 0x20 or (b >= 0x09 and b <= 0x0D)) {
+            at += 1
+        } else if verbose and b == 0x23 {
+            let line = source.__find("\n", at)
+            at = if line < 0 { source.byteCount } else { line + 1 }
+        } else if b == 0x5C {
+            at += 1
+            out.append(self.escaped(false))
+        } else if b == 0x5B {
+            self.bracket()
+        } else if b == 0x24 {
+            at += 1
+            out.append(if lines[lines.count - 1] { "\$" } else { "(?=\\n?\\z)" })
+        } else if b == 0x28 {
+            self.opened()
+        } else if b == 0x29 {
+            at += 1
+            if lines.count > 1 {
+                lines.removeLast()
+            }
+            out.append(")")
+        } else if b == 0x7B and byte(at + 1) == 0x2C and self.counted(at + 2) {
+            // `{,3}` is `{0,3}`.
+            at += 1
+            out.append("{0")
+        } else {
+            self.copy()
+        }
+    }
+
+    // One character as it is.
+    fun copy() {
+        let w = width(source.__byte(at))
+        out.append(source.__slice(at, at + w))
+        at += w
+    }
+
+    // Whether digits and a `}` are at `i`.
+    fun counted(i: Int): Bool {
+        var k = i
+        while byte(k) >= 0x30 and byte(k) <= 0x39 {
+            k += 1
+        }
+        return k > i and byte(k) == 0x7D
+    }
+
+    // After a `(`: a group keeps what `(?m)` said around it, and flags
+    // change it, for the group or the rest of the pattern.
+    fun opened() {
+        at += 1
+        out.append("(")
+        if byte(at) != 0x3F {
+            lines.add(lines[lines.count - 1])
+            return
+        }
+        var k = at + 1
+        var on = true
+        var multi = lines[lines.count - 1]
+        while (byte(k) >= 0x61 and byte(k) <= 0x7A) or byte(k) == 0x2D {
+            if byte(k) == 0x2D {
+                on = false
+            } else if byte(k) == 0x6D {
+                multi = on
+            }
+            k += 1
+        }
+        if k > at + 1 and byte(k) == 0x29 {
+            out.append(source.__slice(at, k + 1))
+            lines[lines.count - 1] = multi
+            at = k + 1
+            return
+        }
+        lines.add(multi)
+        // `(?P<name>`, `(?:`, `(?=`, `(?<!`: up to what the group holds.
+        out.append("?")
+        at += 1
+        if byte(at) == 0x50 and byte(at + 1) == 0x3D {
+            fail("`re` has no back-references in Dovy: `$source`; Python's own `re` is used with `prefer-native = false` under [package]")
+        }
+    }
+
+    // What follows a `\`, in a class or outside one.
+    fun escaped(inside: Bool): String {
+        let b = byte(at)
+        if b < 0 {
+            return "\\"
+        }
+        let w = width(source.__byte(at))
+        let c = source.__slice(at, at + w)
+        at += w
+        return match c {
+            "d" -> if inside { digit } else { "[$digit]" }
+            "D" -> if inside and not ascii { "\\P{Nd}" } else { "[^$digit]" }
+            "w" -> if inside { word } else { "[$word]" }
+            "W" -> "[^$word]"
+            "s" -> if inside { space } else { "[$space]" }
+            "S" -> "[^$space]"
+            "b" -> if inside { "\\x08" } else if ascii { "\\b" } else { "(?:(?<=[$word])(?![$word])|(?<![$word])(?=[$word]))" }
+            "B" -> if ascii { "\\B" } else { "(?:(?<=[$word])(?=[$word])|(?<![$word])(?![$word]))" }
+            "Z" -> "\\z"
+            "u" -> self.code(4)
+            "U" -> self.code(8)
+            "0" -> "\\x00"
+            _ -> {
+                if b >= 0x31 and b <= 0x39 {
+                    fail("`re` has no back-references in Dovy: `$source`; Python's own `re` is used with `prefer-native = false` under [package]")
+                }
+                "\\$c"
+            }
+        }
+    }
+
+    // `\u00E9` as `\u{00E9}`.
+    fun code(digits: Int): String {
+        let end = if at + digits < source.byteCount { at + digits } else { source.byteCount }
+        let text = source.__slice(at, end)
+        at = end
+        return "\\u{$text}"
+    }
+
+    // A `[...]`. A class that holds `\W`, `\S` or `\D` beside other things
+    // is written as a choice, since a class of `Regex` holds no other.
+    fun bracket() {
+        at += 1
+        let negated = byte(at) == 0x5E
+        if negated {
+            at += 1
+        }
+        let items = StringBuilder()
+        var others: List<String> = []
+        var first = true
+        while at < source.byteCount and (first or byte(at) != 0x5D) {
+            first = false
+            let b = byte(at)
+            if b == 0x5C {
+                at += 1
+                let e = self.escaped(true)
+                if e.startsWith("[^") {
+                    others.add(e)
+                } else {
+                    items.append(e)
+                }
+            } else if b == 0x5B or b == 0x5D {
+                at += 1
+                items.append(if b == 0x5B { "\\[" } else { "\\]" })
+            } else {
+                let w = width(source.__byte(at))
+                items.append(source.__slice(at, at + w))
+                at += w
+            }
+        }
+        at += 1
+        let plain = items.build()
+        if others.isEmpty {
+            out.append(if negated { "[^$plain]" } else { "[$plain]" })
+            return
+        }
+        if plain != "" {
+            others.add("[$plain]")
+        }
+        let any = others.join("|")
+        out.append(if negated { "(?:(?!$any)(?s:.))" } else { "(?:$any)" })
+    }
+}
+
+// The replacement text of `sub`, cut at its groups: texts and groups in
+// turn, a text first.
+fun template(repl: String): List<String> {
+    var out: List<String> = []
+    var text = StringBuilder()
+    let n = repl.byteCount
+    var i = 0
+    while i < n {
+        let b = Int(repl.__byte(i))
+        if b != 0x5C or i + 1 >= n {
+            let w = width(repl.__byte(i))
+            text.append(repl.__slice(i, i + w))
+            i += w
+            continue
+        }
+        let c = Int(repl.__byte(i + 1))
+        if c >= 0x31 and c <= 0x39 {
+            var k = i + 2
+            if k < n and repl.__byte(k) >= 0x30 and repl.__byte(k) <= 0x39 {
+                k += 1
+            }
+            out.add(text.build())
+            out.add(repl.__slice(i + 1, k))
+            text = StringBuilder()
+            i = k
+        } else if c == 0x67 and i + 2 < n and repl.__byte(i + 2) == 0x3C {
+            let close = repl.__find(">", i)
+            require(close > 0, "a `\\g<` without its `>` in the replacement `$repl`")
+            out.add(text.build())
+            out.add(repl.__slice(i + 3, close))
+            text = StringBuilder()
+            i = close + 1
+        } else {
+            text.append(if c == 0x6E { "\n" } else if c == 0x74 { "\t" } else if c == 0x72 { "\r" } else if c == 0x5C { "\\" } else { fail("a `\\${Char(c)}` in the replacement `$repl`") })
+            i += 2
+        }
+    }
+    out.add(text.build())
+    return out
+}
+
+fun filled(parts: List<String>, m: Match): String {
+    if parts.count == 1 {
+        return parts[0]
+    }
+    var out = ""
+    for (i, p) in parts.indexed() {
+        if i % 2 == 0 {
+            out += p
+        } else {
+            let number = p.toInt()
+            out += if number != null { m.group(number) } else { m.group(p) }
+        }
+    }
+    return out
+}

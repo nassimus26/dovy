@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A narrow integer that C gives back is read from its own bits alone
+// (chapter 15.2): on Linux and Windows for Arm, C leaves what it likes in
+// the rest of the register.
+
+import c "c_narrow.h" as h
+
+fun main() {
+    unsafe {
+        print(Int(h.wrap8(-100, 60000, 7.9)))
+        print(Int(h.mix8(250, 250)))
+        print(Int(h.wrap16(300, 300)))
+        print(Int(h.mix16(1, 2)))
+        print(h.wrap8(100, 200, 100.0) < 0)
+    }
+}
