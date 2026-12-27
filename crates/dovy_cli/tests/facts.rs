@@ -70,11 +70,31 @@ fn a_proved_index_has_no_check() {
     let ends = "    let first = xs[0]\n    xs[0] = xs[xs.count - 1]\n    xs[xs.count - 1] = first";
     assert_eq!(symbols(&format!("    if xs.count < 2 {{ return 0 }}\n{ends}")), [false, false, true, true]);
     assert_eq!(symbols("    let first = xs[0]\n    xs[2] = first"), [true, true, false, false]);
-    // In a private function, where every call proves it.
-    let called = "    if xs.count < 2 { return 0 }\n    at(xs, 1)\n    return 1\n}\n\nfun at(xs: List<Int>, i: Int) {";
-    assert_eq!(symbols(&format!("{called}\n    let x = xs[i]\n    print(x)")), [false, false, true, false]);
-    let one_more = called.replace("return 1", "at(xs, 2)\n    return 1");
-    assert_eq!(symbols(&format!("{one_more}\n    let x = xs[i]\n    print(x)")), [true, false, false, false]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The check of a private function is left out of the program where every
+/// call proves it (32.6): so is the text of its failure.
+#[test]
+fn a_check_that_every_call_proves_is_left_out() {
+    let dir = std::env::temp_dir().join(format!("dovy-callers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let checks = |calls: &str| {
+        let text = format!(
+            "type Digit = Int where it >= 0 and it <= 9\n\nfun digit(n: Int): Digit = n\n\nfun main() {{\n{calls}\n}}\n"
+        );
+        std::fs::write(dir.join("digits.dovy"), text).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "digits.dovy", "-o", "digits.bin"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let failure = b"this is not a `Digit`";
+        std::fs::read(dir.join("digits.bin")).unwrap().windows(failure.len()).any(|w| w == failure)
+    };
+    assert!(!checks("    print(digit(3))\n    print(digit([1, 2].count % 10))"));
+    assert!(checks("    print(digit(3))\n    print(digit(12))"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
