@@ -5,8 +5,8 @@
 //! operations. A program of several fibers, whose lines come out in an
 //! order that changes from run to run, is recorded once and replays to
 //! the same lines in the same order, on one carrier. `dovy replay --until
-//! N` stops at an operation; what is not recorded yet (an atomic) ends the
-//! recording with a mark.
+//! N` stops at an operation; timeouts fire where they fired; what is not
+//! recorded yet (an atomic) ends the recording with a mark.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -251,6 +251,82 @@ fn locks_conditions_lazy_values_and_cancellations_replay() {
     assert_eq!(out.matches("computed once\n").count(), 1, "{out}");
     assert!(out.contains("taken 210\n"), "{out}");
     assert!(out.ends_with("failed: cannot parse abcdef\n"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Timeouts that fire and timeouts that do not: receivers that give up
+/// after 300 microseconds while a sender sends in bursts, so that how
+/// often each one timed out changes from run to run.
+const TIMEOUTS: &str = "shared class Tally {
+    var got = 0
+
+    pub fun add() {
+        got += 1
+    }
+
+    pub get count: Int = got
+}
+
+fun slow(label: String, steps: Int): String {
+    for i in 1..steps {
+        sleep(2ms)
+    }
+    return \"$label finished\"
+}
+
+fun main() {
+    print(timeout(2s) { slow(\"quick\", 2) } ?? \"quick timed out\")
+    print(timeout(10ms) { slow(\"long\", 50) } ?? \"long timed out\")
+    let items = Channel<Int>(capacity = 2)
+    let tally = Tally()
+    var receivers: List<Task<Int>> = []
+    for r in 0..<4 {
+        receivers.add(async {
+            var mine = 0
+            var missed = 0
+            while tally.count < 60 {
+                let value = timeout(300us) { items.receive() ?? -1 } ?? -1
+                if value >= 0 {
+                    tally.add()
+                    mine += 1
+                } else {
+                    missed += 1
+                }
+            }
+            print(\"receiver $r took $mine and timed out $missed times\")
+            mine
+        })
+    }
+    let sender = async {
+        for i in 0..<60 {
+            items.send(i)
+            if i % 7 == 0 {
+                sleep(1ms)
+            }
+        }
+    }
+    await sender
+    var total = 0
+    for t in receivers {
+        total += await t
+    }
+    print(\"received $total\")
+    let nested = timeout(2s) {
+        timeout(5ms) { slow(\"inner\", 100) } ?? \"inner timed out\"
+    }
+    print(nested ?? \"outer timed out\")
+}
+";
+
+#[test]
+fn timeouts_fire_in_a_replay_where_they_fired_in_the_recorded_run() {
+    let dir = project("timeouts", TIMEOUTS);
+    for _ in 0..2 {
+        let out = replays(&dir, 0);
+        assert!(out.starts_with("quick finished\nlong timed out\n"), "{out}");
+        assert!(out.ends_with("received 60\ninner timed out\n"), "{out}");
+        assert_eq!(out.matches("receiver ").count(), 4, "{out}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

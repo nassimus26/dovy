@@ -179,17 +179,6 @@ fun main() {
 }
 
 #[test]
-fn a_timeout_ends_the_recording_and_the_replay_stops_there() {
-    let program = "fun main() {
-    print(\"clock ${__monotonicNanos() > 0}\")
-    let got = timeout(5s) { 7 }
-    print(\"got $got\")
-}
-";
-    stops_at("timeout", program, "clock true\ngot 7\n", "clock true\n", "a timeout");
-}
-
-#[test]
 fn a_replay_on_another_build_is_refused() {
     let program = "fun main() {\n    print(\"clock ${__monotonicNanos() > 0}\")\n}\n";
     let dir = project("build", program);

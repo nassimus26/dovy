@@ -19,7 +19,8 @@
 //! wait for another: starting a fiber and its end, waiting for one, a
 //! cancellation and each look at it, a task's failure, taking and giving
 //! back an object lock (so `waitUntil`, channels and `select`, which are
-//! made of them), a `lazy let`, a line printed. Recording writes each of
+//! made of them), a `lazy let`, a timeout armed, firing and disarmed, a
+//! line printed. Recording writes each of
 //! them, with its fiber, in the order they took effect: the line is
 //! written inside the lock that makes the effect one step. Replaying runs
 //! the program on one carrier, and a fiber that comes to such an operation
@@ -27,7 +28,7 @@
 //! preemption checks is needed, since what a fiber does between two of
 //! its ordered operations depends on no other fiber.
 //!
-//! Everything else that reaches outside a fiber (a timeout, an atomic, a
+//! Everything else that reaches outside a fiber (an atomic, a
 //! parallel loop, a weak reference to a shared object, a file, a socket,
 //! a process, the console's input, a foreign call, a platform thread) is
 //! outside what is built: the recording ends there with a mark, and the
@@ -127,6 +128,12 @@ pub(crate) const PAIR: u8 = 0x52;
 /// it.
 pub(crate) const ONCE_BEGIN: u8 = 0x58;
 pub(crate) const ONCE_DONE: u8 = 0x59;
+/// A timeout is armed, with its number as the value, and disarmed; and
+/// it fires on the fiber that is the object, which is no fiber's step:
+/// the scheduler does it when its time has come.
+pub(crate) const ARM: u8 = 0x68;
+pub(crate) const DISARM: u8 = 0x69;
+pub(crate) const FIRE: u8 = 0x6A;
 /// Every fiber waits and nothing can wake one: the program fails here.
 pub(crate) const DEADLOCK: u8 = 0x61;
 /// A line printed: the object is 1 for standard output and 2 for standard
@@ -504,7 +511,11 @@ fn word_at(bytes: &[u8], at: &mut usize) -> Option<u64> {
 /// The next operation of the recording, which stays the next one, or
 /// `None` where the recording was cut. `BUSY` held.
 fn peek() -> Option<Operation> {
-    let mut at = state().at;
+    peek_at(state().at)
+}
+
+/// The operation of the recording at `at`.
+fn peek_at(mut at: usize) -> Option<Operation> {
     let bytes = data();
     let kind = *bytes.get(at)?;
     at += 1;
@@ -765,6 +776,9 @@ fn kind_name(kind: u8) -> &'static [u8] {
         ONCE_DONE => b"the end of a `lazy let`",
         OUTPUT => b"a line printed",
         DEADLOCK => b"a deadlock",
+        ARM => b"a timeout armed",
+        DISARM => b"a timeout disarmed",
+        FIRE => b"a timeout firing",
         ENDED => b"the end of the program",
         MARK => b"an operation outside the recording's stage",
         LIMIT => b"the recording's size limit",
@@ -857,7 +871,13 @@ fn waiter(n: u64) -> *mut *mut u8 {
 /// The fiber that waits for the turn the recording gives next, no longer
 /// waiting; null when that fiber does not wait. `BUSY` held.
 fn next_waiter() -> *mut u8 {
-    let Some(op) = peek() else { return core::ptr::null_mut() };
+    // A timeout that fires before it is the scheduler's own: the fiber
+    // whose operation follows does it as it takes its turn ([`upcoming`]).
+    let mut op = peek();
+    while let Some(fire) = op.as_ref().filter(|op| op.kind == FIRE) {
+        op = peek_at(fire.end);
+    }
+    let Some(op) = op else { return core::ptr::null_mut() };
     if op.fiber as usize >= state().waiters_room {
         return core::ptr::null_mut();
     }
@@ -867,6 +887,26 @@ fn next_waiter() -> *mut u8 {
         state().waiting -= 1;
     }
     f
+}
+
+/// The next operation of the recording that a fiber makes, after the
+/// timeouts the recording fires before it have fired. Not done as the
+/// operation before them is taken, whose effect comes first: done when a
+/// fiber next looks for its turn. The scheduler's lock and `BUSY` held.
+fn upcoming() -> Option<Operation> {
+    loop {
+        let op = peek()?;
+        if op.kind != FIRE {
+            return Some(op);
+        }
+        let s = state();
+        s.at = op.end;
+        s.count += 1;
+        fiber::fire_replayed(op.value);
+        if s.until != 0 && s.count == s.until {
+            reached(&op);
+        }
+    }
 }
 
 /// The running fiber waits: `op`, the next operation of the recording,
@@ -941,7 +981,7 @@ fn take(kind: u8, object: u64, key: usize) -> Option<Operation> {
             }
             return None;
         }
-        let op = match peek() {
+        let op = match if waits { upcoming() } else { peek() } {
             None => stopped(CUT),
             Some(op) if op.kind == LIMIT => stopped(FULL),
             Some(op) => op,
@@ -1203,7 +1243,7 @@ pub(crate) fn once_turn(cell: *mut u8) -> bool {
         fiber::turn_unlock();
         return true;
     }
-    let op = match peek() {
+    let op = match upcoming() {
         None => stopped(CUT),
         Some(op) if op.kind == LIMIT => stopped(FULL),
         Some(op) => op,
@@ -1233,7 +1273,7 @@ pub(crate) fn once_wait() {
         fiber::turn_unlock();
         return;
     }
-    match peek() {
+    match upcoming() {
         None => stopped(CUT),
         Some(op) if op.kind == LIMIT => stopped(FULL),
         Some(op) if op.fiber == fiber::number() && op.kind != DEADLOCK => {
@@ -1425,7 +1465,7 @@ pub(crate) fn ended(status: i32, now: bool) {
             if MODE.load(Ordering::Relaxed) != REPLAYING {
                 return over();
             }
-            match peek() {
+            match if waits { upcoming() } else { peek() } {
                 // The recording stopped being exact before the program's end.
                 None | Some(Operation { kind: LIMIT, .. }) => return over(),
                 // The end is written by whatever ends the program, which

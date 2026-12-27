@@ -635,6 +635,47 @@ struct Timer {
     /// The worker that holds it, and the next timeout its fiber armed.
     worker: *mut Worker,
     next: *mut Timer,
+    /// In a replay (chapter 33.4), the next of the timeouts armed: no
+    /// worker holds them, since they fire when the recording says so.
+    replayed_next: *mut Timer,
+}
+
+/// The timeouts armed in a replay, newest first. Changed under `LOCK`.
+static mut REPLAYED_TIMERS: *mut Timer = null_mut();
+
+/// Take the timeout `id` out of the timeouts of a replay; null when it is
+/// not there.
+///
+/// # Safety
+/// `LOCK` held.
+unsafe fn replayed_timer(id: u64) -> *mut Timer {
+    // SAFETY: guaranteed by the caller; the list holds live timers.
+    unsafe {
+        let mut link = &raw mut REPLAYED_TIMERS;
+        while !(*link).is_null() && (**link).id != id {
+            link = &raw mut (**link).replayed_next;
+        }
+        let t = *link;
+        if !t.is_null() {
+            *link = (*t).replayed_next;
+        }
+        t
+    }
+}
+
+/// In a replay, the timeout `id` fires now: the recording holds it here.
+/// `LOCK` held.
+pub(crate) fn fire_replayed(id: u64) {
+    // SAFETY: `LOCK` is held; a timeout of the list is live, and so is
+    // its fiber.
+    unsafe {
+        let t = replayed_timer(id);
+        if !t.is_null() {
+            forget_timer(t);
+            cancel_locked((*t).fiber, (*t).id);
+            crate::raw_free(t.cast());
+        }
+    }
 }
 
 /// What waits for a time in a [`Due`]: a sleeping fiber, a timeout.
@@ -2851,6 +2892,11 @@ fn wake_sleepers(w: *mut Worker) -> Option<u64> {
         while let Some(t) = (*w).timers.take_due(now) {
             TIMERS -= 1;
             forget_timer(t);
+            if crate::record::on() {
+                // An ordered operation of a recorded run, which no fiber
+                // makes: the replay fires the timeout at this place.
+                crate::record::result(crate::record::FIRE, (*(*t).fiber).number, (*t).id, 0);
+            }
             cancel_locked((*t).fiber, (*t).id);
             crate::raw_free(t.cast());
         }
@@ -4681,9 +4727,11 @@ pub extern "C" fn dovy_rt_wall_now() -> i64 {
 /// Arm a timeout of `nanos` for the current fiber; its number.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
-    if crate::record::on() {
-        crate::record::outside(b"a timeout (where it cancels is not recorded yet)");
-    }
+    // In a recorded run, an ordered operation: the timeouts' numbers
+    // follow the order they are armed in, and say which is the outer one.
+    let recorded = crate::record::on();
+    let replayed = crate::record::replaying();
+    let want = if recorded { crate::record::turn(crate::record::ARM, 0) } else { 0 };
     let me = current();
     let t = crate::raw_alloc(core::mem::size_of::<Timer>()).cast::<Timer>();
     lock();
@@ -4693,12 +4741,31 @@ pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
         NEXT_TIMER += 1;
         let w = (*me).worker;
         let at = clock(w).saturating_add(nanos.max(0) as u64);
-        t.write(Timer { fiber: me, at, id, slot: 0, turn: NEXT_TURN, worker: w, next: (*me).timers });
+        t.write(Timer {
+            fiber: me,
+            at,
+            id,
+            slot: 0,
+            turn: NEXT_TURN,
+            worker: w,
+            next: (*me).timers,
+            replayed_next: null_mut(),
+        });
         NEXT_TURN += 1;
         (*me).timers = t;
-        (*w).timers.add(t);
-        due_by(w, at);
-        TIMERS += 1;
+        if replayed {
+            // It fires when the recording says so, not when its time
+            // comes: no worker holds it.
+            (*t).replayed_next = REPLAYED_TIMERS;
+            REPLAYED_TIMERS = t;
+        } else {
+            (*w).timers.add(t);
+            due_by(w, at);
+            TIMERS += 1;
+        }
+        if recorded {
+            crate::record::result(crate::record::ARM, 0, id, want);
+        }
         id
     };
     unlock();
@@ -4710,6 +4777,11 @@ pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
     let me = current();
+    // In a recorded run, an ordered operation: it has its place before
+    // or after the timeout firing.
+    let recorded = crate::record::on();
+    let replayed = crate::record::replaying();
+    let want = if recorded { crate::record::turn(crate::record::DISARM, 0) } else { 0 };
     lock();
     // SAFETY: `LOCK` is held; the workers live for the program. The timer
     // stays on the worker that armed it, which is not this fiber's own
@@ -4719,7 +4791,15 @@ pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
         while !t.is_null() && (*t).id != id as u64 {
             t = (*t).next;
         }
-        if t.is_null() {
+        if replayed {
+            // Among the timeouts of the replay, which no worker holds.
+            t = replayed_timer(id as u64);
+            if !t.is_null() {
+                forget_timer(t);
+                crate::raw_free(t.cast());
+            }
+            t = null_mut();
+        } else if t.is_null() {
             // Armed by another fiber: searched for.
             for w in every_worker() {
                 if let Some(found) = (*w).timers.find(|t| t.id == id as u64) {
@@ -4738,6 +4818,9 @@ pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
             (*me).cancel = core::mem::replace(&mut (*me).queued_cancel, 0);
         } else if (*me).queued_cancel == id as u64 {
             (*me).queued_cancel = 0;
+        }
+        if recorded {
+            crate::record::result(crate::record::DISARM, 0, (*me).cancel, want);
         }
     }
     unlock();
