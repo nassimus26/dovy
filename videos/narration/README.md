@@ -425,3 +425,12 @@ time", the dilemma was heard twice (the slides asked it and the answer asked it 
   opening is cut into `outD15c.mp4`. The owner asked for the stack to be named and listed a UI: Cartocrypt's pages are
   HTML and JavaScript served by its Dovy program, so the fourth chip is "Dashboard server". Desktop 639.77 s, played
   1.0667 times faster.
+- The safety scene's Dovy half (`safe-b`, desktop) says "A null value, a data race, or a value read before it is set:
+  all of them are stopped by the compiler." (the owner found the list of three badly spoken). The scene keeps its
+  780 frames and its voice at 0.5; `memsafe.swift` is retimed to the new voice. Cut in with
+  `cutin.py outD15c.mp4 outD15d.mp4 53.633333-79.633333 clipSB.mp4`, then the opening into `outD15d.mp4`.
+- While `/private/tmp/claude-501/dovy-gpu-busy` exists, run encodes with `nice -n 15` and `-threads 4`, one at a time.
+- The pages reference the videos as `videos/presentation.mp4?v=DATE`: the host lets browsers cache a video for an hour,
+  and a file replaced under the same address stalled for the owner at 1:08 (cached pieces of the old file mixed with
+  the new one). Change the `?v=` in `site/index.html`, `site/dovy-vs-php.html` and `site/why-dovy.html` whenever a
+  video is replaced.
