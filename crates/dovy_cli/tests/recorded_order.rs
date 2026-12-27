@@ -467,15 +467,66 @@ fn a_replay_whose_order_is_not_the_recorded_one_says_it_diverged() {
     let dir = project("diverged", WORKERS);
     let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"]);
     assert!(first.status.success(), "{}", text(&first.stderr));
-    // A line printed is recorded by its digest, under the recording's
-    // key: with another key, the first line printed is another line.
-    let mut key = std::fs::read(dir.join("t.dovytrace.key")).unwrap();
-    key[3] ^= 0x55;
-    std::fs::write(dir.join("t.dovytrace.key"), &key).unwrap();
+    // A line printed is recorded by its digest: the first one of the
+    // recording is given another digest, as if another line had been
+    // printed there.
+    let file = dir.join("t.dovytrace");
+    let mut bytes = std::fs::read(&file).unwrap();
+    let mut at = 10 + 8 + 40;
+    let number = |at: &mut usize| {
+        let (mut value, mut shift) = (0u64, 0);
+        loop {
+            let byte = bytes[*at];
+            *at += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+    };
+    // The build, the target, the arguments.
+    for _ in 0..2 {
+        at += number(&mut at) as usize;
+    }
+    for _ in 0..number(&mut at) {
+        at += number(&mut at) as usize;
+    }
+    let line = loop {
+        let kind = bytes[at];
+        at += 1;
+        let (_fiber, _object) = (number(&mut at), number(&mut at));
+        if kind == 0x60 {
+            break at;
+        }
+        if (0x40..0xf0).contains(&kind) {
+            number(&mut at);
+        } else {
+            at += 8;
+            at += number(&mut at) as usize;
+        }
+    };
+    bytes[line] ^= 1;
+    std::fs::write(&file, &bytes).unwrap();
     let again = dovy(&dir, &["replay", "t.dovytrace"]);
     let err = text(&again.stderr);
     assert_eq!(again.status.code(), Some(71), "{err}");
     assert!(err.contains("dovy replay: diverged at operation "), "{err}");
     assert!(err.contains("a line printed"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_replay_with_another_key_names_the_key() {
+    let dir = project("key", WORKERS);
+    let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"]);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    let mut key = std::fs::read(dir.join("t.dovytrace.key")).unwrap();
+    key[3] ^= 0x55;
+    std::fs::write(dir.join("t.dovytrace.key"), &key).unwrap();
+    let again = dovy(&dir, &["replay", "t.dovytrace"]);
+    let (out, err) = (text(&again.stdout), text(&again.stderr));
+    assert!(!again.status.success() && out.is_empty(), "nothing runs: {out}{err}");
+    assert!(err.contains("t.dovytrace.key is not this recording's"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

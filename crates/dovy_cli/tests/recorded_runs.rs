@@ -206,20 +206,57 @@ fn a_replay_that_is_not_the_recorded_run_says_where_it_diverged() {
     let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"], &[]);
     assert!(first.status.success(), "{}", text(&first.stderr));
     // The digests are keyed, and the key is beside the recording, not in
-    // it: under another key, no operation is the recorded one.
+    // it.
     let key = std::fs::read(dir.join("t.dovytrace.key")).unwrap();
     assert_eq!(key.len(), 16);
     let recording = std::fs::read(dir.join("t.dovytrace")).unwrap();
     assert!(!recording.windows(16).any(|w| w == key), "the key is not in the recording");
-    let mut other = key.clone();
-    other[0] ^= 0xff;
-    std::fs::write(dir.join("t.dovytrace.key"), &other).unwrap();
+
+    // The first operation, a reading of the clock, with another digest:
+    // the program asks for something the recording does not hold there.
+    let mut at = 10 + 8 + 40;
+    let number = |at: &mut usize| {
+        let (mut value, mut shift) = (0u64, 0);
+        loop {
+            let byte = recording[*at];
+            *at += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+    };
+    // The build, the target, the arguments; then the operation's kind,
+    // its fiber and its object, before its digest.
+    for _ in 0..2 {
+        at += number(&mut at) as usize;
+    }
+    for _ in 0..number(&mut at) {
+        at += number(&mut at) as usize;
+    }
+    at += 3;
+    let mut changed = recording.clone();
+    changed[at] ^= 0xff;
+    std::fs::write(dir.join("t.dovytrace"), &changed).unwrap();
     let again = dovy(&dir, &["replay", "t.dovytrace"], &[]);
     let err = text(&again.stderr);
     assert_eq!(again.status.code(), Some(71), "{err}");
     assert_eq!(text(&again.stdout), "");
     assert!(err.contains("dovy replay: diverged at operation 1: "), "{err}");
     assert!(err.contains("t.dovy:2"), "{err}");
+    std::fs::write(dir.join("t.dovytrace"), &recording).unwrap();
+
+    // Under another key no digest is the recorded one: the replay says
+    // that the key is not the recording's, before anything runs.
+    let mut other = key.clone();
+    other[0] ^= 0xff;
+    std::fs::write(dir.join("t.dovytrace.key"), &other).unwrap();
+    let again = dovy(&dir, &["replay", "t.dovytrace"], &[]);
+    let err = text(&again.stderr);
+    assert!(!again.status.success(), "{err}");
+    assert_eq!(text(&again.stdout), "");
+    assert!(err.contains("t.dovytrace.key is not this recording's"), "{err}");
 
     // Without its key, a recording is not replayed at all.
     std::fs::remove_file(dir.join("t.dovytrace.key")).unwrap();

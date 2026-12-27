@@ -84,7 +84,10 @@ pub(crate) fn on() -> bool {
 }
 
 const MAGIC: &[u8] = b"DOVYTRACE\n";
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
+/// What the header holds a digest of, under the recording's key: a replay
+/// given another key says so at the start, not at the first operation.
+const KEY_CHECK: &[u8] = b"dovy recording key";
 const STAGE: u32 = 2;
 
 /// Whether this run is a replay.
@@ -643,6 +646,7 @@ fn start(path: &[u8], build: &[u8]) {
     for k in &crate::dovy_rt_hash_keys {
         put(&k.load(Ordering::Relaxed).to_le_bytes());
     }
+    put(&digest_of(|d| d.text(KEY_CHECK)).to_le_bytes());
     put_text(build);
     put_text(crate::fs::target_triple().as_bytes());
     let argc = crate::ARGC.load(Ordering::Relaxed);
@@ -693,6 +697,7 @@ fn load(path: &[u8]) {
         for k in &mut hash {
             *k = word_at(bytes, &mut at)?;
         }
+        let check = if format == FORMAT { word_at(bytes, &mut at)? } else { 0 };
         let _build = text_at(bytes, &mut at)?;
         let target = text_at(bytes, &mut at)?;
         let args = number_at(bytes, &mut at)? as usize;
@@ -700,10 +705,13 @@ fn load(path: &[u8]) {
         for _ in 0..args {
             text_at(bytes, &mut at)?;
         }
-        Some((format, stage, hash, target, args, args_at))
+        Some((format, stage, hash, check, target, args, args_at))
     })();
-    let Some((format, stage, hash, target, args, args_at)) = header else { refuse(b"is cut in its header") };
-    if format != FORMAT || stage > STAGE {
+    let Some((format, stage, hash, check, target, args, args_at)) = header else { refuse(b"is cut in its header") };
+    if format < FORMAT {
+        refuse(b"was written by an older dovy");
+    }
+    if format > FORMAT || stage > STAGE {
         refuse(b"was written by a newer dovy");
     }
     if target != crate::fs::target_triple().as_bytes() {
@@ -730,6 +738,13 @@ fn load(path: &[u8]) {
         u64::from_le_bytes(key[..8].try_into().unwrap_or([0; 8])),
         u64::from_le_bytes(key[8..].try_into().unwrap_or([0; 8])),
     ];
+    if digest_of(|d| d.text(KEY_CHECK)) != check {
+        sys::write_stderr(b"dovy replay: the key ");
+        sys::write_stderr(beside.bytes());
+        sys::write_stderr(b" is not this recording's: a recording is replayed with the key written beside it\n");
+        sys::exit(crate::FAILURE_STATUS);
+    }
+    let s = state();
     s.args = args;
     s.args_at = args_at;
     s.at = at;
