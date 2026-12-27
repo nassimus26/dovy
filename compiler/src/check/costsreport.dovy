@@ -21,15 +21,32 @@ const COST_OPAQUE: Int = 7
 // Not a cost: a copy that is not made, or a call to look at.
 const COST_NOTE: Int = 8
 
-lazy let ONE_COST: List<String> = ["allocation", "buffer copy", "box", "dynamic call", "lock", "park", "transfer", "unknown call"]
-lazy let MANY_COSTS: List<String> = ["allocations", "buffer copies", "boxes", "dynamic calls", "locks", "parks", "transfers", "unknown calls"]
+lazy let ONE_COST: List<String> =
+    ["allocation", "buffer copy", "box", "dynamic call", "lock", "park", "transfer", "unknown call"]
+lazy let MANY_COSTS: List<String> = [
+    "allocations",
+    "buffer copies",
+    "boxes",
+    "dynamic calls",
+    "locks",
+    "parks",
+    "transfers",
+    "unknown calls",
+]
 
 // How much of a line of source is shown.
 const COST_WIDTH: Int = 48
 
 // `within` is the line of the innermost loop around it, or 0; `calls` are
 // the functions `--deep` lists under it.
-value CostItem(internal line: Int, internal kind: Int, internal always: Bool, internal text: String, internal within: Int, internal calls: List<Int>)
+value CostItem(
+    internal line: Int,
+    internal kind: Int,
+    internal always: Bool,
+    internal text: String,
+    internal within: Int,
+    internal calls: List<Int>,
+)
 
 // What was found for one function of the name asked for: its file and the
 // text, where a file is written as its number between two `\u{1}`.
@@ -134,7 +151,9 @@ class CostReport(internal c: CostPass) {
     // The functions called in `item` that cost something, by name. The
     // method of a lambda given as a trait only calls the lambda.
     fun seen(item: CostItem): List<Int> {
-        let shown = item.calls.filter { g -> costly.contains(g) and not c.nameOf(g).startsWith("__Lambda_") }
+        let shown = item.calls.filter { g -> costly.contains(g) and not c.nameOf(g).startsWith(
+            "__Lambda_",
+        ) }
         return shown.sortedBy { g -> c.nameOf(g) }
     }
 
@@ -180,7 +199,9 @@ class CostReport(internal c: CostPass) {
             var first = true
             for item in at[l] ?? [] {
                 if first {
-                    out.add("  ${"$l".padStart(number)}  $t${" ".repeat(width - t.charCount())}  $item")
+                    out.add(
+                        "  ${"$l".padStart(number)}  $t${" ".repeat(width - t.charCount())}  $item",
+                    )
                 } else {
                     out.add("  ${" ".repeat(number)}  ${" ".repeat(width)}  $item")
                 }
@@ -198,7 +219,9 @@ class CostReport(internal c: CostPass) {
             if i.kind != COST_NOTE {
                 var l = by[i.within] ?? []
                 // Two of one kind on a line are two places.
-                if not l.any({ o -> o.kind == i.kind and o.always == i.always and o.line == i.line and o.text == i.text }) {
+                if not l.any(
+                    { o -> o.kind == i.kind and o.always == i.always and o.line == i.line and o.text == i.text },
+                ) {
                     l.add(i)
                 }
                 by[i.within] = l

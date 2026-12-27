@@ -147,7 +147,7 @@ extend FnLower {
                     return pl.local
                 }
             }
-            else -> {}
+            else             -> {}
         }
         let t = temp(MTy.Ptr)
         assign(t, Rvalue.Use(p))
@@ -285,7 +285,7 @@ extend FnLower {
                                 v = at(tmp)
                             }
                         }
-                        else -> {}
+                        else         -> {}
                     }
                     store(Place(true, block, LIST_ELEMS + i * size, emty), v)
                     i += 1

@@ -40,16 +40,16 @@ internal fun at(p: Place): Val = if isAgg(p.ty) then Val.Mem(p) else Val.Op(Oper
 
 internal fun placeOf(v: Val): Place? = match v {
     Val.Mem(p) -> p
-    Val.Op(o) -> match o {
+    Val.Op(o)  -> match o {
         Operand.Copy(p) -> p
-        else -> null
+        else            -> null
     }
-    Val.None -> null
+    Val.None   -> null
 }
 
 internal fun isNone(v: Val): Bool = match v {
     Val.None -> true
-    else -> false
+    else     -> false
 }
 
 internal fun samePlace(a: Place, b: Place): Bool = a.deref == b.deref and a.local == b.local and a.offset == b.offset and a.ty == b.ty
@@ -223,13 +223,13 @@ extend Lower {
                                 return
                             }
                         }
-                        else -> {}
+                        else            -> {}
                     }
-                    else -> {}
+                    else             -> {}
                 }
                 b.call(if release then RuntimeFn.Release else RuntimeFn.Retain, [o])
             }
-            else -> fail("lowering: a reference is a scalar")
+            else      -> fail("lowering: a reference is a scalar")
         }
     }
 
@@ -445,7 +445,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let fails = match t {
             Terminator.Fail(_, _) -> true
             Terminator.Trap(_, _) -> true
-            else -> false
+            else                  -> false
         }
         if fails {
             if forcedUnwind >= 0 {
@@ -510,8 +510,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
 
     internal fun store(dst: Place, v: Val) {
         match v {
-            Val.None -> {}
-            Val.Op(o) -> assign(dst, Rvalue.Use(o))
+            Val.None     -> {}
+            Val.Op(o)    -> assign(dst, Rvalue.Use(o))
             Val.Mem(src) -> {
                 if not samePlace(src, dst) {
                     push(Stmt.Copy(dst, src))
@@ -521,16 +521,16 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     internal fun op(v: Val, t: MTy): Operand = match v {
-        Val.Op(o) -> o
+        Val.Op(o)  -> o
         // Unreachable code: any value will do.
-        Val.None -> if t == MTy.F32 then Operand.Const(Const.F32("0")) else if t == MTy.F64 then Operand.Const(Const.F64("0")) else intOp(0, t)
+        Val.None   -> if t == MTy.F32 then Operand.Const(Const.F32("0")) else if t == MTy.F64 then Operand.Const(Const.F64("0")) else intOp(0, t)
         Val.Mem(_) -> fail("lowering: an aggregate used as a scalar")
     }
 
     internal fun mem(v: Val, t: MTy): Place = match v {
         Val.Mem(p) -> p
-        Val.None -> temp(t)
-        Val.Op(_) -> fail("lowering: a scalar used as an aggregate")
+        Val.None   -> temp(t)
+        Val.Op(_)  -> fail("lowering: a scalar used as an aggregate")
     }
 
     internal fun arg(v: Val, t: MTy): Operand = if isAgg(t) then Operand.Addr(mem(v, t)) else op(v, t)
@@ -945,9 +945,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                     }
                 }
             }
-            MTy.F32 -> assign(p, Rvalue.Use(Operand.Const(Const.F32("0"))))
-            MTy.F64 -> assign(p, Rvalue.Use(Operand.Const(Const.F64("0"))))
-            else -> assign(p, Rvalue.Use(intOp(0, p.ty)))
+            MTy.F32         -> assign(p, Rvalue.Use(Operand.Const(Const.F32("0"))))
+            MTy.F64         -> assign(p, Rvalue.Use(Operand.Const(Const.F64("0"))))
+            else            -> assign(p, Rvalue.Use(intOp(0, p.ty)))
         }
     }
 
@@ -1157,7 +1157,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 push(Stmt.Copy(t, p))
                 return Val.Mem(t)
             }
-            else -> {
+            else       -> {
                 assign(t, Rvalue.Use(Operand.Copy(p)))
                 return Val.Op(Operand.Copy(t))
             }
@@ -1676,12 +1676,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let v = expr(e)
         match v {
             Val.Mem(p) -> return p
-            Val.Op(o) -> {
+            Val.Op(o)  -> {
                 let t = temp(m)
                 assign(t, Rvalue.Use(o))
                 return t
             }
-            Val.None -> return temp(m)
+            Val.None   -> return temp(m)
         }
     }
 
@@ -2049,7 +2049,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         for (at, t) in held {
             match operands[at] {
                 Operand.Addr(p) -> self.holdOnce(p, t)
-                else -> {}
+                else            -> {}
             }
         }
         let slot = indirect
@@ -2119,7 +2119,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
 
     fun isFloat(n: Num): Bool = match n {
         Num.Float(_) -> true
-        else -> false
+        else         -> false
     }
 
     fun isComparison(o: BinOp): Bool = o == BinOp.Eq or o == BinOp.Ne or o == BinOp.Lt or o == BinOp.Le or o == BinOp.Gt or o == BinOp.Ge
@@ -2240,7 +2240,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let t = numTy(num)
         let signed = match num {
             Num.Int(_, sg) -> sg
-            else -> false
+            else           -> false
         }
         let r = temp(t)
         let b = temp(t)
@@ -2680,7 +2680,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                     v = at(tmp)
                 }
             }
-            else -> {}
+            else         -> {}
         }
         let old = temp(p.ty)
         store(old, at(p))

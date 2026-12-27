@@ -37,18 +37,33 @@ internal const FRESH_FIELDS: Int = 3
 internal const FRESH_BOTH: Int = 4
 internal const FRESH_MOVED: Int = 5
 
-internal class CostFresh(internal kind: Int, internal funcs: List<Int> = [], internal fields: List<Int> = [], internal parts: List<CostFresh> = [])
+internal class CostFresh(
+    internal kind: Int,
+    internal funcs: List<Int> = [],
+    internal fields: List<Int> = [],
+    internal parts: List<CostFresh> = [],
+)
 
 // What an expression gives: the places whose buffers it may hold, the
 // place it is, when it is one, and which of its buffers are new.
-internal value CostGiven(internal carry: List<CostPlace>, internal direct: CostPlace?, internal fresh: CostFresh)
+internal value CostGiven(
+    internal carry: List<CostPlace>,
+    internal direct: CostPlace?,
+    internal fresh: CostFresh,
+)
 
 fun newGiven(fresh: Int): CostGiven = CostGiven([], null, CostFresh(fresh))
 
 // An `inout` argument: the place, when it is one, its parameter (counting
 // `self` first), how it is written, and whether another argument of the
 // call holds it too, or a loop goes over it.
-internal value CostLent(internal place: CostPlace?, internal param: Int, internal ty: Type, internal text: String, internal held: Bool)
+internal value CostLent(
+    internal place: CostPlace?,
+    internal param: Int,
+    internal ty: Type,
+    internal text: String,
+    internal held: Bool,
+)
 
 // Who holds a place: a local it was assigned to, a parameter that may keep
 // it (only when one of these functions does), or anything else, in words.
@@ -56,7 +71,12 @@ internal const HOLD_LOCAL: Int = 0
 internal const HOLD_PARAM: Int = 1
 internal const HOLD_OTHER: Int = 2
 
-internal value CostHolder(internal kind: Int, internal id: Int, internal funcs: List<Int> = [], internal text: String = "")
+internal value CostHolder(
+    internal kind: Int,
+    internal id: Int,
+    internal funcs: List<Int> = [],
+    internal text: String = "",
+)
 
 // The steps, with what their fields hold.
 internal const STEP_NOTHING: Int = 0
@@ -142,13 +162,20 @@ internal class CostGraph {
 
 // Why a function may copy: the text and where, or the function called and
 // its entry.
-internal value CostWhy(internal what: String, internal file: Int, internal start: Int, internal via: Int = -1, internal mode: Int = 0)
+internal value CostWhy(
+    internal what: String,
+    internal file: Int,
+    internal start: Int,
+    internal via: Int = -1,
+    internal mode: Int = 0,
+)
 
 // The entry of a function: its `inout` parameters held once, or not known.
 internal const ENTRY_ONCE: Int = 0
 internal const ENTRY_UNKNOWN: Int = 1
 
-internal const NOT_A_PLACE: String = "only a local, a parameter or a field of one is known to be held once"
+internal const NOT_A_PLACE: String =
+    "only a local, a parameter or a field of one is known to be held once"
 
 fun startsWithPath(a: List<Int>, b: List<Int>): Bool {
     if b.count > a.count {
@@ -397,17 +424,17 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
         let name = lastName(f)
         if adt == list {
             return match name {
-                "reserveExtra" | "add" | "include" | "insert" -> (true, true, true)
-                "set" | "swap" -> (true, true, false)
+                "reserveExtra" | "add" | "include" | "insert"       -> (true, true, true)
+                "set" | "swap"                                      -> (true, true, false)
                 "addAll" | "reserve" | "__addCopies" | "__addUnset" -> (false, false, true)
-                else -> (false, false, false)
+                else                                                -> (false, false, false)
             }
         }
         // A map writes only the part of its storage that an entry needs.
         if adt == map {
             return match name {
                 "set" | "include" | "update" -> (true, false, true)
-                else -> (false, false, false)
+                else                         -> (false, false, false)
             }
         }
         return (false, false, name == "add" or name == "include")
