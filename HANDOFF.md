@@ -73,7 +73,7 @@ Refused and not to be reopened without the owner: lifetime annotations,
 macros that rewrite syntax, laziness by default, a second way to do what
 the language already does.
 
-The agreed additions and their order are in `spec/roadmap.md`, "After 0.6:
+The agreed additions and their order are in `spec/roadmap.md`, "In 0.6:
 the design of the language": facts about values (chapter 32, lane
 `claude/lang-facts-9788cb`), effects in function types, `@Owned`, a
 machine-checked core, and traits over type constructors as considered, not
@@ -112,6 +112,9 @@ replay in which no fiber can go on, and the lint `unresponsive-cancellation`
 
 ## Where progress is recorded
 
+- The language evolution (step 9) is part of 0.6 (owner, 2026-12-27: "0.6
+  will include the new specs"). It keeps its own figure, and the site and README
+  say that the headline does not count it yet.
 - The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
   much to promise while nobody outside uses the stack): the units done in
   Phases 0 to 5 and 7 over 115.2, that is every phase but the migration demo
