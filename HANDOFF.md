@@ -3001,13 +3001,22 @@ that compares their dumps.
    crates/dovy_hir/src/packages.rs, `moduleRefusal` in
    compiler/src/hir/packages.dovy). Tests: `cargo test -p dovy_cli --test
    build -- modules_import the_service_packages`. `batch`,
-   `outbox` and `kv` run on real servers in `cargo test -p dovy_cli --test
+   `outbox`, `kv`, `vector`, `geo`, `graph` and `timeseries` run on real servers in `cargo test -p dovy_cli --test
    models_sql`, when `DOVY_POSTGRES_URL` and `DOVY_MYSQL_URL` name them
-   (CI names none). The gateway streams, keeps connections
+   (CI names none; SQLite always runs, and a `dovy-db` node was tried
+   by giving its address as `DOVY_POSTGRES_URL`). The gateway streams, keeps connections
    (`http.Pool`, std/http/pool.dovy) and carries WebSockets
    (`http.tunnel`). Left: HTTP/2 to the services; two processes fighting
    over one batch run, tried only in one process; publishing the packages
    in the index.
+   Paused by the owner on 27 December at 10:20, for the language upgrade.
+   Open, nobody on it: `ConcurrentMap` as an open-addressed table with 16
+   stripes (local branch `claude/concurrent-map-table`, not timed: reads
+   within 1.3 times a plain `Map` is the target, not met so far); context
+   switches under 50 ns; `mir(instance)`; in Dovy-DB, plain indexes on
+   several columns and queries inside `from`; an index through `pgvector`
+   for `packages/vector`; the repository traits of 24.6 over `kv`,
+   `vector`, `graph` and `timeseries`.
    What is where: `db-drivers/migrate/src/` (files.dovy: step files,
    sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
    trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
