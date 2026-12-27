@@ -1,0 +1,16 @@
+type Port = Int where 1 <= it and it <= 65535
+
+fun first(n: Int): Int {
+    if n < 80 {
+        return low(n)
+    }
+    return if n > 90 then 90 else n
+}
+
+fun second(n: Int): Int = first(n)
+
+fun low(n: Int): Port = second(n)
+
+fun main() {
+    print(low(3))
+}

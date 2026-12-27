@@ -23,13 +23,18 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, ERROR}
-import hir.{Collected, Layout, Problem, FieldDef, collectedWith, isDifferentiable, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_SETTER, SOURCE_LAZY_FIELD, FuncKind}
+import hir.{Form, sameForm, Collected, Layout, Problem, FieldDef, collectedWith, isDifferentiable, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_SETTER, SOURCE_LAZY_FIELD, FuncKind}
 
 // What checking one function produced, and what it read to produce it.
 internal class Cached(internal key: String, internal start: Int, internal body: Body) {
     // Its result type, and for a constructor its type's field types, then
     // `ERROR` when it is reflective: what other bodies may read of it.
     internal var exports: List<Type> = []
+    // What its body says of its result (32.6), and what those of the
+    // functions it calls said to it.
+    internal var says: Form? = null
+    internal var words: List<Int> = []
+    internal var wordSays: List<Form?> = []
     internal var reflective = false
     internal var errors: List<BodyError> = []
     // The functions whose exports it read, and what they were.
@@ -38,6 +43,13 @@ internal class Cached(internal key: String, internal start: Int, internal body: 
     // The names its text mentions, and the parts of its own name: the
     // functions and fields whose header it may have read.
     internal var idents: Map<String, Bool> = [:]
+}
+
+fun sameWord(a: Form?, b: Form?): Bool {
+    if a == null or b == null {
+        return a == null and b == null
+    }
+    return sameForm(a, b)
 }
 
 // How much work a check did.
@@ -833,6 +845,11 @@ extend Checker {
         }
         let out = Cached(c.key, c.start, body)
         out.exports = c.exports
+        out.says = c.says
+        out.wordSays = c.wordSays
+        for g in c.words {
+            out.words.add(incr.newOf[g] ?? return null)
+        }
         out.reflective = c.reflective
         out.errors = c.errors
         out.idents = c.idents
@@ -924,6 +941,13 @@ extend Checker {
             }
             i += 1
         }
+        for k in 0..<c.words.count {
+            // One that calls this one makes a cycle, checked afresh.
+            let g = c.words[k]
+            if (g != f and not self.wordReady(g)) or not sameWord(said[g], c.wordSays[k]) {
+                return false
+            }
+        }
         let now = declStartOf(self.cx, f)
         let delta = now - c.start
         let def = self.program.funcs[f]
@@ -940,6 +964,12 @@ extend Checker {
                 k += 1
             }
         }
+        let says = c.says
+        if says == null {
+            said.remove(f)
+        } else {
+            said[f] = says
+        }
         self.bodies[f] = movedBody(c.body, delta)
         // Its errors are its own, not those of a body that asked for it.
         let before = self.errors.count
@@ -955,6 +985,9 @@ extend Checker {
         // Kept for the next check, at its new place.
         let kept = Cached(key, now, movedBody(c.body, delta))
         kept.exports = c.exports
+        kept.says = c.says
+        kept.words = c.words
+        kept.wordSays = c.wordSays
         kept.reflective = c.reflective
         kept.reads = c.reads
         kept.readExports = c.readExports

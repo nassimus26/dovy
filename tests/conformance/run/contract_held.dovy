@@ -6,7 +6,7 @@ fun positive(n: Positive): Int = n
 
 fun number(text: String): Int = text.toInt() ?? 0
 
-fun said(message: String): Result<Int, String> = Err(message)
+internal fun said(message: String): Result<Int, String> = Err(message)
 
 fun difference(a: Int, b: Int): Int
     requires a != b

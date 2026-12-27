@@ -84,7 +84,7 @@ fun Int.above(least: Int): Int
     return max(self, least)
 }
 
-fun said(what: String, n: Int): Int {
+internal fun said(what: String, n: Int): Int {
     print(what)
     return n
 }
