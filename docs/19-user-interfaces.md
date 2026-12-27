@@ -301,7 +301,7 @@ wrote phone.png, tablet.png, desktop.png and dark.png
 | Windows | `ui/shell-windows` | GDI | UI Automation next | Runs |
 | macOS | | Metal | NSAccessibility | Next |
 | The web | `--target wasm32-web`, with `--prerender` for a page that shows its first frame before the program loads | WebGPU, or WebGL 2, in a canvas | ARIA through a semantic DOM layer | Tested in Chrome; tried in Safari on iOS (the Simulator, drawing on the processor) |
-| iOS, Android | | Metal, Vulkan | the platform's | Later |
+| iOS, Android | | Metal, Vulkan | the platform's | Run in the iOS Simulator and the Android emulator, not yet on a phone |
 
 ## Performance targets
 

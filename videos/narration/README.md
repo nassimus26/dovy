@@ -434,3 +434,10 @@ time", the dilemma was heard twice (the slides asked it and the answer asked it 
   and a file replaced under the same address stalled for the owner at 1:08 (cached pieces of the old file mixed with
   the new one). Change the `?v=` in `site/index.html`, `site/dovy-vs-php.html` and `site/why-dovy.html` whenever a
   video is replaced.
+- The ending's sound: in the original ending the music jumped 15-20 dB at "Large ecosystem" and stayed loud to the
+  end, in both videos (the owner: "a sound while you say large ecosystem ... it seems strange"). The last seconds'
+  sound is rebuilt: frames taken from the master, the three closing lines voiced again with the same words
+  (`scenes/make_closing.py`), the usual music bed. Desktop: `cutin.py outD15d.mp4 outD15e.mp4 624.466667-630.833333
+  clipE.mp4` (191 frames, voices at 0.79, 3.02, 4.95); mobile: `cutin.py outM11.mp4 outM11e.mp4 285.1-291.5
+  clipEM.mp4` (192 frames, voices at 0.58, 2.83, 4.81). The openings are then cut into `outD15e.mp4` and
+  `outM11e.mp4`. Check a change of sound with `showspectrumpic`, as was done here.

@@ -342,6 +342,31 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.9 Performance and size targets | none |
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_fast.dovy, run/script_full.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
+| 32.1 Conditions | none |
+| 32.2 Types with a condition | none |
+| 32.3 Where facts come from | none |
+| 32.4 Loops | none |
+| 32.5 When a fact is lost | none |
+| 32.6 Across functions: `requires` and `ensures` | none |
+| 32.7 Opaque conditions | none |
+| 32.8 When a condition is not proved | none |
+| 32.9 What is proved | none |
+| 32.10 Using proofs | none |
+| 32.11 Generics, `inout`, shared classes, kernels | none |
+| 32.12 The listing | none |
+| 32.13 Messages | none |
+| 32.14 A sort, stated completely | none |
+| 32.15 What was left out on purpose | none |
+| 32.16 What is built | none |
+| 32.17 What it costs to compile | none |
+| 32.18 Compared with other languages | none |
+| 33.1 Costs made visible | none |
+| 33.2 A method that needs a live object | none |
+| 33.3 A test and an action in two steps | none |
+| 33.4 Recorded runs | none |
+| 33.5 Compatibility checked by the compiler | none |
+| 33.6 What is left out on purpose | none |
+| 33.7 How each addition meets the design rules | none |
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Stream: 100% | run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
@@ -351,4 +376,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 83% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-172 of 344 sections named; 160 programs name no section.
+172 of 369 sections named; 162 programs name no section.

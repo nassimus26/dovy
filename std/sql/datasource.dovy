@@ -30,6 +30,10 @@ pub value DataSourceConfig(
     @Hidden pub password: String = "",
     /// The most connections the pool keeps open.
     @Range(1..10000) pub pool: Int = 10,
-    /// Apply the pending migrations when the program starts.
+    /// Apply the pending migrations before the wiring gives the pool: a
+    /// migration that fails, or a database that does not answer, makes
+    /// `wire` fail.
     pub migrate: Bool = false,
+    /// The directory of the migrations.
+    pub migrations: String = "migrations",
 )
