@@ -343,6 +343,9 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
     // The settings read from the secrets directory.
     internal var secret: List<String> = []
 
+    // Whether one of the settings `paths` is `@Hidden`.
+    internal fun hides(paths: List<String>): Bool = keys.any { it.hidden and paths.contains(it.path.join(".")) }
+
     internal fun originOf(path: String): String {
         var found = "default"
         for (p, o) in origins {
@@ -542,7 +545,10 @@ fun gatherKeys(sources: Sources, keys: List<Key>, prefix: String, root: List<Str
     // them.
     var dotEnv: List<(String, String)> = []
     if profiles.contains("dev") and sources.dotEnv != "" and fs.exists(sources.dotEnv) {
-        dotEnv = readDotEnv(fs.readText(sources.dotEnv).ok() ?? "")
+        // It holds the hidden settings of a developer's machine, if any.
+        let hides = g.keys.any { it.hidden }
+        let text = if hides { secretText(sources.dotEnv) } else { fs.readText(sources.dotEnv) }
+        dotEnv = readDotEnv(text.ok() ?? "")
     }
     var secrets = sources.secrets
     if secrets == "" {
@@ -562,7 +568,7 @@ fun gatherKeys(sources: Sources, keys: List<Key>, prefix: String, root: List<Str
             for file in [fs.join(secrets, key.path.map { json.rename(it, NamingStyle.Kebab) }.join(".")), fs.join(secrets, name)] {
                 if text == null or origin.startsWith(sources.dotEnv) {
                     if fs.exists(file) {
-                        match fs.readText(file) {
+                        match secretText(file) {
                             Ok(t) -> {
                                 text = t.trimEnd()
                                 origin = "secret $file"
@@ -574,16 +580,16 @@ fun gatherKeys(sources: Sources, keys: List<Key>, prefix: String, root: List<Str
                 }
             }
         }
-        let fromEnv = envVar(sources, name)
+        let fromEnv = envVar(sources, name, key.hidden)
         if fromEnv != null {
             text = fromEnv
             origin = "env $name"
-        } else if key.kind == "List" and envVar(sources, "${name}_0") != null {
+        } else if key.kind == "List" and envVar(sources, "${name}_0", key.hidden) != null {
             // A list element by element: `APP_HOSTS_0`, `APP_HOSTS_1`.
             var items: List<JsonValue> = []
             var n = 0
-            while envVar(sources, "${name}_$n") != null {
-                items.add(convert("Other", envVar(sources, "${name}_$n") ?? "").ok() ?? JsonValue.Null)
+            while envVar(sources, "${name}_$n", key.hidden) != null {
+                items.add(convert("Other", envVar(sources, "${name}_$n", key.hidden) ?? "").ok() ?? JsonValue.Null)
                 n += 1
             }
             g.put(key.path, JsonValue.Array(items), "env ${name}_0..${n - 1}")
@@ -957,7 +963,7 @@ fun placeholder(g: Gathered, sources: Sources, inner: String, stack: List<String
     if inner.startsWith("env:") {
         let spec = inner.drop(4)
         let name = spec.split(":")[0]
-        let v = envVar(sources, name)
+        let v = envVar(sources, name, g.hides(stack))
         if v != null {
             return Ok(v)
         }
@@ -968,7 +974,7 @@ fun placeholder(g: Gathered, sources: Sources, inner: String, stack: List<String
     }
     if inner.startsWith("file:") {
         let path = inner.drop(5)
-        return match fs.readText(path) {
+        return match if g.hides(stack) { secretText(path) } else { fs.readText(path) } {
             Ok(t) -> Ok(t.trimEnd())
             Err(e) -> Err("${e.message}")
         }
@@ -1064,12 +1070,19 @@ fun rootOf<T>(): List<String> {
     }
 }
 
-fun envVar(sources: Sources, name: String): String? {
+fun envVar(sources: Sources, name: String, secret: Bool = false): String? {
     let given = sources.env
     if given != null {
         return given[name]
     }
-    return __envVar(name)
+    return __envVar(name, secret)
+}
+
+// The text of a file that holds secrets: a recorded run (33.4) keeps its
+// digest alone.
+fun secretText(path: String): Result<String, fs.IoError> {
+    let text = __fs(4000, path, "")
+    return if __fsStatus() == 0 { Ok(text) } else { fs.readText(path) }
 }
 
 // `NAME=value` lines; `#` starts a comment, and quotes around a value are

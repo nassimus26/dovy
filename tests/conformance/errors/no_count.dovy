@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoCount` (10.15): the error names the reference that needs a count.
+
+class Tree(pub let value: Int, pub let left: Tree?)
+class Holder(pub var tree: Tree?)
+
+@NoCount
+fun first(trees: List<Tree>): Tree = trees[0]
+
+@NoCount
+fun leftOf(t: Tree): Tree? {
+    return t.left
+}
+
+@NoCount
+fun hold(h: Holder, t: Tree) {
+    h.tree = t
+}
+
+@NoCount
+fun twice(): Holder {
+    let t = Tree(1, null)
+    let h = Holder(t)
+    print(t.value)
+    return h
+}
+
+fun put(h: Holder, t: Tree) {
+    h.tree = t
+}
+
+@NoCount
+fun through(h: Holder, t: Tree) {
+    put(h, t)
+}
+
+@NoCount
+fun push(trees: inout List<Tree>) {
+    trees.add(Tree(3, null))
+}
+
+@NoCount
+fun call(f: (Int) -> Int): Int = f(1)
+
+fun main() {
+    let f = { x: Int -> x + 1 }
+    var trees = [Tree(1, null)]
+    push(&trees)
+    let h = Holder(first(trees))
+    hold(h, trees[0])
+    through(h, trees[0])
+    print(twice().tree?.value)
+    print(leftOf(trees[0])?.value)
+    print(call(f))
+}

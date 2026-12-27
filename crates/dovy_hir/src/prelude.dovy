@@ -5275,8 +5275,9 @@ pub fun __httpOfTest(method: String, url: String, headers: List<(String, String)
     __testFakes.get()?.httpSet()?.answer(method, url, headers, body)
 
 /// The environment variable `name` (`os.env`), as the test running sees
-/// it under `test.env`, or the process's own.
-pub fun __envVar(name: String): String? {
+/// it under `test.env`, or the process's own. A recorded run (33.4) keeps
+/// the digest alone of one that is `secret`.
+pub fun __envVar(name: String, secret: Bool = false): String? {
     let fakes = __testFakes.get()
     if fakes != null {
         let env = fakes.envSet()
@@ -5284,7 +5285,7 @@ pub fun __envVar(name: String): String? {
             return env.read(name)
         }
     }
-    let v = __fs(21, name, "")
+    let v = __fs(if secret { 4021 } else { 21 }, name, "")
     return if __fsStatus() == 0 { v } else { null }
 }
 
@@ -7422,6 +7423,12 @@ pub annotation NoAlloc on Function
 /// (chapter 33.1). Its `inout` collections are held once when it starts: a
 /// call copies a shared one before it.
 pub annotation NoCopy on Function
+
+/// A function that never counts a reference more, through any call it may
+/// make: it lends what it is given and moves what it makes. Proved on the
+/// lowered program, the error naming the reference that needs a count
+/// (chapter 10.15).
+pub annotation NoCount on Function
 
 /// The function a microcontroller runs when its interrupt line `line` asks,
 /// from 0 as the chip's manual numbers them (chapter 23.8). It runs in the

@@ -103,7 +103,9 @@ pub fn identity(args: &BuildArgs, unit: &Unit) -> Option<String> {
 fn of_the_run(name: &str) -> bool {
     matches!(
         name,
-        "DOVY_DIAGNOSTICS"
+        "DOVY_CONFIG"
+            | "DOVY_CONFIG_SECRETS"
+            | "DOVY_DIAGNOSTICS"
             | "DOVY_FLIGHT_RECORDER"
             | "DOVY_KEEP_PERCENT"
             | "DOVY_LARGE_PAGES"

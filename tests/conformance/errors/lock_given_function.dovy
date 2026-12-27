@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A stored function given to a function that calls it runs under the lock
+// held there, as calling it does (11.6, 34.9).
+
+fun each(xs: List<Int>, f: (Int) -> Unit) {
+    for x in xs {
+        f(x)
+    }
+}
+
+// Hands its parameter on, from a lambda.
+fun twice(f: (Int) -> Unit) = each([1, 2]) { f(it) }
+
+// Keeps what it is given, and calls nothing.
+class Kept {
+    var all: List<(Int) -> Unit> = []
+
+    pub fun keep(f: (Int) -> Unit) {
+        all.add(f)
+    }
+}
+
+shared class Bus(var handler: shared (Int) -> Unit, let quiet: @NoSuspend shared (Int) -> Unit) {
+    var sent: Int = 0
+
+    pub fun calls() {
+        handler(1)
+    }
+
+    pub fun gives() {
+        each([1], handler)
+    }
+
+    pub fun givesOn() {
+        let h = handler
+        twice(h)
+    }
+
+    pub fun chooses(first: Bool) {
+        each([1], if first then handler else quiet)
+    }
+
+    pub fun toList() {
+        [1, 2].forEach(handler)
+    }
+
+    // What follows waits for nothing under the lock.
+    pub fun keeps(k: Kept) {
+        k.keep(handler)
+    }
+
+    pub fun givesQuiet() {
+        each([1], quiet)
+    }
+
+    pub fun givesOwn(f: (Int) -> Unit) {
+        each([1], f)
+        each([1]) { sent += it }
+    }
+
+    pub fun names() {
+        let add: (Int) -> Unit = { sent += it }
+        each([1], add)
+    }
+}
+
+fun main() {
+    let b = Bus({ sleep(1ms) }, { print(it) })
+    b.calls()
+    b.gives()
+    b.givesOn()
+    b.chooses(true)
+    b.toList()
+    b.keeps(Kept())
+    b.givesQuiet()
+    b.givesOwn { print(it) }
+    b.names()
+}

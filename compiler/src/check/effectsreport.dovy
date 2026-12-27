@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `dovyc check --effects` prints (chapter 34.6), as
+// crates/dovy_hir/src/effects.rs does.
+
+// One function of the report. What it says of allocating and failing
+// (`lowered`) is found once the program is lowered.
+pub class EffectsListed(pub func: Int, pub name: String, pub marks: String, pub body: Bool) {
+    // Before those two, and after them.
+    pub var before: List<String> = []
+    pub var lowered: List<String> = []
+    pub var after: List<String> = []
+}
+
+// A line for each function of the project, or a few for each function
+// called `name`.
+pub class EffectsReport(pub project: Bool, pub name: String) {
+    pub var of: List<EffectsListed> = []
+
+    // The functions with a body, which the lowered program may have.
+    pub fun asked(): List<Int> = of.filter { it.body }.map { it.func }
+
+    // What the lowered program says of each of `asked`: nothing for one it
+    // holds no code of.
+    pub fun lowered(said: List<List<String>>) {
+        var i = 0
+        for one in of {
+            if one.body {
+                one.lowered = said[i]
+                if said[i].isEmpty and not project {
+                    one.lowered = ["allocating and failing are known once the program calls it"]
+                }
+                i += 1
+            }
+        }
+    }
+
+    pub fun text(): String {
+        var out = StringBuilder()
+        for one in of {
+            var lines: List<String> = []
+            if one.marks != "" {
+                lines.add(one.marks)
+            }
+            for more in [one.before, one.lowered, one.after] {
+                for line in more {
+                    lines.add(line)
+                }
+            }
+            if project {
+                out.append("${one.name}: ${lines.join(", ")}\n")
+            } else {
+                out.append("${one.name}\n")
+                for line in lines {
+                    out.append("  $line\n")
+                }
+            }
+        }
+        if of.count > 0 {
+            return out.build()
+        }
+        return if project then "no function of this project has a mark or takes a function\n" else "no function with a body is called `$name`\n"
+    }
+}

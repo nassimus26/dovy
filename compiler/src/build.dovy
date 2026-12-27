@@ -36,7 +36,7 @@
 import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
 import driver.{linkWasm, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
-import check.{clusterManifest, costsText, Session}
+import check.{clusterManifest, CostPart, costLine, costsText, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
 import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperList, routeList, annotationList, Quoted, Switch}
@@ -44,7 +44,7 @@ import syntax
 import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
 import syntax.Tree
-import mir.{cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
+import mir.{countsReport, cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
 import gpucode.{embedKernels, offsetAt}
 import os
 
@@ -1434,8 +1434,8 @@ fun functionNames(program: Program): List<(String, String)> {
 }
 
 // What `dovyc check` is asked to say of the functions of a name:
-// `--effects NAME`, and `--costs NAME` with `--deep`.
-internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false)
+// `--effects NAME`, and `--costs NAME` with `--deep` and `--counts`.
+internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false, internal counts: Bool = false)
 
 // Check `unit` without lowering it, printing what checking found, as
 // `dovy test` checks the program without its tests first.
@@ -1450,9 +1450,10 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     saved.layout.effectsOf = asked.effectsOf
     saved.layout.costsOf = asked.costsOf
     saved.layout.costsDeep = asked.deep
+    saved.layout.costsCounts = asked.counts
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, lower)
     // `--effects NAME`: what the lock proofs found, when they ran.
-    let effects = checked.checker?.effectsReport
+    let effects = checked.checker?.effectsReport?.text()
     if effects != null {
         let _ = fs.stdout().write(effects)
     }
@@ -1473,7 +1474,15 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     // `--costs NAME`: what each line costs, of a program without errors.
     let costs = checked.checker?.costsReport
     if costs != null {
-        let _ = fs.stdout().write(costsText(costs, saved.displays, asked.costsOf))
+        let counted = { p: CostPart ->
+            var out = ""
+            if asked.counts and program != null and p.file < saved.files.count {
+                let lines = saved.files[p.file].text.split("\n")
+                out = countsReport(program, p.name, p.file, p.line, { l -> costLine(if l >= 1 and l <= lines.count then lines[l - 1] else "") })
+            }
+            out
+        }
+        let _ = fs.stdout().write(costsText(costs, saved.displays, asked.costsOf, counted))
     }
     if types {
         var texts: List<(String, String)> = []
@@ -1648,6 +1657,11 @@ internal fun checkCommand(args: List<String>): Int {
             i += 1
             continue
         }
+        if a == "--counts" {
+            asked.counts = true
+            i += 1
+            continue
+        }
         if a == "--effects" or a.startsWith("--effects=") or a == "--costs" or a.startsWith("--costs=") {
             let costs = a.startsWith("--costs")
             var name = ""
@@ -1662,7 +1676,7 @@ internal fun checkCommand(args: List<String>): Int {
                 name = "*"
             }
             if name == "" {
-                printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep]]")
+                printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep] [--counts]]")
                 return 2
             }
             if costs {

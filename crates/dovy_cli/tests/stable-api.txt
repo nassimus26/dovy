@@ -1107,6 +1107,7 @@ core/Neg.neg	fun neg ( ) : Out
 core/Negative	pub annotation Negative ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
 core/NoAlloc	pub annotation NoAlloc on Function
 core/NoCopy	pub annotation NoCopy on Function
+core/NoCount	pub annotation NoCount on Function
 core/NoFail	pub annotation NoFail on Function
 core/NoInline	pub annotation NoInline on Function
 core/NoSuspend	pub annotation NoSuspend on Function
