@@ -4,6 +4,9 @@
 /// The hardware of a microcontroller, in a program with no operating
 /// system under it (chapter 23.8): registers and interrupts. On other
 /// targets a use of it fails.
+// The interrupt lines the processor has room for.
+const LINES: Int = if Target.arch() == "thumbv6m" then 32 else 240
+
 unsafe fun readAt<T>(address: Int): T {
     comptime if T.name == "u8" {
         return unsafe { read8(address) }
@@ -136,7 +139,7 @@ unsafe fun giveWord(address: Int, size: Int, value: u32) {
 pub value Interrupt(pub number: Int) {
     /// Wait until the device asks. One task at a time waits for a line.
     pub fun wait(): Unit {
-        require(number >= 0 and number < 240, "an interrupt line is from 0 to 239, not $number")
+        require(number >= 0 and number < LINES, "an interrupt line is from 0 to ${LINES - 1}, not $number")
         checkCancelled()
         require(unsafe { waitFor(number) } == 0, "another task waits for the interrupt line $number")
         checkCancelled()
@@ -147,7 +150,7 @@ pub value Interrupt(pub number: Int) {
     /// has work to do: the line does not wake one by itself then.
     @NoAlloc @NoSuspend
     pub fun wake(): Unit {
-        require(number >= 0 and number < 240, "an interrupt line is from 0 to 239")
+        require(number >= 0 and number < LINES, "this processor has no such interrupt line")
         unsafe { wakeFor(number) }
     }
 }

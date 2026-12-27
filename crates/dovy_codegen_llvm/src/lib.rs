@@ -59,7 +59,10 @@ impl Backend for Llvm {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { architectures: vec!["x86_64", "aarch64", "wasm32", "thumbv7em"], optimizes: true }
+        Capabilities {
+            architectures: vec!["x86_64", "aarch64", "wasm32", "thumbv6m", "thumbv7m", "thumbv7em", "thumbv8m.main"],
+            optimizes: true,
+        }
     }
 
     fn compile(&self, program: &Program, options: &Options) -> Result<Vec<u8>, Error> {

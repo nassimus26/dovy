@@ -1099,7 +1099,7 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, _a: W, _b: W) {
         #[cfg(target_arch = "wasm32")]
         TARGET => b"wasm32-unknown-unknown",
         #[cfg(not(target_arch = "wasm32"))]
-        TARGET => b"thumbv7em-none-eabi",
+        TARGET => env!("DOVY_TARGET").as_bytes(),
         CPU_COUNT => b"1",
         #[cfg(target_arch = "wasm32")]
         ENTROPY => {

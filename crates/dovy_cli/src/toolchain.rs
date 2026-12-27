@@ -91,7 +91,7 @@ pub fn wasm_ld() -> Result<Command, String> {
 
 /// LLVM's linker for microcontrollers: `ld.lld`.
 pub fn board_ld() -> Result<Command, String> {
-    small_ld("DOVY_BOARD_LD", "ld.lld", "gnu", "thumbv7em-none")
+    small_ld("DOVY_BOARD_LD", "ld.lld", "gnu", crate::targets::name_of(crate::targets::current()))
 }
 
 /// The linker `name`, which Homebrew keeps out of `PATH` (`lld@22`), or the

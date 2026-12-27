@@ -9,10 +9,11 @@ use dovy_pkg::resolve::Graph;
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// A chip: where its flash and its memory are and how large, and the speed
+/// A chip: the target of its processor, where its flash and its memory are and how large, and the speed
 /// its processor starts at.
 struct Chip {
     name: &'static str,
+    target: &'static str,
     flash: (u32, u32),
     ram: (u32, u32),
     hertz: u32,
@@ -20,15 +21,33 @@ struct Chip {
 
 const K: u32 = 1024;
 
-/// The chips `dovy` knows. `mps2-an386` is the board QEMU emulates for
-/// tests; the others start on their internal 16 MHz oscillator.
-const CHIPS: [Chip; 5] = [
-    Chip { name: "stm32f401", flash: (0x0800_0000, 256 * K), ram: (0x2000_0000, 64 * K), hertz: 16_000_000 },
-    Chip { name: "stm32f405", flash: (0x0800_0000, 1024 * K), ram: (0x2000_0000, 128 * K), hertz: 16_000_000 },
-    Chip { name: "stm32f407", flash: (0x0800_0000, 1024 * K), ram: (0x2000_0000, 128 * K), hertz: 16_000_000 },
-    Chip { name: "stm32f411", flash: (0x0800_0000, 512 * K), ram: (0x2000_0000, 128 * K), hertz: 16_000_000 },
-    Chip { name: "mps2-an386", flash: (0, 4096 * K), ram: (0x2000_0000, 4096 * K), hertz: 25_000_000 },
+/// The chips `dovy` knows, with the clock each starts on. `microbit`,
+/// `mps2-an385`, `mps2-an386` and `mps2-an505` are boards QEMU emulates for
+/// tests. The clock of tasks needs the processor's SysTick timer, which the
+/// chip of a real micro:bit leaves out.
+const CHIPS: [Chip; 15] = [
+    chip("stm32f072", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 16), 8),
+    chip("stm32g071", "thumbv6m-none", (0x0800_0000, 128), (0x2000_0000, 36), 16),
+    chip("stm32g0b1", "thumbv6m-none", (0x0800_0000, 512), (0x2000_0000, 144), 16),
+    chip("microbit", "thumbv6m-none", (0, 256), (0x2000_0000, 16), 16),
+    chip("stm32f103", "thumbv7m-none", (0x0800_0000, 64), (0x2000_0000, 20), 8),
+    chip("mps2-an385", "thumbv7m-none", (0, 4096), (0x2000_0000, 4096), 25),
+    chip("stm32f401", "thumbv7em-none", (0x0800_0000, 256), (0x2000_0000, 64), 16),
+    chip("stm32f405", "thumbv7em-none", (0x0800_0000, 1024), (0x2000_0000, 128), 16),
+    chip("stm32f407", "thumbv7em-none", (0x0800_0000, 1024), (0x2000_0000, 128), 16),
+    chip("stm32f411", "thumbv7em-none", (0x0800_0000, 512), (0x2000_0000, 128), 16),
+    chip("mps2-an386", "thumbv7em-none", (0, 4096), (0x2000_0000, 4096), 25),
+    chip("stm32l552", "thumbv8m-none", (0x0800_0000, 512), (0x2000_0000, 256), 4),
+    chip("stm32u575", "thumbv8m-none", (0x0800_0000, 2048), (0x2000_0000, 768), 4),
+    chip("stm32h563", "thumbv8m-none", (0x0800_0000, 2048), (0x2000_0000, 640), 32),
+    chip("mps2-an505", "thumbv8m-none", (0x1000_0000, 4096), (0x3800_0000, 4096), 20),
 ];
+
+/// The sizes are in KB and the clock in MHz.
+const fn chip(name: &'static str, target: &'static str, flash: (u32, u32), ram: (u32, u32), mega: u32) -> Chip {
+    let hertz = mega * 1_000_000;
+    Chip { name, target, flash: (flash.0, flash.1 * K), ram: (ram.0, ram.1 * K), hertz }
+}
 
 /// The chip to link for, and the bytes of the stacks of `main` and of each
 /// task.
@@ -80,7 +99,11 @@ pub fn of(graph: &Graph, triple: &str) -> Result<Board, String> {
 /// Take the chip of `--chip`, or else of `[target.NAME]`, for a build for
 /// `triple`: needed by a microcontroller's target, refused by the others.
 pub fn select(triple: &str, chip: Option<&str>, board: &Board) -> Result<(), String> {
-    let names = || CHIPS.iter().map(|c| format!("`{}`", c.name)).collect::<Vec<_>>().join(", ");
+    let target = crate::targets::name_of(triple);
+    let names = || {
+        let all = CHIPS.iter().filter(|c| c.target == target);
+        all.map(|c| format!("`{}`", c.name)).collect::<Vec<_>>().join(", ")
+    };
     match (crate::targets::board(triple), chip.or(board.chip.as_deref())) {
         (false, None) => Ok(()),
         (false, Some(_)) => Err("`--chip` goes with a target that has no operating system, such as \
@@ -89,14 +112,20 @@ pub fn select(triple: &str, chip: Option<&str>, board: &Board) -> Result<(), Str
         (true, None) => Err(format!(
             "a program for {0} is laid out in the memory of one chip: name it with `--chip`, or in dovy.toml with \
              `chip` under `[target.{0}]`, one of {1}",
-            crate::targets::name_of(triple),
+            target,
             names()
         )),
         (true, Some(name)) => {
             let chip = CHIPS
                 .iter()
                 .find(|c| c.name == name)
-                .ok_or_else(|| format!("unknown chip `{name}`; the chips are {}", names()))?;
+                .ok_or_else(|| format!("unknown chip `{name}`; the chips of {target} are {}", names()))?;
+            if chip.target != target {
+                return Err(format!(
+                    "the processor of `{name}` is not that one: build with `--target {}`",
+                    chip.target
+                ));
+            }
             let stack = board.stack.unwrap_or((chip.ram.1 / 8).clamp(4 * K, 64 * K));
             if stack > chip.ram.1 / 2 {
                 return Err(format!(
@@ -105,7 +134,13 @@ pub fn select(triple: &str, chip: Option<&str>, board: &Board) -> Result<(), Str
                     chip.ram.1 / K
                 ));
             }
-            let _ = CHOSEN.set(Chosen { chip, stack, task_stack: board.task_stack.unwrap_or(8 * K) });
+            // Several tasks fit in the memory, however small.
+            let task = match chip.ram.1 / K {
+                0..32 => 2 * K,
+                32..64 => 4 * K,
+                _ => 8 * K,
+            };
+            let _ = CHOSEN.set(Chosen { chip, stack, task_stack: board.task_stack.unwrap_or(task) });
             Ok(())
         }
     }
@@ -205,6 +240,8 @@ mod tests {
         assert!(select("aarch64-apple-darwin", Some("stm32f405"), &none).unwrap_err().contains("no operating system"));
         assert!(select("thumbv7em-none-eabi", None, &none).unwrap_err().contains("`stm32f411`"));
         assert!(select("thumbv7em-none-eabi", Some("z80"), &none).unwrap_err().contains("unknown chip"));
+        let other = select("thumbv6m-none-eabi", Some("stm32f405"), &none).unwrap_err();
+        assert!(other.contains("--target thumbv7em-none"), "{other}");
         let large = Board { chip: Some("stm32f401".into()), stack: Some(48 * K), task_stack: None };
         assert!(select("thumbv7em-none-eabi", None, &large).unwrap_err().contains("more than half of the 64 KB"));
         let chosen = Chosen { chip: &CHIPS[1], stack: 16 * K, task_stack: 4 * K };

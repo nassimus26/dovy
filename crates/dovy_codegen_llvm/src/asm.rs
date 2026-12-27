@@ -211,8 +211,16 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             // computed by functions, so the code runs with or without a
             // floating-point unit.
             let level = if release { "-Oz" } else { "-O1" };
+            // A Cortex-M0 reads and writes 32 bits in one step, which LLVM
+            // calls a function for unless told.
+            let steps: &[&str] = if target.starts_with("thumbv6m") {
+                &["-Xclang", "-target-feature", "-Xclang", "+atomics-32"]
+            } else {
+                &[]
+            };
             run(Command::new(&clang)
                 .args(["-target", &target, "-mfloat-abi=soft", "-ffunction-sections", "-fdata-sections"])
+                .args(steps)
                 .args(["-x", "ir", "-c", level])
                 .arg(&ll)
                 .arg("-o")

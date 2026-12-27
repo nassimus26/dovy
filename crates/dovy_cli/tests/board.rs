@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Builds for a microcontroller (`thumbv7em-none`, chapter 23.8), run by
-//! QEMU's `mps2-an386`, a Cortex-M4 with no operating system: a program of
+//! QEMU's `mps2-an386`, a Cortex-M4 with no operating system, and for some
+//! by a board of each other Cortex-M: a program of
 //! `tests/board/`, programs of the conformance suite compared with their
 //! recorded output, and what a program that goes wrong says.
 //!
 //! The target is tested when this `dovy` carries its runtime
-//! (`DOVY_RUNTIME_TARGETS=thumbv7em-none-eabi`) and `ld.lld` and
+//! (`DOVY_RUNTIME_TARGETS=thumbv7em-none-eabi,...`) and `ld.lld` and
 //! `qemu-system-arm` are installed; otherwise the test says what it
 //! skipped, or fails when `DOVY_BOARD_REQUIRED` is set.
 
@@ -24,8 +25,12 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn build(source: &Path, out: &Path, chip: &str, release: bool) -> Output {
+    build_for("thumbv7em-none", source, out, chip, release)
+}
+
+fn build_for(target: &str, source: &Path, out: &Path, chip: &str, release: bool) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
-    c.args(["build", "--target", "thumbv7em-none", "--chip", chip, "-o"]).arg(out);
+    c.args(["build", "--target", target, "--chip", chip, "-o"]).arg(out);
     if release {
         c.arg("--release");
     }
@@ -61,9 +66,13 @@ fn ready(name: &str) -> Option<PathBuf> {
 /// Run `program` in the emulator, for a minute at most: its output, its
 /// errors and its status, which is `None` when it did not end.
 fn emulate(program: &Path) -> (String, String, Option<i32>) {
+    emulate_on("mps2-an386", program)
+}
+
+fn emulate_on(machine: &str, program: &Path) -> (String, String, Option<i32>) {
     let file = |end: &str| program.with_extension(end);
     let mut child = Command::new("qemu-system-arm")
-        .args(["-M", "mps2-an386", "-display", "none", "-monitor", "none", "-serial"])
+        .args(["-M", machine, "-display", "none", "-monitor", "none", "-serial"])
         .arg(format!("file:{}", file("serial").display()))
         .args(["-semihosting-config", "enable=on,target=native", "-kernel"])
         .arg(program)
@@ -304,17 +313,21 @@ fn the_registers_of_an_svd_file_work() {
 /// A project of `runtime = "freestanding"` whose program is
 /// `tests/board/NAME.dovy`, built for `chip` in `dir`.
 fn bare(dir: &Path, name: &str, chip: &str, release: bool) -> PathBuf {
+    bare_for("thumbv7em-none", dir, name, chip, release)
+}
+
+fn bare_for(target: &str, dir: &Path, name: &str, chip: &str, release: bool) -> PathBuf {
     let at = dir.join(name);
     std::fs::create_dir_all(at.join("src")).unwrap();
     std::fs::copy(root().join(format!("tests/board/{name}.dovy")), at.join("src/main.dovy")).unwrap();
     let toml = format!(
         "[package]\nname = \"bare\"\nversion = \"0.1.0\"\n\n[profile]\nruntime = \"freestanding\"\n\n\
-         [target.thumbv7em-none]\nchip = \"{chip}\"\n"
+         [target.{target}]\nchip = \"{chip}\"\n"
     );
     std::fs::write(at.join("dovy.toml"), toml).unwrap();
     let out = at.join(if release { "release.elf" } else { "dev.elf" });
     let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
-    c.args(["build", "--target", "thumbv7em-none", "-o"]).arg(&out).args(release.then_some("--release")).arg(&at);
+    c.args(["build", "--target", target, "-o"]).arg(&out).args(release.then_some("--release")).arg(&at);
     let o = c.env("NO_COLOR", "1").output().expect("dovy runs");
     assert!(o.status.success(), "{}", text(&o.stderr));
     out
@@ -335,4 +348,50 @@ fn a_program_needs_no_heap_and_no_tasks() {
     let bytes = flash(&bare(&dir, "lamp", "stm32f405", true));
     eprintln!("lamp: {bytes} bytes");
     assert!(bytes < 3 << 10, "tests/board/lamp.dovy fills {bytes} bytes");
+}
+
+/// One program runs on every Cortex-M, and a stack that overflows is said.
+#[test]
+fn every_cortex_runs_the_same_program() {
+    let Some(dir) = ready("board-every") else { return };
+    let source = root().join("tests/board/any.dovy");
+    let want = std::fs::read_to_string(root().join("tests/board/any.out")).unwrap();
+    let deep = dir.join("deep.dovy");
+    let body = "fun deep(n: Int): Int = if n == 0 then 0 else deep(n + 1) + n % 7\n\n\
+                fun main() {\n    let t = async { deep(1) }\n    print(await t)\n}\n";
+    std::fs::write(&deep, body).unwrap();
+    let mut wrong = Vec::new();
+    for (target, machine, sold) in [
+        ("thumbv6m-none", "microbit", "stm32g071"),
+        ("thumbv7m-none", "mps2-an385", "stm32f103"),
+        ("thumbv7em-none", "mps2-an386", "stm32f405"),
+        ("thumbv8m-none", "mps2-an505", "stm32u575"),
+    ] {
+        for release in [false, true] {
+            let out = dir.join(format!("{machine}-{release}"));
+            let o = build_for(target, &source, &out, machine, release);
+            if !o.status.success() {
+                wrong.push(format!("{machine}: {}", text(&o.stderr)));
+                continue;
+            }
+            let (got, err, status) = emulate_on(machine, &out);
+            let ended = err.contains("division by zero") && status == Some(70);
+            if got != want || !ended {
+                wrong.push(format!("{machine}, release {release}: {status:?}\n{got}{err}"));
+            }
+        }
+        // The Cortex-M0 has nothing that watches the stack of a task.
+        if target != "thumbv6m-none" {
+            let out = dir.join(format!("{machine}-deep"));
+            let o = build_for(target, &deep, &out, machine, false);
+            assert!(o.status.success(), "{}", text(&o.stderr));
+            let (_, err, status) = emulate_on(machine, &out);
+            if !err.contains("stack overflow") || status != Some(70) {
+                wrong.push(format!("{machine}, a stack that overflows: {status:?}\n{err}"));
+            }
+        }
+        let bytes = flash(&bare_for(target, &dir, "lamp", sold, true));
+        eprintln!("lamp on {sold}: {bytes} bytes");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }

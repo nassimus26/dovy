@@ -23,6 +23,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", runtime.join("Cargo.toml").display());
     println!("cargo:rerun-if-changed={}", manifest_dir.join("../dovy_runtime_web/src").display());
     println!("cargo:rerun-if-changed={}", manifest_dir.join("../dovy_runtime_web/Cargo.toml").display());
+    println!("cargo:rerun-if-changed={}", manifest_dir.join("../dovy_runtime_web/build.rs").display());
 
     // The host's runtime, then one for each other target named in
     // DOVY_RUNTIME_TARGETS (Rust triples, comma-separated): a release of

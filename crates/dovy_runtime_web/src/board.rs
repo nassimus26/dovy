@@ -24,6 +24,43 @@ unsafe extern "C" {
     fn dovy_board_panic();
 }
 
+/// The interrupt lines the processor has room for.
+#[cfg(cortex = "v6m")]
+const LINES: usize = 32;
+#[cfg(not(cortex = "v6m"))]
+const LINES: usize = 240;
+
+// The end of a function that goes on at `$to`, which may be out of reach of
+// a Cortex-M0's jump.
+#[cfg(cortex = "v6m")]
+macro_rules! go_to {
+    ($to:literal) => {
+        concat!("ldr r0, =", $to, "\nbx r0\n.ltorg")
+    };
+}
+#[cfg(not(cortex = "v6m"))]
+macro_rules! go_to {
+    ($to:literal) => {
+        concat!("b ", $to)
+    };
+}
+
+// Take away the limit a Cortex-M33 holds the stack to.
+#[cfg(cortex = "v8m")]
+macro_rules! no_limit {
+    () => {
+        "movs r1, #0\nmsr msplim, r1"
+    };
+}
+#[cfg(not(cortex = "v8m"))]
+macro_rules! no_limit {
+    () => {
+        ""
+    };
+}
+
+// The instructions below are those of every Cortex-M, the M0 included.
+//
 // The first word of the table is the stack, the second where the processor
 // starts. The stack stands at the start of the memory, below the data, so
 // that one that overflows faults instead of writing over the data.
@@ -54,7 +91,7 @@ global_asm!(
     ".word dovy_board_irq_\\n",
     ".endm",
     ".set line_number, 0",
-    ".rept 240",
+    ".rept {lines}",
     "line %line_number",
     ".set line_number, line_number + 1",
     ".endr",
@@ -64,7 +101,7 @@ global_asm!(
     ".global dovy_board_unserved",
     ".thumb_func",
     "dovy_board_unserved:",
-    "b dovy_board_line",
+    go_to!("dovy_board_line"),
     // The program's `@PanicHandler` takes the place of this one.
     ".section .text.dovy_board_quiet, \"ax\"",
     ".type dovy_board_quiet, %function",
@@ -82,22 +119,23 @@ global_asm!(
     "ldr r1, =__data_end",
     "ldr r2, =__data_load",
     "b 2f",
-    "1: ldr r3, [r2], #4",
-    "str r3, [r0], #4",
+    "1: ldm r2!, {{r3}}",
+    "stm r0!, {{r3}}",
     "2: cmp r0, r1",
     "blo 1b",
     "ldr r0, =__bss_start",
     "ldr r1, =__bss_end",
     "movs r3, #0",
     "b 4f",
-    "3: str r3, [r0], #4",
+    "3: stm r0!, {{r3}}",
     "4: cmp r0, r1",
     "blo 3b",
     // `dovy_board_start`, or `dovy_board_bare` for a program with no heap
     // and no tasks: the linker's script says which, and leaves the other
     // out with all it needs.
     "ldr r0, =__dovy_start",
-    "orr r0, r0, #1",
+    "movs r1, #1",
+    "orrs r0, r1",
     "blx r0",
     "udf #0",
     ".ltorg",
@@ -114,16 +152,20 @@ global_asm!(
     "cmp r0, r1",
     "blo 1f",
     "ldr r1, =dovy_board_ask_at",
-    "bic r1, r1, #1",
+    "movs r2, #1",
+    "bics r1, r2",
     "ldr r2, [r0, #24]",
     "cmp r1, r2",
     "bne 1f",
     "adds r2, #2",
     "str r2, [r0, #24]",
-    "mov r2, #-1",
+    "movs r2, #0",
+    "mvns r2, r2",
     "str r2, [r0]",
     "bx lr",
-    "1: ldr r0, =__stack_top",
+    "1:",
+    no_limit!(),
+    "ldr r0, =__stack_top",
     "mov sp, r0",
     "bl dovy_board_fault",
     ".ltorg",
@@ -136,6 +178,7 @@ global_asm!(
     "dovy_board_ask_at:",
     "bkpt #0xab",
     "bx lr",
+    lines = const LINES,
 );
 
 unsafe extern "C" {
@@ -352,6 +395,55 @@ extern "C" fn dovy_board_fault() -> ! {
 
 // ------------------------------------------------------------------- tasks
 
+// Leave the registers a function keeps on this stack, its pointer in the
+// first argument, and take those of the stack in the second one.
+#[cfg(cortex = "v7m")]
+macro_rules! change_stack {
+    () => {
+        "push {{r3-r11, lr}}
+        mov r3, sp
+        str r3, [r0]
+        mov sp, r1
+        pop {{r3-r11, pc}}"
+    };
+}
+// A Cortex-M0 pushes and pops the low registers only.
+#[cfg(cortex = "v6m")]
+macro_rules! change_stack {
+    () => {
+        "push {{r3-r7, lr}}
+        mov r4, r8
+        mov r5, r9
+        mov r6, r10
+        mov r7, r11
+        push {{r4-r7}}
+        mov r3, sp
+        str r3, [r0]
+        mov sp, r1
+        pop {{r4-r7}}
+        mov r8, r4
+        mov r9, r5
+        mov r10, r6
+        mov r11, r7
+        pop {{r3-r7, pc}}"
+    };
+}
+// A Cortex-M33 checks each move of the stack against its limit, which is
+// therefore changed between the two stacks.
+#[cfg(cortex = "v8m")]
+macro_rules! change_stack {
+    () => {
+        "push {{r3-r11, lr}}
+        mov r3, sp
+        str r3, [r0]
+        movs r3, #0
+        msr msplim, r3
+        mov sp, r1
+        msr msplim, r2
+        pop {{r3-r11, pc}}"
+    };
+}
+
 // A task has a stack of its own and runs until it parks: `switch` then
 // leaves its registers on that stack and takes those of the next one.
 // Everything runs on the main stack pointer, handlers included.
@@ -361,16 +453,13 @@ global_asm!(
     ".type dovy_board_switch, %function",
     ".thumb_func",
     "dovy_board_switch:",
-    "push {{r3-r11, lr}}",
-    "mov r2, sp",
-    "str r2, [r0]",
-    "mov sp, r1",
-    "pop {{r3-r11, pc}}",
+    change_stack!(),
 );
 
 unsafe extern "C" {
-    /// Leave this stack, whose pointer goes to `from`, for the stack `to`.
-    fn dovy_board_switch(from: *mut usize, to: usize);
+    /// Leave this stack, whose pointer goes to `from`, for the stack `to`,
+    /// whose lowest address is `limit`, or 0 for that of `main`.
+    fn dovy_board_switch(from: *mut usize, to: usize, limit: usize);
 }
 
 /// The words `dovy_board_switch` leaves on a stack.
@@ -431,7 +520,7 @@ fn others(from: usize, kept: *mut usize) {
                 Some((f, false)) if f == from => return,
                 Some((f, false)) => {
                     guard(fiber::stack_of(f));
-                    return dovy_board_switch(kept, *fiber::saved(f));
+                    return dovy_board_switch(kept, *fiber::saved(f), fiber::stack_of(f));
                 }
                 Some((f, true)) => {
                     let top = fiber::dovy_web_begin(f as *mut _);
@@ -442,7 +531,7 @@ fn others(from: usize, kept: *mut usize) {
                     at.write_bytes(0, SAVED);
                     at.add(SAVED - 1).write(task as extern "C" fn() -> ! as usize);
                     guard(fiber::stack_of(f));
-                    return dovy_board_switch(kept, at as usize);
+                    return dovy_board_switch(kept, at as usize, fiber::stack_of(f));
                 }
                 None if ALARM != 0 || fiber::listening() => rest_unless_asked(),
                 None => {
@@ -463,8 +552,12 @@ extern "C" fn task() -> ! {
 
 /// Make the lowest bytes of the running task's stack read-only, so that one
 /// that overflows faults instead of writing over the heap. The stack of
-/// `main` (0) is at the start of the memory and needs none.
+/// `main` (0) is at the start of the memory and needs none. A processor
+/// with no memory protection unit has the check of `fiber::check_stack`
+/// alone, when a task waits.
+#[cfg(not(cortex = "v8m"))]
 fn guard(stack: usize) {
+    const KIND: *const u32 = 0xe000_ed90 as *const u32;
     const CONTROL: *mut u32 = 0xe000_ed94 as *mut u32;
     const NUMBER: *mut u32 = 0xe000_ed98 as *mut u32;
     const BASE: *mut u32 = 0xe000_ed9c as *mut u32;
@@ -472,6 +565,9 @@ fn guard(stack: usize) {
     // SAFETY: the memory protection unit's registers; a stack starts at a
     // multiple of 2 KB. The rest of the memory stays as it is.
     unsafe {
+        if KIND.read_volatile() >> 8 & 0xff == 0 {
+            return;
+        }
         NUMBER.write_volatile(0);
         SIZE.write_volatile(0);
         if stack != 0 {
@@ -519,6 +615,10 @@ pub fn may_wait() -> bool {
     mask & 1 == 0 && handler & 0x1ff == 0
 }
 
+/// A Cortex-M33 has a limit for the stack: `dovy_board_switch` sets it.
+#[cfg(cortex = "v8m")]
+fn guard(_stack: usize) {}
+
 /// Mask the interrupts: 1 when they were already, for [`dovy_board_unmask`].
 #[unsafe(no_mangle)]
 extern "C" fn dovy_board_mask() -> i64 {
@@ -538,13 +638,16 @@ extern "C" fn dovy_board_unmask(before: i64) {
 
 unsafe extern "C" {
     /// The handlers of the lines, in the table the processor reads.
-    static dovy_board_lines: [usize; 240];
+    static dovy_board_lines: [usize; LINES];
     fn dovy_board_unserved();
 }
 
 /// Whether the program has a function for the line `n`.
 fn served(n: usize) -> bool {
-    // SAFETY: a constant table of 240 words, read past the optimizer, which
+    if n >= LINES {
+        return false;
+    }
+    // SAFETY: a constant table of `LINES` words, read past the optimizer, which
     // does not know what the linker puts there.
     unsafe {
         (&raw const dovy_board_lines).cast::<usize>().add(n).read_volatile() | 1

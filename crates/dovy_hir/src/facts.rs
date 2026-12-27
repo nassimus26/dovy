@@ -201,19 +201,21 @@ pub fn os() -> String {
         // By its name (`wasm32-web`) or its triple.
         "wasm32" if t.contains("wasi") => "wasi".into(),
         "wasm32" => "web".into(),
-        "thumbv7em" => "none".into(),
+        t if t.starts_with("thumb") => "none".into(),
         _ => os.to_string(),
     }
 }
 
-/// The target's architecture: `x64`, `arm64`, `wasm32` or `thumbv7em`.
+/// The target's architecture: `x64`, `arm64`, `wasm32`, or that of a
+/// microcontroller: `thumbv6m`, `thumbv7m`, `thumbv7em` or `thumbv8m`.
 pub fn arch() -> String {
     let t = target();
     if t.starts_with("wasm32") {
         return "wasm32".into();
     }
-    if t.starts_with("thumbv7em") {
-        return "thumbv7em".into();
+    // `thumbv8m-none`, or its triple `thumbv8m.main-none-eabi`.
+    if t.starts_with("thumb") {
+        return t.split(['-', '.']).next().unwrap_or("").into();
     }
     t.split('-').nth(1).unwrap_or("").to_string()
 }

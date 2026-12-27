@@ -25,7 +25,10 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("linux-arm64-musl", "aarch64-unknown-linux-musl"),
     ("wasm32-wasi", "wasm32-wasip2"),
     ("wasm32-web", "wasm32-unknown-unknown"),
+    ("thumbv6m-none", "thumbv6m-none-eabi"),
+    ("thumbv7m-none", "thumbv7m-none-eabi"),
     ("thumbv7em-none", "thumbv7em-none-eabi"),
+    ("thumbv8m-none", "thumbv8m.main-none-eabi"),
 ];
 
 /// The runtime library built for each target this `dovy` carries: the

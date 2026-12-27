@@ -20,7 +20,7 @@ use dovy_syntax::{NodeOrToken, Parse, SyntaxKind::*, SyntaxNode, TextRange};
 /// The operating systems a target may have (`Target.os()`).
 const OSES: [&str; 8] = ["linux", "macos", "ios", "android", "windows", "wasi", "web", "none"];
 /// The architectures a target may have (`Target.arch()`).
-const ARCHES: [&str; 4] = ["x64", "arm64", "wasm32", "thumbv7em"];
+const ARCHES: [&str; 7] = ["x64", "arm64", "wasm32", "thumbv6m", "thumbv7m", "thumbv7em", "thumbv8m"];
 /// The build profiles.
 const PROFILES: [&str; 2] = ["dev", "release"];
 
