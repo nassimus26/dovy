@@ -14,6 +14,7 @@ import fs
 import net.{TcpStream}
 import postgres
 import sql
+import sql.{DataSourceConfig}
 import net.tls.{TlsServerConfig, TlsConfig, TrustStore}
 import crypto.{SigningKey, SignatureAlgorithm}
 
@@ -616,6 +617,48 @@ test "full-text search over the wire, as an application of PostgreSQL writes it"
     _ = run(c, "create index notes_search on notes using search (body) with (analyzer = english)")
     assert rowsOf(c, "select id from notes where search_match('notes_search', ?) order by _score desc limit 1", [sql.SqlValue.Text("nodes")]) == ["i2"]
     assert rowsOf(c, "select id from search('notes_search', ?)", [sql.SqlValue.Text("nodes")]) == ["s2"]
+    server.close()
+    db.close()
+}
+
+// A component over the pool of the `[datasource]` table (24.3).
+@Component
+class Shelf(pool: postgres.Pool) {
+    pub fun rows(text: String): List<String> = rowsOf(pool.database(), text)
+}
+
+test "datasource.migrate applies the pending migrations before the pool is given" {
+    let (db, server) = serverFor("migrate")
+    let dir = ".dovy-build/pgwire-migrations-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    _ = fs.writeText("$dir/0001_books.sql", "create table books (id bigint primary key, title text);\ninsert into books (id, title) values (1, 'Dune');\n")
+    let url = "postgres://dovy@127.0.0.1:${server.port}/dovy?sslmode=disable"
+    let count = "select count(*) from dovy_migrations"
+    // Not asked for: nothing is applied.
+    match wire<Shelf>(with = [DataSourceConfig(url, migrations = dir)]) {
+        Ok(s)  -> {
+            assert s.rows("select title from books").join(" ").startsWith("error")
+        }
+        Err(e) -> fail("$e")
+    }
+    // Asked for, twice: applied once.
+    for _ in 0..<2 {
+        match wire<Shelf>(with = [DataSourceConfig(url, migrate = true, migrations = dir)]) {
+            Ok(s)  -> {
+                assert s.rows("select title from books") == ["sDune"]
+                assert s.rows(count) == ["i1"]
+            }
+            Err(e) -> fail("$e")
+        }
+    }
+    // A migration that fails makes the wiring fail.
+    _ = fs.writeText("$dir/0002_broken.sql", "alter table nowhere add column x text;\n")
+    match wire<Shelf>(with = [DataSourceConfig(url, migrate = true, migrations = dir)]) {
+        Ok(_)  -> fail("the broken migration was taken")
+        Err(e) -> {
+            assert "$e".contains("nowhere")
+        }
+    }
     server.close()
     db.close()
 }

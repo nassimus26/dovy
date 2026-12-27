@@ -4945,8 +4945,10 @@ Tests: `run/config_values.dovy`, `run/inject_config.dovy` (with
 `.args`), `errors/inject_config*.dovy`, the `tests/settings` fixtures of
 `selfhost_test`, `db-drivers/postgres/checks/postgres_datasource.dovy`.
 
-Left: `Path` and `Regex` settings (no `Path` type; a `Regex` has no text
-form), `datasource.migrate` acted on by the `migrate` package, and
+27 December: `fs.Path` (`std/fs/path.dovy`, `run/fs_path.dovy`) and `Regex`
+are settings, and the PostgreSQL and MySQL drivers apply the pending
+migrations when `datasource.migrate` asks for it (`applied` in their
+`lib.dovy`, tested in `db/server/src/pgwire_test.dovy`). Left:
 `whenConfig` components in a `List<any T>` or of a scope other than
 `Shared`. Known and not from this lane: in a development build the Rust
 compiler prints "the MIR verifier stopped after N states" for
@@ -4954,8 +4956,11 @@ compiler prints "the MIR verifier stopped after N states" for
 `dovyc` does not, so `selfhost_test` on the settings fixtures passes only
 with `DOVY_VERIFY_MIR=0`, as CI runs it.
 
-The same lane holds next: "Scripts in a running program" (chapter 31),
-then "Dovy as a Java library" (15.5).
+Native Dovy libraries first (15.10), row at 62%: a facade is a file of
+`std/*/compat/`, listed in both `stdlib` tables and in `native.rs` and
+`native.dovy`. `yaml` and `json` stay in Python on purpose
+(spec/decisions.md). Left: the drivers' facades, which need `[provides]` in
+their manifests, `tensor` and `ml`, Dovy-DB, and the registry's checks.
 
 ### GPU lane (22 Dec): tensors and training on a device
 

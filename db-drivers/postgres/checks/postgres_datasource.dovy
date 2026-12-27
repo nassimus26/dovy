@@ -39,6 +39,11 @@ fun main() {
         Ok(o)  -> print(o.place())
         Err(e) -> print("no orders: $e")
     }
+    // Migrations asked for, and no server to apply them to: no pool.
+    match wire<Orders>(with = [DataSourceConfig("postgres://shop@127.0.0.1:1/shop?sslmode=disable", migrate = true)]) {
+        Ok(o)  -> print(o.place())
+        Err(_) -> print("no orders: the migrations could not be applied")
+    }
     let source = config.load<sql.DataSourceConfig>(
         Sources(args = ["--datasource.url=postgres://localhost/app", "--datasource.pool=0"], dir = "none"),
     )

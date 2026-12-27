@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spec: 17.2
+// `fs.Path`: a path taken apart and put together by its text, and a path
+// and a `Regex` as JSON fields.
+
+import fs
+import fs.{Path}
+import json
+
+@Derive(Json)
+value Rule(pub file: Path, pub only: Regex, pub backup: Path? = null)
+
+fun main() {
+    let app = Path("/srv") / "shop" / "app.tar.gz"
+    print("$app ${app.name} ${app.stem} ${app.extension} ${app.parent} ${app.isAbsolute} ${app.parts}")
+    for text in ["/", "/srv", "srv", "srv/", "a//b/./c", ".", "README", ".profile", "a/.env.local", "x."] {
+        let p = Path(text)
+        print("$text: name `${p.name}` stem `${p.stem}` ext `${p.extension}` parent ${p.parent} parts ${p.parts}")
+    }
+    for text in ["/srv/a/../b", "a/../..", "../x", "/..", "./a/./b/", "a/..", "/"] {
+        print("$text -> ${Path(text).normalized()}")
+    }
+    print("${Path("a") / "/etc"} ${Path("a/") / "b"} ${Path("a") == Path("a")} ${Path.parse("")} ${Path.parse("a\u{0}b")} ${Path.parse("a b")}")
+
+    let dir = Path("/tmp") / "dovy-path-${__wallNanos()}"
+    _ = fs.createDir((dir / "in").text, parents = true)
+    _ = fs.writeText((dir / "in" / "note.txt").text, "hello")
+    print("${fs.readText((dir / "in" / "note.txt").text)} ${fs.list(dir.text)}")
+    _ = fs.removeAll(dir.text)
+
+    let rule = Rule(Path("logs/app.log"), Regex("^ERROR\\s+(\\w+)"))
+    let text = json.encode(rule)
+    print(text)
+    match json.decode<Rule>(text) {
+        Ok(r)  -> print("${r.file.name} ${r.only.matches("ERROR disk")} ${r.only.matches("INFO disk")} ${r.backup}")
+        Err(e) -> print(e)
+    }
+    print(json.decode<Rule>("{\"file\": \"\", \"only\": \"a\"}"))
+    print(json.decode<Rule>("{\"file\": \"a\", \"only\": \"(a\"}"))
+}
