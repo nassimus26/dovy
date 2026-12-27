@@ -13,7 +13,9 @@ lines = {
  "open-q": "Power, clarity, or speed?",
  "open-a": "Dovy refuses to choose.",
  "open-rust": "In Rust, power and speed come at a cost.",
- "open-dovy": "In Dovy, the same function takes two lines.",
+ # The owner: the viewer must know that the compiler still gives what Rust gives, without those rules. Dovy is
+ # memory-safe by default (README, docs/29-memory-safety.md), so the line says so.
+ "open-dovy": "In Dovy, the same function takes two lines, and stays fast and memory-safe.",   # the owner's wording: "Still fast and memory-safe.",
 }
 for name, text in lines.items():
     s, r = k.create(text, voice="af_heart", speed=1.0, lang="en-us")
