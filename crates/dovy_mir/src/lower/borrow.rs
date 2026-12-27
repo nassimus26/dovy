@@ -385,6 +385,9 @@ impl FnLower<'_, '_> {
                 self.payload(v, ty)
             }
             ExprKind::If { cond, then, els: Some(els) } => {
+                if let Some(known) = self.decided(cond) {
+                    return self.borrow_value(if known { then } else { els });
+                }
                 let c = self.condition(cond);
                 let out = self.temp(MTy::Ptr);
                 let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());

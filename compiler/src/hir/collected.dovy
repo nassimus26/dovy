@@ -639,13 +639,44 @@ pub class Collected(c: Collector) {
 
     pub fun fileText(file: Int): String = c.files[file].text
 
+    // Where the trait is written that the type `adt` was made for by an
+    // annotation, whose code stands after the text of the file, or -1.
+    fun madeFor(adt: Int, file: Int): Int {
+        for imp in c.program.adts[adt].impls {
+            for t in c.traitSyntax {
+                if t.id == imp.traitRef.id and t.file == file and t.tree === c.files[file] {
+                    let n = t.tree.child(t.node, Kind.NAME)
+                    let at = t.tree.starts[if n >= 0 then n else t.node]
+                    if at < c.written[file] {
+                        return at
+                    }
+                }
+            }
+        }
+        return -1
+    }
+
     // Where the type is written that the compiler wrote `f` for, such as
     // the `show()` of a type that has none, or -1.
     pub fun writtenFor(f: Int): Int {
         let src = source(f)
         let owner = c.program.funcs[f].owner
-        if owner < 0 or src.node < 0 or src.tree === c.files[src.file] {
+        // The code of a wrapping annotation is where the annotation is.
+        let asked = wrapAts[f]
+        if asked != null and wrapNames[f] != null and src.kind == SOURCE_GENERATED {
+            return asked
+        }
+        if owner < 0 or src.node < 0 {
             return -1
+        }
+        // What `@Transactional` runs around a method is where that method
+        // is.
+        let around = c.genAt[f] ?? -1
+        if around >= 0 {
+            return around
+        }
+        if src.tree === c.files[src.file] {
+            return if src.tree.starts[src.node] < c.written[src.file] then -1 else self.madeFor(owner, src.file)
         }
         for a in c.syntax {
             if a.id == owner and a.file == src.file and a.tree === c.files[a.file] {
@@ -1349,6 +1380,9 @@ pub class Collected(c: Collector) {
 
     // The type arguments written on `node`: `<A, B>`.
     // A trait named with its type arguments, or null (reported).
+    // What `dovy audit` says of the named facts (13.6).
+    pub fun trustedFacts(shown: List<String>): String = c.trustedFacts(shown)
+
     pub fun traitRefAt(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? = c.traitRef(file, tree, node, selfAdt)
 
     pub fun typeArgNodes(tree: Tree, node: Int): List<Int> = typeArgs(tree, node).nodes
@@ -1830,6 +1864,16 @@ pub class Collected(c: Collector) {
     pub get costsOf: String = c.layout.costsOf
 
     pub get costsDeep: Bool = c.layout.costsDeep
+
+    // The lines that the places of `f` are in, as they were written.
+    pub fun linesOf(f: Int): List<String> {
+        let src = source(f)
+        if self.writtenFor(f) < 0 and src.tree !== c.files[src.file] {
+            return src.tree.text.split("\n")
+        }
+        let written = c.layout.asWritten
+        return (if src.file < written.count then written[src.file] else c.files[src.file].text).split("\n")
+    }
 
     pub get factsOf: String? = c.layout.factsOf
 

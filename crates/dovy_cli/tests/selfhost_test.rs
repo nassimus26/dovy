@@ -992,6 +992,14 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let (want, got) = sides.command("explain", "expand", &["security", "main.dovy"]);
     let listed = String::from_utf8_lossy(&want.stdout).into_owned();
     assert_eq!(listed, String::from_utf8_lossy(&got.stdout), "`explain security`: what is printed");
+    // The named facts trusted, with who gives them.
+    for side in [&sides.rust, &sides.dovy] {
+        std::fs::write(side.join("expand").join("main.dovy"), include_str!("facts/given.dovy")).unwrap();
+    }
+    let (want, got) = sides.command("audit", "expand", &["main.dovy"]);
+    let text = |out: &std::process::Output| String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text(&want).contains("2 named facts trusted"), "{}", text(&want));
+    assert_eq!(text(&want), text(&got), "`audit`: what is printed");
     for expected in ["@Auth(role = ", "@Public\n", "(from the class)", "GET /openapi.json: "] {
         assert!(listed.contains(expected), "`{expected}` is not in the list:\n{listed}");
     }

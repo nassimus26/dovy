@@ -444,6 +444,10 @@ enum Command {
     /// out of an annotation of their type (13.6). Without a file, the
     /// project of the current directory.
     Explain { what: String, file: Option<PathBuf> },
+    /// List what the program trusts without a check: each named fact, the
+    /// package that answers for it and the functions that give it (13.6).
+    /// Without a path, the project of the current directory.
+    Audit { path: Option<PathBuf> },
     /// Work on what the `security` package needs (24.12).
     Security {
         #[command(subcommand)]
@@ -739,8 +743,14 @@ fn start() -> ExitCode {
     dovy_hir::inject::set_profile(cli.profile.clone());
     // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
     // (24.3).
-    if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..) | Command::Explain { .. })
-    {
+    if matches!(
+        cli.command,
+        Command::Run { .. }
+            | Command::Replay { .. }
+            | Command::Test(..)
+            | Command::Explain { .. }
+            | Command::Audit { .. }
+    ) {
         dovy_hir::inject::set_command_profile(Some("dev".into()));
     }
     if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..)) {
@@ -920,6 +930,7 @@ fn command(cli: Cli) -> ExitCode {
         }
         Command::Expand { file } => expand(&file),
         Command::Explain { what, file } => explain(&what, file.as_deref()),
+        Command::Audit { path } => audit(path.as_deref()),
         Command::Security { action } => apikey::run(action),
         Command::Bind { lang, header, name, out, include } => {
             if lang == "rust" {
@@ -1489,6 +1500,15 @@ fn explain(what: &str, file: Option<&Path>) -> Result<ExitCode, Failure> {
         return Ok(ExitCode::SUCCESS);
     }
     print!("{}", dovy_hir::wrapper_list(&hir, at, &unit.files[at].text));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `dovy audit [PATH]` (13.6, 18.11).
+fn audit(path: Option<&Path>) -> Result<ExitCode, Failure> {
+    let (unit, hir, _) = checked_file(path.unwrap_or(Path::new(".")))?;
+    let files: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
+    let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
+    print!("{}", dovy_hir::named::trusted(&hir, &files, &packages));
     Ok(ExitCode::SUCCESS)
 }
 

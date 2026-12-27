@@ -69,6 +69,23 @@ extend Checker {
         }
     }
 
+    // The check `from`, of those left open since the one numbered `first`,
+    // is now `to`, or is made whatever the calls prove when it is `kept`.
+    internal fun movedOpen(first: Int, from: Int, to: Int, kept: Bool) {
+        var i = openChecks.count - 1
+        while i >= first {
+            let o = openChecks[i]
+            if o.check == from {
+                if kept {
+                    openChecks.removeAt(i)
+                } else {
+                    openChecks[i] = o.copy(check = to)
+                }
+            }
+            i -= 1
+        }
+    }
+
     // The functions that run other than by a call written in a body: what
     // implements a trait, a remote method and the functions of an
     // annotation.

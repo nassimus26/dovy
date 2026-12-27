@@ -26,6 +26,23 @@ fn a_named_fact_is_listed_with_who_gives_it() {
     listed("given", &[&[], &["again"]]);
 }
 
+/// `dovy audit` lists the facts trusted, and who gives each (13.6).
+#[test]
+fn an_audit_lists_the_facts_trusted() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["audit", "given.dovy"]).current_dir(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Paid, given.dovy:11\n  given by the root package:\n    pay, `@Gives`, given.dovy:15\n    \
+         large, `@Gives`, given.dovy:18\n\
+         Above, given.dovy:12\n  given by the root package:\n    large, `@Gives`, given.dovy:18\n\
+         2 named facts trusted, given by 2 functions\n\
+         not looked at: known vulnerabilities, `unsafe` and foreign code\n"
+    );
+}
+
 /// What `--facts` says of `name`.dovy, with each of `all` after it.
 fn listed(name: &str, all: &[&[&str]]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
@@ -103,6 +120,20 @@ fn a_check_that_every_call_proves_is_left_out() {
     assert!(!checks("    print(digit(3))\n    print(digit([1, 2].count % 10))"));
     assert!(checks("    print(digit(3))\n    print(digit(12))"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A test whose answer is known leaves nothing in the program (32.10), in a
+/// dev build too: neither the test nor the code that never runs.
+#[test]
+fn the_code_behind_a_settled_test_is_left_out() {
+    let out = std::env::temp_dir().join(format!("dovy-settled-{}", std::process::id()));
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/conformance/run/settled_tests.dovy");
+    let built = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", program, "-o"]).arg(&out).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let binary = std::fs::read(&out).unwrap();
+    let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(holds("live noisy or") && !holds("DEAD"));
+    std::fs::remove_file(&out).unwrap();
 }
 
 /// `--facts --json` on facts/data.dovy gives facts/data.json, laid out here

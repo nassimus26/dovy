@@ -582,7 +582,7 @@ impl BodyCk<'_> {
             need
         };
         let vouched = self.cx.hir.vouched.get(&self.func).cloned().unwrap_or_default();
-        let need = need.map(&|f| (!vouched.contains(&f.fact)).then(|| f.clone()));
+        let need = need.map(&|f| (!vouched.iter().any(|v| v.0 == f.fact)).then(|| f.clone()));
         let mut ends: Vec<ExprId> = self.body.root.into_iter().collect();
         for r in self.returns.clone() {
             if let ExprKind::Return(Some(v)) = *self.kind(r) {
