@@ -426,7 +426,7 @@ urls.parMap { url -&gt;
 <li>An allocation is a new string, instance, closure or block, a list growing, or a new task.</li>
 <li>A failure is <code>fail</code>, <code>require</code>, <code>assert</code>, a checked operation that can fail (overflow, division by zero, a lossy conversion, an index not proved in range), or a failure from a call.</li>
 <li>A loop counter's step after its test, a division by a constant other than 0 and -1, and wrapping arithmetic do not count.</li>
-<li>A call through a function value counts for both. A C function counts for neither.</li>
+<li>A call of a function a parameter gives counts for what is given: <code>change { it + 1 }</code> does what that lambda does. A lambda that captures is a new block. Any other call through a function value, or through a method table, counts for both. A C function counts for neither.</li>
 <li>The error names the path: <code></code> <code>mix</code> is <code>@NoFail</code>, but may fail: mix → scale → an integer overflow (main.dovy:12) <code></code>.</li>
 </ul>
 <p>Interrupt handlers and hard real-time loops (<a href="23-targets-and-execution.html">23.8</a>) are the first users.</p>

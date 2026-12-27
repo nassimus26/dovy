@@ -202,6 +202,28 @@ chip = "stm32f405"
 stack = "8 KB"        # of `main`
 task-stack = "4 KB"   # of each task, a multiple of 2 KB</code></pre></div>
 <p>The same project builds and runs its tests on your computer. A package says what it can run on with <code>runtime = ["embedded", "hosted"]</code> under <code>[package]</code>, and a build stops at one that does not run on its target.</p>
+<p>The smallest programs need no heap and no tasks. With <code>runtime = "freestanding"</code>, the compiler proves that <code>main</code> neither allocates nor waits, and names what does. The scheduler and the heap then stay out of the program. <code>main</code> waits for its interrupt functions with <code>rest()</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Volatile, rest}
+
+@Interrupt(28) @NoAlloc @NoSuspend
+fun blink() {
+    unsafe {
+        Volatile&lt;u32&gt;(0x4000_0010).write(0)
+        Volatile&lt;u32&gt;(0x4002_0014).modify { it ^ 32 }
+    }
+}
+
+@PanicHandler @NoAlloc @NoSuspend
+fun stopped() {
+    unsafe { Volatile&lt;u32&gt;(0x4002_0014).write(0) }
+}
+
+fun main() {
+    while true {
+        rest()
+    }
+}</code></pre></div>
+<p><code>@PanicHandler</code> marks the function that runs when a program stops by a failure, with tasks or without: to turn a motor off, or to start the chip again.</p>
 <p><code>print</code> writes to the debug probe or the emulator. A stack that overflows, a full memory and a deadlock each stop the program with a message.</p>
 <h2 id="the-same-program-everywhere">The same program everywhere</h2>
 <p>The program below touches the places where programs usually differ between systems: paths, files and line endings, integer sizes, floating-point results, text encoding and time zones. It prints the same output on macOS, Linux and Windows, on x64 and arm64:</p>
