@@ -680,6 +680,63 @@ test "without it" {
 }
 "#;
 
+/// Annotations that write members, a nested type and a declaration.
+const WRITING: &str = r#"annotation Fluent on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.addNestedType(quote {
+            pub class Steps {
+                pub var taken: Int = 0
+            }
+        })
+        target.addStaticMethod(quote { fun steps(): Steps = Steps() })
+    }
+}
+
+annotation Table on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.addDeclaration(quote { fun rowOf${target.name}(x: ${target.name}): String = "row" })
+    }
+}
+
+annotation Stored = [Table, Fluent]
+
+annotation Marked on Type
+
+@Data
+@Table
+class User(pub name: String)
+
+@Stored
+value Note(pub text: String)
+
+@Marked
+@Data
+class Plain(pub n: Int)
+
+fun main() {
+    print(rowOfUser(User("a")))
+    print(rowOfNote(Note("n")))
+    print(Note.steps().taken)
+    print(Plain(1))
+}
+"#;
+
+#[test]
+fn an_annotation_shows_the_code_it_wrote() {
+    let (_dir, root) = project(WRITING);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "writing");
+    c.initialize(&root, json!({}));
+    c.open(&doc, WRITING);
+    c.diagnostics("diagnostics of the writing program", &doc);
+    for needle in ["Table\nclass User", "Data\n@Table", "Stored\nvalue", "Marked\n@Data", "User(pub", "Note(pub"] {
+        let place = json!({ "textDocument": { "uri": doc }, "position": at(WRITING, needle, 0, 1) });
+        c.request(&format!("hover at {needle:?}"), "textDocument/hover", place.clone());
+        c.request(&format!("generated code at {needle:?}"), "dovy/generatedCode", place);
+    }
+    c.finish();
+}
+
 #[test]
 fn an_annotation_is_followed_to_its_own_declaration() {
     let (_dir, root) = project(SHADOWING);
