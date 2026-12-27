@@ -9,6 +9,7 @@
 import ui.{InputEvent, Scroll, Column, Row, Button, TextField, Switch, Text, Avatar, LazyColumn, Modifier, dp, state, View, Window, Screen, byText, ContextMenu, MenuItem, Insets, PointerKind}
 import os
 import json
+import http.{HttpError}
 
 @View
 fun Counter() {
@@ -46,6 +47,35 @@ test "the page reports the safe area and the on-screen keyboard with its size" {
     // An older page, or a desktop browser: none of either.
     let plain = deviceOf(json.parse("""{"t":"resize","w":800,"h":600}""").ok() ?? fail("bad JSON"), 800, 600)
     assert(plain.safeArea == Insets() and plain.keyboard == 0 and plain.pointer == PointerKind.Mouse)
+}
+
+class Sent() : PageLink {
+    var texts: List<String> = []
+
+    fun send(text: String): Result<Unit, HttpError> {
+        texts.add(text)
+        return Ok(())
+    }
+
+    fun sendBytes(data: Bytes): Result<Unit, HttpError> = Ok(())
+}
+
+test "the page's field holds the program's text, and an edit replaces what it says" {
+    let w = counterWindow()
+    let link = Sent()
+    let tab = Tab(link, w, WebStats(false))
+    let field = Screen(w).find(byText("")).first() ?? w.inspect().find { it.handle.editable }?.handle ?? fail("no field")
+    field.focus()
+    tab.handle("""{"t":"text","s":"a😀e","n":1}""")
+    assert(fieldState(w, 1) == "{\"id\":${quoted(field.key)},\"n\":1,\"from\":4,\"to\":4,\"s\":\"a😀e\"}")
+    // An accent put on the letter before the caret, as iOS does.
+    tab.handle("""{"t":"edit","from":3,"to":4,"s":"é","n":2}""")
+    assert(field.text == "a😀é")
+    assert(tab.edits == 2)
+    // Something taken out of the middle leaves the caret there.
+    tab.handle("""{"t":"edit","from":1,"to":3,"s":"","n":3}""")
+    assert(field.text == "aé")
+    assert(fieldState(w, 3).contains("\"from\":1,\"to\":1"))
 }
 
 test "the semantic DOM layer has one element per element a person reads or uses" {
