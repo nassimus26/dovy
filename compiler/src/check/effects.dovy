@@ -1028,7 +1028,7 @@ internal class LockPass(internal ck: Checker) {
         return "`${program.funcs[func].name}` holds $which ${names.join(" and ")}"
     }
 
-    fun park(held: List<Held>, start: Int, what: String, path: String?) {
+    fun park(held: List<Held>, start: Int, end: Int, what: String, path: String?) {
         if held.count == 0 or parked != null {
             return
         }
@@ -1038,15 +1038,15 @@ internal class LockPass(internal ck: Checker) {
         if lockOf(func) >= 0 {
             help = help + "; or mark the method `@ParksLocked` if waiting under the lock is intended"
         }
-        parked = BodyError(file, start, "$who and $what may park$shownPath", help = help)
+        parked = BodyError(file, start, "$who and $what may park$shownPath", end, help)
     }
 
     // A function value of the type `called` runs here.
-    fun valueRuns(held: List<Held>, start: Int, called: Type, what: String) {
+    fun valueRuns(held: List<Held>, start: Int, end: Int, called: Type, what: String) {
         var i = 0
         while i < lambdaNodes.count {
             if mayBe(called, lambdaTypes[i], 0) and anyPark[lambdaNodes[i]] != null {
-                park(held, start, what, parkPath(lambdaNodes[i], false))
+                park(held, start, end, what, parkPath(lambdaNodes[i], false))
                 break
             }
             i += 1
@@ -1078,7 +1078,7 @@ internal class LockPass(internal ck: Checker) {
             return
         }
         if k == E_ASYNC {
-            park(held, start, "waiting for the task it starts", null)
+            park(held, start, x.end, "waiting for the task it starts", null)
             let l = body.exprs[x.a]
             if l.kind == E_LAMBDA {
                 walk(l.a, [])
@@ -1086,7 +1086,7 @@ internal class LockPass(internal ck: Checker) {
             return
         }
         if k == E_AWAIT {
-            park(held, start, "`await`", null)
+            park(held, start, x.end, "`await`", null)
         } else if k == E_BUILTIN {
             if x.a == BI_WAIT_UNTIL {
                 // Gives back the lock of its own object only.
@@ -1096,12 +1096,12 @@ internal class LockPass(internal ck: Checker) {
                         others.add(h)
                     }
                 }
-                park(others, start, "`waitUntil`", null)
+                park(others, start, x.end, "`waitUntil`", null)
             }
             for a in x.items {
                 for v in places.valuesOf(a) {
                     if v.param < 0 {
-                        valueRuns(held, start, v.ty, "a function value")
+                        valueRuns(held, start, x.end, v.ty, "a function value")
                     }
                 }
             }
@@ -1138,17 +1138,17 @@ internal class LockPass(internal ck: Checker) {
                 // `sleep` is reported as itself below.
                 let leaf = gname == "sleep" and inPrelude(g)
                 if parks and not leaf and (not bound or g == f) {
-                    park(held, start, "`$gname`", parkPath(g, onlyReentered))
+                    park(held, start, x.end, "`$gname`", parkPath(g, onlyReentered))
                 }
             }
             if preludeCall(f) {
-                park(held, start, "`$name`", null)
+                park(held, start, x.end, "`$name`", null)
             }
             // A function value given to what calls it.
             if held.count > 0 {
                 for h in places.given(x, to) {
                     if h.given.param < 0 and self.mayCall(h) {
-                        valueRuns(held, start, h.given.ty, "a function value given to `$name`")
+                        valueRuns(held, start, x.end, h.given.ty, "a function value given to `$name`")
                     }
                 }
             }
@@ -1180,7 +1180,7 @@ internal class LockPass(internal ck: Checker) {
             let callee = body.exprs[x.a]
             let param = callee.kind == E_LOCAL and walkParams[callee.a] != null
             if not param and (types.marksOf(callee.ty) & NO_SUSPEND) == 0 {
-                valueRuns(held, start, callee.ty, "a function value")
+                valueRuns(held, start, x.end, callee.ty, "a function value")
             }
         } else if k == E_FIELD {
             let adt = lockedClass(body.exprs[x.a].ty)

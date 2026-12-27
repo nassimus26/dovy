@@ -56,6 +56,8 @@ pub(crate) struct LetGo<'a> {
     bodies: Vec<Body>,
     /// The functions whose result is borrowed.
     gives: Vec<bool>,
+    /// The program has no heap (`freestanding`).
+    pub(crate) bare: bool,
 }
 
 impl<'a> LetGo<'a> {
@@ -73,7 +75,7 @@ impl<'a> LetGo<'a> {
         let keeps: HashSet<FuncId> =
             program.functions.iter().enumerate().filter(|(_, f)| swaps(f)).map(|(i, _)| FuncId(i as u32)).collect();
         let bodies = program.functions.iter().map(|f| Body::new(f, &keeps)).collect();
-        let mut out = LetGo { program, bodies, gives: vec![true; program.functions.len()] };
+        let mut out = LetGo { program, bodies, gives: vec![true; program.functions.len()], bare: false };
         // Taken to be so until one of what it returns is not.
         loop {
             let mut changed = false;

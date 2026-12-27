@@ -254,7 +254,8 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     if !bare && !locks && !program.functions.iter().any(|f| held.iter().any(|e| f.marks.held(*e).is_some())) {
         return out;
     }
-    let ends = LetGo::new(program);
+    let mut ends = LetGo::new(program);
+    ends.bare = bare;
     for effect in held {
         if raw && effect == Effect::Count {
             continue;
@@ -617,6 +618,10 @@ fn read(
         }
         let counted = if effect == Effect::Fail { counted_steps(f) } else { HashSet::new() };
         for (b, block) in f.blocks.iter().enumerate() {
+            // The text of a failure is made once the function has failed,
+            // so it says nothing of what the function does. A program with
+            // no heap cannot make it.
+            let text_only = effect == Effect::Alloc && !ends.bare && matches!(block.term, Terminator::Fail { .. });
             for (k, s) in block.stmts.iter().enumerate() {
                 let at = || at(program, s.loc);
                 match &s.kind {
@@ -646,7 +651,9 @@ fn read(
                                     Effect::Park => {
                                         parking(*rt, own_waits && f.marks.object.is_some()).map(str::to_string)
                                     }
-                                    _ => runtime(*rt, effect).map(str::to_string),
+                                    _ => runtime(*rt, effect)
+                                        .filter(|what| !text_only || *what != "a new string")
+                                        .map(str::to_string),
                                 }
                             {
                                 here = Some(if effect == Effect::Park { what } else { format!("{what} ({})", at()) });

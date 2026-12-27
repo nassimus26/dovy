@@ -44,7 +44,7 @@ The rule is the same for the three effects. What an operation does by itself is 
 
 ## 34.2 Marks on function types
 
-- **Where.** One or more marks stand before a function type, in any order, and before `shared`: `@NoSuspend shared (Event) -> Unit`. A mark restricts the arrow it stands before: in `(@NoFail (Int) -> Int) -> Int`, only the parameter is restricted. Other annotations than the three marks and `@Convention(C)` are refused there, and so is the same mark twice.
+- **Where.** One or more marks stand before a function type, in any order, and before `shared`: `@NoSuspend shared (Event) -> Unit`. The type may be that of a parameter, a field, a type argument or a result: `fun pick(): @NoFail (Int) -> Int`. A mark restricts the arrow it stands before: in `(@NoFail (Int) -> Int) -> Int`, only the parameter is restricted. Other annotations than the three marks and `@Convention(C)` are refused there, and so is the same mark twice.
 - **Part of the type.** `@NoFail (Int) -> Int` and `(Int) -> Int` are two types. As type arguments they are different, like any two types: a `List<@NoFail (Int) -> Int>` is not a `List<(Int) -> Int>`.
 - **A mark can be dropped.** A value whose type has more marks is accepted where fewer are asked for, as a `shared` function is accepted where a plain one is.
 - **A mark is gained in one way**: a lambda, or the name of a function, written where a marked type is expected. It is then held to the mark as a marked function is. A plain function value never becomes marked, even when every function it could be is free of the effect; the program gives the marked type to the variable, field or parameter it comes from.

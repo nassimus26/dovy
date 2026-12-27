@@ -362,7 +362,7 @@ An unknown call is an error under an object lock, with the same message as a cal
 
 **`@NoAlloc` and `@NoFail`.** Marked `@NoAlloc`, a function must not allocate on Dovy's heap, through any call it may make. Marked `@NoFail`, it must not fail. Both are proved on the lowered program, after the compiler's own proofs.
 
-- An allocation is a new string, instance, closure or block, a list growing, or a new task.
+- An allocation is a new string, instance, closure or block, a list growing, or a new task. The text of a failure (`fail("$n is odd")`, the check of a condition) does not count: it is made once the function has failed. In a `freestanding` program, which has no heap to make it in, it does.
 - A failure is `fail`, `require`, `assert`, a checked operation that can fail (overflow, division by zero, a lossy conversion, an index not proved in range), or a failure from a call.
 - A loop counter's step after its test, a division by a constant other than 0 and -1, and wrapping arithmetic do not count.
 - A call of a function a parameter gives counts for what is given: `change { it + 1 }` does what that lambda does. A lambda that captures is a new block. A call through a method table counts for what each method the program has there does, unless the trait's or the `open` method is marked. Any other call through a function value counts for both, unless its type has the mark ([chapter 34](34-effects.md)). A C function counts for neither.

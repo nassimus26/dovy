@@ -112,6 +112,8 @@ internal class LetGo(program: Program) {
     var bodies: List<LetGoBody> = []
     // The functions whose result is borrowed.
     var gives: List<Bool> = []
+    // The program has no heap (`freestanding`).
+    internal var bare = false
     // Those asked about already, while a local is looked at.
     var seen: Set<Int> = Set()
 

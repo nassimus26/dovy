@@ -71,6 +71,7 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
     }
     let locks = program.functions.any { it.lockOf != "" }
     let ends = letGoOf(program)
+    ends.bare = bare
     for effect in [Effect.Alloc, Effect.Fail, Effect.Count, Effect.Park] {
         var marked: List<Int> = []
         var i = 0
@@ -601,6 +602,10 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
         let counted: Set<String> = if effect == Effect.Fail then countedSteps(f) else Set()
         var b = 0
         for block in f.blocks {
+            // The text of a failure is made once the function has failed,
+            // so it says nothing of what the function does. A program with
+            // no heap cannot make it.
+            let textOnly = effect == Effect.Alloc and not ends.bare and failsHere(block.term)
             var k = 0
             for s in block.stmts {
                 match s.kind {
@@ -626,7 +631,7 @@ class EffectsFound(internal program: Program, ends: LetGo, internal effect: Effe
                                     Effect.Park  -> parkingText(symbol, any != null and f.object >= 0)
                                     else         -> runtimeEffect(symbol, effect)
                                 }
-                                if what != "" {
+                                if what != "" and not (textOnly and what == NEW_STRING) {
                                     here = if effect == Effect.Park then what else "$what (${effectAt(program, s.loc)})"
                                 }
                             }
@@ -1227,7 +1232,7 @@ fun runtimeEffect(symbol: String, effect: Effect): String {
         return ""
     }
     if rt in NEW_STRINGS {
-        return "a new string"
+        return NEW_STRING
     }
     return match rt {
         RuntimeFn.Alloc                               -> "a new block"
@@ -1239,6 +1244,13 @@ fun runtimeEffect(symbol: String, effect: Effect): String {
 
 // The runtime functions that never allocate.
 lazy let ALLOC_FREE: List<RuntimeFn> = [RuntimeFn.Print, RuntimeFn.FmtI64In, RuntimeFn.FmtU64In, RuntimeFn.FfiCall, RuntimeFn.FfiRecorded, RuntimeFn.CMark, RuntimeFn.BufferHold, RuntimeFn.BufferRelease, RuntimeFn.DedicatedEnter, RuntimeFn.DedicatedLeave, RuntimeFn.CRelease, RuntimeFn.CallbackEnter, RuntimeFn.CallbackLeave, RuntimeFn.CallbackFailed, RuntimeFn.F16ToF32, RuntimeFn.Bf16ToF32, RuntimeFn.F32ToF16, RuntimeFn.F32ToBf16, RuntimeFn.F64ToF16, RuntimeFn.F64ToBf16, RuntimeFn.StrEq, RuntimeFn.StrCmp, RuntimeFn.StrCount, RuntimeFn.StrFind, RuntimeFn.StrAsciiState, RuntimeFn.SortStrs, RuntimeFn.CompareBytes, RuntimeFn.AppendWords, RuntimeFn.AddBytes, RuntimeFn.Crc32c, RuntimeFn.OrderStrs, RuntimeFn.StrCuts, RuntimeFn.SplitInto, RuntimeFn.Rehash, RuntimeFn.StrToFloat, RuntimeFn.CopyBytes, RuntimeFn.RemF64, RuntimeFn.RemF32, RuntimeFn.Retain, RuntimeFn.Release, RuntimeFn.ReleaseInto, RuntimeFn.ReleaseExact, RuntimeFn.RetainStr, RuntimeFn.ReleaseStr, RuntimeFn.RetainDyn, RuntimeFn.ReleaseDyn, RuntimeFn.HashMix, RuntimeFn.HashStr, RuntimeFn.HashF64, RuntimeFn.HashSeed, RuntimeFn.HashFinish, RuntimeFn.Prefetch, RuntimeFn.WeakRelease, RuntimeFn.WeakLoad, RuntimeFn.WeakPeek, RuntimeFn.CatchEnter, RuntimeFn.CatchLeave, RuntimeFn.TasksFailing, RuntimeFn.Shield, RuntimeFn.MonitorEnter, RuntimeFn.MonitorExit, RuntimeFn.MonitorEnterPair, RuntimeFn.MonitorExitPair, RuntimeFn.Rethrow, RuntimeFn.CheckCancelled, RuntimeFn.IsTimeout, RuntimeFn.Now, RuntimeFn.WallNow, RuntimeFn.CpuNow, RuntimeFn.ArgCount, RuntimeFn.SetExitStatus, RuntimeFn.PrintError, RuntimeFn.ErrStart, RuntimeFn.ErrPass, RuntimeFn.FsStatus, RuntimeFn.ContextGet, RuntimeFn.FiberScopeGet, RuntimeFn.IsA, RuntimeFn.Poll, RuntimeFn.MainEnd, RuntimeFn.UseCycles, RuntimeFn.Cover, RuntimeFn.AtomicLoad, RuntimeFn.AtomicStore, RuntimeFn.AtomicSwap, RuntimeFn.AtomicCas, RuntimeFn.AtomicAdd, RuntimeFn.EpochEnter, RuntimeFn.EpochLeave, RuntimeFn.Stripe, RuntimeFn.OnceBegin, RuntimeFn.OnceDone, RuntimeFn.OnceFailed, RuntimeFn.OnceValue, RuntimeFn.CloseFailed]
+
+const NEW_STRING: String = "a new string"
+
+fun failsHere(t: Terminator): Bool = match t {
+    Terminator.Fail(_, _) -> true
+    else                  -> false
+}
 
 // Those that make a new string.
 lazy let NEW_STRINGS: List<RuntimeFn> = [RuntimeFn.Concat, RuntimeFn.ConcatGrow, RuntimeFn.ConcatGrow4, RuntimeFn.Concat3, RuntimeFn.Concat4, RuntimeFn.FmtI64, RuntimeFn.FmtU64, RuntimeFn.FmtHex, RuntimeFn.FmtF64, RuntimeFn.FmtF32, RuntimeFn.FmtF16, RuntimeFn.FmtBf16, RuntimeFn.FmtBool, RuntimeFn.FmtChar, RuntimeFn.StrSlice, RuntimeFn.StrFromBytes, RuntimeFn.StrAsciiCase, RuntimeFn.ToC, RuntimeFn.FromC]
