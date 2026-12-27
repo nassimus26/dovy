@@ -1,0 +1,168 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lint `check-then-act` (chapter 33.3): a value read from a shared
+// object decides whether a later call that may write it runs. Lines that
+// end with `// warned` are the ones reported.
+
+import sync.{Atomic, compareAndSet, ConcurrentMap, ConcurrentQueue}
+
+shared class Account(pub(read) var balance: Int) {
+    pub(read) var limit = 0
+    pub fun withdraw(n: Int) { balance -= n }
+    pub fun withdrawIfCovered(n: Int): Bool {
+        if balance < n then return false
+        balance -= n
+        return true
+    }
+    pub fun receipt(n: Int): String {
+        withdraw(n)
+        return "took $n"
+    }
+    pub fun covers(n: Int): Bool = balance >= n
+    pub fun raise() { limit += 1 }
+}
+
+shared class Jobs {
+    pub let waiting = ConcurrentQueue<Int>()
+    let done = Atomic(0)
+    pub fun finished(): Int = done.load()
+    pub fun finish() { done.store(done.load() + 1) }
+}
+
+fun direct(account: Account, n: Int) {
+    if account.balance >= n { // warned
+        account.withdraw(n)
+    }
+}
+
+fun throughLet(account: Account, n: Int) {
+    let b = account.balance
+    let enough = b >= n
+    if enough { // warned
+        account.withdraw(n)
+    }
+}
+
+fun byMethod(account: Account, n: Int) {
+    if account.covers(n) { // warned
+        account.withdraw(n)
+    }
+}
+
+fun leaves(account: Account, n: Int) {
+    if not account.covers(n) then return // warned
+    account.withdraw(n)
+}
+
+fun required(account: Account, n: Int) {
+    require(account.balance >= n, "not enough") // warned
+    account.withdraw(n)
+}
+
+fun looped(account: Account) {
+    while account.balance > 0 { // warned
+        account.withdraw(1)
+    }
+}
+
+fun matched(account: Account) {
+    match account.balance { // warned
+        0 -> {}
+        _ -> account.withdraw(1)
+    }
+}
+
+fun otherResult(account: Account, n: Int): String {
+    if account.balance >= n { // warned
+        return account.receipt(n)
+    }
+    return "nothing"
+}
+
+fun ignoredResult(account: Account, n: Int) {
+    if account.balance >= n { // warned
+        let _ = account.withdrawIfCovered(n)
+    }
+}
+
+// Not reported: another field, another object, one method, the lock held,
+// a result that says whether it acted, or a loop's bound.
+fun quiet(account: Account, other: Account, n: Int): Bool {
+    if account.balance >= n {
+        account.raise()
+        other.withdraw(n)
+    }
+    if account.balance >= n and n > 0 {
+        if not account.withdrawIfCovered(n) then return false
+    }
+    locked(account, account) {
+        if account.balance >= n {
+            account.withdraw(n)
+        }
+    }
+    if account.balance >= n {
+        return account.withdrawIfCovered(n)
+    }
+    return false
+}
+
+fun otherLock(account: Account, other: Account, n: Int) {
+    locked(other, other) {
+        if other.balance == n {
+            other.withdraw(n)
+        }
+        if n > 100 {
+            other.raise()
+        }
+    }
+}
+
+@Suppress("check-then-act")
+fun intended(account: Account, n: Int) {
+    if account.balance >= n {
+        account.withdraw(n)
+    }
+}
+
+fun collections(ages: ConcurrentMap<String, Int>, jobs: Jobs, hits: Atomic<Int>) {
+    if not ages.containsKey("ann") { // warned
+        ages["ann"] = 30
+    }
+    if jobs.waiting.count < 10 { // warned
+        let _ = jobs.waiting.push(1)
+    }
+    if not jobs.waiting.isEmpty {
+        let job = jobs.waiting.pop()
+        if job != null { print("job $job") }
+    }
+    if hits.load() == 0 { // warned
+        hits.store(1)
+    }
+    if hits.load() == 1 {
+        if not hits.compareAndSet(1, 2) { print("someone else") }
+    }
+    if jobs.finished() < 3 { // warned
+        jobs.finish()
+    }
+}
+
+fun main() {
+    let a = Account(100)
+    let b = Account(5)
+    direct(a, 1)
+    throughLet(a, 1)
+    byMethod(a, 1)
+    leaves(a, 1)
+    required(a, 1)
+    matched(a)
+    print(otherResult(a, 1))
+    a.raise()
+    ignoredResult(a, 1)
+    print(quiet(a, b, 1))
+    otherLock(a, b, 3)
+    intended(a, 1)
+    collections(ConcurrentMap<String, Int>(), Jobs(), Atomic(0))
+    looped(a)
+    print(a.balance)
+}

@@ -66,6 +66,7 @@ mod svd;
 mod targets;
 mod task;
 mod test;
+mod testrun;
 mod timings;
 mod toolchain;
 mod toolchains;

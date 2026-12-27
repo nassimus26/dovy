@@ -1227,3 +1227,164 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
         assert_eq!(written(&sides.dovy).unwrap(), schema);
     }
 }
+
+/// Tests that pass their limit in every way (19.12): two that never stop,
+/// one that stops late, one that answers, and what runs beside them.
+const LIMITS: &[(&str, &str)] = &[
+    (
+        "dovy.toml",
+        r#"[package]
+name = "limits"
+
+[test]
+timeout = "20s"
+grace = "600ms"
+"#,
+    ),
+    (
+        "src/main.dovy",
+        r#"import time.{Instant}
+
+fun main() {
+    print("limits")
+}
+
+fun spin(d: Duration): Int {
+    let until = Instant.now() + d
+    var turns = 0
+    while Instant.now() < until {
+        turns += 1
+    }
+    return turns
+}
+"#,
+    ),
+    (
+        "src/main_test.dovy",
+        r#"import sync.{Atomic}
+
+test "quick" {
+    assert 1 + 1 == 2
+}
+
+@Timeout(200ms)
+test "never stops" {
+    let on = Atomic(true)
+    while on.load() {
+    }
+}
+
+// Past its limit it has failed, though it then ends well.
+@Timeout(100ms)
+test "ends in its grace period" {
+    assert spin(400ms) > 0
+}
+
+// Its limit has passed when the process is ended for the first.
+@Timeout(500ms)
+test "never stops either" {
+    assert spin(60s) > 0
+}
+
+// Stopped before its limit, it runs again from the start.
+test "neighbour" {
+    print("the neighbour starts")
+    sleep(2s)
+}
+
+@Timeout(100ms)
+test "answers its limit" {
+    sleep(10s)
+}
+
+// A day of virtual time is not near the limit.
+@Timeout(2s)
+test "virtual time" {
+    test.clock.advance(24h)
+}
+
+@Serial
+test "alone" {
+    print("the serial test runs")
+}
+"#,
+    ),
+];
+
+/// The limit of a test is kept from outside its process: one that never
+/// stops fails and ends the process, every other test has its own result.
+#[test]
+fn tests_that_never_stop_are_ended_from_outside() {
+    // A shell that starts the tests in the background has `SIGQUIT`
+    // ignored, and so would every program from here on: none would take
+    // it to print its stacks.
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn signal(signal: i32, handler: usize) -> usize;
+        }
+        const SIGQUIT: i32 = 3;
+        // SAFETY: the default action, which is what a terminal's shell gives.
+        unsafe { signal(SIGQUIT, 0) };
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let sides =
+        Sides { rust: base.join("rust"), dovy: base.join("dovy"), dovyc: dovyc(&base), runtime: runtime_dir(&base) };
+    for side in [&sides.rust, &sides.dovy] {
+        for (name, text) in LIMITS {
+            let at = side.join("limits").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    }
+    let (want, got) = sides.run("limits", &["--jobs", "8"]);
+    // Between the two are the stacks, which differ from run to run.
+    let parts = |o: &Output, side: &Path| {
+        let text = plain(&o.stderr, side);
+        let at = text.find("a test did not stop").unwrap_or_else(|| panic!("no process was ended:\n{text}"));
+        let lint = text.lines().filter(|l| l.starts_with("warning: unresponsive-cancellation")).map(str::to_string);
+        (lint.collect::<Vec<_>>(), text[..at].to_string(), text[at..].to_string())
+    };
+    let (lint, stacks, report) = parts(&want, &sides.rust);
+    let (lint2, stacks2, report2) = parts(&got, &sides.dovy);
+    assert_eq!((&lint, &report), (&lint2, &report2));
+    assert_eq!(want.status.code(), Some(1));
+    assert_eq!(got.status.code(), Some(1));
+    assert_eq!(lint.len(), 1, "{lint:?}");
+    assert!(lint[0].contains("the test's time limit cannot stop it"), "{lint:?}");
+    if cfg!(unix) {
+        for stacks in [&stacks, &stacks2] {
+            assert!(stacks.contains("at test \"never stops\""), "no stack of the test:\n{stacks}");
+        }
+    }
+    let ended = "it did not stop in the N ms it had for that, so its process was ended";
+    for expected in [
+        "a test did not stop, so its process was ended; 2 tests are left for a new one\n".to_string(),
+        format!("FAIL test \"never stops\" (src/main_test.dovy, N ms)\n  timed out after 200 ms: {ended}"),
+        "FAIL test \"ends in its grace period\" (src/main_test.dovy, N ms)\n  timed out after 100 ms: it ended after N ms\n"
+            .into(),
+        format!("FAIL test \"never stops either\" (src/main_test.dovy, N ms)\n  timed out after 500 ms: {ended}"),
+        "FAIL test \"answers its limit\" (src/main_test.dovy, N ms)\n  timed out after N ms\n".into(),
+        "test result: FAILED. 4 passed, 4 failed;".into(),
+    ] {
+        assert!(report.contains(&expected), "`{expected}` is not in the report:\n{report}");
+    }
+    assert_eq!(report.matches("the neighbour starts").count(), 2, "{report}");
+    assert_eq!(report.matches("the serial test runs").count(), 1, "{report}");
+
+    // After a failure `--fail-fast` starts no other process.
+    let (want, got) = sides.run("limits", &["--jobs", "8", "--fail-fast"]);
+    for (o, side) in [(&want, &sides.rust), (&got, &sides.dovy)] {
+        let text = plain(&o.stderr, side);
+        assert!(text.contains("2 passed, 4 failed, 2 not run after the first failure;"), "{text}");
+        assert_eq!(o.status.code(), Some(1));
+    }
+
+    // What the manifest may not say.
+    for side in [&sides.rust, &sides.dovy] {
+        std::fs::write(side.join("limits/dovy.toml"), "[package]\nname = \"limits\"\n[test]\ngrace = 5\n").unwrap();
+    }
+    let report = sides.same("limits", &["quick"]);
+    assert!(report.contains("[test] grace is a duration, like \"30s\""), "{report}");
+}

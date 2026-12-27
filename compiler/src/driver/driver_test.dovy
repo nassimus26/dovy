@@ -293,6 +293,24 @@ test "MSVC's linker and libraries are found without a Visual Studio prompt" {
     assert newestVersion(["10.0.9.0", "10.0.10.0", "latest"], { _ -> true }) == "10.0.10.0"
 }
 
+test "the time limits of tests are read as manifest.rs reads them" {
+    let head = "[package]\nname = \"a\"\n"
+    let given = parseManifest(head + "[test]\ntimeout = \"2min\"\ngrace = \"500ms\"\n", "/p").orFail("a manifest")
+    assert given.testTimeout == 120_000_000_000
+    assert given.testGrace == 500_000_000
+    let none = parseManifest(head, "/p").orFail("a manifest")
+    assert none.testTimeout == TEST_TIMEOUT
+    assert none.testGrace == TEST_GRACE
+    for bad in ["5", "\"\"", "\"5\"", "\"0s\"", "\"-1s\"", "\"9999999999h\""] {
+        match parseManifest(head + "[test]\ntimeout = $bad\n", "/p") {
+            Ok(_)  -> fail("`$bad` is read as a duration")
+            Err(e) -> {
+                assert e.contains("[test] timeout is a duration, like \"30s\"")
+            }
+        }
+    }
+}
+
 test "the runners of targets are read as manifest.rs reads them" {
     let head = "[package]\nname = \"a\"\n"
     let m = parseManifest(

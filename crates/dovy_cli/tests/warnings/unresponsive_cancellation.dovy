@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lint `unresponsive-cancellation` (chapter 11.4): a loop with no
+// visible bound inside a `timeout` or a task, with a path from one turn to
+// the next that meets no cancellation point. Lines that end with
+// `// warned` are the ones reported.
+
+class Work(pub var left: Int) {
+    pub fun step(): Bool {
+        left -= 1
+        return left > 0
+    }
+}
+
+shared class Flag {
+    pub(read) var up = false
+    pub fun raise() { up = true }
+}
+
+fun compute(n: Int): Int = n * 3 % 7
+
+// Parks on one branch only: it may return without a cancellation point.
+fun sometimes(n: Int) {
+    if n % 2 == 0 { sleep(1ms) }
+}
+
+fun always(n: Int) {
+    if n % 2 == 0 { sleep(1ms) } else { checkCancelled() }
+}
+
+fun again(n: Int): Int = if n == 0 { checked(n) } else { again(n - 1) }
+
+fun checked(n: Int): Int {
+    checkCancelled()
+    return n
+}
+
+fun warned(work: Work, flag: Flag) {
+    let _ = timeout(1s) {
+        var n = 1
+        while true { // warned
+            n = compute(n)
+            if n == 6 then break
+        }
+        while true { // warned
+            n += 1
+            if n % 3 == 0 then continue
+            checkCancelled()
+            if n > 20 then break
+        }
+        while true { // warned
+            sometimes(n)
+            n += 1
+            if n > 30 then break
+        }
+        while true { // warned
+            [1, 2].forEach { n += it }
+            if n > 60 then break
+        }
+        while work.step() {}
+        flag.raise()
+        while not flag.up {} // warned
+    }
+    let task = async {
+        var n = 9
+        var going = true
+        while going { // warned
+            n -= 1
+            going = n > 0
+        }
+    }
+    await task
+}
+
+fun quiet(work: Work) {
+    let _ = timeout(1s) {
+        var n = 0
+        // A path that leaves the loop needs no check.
+        while true {
+            n += 1
+            if n > 10 then break
+            checkCancelled()
+        }
+        while true {
+            always(n)
+            n += 1
+            if n > 20 then break
+        }
+        while true {
+            let _ = again(3)
+            n += 1
+            if n > 30 then break
+        }
+        while true {
+            [1, 2].forEach { checkCancelled() }
+            n += 1
+            sleep(1ms)
+            if n > 40 then break
+        }
+        // Bounds that show.
+        while n > 0 { n -= 1 }
+        for i in 0..<100 { n += i }
+        for x in [1, 2, 3].filter({ it > 1 }) { n += x }
+        var todo = [3, 2, 1]
+        while not todo.isEmpty { let _ = todo.removeLast() }
+        while work.left > 0 { let _ = work.step() }
+    }
+    // Nothing asks this one to stop.
+    var n = 0
+    while true {
+        n += 1
+        if n == 5 then break
+    }
+}
+
+@Suppress("unresponsive-cancellation")
+fun intended() {
+    let _ = timeout(1s) {
+        var n = 0
+        while true {
+            n += 1
+            if n == 5 then break
+        }
+    }
+}
+
+fun main() {
+    warned(Work(3), Flag())
+    quiet(Work(3))
+    intended()
+    print("done")
+}

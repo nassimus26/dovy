@@ -147,7 +147,7 @@ fun experimentalUses(ck: Checker): List<BodyError> {
 }
 
 // Whether the package numbered `pkg` is of the standard library.
-fun isStdPkg(cx: Collected, pkg: Int): Bool {
+internal fun isStdPkg(cx: Collected, pkg: Int): Bool {
     let name = cx.pkgName(pkg)
     return pkg == cx.preludePkg() or name.startsWith("std.") or name.contains(".std.")
 }

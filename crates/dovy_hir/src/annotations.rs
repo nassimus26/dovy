@@ -1253,7 +1253,7 @@ impl Hir {
         self.builtin_name(ann)
     }
 
-    fn builtin_name(&self, ann: AnnId) -> Option<&str> {
+    pub(crate) fn builtin_name(&self, ann: AnnId) -> Option<&str> {
         let d = &self.annotation_defs[ann.0 as usize];
         d.builtin.then_some(d.name.as_str())
     }
@@ -1279,7 +1279,7 @@ impl Hir {
     }
 
     /// Where a function belongs, for annotations written on the type.
-    fn func_adt(&self, f: FuncId) -> Option<AdtId> {
+    pub(crate) fn func_adt(&self, f: FuncId) -> Option<AdtId> {
         match self.funcs[f.0 as usize].kind {
             FuncKind::Method { adt, .. } | FuncKind::Static { adt } | FuncKind::Ctor { adt } => Some(adt),
             _ => None,

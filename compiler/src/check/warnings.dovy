@@ -69,6 +69,9 @@ pub fun finishWarnings(ck: Checker, errors: Int): List<Problem> {
         for w in deprecations(ck) {
             cx.program.warnings.add(w)
         }
+        for w in lints(ck) {
+            cx.program.warnings.add(w)
+        }
     }
     return cx.program.warnings
 }
@@ -177,7 +180,7 @@ fun deprecations(ck: Checker): List<Problem> {
         let body = ck.bodies[here] ?? continue
         let def = program.funcs[here]
         let home = funcAdt(ck, here)
-        if suppressed(cx, ON_FUNC, here, 0) or (home >= 0 and suppressed(cx, ON_ADT, home, 0)) {
+        if suppressed(cx, ON_FUNC, here, 0, "deprecation") or (home >= 0 and suppressed(cx, ON_ADT, home, 0, "deprecation")) {
             continue
         }
         let file = cx.source(here).file
@@ -216,14 +219,14 @@ class DeprecationWriter(cx: Collected, here: Int, home: Int, file: Int) {
     }
 }
 
-// Whether `@Suppress("deprecation")` is written on a declaration.
-fun suppressed(cx: Collected, on: Int, id: Int, index: Int): Bool {
+// Whether `@Suppress(lint)` is written on a declaration.
+internal fun suppressed(cx: Collected, on: Int, id: Int, index: Int, lint: String): Bool {
     for u in cx.program.annotations {
         if u.on != on or u.id != id or u.index != index {
             continue
         }
         let def = cx.program.annotationDefs[u.ann]
-        if def.builtin and def.name == "Suppress" and (cx.annotationText(u, 0) ?? "") == "deprecation" {
+        if def.builtin and def.name == "Suppress" and (cx.annotationText(u, 0) ?? "") == lint {
             return true
         }
     }
