@@ -136,8 +136,8 @@
 <p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>dovy check --costs</code> and recorded runs work today; the rest is designed and not built yet.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
-<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), which are built in both compilers. It holds five additions.</p>
-<p>Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: <code>@NoCopy</code> (33.1) and <code>@Live</code> (33.2). No syntax is added.</p>
+<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, and recorded runs (33.4), which are built in both compilers.</p>
+<p>It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: <code>@NoCopy</code> (33.1) and <code>@Live</code> (33.2). No syntax is added.</p>
 </details>
 <div class="table"><table>
 <tr><th>Section</th><th>What it adds</th><th>Kind</th></tr>
@@ -169,7 +169,7 @@
 <tr><td>Copy of a buffer</td><td>A change to a collection or a string whose buffer something else holds (<a href="10-memory.html#103-copies">10.3</a>, <a href="28-collections-and-streams.html#281-principles">28.1</a>)</td></tr>
 <tr><td>Copy of a large value *(informative)*</td><td>A value of more than 64 bytes that is assigned, passed or returned where the compiler does not avoid the copy (10.3)</td></tr>
 <tr><td>Box</td><td>A value converted to <code>any Trait</code> (<a href="02-types.html#214-traits">2.14</a>) or to <code>dyn</code> (<a href="02-types.html#215-the-dyn-type-locked-as-a-feature">2.15</a>)</td></tr>
-<tr><td>Count *(informative)*</td><td>A reference count raised or lowered, with whether it is atomic, after the compiler's own cancelling (10.4)</td></tr>
+<tr><td>Count *(informative)*</td><td>A reference count raised or lowered, after the compiler's own cancelling (10.4)</td></tr>
 <tr><td>Dynamic call</td><td>A call through <code>any Trait</code>, <code>dyn</code>, an <code>open</code> method or a function value</td></tr>
 <tr><td>Lock</td><td>An object lock or a collection's internal lock taken</td></tr>
 <tr><td>Park</td><td>A point where the fiber may park, as <code>@NoSuspend</code> counts them</td></tr>
@@ -259,7 +259,11 @@ append (store.dovy:12)
 <li><strong>Totals count places in the code, not runs.</strong> The total is the number of lines of each kind, <code>always</code> and <code>if</code>, outside loops, in the function's text, and names the loops that hold the others.<details class="more"><summary>Read more</summary>
 <p>Lines in the two branches of one <code>if</code> are both counted. It is not what a run pays: nothing is multiplied by the turns of a loop, and recursion gets no number.</p>
 </details></li>
-<li><strong>Not listed yet:</strong> checks, until the proofs of chapter 32 say which remain, and what <code>--counts</code> adds. A report never says that a function has no checks.</li>
+<li><strong><code>--costs --counts NAME</code></strong> adds what this compiler leaves of the two informative kinds, once it has lent and moved what it can (<a href="10-memory.html#1015-nocount-no-reference-counting-proved">10.15</a>): under the report of each function asked for, the lines that count a reference, with its name, those that let one go, and those that copy a value of more than 64 bytes.<details class="more"><summary>Read more</summary>
+<p>A generic function has one list for each way its instances differ. What only a failure runs is left out, and so is the code of a lambda, which is a function of its own.</p>
+<p>Whether a count is atomic is known only when the program runs: it is for an object that several fibers hold.</p>
+</details></li>
+<li><strong>Not listed yet:</strong> checks, until the proofs of chapter 32 say which remain. A report never says that a function has no checks.</li>
 <li>The report is produced from the checked program before any backend runs. What a backend removes afterwards is the business of <code>--explain</code>, and <code>--costs</code> never claims it.</li>
 </ul>
 </details>

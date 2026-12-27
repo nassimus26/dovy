@@ -1476,8 +1476,8 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     if costs != null {
         let counted = { p: CostPart ->
             var out = ""
-            if asked.counts and program != null and p.file < texts.count {
-                let lines = texts[p.file].split("\n")
+            if asked.counts and program != null and p.file < saved.files.count {
+                let lines = saved.files[p.file].text.split("\n")
                 out = countsReport(program, p.name, p.file, p.line, { l -> costLine(if l >= 1 and l <= lines.count then lines[l - 1] else "") })
             }
             out

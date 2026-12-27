@@ -21,7 +21,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.6 Enums | run/enum_backing.dovy, run/enum_payload_word_or_reference.dovy, run/recursive_enum.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
 | 2.7 Tuples | run/method_type_arguments.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
 | 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
-| 2.9 Nullable types *(Locked)* | none |
+| 2.9 Nullable types *(Locked)* | errors/type_condition_exits.dovy |
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | none |
 | 2.12 Type aliases | run/alias_static.dovy, run/type_aliases.dovy, errors/type_aliases.dovy |
@@ -344,13 +344,13 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_fast.dovy, run/script_full.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
 | 32.1 Conditions | none |
-| 32.2 Types with a condition | none |
-| 32.3 Where facts come from | none |
+| 32.2 Types with a condition | run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_conditions.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_places.dovy, errors/type_conditions.dovy |
+| 32.3 Where facts come from | run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/type_condition_exits.dovy |
 | 32.4 Loops | none |
 | 32.5 When a fact is lost | none |
 | 32.6 Across functions: `requires` and `ensures` | none |
 | 32.7 Opaque conditions | none |
-| 32.8 When a condition is not proved | none |
+| 32.8 When a condition is not proved | run/type_condition_exits.dovy, run/type_condition_limits.dovy |
 | 32.9 What is proved | none |
 | 32.10 Using proofs | none |
 | 32.11 Generics, `inout`, shared classes, kernels | none |
@@ -358,7 +358,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 32.13 Messages | none |
 | 32.14 A sort, stated completely | none |
 | 32.15 What was left out on purpose | none |
-| 32.16 What is built | none |
+| 32.16 What is built | errors/type_condition_callers.dovy, errors/type_condition_places.dovy |
 | 32.17 What it costs to compile | none |
 | 32.18 Compared with other languages | none |
 | 33.1 Costs made visible | run/collection_copy.dovy, run/no_copy.dovy, errors/no_copy.dovy |
@@ -369,9 +369,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 33.6 What is left out on purpose | none |
 | 33.7 How each addition meets the design rules | none |
 | 34.1 The rule | none |
-| 34.2 Marks on function types | run/function_effects.dovy, errors/function_effect_types.dovy, errors/function_effects_lambdas.dovy |
+| 34.2 Marks on function types | run/function_effects.dovy, run/function_effects_alloc_fail.dovy, errors/function_effect_types.dovy, errors/function_effects_lambdas.dovy |
 | 34.3 A function that takes a function | run/function_effects.dovy |
-| 34.4 Traits and `open` methods | run/function_effects.dovy, errors/function_effects.dovy, errors/function_effects_lambdas.dovy |
+| 34.4 Traits and `open` methods | run/function_effects.dovy, run/function_effects_alloc_fail.dovy, errors/function_effects.dovy, errors/function_effects_lambdas.dovy |
 | 34.5 Packages | none |
 | 34.6 The listing | none |
 | 34.7 What is left out on purpose | none |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-179 of 379 sections named; 162 programs name no section.
+184 of 379 sections named; 163 programs name no section.
