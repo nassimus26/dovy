@@ -512,12 +512,14 @@ impl Facts {
 
     /// The facts of two branches that meet (32.5): those of each that the
     /// other proves, the first's and then the second's.
-    pub(crate) fn meet(&self, other: &Facts) -> Facts {
+    /// With `lookup`, those that the other states.
+    pub(crate) fn meet(&self, other: &Facts, lookup: bool) -> Facts {
         let same = self.list.iter().zip(&other.list).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
         let mut out = Facts { list: self.list[..same].to_vec(), now: self.now };
         for (mine, theirs) in [(self, other), (other, self)] {
             for f in &mine.list[same..] {
-                if theirs.list.iter().any(|g| Rc::ptr_eq(f, g)) || theirs.prove(&f.form).proved {
+                let given = |f: &Form| if lookup { theirs.stated(f).is_some() } else { theirs.prove(f).proved };
+                if theirs.list.iter().any(|g| Rc::ptr_eq(f, g)) || given(&f.form) {
                     out.add_one(f.clone());
                 }
             }

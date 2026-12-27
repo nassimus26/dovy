@@ -1,0 +1,248 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Which locals of a body have a test that could be settled, found in one
+//! pass over it. The answer of a test is known when something else says
+//! something of what it names: another test, a value given to it, a type.
+//! Locals said something of together are of one group; a group with a test
+//! and nothing more has none to settle. Following the facts of a body
+//! costs far more than this look, and most bodies have no such group. The
+//! compiler written in Dovy does the same (`compiler/src/check/near.dovy`).
+
+use super::{BodyCk, is_list};
+use crate::effects::children;
+use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
+
+pub(super) struct Near {
+    /// The groups: a local leads to another one of its group, or is itself.
+    leads: Vec<usize>,
+    said: Vec<u32>,
+    asked: Vec<bool>,
+}
+
+impl Near {
+    fn head(&mut self, l: LocalId) -> usize {
+        let mut at = l.0 as usize;
+        while self.leads[at] != at {
+            self.leads[at] = self.leads[self.leads[at]];
+            at = self.leads[at];
+        }
+        at
+    }
+
+    /// `times` things are said of `locals` together, by a test or not.
+    fn say(&mut self, locals: &[LocalId], test: bool, times: u32) {
+        let Some(&first) = locals.first() else { return };
+        let first = self.head(first);
+        for &l in locals {
+            let other = self.head(l);
+            if other != first {
+                self.leads[other] = first;
+                self.said[first] += self.said[other];
+                self.asked[first] |= self.asked[other];
+            }
+        }
+        self.said[first] += times;
+        self.asked[first] |= test;
+    }
+
+    pub fn has(&self, l: LocalId) -> bool {
+        let mut at = l.0 as usize;
+        while self.leads[at] != at {
+            at = self.leads[at];
+        }
+        self.asked[at] && self.said[at] > 1
+    }
+
+    pub fn has_any(&self) -> bool {
+        (0..self.leads.len()).any(|l| self.leads[l] == l && self.asked[l] && self.said[l] > 1)
+    }
+
+    /// The groups of the body, or none where a call says something of its
+    /// result, which is then followed whole.
+    pub fn of(ck: &BodyCk) -> Option<Near> {
+        let count = ck.body.locals.len();
+        let mut near = Near { leads: (0..count).collect(), said: vec![0; count], asked: vec![false; count] };
+        for m in &ck.met {
+            near.say(&[m.0], false, 1);
+        }
+        for x in &ck.body.exprs {
+            match &x.kind {
+                ExprKind::Block { stmts, .. } => stmts.iter().for_each(|s| near.stmt(ck, s)),
+                ExprKind::Call { func, .. } if ck.has_clause(*func, true) => return None,
+                ExprKind::Call { func, receiver: Some(r), args, .. } if is_list(ck, ck.ty(*r)) => {
+                    let mut of = Vec::new();
+                    if !reads(ck, *r, &mut of) {
+                        continue;
+                    }
+                    match (ck.cx.hir.func(*func).name.rsplit('.').next().unwrap_or_default(), args.first()) {
+                        ("isEmpty", _) => near.say(&of, true, 1),
+                        ("add", _) => near.say(&of, false, 1),
+                        ("get" | "set", Some(i)) => near.say_of(ck, i.1, of),
+                        _ => {}
+                    }
+                }
+                ExprKind::Binary(op, a, b) if op.is_comparison() => near.compared(ck, *op, *a, *b),
+                ExprKind::IsNull { value, .. } => {
+                    if let ExprKind::Local(l) = *ck.kind(*value) {
+                        near.say(&[l], true, 1);
+                    }
+                }
+                ExprKind::Logic(_, a, b) => {
+                    near.flag(ck, *a);
+                    near.flag(ck, *b);
+                }
+                ExprKind::If { cond: a, .. } | ExprKind::While { cond: a, .. } | ExprKind::Unary(UnOp::Not, a) => {
+                    near.flag(ck, *a);
+                }
+                ExprKind::Builtin(Builtin::Require | Builtin::Assert, args) if !args.is_empty() => {
+                    near.flag(ck, args[0]);
+                }
+                ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
+                    near.say_of(ck, args[0], Vec::new());
+                }
+                ExprKind::ForRange { var, start, end, .. } => {
+                    near.say(&[*var], false, 1);
+                    near.say_of(ck, *start, vec![*var]);
+                    near.say_of(ck, *end, vec![*var]);
+                }
+                ExprKind::Match { scrutinee, arms } => near.matched(ck, *scrutinee, arms),
+                _ => {}
+            }
+        }
+        Some(near)
+    }
+
+    fn stmt(&mut self, ck: &BodyCk, s: &Stmt) {
+        match *s {
+            Stmt::Let { local, init: Some(e) } => self.given(ck, local, e),
+            Stmt::Assign { target, value } => {
+                if let ExprKind::Local(l) = *ck.kind(target) {
+                    self.given(ck, l, value);
+                }
+            }
+            Stmt::CompoundAssign { target, value, .. } => {
+                if let ExprKind::Local(l) = *ck.kind(target) {
+                    self.say_of(ck, value, vec![l]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Says something, which is no test, of `with` and the locals of `e`.
+    fn say_of(&mut self, ck: &BodyCk, e: ExprId, mut with: Vec<LocalId>) {
+        if reads(ck, e, &mut with) {
+            self.say(&with, false, 1);
+        }
+    }
+
+    /// `l` holds the value of `e`.
+    fn given(&mut self, ck: &BodyCk, l: LocalId, e: ExprId) {
+        if !matches!(ck.body.locals[l.0 as usize].ty, Ty::Bool | Ty::Nullable(_)) {
+            return self.say_of(ck, e, vec![l]);
+        }
+        match *ck.kind(e) {
+            ExprKind::Lift(_) | ExprKind::Lit(_) => self.say(&[l], false, 1),
+            // Nothing new: they hold the same.
+            ExprKind::Local(m) => self.say(&[l, m], false, 0),
+            _ => {}
+        }
+    }
+
+    /// A condition that is a `Bool` local.
+    fn flag(&mut self, ck: &BodyCk, e: ExprId) {
+        match *ck.kind(e) {
+            ExprKind::Local(l) => self.say(&[l], true, 1),
+            ExprKind::Block { tail: Some(tail), .. } => self.flag(ck, tail),
+            _ => {}
+        }
+    }
+
+    fn compared(&mut self, ck: &BodyCk, op: BinOp, a: ExprId, b: ExprId) {
+        let Ty::Int(t) = ck.ty(a) else { return };
+        let mut of = Vec::new();
+        if !reads(ck, a, &mut of) || !reads(ck, b, &mut of) {
+            return;
+        }
+        // What the type says can be enough: `u >= 0`, `xs.count < 0`.
+        let call = |e: ExprId| matches!(ck.kind(e), ExprKind::Call { .. });
+        let enough = t.min() != i128::from(i64::MIN)
+            || (matches!(op, BinOp::Lt | BinOp::Ge) && call(a))
+            || (matches!(op, BinOp::Gt | BinOp::Le) && call(b));
+        self.say(&of, true, if enough { 2 } else { 1 });
+    }
+
+    fn matched(&mut self, ck: &BodyCk, subject: Option<ExprId>, arms: &[Arm]) {
+        for g in arms.iter().filter_map(|a| a.guard) {
+            self.flag(ck, g);
+        }
+        let mut of = Vec::new();
+        if !subject.is_some_and(|s| reads(ck, s, &mut of)) {
+            return;
+        }
+        of.extend(arms.iter().filter_map(|a| match ck.body.pat(a.pat?).kind {
+            PatKind::Bind(l) => Some(l),
+            _ => None,
+        }));
+        self.say(&of, true, 2);
+    }
+
+    /// The expressions of `root` that name a local of a group with a test
+    /// to settle, or end the code around them: the others change nothing.
+    pub fn matters(&self, ck: &BodyCk, root: ExprId) -> Vec<bool> {
+        let mut found = vec![false; ck.body.exprs.len()];
+        // Each expression, then what holds it, once its parts are read.
+        let mut todo = vec![(root, None, false)];
+        while let Some((e, parent, read)) = todo.pop() {
+            if !read {
+                let own = match ck.kind(e) {
+                    ExprKind::Break(_) | ExprKind::Continue(_) => true,
+                    ExprKind::Local(l) | ExprKind::ForRange { var: l, .. } => self.has(*l),
+                    ExprKind::Block { stmts, .. } => {
+                        stmts.iter().any(|s| matches!(s, Stmt::Let { local, .. } if self.has(*local)))
+                    }
+                    _ => false,
+                };
+                found[e.0 as usize] = own || ck.ty(e) == Ty::Never;
+                todo.push((e, parent, true));
+                todo.extend(children(&ck.body, e).into_iter().map(|c| (c, Some(e), false)));
+            } else if let Some(p) = parent.filter(|_| found[e.0 as usize]) {
+                found[p.0 as usize] = true;
+            }
+        }
+        found
+    }
+}
+
+/// Whether `e` is a sum the facts can name; its locals are added.
+fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
+    let ty = ck.ty(e);
+    let int = matches!(ty, Ty::Int(_));
+    match ck.kind(e) {
+        ExprKind::Local(l) if int || is_list(ck, ty) => {
+            out.push(*l);
+            true
+        }
+        ExprKind::Lit(Lit::Int(_)) => int,
+        ExprKind::NonNull(x) => match *ck.kind(*x) {
+            ExprKind::Local(l) => {
+                out.push(l);
+                true
+            }
+            _ => false,
+        },
+        ExprKind::Unary(UnOp::Neg, a) => reads(ck, *a, out),
+        ExprKind::Binary(_, a, b) => int && reads(ck, *a, out) && reads(ck, *b, out),
+        ExprKind::Call { func, receiver: Some(r), args, .. } => {
+            args.is_empty()
+                && is_list(ck, ck.ty(*r))
+                && ck.cx.hir.func(*func).name.ends_with(".count")
+                && reads(ck, *r, out)
+        }
+        ExprKind::ListLit(_) => is_list(ck, ty),
+        ExprKind::Builtin(Builtin::Convert, args) => args.len() == 1 && reads(ck, args[0], out),
+        ExprKind::Block { tail: Some(tail), .. } => reads(ck, *tail, out),
+        _ => false,
+    }
+}

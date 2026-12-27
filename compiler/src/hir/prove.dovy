@@ -503,11 +503,10 @@ class ProofQuery(against: Form) {
                 if isTaken[k] {
                     continue
                 }
-                let own = ineqsIn(facts[k])
-                if not own.any({ i -> i.places.any({ p -> reach.contains(p) }) }) {
+                if not namesOneOf(facts[k], reach) {
                     continue
                 }
-                if not take(facts[k], own) {
+                if not take(facts[k], ineqsIn(facts[k])) {
                     return taken
                 }
                 isTaken[k] = true
@@ -549,6 +548,34 @@ fun ineqsIn(f: Form): List<Ineq> {
     var out: List<Ineq> = []
     ineqsOf(f, &out)
     return out
+}
+
+// Whether `f` names one of `places`.
+fun namesOneOf(f: Form, places: List<Int>): Bool {
+    match f {
+        Form.One(i)     -> {
+            for p in i.places {
+                if places.contains(p) {
+                    return true
+                }
+            }
+        }
+        Form.All(parts) -> {
+            for p in parts {
+                if namesOneOf(p, places) {
+                    return true
+                }
+            }
+        }
+        Form.Any(parts) -> {
+            for p in parts {
+                if namesOneOf(p, places) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
 }
 
 pub fun namesPlace(f: Form, place: Int): Bool = match f {
@@ -653,8 +680,9 @@ pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: 
     }
 
     // The facts of two branches that meet (32.5): those of each that the
-    // other proves, the first's and then the second's.
-    pub fun meet(other: Known): Known {
+    // other proves, the first's and then the second's; with `byLookup`,
+    // those the other states.
+    pub fun meet(other: Known, byLookup: Bool = false): Known {
         var same = 0
         while same < facts.count and same < other.facts.count and sameForm(
             facts[same],
@@ -664,17 +692,19 @@ pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: 
         }
         var out = Known(facts.take(same), lines.take(same), now)
         for k in same..<facts.count {
-            if other.prove(facts[k]).proved {
+            if other.gives(facts[k], byLookup) {
                 out.addOne(facts[k], lines[k])
             }
         }
         for k in same..<other.facts.count {
-            if prove(other.facts[k]).proved {
+            if gives(other.facts[k], byLookup) {
                 out.addOne(other.facts[k], other.lines[k])
             }
         }
         return out
     }
+
+    fun gives(f: Form, byLookup: Bool): Bool = if byLookup then stated(f) >= 0 else prove(f).proved
 
     // Whether `goal`, an inequality or a choice, is settled by lookup alone.
     pub fun states(goal: Form): Bool = stated(normalForm(goal, false)) >= 0

@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use dovy_syntax::{TextRange, TextSize};
 
+use super::near::Near;
 use super::{BodyCk, Flow, Key, Linear, State, Test, is_temp};
 use crate::check::prove::{BY_TYPE, Form, Ineq};
 use crate::tested::{Kind, Tested, Verdict};
@@ -31,6 +32,11 @@ pub(super) struct Tests {
     /// It says that a name is not null, which is known, but the code after
     /// it reads that name as a `T` thanks to it.
     needed: bool,
+    /// The locals a test could be settled by, or none for all of them.
+    pub near: Option<Near>,
+    /// With `near`, the expressions that name one of them or end the code
+    /// around them: the others change nothing.
+    pub matters: Vec<bool>,
     /// Where a `let` was given a value written in the source.
     written: HashSet<u32>,
 }
@@ -59,6 +65,11 @@ impl Tests {
         };
         let wanted = own && written && ck.body.exprs.iter().any(|e| tests(&e.kind));
         Tests { wanted, ..Tests::default() }
+    }
+
+    /// Whether what `l` holds is of use here.
+    pub fn follows(&self, l: LocalId) -> bool {
+        self.near.as_ref().is_none_or(|n| n.has(l))
     }
 }
 
@@ -159,12 +170,27 @@ impl Flow<'_, '_> {
         verdict
     }
 
+    /// Whether `e` can be a number that names no local, such as `-1`, or
+    /// the count of a list written there.
+    pub(super) fn may_be_number(&self, e: ExprId) -> bool {
+        match self.ck.kind(e) {
+            ExprKind::Block { stmts, .. } => stmts.is_empty(),
+            ExprKind::Lit(_)
+            | ExprKind::Unary(..)
+            | ExprKind::Binary(..)
+            | ExprKind::ListLit(_)
+            | ExprKind::Builtin(Builtin::Convert, _) => true,
+            _ => false,
+        }
+    }
+
     // ------------------------------------------------------- null and Bool
 
     /// The place that says whether `key`'s local is null, or true.
     fn yes_or_no_of(&mut self, l: LocalId, key: Key) -> Option<Linear> {
         let mutable = self.ck.body.locals[l.0 as usize].mutable;
-        if is_temp(self.ck, l)
+        if !self.tests.follows(l)
+            || is_temp(self.ck, l)
             || self.ck.lazy_locals.contains(&l)
             || self.shared.contains(&l)
             || (mutable && l.0 < self.lambda)

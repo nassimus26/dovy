@@ -20,6 +20,7 @@ use crate::contracts::{Clause, Named};
 use crate::facts_report;
 use crate::{BinOp, Builtin, ExprId, ExprKind, FuncId, FuncKind, Lit, LocalId, Logic, PatId, PatKind, Stmt, Ty, UnOp};
 
+mod near;
 mod tested;
 
 /// The candidates a loop keeps at most, the rounds that strike them, and
@@ -152,15 +153,25 @@ pub(super) fn settle(ck: &mut BodyCk) {
     ck.unpledged();
     let asks = std::mem::take(&mut ck.asks);
     let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty() || !ck.tries.is_empty();
-    let tests = tested::Tests::of(ck);
-    let needed = !asks.is_empty() || contracts || facts_report::asked() || tests.wanted;
+    let mut tests = tested::Tests::of(ck);
+    let asked = !asks.is_empty() || contracts || facts_report::asked();
+    // With nothing else to prove, only what a test could be settled by is
+    // followed.
+    if tests.wanted && !asked && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true) {
+        tests.near = near::Near::of(ck);
+        tests.wanted = tests.near.as_ref().is_none_or(near::Near::has_any);
+    }
+    let needed = asked || tests.wanted;
     let Some(root) = ck.body.root.filter(|_| needed) else { return };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
     changed_by_lambdas(ck, root, &mut shared);
     let mut temps = Vec::new();
-    changed_by(ck, root, &mut temps);
+    changed_by(ck, root, &[], &mut temps);
     temps.retain(|&l| is_temp(ck, l));
     shared.append(&mut temps);
+    if let Some(near) = &tests.near {
+        tests.matters = near.matters(ck, root);
+    }
     let mut flow = Flow {
         ck,
         st: State { live: true, ..State::default() },
@@ -248,14 +259,22 @@ fn changed_here(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
 }
 
 /// The variables `e` changes, each once.
-fn changed_by(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
+/// With `matters`, only the expressions it holds are looked into.
+fn changed_by(ck: &BodyCk, e: ExprId, matters: &[bool], out: &mut Vec<LocalId>) {
     let mut todo = vec![e];
     while let Some(e) = todo.pop() {
+        if matters.get(e.0 as usize) == Some(&false) {
+            continue;
+        }
         changed_here(ck, e, out);
         todo.extend(crate::effects::children(&ck.body, e));
     }
     out.sort_by_key(|l| l.0);
     out.dedup();
+}
+
+fn is_list(ck: &BodyCk, ty: Ty) -> bool {
+    ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == ck.cx.hir.list)
 }
 
 /// Whether `l` is a temporary of the compiler.
@@ -270,7 +289,7 @@ fn changed_by_lambdas(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
     while let Some(e) = todo.pop() {
         if let ExprKind::Lambda { body, locals, .. } = *ck.kind(e) {
             let mut inside = Vec::new();
-            changed_by(ck, body, &mut inside);
+            changed_by(ck, body, &[], &mut inside);
             out.extend(inside.into_iter().filter(|l| l.0 < locals.0 || l.0 >= locals.1));
         }
         todo.extend(crate::effects::children(&ck.body, e));
@@ -318,6 +337,10 @@ impl Flow<'_, '_> {
 
     fn type_facts(&self, place: usize) -> Vec<Form> {
         let (at, p) = (Linear::place(place), &self.places[place]);
+        // For the tests alone, the ends of a whole `Int` settle nothing.
+        if self.tests.near.is_some() && p.least == i128::from(i64::MIN) {
+            return Vec::new();
+        }
         let least = Linear::constant(p.least).at_most(&at, 0);
         let most = p.most.and_then(|n| at.at_most(&Linear::constant(n), 0));
         least.into_iter().chain(most).collect()
@@ -346,6 +369,9 @@ impl Flow<'_, '_> {
         if let Some((v, stamps)) = self.temps.get(&l) {
             return self.still(v, stamps).then(|| v.clone());
         }
+        if !self.tests.follows(l) {
+            return None;
+        }
         let mutable = self.ck.body.locals[l.0 as usize].mutable;
         if self.ck.lazy_locals.contains(&l) || self.shared.contains(&l) || (mutable && l.0 < self.lambda) {
             return None;
@@ -358,7 +384,7 @@ impl Flow<'_, '_> {
     }
 
     fn is_list(&self, ty: Ty) -> bool {
-        self.ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.ck.cx.hir.list)
+        is_list(self.ck, ty)
     }
 
     fn stamps_of(&self, v: &Linear) -> Vec<u32> {
@@ -487,7 +513,7 @@ impl Flow<'_, '_> {
         let mut out = State {
             live: true,
             idle: a.idle && b.idle,
-            facts: a.facts.meet(&b.facts),
+            facts: a.facts.meet(&b.facts, self.tests.near.is_some()),
             stamps: a.stamps.clone(),
             known: a.known,
         };
@@ -616,6 +642,9 @@ impl Flow<'_, '_> {
     /// Evaluates `e`: the integer it gives, or the count of the list, as a
     /// sum of places, where it is one.
     fn value(&mut self, e: ExprId) -> Option<Linear> {
+        if self.tests.matters.get(e.0 as usize) == Some(&false) && !self.may_be_number(e) {
+            return None;
+        }
         self.here(self.ck.body.expr(e).span);
         let mut v = self.computed(e);
         self.here(self.ck.body.expr(e).span);
@@ -1079,7 +1108,7 @@ impl Flow<'_, '_> {
     fn turns(&mut self, parts: &[ExprId], turn: impl Fn(&mut Self) -> State) -> State {
         let mut roots = Vec::new();
         for &p in parts {
-            changed_by(self.ck, p, &mut roots);
+            changed_by(self.ck, p, &self.tests.matters, &mut roots);
         }
         let (entry, first) = (std::mem::take(&mut self.st), self.places.len());
         let temps = self.temps.clone();
@@ -1122,7 +1151,8 @@ impl Flow<'_, '_> {
             ..Frame::default()
         };
         let drop_all = |standing: &mut Vec<(Rc<Fact>, bool)>| standing.retain(|s| !s.1);
-        if self.trying >= MOST_DEPTH {
+        // For the tests alone, only the loop looked into looks for its own.
+        if self.trying >= if self.tests.near.is_some() { 1 } else { MOST_DEPTH } {
             drop_all(&mut standing);
         }
         let mut round = 0;

@@ -841,6 +841,9 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 <p>…10% of the time of type checking, against the release before the stage, measured for a build from nothing and for a rebuild after one body changed, on the compiler written in Dovy, on the benchmark programs and on programs written to reach each limit of 32.9.</p>
 <p>It is reported with the build times of <a href="27-performance.html">chapter 27</a>. A stage that exceeds it does not ship.</p>
 </details></li>
+<li>When a function has no condition to prove, the tests of 32.13 are all that is left to look for.<details class="more"><summary>Read more</summary>
+<p>Only the names that a test could be settled by are followed then, and most functions have none, so they are not read at all. On the compiler written in Dovy, this lint adds about 7% to the instructions of <code>dovy check</code>.</p>
+</details></li>
 <li>The cost at run time is measured apart: the checks that remain in the benchmark programs, by kind, with the time they take.</li>
 </ul>
 </details>

@@ -69,14 +69,23 @@ pub(crate) fn check(hir: &mut Hir, files: &[Parse], file_scope: &[usize]) {
     // Code read more than once, for several types, has one answer only
     // where each reading gives it.
     let mut known: HashMap<(usize, TextRange), Option<&Tested>> = HashMap::new();
+    // How often each code was read, and each test in it, with that code.
+    let mut reads: HashMap<(usize, TextRange), u32> = HashMap::new();
+    let mut seen: HashMap<(usize, TextRange), (u32, TextRange)> = HashMap::new();
     for (i, def) in hir.funcs.iter().enumerate() {
         let file = def.span.file;
-        let Some(body) = &def.body else { continue };
+        let Some((body, root)) = def.body.as_ref().and_then(|b| Some((b, b.root?))) else { continue };
         if std_files.contains(&file) || file >= files.len() || file_scope.get(file).is_some_and(|s| *s != 0) {
             continue;
         }
+        let whole = body.expr(root).span.range;
+        *reads.entry((file, whole)).or_default() += 1;
         if body.tested.is_empty() || crate::lints::suppressed(hir, FuncId(i as u32), KNOWN) {
             continue;
+        }
+        let here: HashSet<TextRange> = body.tested.iter().map(|t| t.range).collect();
+        for range in here {
+            seen.entry((file, range)).or_insert((0, whole)).0 += 1;
         }
         for t in &body.tested {
             known
@@ -88,7 +97,8 @@ pub(crate) fn check(hir: &mut Hir, files: &[Parse], file_scope: &[usize]) {
     let told: HashSet<(usize, TextRange)> = hir.warnings.iter().map(|w| (w.file, w.range)).collect();
     let mut found: Vec<(bool, Diagnostic)> = Vec::new();
     for ((file, range), t) in known {
-        let Some(t) = t.filter(|_| !told.contains(&(file, range))) else { continue };
+        let each = seen.get(&(file, range)).is_some_and(|(n, whole)| reads.get(&(file, *whole)) == Some(n));
+        let Some(t) = t.filter(|_| each && !told.contains(&(file, range))) else { continue };
         let root = files[file].syntax();
         if is_written(&root, t) {
             found.push((t.written, said(file, &root.text().to_string(), t)));

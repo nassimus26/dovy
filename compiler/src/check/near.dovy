@@ -1,0 +1,263 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Which locals of a body have a test that could be settled, found in one
+// pass over it. The answer of a test is known when something else says
+// something of what it names: another test, a value given to it, a type.
+// Locals said something of together are of one group; a group with a test
+// and nothing more has none to settle. Following the facts of a body costs
+// far more than this look, and most bodies have no such group. The Rust
+// compiler does the same (crates/dovy_hir/src/check/flow/near.rs).
+
+import types.{Type, TypeKind, BOOL, intBits, intSigned}
+
+internal class Near(count: Int) {
+    // The groups: a local leads to another one of its group, or is itself.
+    var leads = List<Int>()
+    var said = List<Int>()
+    var asked = List<Bool>()
+
+    init {
+        for l in 0..<count {
+            leads.add(l)
+            said.add(0)
+            asked.add(false)
+        }
+    }
+
+    fun head(l: Int): Int {
+        var at = l
+        while leads[at] != at {
+            leads[at] = leads[leads[at]]
+            at = leads[at]
+        }
+        return at
+    }
+
+    // Something is said of `locals` together, by a test or not.
+    internal fun say(locals: List<Int>, isTest: Bool, times: Int = 1) {
+        if locals.isEmpty {
+            return
+        }
+        let first = head(locals[0])
+        for l in locals {
+            let other = head(l)
+            if other != first {
+                leads[other] = first
+                said[first] += said[other]
+                asked[first] = asked[first] or asked[other]
+            }
+        }
+        said[first] += times
+        asked[first] = asked[first] or isTest
+    }
+
+    internal fun has(l: Int): Bool {
+        let at = head(l)
+        return asked[at] and said[at] > 1
+    }
+
+    internal fun hasAny(): Bool {
+        for l in 0..<leads.count {
+            if leads[l] == l and asked[l] and said[l] > 1 {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+extend BodyCk {
+    // The groups of the body, or null where a call says something of its
+    // result, which is then followed whole.
+    internal fun nearTests(): Near? {
+        let near = Near(body.locals.count)
+        for m in met {
+            near.say([m.local], false)
+        }
+        for x in body.exprs {
+            let k = x.kind
+            if k == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_LET {
+                        if s.b >= 0 {
+                            self.givenNear(s.a, s.b, near)
+                        }
+                    } else if s.kind == S_ASSIGN {
+                        if body.exprs[s.a].kind == E_LOCAL {
+                            self.givenNear(body.exprs[s.a].a, s.b, near)
+                        }
+                    } else if s.kind == S_COMPOUND and body.exprs[s.a].kind == E_LOCAL {
+                        var of = [body.exprs[s.a].a]
+                        if self.readsLocals(s.b, &of) {
+                            near.say(of, false)
+                        }
+                    }
+                }
+            } else if k == E_CALL {
+                if hasClause(x.a, true) {
+                    return null
+                }
+                self.calledNear(x, near)
+            } else if k == E_BINARY and isComparison(x.c) {
+                self.comparedNear(x, near)
+            } else if k == E_IS_NULL {
+                if body.exprs[x.a].kind == E_LOCAL {
+                    near.say([body.exprs[x.a].a], true)
+                }
+            } else if k == E_LOGIC {
+                self.flagNear(x.a, near)
+                self.flagNear(x.b, near)
+            } else if k == E_IF or k == E_WHILE or (k == E_UNARY and x.b == U_NOT) {
+                self.flagNear(x.a, near)
+            } else if k == E_BUILTIN {
+                if (x.a == BI_REQUIRE or x.a == BI_ASSERT) and not x.items.isEmpty {
+                    self.flagNear(x.items[0], near)
+                } else if x.a == BI_CONVERT and x.items.count == 1 {
+                    self.sayOf(x.items[0], [], near)
+                }
+            } else if k == E_FOR_RANGE {
+                near.say([x.c], false)
+                self.sayOf(x.a, [x.c], near)
+                self.sayOf(x.b, [x.c], near)
+            } else if k == E_MATCH {
+                self.matchedNear(x, near)
+            }
+        }
+        return near
+    }
+
+    // Says something, which is no test, of `with` and the locals of `e`.
+    fun sayOf(e: Int, with: List<Int>, near: Near) {
+        var of = with
+        if self.readsLocals(e, &of) {
+            near.say(of, false)
+        }
+    }
+
+    // `l` holds the value of `e`.
+    fun givenNear(l: Int, e: Int, near: Near) {
+        let ty = body.locals[l].ty
+        let x = body.exprs[e]
+        if ty == BOOL or ty.kind == TypeKind.Nullable {
+            if x.kind == E_LIFT or x.kind == E_LIT {
+                near.say([l], false)
+            } else if x.kind == E_LOCAL {
+                // Nothing new: they hold the same.
+                near.say([l, x.a], false, 0)
+            }
+        } else {
+            self.sayOf(e, [l], near)
+        }
+    }
+
+    // A condition that is a `Bool` local.
+    fun flagNear(e: Int, near: Near) {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            near.say([x.a], true)
+        } else if x.kind == E_BLOCK and x.a >= 0 {
+            self.flagNear(x.a, near)
+        }
+    }
+
+    fun comparedNear(x: Expr, near: Near) {
+        let t = body.exprs[x.a].ty
+        if t.kind != TypeKind.Int {
+            return
+        }
+        var of: List<Int> = []
+        if not self.readsLocals(x.a, &of) or not self.readsLocals(x.b, &of) {
+            return
+        }
+        // What the type says can be enough: `u >= 0`, `xs.count < 0`.
+        let narrow = intBits(t.id) != 64 or not intSigned(t.id)
+        let low = (x.c == B_LT or x.c == B_GE) and body.exprs[x.a].kind == E_CALL
+        let high = (x.c == B_GT or x.c == B_LE) and body.exprs[x.b].kind == E_CALL
+        near.say(of, true, if narrow or low or high then 2 else 1)
+    }
+
+    fun calledNear(x: Expr, near: Near) {
+        if x.b < 0 or not self.isListOf(body.exprs[x.b].ty) {
+            return
+        }
+        var of: List<Int> = []
+        if not self.readsLocals(x.b, &of) {
+            return
+        }
+        let parts = program.funcs[x.a].name.split(".")
+        let member = parts[parts.count - 1]
+        if member == "isEmpty" {
+            near.say(of, true)
+        } else if member == "add" {
+            near.say(of, false)
+        } else if (member == "get" or member == "set") and not x.items.isEmpty {
+            self.sayOf(x.items[0], of, near)
+        }
+    }
+
+    fun matchedNear(x: Expr, near: Near) {
+        for arm in x.arms {
+            if arm.guard >= 0 {
+                self.flagNear(arm.guard, near)
+            }
+        }
+        var of: List<Int> = []
+        if x.a < 0 or not self.readsLocals(x.a, &of) {
+            return
+        }
+        for arm in x.arms {
+            if arm.pat >= 0 and body.pats[arm.pat].kind == P_BIND {
+                of.add(body.pats[arm.pat].a)
+            }
+        }
+        near.say(of, true, 2)
+    }
+
+    fun isListOf(t: Type): Bool {
+        let adt = types.adtOf(t)
+        return adt >= 0 and adt == preludeAdt("List")
+    }
+
+    // Whether `e` is a sum the facts can name; its locals are added.
+    fun readsLocals(e: Int, out: inout List<Int>): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LOCAL {
+            if x.ty.kind != TypeKind.Int and not self.isListOf(x.ty) {
+                return false
+            }
+            out.add(x.a)
+            return true
+        }
+        if k == E_LIT {
+            return x.lit.kind == L_INT and x.ty.kind == TypeKind.Int
+        }
+        if k == E_NON_NULL {
+            if body.exprs[x.a].kind == E_LOCAL {
+                out.add(body.exprs[x.a].a)
+                return true
+            }
+            return false
+        }
+        if k == E_UNARY {
+            return x.b == U_NEG and self.readsLocals(x.a, &out)
+        }
+        if k == E_BINARY {
+            return x.ty.kind == TypeKind.Int and self.readsLocals(x.a, &out) and self.readsLocals(x.b, &out)
+        }
+        if k == E_CALL {
+            return x.b >= 0 and x.items.isEmpty and self.isListOf(body.exprs[x.b].ty) and program.funcs[x.a].name.endsWith(".count") and self.readsLocals(
+                x.b,
+                &out,
+            )
+        }
+        if k == E_LIST_LIT {
+            return self.isListOf(x.ty)
+        }
+        if k == E_BUILTIN {
+            return x.a == BI_CONVERT and x.items.count == 1 and self.readsLocals(x.items[0], &out)
+        }
+        return k == E_BLOCK and x.a >= 0 and self.readsLocals(x.a, &out)
+    }
+}

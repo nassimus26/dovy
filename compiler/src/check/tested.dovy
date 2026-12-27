@@ -18,7 +18,7 @@
 // condition of a type is proved as without them.
 
 import syntax.{Kind, Tree}
-import types.{TypeKind, BOOL}
+import types.{TypeKind, BOOL, NEVER}
 import hir.{Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, placeSum}
 
 const KNOWN: String = "known-condition"
@@ -62,6 +62,11 @@ internal class TestsSeen {
     // It says that a name is not null, which is known, but the code after
     // it reads that name as a `T` thanks to it.
     internal var needed = false
+    // The locals a test could be settled by, or null for all of them.
+    internal var near: Near? = null
+    // With `near`, the expressions that name one of them or end the code
+    // around them: the others change nothing.
+    internal var matters: List<Bool> = []
     // Where a `let` was given a value written in the source.
     internal var written: Set<Int> = []
 }
@@ -203,9 +208,60 @@ extend FactFlow {
 
     // --------------------------------------------------- null and Bool
 
+    internal fun matters(e: Int): Bool = tests.matters.isEmpty or tests.matters[e]
+
+    // Whether `e` can be a number that names no local, such as `-1`, or the
+    // count of a list written there.
+    internal fun mayBeNumber(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or (k == E_BUILTIN and x.a == BI_CONVERT) or (
+            k == E_BLOCK and x.stmts.isEmpty
+        )
+    }
+
+    // Finds the expressions that matter, when only the tests are asked for.
+    internal fun findMatters(root: Int) {
+        let near = tests.near ?? return
+        var found = List<Bool>()
+        for _ in 0..<body.exprs.count {
+            found.add(false)
+        }
+        let _ = markMatters(root, near, &found)
+        tests.matters = found
+    }
+
+    fun markMatters(e: Int, near: Near, found: inout List<Bool>): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        var yes = x.ty == NEVER or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and near.has(x.a)) or (
+            k == E_FOR_RANGE and near.has(x.c)
+        )
+        if k == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_LET and near.has(s.a) {
+                    yes = true
+                }
+            }
+        }
+        for c in children(body, e) {
+            if markMatters(c, near, &found) {
+                yes = true
+            }
+        }
+        found[e] = yes
+        return yes
+    }
+
+    // Whether what `l` holds is of use to a test here.
+    internal fun isNear(l: Int): Bool {
+        let near = tests.near ?? return true
+        return near.has(l)
+    }
+
     // The place that says whether the local `l` is null, or true.
     fun yesOrNoOf(l: Int, kind: Int): Linear? {
-        if isTemp(l) or ck.lazyLocals.contains(l) or captured.contains(l) or (body.locals[l].mutable and l < lambda) {
+        if not self.isNear(l) or isTemp(l) or ck.lazyLocals.contains(l) or captured.contains(l) or (body.locals[l].mutable and l < lambda) {
             return null
         }
         return placeSum(place(PlaceKey(kind, l), exact(0), exact(1)))
@@ -363,19 +419,33 @@ internal fun knownConditions(ck: Checker) {
     // Code read more than once, for several types, has one answer only
     // where each reading gives it.
     var known: Map<(Int, Int, Int), KnownTest> = [:]
+    // How often each code was read, and each test in it.
+    var reads: Map<(Int, Int, Int), Int> = [:]
+    var seen: Map<(Int, Int, Int), Int> = [:]
+    var within: Map<(Int, Int, Int), (Int, Int, Int)> = [:]
     for f in 0..<ck.program.funcs.count {
         let body = ck.bodies[f] ?? continue
         let file = cx.source(f).file
-        if body.tested.isEmpty or pass.standard(file) or not cx.inProject(file) or pass.quiet(f, KNOWN) {
+        if body.root < 0 or not cx.inProject(file) or pass.standard(file) {
             continue
         }
+        let whole = (file, body.exprs[body.root].start, body.exprs[body.root].end)
+        reads[whole] = (reads[whole] ?? 0) + 1
+        if body.tested.isEmpty or pass.quiet(f, KNOWN) {
+            continue
+        }
+        var here: Set<(Int, Int, Int)> = []
         for t in body.tested {
             let at = (file, t.start, t.end)
             let had = known[at]
             if had == null {
                 known[at] = t
+                within[at] = whole
             } else if had.verdict != t.verdict {
                 known[at] = KnownTest(t.start, t.end, t.kind, OPEN, [], false)
+            }
+            if here.add(at) {
+                seen[at] = (seen[at] ?? 0) + 1
             }
         }
     }
@@ -386,7 +456,8 @@ internal fun knownConditions(ck: Checker) {
     var warned: List<Problem> = []
     var hinted: List<Problem> = []
     for (at, t) in known {
-        if t.verdict == OPEN or told.contains(at) or not isTestAt(cx.files[at.0], t) {
+        let whole = within[at] ?? continue
+        if t.verdict == OPEN or seen[at] != reads[whole] or told.contains(at) or not isTestAt(cx.files[at.0], t) {
             continue
         }
         let p = saidOfTest(pass, at.0, t)

@@ -97,7 +97,9 @@ implementation problems, counterexamples or measured costs.
 The lint `known-condition` (32.13: `tested.rs` and `check/flow/tested.rs` of
 `dovy_hir`, `check/tested.dovy`) reports tests whose answer the facts give,
 in builds and in editors. It asks the same proof as the conditions do, so a new
-kind of fact reaches it with no more work. Left: a quick fix that removes the
+kind of fact reaches it with no more work. `check/flow/near.rs` and
+`check/near.dovy` choose the names worth following when a body has nothing else
+to prove; a new source of facts about a name says so there too. Left: a quick fix that removes the
 test, and facts about fields, which the chapter does not have yet.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
