@@ -974,20 +974,22 @@ impl Cx {
         Some(self.hir.conds.len() as u32 - 1)
     }
 
+    /// The facts of a type written where it names none (13.6).
+    fn stray_facts(&mut self, file: usize, node: &SyntaxNode) {
+        if let Some(list) = child(node, FACT_LIST)
+            && !self.facts_at.is_some_and(|(f, r)| f == file && r.contains_range(node.text_range()))
+        {
+            let what = "a type names facts only in the parameters, the result and the bounds of a function";
+            let help = "leave them out: a `let` keeps the facts of its value (13.6)";
+            self.error(file, list.text_range(), what, Some(help.into()));
+        }
+    }
+
     /// Resolve a written type. `self_adt` is what `Self` means.
     pub fn resolve_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
         match node.kind() {
             PATH_TYPE => {
-                if let Some(list) = child(node, FACT_LIST)
-                    && !self.facts_at.is_some_and(|(f, r)| f == file && r.contains_range(node.text_range()))
-                {
-                    self.error(
-                        file,
-                        list.text_range(),
-                        "a type names facts only in the parameters and the result of a function",
-                        Some("leave them out: a `let` keeps the facts of its value (13.6)".into()),
-                    );
-                }
+                self.stray_facts(file, node);
                 let names: Vec<SyntaxNode> = node
                     .children()
                     .find(|n| n.kind() == PATH)
@@ -1435,6 +1437,7 @@ impl Cx {
     /// `Repository<User, Int>`. `None` after reporting a problem.
     pub fn resolve_trait_ref(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Option<TraitRef> {
         let range = node.text_range();
+        self.stray_facts(file, node);
         let names: Vec<SyntaxNode> = match node.kind() {
             PATH_TYPE => child(node, PATH).map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect()),
             _ => None,
@@ -2455,7 +2458,6 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::inherit::finish(&mut cx, &adts);
     crate::contracts::inherit(&mut cx);
     resolve_bounds(&mut cx);
-    crate::named::check(&mut cx);
     // Defaults no reference needed are still checked.
     let mut left: Vec<ParamId> = cx.pending_defaults.keys().copied().collect();
     left.sort();
@@ -2478,6 +2480,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         m.required = true;
     }
     annotations::resolve(&mut cx);
+    crate::named::check(&mut cx);
     crate::formats::check(&mut cx);
     crate::packages::check_imports(&mut cx);
     check_extensions(&mut cx);
@@ -2942,8 +2945,14 @@ fn resolve_bounds(cx: &mut Cx) {
         cx.scope = scope;
         for t in bound.children().filter(|n| is_type_node(n.kind())) {
             cx.bound_self = Some(Ty::Param(id));
+            let of_function = bound.ancestors().nth(3).is_some_and(|d| d.kind() == FUN_DECL);
+            cx.facts_at = of_function.then(|| (file, t.text_range()));
             let tr = cx.resolve_trait_ref(file, &t, None);
+            cx.facts_at = None;
             cx.bound_self = None;
+            if of_function {
+                crate::named::bound(cx, file, &t, id);
+            }
             if let Some(tr) = tr {
                 let p = &mut cx.hir.params[id.0 as usize];
                 if p.bounds.iter().any(|b| b.trait_ == tr.trait_) {

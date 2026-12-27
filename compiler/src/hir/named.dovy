@@ -11,7 +11,7 @@
 // in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, ERROR, INT, STR, BOOL}
+import types.{Type, TypeKind, ERROR, INT, STR, BOOL, paramType}
 
 // The place of a receiver among the parameters that have facts, which are
 // kept by function and position: `func * 4096 + position`.
@@ -338,7 +338,7 @@ extend Collector {
         if list < 0 or (factsFile == file and factsStart <= tree.starts[node] and tree.ends[node] <= factsEnd) {
             return
         }
-        self.problem(file, tree, list, "a type names facts only in the parameters and the result of a function", "leave them out: a `let` keeps the facts of its value (13.6)")
+        self.problem(file, tree, list, "a type names facts only in the parameters, the result and the bounds of a function", "leave them out: a `let` keeps the facts of its value (13.6)")
     }
 
     // The type written at `node` may name facts from now on; `node` is -1
@@ -436,10 +436,8 @@ extend Collector {
     // `Loaded("orders")`, or `sql.Loaded("orders")`.
     fun factUse(file: Int, tree: Tree, node: Int, params: List<String>): NamedFact? {
         let path = tree.child(node, Kind.PATH)
-        if path < 0 {
-            return null
-        }
-        let names = tree.nodes(path).filter { n -> tree.kinds[n] == Kind.NAME_REF }
+        // An argument of `@Requires` is an expression.
+        let names = if path >= 0 then tree.nodes(path).filter({ n -> tree.kinds[n] == Kind.NAME_REF }) else factPath(tree, node)
         if names.isEmpty {
             return null
         }
@@ -473,12 +471,7 @@ extend Collector {
         var args: List<FactArg> = []
         for (i, g) in given.indexed() {
             let ty = wanted[i].ty
-            var e = -1
-            for n in tree.nodes(g) {
-                if tree.kinds[n] != Kind.NAME {
-                    e = n
-                }
-            }
+            let e = argumentOf(tree, g)
             let v = if e >= 0 then factArg(tree, e, params) else null
             let fits = v != null and (
                 ty.kind == TypeKind.Error or v.kind == GIVEN_PARAM or (v.kind == GIVEN_TEXT and ty == STR) or (v.kind == GIVEN_NUMBER and ty == INT) or (
@@ -498,7 +491,6 @@ extend Collector {
     // The facts a function's signature names, noted for the function `id`:
     // `places` are the positions of `tags`.
     internal fun noteFacts(id: Int, file: Int, tree: Tree, decl: Int, places: List<Int>, tags: List<Tags>, ret: Tags) {
-        let written = tree.nodes(decl).filter { n -> tree.kinds[n] == Kind.ANNOTATION }
         let gives = annotationNamed(tree, decl, "Gives")
         if gives >= 0 {
             let pkg = pkgs.pkgOf(file)
@@ -509,25 +501,149 @@ extend Collector {
             }
         }
         for (k, t) in tags.indexed() {
-            if t.isPlain() {
-                continue
-            }
-            var other = -1
-            for a in written {
-                if other < 0 and not BESIDE.contains(annotationName(tree, a)) {
-                    other = a
-                }
-            }
-            let all = t.all()
-            if other >= 0 and all.count > 0 {
-                let fact = program.showFact(all[0], program.parameterNames(id))
-                self.problem(file, tree, other, "`@${annotationName(tree, other)}` stands on a function that needs `$fact`, which its callers are not asked for yet", "take the plain type here, and call a function that needs the fact once the value has it")
-            }
-            program.paramFacts[id * 4096 + places[k]] = t
+            self.askedFacts(id, file, tree, decl, places[k], t)
         }
         if not ret.isPlain() {
             program.retFacts[id] = ret
         }
+    }
+
+    // The parameter `place` of the function `id`, or its receiver, needs
+    // `t`, besides what it needs already.
+    fun askedFacts(id: Int, file: Int, tree: Tree, decl: Int, place: Int, t: Tags) {
+        if t.isPlain() {
+            return
+        }
+        var other = -1
+        for a in tree.nodes(decl) {
+            if other < 0 and tree.kinds[a] == Kind.ANNOTATION and not BESIDE.contains(annotationName(tree, a)) {
+                other = a
+            }
+        }
+        let all = t.all()
+        if other >= 0 and all.count > 0 {
+            let fact = program.showFact(all[0], program.parameterNames(id))
+            self.problem(file, tree, other, "`@${annotationName(tree, other)}` stands on a function that needs `$fact`, which its callers are not asked for yet", "take the plain type here, and call a function that needs the fact once the value has it")
+        }
+        let had = program.paramFacts[id * 4096 + place] ?? Tags()
+        program.paramFacts[id * 4096 + place] = had.also(t)
+    }
+
+    // `@Requires(Paid)` on a member: what it is called on has the fact.
+    // Gives whether `a` is one, and not the `@Requires(key)` of 11.9.
+    internal fun memberNeeds(file: Int, tree: Tree, decl: Int, a: Int, f: Int): Bool {
+        if tree.kinds[a] != Kind.ANNOTATION or annotationName(tree, a) != "Requires" {
+            return false
+        }
+        let list = tree.child(a, Kind.ARG_LIST)
+        var given: List<Int> = []
+        for g in (if list >= 0 then tree.nodes(list) else []) {
+            let e = argumentOf(tree, g)
+            if tree.kinds[g] == Kind.ARG and e >= 0 {
+                given.add(e)
+            }
+        }
+        if not given.any({ e -> self.namesFact(file, tree, e) }) {
+            return false
+        }
+        let def = program.funcs[f]
+        var recv = ERROR
+        if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod {
+            recv = self.selfType(def.owner)
+        } else if def.kind == FuncKind.Extension or def.kind == FuncKind.Getter {
+            recv = def.recv
+        } else if def.kind == FuncKind.Member and not program.traits[def.owner].members[def.index].isStatic {
+            recv = paramType(program.traits[def.owner].selfParam)
+        } else {
+            self.problem(file, tree, a, "`@Requires` names a fact on a member, of what it is called on", "name the fact in the type of the parameter that has it: `order: Order[Paid]`")
+            return true
+        }
+        let names = program.parameterNames(f)
+        var all = Tags()
+        for e in given {
+            if not self.namesFact(file, tree, e) {
+                self.problem(file, tree, e, "`@Requires` names facts or context keys, not both", "write one `@Requires` for each")
+                continue
+            }
+            let named = self.factUse(file, tree, e, names) ?? continue
+            factUses.add(FactUse(file, tree, e, named, recv))
+            all = all.also(self.statedFact(named))
+        }
+        self.askedFacts(f, file, tree, decl, RECEIVER_FACTS, all)
+        return true
+    }
+
+    fun namesFact(file: Int, tree: Tree, e: Int): Bool {
+        let path = factPath(tree, e)
+        var found: Item? = null
+        if path.count == 1 {
+            found = self.lookup(file, tree.textOf(path[0]))
+        } else if path.count == 2 {
+            let pkg = pkgs.alias(file, tree.textOf(path[0]))
+            if pkg >= 0 {
+                found = pkgs.exported(pkg, tree.textOf(path[1]))
+            }
+        }
+        let got = found
+        return got != null and got.kind == FACT
+    }
+
+    // The facts that `t`, a bound of the type parameter `p` of a function,
+    // names: `R: Row[Loaded("orders")]`.
+    internal fun boundFacts(file: Int, tree: Tree, t: Int, p: Int) {
+        let list = tree.child(t, Kind.FACT_LIST)
+        if list < 0 {
+            return
+        }
+        var f = 0
+        while f < program.funcs.count and not program.funcs[f].generics.contains(p) {
+            f += 1
+        }
+        let spot = funcSpots[f] ?? return
+        let names = program.parameterNames(f)
+        var all = Tags()
+        for u in tree.nodes(list) {
+            if tree.kinds[u] != Kind.FACT_USE {
+                continue
+            }
+            let named = self.factUse(file, tree, u, names) ?? continue
+            factUses.add(FactUse(file, tree, u, named, paramType(p)))
+            all = all.also(self.statedFact(named))
+        }
+        let def = program.funcs[f]
+        var places: List<Int> = []
+        var had: List<Tags> = []
+        if def.kind == FuncKind.Extension {
+            places.add(RECEIVER_FACTS)
+            had.add(self.onParam(def.recv, p, all))
+        }
+        for (i, q) in def.params.indexed() {
+            places.add(i)
+            had.add(self.onParam(q.ty, p, all))
+        }
+        if not all.isPlain() and had.all({ h -> h.isPlain() }) {
+            self.problem(file, tree, list, "no parameter holds a value of this type, so the fact is asked of nothing")
+        }
+        for (i, h) in had.indexed() {
+            self.askedFacts(f, file, tree, spot.node, places[i], h)
+        }
+    }
+
+    // `own`, on each value of the type parameter `p` that a `ty` holds.
+    fun onParam(ty: Type, p: Int, own: Tags): Tags {
+        let inner = program.types.inner(ty)
+        if inner != null {
+            return self.onParam(inner, p, own)
+        }
+        if ty == paramType(p) {
+            return own
+        }
+        if program.types.adtOf(ty) < 0 {
+            return Tags()
+        }
+        let args = program.types.argsOf(ty).map { a -> self.onParam(a, p, own) }
+        let plain = args.all { a -> a.isPlain() }
+        return if plain then Tags() else Tags(false, KNOWN_NO, [], args)
     }
 
     // The paths of `@Loaded("orders")` on the parameter `p`, as facts of
@@ -554,6 +670,10 @@ extend Collector {
                 }
                 if not there {
                     program.problems.add(Problem(def.file, def.start, def.end, "`${def.name}` depends on `${d.field}`, which is not a field of what it is a fact of", "name fields of the type after `on`, or a `String` parameter that holds the name of one"))
+                }
+                let changes = if def.onTrait >= 0 then program.traits[def.onTrait].fields.any { f -> f.name == d.field and f.mutable } else self.changingField(def.onType, d.field)
+                if changes {
+                    program.problems.add(Problem(def.file, def.start, def.end, "`${def.name}` depends on `${d.field}`, a `var` field, which can change once the fact is given", "a fact rests on fields that do not change"))
                 }
             }
         }
@@ -586,12 +706,24 @@ extend Collector {
                 let first = u.named.args[d.param].text.split(".")[0]
                 if self.lacksField(u.ty, first) == true {
                     self.problem(u.file, u.tree, u.node, "`$shown` has no field `$first`")
+                } else if self.changingField(u.ty, first) {
+                    self.problem(u.file, u.tree, u.node, "`${def.name}` depends on `$first`, a `var` field, which can change once the fact is given", "a fact rests on fields that do not change")
                 }
             }
         }
         if not program.paramFacts.isEmpty or not program.retFacts.isEmpty {
             self.inheritedFacts()
         }
+    }
+
+    // Whether `name` is a `var` field of the class `t`, seen by every holder
+    // of an object.
+    fun changingField(t: Type, name: String): Bool {
+        let adt = program.types.adtOf(t)
+        if adt < 0 or program.adts[adt].kind != AdtKind.Class {
+            return false
+        }
+        return program.adts[adt].fields.any { f -> f.name == name and f.mutable }
     }
 
     // Whether the type `t` lacks the field `name`; null when it has no
@@ -630,11 +762,13 @@ extend Collector {
         let me = program.funcs[f].name
         let up = program.funcs[of].name
         let names = program.parameterNames(f)
-        for (i, name) in names.indexed() {
+        for k in 0..names.count {
+            let i = if k < names.count then k else RECEIVER_FACTS
+            let place = if k < names.count then "`${names[k]}`" else "what it is called on"
             let mine = program.paramFacts[f * 4096 + i] ?? continue
             let lost = (program.paramFacts[of * 4096 + i] ?? Tags()).missing(mine) ?? continue
             let fact = program.showFact(lost.0, names)
-            self.contractProblem(f, "`$me` needs `$fact` on `$name`, which `$up` does not ask for", "name the fact in `$up` too: it is what callers see")
+            self.contractProblem(f, "`$me` needs `$fact` on $place, which `$up` does not ask for", "name the fact in `$up` too: it is what callers see")
         }
         let theirs = program.retFacts[of] ?? return
         // What the compiler writes for a trait gives what the trait says.
@@ -650,6 +784,32 @@ extend Collector {
 // The types and constants written directly in `node`.
 fun factParts(tree: Tree, node: Int): List<Int> =
     tree.nodes(node).filter { n -> isTypeNode(tree.kinds[n]) or tree.kinds[n] == Kind.CONST_ARG }
+
+// The value of the argument `g`, or -1.
+fun argumentOf(tree: Tree, g: Int): Int {
+    var e = -1
+    for n in tree.nodes(g) {
+        if tree.kinds[n] != Kind.NAME {
+            e = n
+        }
+    }
+    return e
+}
+
+// The path of a fact named by an expression, `Paid`, `Loaded("orders")` or
+// `sql.Loaded("orders")`, as its names.
+fun factPath(tree: Tree, e: Int): List<Int> {
+    let path = if tree.kinds[e] == Kind.CALL_EXPR then tree.firstNode(e) else e
+    var out: List<Int> = []
+    if path >= 0 and (tree.kinds[path] == Kind.PATH_EXPR or tree.kinds[path] == Kind.FIELD_EXPR) {
+        for n in path..<tree.afters[path] {
+            if not tree.isToken(n) and tree.kinds[n] == Kind.NAME_REF {
+                out.add(n)
+            }
+        }
+    }
+    return out
+}
 
 // `"orders"`, `3`, `true`, or the name of a parameter.
 fun factArg(tree: Tree, e: Int, params: List<String>): FactArg? {

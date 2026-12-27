@@ -621,6 +621,11 @@ pub(crate) fn resolve(cx: &mut Cx) {
         let mut seen: Vec<AnnId> = Vec::new();
         let own = p.node.children().filter(|n| n.kind() == ANNOTATION);
         for a in p.uses.clone().unwrap_or_else(|| own.collect()) {
+            if let Annotated::Func(f) = p.owner
+                && crate::named::member_needs(cx, p.file, &p.node, &a, f)
+            {
+                continue;
+            }
             if let Some(id) = read_use(cx, p.file, &a, p.owner, p.target, None) {
                 if seen.contains(&id) || twice(cx, p.owner, id) {
                     let name = cx.hir.annotation_defs[id.0 as usize].name.clone();

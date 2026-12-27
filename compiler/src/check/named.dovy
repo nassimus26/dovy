@@ -433,6 +433,23 @@ extend BodyCk {
         return out
     }
 
+    // `map` is a map literal: it has the facts that every key has, and
+    // those that every value has.
+    internal fun tagMap(map: Int, keys: List<Int>, values: List<Int>) {
+        if not self.factsOn() {
+            return
+        }
+        var k = NEVER_IS
+        for e in keys {
+            k = k.join(self.tagsOf(e))
+        }
+        var v = NEVER_IS
+        for e in values {
+            v = v.join(self.tagsOf(e))
+        }
+        exprTags[map] = Tags(false, KNOWN_NO, [], [k, v])
+    }
+
     // `call` is `recv.copy(...)`, with the fields at `places` made anew.
     internal fun tagCopy(call: Int, recv: Int, adt: Int, items: List<Int>, places: List<Int>) {
         if self.factsOn() {

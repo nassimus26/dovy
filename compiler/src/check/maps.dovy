@@ -108,6 +108,7 @@ extend BodyCk {
         let e = alloc(E_BLOCK, t, start, end)
         e.stmts = stmts
         e.a = tail
+        self.tagMap(body.exprs.count - 1, ks, vs)
         return body.exprs.count - 1
     }
 }

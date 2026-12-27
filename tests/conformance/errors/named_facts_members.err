@@ -1,0 +1,109 @@
+error: `Order.key` needs `Paid` on what it is called on, which `Row.key` does not ask for
+  --> named_facts_members.dovy:12:13
+   |
+12 |     pub fun key(): Int = id
+   |             ^^^
+   |
+help: name the fact in `Row.key` too: it is what callers see
+error: `@Requires` names a fact on a member, of what it is called on
+  --> named_facts_members.dovy:15:5
+   |
+15 |     @Requires(Paid)
+   |     ^^^^^^^^^^^^^^^
+   |
+help: name the fact in the type of the parameter that has it: `order: Order[Paid]`
+error: `label` needs `Paid` on what it is called on, which is not known here
+  --> named_facts_members.dovy:17:31
+   |
+17 |     pub fun shown(): String = label
+   |                               ^^^^^
+   |
+help: no function gives `Paid` yet: write one in the package that declares it, marked `@Gives`
+error: `@Requires` names facts or context keys, not both
+  --> named_facts_members.dovy:18:21
+   |
+18 |     @Requires(Paid, key)
+   |                     ^^^
+   |
+help: write one `@Requires` for each
+error: cannot find `Nope`
+  --> named_facts_members.dovy:20:15
+   |
+20 |     @Requires(Nope)
+   |               ^^^^
+error: the key of `@Requires` is not a context key of the program
+  --> named_facts_members.dovy:20:15
+   |
+20 |     @Requires(Nope)
+   |               ^^^^
+   |
+help: name a top-level `lazy let` holding a `ContextKey`
+error: a type names facts only in the parameters, the result and the bounds of a function
+  --> named_facts_members.dovy:25:17
+   |
+25 | value Box<T: Row[Paid]>(x: T)
+   |                 ^^^^^^
+   |
+help: leave them out: a `let` keeps the facts of its value (13.6)
+error: a type names facts only in the parameters, the result and the bounds of a function
+  --> named_facts_members.dovy:26:14
+   |
+26 | class C : Row[Paid] {
+   |              ^^^^^^
+   |
+help: leave them out: a `let` keeps the facts of its value (13.6)
+error: `@Requires` names a fact on a member, of what it is called on
+  --> named_facts_members.dovy:29:1
+   |
+29 | @Requires(Paid)
+   | ^^^^^^^^^^^^^^^
+   |
+help: name the fact in the type of the parameter that has it: `order: Order[Paid]`
+error: no parameter holds a value of this type, so the fact is asked of nothing
+  --> named_facts_members.dovy:32:16
+   |
+32 | fun none<R: Row[Paid]>(): Int = 0
+   |                ^^^^^^
+error: `bill` needs `Paid` on what `rows` holds, which is not known here
+  --> named_facts_members.dovy:33:37
+   |
+33 | fun inner<R: Row>(r: R): Int = bill([r])
+   |                                     ^^^
+   |
+help: no function gives `Paid` yet: write one in the package that declares it, marked `@Gives`
+error: `label` needs `Paid` on what it is called on, which is not known here
+  --> named_facts_members.dovy:36:11
+   |
+36 |     print(o.label)
+   |           ^
+   |
+help: no function gives `Paid` yet: write one in the package that declares it, marked `@Gives`
+error: `bill` needs `Paid` on what `rows` holds, which is not known here
+  --> named_facts_members.dovy:37:16
+   |
+37 |     print(bill([o]))
+   |                ^^^
+   |
+help: no function gives `Paid` yet: write one in the package that declares it, marked `@Gives`
+error: `bill` needs `Paid`, which a call through a function value does not check
+  --> named_facts_members.dovy:38:13
+   |
+38 |     let g = bill
+   |             ^^^^
+   |
+help: call it in a lambda: `{ ... -> bill(...) }`
+error: `Rich` depends on `total`, a `var` field, which can change once the fact is given
+  --> named_facts_members.dovy:42:6
+   |
+42 | fact Rich on Account depends total
+   |      ^^^^
+   |
+help: a fact rests on fields that do not change
+error: `Has` depends on `total`, a `var` field, which can change once the fact is given
+  --> named_facts_members.dovy:46:30
+   |
+46 | fun has(a: Account): Account[Has("total"), Has("name")] = a
+   |                              ^^^^^^^^^^^^
+   |
+help: a fact rests on fields that do not change
+error: could not compile `named_facts_members`: 16 errors
