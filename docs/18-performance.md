@@ -92,6 +92,77 @@ Reading it:
 - **List growth, which may allocate** in a building loop is expected; it is amortized, each list doubling when full.
 - A floating-point sum (`sum += a[i] * b[i]` over `f64`) is **not** vectorized: floats must be added in the order written, or the result changes. Use `Simd<f64, N>` lanes ([AI and numbers](13-ai-and-numbers.md)) when you accept a different rounding.
 
+## What a function costs: `--costs`
+
+`dovy check --costs NAME` lists what a function does that its text does not show. The answer is the same in every build:
+
+```kotlin dovy
+// file: stock/src/main.dovy
+fun restock(shelf: List<Int>, extra: Int): List<Int> {
+    var next = shelf
+    for i in 0..<next.count {
+        next[i] += extra
+    }
+    return next
+}
+
+fun main() {
+    let shelf = [3, 1, 4]
+    print(restock(shelf, 10))
+    print(shelf)
+}
+```
+
+```text
+stock$ dovy check --costs restock
+restock (src/main.dovy:2)
+  5  next[i] += extra  check always: that the result fits `Int`
+                       copy of the buffer if shared: it was taken from `shelf`, grows with next.count
+                       allocation if it is copied
+  total: nothing outside loops; in the loop of line 4: 1 allocation if, 1 buffer copy if, 1 check always
+```
+
+Here `next` starts as the caller's list, so the first change copies it if the caller still holds it.
+
+To be sure that a cost never comes back, write it on the function. The compiler then refuses a change that brings it in, even in a function that is called from there:
+
+| Annotation | The function never |
+|---|---|
+| `@NoCopy` | Copies a buffer you did not ask to copy. `xs.copy()` is still allowed |
+| `@NoCount` | Counts a reference to an object |
+| `@NoAlloc` | Allocates memory |
+| `@NoFail` | Fails |
+| `@NoSuspend` | Waits |
+
+```kotlin dovy
+class Player(pub let name: String, pub var score: Int)
+
+@NoCount @NoCopy
+fun best(players: List<Player>): Int {
+    var top = 0
+    for p in players {
+        top = max(top, p.score)
+    }
+    return top
+}
+
+fun main() {
+    print(best([Player("Ada", 7), Player("Grace", 9)]))
+}
+```
+
+```text
+9
+```
+
+With `@NoCopy` on `restock`, the build stops and says why:
+
+```text
+error: `restock` is `@NoCopy`, but it may copy the buffer of `next` (line 6): it was taken from `shelf`
+```
+
+Read more: [hidden costs](../spec/33-costs-states-compatibility.md), and `@NoAlloc`, `@NoFail` and `@NoSuspend` in the [concurrency guide](09-concurrency.md).
+
 ## Which tensor operations: `DOVY_TENSOR_PROFILE`
 
 A profiler shows the loop a model spends its time in, not which product or which layer's shape ran it. Set `DOVY_TENSOR_PROFILE=1` when running a compiled program that uses `tensor` or `ml`, and it writes to standard error, as it ends, what each operation took, by kind and shape; `DOVY_TENSOR_PROFILE=path` writes that to a file. No rebuild is needed, and without the variable an operation only looks at one flag.
