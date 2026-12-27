@@ -1,0 +1,24 @@
+/srv/shop/app.tar.gz app.tar.gz app.tar gz /srv/shop true [srv, shop, app.tar.gz]
+/: name `` stem `` ext `` parent null parts []
+/srv: name `srv` stem `srv` ext `` parent / parts [srv]
+srv: name `srv` stem `srv` ext `` parent null parts [srv]
+srv/: name `srv` stem `srv` ext `` parent null parts [srv]
+a//b/./c: name `c` stem `c` ext `` parent a/b parts [a, b, c]
+.: name `` stem `` ext `` parent null parts []
+README: name `README` stem `README` ext `` parent null parts [README]
+.profile: name `.profile` stem `.profile` ext `` parent null parts [.profile]
+a/.env.local: name `.env.local` stem `.env` ext `local` parent a parts [a, .env.local]
+x.: name `x.` stem `x.` ext `` parent null parts [x.]
+/srv/a/../b -> /srv/b
+a/../.. -> ..
+../x -> ../x
+/.. -> /
+./a/./b/ -> a/b
+a/.. -> .
+/ -> /
+/etc a/b true null null a b
+Ok(hello) Ok([in])
+{"file":"logs/app.log","only":"^ERROR\\s+(\\w+)","backup":null}
+app.log true false null
+Err($.file: `` is not a `Path`)
+Err($.only: invalid regular expression `(a`: a group that is not closed at byte 2)

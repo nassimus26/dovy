@@ -1,0 +1,161 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `base64` over `Bytes` (chapter 15.10): what
+// `import py "base64"` binds. As in Python, what encodes gives bytes
+// (`base64.b64encode(data).decodeUtf8()` is the text), and what decodes
+// takes a text or bytes. What Python raises for a text that is not one of
+// these is the `Err` of a `Result`.
+
+// Why a text could not be decoded.
+pub value Base64Error(pub detail: String) : Error {
+    pub get message: String = detail
+}
+
+const B32: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+pub fun b64encode(s: Bytes): Bytes = s.base64().bytes()
+
+pub fun standardB64encode(s: Bytes): Bytes = b64encode(s)
+
+pub fun urlsafeB64encode(s: Bytes): Bytes = s.base64().replace("+", "-").replace("/", "_").bytes()
+
+// Characters outside the alphabet are left out, as Python does, unless
+// `validate`.
+pub fun b64decode<T>(s: T, validate: Bool = false): Result<Bytes, Base64Error> = decoded(textOf(s), 43, 47, validate)
+
+pub fun standardB64decode<T>(s: T): Result<Bytes, Base64Error> = b64decode(s)
+
+pub fun urlsafeB64decode<T>(s: T): Result<Bytes, Base64Error> = decoded(textOf(s), 45, 95, false)
+
+// Lines of 76 characters, each ended, as mail writes them.
+pub fun encodebytes(s: Bytes): Bytes {
+    let out = ByteBuffer()
+    var at = 0
+    while at < s.count {
+        let end = if at + 57 < s.count { at + 57 } else { s.count }
+        _ = out.addBytes(b64encode(s.slice(at, end)))
+        _ = out.add(u8(10))
+        at = end
+    }
+    return out.toBytes()
+}
+
+pub fun decodebytes(s: Bytes): Result<Bytes, Base64Error> = b64decode(s)
+
+pub fun b16encode(s: Bytes): Bytes = s.hex().upper().bytes()
+
+pub fun b16decode<T>(s: T, casefold: Bool = false): Result<Bytes, Base64Error> {
+    let t = textOf(s)
+    if not casefold and t.upper() != t {
+        return Err(Base64Error("Non-base16 digit found"))
+    }
+    let b = Bytes.fromHex(t) ?? return Err(Base64Error("Non-base16 digit found"))
+    return Ok(b)
+}
+
+pub fun b32encode(s: Bytes): Bytes {
+    let out = ByteBuffer()
+    var held = 0
+    var bits = 0
+    for b in s {
+        held = (held << 8) | Int(b)
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            _ = out.add(u8(B32.__byte((held >> bits) & 31)))
+        }
+        held = held & ((1 << bits) - 1)
+    }
+    if bits > 0 {
+        _ = out.add(u8(B32.__byte((held << (5 - bits)) & 31)))
+    }
+    while out.count % 8 != 0 {
+        _ = out.add(u8(61))
+    }
+    return out.toBytes()
+}
+
+pub fun b32decode<T>(s: T, casefold: Bool = false): Result<Bytes, Base64Error> {
+    let t = textOf(s).bytes()
+    if t.count % 8 != 0 {
+        return Err(Base64Error("Incorrect padding"))
+    }
+    let out = ByteBuffer()
+    var held = 0
+    var bits = 0
+    var pads = 0
+    for x in t {
+        var c = Int(x)
+        if c == 61 {
+            pads += 1
+            continue
+        }
+        if casefold and c >= 97 and c <= 122 {
+            c -= 32
+        }
+        let v = if c >= 65 and c <= 90 { c - 65 } else if c >= 50 and c <= 55 { c - 24 } else { -1 }
+        if v < 0 or pads > 0 {
+            return Err(Base64Error("Non-base32 digit found"))
+        }
+        held = (held << 5) | v
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            _ = out.add(u8((held >> bits) & 255))
+            held = held & ((1 << bits) - 1)
+        }
+    }
+    if pads != 0 and pads != 1 and pads != 3 and pads != 4 and pads != 6 {
+        return Err(Base64Error("Incorrect padding"))
+    }
+    return Ok(out.toBytes())
+}
+
+fun textOf<T>(s: T): String {
+    comptime if T.name == "String" {
+        return s
+    } else {
+        // Bytes that are not a text are not of any alphabet either.
+        return s.decodeUtf8() ?? "\u{0}"
+    }
+}
+
+// Base64 whose last two digits are the bytes `plus` and `slash`.
+fun decoded(s: String, plus: Int, slash: Int, validate: Bool): Result<Bytes, Base64Error> {
+    let out = ByteBuffer(s.byteCount * 3 / 4)
+    var held = 0
+    var digits = 0
+    var pads = 0
+    for x in s.bytes() {
+        let c = Int(x)
+        let v = if c >= 65 and c <= 90 { c - 65 } else if c >= 97 and c <= 122 { c - 71 } else if c >= 48 and c <= 57 { c + 4 } else if c == plus { 62 } else if c == slash { 63 } else { -1 }
+        if c == 61 {
+            pads += 1
+            continue
+        }
+        if v < 0 {
+            if validate {
+                return Err(Base64Error("Only base64 data is allowed"))
+            }
+            continue
+        }
+        if pads > 0 {
+            return Err(Base64Error("Excess data after padding"))
+        }
+        held = (held << 6) | v
+        digits += 1
+        if digits % 4 != 1 {
+            let left = (4 - digits % 4) % 4 * 2
+            _ = out.add(u8((held >> left) & 255))
+            held = held & ((1 << left) - 1)
+        }
+    }
+    if digits % 4 == 1 {
+        return Err(Base64Error("Invalid base64-encoded string: number of data characters ($digits) cannot be 1 more than a multiple of 4"))
+    }
+    if pads != (4 - digits % 4) % 4 {
+        return Err(Base64Error("Incorrect padding"))
+    }
+    return Ok(out.toBytes())
+}

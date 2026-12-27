@@ -1171,7 +1171,7 @@ core/RangeIterator	pub class RangeIterator ( var at : Int , last : Int , step : 
 core/RangeIterator.iterator	pub fun iterator ( ) : RangeIterator
 core/RangeIterator.next	pub fun next ( ) : Int ?
 core/RangeIterator.toList	pub fun toList ( ) : List < Int >
-core/Regex	pub shared class Regex ( pub pattern : String )
+core/Regex	@ EncodedAs ( String ) pub shared class Regex ( pub pattern : String )
 core/Regex.containsMatchIn	pub fun containsMatchIn ( text : String ) : Bool
 core/Regex.find	pub fun find ( text : String , from : StrIndex = StrIndex ( 0 ) ) : RegexMatch ?
 core/Regex.findAll	pub fun findAll ( text : String ) : List < RegexMatch >
@@ -1615,6 +1615,36 @@ crypto/base64Decode	pub fun base64Decode ( text : String ) : Bytes ?
 crypto/cbcDecrypt	pub fun cbcDecrypt ( cipher : String , key : Bytes , iv : Bytes , data : Bytes ) : Bytes ?
 crypto/cbcEncrypt	pub fun cbcEncrypt ( cipher : String , key : Bytes , iv : Bytes , data : Bytes ) : Bytes ?
 crypto/cipherSuite	pub fun cipherSuite ( code : Int ) : AlgorithmId
+crypto/compat/DEFAULT_ENTROPY	pub const DEFAULT_ENTROPY : Int = 32
+crypto/compat/HASH	pub ( read ) class HASH ( pub name : String , pub digestSize : Int , pub blockSize : Int )
+crypto/compat/HASH.copy	pub fun copy ( ) : HASH
+crypto/compat/HASH.digest	pub fun digest ( ) : Bytes
+crypto/compat/HASH.hexdigest	pub fun hexdigest ( ) : String
+crypto/compat/HASH.update	pub fun update ( data : Bytes )
+crypto/compat/HMAC	pub ( read ) class HMAC ( key : Bytes , kind : HASH )
+crypto/compat/HMAC.copy	pub fun copy ( ) : HMAC
+crypto/compat/HMAC.digest	pub fun digest ( ) : Bytes
+crypto/compat/HMAC.hexdigest	pub fun hexdigest ( ) : String
+crypto/compat/HMAC.update	pub fun update ( msg : Bytes )
+crypto/compat/choice	pub fun choice < T > ( seq : List < T > ) : T
+crypto/compat/compareDigest	pub fun compareDigest < T > ( a : T , b : T ) : Bool
+crypto/compat/compareDigest	pub fun compareDigest < T > ( a : T , b : T ) : Bool
+crypto/compat/digest	pub fun digest < D > ( key : Bytes , msg : Bytes , digest : D ) : Bytes
+crypto/compat/md5	pub fun md5 ( data : Bytes = Bytes . empty ( ) , usedforsecurity : Bool = true ) : HASH
+crypto/compat/new	pub fun new ( name : String , data : Bytes = Bytes . empty ( ) , usedforsecurity : Bool = true ) : HASH
+crypto/compat/new	pub fun new < D > ( key : Bytes , msg : Bytes = Bytes . empty ( ) , digestmod : D ) : HMAC
+crypto/compat/pbkdf2Hmac	pub fun pbkdf2Hmac ( hashName : String , password : Bytes , salt : Bytes , iterations : Int , dklen : Int ? = null ) : Bytes
+crypto/compat/randbelow	pub fun randbelow ( n : Int ) : Int
+crypto/compat/randbits	pub fun randbits ( k : Int ) : Int
+crypto/compat/sha1	pub fun sha1 ( data : Bytes = Bytes . empty ( ) , usedforsecurity : Bool = true ) : HASH
+crypto/compat/sha256	pub fun sha256 ( data : Bytes = Bytes . empty ( ) , usedforsecurity : Bool = true ) : HASH
+crypto/compat/sha384	pub fun sha384 ( data : Bytes = Bytes . empty ( ) , usedforsecurity : Bool = true ) : HASH
+crypto/compat/sha3_256	pub fun sha3_256 ( data : Bytes = Bytes . empty ( ) , usedforsecurity : Bool = true ) : HASH
+crypto/compat/sha3_512	pub fun sha3_512 ( data : Bytes = Bytes . empty ( ) , usedforsecurity : Bool = true ) : HASH
+crypto/compat/sha512	pub fun sha512 ( data : Bytes = Bytes . empty ( ) , usedforsecurity : Bool = true ) : HASH
+crypto/compat/tokenBytes	pub fun tokenBytes ( nbytes : Int = DEFAULT_ENTROPY ) : Bytes
+crypto/compat/tokenHex	pub fun tokenHex ( nbytes : Int = DEFAULT_ENTROPY ) : String
+crypto/compat/tokenUrlsafe	pub fun tokenUrlsafe ( nbytes : Int = DEFAULT_ENTROPY ) : String
 crypto/digest	pub fun digest ( data : Bytes , hash : Hash = Hash . Sha256 ) : Bytes
 crypto/encapsulate	pub fun encapsulate ( publicKey : Bytes , algorithm : MlKem = MlKem . MlKem768 ) : Result < Encapsulated , CryptoError >
 crypto/equal	pub fun equal ( a : Bytes , b : Bytes ) : Bool
@@ -1770,6 +1800,19 @@ encoding/Writer.int	pub fun int ( x : Int )
 encoding/Writer.nothing	pub fun nothing ( )
 encoding/Writer.text	pub fun text ( x : String )
 encoding/Writer.written	pub fun written ( ) : Datum
+encoding/compat/Base64Error	pub value Base64Error ( pub detail : String ) : Error
+encoding/compat/b16decode	pub fun b16decode < T > ( s : T , casefold : Bool = false ) : Result < Bytes , Base64Error >
+encoding/compat/b16encode	pub fun b16encode ( s : Bytes ) : Bytes
+encoding/compat/b32decode	pub fun b32decode < T > ( s : T , casefold : Bool = false ) : Result < Bytes , Base64Error >
+encoding/compat/b32encode	pub fun b32encode ( s : Bytes ) : Bytes
+encoding/compat/b64decode	pub fun b64decode < T > ( s : T , validate : Bool = false ) : Result < Bytes , Base64Error >
+encoding/compat/b64encode	pub fun b64encode ( s : Bytes ) : Bytes
+encoding/compat/decodebytes	pub fun decodebytes ( s : Bytes ) : Result < Bytes , Base64Error >
+encoding/compat/encodebytes	pub fun encodebytes ( s : Bytes ) : Bytes
+encoding/compat/standardB64decode	pub fun standardB64decode < T > ( s : T ) : Result < Bytes , Base64Error >
+encoding/compat/standardB64encode	pub fun standardB64encode ( s : Bytes ) : Bytes
+encoding/compat/urlsafeB64decode	pub fun urlsafeB64decode < T > ( s : T ) : Result < Bytes , Base64Error >
+encoding/compat/urlsafeB64encode	pub fun urlsafeB64encode ( s : Bytes ) : Bytes
 encoding/contextPrimitive	pub fun contextPrimitive ( n : Int ) : Int
 encoding/contextTag	pub fun contextTag ( n : Int ) : Int
 encoding/decode	pub fun decode < T > ( data : Bytes ) : Result < T , BinaryError >
@@ -1862,6 +1905,10 @@ fs/IoErrorKind.NotFound	NotFound
 fs/IoErrorKind.Other	Other
 fs/IoErrorKind.PermissionDenied	PermissionDenied
 fs/IoErrorKind.Unsupported	Unsupported
+fs/Path	@ EncodedAs ( String ) pub value Path ( pub text : String ) : Div < String , Path >
+fs/Path.normalized	pub fun normalized ( ) : Path
+fs/Path.parse	pub static fun parse ( text : String ) : Path ?
+fs/Path.show	pub fun show ( ) : String
 fs/SECTOR	pub const SECTOR : Int = 512
 fs/SimDisk	pub shared class SimDisk ( pub faults : DiskFaults = DiskFaults ( ) )
 fs/SimDisk.crash	pub fun crash ( )
@@ -3342,7 +3389,7 @@ sql/Column	pub value Column < T > ( pub text : String , pub params : List < SqlV
 sql/ColumnType	pub trait ColumnType
 sql/ColumnType.fromColumn	static fun fromColumn ( v : SqlValue ) : Result < Self , DbError >
 sql/ColumnType.toColumn	fun toColumn ( ) : SqlValue
-sql/DataSourceConfig	@ Derive ( Config ) @ ConfigRoot ( " datasource " ) pub value DataSourceConfig ( pub url : String , pub user : String = " " , @ Hidden pub password : String = " " , @ Range ( 1 .. 10000 ) pub pool : Int = 10 , pub migrate : Bool = false , )
+sql/DataSourceConfig	@ Derive ( Config ) @ ConfigRoot ( " datasource " ) pub value DataSourceConfig ( pub url : String , pub user : String = " " , @ Hidden pub password : String = " " , @ Range ( 1 .. 10000 ) pub pool : Int = 10 , pub migrate : Bool = false , pub migrations : String = " migrations " , )
 sql/Database	pub class Database ( driver : any Driver , replicas : List < any Driver > = [ ] , stickiness : Duration = 1s )
 sql/Database.afterCommit	pub fun afterCommit ( action : ( ) -> Unit )
 sql/Database.afterRollback	pub fun afterRollback ( action : ( ) -> Unit )

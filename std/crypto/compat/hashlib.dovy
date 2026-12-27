@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The names of Python's `hashlib` over `crypto` (chapter 15.10): what
+// `import py "hashlib"` binds. `digest_size` is `digestSize` and
+// `block_size` is `blockSize`. A hash keeps the data it was given until its
+// digest is asked for, where Python keeps only a state: for a file too
+// large to hold, use Python's (`prefer-native = false`).
+
+import crypto
+import crypto.{Hash}
+import crypto.legacy
+
+pub(read) class HASH(pub name: String, pub digestSize: Int, pub blockSize: Int) {
+    var data: ByteBuffer = ByteBuffer()
+
+    pub fun update(data: Bytes) {
+        _ = self.data.addBytes(data)
+    }
+
+    pub fun digest(): Bytes {
+        let all = data.toBytes()
+        return match name {
+            "md5" -> legacy.md5(all)
+            "sha1" -> legacy.sha1(all)
+            "sha384" -> crypto.digest(all, Hash.Sha384)
+            "sha512" -> crypto.digest(all, Hash.Sha512)
+            "sha3_256" -> crypto.digest(all, Hash.Sha3_256)
+            "sha3_512" -> crypto.digest(all, Hash.Sha3_512)
+            else -> crypto.digest(all, Hash.Sha256)
+        }
+    }
+
+    pub fun hexdigest(): String = digest().hex()
+
+    pub fun copy(): HASH = made(name, digestSize, blockSize, data.toBytes())
+
+    internal static fun made(name: String, size: Int, block: Int, data: Bytes): HASH {
+        let h = HASH(name, size, block)
+        h.update(data)
+        return h
+    }
+}
+
+pub fun md5(data: Bytes = Bytes.empty(), usedforsecurity: Bool = true): HASH = HASH.made("md5", 16, 64, data)
+
+pub fun sha1(data: Bytes = Bytes.empty(), usedforsecurity: Bool = true): HASH = HASH.made("sha1", 20, 64, data)
+
+pub fun sha256(data: Bytes = Bytes.empty(), usedforsecurity: Bool = true): HASH = HASH.made("sha256", 32, 64, data)
+
+pub fun sha384(data: Bytes = Bytes.empty(), usedforsecurity: Bool = true): HASH = HASH.made("sha384", 48, 128, data)
+
+pub fun sha512(data: Bytes = Bytes.empty(), usedforsecurity: Bool = true): HASH = HASH.made("sha512", 64, 128, data)
+
+pub fun sha3_256(data: Bytes = Bytes.empty(), usedforsecurity: Bool = true): HASH = HASH.made("sha3_256", 32, 136, data)
+
+pub fun sha3_512(data: Bytes = Bytes.empty(), usedforsecurity: Bool = true): HASH = HASH.made("sha3_512", 64, 72, data)
+
+// The hash of that name, in either case; fails for one this does not have.
+pub fun new(name: String, data: Bytes = Bytes.empty(), usedforsecurity: Bool = true): HASH = match name.lower() {
+    "md5" -> md5(data)
+    "sha1" -> sha1(data)
+    "sha256" -> sha256(data)
+    "sha384" -> sha384(data)
+    "sha512" -> sha512(data)
+    "sha3_256" -> sha3_256(data)
+    "sha3_512" -> sha3_512(data)
+    else -> fail("unsupported hash type $name")
+}
+
+// `dklen` bytes, or the length of the hash, derived from a password.
+pub fun pbkdf2Hmac(hashName: String, password: Bytes, salt: Bytes, iterations: Int, dklen: Int? = null): Bytes {
+    let size = new(hashName).digestSize
+    let hash = match hashName.lower() {
+        "sha256" -> Hash.Sha256
+        "sha384" -> Hash.Sha384
+        "sha512" -> Hash.Sha512
+        "sha3_256" -> Hash.Sha3_256
+        "sha3_512" -> Hash.Sha3_512
+        else -> fail("pbkdf2_hmac with $hashName needs Python's hashlib")
+    }
+    return match crypto.pbkdf2(password, salt, iterations, dklen ?? size, hash) {
+        Ok(key) -> key
+        Err(e) -> fail(e.message)
+    }
+}
