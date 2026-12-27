@@ -406,6 +406,9 @@ fun flight(f: Flight, top: Int) {
     if not f.waits.isEmpty {
         events(f.waits, "waits of 1 ms or more", { "${it.what}: ${it.site}" }, top) { n -> brief(n) }
     }
+    if not f.memory.isEmpty {
+        events(f.memory, "allocated, from samples", { it.site }, top) { n -> size(n) }
+    }
     report(f.cpu, top)
 }
 

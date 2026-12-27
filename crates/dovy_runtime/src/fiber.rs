@@ -380,6 +380,10 @@ pub struct Fiber {
     shield_from: u64,
     /// A cancellation held back until the `close()` calls end, or 0.
     held_cancel: u64,
+    /// While a handler lets go of a value that may hold tasks: `shield`
+    /// then, plus 1, so that what a `close()` it runs lets go of is not
+    /// meant; else 0. The tasks that go are cancelled first.
+    failing: i64,
     /// A cancellation that came while `cancel` held a timeout's: the
     /// `timeout` that fired takes its own failure as handled, and this
     /// one follows when it disarms, so that its scope closing or an outer
@@ -959,6 +963,7 @@ const fn thread_fiber() -> Fiber {
         shield: 0,
         shield_from: 0,
         held_cancel: 0,
+        failing: 0,
         queued_cancel: 0,
         dying: crate::cycles::Blocks::new(),
         destroying: false,
@@ -1099,7 +1104,7 @@ pub fn init() {
 
 /// Let generated code use this worker thread's pool directly.
 fn publish_pool() {
-    let pool = if crate::counts_live() || crate::watch::heap_on() { null_mut() } else { pool() };
+    let pool = if crate::counts_live() || crate::watch::sees_allocations() { null_mut() } else { pool() };
     sys::pool_slot_set(pool.cast());
 }
 
@@ -1107,7 +1112,7 @@ fn publish_pool() {
 /// allocations are recorded, if that changed ([`crate::watch`]).
 #[inline]
 fn apply_mode(w: *mut Worker) {
-    let on = crate::watch::heap_on();
+    let on = crate::watch::sees_allocations();
     // SAFETY: this thread's worker.
     let applied = unsafe { &(*w).no_pool };
     if applied.load(Ordering::Relaxed) != on {
@@ -3721,7 +3726,7 @@ fn refresh_preempt() {
     // SAFETY: `LOCK` is held.
     unsafe {
         // A diagnostics request also waits for a poll.
-        let on = crate::watch::heap_on();
+        let on = crate::watch::sees_allocations();
         let any = crate::diag::wanted()
             || carriers().any(|w| {
                 let w = &*w;
@@ -3746,7 +3751,7 @@ pub extern "C" fn dovy_rt_preempt_poll() {
         return;
     }
     // SAFETY: this thread's worker.
-    let told = unsafe { (*w).no_pool.load(Ordering::Relaxed) } != crate::watch::heap_on();
+    let told = unsafe { (*w).no_pool.load(Ordering::Relaxed) } != crate::watch::sees_allocations();
     if told || crate::diag::wanted() {
         apply_mode(w);
         crate::diag::start();
@@ -4111,6 +4116,13 @@ pub extern "C" fn fiber_wait(f: usize) -> *mut u8 {
 pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
     if f.is_null() {
         return;
+    }
+    let me = current();
+    // SAFETY: the running fiber; only it writes these two.
+    if !me.is_null() && unsafe { (*me).failing == i64::from((*me).shield) + 1 } {
+        lock();
+        cancel_locked(f, CANCELLED);
+        unlock();
     }
     wait(f, false);
     // Its worker is switching away from it: a few instructions, unless
@@ -4899,6 +4911,22 @@ pub fn drop_task_failure() {
     unlock();
     // SAFETY: a counted failure or null.
     unsafe { crate::dovy_rt_release(f) };
+}
+
+/// A handler lets go of a value that may hold tasks: with -1, those that
+/// end with it are cancelled before they are waited for, as the block that
+/// held them fails (chapter 11.3); the result, given back, ends that.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_tasks_failing(v: i64) -> i64 {
+    let me = current();
+    if me.is_null() {
+        return 0;
+    }
+    // SAFETY: the running fiber; only it reads or writes these fields.
+    unsafe {
+        let v = if v < 0 { i64::from((*me).shield) + 1 } else { v };
+        core::mem::replace(&mut (*me).failing, v)
+    }
 }
 
 /// `runCaught` starts: a new catch region; the one it was in.

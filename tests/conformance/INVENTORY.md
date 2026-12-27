@@ -108,7 +108,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.14 Types that must be consumed | errors/must_consume.dovy, errors/must_consume_use.dovy |
 | 11.1 Fibers | run/parallel_loop.dovy, run/preemption.dovy, run/read_line.dovy, run/sleep_beside_work.dovy, run/task_turns.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | run/await_end.dovy, run/par_map_race.dovy |
-| 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, run/task_drop_moves.dovy, errors/tasks.dovy |
+| 11.3 Structured concurrency | run/failing_holder_cancels.dovy, run/http_failing_owner.dovy, run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, run/task_drop_moves.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/await_end.dovy, run/cancellation.dovy, run/timeout_cancelled_from_outside.dovy, run/wait_cancel.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy, errors/memory_safety.dovy, errors/shared_channel.dovy, errors/shared_handed.dovy |
 | 11.6 `shared class` | run/channels.dovy, run/condition_turns.dovy, run/lock_queue.dovy, run/locked.dovy, run/many_waiters.dovy, run/wait_cancel.dovy, errors/locks.dovy, errors/locks_function_values.dovy, errors/no_alloc_fail.dovy, errors/no_alloc_given.dovy, errors/no_suspend.dovy, errors/shared_generic.dovy, errors/shared_inferred.dovy |
@@ -259,7 +259,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.5 HTTP endpoints and clients | run/composed_routes.dovy, run/controllers.dovy, run/controllers_wire.dovy, run/graphql.dovy, run/graphql_client.dovy, run/grpc_unary.dovy, run/http_clients.dovy, run/openapi.dovy, run/patch_routes.dovy, run/proto_messages.dovy, run/web_unexpected_errors.dovy, errors/controllers.dovy, errors/graphql_client.dovy |
 | 24.6 Databases | run/context_transaction.dovy, run/events_phases.dovy, run/object_mapping.dovy, run/orm_cache.dovy, run/orm_composite_key.dovy, run/orm_composite_relations.dovy, run/orm_features.dovy, run/orm_filters.dovy, run/orm_group.dovy, run/orm_history.dovy, run/orm_natural_id.dovy, run/orm_scroll.dovy, run/orm_soft_relations.dovy, run/orm_storage.dovy, run/orm_tenants.dovy, run/owned_aggregates.dovy, run/paging.dovy, run/patch_routes.dovy, run/relations.dovy, run/replicated_types.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, run/transactional_after.dovy, run/transactional_events.dovy, run/transactional_failure.dovy, run/transactional_retry.dovy, run/typed_queries.dovy, errors/composed_routes.dovy, errors/loaded_relations.dovy, errors/object_mapping.dovy, errors/orm_features.dovy, errors/owned_relations.dovy, errors/paging.dovy, errors/relations.dovy, errors/replicated_types.dovy, errors/repositories.dovy, errors/transactional.dovy, errors/typed_queries.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/cache_invalidate.dovy, run/cache_store.dovy, run/resilience.dovy, run/retry_on.dovy, run/schedule.dovy, run/wrapping.dovy, errors/cache_invalidate.dovy |
-| 24.8 Observability | run/observability.dovy, run/otel_export.dovy, run/runtime_metrics.dovy, run/wrapping.dovy |
+| 24.8 Observability | run/observability.dovy, run/otel_export.dovy, run/otel_profiles.dovy, run/runtime_metrics.dovy, run/wrapping.dovy |
 | 24.9 Events | run/events.dovy, run/events_on.dovy, run/events_phases.dovy, run/transactional_events.dovy |
 | 24.10 Testing these features | run/sql_migration_text.dovy |
 | 24.11 Mapping between types | run/mappers.dovy, run/mappers_wire.dovy, errors/mappers.dovy |

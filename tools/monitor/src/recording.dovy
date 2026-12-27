@@ -6,6 +6,7 @@
 // the difference of two.
 
 import fs
+import runtime
 
 // One frame: a function, and where in it; `place` is empty for code that
 // is not Dovy's.
@@ -48,46 +49,6 @@ pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
     )
 }
 
-// A Rust symbol of the runtime (`_RNvNtCs8rZ_12dovy_runtime4pool7dealloc`)
-// as `dovy_runtime::pool::dealloc`: the words after their lengths.
-pub fun plain(symbol: String): String {
-    if not symbol.startsWith("_RNv") {
-        return symbol
-    }
-    var words: List<String> = []
-    var at = 4
-    let n = symbol.byteCount
-    while at < n {
-        let b = Int(symbol.__byte(at))
-        // `Cs`, digits of base 62 and `_`: which crate it is.
-        if b == 0x43 and at + 1 < n and Int(symbol.__byte(at + 1)) == 0x73 {
-            while at < n and Int(symbol.__byte(at)) != 0x5F {
-                at += 1
-            }
-            at += 1
-            continue
-        }
-        if b < 0x31 or b > 0x39 {
-            at += 1
-            continue
-        }
-        var size = 0
-        while at < n and Int(symbol.__byte(at)) >= 0x30 and Int(symbol.__byte(at)) <= 0x39 {
-            size = size * 10 + Int(symbol.__byte(at)) - 0x30
-            at += 1
-        }
-        if at < n and Int(symbol.__byte(at)) == 0x5F {
-            at += 1
-        }
-        if size == 0 or at + size > n {
-            return symbol
-        }
-        words.add(symbol.__slice(at, at + size))
-        at += size
-    }
-    return if words.isEmpty { symbol } else { words.join("::") }
-}
-
 // The frames of a line, after its first part.
 fun framesOf(parts: List<String>): List<Frame> {
     var frames: List<Frame> = []
@@ -99,7 +60,7 @@ fun framesOf(parts: List<String>): List<Frame> {
         // Without a line, the place is the file and a colon.
         frames.add(
             Frame(
-                if isPlace { parts[k].__slice(0, cut) } else { plain(parts[k]) },
+                if isPlace { parts[k].__slice(0, cut) } else { runtime.symbolName(parts[k]) },
                 if not isPlace { "" } else if place.endsWith(
                     ":",
                 ) { place.dropLast(1) } else { place },
@@ -553,6 +514,8 @@ pub value Flight(
     pub cpu: Recording,
     pub waits: List<Event>,
     pub cycles: List<Event>,
+    // The sampled allocations, each with the bytes it stands for.
+    pub memory: List<Event>,
     // For each second, oldest first: live bytes, fibers, ready fibers, and
     // bytes allocated since the start.
     pub figures: List<List<Int>>,
@@ -571,6 +534,7 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
     var seen: Map<String, Int> = [:]
     var waits: List<Event> = []
     var cycles: List<Event> = []
+    var memory: List<Event> = []
     var figures: List<List<Int>> = []
     for i in 1..<lines.count {
         let parts = lines[i].split("\t")
@@ -588,6 +552,8 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
             cycles.add(
                 Event("cycles", if words.count > 3 { words[3].toInt() ?? 0 } else { 0 }, value, []),
             )
+        } else if words[0] == "memory" {
+            memory.add(Event("memory", 1, value, framesOf(parts)))
         } else if words[0] == "figures" {
             figures.add(words.drop(2).map { it.toInt() ?? 0 })
         } else {
@@ -601,6 +567,7 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
             stacks.add(Stack(count, frames))
         }
     }
-    let cpu = Recording(span, samples, 0, 20, stacks)
-    return Ok(Flight(head[1].toInt() ?? 0, head[2].toInt() ?? 0, span, cpu, waits, cycles, figures))
+    let every = if head.count > 3 { head[3].toInt() ?? 0 } else { 0 }
+    let cpu = Recording(span, samples, 0, if every > 0 { 1000000000 / every } else { 20 }, stacks)
+    return Ok(Flight(head[1].toInt() ?? 0, head[2].toInt() ?? 0, span, cpu, waits, cycles, memory, figures))
 }

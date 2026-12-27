@@ -1284,7 +1284,7 @@ pub extern "C" fn dovy_rt_alloc_class(class: usize) -> *mut u8 {
     if p.is_null() {
         out_of_memory();
     }
-    if watch::heap_on() {
+    if watch::sees_allocations() {
         watch::allocated(p, pool::class_size(class));
     }
     if COUNT_LIVE.load(Ordering::Relaxed) {
@@ -1304,7 +1304,7 @@ pub extern "C" fn dovy_rt_alloc(size: usize, _align: usize) -> *mut u8 {
     if p.is_null() {
         out_of_memory();
     }
-    if watch::heap_on() {
+    if watch::sees_allocations() {
         watch::allocated(p, size);
     }
     if COUNT_LIVE.load(Ordering::Relaxed) {

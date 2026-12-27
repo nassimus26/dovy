@@ -177,6 +177,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // and the type information of heap blocks.
     internal var drops: Map<String, Int> = [:]
     internal var traces: Map<String, Int> = [:]
+    // Whether a value of a type may hold a task (`holdsTask`).
+    internal var tasksHeld: Map<String, Bool> = [:]
     internal var retains: Map<String, Int> = [:]
     internal var closers: Map<String, Int> = [:]
     internal var infos: Map<String, Int> = [:]

@@ -10,7 +10,8 @@
 //     pipeline.flush()?
 //
 // `install` sends every finished span, the program's metrics and, with
-// `logs = true`, its log records, every `interval` in a task of the
+// `logs = true`, its log records and, with `profiles = true`, what the
+// flight recorder kept, every `interval` in a task of the
 // current scope, and `flush` sends what is waiting at once. An
 // `Exporter` sends what it is given, for code that batches on its own.
 // Times are nanoseconds since 1970 on the clock `Instant.now()` reads, so
@@ -36,7 +37,8 @@ pub value OtlpError(pub signal: String, pub detail: String) : Error {
 }
 
 // Sends spans, metrics and log records to the collector at `endpoint`
-// (`http://host:4318`), to `/v1/traces`, `/v1/metrics` and `/v1/logs`,
+// (`http://host:4318`), to `/v1/traces`, `/v1/metrics` and `/v1/logs`, and
+// profiles to `/v1development/profiles`,
 // as the resource `serviceName` with `attributes`, and with `headers`
 // such as an API key. It keeps one connection to the collector until it
 // is closed, and belongs to the fiber that made it, as its `Client` does.
@@ -52,6 +54,23 @@ pub class Exporter(
 
     pub fun close() {
         client.close()
+    }
+
+    // The profile of the program itself: what its flight recorder kept of
+    // the time it ran, waited and allocated since `after`, a position an
+    // earlier call returned, or since the oldest event it still has. The
+    // result is the position to give next.
+    pub fun exportProfiles(after: Int = 0): Result<Int, OtlpError> {
+        let text = __fs(82, "$after", "")
+        if text.isEmpty {
+            return Err(OtlpError("profiles", "the flight recorder is off"))
+        }
+        let kept = recorded(text, resource(), __clockWallNanos())
+        let document = kept.document
+        if document != null {
+            post("profiles", document)?
+        }
+        return Ok(kept.ran)
     }
 
     pub fun exportSpans(spans: List<SpanRecord>): Result<Unit, OtlpError> {
@@ -91,7 +110,9 @@ pub class Exporter(
             h = h.with(k, v)
         }
         let base = if endpoint.endsWith("/") { endpoint.dropLast(1) } else { endpoint }
-        let response = match client.send("POST", "$base/v1/$signal", body.bytes(), h) {
+        // Profiles are not stable in OpenTelemetry yet, and its path says so.
+        let version = if signal == "profiles" { "v1development" } else { "v1" }
+        let response = match client.send("POST", "$base/$version/$signal", body.bytes(), h) {
             Ok(r) -> r
             Err(e) -> return Err(OtlpError(signal, e.message))
         }
@@ -109,6 +130,14 @@ shared class Waiting(limit: Int) {
     var spans: List<SpanRecord> = []
     var records: List<Record> = []
     var dropped = 0
+    // The end of the profile sent last.
+    var profiled = 0
+
+    internal get profiledTo: Int = profiled
+
+    internal fun profileSent(to: Int) {
+        profiled = to
+    }
 
     internal fun addSpan(s: SpanRecord) {
         if spans.count >= limit {
@@ -148,6 +177,7 @@ pub shared class Pipeline(
     attributes: List<(String, String)>,
     headers: List<(String, String)>,
     exportMetrics: Bool,
+    exportProfiles: Bool,
     limit: Int,
 ) {
     let waiting: Waiting = Waiting(limit)
@@ -160,9 +190,17 @@ pub shared class Pipeline(
         let spans = exporter.exportSpans(waiting.takeSpans())
         let logs = exporter.exportLogs(waiting.takeRecords())
         let points = if exportMetrics { exporter.exportMetrics(since = started) } else { Ok(Unit) }
+        // A profile the collector did not take is sent with the next one, as
+        // long as the recorder keeps it.
+        let profile = if exportProfiles { exporter.exportProfiles(waiting.profiledTo) } else { Ok(0) }
+        match profile {
+            Ok(to) -> if exportProfiles { waiting.profileSent(to) }
+            Err(_) -> {}
+        }
         spans?
         logs?
         points?
+        profile?
         return Ok(Unit)
     }
 
@@ -180,7 +218,8 @@ pub shared class Pipeline(
 
 // Exports to the collector at `endpoint` from now on: every finished
 // span, the program's metrics and, with `logs = true`, every log record
-// (which then go to the collector instead of the standard error), sent
+// (which then go to the collector instead of the standard error) and, with
+// `profiles = true`, what the flight recorder kept since the last send, sent
 // every `interval` by a task of `scope`. At most `limit` spans and as
 // many records wait between two sends; more are dropped and counted.
 pub fun install(
@@ -191,10 +230,16 @@ pub fun install(
     interval: Duration = 10s,
     logs: Bool = false,
     exportMetrics: Bool = true,
+    profiles: Bool = false,
     limit: Int = 10000,
     scope: TaskScope = TaskScope.current,
 ): Pipeline {
-    let p = Pipeline(endpoint, serviceName, attributes, headers, exportMetrics, limit)
+    // Said once: it stays off for as long as the program runs.
+    let recorder = profiles and not __fs(82, "0", "").isEmpty
+    if profiles and not recorder {
+        log.logger("otel").warn("no profiles are exported: the flight recorder is off")
+    }
+    let p = Pipeline(endpoint, serviceName, attributes, headers, exportMetrics, recorder, limit)
     trace.addExporter { s -> p.span(s) }
     if logs {
         log.setSink { r -> p.record(r) }
@@ -399,7 +444,7 @@ fun severity(level: Level): Int = match level {
     Level.Off -> 0
 }
 
-fun resourceJson(attrs: List<(String, String)>, out: StringBuilder) {
+internal fun resourceJson(attrs: List<(String, String)>, out: StringBuilder) {
     out.append("{\"attributes\":")
     attributesJson(attrs, out)
     out.append("}")
@@ -425,4 +470,4 @@ fun number(v: f64): String {
 }
 
 // `text` as a JSON string.
-fun quote(text: String): String = JsonValue.Str(text).show()
+internal fun quote(text: String): String = JsonValue.Str(text).show()

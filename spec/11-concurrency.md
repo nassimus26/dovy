@@ -118,7 +118,7 @@ A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its 
 | It fails, or its fiber is cancelled | Cancelled, then awaited, before the failure goes on |
 | A task is cancelled with `task.cancel()` | That task alone fails with `cancelled` at its next cancellation point |
 
-The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The wait at a block's end is not a cancellation point of its own, so a cleanup that waits for its task while its fiber unwinds finishes; a cancellation that arrives during the wait is passed on to the tasks, and the block fails with it once they have stopped ([11.4](#114-cancellation-and-timeouts)).
+The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. When the block fails, the tasks that go with its lists, maps and tuples are cancelled first, as those of its variables are (`run/failing_holder_cancels.dovy`). Awaiting a task twice gives its result twice. The wait at a block's end is not a cancellation point of its own, so a cleanup that waits for its task while its fiber unwinds finishes; a cancellation that arrives during the wait is passed on to the tasks, and the block fails with it once they have stopped ([11.4](#114-cancellation-and-timeouts)).
 
 ### Loops
 

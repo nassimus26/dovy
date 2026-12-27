@@ -206,3 +206,45 @@ pub fun parseStats(text: String, budgets: List<BudgetStats> = []): RuntimeStats 
         budgets = budgets,
     )
 }
+
+// The readable name of a function a profile gives by its symbol: a Rust
+// symbol of the runtime (`_RNvNtCs8rZ_12dovy_runtime4pool7dealloc`)
+// as `dovy_runtime::pool::dealloc`: the words after their lengths,
+// and any other symbol as it is.
+pub fun symbolName(symbol: String): String {
+    if not symbol.startsWith("_RNv") {
+        return symbol
+    }
+    var words: List<String> = []
+    var at = 4
+    let n = symbol.byteCount
+    while at < n {
+        let b = Int(symbol.__byte(at))
+        // `Cs`, digits of base 62 and `_`: which crate it is.
+        if b == 0x43 and at + 1 < n and Int(symbol.__byte(at + 1)) == 0x73 {
+            while at < n and Int(symbol.__byte(at)) != 0x5F {
+                at += 1
+            }
+            at += 1
+            continue
+        }
+        if b < 0x31 or b > 0x39 {
+            at += 1
+            continue
+        }
+        var size = 0
+        while at < n and Int(symbol.__byte(at)) >= 0x30 and Int(symbol.__byte(at)) <= 0x39 {
+            size = size * 10 + Int(symbol.__byte(at)) - 0x30
+            at += 1
+        }
+        if at < n and Int(symbol.__byte(at)) == 0x5F {
+            at += 1
+        }
+        if size == 0 or at + size > n {
+            return symbol
+        }
+        words.add(symbol.__slice(at, at + size))
+        at += size
+    }
+    return if words.isEmpty { symbol } else { words.join("::") }
+}

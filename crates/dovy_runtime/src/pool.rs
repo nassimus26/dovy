@@ -1098,7 +1098,7 @@ pub(crate) unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
     }
     // SAFETY: guaranteed by the caller.
     let q = unsafe { resize(p, size) };
-    if on && !q.is_null() {
+    if crate::watch::sees_allocations() && !q.is_null() {
         crate::watch::allocated(q, size);
     }
     q

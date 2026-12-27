@@ -63,6 +63,10 @@ const RUNTIME_STATS: i64 = 80;
 /// them costs the same allocations every time; with `a` = "collect", after
 /// a run of the cycle collector.
 const COSTS: i64 = 81;
+/// What the flight recorder kept of the program itself since `a`, in
+/// nanoseconds after its start, as `dovy profile dump` reads it
+/// (`otel`'s profiles, 20.9); empty when it is off.
+const RECORDED: i64 = 82;
 /// Ask for huge pages under a list's elements (`Bytes.allocate(size,
 /// hugePages = true)`): `a` is the list block's address and the byte
 /// count, in decimal; the result is "1" when the system took the advice.
@@ -496,6 +500,12 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
                 v /= 10;
             }
             job.push(&digits);
+        }
+    } else if op == RECORDED {
+        let after = a.iter().fold(0u64, |n, b| n.wrapping_mul(10).wrapping_add(u64::from(b.wrapping_sub(b'0'))));
+        let mut text = crate::diag::Text::new();
+        if crate::flight::since(after, &mut text) {
+            job.push(text.bytes());
         }
     } else if op == MEMORY {
         let (taken, stack) = fiber::memory_of_current();

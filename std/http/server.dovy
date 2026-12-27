@@ -406,6 +406,11 @@ internal fun readHead(wire: Wire): Result<Request?, HttpError> {
 // A handler's failure, on the standard error: the request line without its
 // query (which may hold secrets), the message and the trace.
 internal fun reportFailure(request: Request, failure: Failure) {
+    if failure.message == "cancelled" {
+        // The server is stopping with what started it, which is no failure
+        // of the handler (chapter 11.3).
+        return
+    }
     printError("failure in ${request.method} ${oneLine(request.path)}: ${failure.message}\n${failure.trace}")
 }
 
@@ -927,7 +932,9 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
                         match ended {
                             Ok(_)  -> {}
                             Err(e) -> {
-                                printError("failure in a connection: ${e.message}\n${e.trace}")
+                                if e.message != "cancelled" {
+                                    printError("failure in a connection: ${e.message}\n${e.trace}")
+                                }
                                 conn.close()
                             }
                         }

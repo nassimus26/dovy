@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A block that fails cancels its tasks before it waits for them (chapter
+// 11.3), wherever it holds them: in a variable, a list, a map, a tuple or
+// a list of lists. The tasks here wait for a channel nothing sends to, so one
+// that was only waited for would never end.
+
+shared class Log {
+    var lines: List<String> = []
+
+    pub fun add(s: String) {
+        lines.add(s)
+    }
+
+    pub fun sorted(): List<String> = lines.sorted()
+}
+
+// Says when the task it belongs to is over.
+class Ended(let log: Log, let name: String) : Closeable {
+    pub fun close() {
+        log.add(name)
+    }
+}
+
+fun forever(log: Log, name: String, q: Channel<Int>) {
+    use _end = Ended(log, name)
+    let _ = q.receive()
+}
+
+fun inList(log: Log, q: Channel<Int>) {
+    var tasks: List<Task<Unit>> = []
+    for i in 0..<3 {
+        tasks.add(async { forever(log, "list $i", q) })
+    }
+    sleep(5ms)
+    fail("list")
+}
+
+fun inMap(log: Log, q: Channel<Int>) {
+    var tasks: Map<String, Task<Unit>> = [:]
+    tasks["a"] = async { forever(log, "map", q) }
+    sleep(5ms)
+    fail("map")
+}
+
+fun inLists(log: Log, q: Channel<Int>) {
+    var tasks: List<List<Task<Unit>>> = []
+    tasks.add([async { forever(log, "lists", q) }])
+    sleep(5ms)
+    fail("lists")
+}
+
+fun inTuple(log: Log, q: Channel<Int>) {
+    let pair = (async { forever(log, "tuple", q) }, 1)
+    sleep(5ms)
+    fail("tuple ${pair.1}")
+}
+
+// The one that fails is not the one that holds the tasks.
+fun below(log: Log, q: Channel<Int>) {
+    var tasks: List<Task<Unit>> = []
+    tasks.add(async { forever(log, "caller", q) })
+    sleep(5ms)
+    inList(log, q)
+}
+
+// A cleanup finishes its own work: the tasks its `close()` starts are
+// waited for, not cancelled, while its owner fails.
+shared class Flushing(let log: Log) : Closeable {
+    pub fun close() {
+        let to = log
+        var parts: List<Task<Unit>> = []
+        for i in 0..<2 {
+            parts.add(async {
+                sleep(5ms)
+                to.add("flushed $i")
+            })
+        }
+    }
+}
+
+fun cleanup(log: Log, q: Channel<Int>) {
+    let _flushing = Flushing(log)
+    var tasks: List<Task<Unit>> = []
+    tasks.add(async { forever(log, "beside a cleanup", q) })
+    sleep(5ms)
+    fail("cleanup")
+}
+
+// Cancelled from outside, as the tasks of a scope that closes are.
+fun cancelled(log: Log, q: Channel<Int>) {
+    let t = async {
+        var tasks: List<Task<Unit>> = []
+        tasks.add(async { forever(log, "grandchild", q) })
+        sleep(1h)
+    }
+    sleep(5ms)
+    t.cancel()
+    match catchFailure({ await t }) {
+        Ok(_) -> print("not cancelled")
+        Err(e) -> print(e.message)
+    }
+}
+
+// What still has a holder goes on.
+fun kept(log: Log) {
+    var outer: List<Task<Int>> = []
+    let gone = catchFailure<Unit>({
+        outer.add(async {
+            sleep(20ms)
+            7
+        })
+        var inner = [outer[0]]
+        log.add("${inner.count} shared")
+        fail("inner")
+    })
+    match gone {
+        Ok(_) -> print("no failure")
+        Err(e) -> print("${e.message}, and the other holder gets ${await outer[0]}")
+    }
+}
+
+// No failure: a jump waits for the tasks and cancels none.
+fun left(log: Log): Int {
+    var tasks: List<Task<Unit>> = []
+    tasks.add(async {
+        sleep(5ms)
+        log.add("finished")
+    })
+    return tasks.count
+}
+
+fun main() {
+    let q = Channel<Int>(capacity = 1)
+    let log = Log()
+    for (name, body) in [("list", inList), ("map", inMap), ("lists", inLists), ("tuple", inTuple), ("below", below), ("cleanup", cleanup)] {
+        match catchFailure({ body(log, q) }) {
+            Ok(_) -> print("$name: no failure")
+            Err(e) -> print("$name: ${e.message}")
+        }
+    }
+    cancelled(log, q)
+    kept(log)
+    print(left(log))
+    for line in log.sorted() {
+        print(line)
+    }
+}
