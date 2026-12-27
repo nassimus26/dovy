@@ -9,7 +9,7 @@
 
 **Write it like Python or Kotlin. Run it faster than C. Ship it as one file.**
 
-*Readable or fast? Stop choosing: Dovy gives you both.*
+*Power, clarity or speed? Dovy refuses to choose.*
 
 Dovy is a statically typed, compiled language for code that has to be quick to write *and* fast to run: AI and numeric work, web services, and the systems underneath them. One language, from the first script to the production cluster.
 
@@ -209,7 +209,7 @@ Each product is a project of its own in this repository, built only when asked f
 | [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
 | [Dovy-Stream](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
 | [Dovy-AI](ai/) | PyTorch | 🔄 85% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
-| [Dovy-UI](ui/) | Flutter | 🔄 93% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux and Android) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows and the web next |
+| [Dovy-UI](ui/) | Flutter | 🔄 95% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux and Android) and native Metal (macOS and iOS), redrawing only what changed, with the CPU renderer as fallback; Windows and the web next |
 
 More on each at [dovy.cc/ecosystem](https://dovy.cc/ecosystem.html).
 
@@ -328,13 +328,13 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | ✅ 100% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
 | 5.3 Message broker: Dovy-Stream | 2.5 to 4 weeks, after Phase 4 | ✅ 100% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
 | 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 85% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
-| 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | 🔄 93% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
+| 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | 🔄 95% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 5.6 Jobs, expiry and counters | 1 to 2 weeks | ✅ 100% | Job queues, caches, sessions and counters without a second system: a `jobs` package on Dovy-DB, with Dovy-Cache as its second backend |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 7. Usable 0.x | 2 to 4 weeks | 🔄 85% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
+| 7. Usable 0.x | 2 to 4 weeks | 🔄 88% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Version 0.6 Stable release: every platform | 2 to 4 weeks | 🔄 31% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 0.6, ready to use** (all but phases 6 and 8) | | **about 94%** | Everything a team needs every day, with nothing needed from outside the project |
-| **Total, every phase, code complete** | **about 6 to 7 months** | **about 85%** | Outside users and an outside security review set the final date |
+| **Total to 0.6, ready to use** (all but phases 6 and 8) | | **about 95%** | Everything a team needs every day, with nothing needed from outside the project |
+| **Total, every phase, code complete** | **about 6 to 7 months** | **about 86%** | Outside users and an outside security review set the final date |
 
 Latest (22 December 2026): the GPU renderer of Dovy-UI on Vulkan and native Metal, drawing only what changed and falling back to the CPU on any driver problem; iOS as a target; a larger transformer trained as fast as PyTorch with 40% less memory; the package registry and Go interop both ways; Dovy-3D, a 3D library for meshes, formats and rendering. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 

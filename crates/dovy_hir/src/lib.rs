@@ -59,6 +59,7 @@ mod scriptapi;
 mod security;
 mod sharing;
 mod signatures;
+mod swaps;
 pub mod switches;
 pub mod testing;
 mod tx;
@@ -377,8 +378,10 @@ pub struct Hir {
     pub show_trait: Option<TraitId>,
     /// The prelude's `CLayout`, which the types that cross to C have.
     pub c_layout_trait: Option<TraitId>,
-    /// The functions marked `@Kernel` (chapter 27.7), in declaration order.
-    pub kernels: Vec<FuncId>,
+    /// The `@Kernel` function (chapter 27.7) whose code each
+    /// `__kernelPtx_name` gives: what reaches one needs the other, which
+    /// no code may call.
+    pub kernels: std::collections::HashMap<FuncId, FuncId>,
     pub ord_trait: Option<TraitId>,
     /// The prelude's `TypeKind`, what `T.kind` gives (chapter 13.5).
     pub type_kind: Option<AdtId>,
@@ -471,6 +474,9 @@ pub struct Hir {
     pub parks_locked: Vec<FuncId>,
     /// Declared annotations, the prelude's built-ins included (chapter 13.3).
     pub annotation_defs: Vec<AnnotationDef>,
+    /// Where the name of an annotation is written, and the one it names:
+    /// what an editor follows. A place read twice is listed twice.
+    pub annotation_names: Vec<(Span, AnnId)>,
     /// Every annotation written, in source order (chapter 13.1).
     pub annotations: Vec<AnnotationUse>,
     /// The traits each type asks for with `@Derive` (chapter 13.7).

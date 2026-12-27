@@ -523,3 +523,7 @@ unsafe extern "C" fn __atomic_compare_exchange_8(at: *mut u64, seen: *mut u64, v
         false
     })
 }
+
+/// A board's tasks have a stack each: none sleeps on top of another.
+pub const SLEEPS: bool = false;
+pub fn sleep_until(_: u64) {}

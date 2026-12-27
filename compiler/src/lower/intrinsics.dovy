@@ -66,6 +66,9 @@ fun runtimeIntrinsic(name: String): RuntimeFn? {
     if name == "__simLeave" {
         return RuntimeFn.SimLeave
     }
+    if name == "__clockGroup" or name == "__clockSettle" {
+        return RuntimeFn.ClockGroup
+    }
     if name == "__pinLeave" {
         return RuntimeFn.CallbackLeave
     }

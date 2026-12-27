@@ -20,7 +20,9 @@
 // a variant of another kernel of the same file, with the same
 // parameters: it has no launcher of its own, and `base`'s launcher runs
 // it on a device of that backend (of that capability or a later one),
-// the most specific variant first, and `base` on any other.
+// the most specific variant first, and `base` on any other. The code of
+// a variant is made as any kernel's, but for one on the CPU, which is
+// only called.
 
 import syntax.{Tree, Kind, parse}
 import types.{Type, TypeKind}
@@ -675,6 +677,7 @@ extend Collector {
             return
         }
         let launch = launcherName(name)
+        let pkg = pkgs.names[pkgs.pkgOf(file)]
         var sig: List<String> = []
         var pass: List<String> = []
         var pack = StringBuilder()
@@ -721,7 +724,7 @@ extend Collector {
             }
             let test = if v.cap > 0 then "on.backend == ${g}Backend.${v.on} and on.reaches(${v.cap / 10}, ${v.cap % 10})" else "on.backend == ${g}Backend.${v.on}"
             choose.append(if anyChoice then " else if" else "    if")
-            choose.append(" $test {\n        __code = ${g}KernelCode(\"${v.name}\", __kernelPtx_${v.name}(), __kernelMsl_${v.name}(), __kernelHsaco_${v.name}(), __kernelSpirv_${v.name}())\n    }")
+            choose.append(" $test {\n        __code = ${g}KernelCode(\"${v.name}\", __kernelPtx_${v.name}(), __kernelMsl_${v.name}(), __kernelHsaco_${v.name}(), __kernelSpirv_${v.name}(), \"$pkg.${v.name}\")\n    }")
             anyChoice = true
         }
         var launcher = StringBuilder()
@@ -749,11 +752,11 @@ extend Collector {
         launcher.append("    let __args = ${g}Args()\n")
         launcher.append(pack.build())
         if anyChoice {
-            launcher.append("    var __code = ${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name(), __kernelHsaco_$name(), __kernelSpirv_$name())\n")
+            launcher.append("    var __code = ${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name(), __kernelHsaco_$name(), __kernelSpirv_$name(), \"$pkg.$name\")\n")
             launcher.append(choose.build())
             launcher.append("\n    return on.run(__code, threads, block, __args)\n")
         } else {
-            launcher.append("    return on.run(${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name(), __kernelHsaco_$name(), __kernelSpirv_$name()), threads, block, __args)\n")
+            launcher.append("    return on.run(${g}KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name(), __kernelHsaco_$name(), __kernelSpirv_$name(), \"$pkg.$name\"), threads, block, __args)\n")
         }
         launcher.append("}\n")
         let ptx = "fun __kernelPtx_$name(): String = \"${kernelPlaceholder("ptx", name)}\"\n"
@@ -763,6 +766,10 @@ extend Collector {
         var fnames = ["__kernelPtx_$name", "__kernelMsl_$name", "__kernelHsaco_$name", "__kernelSpirv_$name"]
         var texts = [ptx, msl, hsaco, spirv]
         var visOfMade = [Vis.Private, Vis.Private, Vis.Private, Vis.Private]
+        // No GPU runs a variant for the CPU, which may do what none can.
+        if variant.on == "Cpu" {
+            fnames = []
+        }
         // A variant runs through its base's launcher.
         if base == "" {
             fnames.insert(0, launch)
@@ -797,6 +804,9 @@ extend Collector {
             program.generated.add(written)
             genAt[f] = tree.starts[at]
             genEnd[f] = tree.ends[at]
+            if fname.startsWith("__kernelPtx_") {
+                program.kernels[f] = id
+            }
             names.items[fname] = Item(FUNC, f)
         }
     }

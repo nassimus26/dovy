@@ -1,0 +1,9 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+test "what cannot be changed" {
+    disabling(Mark) { print(1) }
+    disabling(one) { print(1) }
+    replacing(Plus, with = Needs) { print(1) }
+    let a: AnnotationName = Plus
+}

@@ -12,7 +12,7 @@ use dovy_hir::{AdtKind, FuncId, Ty};
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextSize};
 
-use super::analysis::{Analysis, Member, short};
+use super::analysis::{Analysis, Member, Target, short};
 
 /// One completion: what is shown, what it is, its type or signature, and
 /// the text inserted when it differs from the label.
@@ -222,15 +222,18 @@ fn annotation_args(a: &Analysis, file: usize, offset: usize) -> Option<Vec<Item>
     if args.text_range().start() >= TextSize::from(offset as u32) {
         return None;
     }
-    let name: String = ann
+    let name = ann
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())
         .take_while(|t| t.kind() != L_PAREN)
         .filter(|t| t.kind() == IDENT)
-        .last()?
-        .text()
-        .to_string();
-    let def = a.hir.annotation_defs.iter().find(|d| d.name == name)?;
+        .last()?;
+    // The one the name refers to; by name while the program does not say.
+    let found = match a.occ_at(file, name.text_range().start().into()).map(|o| o.target) {
+        Some(Target::Annotation(id)) => Some(&a.hir.annotation_defs[id.0 as usize]),
+        _ => None,
+    };
+    let def = found.or_else(|| a.hir.annotation_defs.iter().find(|d| d.name == name.text()))?;
     let written = named_in(&args);
     Some(
         def.params

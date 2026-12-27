@@ -134,15 +134,26 @@ softly {
   - Cycles are followed once.
   - `@Hidden` fields are compared but never printed.
   - A failure lists every differing field by its path (`customer.address.city`, `lines[2].price`) with both values, and the fields present on one side only.
-  - `isNotEqualTo` and `allSatisfy` accept the same configuration. A project sets a default once, in a `@BeforeAll` or in `dovy.toml` (`[test.recursive-comparison] ignore-types = ["Instant"]`).
+  - `isNotEqualTo` and `allSatisfy` accept the same configuration. A project sets the start of every comparison of its tests once, in its `dovy.toml`; what a check says is added to it, and a tolerance the check gives replaces it:
+
+    ```toml
+    [test.recursive-comparison]
+    ignore-fields = ["id"]
+    ignore-types = ["Instant"]
+    ignore-fields-matching = [".*Cache"]
+    ignore-collection-order = true
+    strict-types = false
+    tolerance = 0.001
+    time-tolerance = "1s"
+    ```
 - **Other comparisons:** `isEqualToIgnoring(x, "id", "createdAt")` as a short form, `withComparator` of a recursive comparison for every value of a type, and `assert`'s `==`, which prints the same field-by-field diff without the options.
 - **Messages:** every failure starts with the subject's expression as the test writes it, `[order.lines] expected ...`, unless that is a literal, a list or a block (`@ArgumentText`, 13.2), then says its value, what was expected and a diff; `.describedAs("the invoice of $id")` puts its own words in the expression's place.
 - **Soft assertions:** `softly { }` collects every failed check of its block and fails once with all of them; `@Softly` on a test does the same for the whole test.
 - **Custom assertions:** an extension function on `Subject<Invoice>` adds `assertThat(invoice).isPaid()` with the same messages and chaining, so a project grows its own vocabulary as AssertJ's custom assertions do.
-- **Performance:** `assertThat { block }` also offers the checks of [19.14](#1914-performance-and-profiling-tests): `allocatesAtMost(16.kib)`, `allocatesNothing()`, `completesWithin(200.us)` (release builds).
+- **Performance:** `assertThat { block }` also offers the checks of [19.14](#1914-performance-and-profiling-tests): `allocatesAtMost(ByteSize.kib(16))` and `allocatesNothing()`, imported from `perf`, which count what the block allocated in all, freed since or not; and `completesWithin(200us)`. Each gives the subject of what the block gave.
 - **Migration:** tests migrated from Java ([19.13](#1913-migrated-tests)) keep their AssertJ, Hamcrest and Truth checks, translated call for call into `assertThat`.
 
-**Status:** in progress, roadmap Phase 7 (fluent assertions). `assert` with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a `Result` or a list; `run/assert_values.dovy`), the diffs, `assertFails` and `assertNear` for floats (`run/assert_fails.dovy`) are done; `assertSnapshot` (19.10) is done too; `assertNear` for tensors is not yet. Done in both compilers, in the prelude's `assertions.dovy`: `assertThat` and `Subject<T>`, its checks as extensions by type (`Eq` and `Ord` values, `Int`, `f64`, `Bool`, `String`, nullable values, `List`, `Map`, `Result`, and blocks: `assertThat { ... }` runs the block in `fails`, `failsWith` and `succeeds`), `extracting`, `filteredOn`, `first`, `element`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `satisfies`, `matches`, `describedAs`; `usingRecursiveComparison()` over nested values, classes, tuples, lists, sets, maps and nullable fields, of one type or of two whose fields are matched by name, with `ignoringFields`, `ignoringFieldsMatching(Regex)`, `ignoringFieldsOfType<X>()`, `ignoringFieldsOfTypes(names)`, `comparingOnlyFields`, `ignoringCollectionOrder`, `strictTypeChecking`, `withTolerance(x)`, `withTimeTolerance(d)`, `withComparator`, `withComparatorForFields` and `isNotEqualTo`, its failure listing each differing path and never the value of a `@Hidden` field; `isEqualToIgnoring`; subjects for sets, times (`Instant` and the other dates), files (`std/fs`), JSON (`std/json`) and tensors (`std/tensor`); `failsAs<E>()` and `completesWithin`; `softly { }`, per fiber, and `@Softly` on a test; custom checks as extensions of `Subject<T>` (`run/assert_that.dovy`, `run/assert_more.dovy`, `run/assert_that_more.dovy`, `run/assert_packages.dovy`). Not yet: defaults in `dovy.toml`; the checks of allocations, with 19.14; AssertJ, Hamcrest and Truth translated in migrated tests.
+**Status:** in progress, roadmap Phase 7 (fluent assertions). `assert` with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a `Result` or a list; `run/assert_values.dovy`), the diffs, `assertFails` and `assertNear` for floats (`run/assert_fails.dovy`) are done; `assertSnapshot` (19.10) is done too; `assertNear` for tensors is not yet. Done in both compilers, in the prelude's `assertions.dovy`: `assertThat` and `Subject<T>`, its checks as extensions by type (`Eq` and `Ord` values, `Int`, `f64`, `Bool`, `String`, nullable values, `List`, `Map`, `Result`, and blocks: `assertThat { ... }` runs the block in `fails`, `failsWith` and `succeeds`), `extracting`, `filteredOn`, `first`, `element`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `satisfies`, `matches`, `describedAs`; `usingRecursiveComparison()` over nested values, classes, tuples, lists, sets, maps and nullable fields, of one type or of two whose fields are matched by name, with `ignoringFields`, `ignoringFieldsMatching(Regex)`, `ignoringFieldsOfType<X>()`, `ignoringFieldsOfTypes(names)`, `comparingOnlyFields`, `ignoringCollectionOrder`, `strictTypeChecking`, `withTolerance(x)`, `withTimeTolerance(d)`, `withComparator`, `withComparatorForFields` and `isNotEqualTo`, its failure listing each differing path and never the value of a `@Hidden` field; `isEqualToIgnoring`; subjects for sets, times (`Instant` and the other dates), files (`std/fs`), JSON (`std/json`) and tensors (`std/tensor`); `failsAs<E>()` and `completesWithin`; `softly { }`, per fiber, and `@Softly` on a test; custom checks as extensions of `Subject<T>` (`run/assert_that.dovy`, `run/assert_more.dovy`, `run/assert_that_more.dovy`, `run/assert_packages.dovy`), and of what a block allocates (`std/perf`, `run/assert_allocations.dovy`). The defaults of `dovy.toml` (`selfhost_test`). Not yet: AssertJ, Hamcrest and Truth translated in migrated tests.
 
 ## 19.4 Fallible tests
 
@@ -258,6 +269,9 @@ A test that needs the real thing asks for it: `test.realClock()`, `test.realDisk
 **Status (test fakes).** `test` is a binding of the prelude. `dovy test` gives each test fresh fakes:
 
 - `test.clock` is a `TestClock`. `sleep`, `timeout`, `Instant.now()`, logs, spans and the clocks of `cache`, `resilience` and `schedule` read it. `clock.advance(d)` moves it and runs the fibers it wakes.
+  - It moves one deadline at a time, and only once every fiber of the clock waits: those started in the test or in `run`, and any other that one of them woke, until that one waits again. The runtime counts them, so a slow machine changes nothing.
+  - A fiber that waits for a socket, a pipe or the standard input may go on at any time. While there is one, the others must also stay still for 5 ms before the first move, and 1 ms after each. File operations are waited for.
+  - A fiber that never waits holds each move for 10 seconds at most.
 - `test.database()` is an empty in-memory database with the project's migrations applied. `test.conflict(db)` makes the next write fail with a conflict (24.6).
 - `test.env` hides the process's environment variables for that test.
 - `test.random(seed)` makes `math.Random`, UUIDs and, if asked, `crypto.random` repeatable.
@@ -434,13 +448,13 @@ test "a thousand requests leak nothing" {
 }
 
 test "no lock waits under load" {
-    let r = measure(fibers = 64, runs = 10_000) { cache.get(key) }
+    let r = measureFibers(64, runs = 10_000) { cache.get(key) }
     assert(r.lockWaitTime < 1.ms)
 }
 ```
 
-- `measure` returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; `fibers = n` runs the block from that many fibers at once.
-- `assertNoAllocation`, `assertMaxAllocations(n)`, `memoryDelta` and `@NoAlloc` ([23.8](23-targets-and-execution.md)) check allocation; `assertFasterThan(baseline = "name", by = 10.pct)` checks a time against a saved baseline rather than a fixed figure, which holds across machines.
+- `measure` returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; `measureFibers(n)` runs the block from that many fibers at once.
+- `assertNoAllocation`, `assertMaxAllocations(n)`, `memoryDelta` and `@NoAlloc` ([23.8](23-targets-and-execution.md)) check allocation; `assertFasterThan(other, m, by = 10.0)` compares two measurements of one run rather than a time with a fixed figure, which holds across machines; saved results are compared by `dovy bench --check`.
 - A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran.
 
 ### Profiling in tests
@@ -460,7 +474,7 @@ test "parsing time goes to the lexer, not to allocation" {
 - `profile { }` records a block and returns the recording, whose hot functions, allocation sites and lock waits a test can assert on.
 - `dovy test --profile` records every test, and a failing test's report always links the profile of the run that failed.
 
-**Status:** in progress, roadmap step 7.3, item 11. Done, in both compilers: `bench` blocks, compiled like tests and left out by `dovy test`; `dovy bench [filter] [--dev] [--no-run]`, which finds them in source files, `*_test.dovy` files and every file under `tests/` and `benches/`, builds them in release mode, runs them one after the other and prints a table per benchmark with a row per `measure` (runs, median, mean and spread, p99, allocations and bytes per run). `measure`, `consume`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta` and `costOf` are the `perf` package's (`import perf.{measure, ...}`), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build (`run/perf_measure.dovy`). `measure(label, runs, warmup)` gives a `Measurement` with `median`, `mean`, `spread`, `min`, `max`, `p90`, `p99`, `percentile(p)`, `allocationsPerRun`, `allocatedBytesPerRun`, `lockWaits`, `lockWaitTime`, `cycleTime` and `summary()`. Not yet: `@Param`, `measure(warmup = 1.s, time = 3.s)`, modes, forks, `setup` and `cleanup`, peak live bytes per run, baselines with `--compare` and `[bench] regress` for `--check`, `assertFasterThan`, `measure(fibers = n)`, time limits checked only in release builds, the allocation sites of a failing assertion, and profiling in tests. The compiler's own benchmark gates (`dovy bench-gate`, [27.9](27-performance.md#279-benchmark-gates)) are separate.
+**Status:** in progress, roadmap step 7.3, item 11. Done, in both compilers: `bench` blocks, compiled like tests and left out by `dovy test`; `dovy bench [filter] [--dev] [--no-run]`, which finds them in source files, `*_test.dovy` files and every file under `tests/` and `benches/`, builds them in release mode, runs them one after the other and prints a table per benchmark with a row per `measure` (runs, median, mean and spread, p99, allocations and bytes per run). `measure`, `consume`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta` and `costOf` are the `perf` package's (`import perf.{measure, ...}`), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build (`run/perf_measure.dovy`). `measure(label, runs, warmup)` gives a `Measurement` with `median`, `mean`, `spread`, `min`, `max`, `p90`, `p99`, `percentile(p)`, `allocationsPerRun`, `allocatedBytesPerRun`, `lockWaits`, `lockWaitTime`, `cycleTime` and `summary()`. `measureFor(time)` runs for a time, in batches, with `perSecond` for the throughput; `measureFibers(n)` runs from n fibers at once, whose own costs are taken off (a function of its own, since what several fibers run must be shareable); `assertWithin(limit, m)` and `assertFasterThan(other, m, by)` check times in release builds only. `dovy bench --save NAME` writes `target/bench/NAME.tsv`, `--compare NAME` shows what changed, and `--check` fails when a median rose by more than `--regress` percent (5) with means further apart than twice their standard error, or when a run allocates more. Not yet: `@Param`, forks, `setup` and `cleanup`, peak live bytes per run, a branch as the baseline, `[bench] regress` in `dovy.toml`, a test against a saved baseline, the allocation sites of a failing assertion, and profiling in tests. The compiler's own benchmark gates (`dovy bench-gate`, [27.9](27-performance.md#279-benchmark-gates)) are separate.
 
 ---
 

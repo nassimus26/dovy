@@ -226,7 +226,7 @@ Err(Short(sku=pen, missing=3))</div></div>
 <li><strong>Concurrent tests count, they do not watch.</strong> The last test does not try to observe an interleaving; it checks the invariant that must hold under every interleaving: 100 pens, never more reserved.</li>
 </ul>
 <h2 id="time-you-control">Time you control</h2>
-<p>Code that reads the clock or sleeps is hard to test against a real clock: the test is slow, and it fails when the machine is busy. Inside <code>TestClock().run { }</code>, <code>sleep</code>, <code>timeout</code>, <code>Instant.now()</code>, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test calls <code>clock.advance(d)</code>. Fifteen minutes pass in microseconds, and every run does the same thing. The second file of the package holds stock for a customer and lets the hold lapse; its first version also has a test with a wrong expectation:</p>
+<p>Code that reads the clock or sleeps is hard to test against a real clock: the test is slow, and it fails when the machine is busy. Inside <code>TestClock().run { }</code>, <code>sleep</code>, <code>timeout</code>, <code>Instant.now()</code>, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test calls <code>clock.advance(d)</code>. Fifteen minutes pass in microseconds, and every run does the same thing: <code>advance</code> returns once every task the clock woke waits again, however long its work takes. The second file of the package holds stock for a customer and lets the hold lapse; its first version also has a test with a wrong expectation:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/stock/holds.dovy</em></div><pre><code class="dovy">// A hold keeps stock aside for a customer, and lapses after 15 minutes.
 import time.{Instant}
 
@@ -434,9 +434,32 @@ softly {
 <li>The checks offered depend on the value's type: numbers (<code>isBetween</code>, <code>isPositive</code>, <code>isCloseTo(x, within = 0.01)</code>), strings (<code>startsWith</code>, <code>contains</code>, <code>isBlank</code>, <code>isEqualToIgnoringCase</code>), lists (<code>hasSize</code>, <code>contains</code>, <code>containsExactly</code>, <code>containsExactlyInAnyOrder</code>, <code>containsOnly</code>, <code>isSorted</code>, <code>hasNoDuplicates</code>, <code>allSatisfy</code>, <code>extracting</code>, <code>filteredOn</code>, <code>first</code>, <code>element(i)</code>), maps (<code>containsKey</code>, <code>containsEntry</code>, <code>extractingValue</code>), nullable values (<code>isNull</code>, <code>isNotNull</code> giving the value's subject), sets, times (<code>isBefore</code>, <code>isAfter</code>, <code>isCloseTo(t, within = 1s)</code>), <code>Result</code> (<code>isOk</code>, <code>isErr</code>) and blocks (<code>fails</code>, <code>failsAs&lt;NotFound&gt;()</code> giving the error's subject, <code>failsWith</code>, <code>succeeds</code>, <code>completesWithin(200ms)</code>).</li>
 <li>Files, JSON and tensors have their checks in their packages, imported by name: <code>import fs.{exists, hasContent}</code>, <code>import json.{isEqualToJson}</code> (<code>assertThat(body).isEqualToJson(expected, ignoring = ["id", "lines[*].createdAt"], anyOrder = true)</code>) and <code>import tensor.{hasShape, isCloseTo}</code>.</li>
 <li><code>usingRecursiveComparison()</code> walks every nested object, value, list, set, map and nullable field and reports each differing field by its path (<code>customer.address.city</code>, <code>lines[0].price</code>). The two sides may be of different types, such as an entity and its DTO: fields are matched by name. Options: <code>ignoringFields</code>, <code>ignoringFieldsMatching(Regex(".*Cache"))</code>, <code>ignoringFieldsOfType&lt;Instant&gt;()</code>, <code>comparingOnlyFields</code>, <code>ignoringCollectionOrder()</code>, <code>strictTypeChecking()</code>, <code>withTolerance(x)</code> for floating-point numbers, <code>withTimeTolerance(1s)</code>, <code>withComparator({ a: Money, b: Money -&gt; a.cents == b.cents })</code> for every value of a type and <code>withComparatorForFields(same, "email")</code> for some fields. A <code>@Hidden</code> field is compared, never printed. <code>assertThat(saved).isEqualToIgnoring(expected, "id", "createdAt")</code> is the short form.</li>
+<li>With <code>import perf.{allocatesNothing, allocatesAtMost}</code>, a block is checked for what it allocates: <code>assertThat { encode(order) }.allocatesNothing()</code>, or <code>.allocatesAtMost(ByteSize.kib(4))</code> with <code>import memory.ByteSize</code>. The count is exact and the same in every build, and the check goes on with what the block gave.</li>
+<li>A project gives every such comparison of its tests the same start in <code>dovy.toml</code>, under <code>[test.recursive-comparison]</code>: <code>ignore-fields</code>, <code>ignore-types</code>, <code>ignore-fields-matching</code>, <code>ignore-collection-order</code>, <code>strict-types</code>, <code>tolerance</code> and <code>time-tolerance = "1s"</code>. A check adds its own options to them.</li>
 <li><code>softly { }</code> reports every failed check of its block at once, and <code>@Softly</code> on a test does so for the whole test; a message starts with the expression you check, <code>[order.total] expected ...</code>, and <code>.describedAs("the invoice of $id")</code> puts a name of yours there. Your own checks can do the same with a parameter <code>@ArgumentText expression: String = ""</code>.</li>
 <li>A project adds its own checks as extensions: <code>extend Subject&lt;Invoice&gt; { pub fun isPaid(): Subject&lt;Invoice&gt; { if not actual.paid { failWith("expected $actual to be paid") }; return self } }</code>.</li>
 </ul>
+<h2 id="turning-an-annotation-off-in-a-test">Turning an annotation off in a test</h2>
+<p>A test sometimes needs the plain function under <code>@Cached</code>, <code>@Retry</code> or a wrapping annotation of yours. <code>disabling</code> runs a block without it, and <code>replacing</code> puts another annotation in its place (<a href="../spec/13-annotations-and-comptime.html#changing-what-an-annotation-does">spec 13.6</a>):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import cache.{Cached}
+
+annotation Failing on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -&gt; fail("no connection") }
+}
+
+test "a changed price is read again" {
+    disabling(Cached) {
+        prices.set("tea", 4)
+        assert priceOf("tea") == 4
+    }
+}
+
+test "the page survives a failing service" {
+    replacing(Traced, with = Failing) {
+        assert page().contains("try again")
+    }
+}</code></pre></div>
+<p>Both return the value of their block, hold for the tasks the block starts and no other, and can be nested: the innermost decides. A replacement takes the arguments of the use for the parameters it shares with the annotation it replaces, by name and type. They work in tests only, and the program you ship has no trace of them. A service already running when the block starts keeps its annotations: start it inside the block.</p>
 <h2 id="testing-your-own-annotations">Testing your own annotations</h2>
 <p>An annotation is tested by compiling code that uses it, in a test block (<a href="../spec/13-annotations-and-comptime.html#testing-an-annotation">spec 13.9</a>). The compiler compiles the snippet while it checks the test, with the declarations of the test's package in scope, so the annotation's checks and the code it generates run as they would in a program:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "a nullable @Id is refused" {
@@ -492,8 +515,18 @@ bench "making lists" {
 <li><code>dovy bench making</code> runs the benchmarks whose name contains <code>making</code>; <code>--dev</code> builds without optimizing, to check them quickly.</li>
 <li><code>consume(x)</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does.</li>
 <li>Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (<code>dovy test --release</code>).</li>
-<li>Planned (roadmap 7.3): <code>@Param</code>, measuring for a time rather than a count of runs, modes, forks, saved baselines with <code>dovy bench --check</code> and <code>assertFasterThan</code>, <code>measure(fibers = n)</code>, and <code>profile { }</code> and <code>@Profile</code> with the profilers.</li>
+<li><code>measureFor(1s) { ... }</code> runs a block for a time instead of a count, and times short ones in batches; <code>measureFibers(64, runs = 10_000) { cache.get(key) }</code> runs it from 64 fibers at once and shows what its locks cost.</li>
+<li><code>assertWithin(200us, m)</code> puts a limit on a measurement's median, and <code>assertFasterThan(old, new, by = 10.0)</code> compares two. Both check in release builds, and say in a dev build that they did not.</li>
 </ul>
+<p>Save the results of a run and compare later ones with them:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy bench --save baseline      # writes target/bench/baseline.tsv
+dovy bench --compare baseline   # shows what changed
+dovy bench --check              # fails when something got worse</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">against `baseline`
+                              before    after   change
+  making lists: 100 squares   585 ns   702 ns   +20.0%  slower
+  making lists: 1000 squares  1.34 µs  1.33 µs   -0.7%  same</code></pre></div>
+<p>A measurement is slower when its median rose by more than 5% (<code>--regress 10</code> for another limit) and the two means are further apart than noise explains (twice their standard error). <code>--check</code> also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.</p>
 <h2 id="habits-that-keep-a-suite-fast-and-trustworthy">Habits that keep a suite fast and trustworthy</h2>
 <ol>
 <li><strong>One behaviour per test, named as a sentence.</strong> "reserving more than the level fails and changes nothing" says what broke when it fails.</li>
@@ -521,6 +554,7 @@ bench "making lists" {
 <li><a href="#concurrent-code">Concurrent code</a></li>
 <li><a href="#services-databases-and-clusters">Services, databases and clusters</a></li>
 <li><a href="#fluent-assertions">Fluent assertions</a></li>
+<li><a href="#turning-an-annotation-off-in-a-test">Turning an annotation off in a test</a></li>
 <li><a href="#testing-your-own-annotations">Testing your own annotations</a></li>
 <li><a href="#performance-tests-and-benchmarks">Performance tests and benchmarks</a></li>
 <li><a href="#habits-that-keep-a-suite-fast-and-trustworthy">Habits that keep a suite fast and trustworthy</a></li>

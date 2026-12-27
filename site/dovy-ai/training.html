@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Training · Dovy-AI documentation</title>
-<meta name="description" content="How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU today.">
+<meta name="description" content="How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU; training also runs on Apple GPUs through Metal, mixed precision included.">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/training.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/training.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Training · Dovy-AI documentation">
-<meta property="og:description" content="How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU today.">
+<meta property="og:description" content="How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU; training also runs on Apple GPUs through Metal, mixed precision included.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/training.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Training",
-  "description": "How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU today.",
+  "description": "How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU; training also runs on Apple GPUs through Metal, mixed precision included.",
   "url": "https://dovy.cc/dovy-ai/training.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -114,7 +114,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>Training</h1>
-<p class="hero-lead">How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU today.</p>
+<p class="hero-lead">How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU; training also runs on Apple GPUs through Metal, mixed precision included.</p>
 </header>
 <h2 id="loading-data">Loading data</h2>
 <p><code>Batches</code> cuts a dataset into shuffled batches, the same from a seed. <code>each(prefetch = n)</code> gathers the next batches on a fiber while the body trains on the current one, so reading and decoding overlap the arithmetic. <code>FileBatches</code> trains from <code>.npy</code> files larger than memory, reading contiguous batches on a fiber, in an order shuffled per epoch. Because tensors cross fibers like other values, products can also run on other fibers:</p>
@@ -242,7 +242,7 @@ true
 [1, 3, 4, 4]
 [1, 2, 4, 4]</div></div>
 <h3 id="on-a-device">On a device</h3>
-<p>On a GPU the switch is the device's: <code>dev.useMixedPrecision()</code> makes what supports it read its inputs as <code>bf16</code> and sum in <code>f32</code>, with tensors, weights, gradients and the optimizer's state left in <code>f32</code>. Today that is the convolutions on the matrix hardware of an Apple M5's cores, forward and backward, about twice as fast there, within 1% of <code>f32</code>. <code>bf16</code> has the range of <code>f32</code>, so no <code>LossScaler</code> is needed. <code>gpu.tensor.mixedRefusal(dev)</code> says why it does not run where it does not.</p>
+<p>On a GPU the switch is the device's: <code>dev.useMixedPrecision()</code> makes what supports it read its inputs as <code>bf16</code> and sum in <code>f32</code>, with tensors, weights, gradients and the optimizer's state left in <code>f32</code>. Today that is the convolutions on the matrix hardware of an Apple M5's cores, forward and backward, about twice as fast there, within 1% of <code>f32</code>, and the large matrix products on that hardware, which read <code>bf16</code> copies of their inputs. <code>bf16</code> has the range of <code>f32</code>, so no <code>LossScaler</code> is needed. <code>gpu.tensor.mixedRefusal(dev)</code> says why it does not run where it does not.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}
 import gpu.tensor.{mixedRefusal}
 

@@ -991,6 +991,12 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         let work = l.queue[l.nextWork]
         l.nextWork += 1
         if work.kind == WORK_HIR {
+            // The code of a kernel is made from its function, which only
+            // its launcher calls, and none calls a variant's (27.7).
+            let kernel = l.hir.kernels[work.func]
+            if kernel != null {
+                l.funcId(kernel, [])
+            }
             // A failure in what is ported so far names its function and
             // leaves the others to be compared.
             var made: List<Function> = []

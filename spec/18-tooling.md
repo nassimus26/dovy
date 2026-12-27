@@ -120,10 +120,10 @@ A lint is silenced with `@Suppress("name")` on a declaration, or configured for 
 |---|---|
 | Completion | Members, imports, named arguments, `match` arms, annotation arguments |
 | Navigation | Definition, implementations of a trait, references, call hierarchy, type hierarchy |
-| Information | Types on hover, inferred types and parameter names inline, documentation |
+| Information | Types on hover, inferred types and parameter names inline, documentation; for an annotation, the declaration its name means in that file |
 | Editing | Rename, extract function or variable, inline, change signature, convert `class` to `value` |
 | Diagnostics | Errors and lints as you type, with quick fixes |
-| Generated code | Show what `@Derive` and other annotations produced |
+| Generated code | Show what `@Derive` and other annotations produced: on an annotation, what that one wrote, the types and declarations beside the type included; on the type, all of it |
 | Migration | Show the original Java, Python, PHP or Rust for a migrated declaration |
 
 The language server uses the same incremental queries as the compiler, so it never disagrees with a build.

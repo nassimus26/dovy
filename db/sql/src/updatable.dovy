@@ -1,0 +1,259 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Writes through a view.
+//
+// `insert`, `update` and `delete` on a view that shows the rows of one
+// relation as they are become the same statement on that relation, before
+// it runs: its constraints, indexes, locks and history need nothing of
+// their own here. A view of a view goes through each in turn.
+
+import dovydb.*
+
+// What a write through a view with `with check option` must leave true of
+// each row it writes, over the columns of the table.
+internal value ViewCheck(internal view: String, internal filter: Expr)
+
+// A write on a table, and what the views it came through ask of its rows.
+internal value Rewritten(internal statement: Statement, internal checks: List<ViewCheck>)
+
+// A column of a view: its name, and what it is over the relation below.
+internal value ViewColumn(internal name: String, internal expr: Expr)
+
+internal value ViewShape(internal name: String, internal below: String, internal columns: List<ViewColumn>, internal filter: Expr?, internal option: String) {
+    // What `column` of the view is below, or null.
+    internal fun find(column: String): Expr? {
+        for c in columns {
+            if c.name == column {
+                return c.expr
+            }
+        }
+        return null
+    }
+
+    // The column below that a write to `column` changes.
+    internal fun target(column: String, what: String): Result<String, SqlError> {
+        let e = find(column) ?? return Err(SqlError("column \"$column\" of relation \"$name\" does not exist", "42703"))
+        return match e {
+            Expr.Col(_, n) -> Ok(n)
+            else -> Err(SqlError("cannot $what column \"$column\" of view \"$name\": it is not a column of \"$below\"", "0A000"))
+        }
+    }
+
+    // `e`, over the view, as an expression over the relation below.
+    internal fun lower(e: Expr): Result<Expr, SqlError> {
+        match e {
+            Expr.Col(t, n) -> {
+                if t == "excluded" {
+                    return Ok(Expr.Col("excluded", target(n, "read")?))
+                }
+                if t != "" and t != name {
+                    return Err(SqlError("missing FROM-clause entry for table \"$t\"", "42P01"))
+                }
+                return Ok(find(n) ?? return Err(SqlError("column \"$n\" does not exist", "42703")))
+            }
+            Expr.Op(op, args) -> return Ok(Expr.Op(op, lowerAll(args)?))
+            Expr.Call(f, args, star) -> return Ok(Expr.Call(f, lowerAll(args)?, star))
+            else -> return Ok(e)
+        }
+    }
+
+    internal fun lowerAll(args: List<Expr>): Result<List<Expr>, SqlError> {
+        var out = List<Expr>()
+        for a in args {
+            out.add(lower(a)?)
+        }
+        return Ok(out)
+    }
+
+    // `given`, over the view, and the view's own filter.
+    internal fun within(given: Expr?): Result<Expr?, SqlError> {
+        let mine = filter
+        if given == null {
+            return Ok(mine)
+        }
+        let theirs = lower(given)?
+        return Ok(if mine == null { theirs } else { Expr.Op("and", [mine, theirs]) })
+    }
+
+    internal fun sets(given: List<(String, Expr)>): Result<List<(String, Expr)>, SqlError> {
+        var out = List<(String, Expr)>()
+        for (c, e) in given {
+            out.add((target(c, "update")?, lower(e)?))
+        }
+        return Ok(out)
+    }
+
+    // `returning` over the view: its columns, by their names in the view.
+    internal fun returning(given: List<SelectItem>): Result<List<SelectItem>, SqlError> {
+        var out = List<SelectItem>()
+        for item in given {
+            let e = item.expr
+            if item.star != null or e == null {
+                for c in columns {
+                    out.add(SelectItem(c.expr, c.name, null))
+                }
+            } else {
+                out.add(SelectItem(lower(e)?, label(item), null))
+            }
+        }
+        return Ok(out)
+    }
+}
+
+// `e` with every column named as `relation`'s.
+internal fun requalified(e: Expr, relation: String): Expr = match e {
+    Expr.Col(_, n)           -> Expr.Col(relation, n)
+    Expr.Op(op, args)        -> Expr.Op(op, args.map({ requalified(it, relation) }))
+    Expr.Call(f, args, star) -> Expr.Call(f, args.map({ requalified(it, relation) }), star)
+    else                     -> e
+}
+
+extend Session {
+    // `s` on the table below when it writes to a view, else `s`. The checks
+    // are those of `with check option`: `cascaded`, the default, also holds
+    // the rows to the filters of the views below, `local` to those of the
+    // views below that have the option themselves.
+    internal fun throughViews(t: any StoreTxn, s: Statement): Result<Rewritten, SqlError> {
+        var now = s
+        var checks = List<ViewCheck>()
+        var cascading = false
+        while true {
+            let name = match now {
+                Statement.Insert(n, _, _, _, _) -> n
+                Statement.Update(n, _, _, _)    -> n
+                Statement.Delete(n, _, _)       -> n
+                else                            -> return Ok(Rewritten(now, checks))
+            }
+            let shape = viewShape(t, name)? ?? return Ok(Rewritten(now, checks))
+            // The checks so far are over this view: over what is below now.
+            var lowered = List<ViewCheck>()
+            for c in checks {
+                lowered.add(ViewCheck(c.view, shape.lower(c.filter)?))
+            }
+            checks = lowered
+            let mine = shape.filter
+            if mine != null and (cascading or shape.option != "") {
+                checks.add(ViewCheck(name, mine))
+            }
+            cascading = cascading or shape.option == "cascaded"
+            match now {
+                Statement.Insert(_, columns, rows, conflict, ret) -> {
+                    var targets = List<String>()
+                    for c in (if columns.isEmpty { shape.columns.map({ it.name }) } else { columns }) {
+                        targets.add(shape.target(c, "insert into")?)
+                    }
+                    var on = conflict
+                    if conflict != null {
+                        var keys = List<String>()
+                        for c in conflict.columns {
+                            keys.add(shape.target(c, "infer")?)
+                        }
+                        let sets = conflict.sets
+                        let filter = conflict.filter
+                        if sets == null {
+                            on = OnConflict(keys, null, null)
+                        } else {
+                            // A row the view does not show is not its to change.
+                            if mine != null {
+                                return Err(SqlError("ON CONFLICT DO UPDATE is not supported on view \"$name\", which shows some of the rows only", "0A000"))
+                            }
+                            on = OnConflict(keys, shape.sets(sets)?, if filter == null { null } else { shape.lower(filter)? })
+                        }
+                    }
+                    now = Statement.Insert(shape.below, targets, rows, on, shape.returning(ret)?)
+                }
+                Statement.Update(_, sets, filter, ret) -> {
+                    now = Statement.Update(shape.below, shape.sets(sets)?, shape.within(filter)?, shape.returning(ret)?)
+                }
+                Statement.Delete(_, filter, ret) -> {
+                    now = Statement.Delete(shape.below, shape.within(filter)?, shape.returning(ret)?)
+                }
+                else -> {}
+            }
+        }
+        return Ok(Rewritten(now, checks))
+    }
+
+    // How the view `name` shows the rows of the relation below it; null
+    // when `name` is no view. Fails with 55000 when the view's rows are
+    // not rows of one relation, as in PostgreSQL.
+    internal fun viewShape(t: any StoreTxn, name: String): Result<ViewShape?, SqlError> {
+        let e = lift(catalog.find(t, name))? ?? return Ok(null)
+        if e.model != "view" {
+            return Ok(null)
+        }
+        let def = e.definition.decodeUtf8() ?? ""
+        let s = parseSelect(def.__slice(2, def.byteCount))?
+        let refuse = { why: String -> SqlError("cannot write to view \"$name\": $why", "55000") }
+        let below = s.from ?? return Err(refuse("it reads no table"))
+        if s.fromArgs != null or not s.joins.isEmpty {
+            return Err(refuse("it does not read a single table or view"))
+        }
+        if s.distinct or not s.groupBy.isEmpty or s.having != null or s.items.any({ hasAggregateIn(it) }) {
+            return Err(refuse("its rows are groups of rows"))
+        }
+        if s.limit != null or s.offset != null {
+            return Err(refuse("it has a LIMIT or an OFFSET"))
+        }
+        let source = lift(catalog.find(t, below))? ?? return Err(SqlError("relation \"$below\" does not exist", "42P01"))
+        if source.model != "table" and source.model != "view" {
+            return Err(refuse("\"$below\" is not a table"))
+        }
+        var columns = List<ViewColumn>()
+        for item in s.items {
+            let x = item.expr
+            if item.star != null or x == null {
+                // Without running the query of a view below.
+                let lower = viewShape(t, below)?
+                let names = if lower == null { (tableNamed(t, below)?).columns.map({ it.name }) } else { lower.columns.map({ it.name }) }
+                for n in names {
+                    columns.add(ViewColumn(n, Expr.Col(below, n)))
+                }
+            } else {
+                columns.add(ViewColumn(label(item), requalified(x, below)))
+            }
+        }
+        let filter = s.filter
+        let option = if def.startsWith("c") { "cascaded" } else if def.startsWith("l") { "local" } else { "" }
+        return Ok(ViewShape(name, below, columns, if filter == null { null } else { requalified(filter, below) }, option))
+    }
+
+    // `insert`, `update` or `delete`, on a table or through a view.
+    internal fun write(t: any StoreTxn, s: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
+        let r = throughViews(t, s)?
+        return match r.statement {
+            Statement.Insert(name, columns, rows, conflict, ret) -> insert(t, name, columns, rows, params, conflict, ret, r.checks)
+            Statement.Update(name, sets, filter, ret) -> update(t, name, sets, filter, params, ret, r.checks)
+            Statement.Delete(name, filter, ret) -> delete(t, name, filter, params, ret)
+            else -> Err(SqlError("not a write", "XX000"))
+        }
+    }
+
+    internal fun boundViewChecks(t: any StoreTxn, name: String, tbl: Table, checks: List<ViewCheck>, params: List<Datum>): Result<List<ViewCheck>, SqlError> {
+        if checks.isEmpty {
+            return Ok(checks)
+        }
+        let binder = tableBinder(t, name, tbl, params)?
+        var out = List<ViewCheck>()
+        for c in checks {
+            out.add(ViewCheck(c.view, binder.expression(c.filter)?))
+        }
+        return Ok(out)
+    }
+
+    // Refuse a row that the views it was written through would not show.
+    internal fun shown(checks: List<ViewCheck>, values: List<Datum>, scope: Scope, params: List<Datum>): Result<Unit, SqlError> {
+        for c in checks {
+            if not truth(eval(c.filter, values, scope, params)?) {
+                return Err(SqlError("new row violates check option for view \"${c.view}\"", "44000"))
+            }
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun hasAggregateIn(item: SelectItem): Bool {
+    let e = item.expr ?? return false
+    return hasAggregate(e)
+}

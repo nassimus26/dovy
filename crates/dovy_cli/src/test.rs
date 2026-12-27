@@ -104,6 +104,9 @@ pub struct TestArgs {
     /// Run the `bench` blocks instead of the tests: `dovy bench`.
     #[arg(skip)]
     pub bench: bool,
+    /// What `dovy bench` saves and compares with.
+    #[arg(skip)]
+    pub against: crate::baseline::Against,
     /// Draw every `@Preview` of the project as a PNG file in this folder,
     /// and run no test (chapter 30.8: the IDE plugins show them).
     #[arg(long, value_name = "DIR", conflicts_with_all = ["watch", "doc", "coverage"])]
@@ -121,6 +124,8 @@ pub struct BenchArgs {
     /// Build the benchmark runner and stop: its path is printed.
     #[arg(long)]
     pub no_run: bool,
+    #[command(flatten)]
+    pub against: crate::baseline::Against,
 }
 
 /// `dovy bench` (19.11): the project's `bench` blocks, built in release
@@ -152,6 +157,7 @@ pub fn bench(args: &BenchArgs, offline: bool) -> Result<ExitCode, Failure> {
         update_snapshots: false,
         watch: false,
         bench: true,
+        against: args.against.clone(),
         previews: None,
     };
     run_in(&t, offline, None)
@@ -339,6 +345,11 @@ fn known_runners(host: &str, target: &str, is_dir: &dyn Fn(&str) -> bool) -> Opt
         return None;
     }
     let one = |program: &str| vec![program.to_string()];
+    // A module for WASI: a host that sees the working directory.
+    if target == "wasm32-wasi" {
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        return Some(vec![words(&["wasmtime", "run", "--dir=."]), words(&["wasmer", "run", "--dir=."])]);
+    }
     if os == "windows" && host_os != "windows" && arch == host_arch {
         return Some(vec![one("wine64"), one("wine")]);
     }
@@ -378,6 +389,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let target = crate::targets::current();
     let mut unit = project::load(dir, target, &tmp, &deps)?;
     let Some(root) = unit.root.clone() else { return Err("`dovy test` runs in a project".to_string().into()) };
+    let before = if args.bench { args.against.ready(&root)? } else { None };
     // What runs the tests of another target, found before anything is built.
     crate::board::select(target, args.chip.as_deref(), &unit.board)?;
     let through = if args.no_run { Vec::new() } else { runner_program(&unit.runners)? };
@@ -484,7 +496,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     view_unit.files.push(project::File {
         display: "<test runner>".into(),
         path: root.join("<test runner>"),
-        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench, &places),
+        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench, &places, &unit.compared),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
         generated: true,
         script: false,
@@ -638,8 +650,12 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         let names: Vec<String> = not_run.iter().map(|k| format!("\"{}\"", tests[*k].name)).collect();
         eprintln!("\nthe test runner stopped ({}) before finishing: {}", output.status, names.join(", "));
     }
+    let mut checked = true;
     if args.bench {
-        print!("{}", bench_table(&stdout, &tests, &unit));
+        let (tables, results) = bench_table(&stdout, &tests, &unit);
+        let (changes, passes) = args.against.finish(&root, before.as_deref(), &results)?;
+        print!("{tables}{changes}");
+        checked = passes;
     }
     // Tests and benchmarks are counted apart: the others are not filtered out.
     let skipped = tests.iter().filter(|t| t.bench == args.bench).count() - selected.len();
@@ -659,7 +675,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
 
     let xml = junit(&unit, &tests, &results, &ignored, elapsed.as_secs_f64());
     let _ = std::fs::write(out_dir.join("junit.xml"), xml);
-    let mut ok = verdict == "ok";
+    let mut ok = verdict == "ok" && checked;
     if coverage {
         let keys = std::fs::read_to_string(&keys_file).unwrap_or_default();
         let mut seen = vec![std::collections::HashSet::new(); own.len()];
@@ -688,9 +704,10 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
 
 /// The results of `dovy bench`, from the runner's `\x01bench K` lines and
 /// the `\x01measure` lines each `measure` prints after them: one table per
-/// benchmark, a row per `measure`.
-fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> String {
+/// benchmark, a row per `measure`; and the lines `--save` keeps.
+fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> (String, String) {
     let mut out = String::new();
+    let mut results = String::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut current: Option<usize> = None;
     let flush = |out: &mut String, current: Option<usize>, rows: &mut Vec<Vec<String>>| {
@@ -734,6 +751,15 @@ fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> String
             }
             let time = |v: &str| v.parse::<i64>().map_or_else(|_| v.to_string(), duration_text);
             let label = if f[0].is_empty() { format!("#{}", rows.len() + 1) } else { f[0].to_string() };
+            if let Some(k) = current {
+                let t = &tests[k];
+                results.push_str(&crate::baseline::line(
+                    &unit.files[t.file].display.to_string(),
+                    &t.name,
+                    &label,
+                    &f[1..],
+                ));
+            }
             rows.push(vec![
                 label,
                 f[1].to_string(),
@@ -747,11 +773,11 @@ fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> String
         }
     }
     flush(&mut out, current, &mut rows);
-    out
+    (out, results)
 }
 
 /// A time in nanoseconds with three significant digits and its unit.
-fn duration_text(nanos: i64) -> String {
+pub fn duration_text(nanos: i64) -> String {
     let n = nanos.max(0) as f64;
     let (v, unit) = if n < 1e3 {
         (n, "ns")
@@ -846,6 +872,7 @@ fn runner(
     seeds: &[i64],
     bench: bool,
     places: &[(String, String)],
+    compared: &str,
 ) -> String {
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
     let mut s = String::from(if bench { "import perf\n\n" } else { "" });
@@ -910,6 +937,7 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
             }
             None => call,
         };
+        let call = if compared.is_empty() { call } else { format!("__comparedAs({compared}, {{ {call} }})") };
         writeln!(
             s,
             "\nfun __outcome_{k}(): String {{\n    match {call} {{\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }}\n}}"
