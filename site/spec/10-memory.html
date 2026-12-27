@@ -515,9 +515,10 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <li><strong>To keep</strong> is to store in a field, an element or a top-level binding, to give to a constructor that stores it, to return, or to capture in a lambda or a task.</li>
 <li><strong>Keeping what is owned moves it</strong>, when the local that has it is not read again on any path from there. Read again, it needs a count, and the error says where it is read.<details class="more"><summary>Read more</summary>
 <p>A local whose value holds several references, such as a <code>Map</code>, or one that depends on the value, such as a <code>Result</code> or a <code>T?</code>, moves them together.</p>
+<p>What a <code>match</code>, a <code>?</code> or a <code>??</code> takes out of such a local, or of the result of a call, moves out of it alone, when the rest is not read again.</p>
 </details></li>
-<li><strong>A constructor owns what it is given, and so do a <code>Map</code> and a <code>Set</code> that store an entry.</strong> At a last use the caller's reference moves into the call, and from there into the field or the entry.<details class="more"><summary>Read more</summary>
-<p>Read again after the call, it needs a count, in the caller. When the constructor fails, what it was given ends there.</p>
+<li><strong>A constructor owns what it is given, and so do a list that stores an element (<code>xs[i] = v</code>) and a <code>Map</code> or a <code>Set</code> that stores an entry.</strong> At a last use the caller's reference moves into the call, and from there into the field, the element or the entry.<details class="more"><summary>Read more</summary>
+<p>Read again after the call, it needs a count, in the caller. When the call fails, what it was given ends there.</p>
 </details></li>
 <li><strong>Exchanging two elements</strong> (<code>xs.swap(i, j)</code>) counts neither.</li>
 <li><strong>Keeping what is lent needs a count.</strong> A function that must keep an argument cannot be <code>@NoCount</code>; the caller makes the object where it is kept, or calls a function that is not marked.</li>
@@ -528,6 +529,7 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <li><strong>A <code>weak</code> field</strong> is read as a counted reference, which keeps the object while it is used.<details class="more"><summary>Read more</summary>
 <p>Two reads need none, when the object is of a class that is not <code>shared</code>, so that no other fiber can let go of it: a comparison with null (<code>n.up == null</code>), and one field read through it (<code>n.up?.v</code>) whose value holds no reference.</p>
 </details></li>
+<li><strong>An entry of a map</strong> is read as a counted reference too. The same two reads need none, <code>m[k] == null</code> and <code>m[k]?.v</code>, when the values are objects, the map is a local or a field, and the key is a number or text.</li>
 <li><strong>A copy of a buffer counts its elements</strong>, when they are references. <code>@NoCopy</code> (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>) refuses that copy where it is not written, and <code>xs.copy()</code> counts them.</li>
 <li><strong>Changing a list may copy its buffer</strong>, when something else holds it, and that copy counts its elements. A list the function made itself is changed freely. For an <code>inout</code> list of references, and for a map or a set, made here or not, write <code>@NoCopy</code> as well: nothing else may then hold the buffer.</li>
 <li><strong>Letting go is not refused.</strong> An owned reference that ends is given up where it ends, which frees the object when nothing else holds it. That is how memory is reclaimed, and the point is the same with or without the annotation.</li>
@@ -535,8 +537,12 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <p><strong>How it is proved.</strong> As <code>@NoAlloc</code> is (<a href="11-concurrency.html#116-shared-class">11.6</a>): on the lowered program, over every function it may call, with generic functions taken at the types they are called with, so that a <code>List&lt;Int&gt;</code> counts nothing where a <code>List&lt;Tree&gt;</code> would.</p>
 <p>A call through a function value or a method table that is not known is refused. The rules above are what every compiler must accept; the moves and the loans they describe are made in every function, marked or not, in every build mode.</p>
 <p>The annotation changes no code. It only asks for the proof.</p>
-<p><strong>What is counted today although nothing requires it.</strong></p>
-<p>These are refused in a <code>@NoCount</code> function, and the error names them: calling a method on what a <code>weak</code> field refers to, or reading more than one field of it; keeping the part of a local that a <code>match</code> named, as the <code>t</code> of <code>Ok(t) -&gt; t</code>.</p>
+<p><strong>What is counted today although nothing requires it.</strong> These are refused in a <code>@NoCount</code> function, and the error names them:</p>
+<ul>
+<li>calling a method on what a <code>weak</code> field refers to, or reading more than one field of it;</li>
+<li>keeping a field of an object that is then let go of, as in <code>return Box(t).t</code>;</li>
+<li>other reads through an entry of a <code>Map</code>, such as <code>m[k]?.name</code> when <code>name</code> is text.</li>
+</ul>
 <p>A later version may accept them, and never refuses what this one accepts.</p>
 <p><strong>Why not on a class.</strong> A class whose instances have a single reference would need a move to end the variable it moves from, containers that cannot be read without emptying them, and a second set of rules for generic code.</p>
 <p>That is ownership as other languages have it, which this chapter does without. The annotation on functions gives the guarantee where time is spent, and leaves every type usable everywhere.</p>

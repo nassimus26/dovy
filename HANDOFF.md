@@ -114,6 +114,18 @@ types of function values and of the methods called through a table
 two (`complete_report`). `handed.rs` and `handed.dovy` give the lock proof of
 11.6 the function values a call hands to a function that calls them. Nothing
 is left of the design.
+Calls that are not written (`show()`, a `lazy let`, `close()` of what is let
+go of) are found on the lowered program: `Effect::Park` in both `effects`
+files, for `@NoSuspend` and for locks (`under_locks`), beside the proof on the
+checked program, which keeps its messages. `letgo.rs` and `letgo.dovy` say
+which releases may end an object: not one of a reference something else holds,
+nor of what a method takes out of a field and gives back. Locks of the
+prelude's own classes and of the generic classes of `std` are not reported on.
+A real wait under a lock is marked `@ParksLocked`; closing a socket is
+`__fsNow`, which never counts as waiting. A trait's method called on a type
+parameter is left to that proof too (`Pass::bound`, `LockPass.bound`): the
+checked program would count every type's method. Left: lock-order edges through these
+calls, what a lambda holds, `close()` for `@NoFail`.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 
@@ -135,15 +147,19 @@ covered in full. By case number:
 - **In part.** 12 compares the whole message, which does not name the fibers yet.
 
 The first stage of chapter 32 is on `main` in both compilers, and of the second the
-facts along a body, the tests of a value and `dovy check --facts`
-(`run/type_condition*`, `errors/type_condition*`, `tests/facts`). The proofs are in
-`check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). Not built:
-the removal of proved checks (32.10), the lint `unproved-condition`, `--facts --json`,
-the messages of 32.13, conditions on fields, `var`s and `inout` parameters. Of the third stage, `requires` and
+facts along a body and about fields, conditions on `var`s and `inout` parameters, the
+tests of a value, `dovy check --facts` with `--json`, and the checks a proof removes
+(32.10: `Flow.needed` fills `body.proved`, which lowering reads). Programs:
+`run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
+`check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
+leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
+`@NoFail`. Written and not yet merged: conditions on fields and the lint
+`unproved-condition`. Not built: the messages of 32.13. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
+A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`

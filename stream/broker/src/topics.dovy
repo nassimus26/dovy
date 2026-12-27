@@ -136,7 +136,9 @@ internal shared class Topics(internal db: Database) {
 
     internal fun list(): List<Topic> = all.values
 
-    // Add a topic made and stored by `create`.
+    // Add a topic made and stored by `create`. As `replace` and `remove`,
+    // it may wait for the tasks of a topic it lets go of.
+    @ParksLocked
     internal fun put(t: Topic): Bool {
         if all[t.name] != null {
             return false
@@ -152,6 +154,7 @@ internal shared class Topics(internal db: Database) {
 
     // Put `t` in place of the topic of the same name (more partitions,
     // new settings).
+    @ParksLocked
     internal fun replace(t: Topic) {
         all[t.name] = t
         for p in t.partitions {
@@ -161,6 +164,7 @@ internal shared class Topics(internal db: Database) {
         }
     }
 
+    @ParksLocked
     internal fun remove(name: String): Topic? {
         let t = all[name] ?? return null
         all.remove(name)

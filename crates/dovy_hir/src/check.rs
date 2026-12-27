@@ -3636,9 +3636,9 @@ impl<'a> BodyCk<'a> {
             WILDCARD_PAT => None,
             _ => return self.destructuring_let(node, &pat, mutable),
         };
-        // `let p: Port = e`: a `let` that is given its value keeps the
+        // `let p: Port = e`: a variable that is given its value keeps the
         // condition of its type (32.2).
-        let plain = mutable || initializer(node).is_none();
+        let plain = initializer(node).is_none();
         let (declared, cond) = match written_type(node) {
             Some(t) if plain => (Some(self.cx.resolve_type(self.file, &t, self.self_adt)), None),
             Some(t) => {
@@ -4087,6 +4087,7 @@ impl<'a> BodyCk<'a> {
                 ExprKind::Call { func, receiver: Some(read), args: vec![(0, value)], defaults: Vec::new(), targs };
             let call = self.alloc(call, out, op.text_range());
             self.coerce(call, target_ty);
+            self.hold_assigned(target, call);
             return Some(Stmt::Assign { target, value: call });
         }
         let value = self.expr(&rhs, Expect::Ty(target_ty));
@@ -4094,7 +4095,10 @@ impl<'a> BodyCk<'a> {
             return None;
         }
         match bin {
-            None => Some(Stmt::Assign { target, value }),
+            None => {
+                self.hold_assigned(target, value);
+                Some(Stmt::Assign { target, value })
+            }
             Some(op_kind) => {
                 let ty = self.binary_result(op_kind, op.text(), target, value, op.text_range());
                 if op_kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
@@ -4108,6 +4112,15 @@ impl<'a> BodyCk<'a> {
                 }
                 if let Some(kept) = self.kept_compound(target, op_kind, value, op.text_range()) {
                     return Some(kept);
+                }
+                // `p += 1` is `p = p + 1`, whose value is checked first.
+                if self.assigned_cond(target).is_some()
+                    && let Some(read) = self.reread(target)
+                {
+                    let range = self.range(target).cover(self.range(value));
+                    let sum = self.alloc(ExprKind::Binary(op_kind, read, value), target_ty, range);
+                    self.hold_assigned(target, sum);
+                    return Some(Stmt::Assign { target, value: sum });
                 }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }
@@ -8933,6 +8946,7 @@ impl<'a> BodyCk<'a> {
         // A reflective function: its expansion for these types.
         } else if let Some(found) = self.expand(func, &targs, range) {
             let Some(x) = found else { return self.error_expr(range) };
+            self.hold_arguments(func, &written);
             self.refuse_reflective(func, &fname, range);
             return self.alloc(
                 ExprKind::Call { func: x, receiver, args: written, defaults, targs: Vec::new() },

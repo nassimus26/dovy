@@ -1,0 +1,71 @@
+error: `text` is `@NoSuspend`, but may park: text → Slow.show → `sleep`
+  --> hidden_calls_no_suspend.dovy:29:5
+   |
+29 | fun text(q: Slow): String = "$q"
+   |     ^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `printed` is `@NoSuspend`, but may park: printed → Slow.show → `sleep`
+  --> hidden_calls_no_suspend.dovy:32:5
+   |
+32 | fun printed(q: Slow) {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `joined` is `@NoSuspend`, but may park: joined → List.join<Slow> → Slow.show → `sleep`
+  --> hidden_calls_no_suspend.dovy:37:5
+   |
+37 | fun joined(all: List<Slow>): String = all.join(", ")
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `listed` is `@NoSuspend`, but may park: listed → List.show<Slow> → Slow.show → `sleep`
+  --> hidden_calls_no_suspend.dovy:40:5
+   |
+40 | fun listed(all: List<Slow>): String = all.show()
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `field` is `@NoSuspend`, but may park: field → Pair.show → Slow.show → `sleep`
+  --> hidden_calls_no_suspend.dovy:43:5
+   |
+43 | fun field(p: Pair): String = "$p"
+   |     ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `asTrait` is `@NoSuspend`, but may park: asTrait → Slow.show → `sleep`
+  --> hidden_calls_no_suspend.dovy:46:5
+   |
+46 | fun asTrait(q: any Show): String = "$q"
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `limit` is `@NoSuspend`, but may park: limit → LIMIT → load → `sleep`
+  --> hidden_calls_no_suspend.dovy:49:5
+   |
+49 | fun limit(): Int = LIMIT
+   |     ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `cleared` is `@NoSuspend`, but may park: cleared → List.clear<Line> → Line.close → `sleep`
+  --> hidden_calls_no_suspend.dovy:52:5
+   |
+52 | fun cleared(all: inout List<Line>) {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `ended` is `@NoSuspend`, but may park: ended → Line.close → `sleep`
+  --> hidden_calls_no_suspend.dovy:57:5
+   |
+57 | fun ended(): Int {
+   |     ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: this function is given as `@NoSuspend () -> String`, but may park: Slow.show → `sleep`
+  --> hidden_calls_no_suspend.dovy:76:15
+   |
+76 |     print(run { "$q" })
+   |               ^
+   |
+help: move the call that parks out of it, or take `@NoSuspend` out of the type
+error: could not compile `hidden_calls_no_suspend`: 10 errors

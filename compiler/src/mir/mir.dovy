@@ -201,6 +201,10 @@ pub enum TrapKind {
     IndexOutOfRange
 }
 
+// The site of an operation that is proved not to fail (32.10): it has no
+// check.
+pub const PROVED: Int = 4294967295
+
 // What an assignment computes. A `site` is the data that names where a
 // failure happened.
 pub enum Rvalue {
@@ -290,8 +294,8 @@ pub const KNOWN_TRAIT: Int = 1
 pub const KNOWN_CLASS: Int = 2
 
 // What is known of the function at a place: a function value, by the name
-// of what holds it or ""; a member of the method table of the trait type
-// `key`; one of the `methods` of the checked program. The marks are those
+// of what holds it or "" and the number `key` of its type (or -1); a
+// member of the method table of the trait type `key`; one of the `methods` of the checked program. The marks are those
 // of its type, or of the method called.
 pub value Known(
     pub deref: Bool,
@@ -299,11 +303,16 @@ pub value Known(
     pub offset: Int,
     pub noAlloc: Bool,
     pub noFail: Bool,
+    pub noSuspend: Bool,
     pub kind: Int,
     pub name: String,
     pub key: Int,
     pub methods: List<Int>,
 )
+
+// What a reference let go of was to, by where it is: a number of
+// `Program.letGo`.
+pub value Release(pub deref: Bool, pub local: Int, pub offset: Int, pub what: Int)
 
 pub class Function(pub name: String, pub symbol: String) {
     pub var abi: Abi = Abi.Dovy
@@ -317,6 +326,18 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var noAlloc: Held? = null
     pub var noFail: Held? = null
     pub var of: Int = -1
+    // `@NoSuspend` and the object locks (chapter 11.6): the name of a
+    // function of the prelude that parks by itself, the class whose lock is
+    // held for the whole call, with whether it is `@ParksLocked`, the class
+    // with a lock whose method this is or is written in, the number of a
+    // lambda's type, and what is let go of.
+    pub var noSuspend: Held? = null
+    pub var parks: String = ""
+    pub var lockOf: String = ""
+    pub var parksLocked: Bool = false
+    pub var object: Int = -1
+    pub var lambda: Int = -1
+    pub var releases: List<Release> = []
     pub var known: List<Known> = []
     pub var loose: List<Int> = []
     // `@NoCount` (chapter 10.15): proved with them.
@@ -380,6 +401,9 @@ pub class Program(pub var ptrBytes: Int) {
     pub var prototypes: List<CPrototype> = []
     pub var cStructDecls: List<CStructDecl> = []
     pub var functions: List<Function> = []
+    // What letting go of each kind of value may run, by the numbers the
+    // functions' `releases` have for them.
+    pub var letGo: List<List<Int>> = []
     // Whether it is a library that a process holding the runtime loads: a
     // cell of a notebook (chapter 18.7).
     pub var hosted: Bool = false

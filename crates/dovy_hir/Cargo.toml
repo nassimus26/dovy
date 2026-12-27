@@ -12,3 +12,4 @@ rust-version.workspace = true
 
 [dependencies]
 dovy_syntax.workspace = true
+smallvec = "1"

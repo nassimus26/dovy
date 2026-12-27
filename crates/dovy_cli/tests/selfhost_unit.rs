@@ -4048,6 +4048,13 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         settle.contains("Ledger.settle\n  holds the lock of `Ledger`\n  may park: Ledger.settle → `sleep`\n"),
         "{settle}"
     );
+    // A call that is not written, `show()` in a string, counts too.
+    let shown = include_str!("effects/shown.dovy");
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "shown.dovy", shown);
+    }
+    let shown = same(&["shown.dovy", "--effects", "label"]).1;
+    assert!(shown.starts_with("label\n  may park: label → Slow.show → `sleep`\n"), "{shown}");
     assert!(same(&["--effects", "plain"]).1.contains("plain\n  @NoSuspend\n  never parks\n  never allocates\n"));
     assert_eq!(same(&["--effects", "nope"]).1, "no function with a body is called `nope`\n");
     // With no name, a line for each function with a mark or taking one.
@@ -4060,7 +4067,22 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     for who in ["rust", "dovyc"] {
         write(&base.join(format!("by-{who}")), "costly.dovy", costly);
     }
-    for name in ["append", "all", "total", "More", "plain", "trims", "unread", "tell", "keyed", "List.map", "nope"] {
+    let asked = [
+        "append",
+        "all",
+        "total",
+        "More",
+        "plain",
+        "trims",
+        "unread",
+        "tell",
+        "keyed",
+        "spots",
+        "Spot.show",
+        "List.map",
+        "nope",
+    ];
+    for name in asked {
         assert_eq!(same(&["costly.dovy", "--costs", name]).0, Some(0), "{name}");
     }
     for name in ["all", "even", "diamond", "String.split"] {

@@ -2674,9 +2674,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let tn = ck.cx.writtenTypeOf(tree, node)
         let i = initializer(tree, node)
-        // `let p: Port = e`: a `let` that is given its value keeps the
+        // `let p: Port = e`: a variable that is given its value keeps the
         // condition of its type (32.2).
-        let held = tn >= 0 and not mutable and i >= 0
+        let held = tn >= 0 and i >= 0
         let declared: Type? = if tn >= 0 then resolve(tn, held) else null
         let cond = if held then ck.cx.condFound() else -1
         if i < 0 {
@@ -2939,6 +2939,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let call = self.operatorCall(o, readId, value, tree.starts[op], tree.ends[op])
             coerce(call, targetTy)
+            self.holdAssigned(target, call)
             return Stmt(S_ASSIGN, target, call, -1)
         }
         let value = expr(rhs, want(targetTy))
@@ -2946,6 +2947,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return null
         }
         if bin < 0 {
+            self.holdAssigned(target, value)
             return Stmt(S_ASSIGN, target, value, -1)
         }
         let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op], tree.ends[op])
@@ -2961,6 +2963,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let kept = self.keptCompound(target, bin, value, tree.starts[op], tree.ends[op])
         if kept != null {
             return kept
+        }
+        // `p += 1` is `p = p + 1`, whose value is checked first.
+        if self.assignedCond(target) >= 0 {
+            let readId = self.reread(target)
+            if readId >= 0 {
+                let sum = alloc(E_BINARY, targetTy, body.exprs[target].start, body.exprs[value].end)
+                sum.c = bin
+                sum.a = readId
+                sum.b = value
+                let sumId = body.exprs.count - 1
+                self.holdAssigned(target, sumId)
+                return Stmt(S_ASSIGN, target, sumId, -1)
+            }
         }
         return Stmt(S_COMPOUND, target, value, bin)
     }
@@ -8631,11 +8646,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         let loads = if callee == f then self.repositoryLoads(f, written.items, written.places) else null
-        if callee == f {
-            self.holdArguments(f, written.items, written.places)
-            if self.hasClause(f, false) {
-                written = self.pledge(f, receiver, written, inf, start, end)
-            }
+        self.holdArguments(f, written.items, written.places)
+        if callee == f and self.hasClause(f, false) {
+            written = self.pledge(f, receiver, written, inf, start, end)
         }
         var defaults: List<Int> = []
         for i in 0..<fd.params.count {

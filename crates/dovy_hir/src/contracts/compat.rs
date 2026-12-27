@@ -12,6 +12,7 @@
 use std::rc::Rc;
 
 use dovy_syntax::SyntaxKind::*;
+use smallvec::smallvec;
 
 use super::{COUNTED, Named, Reader, Said, form_of};
 use crate::check::known::Linear;
@@ -170,8 +171,8 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
             }
         }
     }
-    let at_least = |p: usize, n: i128| Form::One(Ineq { terms: vec![(p, -1)], k: Exact::new(-n) });
-    let at_most = |p: usize, n: i128| Form::One(Ineq { terms: vec![(p, 1)], k: Exact::new(n) });
+    let at_least = |p: usize, n: i128| Form::One(Ineq { terms: smallvec![(p, -1)], k: Exact::new(-n) });
+    let at_most = |p: usize, n: i128| Form::One(Ineq { terms: smallvec![(p, 1)], k: Exact::new(n) });
     given.extend((0..named.len()).filter(|&p| named[p].count).map(|p| at_least(p, 0)));
 
     let whole = |n: &Named| n.param.map_or(q.result.as_ref(), |i| Some(known[i].0));

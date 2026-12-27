@@ -1533,6 +1533,10 @@ fn check_and_lower(
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     dovy_hir::embed::set_embeds(project::embeds(unit));
+    // `@NoFail` is proved with the operations that cannot fail.
+    if unit.files.iter().any(|f| f.text.contains("NoFail")) {
+        dovy_hir::facts_report::prove_checks();
+    }
     // The code the compiler writes for annotations (`@Data`, `@Builder`,
     // `@Derive`) is written as a file beside the output, and has its
     // positions there: a debugger shows it and steps through it (20.2). A
@@ -1748,6 +1752,14 @@ fn check_and_lower(
             let short = f.name.rsplit('.').next().unwrap_or(&f.name);
             let end = (start + short.len()).min(text.len());
             let end = if text.get(start..end) == Some(short) { end } else { start };
+            // Or the call in it that is at fault.
+            let (start, end) = match &b.at {
+                Some(at) => {
+                    let start = offset_of(text, at.line as usize, at.col as usize);
+                    (start, start)
+                }
+                None => (start, end),
+            };
             eprint!(
                 "{}",
                 diag::render(&diag::Diagnostic {
@@ -2009,6 +2021,10 @@ fn check(
                 Ok(false) => Ok(ExitCode::from(1)),
                 Err(e) => Err(Failure::from(e)),
             };
+        }
+        // What `--effects` and `--costs` say of the program depends on them.
+        if effects.is_none() && costs.is_none() {
+            dovy_hir::facts_report::only_check();
         }
         let checked = frontend(path, &std::env::temp_dir());
         if let Some(text) = dovy_hir::effects::take_report() {

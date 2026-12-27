@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapters 11.6 and 32.1: checking a condition allocates nothing. The text
+// of a failure is made once the function has failed, so `@NoAlloc` does not
+// count it.
+type Port = Int where 1 <= it and it <= 65535
+
+fun wire(port: Port): Int = port
+
+@NoAlloc
+fun send(n: Int): Int = wire(n)
+
+@NoAlloc
+fun half(n: Int): Int {
+    if n % 2 != 0 {
+        fail("$n is odd")
+    }
+    return n / 2
+}
+
+fun main() {
+    print(send(80))
+    print(half(8))
+}

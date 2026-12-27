@@ -573,7 +573,9 @@ impl Read<'_, '_> {
                 }
                 if !self.marks.marked.contains_key(func) {
                     let direct = body.direct.contains(&e);
-                    let to = self.marks.pass.targets(*func, receiver.map(|r| body.expr(r).ty), direct);
+                    let on = receiver.map(|r| body.expr(r).ty);
+                    let bound = self.marks.pass.bound(*func, on, direct);
+                    let to = if bound { vec![*func] } else { self.marks.pass.targets(*func, on, direct) };
                     let mut given: Vec<(usize, Given)> = Vec::new();
                     for (k, a) in receiver.iter().map(|r| (RECEIVER, *r)).chain(args.iter().copied()) {
                         given.extend(self.values(a).into_iter().map(|g| (k, g)));

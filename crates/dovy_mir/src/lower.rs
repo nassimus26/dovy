@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use dovy_hir as hir;
-use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
+use dovy_hir::{AdtKind, ExprId, ExprKind, FnMarks, FuncKind, Hir, Ty};
 
 use crate::effects::What;
 
@@ -86,6 +86,9 @@ pub fn lower_for(
         hir,
         no_alloc: hir::marked(hir, "NoAlloc"),
         no_fail: hir::marked(hir, "NoFail"),
+        no_suspend: hir::marked(hir, "NoSuspend"),
+        let_go: Vec::new(),
+        let_go_ids: HashMap::new(),
         recognised: &recognised,
         session,
         tys: hir.tys.clone(),
@@ -95,6 +98,7 @@ pub fn lower_for(
         funcs: HashMap::new(),
         boxed_funcs: HashMap::new(),
         self_returning: HashMap::new(),
+        unchecked: None,
         queue: VecDeque::new(),
         locate,
         dyn_layout: None,
@@ -241,6 +245,7 @@ pub fn lower_for(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    l.find_let_go();
     if crate::recorded_build() {
         l.mark_seen();
     }
@@ -369,6 +374,11 @@ struct Lower<'a> {
     /// one it is written on (chapter 34).
     no_alloc: BTreeMap<hir::FuncId, hir::FuncId>,
     no_fail: BTreeMap<hir::FuncId, hir::FuncId>,
+    no_suspend: BTreeMap<hir::FuncId, hir::FuncId>,
+    /// The kinds of values released, by the numbers the functions' marks
+    /// have for them ([`crate::Program::let_go`]).
+    let_go: Vec<marks::LetGo>,
+    let_go_ids: HashMap<marks::LetGo, u32>,
     /// Functions lowered from another body than their own
     /// (`idiom::recognise`).
     recognised: &'a HashMap<hir::FuncId, hir::Body>,
@@ -389,6 +399,9 @@ struct Lower<'a> {
     boxed_funcs: HashMap<(hir::FuncId, Vec<Ty>, Shim), FuncId>,
     /// What [`Lower::returns_self`] found, by method.
     self_returning: HashMap<hir::FuncId, bool>,
+    /// `List.getUnchecked` and `List.__setUnchecked`, once a proved index
+    /// has asked for them.
+    unchecked: Option<[hir::FuncId; 2]>,
     /// Functions given an id and not made yet, in the order of their ids.
     queue: VecDeque<Work>,
     next_func: u32,
@@ -524,18 +537,19 @@ impl<'a> Lower<'a> {
     }
 
     /// Which parameters of `f` take the reference of their argument
-    /// (chapter 10.15): in a constructor, and where a `Map` or a `Set`
-    /// stores an entry, those that hold references, whatever their value
+    /// (chapter 10.15): in a constructor, and where a list stores an
+    /// element, or a `Map` or a `Set` an entry, those that hold references, whatever their value
     /// is. Empty when none does.
     fn given(&mut self, f: hir::FuncId, targs: &[Ty]) -> Vec<bool> {
         let hir = self.hir;
         let def = hir.func(f);
+        let method = def.span.file == hir.prelude_file && matches!(def.kind, FuncKind::Method { .. });
+        let list = method && matches!(def.name.as_str(), "List.set" | "List.__setSecond");
         let keeps = matches!(def.kind, FuncKind::Ctor { .. })
-            || (def.span.file == hir.prelude_file
-                && matches!(def.kind, FuncKind::Method { .. })
-                && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Set.add" | "List.__setSecond"));
+            || list
+            || (method && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Set.add"));
         let written = |b: &hir::Body| b.root.is_some_and(|r| !is_intrinsic(b, r));
-        let Some(body) = def.body.as_ref().filter(|b| keeps && (written(b) || def.name == "List.__setSecond")) else {
+        let Some(body) = def.body.as_ref().filter(|b| keeps && (list || written(b))) else {
             return Vec::new();
         };
         if hir.late.contains_key(&(f, targs.to_vec())) {
@@ -1895,7 +1909,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
                 FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
                 FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
-                FuncKind::Free if def.name == "__fs" => f.fs_intrinsic(),
+                FuncKind::Free if matches!(def.name.as_str(), "__fs" | "__fsNow") => f.fs_intrinsic(),
                 FuncKind::Free if def.name == "__errorTrace" => f.err_trace_intrinsic(),
                 FuncKind::Free if matches!(def.name.as_str(), "__argAt" | "__printError") => {
                     f.string_intrinsic(&def.name)
@@ -2022,7 +2036,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let Base::Local(t) = table.base else { unreachable!() };
         self.func.vcalls.insert(t, key);
         let callee = Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + slot as u32), ty: MTy::Ptr };
-        self.know(callee, false, false, What::Trait(key));
+        self.know(callee, FnMarks::default(), What::Trait(key));
         let mut args = vec![Operand::Copy(fat.field(0, MTy::Ptr))];
         for &q in &params[1..] {
             let m = self.func.locals[q.0 as usize];
@@ -2309,7 +2323,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         for (i, &e) in exprs.iter().enumerate() {
             let kept = if call == Some(false) { self.kept_element(e, exprs) } else { None };
             let v = match kept {
-                Some((r, index)) => self.lend_element(r, index).expect("elements take space"),
+                Some((r, index)) => self.lend_element(r, index, self.proved(e)).expect("elements take space"),
                 None => self.expr(e),
             };
             // A `let` or a parameter nothing can reassign keeps its value
@@ -2491,7 +2505,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 };
                 let index = self.expr(idx);
                 let index = self.op(index, MTy::I64);
-                self.check_index_against(n, index);
+                if !self.proved(e) {
+                    self.check_index_against(n, index);
+                }
                 let elem = self.l.list_elem(self.ty(r)).expect("a list");
                 match self.elem_place(list, index, elem) {
                     Some(place) => self.take(at(place), elem),
@@ -2511,7 +2527,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
                 // `super.m()` runs exactly the member it names.
                 let direct = self.body.direct.contains(&e);
-                self.call_with(*func, targs, *receiver, args, defaults, ty, direct)
+                let func = if self.proved(e) { self.without_check(*func) } else { *func };
+                self.call_with(func, targs, *receiver, args, defaults, ty, direct)
             }
             ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),
             ExprKind::Variant { adt, variant, fields } => self.variant(e, *adt, ty, *variant, fields),
@@ -2575,7 +2592,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Binary(op, a, b) => {
                 let vals = self.eval_list(&[*a, *b]);
                 let operand_ty = self.ty(*a);
-                let site = self.site(e);
+                let site = self.site_of(e, e);
                 self.grow = self.growing == Some(e);
                 let r = self.binary(site, *op, operand_ty, vals[0], vals[1]);
                 self.grow = false;
@@ -2877,7 +2894,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let slot =
                     Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + index as u32), ty: MTy::Ptr };
                 if let Ty::Dyn(id) = ty {
-                    self.know(slot, false, false, What::Trait(id.0));
+                    self.know(slot, FnMarks::default(), What::Trait(id.0));
                 }
                 let out = self.temp(MTy::Agg(STRING));
                 self.push(Stmt::Call {
@@ -2969,7 +2986,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let i = self.expr(index);
         let p = self.op(list, MTy::Ptr);
         let i = self.op(i, MTy::I64);
-        self.check_index(p, i);
+        if !self.proved(e) {
+            self.check_index(p, i);
+        }
         self.elem_place(p, i, elem)
     }
 
@@ -3721,10 +3740,65 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.own(v, ty)
     }
 
-    /// The target of the weak field `e` reads, or null, not counted: for a
-    /// read that comes next, before any code that could let go of it. Only
-    /// for an object that no other fiber can reach (chapter 10.12).
+    /// The object that `m[key]` reads from a map, or null, not counted: for
+    /// a read that comes next. Only for a key whose `hash` and `==` run no
+    /// code of the program, which could change the map.
+    fn entry(&mut self, e: ExprId) -> Option<Val> {
+        let ExprKind::Call { func, receiver: Some(map), args, targs, .. } = &self.body.expr(e).kind else {
+            return None;
+        };
+        let (map, targs) = (*map, targs.clone());
+        let [(_, key)] = args[..] else { return None };
+        let hir = self.l.hir;
+        let def = hir.func(*func);
+        let plain = |f: &Self, e: ExprId| matches!(f.body.expr(e).kind, ExprKind::Local(_) | ExprKind::Field { .. });
+        if def.name != "Map.get" || def.span.file != hir.prelude_file || !plain(self, map) || self.may_write(key) {
+            return None;
+        }
+        let (kt, mt) = (self.ty(key), self.ty(map));
+        let object = self.l.tys.inner(self.ty(e))?;
+        if !self.l.is_class(object) || (kt != Ty::Str && (self.l.managed(kt) || self.l.tys.adt_of(kt).is_some())) {
+            return None;
+        }
+        let find = hir.funcs.iter().position(|f| f.name == "Map.find" && f.span.file == hir.prelude_file)?;
+        let subst = self.subst.clone();
+        let targs = targs.into_iter().map(|t| self.l.tys.subst(t, &subst)).collect();
+        let (map_mty, key_mty) = (self.l.mty(mt)?, self.l.mty(kt)?);
+        let pairs_ty = self.l.field_ty(mt, 0);
+        let pair = self.l.list_elem(pairs_ty)?;
+        let (pairs, _) = self.l.field(mt, 0)?;
+        let (value, value_mty) = self.l.field(pair, 1)?;
+        let map = self.expr(map);
+        let map = self.mem(map, map_mty);
+        let key = self.expr(key);
+        let key = self.arg(key, key_mty);
+        let at = self.temp(MTy::I64);
+        let callee = Callee::Func(self.l.func_id(hir::FuncId(find as u32), targs));
+        self.push(Stmt::Call { dest: Some(at), callee, args: vec![Operand::Addr(map), key] });
+        let out = self.temp(MTy::Ptr);
+        let null = self.int(0, MTy::Ptr);
+        self.assign(out, Rvalue::Use(null));
+        let num = Num::Int { bits: 64, signed: true };
+        let site = self.l.program.add_data(Vec::new());
+        let zero = self.int(0, MTy::I64);
+        let found = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, num, Operand::Copy(at), zero, site));
+        let (yes, join) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: found, then: yes, els: join }, yes);
+        let list = Operand::Copy(map.field(pairs, MTy::Ptr));
+        let place = self.elem_place(list, Operand::Copy(at), pair)?;
+        self.assign(out, Rvalue::Use(Operand::Copy(place.field(value, value_mty))));
+        self.term_to(Terminator::Goto(join), join);
+        Some(Val::Op(Operand::Copy(out)))
+    }
+
+    /// The object that `e` reads from a weak field or from an entry of a
+    /// map, or null, not counted: for a read that comes next, before any
+    /// code that could let go of it. The target of a weak field only when
+    /// no other fiber can reach it (chapter 10.12).
     fn peek(&mut self, e: ExprId) -> Option<Val> {
+        if let Some(v) = self.entry(e) {
+            return Some(v);
+        }
         let ExprKind::Field { base, index } = self.body.expr(e).kind else { return None };
         let of = self.ty(base);
         let ty = self.ty(e);
@@ -3741,7 +3815,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
         let bt = self.ty(base);
         let result = self.l.mty(ty).map(|t| self.temp(t));
-        // One field read through a weak reference, and nothing else.
+        // One field read through a weak reference or an entry of a map, and
+        // nothing else.
         let one = matches!(self.body.expr(access).kind, ExprKind::Field { base: b, index }
             if matches!(self.body.expr(b).kind, ExprKind::Local(l) if l == tmp)
                 && (self.l.is_weak(self.ty(b), index) || !self.l.managed(self.ty(access))));
@@ -4140,7 +4215,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     return v;
                 }
                 let value = self.op(v, from.mty());
-                let site = self.site(e);
+                let site = self.site_of(e, e);
                 let out = self.compute(to.mty(), Rvalue::Cast { from, to, value, site });
                 if self.ty(e) == Ty::Char {
                     // A Unicode scalar value: at most 0x10FFFF, and not a
@@ -4338,7 +4413,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let num = self.l.num(ty);
         let v = self.expr(a);
         let o = self.op(v, num.mty());
-        let site = self.site(e);
+        let site = self.site_of(e, e);
         let rv = match op {
             hir::UnOp::Not => Rvalue::Bin(BinOp::Xor, num, o, self.int(1, MTy::I8), site),
             hir::UnOp::Neg => Rvalue::Un(UnOp::Neg, num, o, site),
@@ -4750,6 +4825,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     _ => None,
                 };
                 match root {
+                    _ if self.proved(*e) => {}
                     Some(n) => self.check_index_against(n, index),
                     None => self.check_index(list, index),
                 }
@@ -4869,7 +4945,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     return;
                 }
                 let v = self.expr(*value);
-                let site = self.site(*value);
+                let site = self.site_of(*target, *value);
                 self.grow = *op == hir::BinOp::Add && self.grows(*target);
                 let counted = matches!(self.body.expr(*target).kind, ExprKind::Local(l) if self.counters.contains(&l));
                 let wrap = self.wrap;

@@ -133,9 +133,9 @@ pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<Stri
     let found = factsFound(all, displays, texts)
     if found.isEmpty {
         if name == "" {
-            return "nothing to prove: no index, no clause of a function, and no value of a type with a condition\n"
+            return "nothing to prove: no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition\n"
         }
-        return "no index, no clause of a function, and no value of a type with a condition, in a function called `$name`\n"
+        return "no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition, in a function called `$name`\n"
     }
     let shown = found.map { e ->
         let text = shortened(if e.label != "" then e.label else texts[e.file].__slice(e.start, e.end))

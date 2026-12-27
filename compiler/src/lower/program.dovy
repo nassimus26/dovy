@@ -16,7 +16,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PAR
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
-import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, moveReferences, effectsSaid, textOf}
+import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, effectsToProve, moveReferences, effectsSaid, textOf}
 import os
 
 // A function and the type arguments it is called with.
@@ -380,6 +380,22 @@ extend Lower {
             symbol = "$symbol\$$k"
         }
         return Target2(name, symbol)
+    }
+
+    // What a proved `xs[i]` or `xs[i] = v` calls in place of `f`:
+    // `List.getUnchecked` or `List.__setUnchecked`.
+    internal fun withoutCheck(f: Int): Int {
+        if uncheckedGet < 0 {
+            for (i, def) in hir.funcs.indexed() {
+                if def.name == "List.getUnchecked" {
+                    uncheckedGet = i
+                } else if def.name == "List.__setUnchecked" {
+                    uncheckedSet = i
+                }
+            }
+        }
+        let name = hir.funcs[f].name
+        return if name == "List.get" then uncheckedGet else if name == "List.set" then uncheckedSet else f
     }
 
     // Whether the body of `f` is `intrinsic()`, made by the compiler.
@@ -1104,6 +1120,9 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             l.registerClasses()
         }
     }
+    if stop {
+        l.findLetGo()
+    }
     if cx.recorded {
         l.program.recorded = true
         l.markSeen()
@@ -1113,10 +1132,10 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     // 10.15), proved on the lowered program.
     if stop {
         // Named only for a proof or a report that reads what is left.
-        if l.namesKept {
+        let said = l.ck.effectsReport
+        if l.namesKept or said != null or effectsToProve(l.program, l.cx.bareMain) {
             moveReferences(l.program)
         }
-        let said = l.ck.effectsReport
         if said != null {
             said.lowered(effectsSaid(l.program, said.asked(), not said.project))
         }
@@ -1126,6 +1145,13 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             let text = if file < texts.count then texts[file] else ""
             let start = offsetAt(text, func.loc.line, func.loc.col)
             let short = lastName(textOf(func.name))
+            // Or the call in it that is at fault.
+            let at = b.at
+            if at != null {
+                let start = offsetAt(text, at.line, at.col)
+                report.errors.add(Problem(file, start, start, b.message, b.help))
+                continue
+            }
             let end = if start + short.byteCount <= text.byteCount and text.__slice(start, start + short.byteCount) == short then start + short.byteCount else start
             report.errors.add(Problem(file, start, end, b.message, b.help))
         }
